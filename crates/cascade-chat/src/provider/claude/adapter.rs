@@ -712,6 +712,34 @@ fn normalize_claude_user_visible_error_message(text: Option<&str>, status: Runti
     Some(sanitized)
 }
 
+/// Synara `PROVIDER_EDGE_BLOCKED_ERROR_CODE` (edgeBlock.ts, b39fd22cc).
+const CLAUDE_EDGE_BLOCKED_ERROR_CODE: &str = "edge_blocked";
+
+/// Synara `isProviderEdgeBlockedText` (edgeBlock.ts): API hosts sit behind Cloudflare, which can
+/// refuse a healthy request with an HTML 403 page. The CLI surfaces only text, so the page's
+/// markers are the evidence that the login itself is fine.
+fn is_provider_edge_blocked_text(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let has_403 = lower.match_indices("403").any(|(at, _)| {
+        let before = lower[..at].chars().next_back();
+        let after = lower[at + 3..].chars().next();
+        !before.is_some_and(|c| c.is_alphanumeric() || c == '_') && !after.is_some_and(|c| c.is_alphanumeric() || c == '_')
+    });
+    has_403 && ["cloudflare", "attention required", "just a moment"].iter().any(|marker| lower.contains(marker))
+}
+
+/// Synara `isClaudeEdgeBlockedError` (claudeEdgeBlock.ts): Claude Code labels every 403
+/// `authentication_failed`, Cloudflare's block page included, and keeps only its `<title>`.
+fn is_claude_edge_blocked_error(error: &str, message_text: &str) -> bool {
+    error == "authentication_failed" && is_provider_edge_blocked_text(message_text)
+}
+
+/// Synara `claudeEdgeBlockedMessage(0)`. Its automatic retries (5, 15 and 45 seconds, with a
+/// synthetic continuation prompt) are not ported: the turn fails, the session stays, and the
+/// person sends a message to continue.
+const CLAUDE_EDGE_BLOCKED_MESSAGE: &str =
+    "Anthropic's Cloudflare edge temporarily blocked the request (HTTP 403). Your Claude login is fine; send a message to continue.";
+
 /// Synara `claudeAssistantErrorMessage` (ClaudeAdapter.ts:1686)
 fn claude_assistant_error_message(error: &str) -> &'static str {
     match error {
@@ -3174,8 +3202,16 @@ impl ClaudeSessionContext {
     async fn handle_assistant_message(&mut self, message: &Value) {
         self.ensure_synthetic_turn().await;
         if let Some(error) = message.get("error").and_then(Value::as_str) {
+            // b39fd22cc: a Cloudflare 403 is not an expired login, so it neither asks for one nor
+            // retires the process (`edge_blocked` is not a restart code).
+            let error_text = message.pointer("/message/content").map(extract_text_content).unwrap_or_default();
+            let assistant_error = if is_claude_edge_blocked_error(error, &error_text) {
+                (CLAUDE_EDGE_BLOCKED_ERROR_CODE.to_owned(), CLAUDE_EDGE_BLOCKED_MESSAGE.to_owned())
+            } else {
+                (error.to_owned(), claude_assistant_error_message(error).to_owned())
+            };
             if let Some(turn) = self.turn_state.as_mut() {
-                turn.assistant_error = Some((error.to_owned(), claude_assistant_error_message(error).to_owned()));
+                turn.assistant_error = Some(assistant_error);
             }
         }
         let content = message.pointer("/message/content").and_then(Value::as_array).cloned();
@@ -5025,6 +5061,75 @@ mod tests {
             "Claude Code process exited with code 1: Invalid MCP configuration: · mcpServers.foo: command is required"
         );
         assert_eq!(stderr_tail_message(&["  ".to_owned()].into()), None);
+    }
+
+    /// b39fd22cc (claudeEdgeBlock.test.ts): only a 403 carrying Cloudflare's page markers is an
+    /// edge block; any other authentication failure is still one.
+    #[test]
+    fn recognises_a_cloudflare_block_only_by_its_page_markers() {
+        let page = "API Error: 403 <title>Attention Required! | Cloudflare</title>";
+        assert!(is_claude_edge_blocked_error("authentication_failed", page));
+        assert!(is_claude_edge_blocked_error("authentication_failed", "API Error: 403 Just a moment..."));
+        assert!(!is_claude_edge_blocked_error("rate_limit", page));
+        assert!(!is_claude_edge_blocked_error("authentication_failed", "API Error: 403 {\"error\":\"forbidden\"}"));
+        assert!(!is_claude_edge_blocked_error("authentication_failed", "API Error: 401 Invalid bearer token"));
+        assert!(!is_claude_edge_blocked_error("authentication_failed", "Cloudflare ray 14039 failed"));
+    }
+
+    /// b39fd22cc: a turn Cloudflare blocked fails with a message that says the login is fine, and
+    /// the session is kept; a real authentication failure still retires the process.
+    #[tokio::test]
+    async fn a_cloudflare_block_fails_the_turn_but_keeps_the_session() {
+        for (text, edge_blocked) in [
+            ("API Error: 403 <title>Attention Required! | Cloudflare</title>", true),
+            ("Invalid API key · Please run /login", false),
+        ] {
+            let spawner = ScriptedSpawner::new();
+            let (sink, mut events) = mpsc::channel(256);
+            let handle = ClaudeAdapter::new("/tmp").start_session(start_input(RuntimeMode::FullAccess), sink, Arc::new(spawner.clone()));
+            let mut child = spawner.next().await;
+            let mut stdin = BufReader::new(child.stdin).lines();
+            let _initialize = read_json_line(&mut stdin).await;
+            let turn = handle
+                .send_turn(ProviderSendTurnInput {
+                    thread_id: ThreadId::new("thread-1"),
+                    input: Some("Keep going".into()),
+                    attachments: None,
+                    skills: None,
+                    mentions: None,
+                    model_selection: None,
+                    interaction_mode: None,
+                })
+                .await
+                .unwrap();
+            let _user = read_json_line(&mut stdin).await;
+            let assistant = json!({
+                "type": "assistant", "session_id": "edge-session", "uuid": "edge-assistant", "parent_tool_use_id": null,
+                "error": "authentication_failed",
+                "message": { "id": "edge-message", "content": [{ "type": "text", "text": text }] },
+            });
+            let result = json!({
+                "type": "result", "subtype": "success", "is_error": true, "stop_reason": "stop_sequence",
+                "session_id": "edge-session", "uuid": "edge-result", "duration_ms": 0, "duration_api_ms": 0,
+                "num_turns": 1, "total_cost_usd": 0, "usage": {}, "result": text,
+            });
+            child.stdout.write_all(format!("{assistant}\n{result}\n").as_bytes()).await.unwrap();
+            let mut seen = Vec::new();
+            let completed = next_until(&mut events, &mut seen, "turn.completed").await;
+            assert_eq!(completed.turn_id.as_ref(), Some(&turn.turn_id));
+            let ProviderRuntimeEventBody::TurnCompleted(payload) = &completed.body else { unreachable!() };
+            assert_eq!(payload.state, RuntimeTurnState::Failed);
+            let message = payload.error_message.clone().unwrap_or_default();
+            assert_eq!(message.contains("login is fine"), edge_blocked, "{message}");
+            assert_eq!(message.contains("claude auth login"), !edge_blocked, "{message}");
+            // Whatever follows the turn's end: a retired process reports its exit.
+            let mut after = Vec::new();
+            while let Ok(Some(event)) = tokio::time::timeout(std::time::Duration::from_millis(200), events.recv()).await {
+                after.push(event);
+            }
+            assert_eq!(after.iter().any(|e| kind(e) == "session.exited"), !edge_blocked, "{:?}", after.iter().map(kind).collect::<Vec<_>>());
+            let _ = handle.stop().await;
+        }
     }
 
     /// 908ba5065 (ClaudeAdapter.test.ts "vendor result is_error boundary"): a `success` result

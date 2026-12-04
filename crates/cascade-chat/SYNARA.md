@@ -111,6 +111,12 @@ that applies is ported):
   part) a `task.completed` from a superseded generation is accepted (`is_retired_task_end`, beside
   the subagent case of the stale-generation gate); its Claude half (`parent_task_id` routing) and
   the startup discovery are not ported yet.
+- `b39fd22cc` (classification only) Claude Code labels every 403 `authentication_failed`,
+  Cloudflare's block page in front of the API included: an `authentication_failed` whose text
+  carries a 403 and the page's markers is `edge_blocked`, says the login is fine, and does not
+  retire the process. Not ported: its three automatic retries with a synthetic continuation
+  prompt and the token accounting carried across them, the failure-category analytics, and the
+  usage fetchers' half.
 - Not ported: `2e92edf91` (the generated session id as the resume cursor only after output).
   Synara stores the adapter's live cursor again later, before `stopSession` among others
   (`ProviderService.ts`, the binding `upsert` of `activeSession.resumeCursor`); the reactor here
