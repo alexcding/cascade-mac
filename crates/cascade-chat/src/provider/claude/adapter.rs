@@ -3519,7 +3519,16 @@ impl ClaudeSessionContext {
         let mut message = protocol::user_message(vec![json!({ "type": "text", "text": CLAUDE_EDGE_BLOCK_CONTINUATION_PROMPT })]);
         message["isSynthetic"] = json!(true);
         if let Err(error) = self.write(&message).await {
+            // The idle CLI owes this turn no result, so a retry that never reached it would leave
+            // the turn running for good: it fails as a spent retry would, with the blocked result
+            // it kept.
             tracing::warn!(thread = %self.session.thread_id, "claude: the edge-block retry could not be sent: {error}");
+            let retry = self.turn_state.as_ref().and_then(|turn| turn.edge_block_retry.clone());
+            let attempts = retry.as_ref().map_or(0, |retry| retry.attempts);
+            let last_result = retry.map(|retry| retry.last_result);
+            let message = claude_edge_blocked_message(attempts);
+            self.emit_runtime_error(&message, None).await;
+            self.complete_turn(RuntimeTurnState::Failed, Some(message), last_result.as_ref()).await;
         }
     }
 
@@ -3561,7 +3570,14 @@ impl ClaudeSessionContext {
             .as_ref()
             .and_then(|turn| turn.assistant_error.as_ref())
             .is_some_and(|(code, _)| code == CLAUDE_EDGE_BLOCKED_ERROR_CODE);
-        if edge_blocked && self.retry_edge_blocked_turn(message).await {
+        // Only a failed result is retried. One that reports success got through after all: the
+        // blocked request is not the turn's outcome, so the turn ends on that result.
+        let failed = message.get("is_error").and_then(Value::as_bool) == Some(true) || message_subtype(message) != Some("success");
+        if edge_blocked && !failed {
+            if let Some(turn) = self.turn_state.as_mut() {
+                turn.assistant_error = None;
+            }
+        } else if edge_blocked && self.retry_edge_blocked_turn(message).await {
             return;
         }
 
@@ -5507,6 +5523,51 @@ mod tests {
         let ProviderRuntimeEventBody::TurnCompleted(done) = &completed.body else { unreachable!() };
         assert_eq!(done.state, RuntimeTurnState::Completed);
         assert_eq!(done.error_message, None);
+        let _ = cli.handle.stop().await;
+    }
+
+    /// A blocked message whose result still reports success is not retried: the CLI got through,
+    /// so the turn completes on that result with no wait, no continuation and no error.
+    #[tokio::test]
+    async fn an_edge_block_whose_result_succeeded_is_not_retried() {
+        let mut cli = EdgeBlockedCli::start(vec![Duration::from_millis(10)]).await;
+        let text = "Failed to authenticate. API Error: 403 <title>Attention Required! | Cloudflare</title>";
+        let assistant = json!({
+            "type": "assistant", "session_id": SESSION, "uuid": new_id(), "parent_tool_use_id": null,
+            "error": "authentication_failed",
+            "message": { "id": new_id(), "content": [{ "type": "text", "text": text }] },
+        });
+        cli.stdout.write_all(format!("{assistant}\n{}\n", success()).as_bytes()).await.unwrap();
+        let completed = cli.next("turn.completed").await;
+        let ProviderRuntimeEventBody::TurnCompleted(done) = &completed.body else { unreachable!() };
+        assert_eq!(done.state, RuntimeTurnState::Completed);
+        assert_eq!(done.error_message, None);
+        assert_eq!(of_kind(&cli.seen, "runtime.warning").count(), 0, "no retry was announced");
+        assert_eq!(of_kind(&cli.seen, "runtime.error").count(), 0, "no error was raised");
+        assert!(tokio::time::timeout(Duration::from_millis(100), cli.stdin.next_line()).await.is_err(), "no continuation was sent");
+        let _ = cli.handle.stop().await;
+    }
+
+    /// A retry that cannot reach the CLI fails the turn as spent retries do, rather than leaving
+    /// it running with an idle CLI that owes it no result.
+    #[tokio::test]
+    async fn an_edge_block_retry_that_cannot_be_sent_fails_the_turn() {
+        let mut cli = EdgeBlockedCli::start(vec![Duration::from_millis(10)]).await;
+        // The CLI stops reading: the continuation's write fails.
+        let (_, closed) = tokio::io::duplex(1);
+        drop(std::mem::replace(&mut cli.stdin, BufReader::new(closed).lines()));
+        cli.block().await;
+        cli.next("runtime.warning").await;
+        let completed = tokio::time::timeout(Duration::from_secs(5), cli.next("turn.completed")).await.expect("the turn settled");
+        assert_eq!(completed.turn_id.as_ref(), Some(&cli.turn_id));
+        let ProviderRuntimeEventBody::TurnCompleted(done) = &completed.body else { unreachable!() };
+        assert_eq!(done.state, RuntimeTurnState::Failed);
+        assert_eq!(
+            done.error_message.as_deref(),
+            Some("Anthropic's Cloudflare edge temporarily blocked the request (HTTP 403), still blocked after 1 automatic retry. Your Claude login is fine; send a message to continue.")
+        );
+        assert_eq!(of_kind(&cli.seen, "runtime.error").count(), 1, "the failure is raised as a spent retry's is");
+        assert!(tokio::time::timeout(Duration::from_millis(100), cli.next("turn.completed")).await.is_err(), "the turn completed once");
         let _ = cli.handle.stop().await;
     }
 
