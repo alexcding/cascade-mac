@@ -80,8 +80,7 @@ replaces an npm package.
 | Shim | Why |
 |---|---|
 | `web/nativeApi.ts` | Synara's `NativeApi` is a WebSocket RPC client (`wsNativeApi.ts`, `wsTransport.ts`) or Electron's preload. Here it is a proxy over the bridge: the methods listed below are forwarded as RPCs, a few are answered in the page, everything else rejects as unavailable. Cuts the whole transport out of the bundle. |
-| `web/lib/deviceFrameSource.ts` | Synara reads a device's video from a binary WebSocket (`/ws/device-frames`). The page has no network, so the same exports (`createDeviceFrameSource`, `DEVICE_FRAME_RESYNC_COOLDOWN_MS`, the cooldown and touch semantics) read a streaming `fetch` of `cascade-chat://page/device-frames/<udid>?stream=<id>`: u32-LE length-prefixed records across arbitrary chunk boundaries, each decoded with Synara's `decodeDeviceFrame`. The body ending is the socket closing (`onReset("closed")`, Synara's reconnect backoff opens a new stream); closing aborts the fetch. Resync and live touch go as bridge requests (`device.frames.resync`, `device.frames.touch`). |
-| `web/lib/binaryFrameSource.ts` | The mechanism under Synara's frame sources, which imports the whole transport (`wsTransport.ts`) for a socket URL. The panel and its video hook only need the status and reset types and `frameReconnectDelayMs`, kept as they are. |
+| `web/wsTransport.ts` | For the one export the device page's vendored `lib/binaryFrameSource.ts` uses, `makeSocketUrl`: Synara resolves it against its server; here the frame socket's loopback origin and launch token come in the page's context (`frameSocket`). The rest of Synara's transport, the JSON RPC socket, is not used: requests go through the bridge. Synara's `lib/deviceFrameSource.ts` and `lib/binaryFrameSource.ts` are vendored as they are. |
 | `web/lib/central-icons.tsx` | Synara serves its icons as files under `/central-icons-*`; the app's scheme serves only flat html/css/js. The build inlines the vendored SVGs and the shim hands them out as `data:` URLs. Same exports. |
 | `web/lib/icons.tsx` | Synara draws a fork with its branch glyph, which in Cascade is the session's branch. `GitForkIcon` is Cascade's own fork mark; same exports otherwise. |
 | `web/components/chat/ChatEmptyStateHero.tsx` | A blank chat is headed by Synara's logo, which in Cascade stands for nothing. The words stay without it; same exports. |
@@ -284,16 +283,15 @@ The page sends:
 - requests `device.<name>` for `list, boot, shutdown, attach, detach, getThreadState, tap, swipe,
   typeText, keyEvent, pressButton, screenshot, startRecording, stopRecording, describeUi`, the ones
   the panel calls (an agent reaches the rest through its tools): Synara's input as `params`, its result as the reply
-  (the backend's `POST /api/device/rpc {method, params}`); `device.frames.resync { stream }` and
-  `device.frames.touch { udid, phase, x, y }`, each answered `null`;
-- a streaming `fetch("cascade-chat://page/device-frames/<encodeURIComponent(udid)>?stream=<id>")`, `id`
-  unique per open; native answers a body of `u32le length | device-frame envelope` records. The body
-  ending is the socket closing; aborting the fetch closes the stream. The text control messages of
-  Synara's socket (`device.frame.geometry`, errors) have no place in this stream: the panel uses the
-  device descriptor's geometry.
+  (the backend's `POST /api/device/rpc {method, params}`).
+
+The video is Synara's frame socket, opened by Synara's own `lib/deviceFrameSource.ts`:
+`ws://127.0.0.1:<port>/ws/device-frames?token=<token>&udid=<udid>`, the origin and token from the
+context's `frameSocket`. Frames, geometry, touch errors, resyncs and live touches go over it as in
+Synara; the page's CSP allows `connect-src ws://127.0.0.1:*` and nothing else.
 
 `test/device.test.mjs` loads the page in happy-dom, pushes a context and device state, and checks
-the picker, the `getThreadState` read, the frame stream's URL, the state version gate and `closePanel`.
+the picker, the `getThreadState` read, the frame socket's URL, the state version gate and `closePanel`.
 
 ## Inline visuals
 

@@ -124,16 +124,19 @@ profile is read from. No app-bundle resource is involved.
   (`ios_simulator.rs` `replace_helper`): a helper that lived through a reboot was seen to stall on
   attach for good, behind a message blaming the sandbox. Synara lets both stand.
 - **The panel's RPC and frame socket.** Synara's panel talks to its server over the WebSocket RPC
-  (`wsDeviceHandlers.ts`) and reads frames, and sends live touches, over a WebSocket per device.
-  Here the app carries both: the RPC is `POST /api/device/rpc {method, params}` (`rpc.rs`, which
-  calls the same handlers as `routes.rs`; a `threadId` is the owner, and results are respelled
-  as Synara's), the frames are the device's Unix socket relayed as a `fetch` body, and a live
-  touch (Synara's `device.frame.touch`) is `POST /api/device/touch {udid, phase, x, y}` (`routes.rs`
-  `touch`, `DeviceBackend::touch`).
+  (`wsDeviceHandlers.ts`); here the app forwards those calls to `POST /api/device/rpc {method,
+  params}` (`rpc.rs`, which calls the same handlers as `routes.rs`; a `threadId` is the owner, and
+  states and boots are respelled as Synara's). The frame socket is Synara's own, `GET
+  /ws/device-frames` (`frames.rs`, `deviceFrameRoute.ts` with `DeviceFrameTouches`), on the backend's
+  loopback port; Synara admits it by its auth, Cascade by a token made at launch, which the app
+  hands the page (`POST /api/device/frames` → `{origin, token}`).
+- **Each SPS says no frame is reordered.** `low_latency.rs` gives the helper's SPS a VUI with
+  bitstream restrictions when frames are published: WebKit's decoder otherwise holds each frame
+  until the next arrives (Chromium does not), and a still screen never shows.
 - **Names.** Cache root `~/Library/Caches/Cascade/device-helper/<key>/` (override
   `CASCADE_DEVICE_HELPER_CACHE`), with the sources beside the binary in `<key>/source/`; the binary
   keeps Synara's name, `synara-device-helper`, since `build.sh` writes it. Sandbox opt-out
-  `CASCADE_DEVICE_HELPER_NO_SANDBOX`. Frame sockets in `$TMPDIR/cascade-device-frames-<8 hex>/`.
+  `CASCADE_DEVICE_HELPER_NO_SANDBOX`. 
   Boot ownership in `<data>/device/boot-ownership.json`. The boot source a Cascade boot reports is
   `cascade`, and user-facing text says Cascade where Synara said Synara.
 - **Processes go through Cascade's seams.** Short commands (`simctl`, `xcodebuild`, `xcode-select`,
@@ -176,11 +179,6 @@ profile is read from. No app-bundle resource is involved.
 - **No approval gate on the tools.** The CLI's own permission prompt asks before an MCP tool runs,
   so the `DeviceApprovalRequired` path and its description sentence are gone. A chat caller still
   needs a running turn (Synara `requiresActiveTurn`); a terminal has none to check.
-- **The pane's transport.** Native, not a WebSocket: the pane posts to `/api/device/*` and reads
-  frames from a Unix socket per device (`POST /api/device/frames` names it), in the helper's own
-  record format. A viewer joining a running stream with no keyframe cached gets the stream rebuilt
-  (`requestKeyframe`). There is no `touch` route: the backend has no `touch`, as Synara's pane has
-  none (it taps and swipes).
 - **Turn leases.** A device an agent tool used stays leased to the caller's turn until it settles,
   and an agent's attachment alone keeps nothing up (Synara `agentDevicesByTurn`, d419d5d40). A
   turn is `AgentTurn { holder, id }`, the holder being the caller (`chat:<thread>`,

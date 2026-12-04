@@ -120,6 +120,7 @@ pub async fn start_background(state: &AppState, port: u16) {
     let wanted: integrations::Wanted =
         Arc::new(|app: AppState| Box::pin(async move { automation::forward_repos(&app).await }));
     state.forwarders.start(state.clone(), port, wanted);
+    state.device.frames().set_port(port);
     remote::resume(state).await;
 }
 
@@ -258,8 +259,8 @@ pub fn build_app(state: AppState) -> Router {
         // Its own limit, past the router's: an attachment comes as base64 (`chat::RPC_BODY_LIMIT`).
         .route("/api/chat/rpc", post(chat::rpc).layer(DefaultBodyLimit::max(chat::RPC_BODY_LIMIT)))
         .route("/api/device/rpc", post(device::rpc::rpc))
-        .route("/api/device/touch", post(device::routes::touch))
         .route("/api/device/frames", post(device::routes::frames))
+        .route(device::frames::WS_PATH, get(device::frames::route))
         .route("/api/agent/commands", get(agents::commands))
         .route("/api/agent/last-hook", get(integrations::last_hook))
         .route("/api/agent/permission", post(agents::permission::answer))

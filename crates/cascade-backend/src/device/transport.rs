@@ -137,6 +137,13 @@ impl FrameTransport {
     }
 
     pub fn publish(&self, device: &str, frame: &DeviceStreamFrame) {
+        // Parameter sets lead a config record and may lead a keyframe: each SPS says no frame is
+        // reordered, so WebKit shows every frame as it is decoded (`low_latency.rs`).
+        let rewritten = (frame.codec_config || frame.keyframe)
+            .then(|| super::low_latency::with_low_latency_sps(&frame.data))
+            .flatten()
+            .map(|data| DeviceStreamFrame { data: data.into(), ..frame.clone() });
+        let frame = rewritten.as_ref().unwrap_or(frame);
         let Some(encoded) = encode_frame_record(device, frame) else { return };
         let mut viewers = self.viewers.lock().unwrap();
         if frame.codec_config {

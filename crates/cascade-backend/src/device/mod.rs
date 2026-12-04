@@ -17,6 +17,7 @@ pub mod catalogue;
 pub mod contracts;
 pub mod frame;
 pub mod frames;
+pub mod low_latency;
 // The helper's whole method table is named, including methods nothing here calls (`ping`, `list`,
 // `stream.stats`, `touch`).
 #[allow(dead_code)]

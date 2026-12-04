@@ -33,7 +33,6 @@ public enum Routes {
     public static let XCODE_DESTINATIONS = "/api/xcode/destinations"
     public static let XCODE_BUILD_SETTINGS = "/api/xcode/build-settings"
     public static let DEVICE_RPC = "/api/device/rpc"
-    public static let DEVICE_TOUCH = "/api/device/touch"
     public static let DEVICE_FRAMES = "/api/device/frames"
     public static let PROJECTS = "/api/projects"
     public static let PROJECT = "/api/projects/:id"

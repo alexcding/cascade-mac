@@ -312,9 +312,10 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
 
 The app is SwiftUI + AppKit over a Rust backend linked into the same process.
 Remote context pages use WebKit. **There are three bundled app pages**, each HTML + JS in a
-`WKWebView`. None has network access (CSP `connect-src 'none'`, but for the device page's fetch of
-its own scheme), each is served on a scheme of its own, and each reports back through one message
-handler.
+`WKWebView`. Each is served on a scheme of its own and reports back through one message handler.
+None has network access (CSP `connect-src 'none'`) but the device page, which opens one thing, as
+Synara's page does: Synara's frame socket on the backend's loopback port, admitted by a token made
+at launch (`connect-src ws://127.0.0.1:*`).
 
 - **Working-changes diff** (`macos/Resources/DiffPage/`, hand-written). Push-only:
   `DiffViewModel` loads the snapshot through `APIClient` and hands it to
@@ -340,7 +341,7 @@ handler.
 - **Device panel** (`DevicePage.*` beside the chat page, built from the same project). Synara's own
   `DevicePanel`, vendored verbatim with the chat's files; see "The Simulator pane".
 
-Do not add another page, and do not give any page a way to reach the backend.
+Do not add another page, and do not give a page any other way to reach the backend.
 
 ## The Simulator pane
 
@@ -355,11 +356,14 @@ the page is told the owner as its `threadId`, and what Synara keys by thread Cas
 `POST /api/device/rpc` (`device/rpc.rs`, Synara's `wsDeviceHandlers`), which answers in Synara's
 spelling (`threadId`, `bootSource: "synara"`, `synaraBooted`; `DeviceSpelling` spells the pushed
 states the same way), and the backend's `device` and `device-open-pane` events are pushed to it as
-Synara's `device.event`s. The video is the device's Unix frame socket (`/api/device/frames` names
-it), relayed by the app as the body of a `fetch` of `cascade-chat://page/device-frames/<udid>`
-(`DevicePageAssets`, `DeviceFrameRelay`) in place of Synara's WebSocket, and decoded by the page
-with WebCodecs; a resync and a live touch go back as requests (`device.frames.resync`,
-`device.frames.touch` to `POST /api/device/touch`). The page streams while its tab is on screen
+Synara's `device.event`s. The video is Synara's own: the page opens Synara's frame socket,
+`ws://127.0.0.1:<port>/ws/device-frames?udid=…&token=…` (`device/frames.rs`, Synara's
+`deviceFrameRoute`), with Synara's vendored `lib/deviceFrameSource.ts`, and decodes it with
+WebCodecs; resyncs and live touches go back over the same socket. The app asks the backend for the
+origin and token (`POST /api/device/frames`) and hands them to the page in its context
+(`frameSocket`); the token keeps a browser's web pages off the socket. Each SPS is
+given a VUI saying no frame is reordered (`device/low_latency.rs`), or WebKit's decoder holds every
+frame back until the next one and a still screen never shows. The page streams while its tab is on screen
 (`DevicePageModel.visible`) and the document is visible. A Run on a simulator boots its device
 through the device manager and attaches it (`DevicePageModel.run`; past the boot limit it attaches
 all the same, and the Run's own `simctl bootstatus -b` boots it), then opens the tab

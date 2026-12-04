@@ -1592,6 +1592,11 @@ impl DeviceManager {
         }
     }
 
+    /// The helper's point bounds for `udid`'s stream (Synara `frameGeometry`).
+    pub fn frame_geometry(&self, udid: &str) -> Option<super::contracts::DeviceGeometry> {
+        self.shared.backend.geometry(udid)
+    }
+
     /// Whether the helper is streaming `udid` now.
     pub async fn is_streaming(&self, udid: &str) -> bool {
         let target = udid.to_owned();

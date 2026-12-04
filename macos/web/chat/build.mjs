@@ -171,8 +171,8 @@ for (const page of ["ChatPage", "DevicePage"]) {
 
 // No network (connect-src 'none'). The one frame the page may load is an inline visual's document,
 // which the app serves at cascade-chat://visual/<id>.html (shims/web/components/chat/InlineVisualFrame).
-// The device page differs: it may `fetch` its own scheme, for the frame stream
-// (cascade-chat://page/device-frames/<udid>), and loads no frame.
+// The device page differs: it may open Synara's frame socket on the backend's loopback port
+// (ws://127.0.0.1:<port>/ws/device-frames, admitted by a token for the launch), and loads no frame.
 const pageHtml = ({ title, script, css, connect, frame }) => `<!doctype html>
 <html lang="en">
 <head>
@@ -187,7 +187,7 @@ const pageHtml = ({ title, script, css, connect, frame }) => `<!doctype html>
 </html>
 `;
 writeFileSync(join(out, "ChatPage.html"), pageHtml({ title: "Conversation", script: "ChatPage.js", css: "ChatPage.css", connect: "'none'", frame: "cascade-chat://visual" }));
-writeFileSync(join(out, "DevicePage.html"), pageHtml({ title: "Simulator", script: "DevicePage.js", css: "DevicePage.css", connect: "cascade-chat:", frame: "'none'" }));
+writeFileSync(join(out, "DevicePage.html"), pageHtml({ title: "Simulator", script: "DevicePage.js", css: "DevicePage.css", connect: "ws://127.0.0.1:*", frame: "'none'" }));
 rmSync(temp, { recursive: true, force: true });
 
 const files = readdirSync(out).sort();

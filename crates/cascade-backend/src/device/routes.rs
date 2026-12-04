@@ -1,8 +1,8 @@
 //! The Simulator pane's handlers: its state, the device picker, and the user's own input.
 //!
 //! Synara's pane talks to its server over the WebSocket RPC (`wsDeviceHandlers.ts`); here it reaches
-//! these handlers through `POST /api/device/rpc` (`rpc.rs`), with the same semantics, and its live
-//! touches through `POST /api/device/touch`. Input here is the user's, so it is
+//! these handlers through `POST /api/device/rpc` (`rpc.rs`), with the same semantics; its video and
+//! live touches go over Synara's frame socket (`frames.rs`). Input here is the user's, so it is
 //! sent as is: no settle observation, no agent badge, no pane surfacing. Changes reach the pane as
 //! `device` and `device-open-pane` events.
 
@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::{
-    backend::{DeviceKeyDirection, DeviceKeyEvent, DeviceSwipeGesture, DeviceTouchPhase},
+    backend::{DeviceKeyDirection, DeviceKeyEvent, DeviceSwipeGesture},
     contracts::{
         DeviceAvailability, DeviceHardwareButton, DeviceKeyModifier, DEVICE_COORDINATE_MAX, DEVICE_SWIPE_DURATION_MAX_MS,
     },
@@ -208,31 +208,6 @@ pub async fn swipe(State(state): State<AppState>, Json(body): Json<SwipeBody>) -
 }
 
 #[derive(Deserialize)]
-pub struct TouchBody {
-    udid: String,
-    phase: String,
-    x: f64,
-    y: f64,
-}
-
-/// `POST /api/device/touch {udid, phase, x, y}`: one step of a drag the user is making, `phase`
-/// `down`, `move` or `up`, so the screen follows the pointer rather than replaying the drag after
-/// it ends: Synara's `device.frame.touch`, which its pane sends over the frame socket. The app sends
-/// a drag's steps in order, one at a time (`DevicePageModel`).
-pub async fn touch(State(state): State<AppState>, Json(body): Json<TouchBody>) -> ApiResult {
-    let udid = udid(&body.udid)?;
-    let phase = match body.phase.as_str() {
-        "down" => DeviceTouchPhase::Down,
-        "move" => DeviceTouchPhase::Move,
-        "up" => DeviceTouchPhase::Up,
-        _ => return Err(ApiError::bad_request("phase must be one of down, move, up")),
-    };
-    let (x, y) = (coordinate("x", body.x)?, coordinate("y", body.y)?);
-    manager(&state)?.touch(&udid, phase, x, y).await.map_err(failed)?;
-    Ok(Json(json!({})))
-}
-
-#[derive(Deserialize)]
 pub struct TypeBody {
     udid: String,
     text: String,
@@ -284,19 +259,12 @@ pub async fn button(State(state): State<AppState>, Json(body): Json<ButtonBody>)
     Ok(Json(json!({})))
 }
 
-#[derive(Deserialize)]
-pub struct FramesBody {
-    #[allow(dead_code)]
-    #[serde(default)]
-    owner: Option<String>,
-    udid: String,
-}
-
-/// `POST /api/device/frames {owner, udid}` → `{socketPath}`: the Unix socket that streams the
-/// device to every viewer connected to it (see `frames.rs`).
-pub async fn frames(State(state): State<AppState>, Json(body): Json<FramesBody>) -> ApiResult {
-    let udid = udid(&body.udid)?;
-    let manager = manager(&state)?;
-    let path = state.device.sockets().socket_for(&manager, &udid).map_err(ApiError::internal)?;
-    Ok(Json(json!({ "socketPath": path.to_string_lossy() })))
+/// `POST /api/device/frames` → `{origin, token}`: where Synara's frame socket is
+/// (`ws://127.0.0.1:<port>`, the path `/ws/device-frames`) and the token that admits one, for the
+/// app to hand the Simulator tab's page (`frames.rs`).
+pub async fn frames(State(state): State<AppState>) -> ApiResult {
+    manager(&state)?;
+    let frames = state.device.frames();
+    let origin = frames.origin().ok_or_else(|| ApiError::internal("the backend's port is not known yet"))?;
+    Ok(Json(json!({ "origin": origin, "token": frames.token() })))
 }

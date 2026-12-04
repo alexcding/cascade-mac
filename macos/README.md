@@ -137,9 +137,9 @@ scheme/destination selection and build, launch, and Stop controls.
 The pane's **Simulator** tab is Synara's own device panel, in a page built beside the chat
 page, over the backend's device layer (`/api/device/rpc`): its device picker, the attach phase
 while a device comes up, a badge while an agent drives it, and a setup checklist when Xcode, its
-licence or an iOS runtime is missing. The video is H.264 the app relays from the device's Unix
-socket into the page, which decodes it with WebCodecs; clicks, drags and keys go back as Synara's
-panel sends them. A Run on a simulator, or an agent using one, opens the tab on that device. It
+licence or an iOS runtime is missing. The video is H.264 over Synara's own frame socket on the
+backend's loopback port (admitted by a token made at launch), which the page decodes with
+WebCodecs; clicks, drags and keys go back as Synara's panel sends them. A Run on a simulator, or an agent using one, opens the tab on that device. It
 streams only while the tab is on screen.
 
 Removing a session previews the affected work and requires separate confirmation

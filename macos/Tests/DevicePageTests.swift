@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 import Testing
 import WebKit
@@ -11,7 +12,7 @@ private final class DeviceBackendFixture: DevicePageBackend, @unchecked Sendable
     var calls: [String] { lock.withLock { _calls } }
     var answers: [String: JSONValue] = [:]
     var failing: Set<String> = []
-    var socketPath = "/tmp/none.sock"
+    var socketOrigin = "ws://127.0.0.1:1"
     private func record(_ call: String) { lock.withLock { _calls.append(call) } }
 
     func rpc(_ method: String, params: JSONValue) async throws -> JSONValue {
@@ -19,10 +20,9 @@ private final class DeviceBackendFixture: DevicePageBackend, @unchecked Sendable
         if failing.contains(method) { throw ChatRPCError(message: "\(method) failed") }
         return answers[method] ?? .null
     }
-    func touch(_ params: JSONValue) async throws { record("touch \(params.jsonText)") }
-    func framesSocket(udid: String) async throws -> String {
-        record("frames \(udid)")
-        return socketPath
+    func frameSocket() async throws -> DeviceFrameSocket {
+        record("frameSocket")
+        return DeviceFrameSocket(origin: socketOrigin, token: "t0k")
     }
 }
 
@@ -58,6 +58,20 @@ private func backendState(version: Int, attached: String? = udid, phase: String?
     #expect(sent.last.map { if case .push("context", let context) = $0 { context["visible"] == .bool(true) } else { false } } == true)
 }
 
+@MainActor @Test func thePageIsToldWhereSynarasFrameSocketIs() async {
+    var sent: [ChatPageOutput] = []
+    let backend = DeviceBackendFixture()
+    let model = DevicePageModel(owner: owner, backend: backend, output: { sent.append($0) })
+    model.receive(message: ["kind": "event", "name": "ready", "payload": [:]])
+    await eventually("the socket's origin and token in the context") {
+        sent.last.map { if case .push("context", let context) = $0 { context["frameSocket"] == ["origin": "ws://127.0.0.1:1", "token": "t0k"] } else { false } } == true
+    }
+    model.load()
+    model.receive(message: ["kind": "event", "name": "ready", "payload": [:]])
+    try? await Task.sleep(for: .milliseconds(100))
+    #expect(backend.calls.filter { $0 == "frameSocket" }.count == 1, "asked once")
+}
+
 @MainActor @Test func theStateIsPushedInSynarasSpellingAndNamesTheTabsDevice() {
     var sent: [ChatPageOutput] = []
     let model = DevicePageModel(owner: owner, backend: DeviceBackendFixture(), output: { sent.append($0) })
@@ -83,8 +97,8 @@ private func backendState(version: Int, attached: String? = udid, phase: String?
     model.receive(message: ["kind": "request", "id": "a-1", "method": "device.attach",
                             "params": ["threadId": .string(owner), "udid": .string(udid)]])
     model.receive(message: ["kind": "request", "id": "a-2", "method": "device.boot", "params": ["udid": .string(udid)]])
-    model.receive(message: ["kind": "request", "id": "a-3", "method": "device.frames.touch",
-                            "params": ["udid": .string(udid), "phase": "down", "x": 10, "y": 20]])
+    model.receive(message: ["kind": "request", "id": "a-3", "method": "device.tap",
+                            "params": ["udid": .string(udid), "x": 10, "y": 20]])
     model.receive(message: ["kind": "request", "id": "a-4", "method": "orchestration.dispatchCommand", "params": [:]])
     await eventually("every reply") { sent.count == 4 }
     #expect(sent.contains(.reply(id: "a-1", ["ok": true, "result": ["threadId": .string(owner), "version": 3]])))
@@ -92,10 +106,10 @@ private func backendState(version: Int, attached: String? = udid, phase: String?
     #expect(sent.contains(.reply(id: "a-3", ["ok": true, "result": .null])))
     #expect(sent.contains(.reply(id: "a-4", ["ok": false, "error": ["message": "Unknown method: orchestration.dispatchCommand", "code": "unavailable"]])),
             "only device methods reach the backend")
-    #expect(backend.calls.contains { $0.hasPrefix("touch ") } && !backend.calls.contains { $0.hasPrefix("orchestration") })
+    #expect(backend.calls.contains { $0.hasPrefix("device.tap ") } && !backend.calls.contains { $0.hasPrefix("orchestration") })
 }
 
-/// A backend whose touch and RPC calls finish in reverse of how they are asked, unless the model
+/// A backend whose RPC calls finish in reverse of how they are asked, unless the model
 /// waits for each before the next.
 private final class SlowFirstBackend: DevicePageBackend, @unchecked Sendable {
     private let lock = NSLock()
@@ -110,8 +124,7 @@ private final class SlowFirstBackend: DevicePageBackend, @unchecked Sendable {
     func rpc(_ method: String, params: JSONValue) async throws -> JSONValue {
         await run(params["direction"]?.string.map { "\(method) \($0)" } ?? method); return .null
     }
-    func touch(_ params: JSONValue) async throws { await run("touch \(params["phase"]?.string ?? "")") }
-    func framesSocket(udid: String) async throws -> String { "" }
+    func frameSocket() async throws -> DeviceFrameSocket { DeviceFrameSocket(origin: "ws://127.0.0.1:1", token: "") }
 }
 
 @MainActor @Test func thePersonsInputReachesTheDeviceInTheOrderItWasMade() async {
@@ -119,9 +132,8 @@ private final class SlowFirstBackend: DevicePageBackend, @unchecked Sendable {
     let backend = SlowFirstBackend()
     let model = DevicePageModel(owner: owner, backend: backend, output: { sent.append($0) })
     let steps: [(String, JSONValue)] = [
-        ("device.frames.touch", ["udid": .string(udid), "phase": "down", "x": 1, "y": 1]),
-        ("device.frames.touch", ["udid": .string(udid), "phase": "move", "x": 2, "y": 2]),
-        ("device.frames.touch", ["udid": .string(udid), "phase": "up", "x": 2, "y": 2]),
+        ("device.tap", ["udid": .string(udid), "x": 1, "y": 1]),
+        ("device.typeText", ["udid": .string(udid), "text": "a"]),
         ("device.keyEvent", ["udid": .string(udid), "keyCode": 4, "direction": "down"]),
         ("device.keyEvent", ["udid": .string(udid), "keyCode": 4, "direction": "up"]),
     ]
@@ -129,7 +141,7 @@ private final class SlowFirstBackend: DevicePageBackend, @unchecked Sendable {
         model.receive(message: ["kind": "request", "id": .string("i-\(index)"), "method": .string(step.0), "params": step.1])
     }
     await eventually("every step") { backend.done.count == steps.count }
-    #expect(backend.done == ["touch down", "touch move", "touch up", "device.keyEvent down", "device.keyEvent up"])
+    #expect(backend.done == ["device.tap", "device.typeText", "device.keyEvent down", "device.keyEvent up"])
 }
 
 @MainActor @Test func aModelLearnsTheAttachedDeviceFromTheBackend() async {
@@ -138,31 +150,6 @@ private final class SlowFirstBackend: DevicePageBackend, @unchecked Sendable {
     let model = DevicePageModel(owner: owner, backend: backend, output: { _ in })
     model.load()
     await eventually("seeded") { model.attachedDeviceUdid == udid }
-}
-
-@MainActor @Test func aKeyframeAskedBeforeTheSocketConnectsIsSentOnceItDoes() async throws {
-    let path = "/tmp/cdr-\(UUID().uuidString.prefix(8)).sock"
-    unlink(path)
-    let listener = socket(AF_UNIX, SOCK_STREAM, 0)
-    defer { close(listener); unlink(path) }
-    var address = sockaddr_un()
-    address.sun_family = sa_family_t(AF_UNIX)
-    let bytes = Array(path.utf8)
-    withUnsafeMutableBytes(of: &address.sun_path) { raw in raw.copyBytes(from: bytes); raw[bytes.count] = 0 }
-    _ = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(listener, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
-    listen(listener, 1)
-    let relay = DeviceFrameRelay(path: path, received: { _ in }, ended: { _ in })
-    relay.requestKeyframe()
-    relay.start()
-    defer { relay.stop() }
-    let line = await Task.detached { () -> String in
-        let client = accept(listener, nil, nil)
-        defer { close(client) }
-        var buffer = [UInt8](repeating: 0, count: 256)
-        let count = read(client, &buffer, buffer.count)
-        return count > 0 ? String(decoding: buffer[0..<count], as: UTF8.self) : ""
-    }.value
-    #expect(line == String(decoding: DeviceFrameRelay.resyncLine, as: UTF8.self))
 }
 
 @MainActor @Test func aRunBootsItsSimulatorThenAttachesIt() async {
@@ -202,17 +189,7 @@ private final class SlowFirstBackend: DevicePageBackend, @unchecked Sendable {
     model.run(udid: udid)
     model.shown = true; model.active = true
     try? await Task.sleep(for: .milliseconds(100))
-    #expect(sent.count == before && backend.calls.isEmpty && model.retired && model.webView == nil)
-}
-
-@Test func aFramesURLNamesItsDeviceAndStreamAndNothingElse() {
-    let base = "cascade-chat://page/device-frames/"
-    let parsed = DevicePageAssets.frames(for: URL(string: base + udid + "?stream=s-1")!)
-    #expect(parsed?.udid == udid && parsed?.stream == "s-1")
-    #expect(DevicePageAssets.frames(for: URL(string: base + udid)!) == nil, "a stream id is required")
-    #expect(DevicePageAssets.frames(for: URL(string: base + "..%2Fetc?stream=1")!) == nil)
-    #expect(DevicePageAssets.frames(for: URL(string: "cascade-chat://device-frames/" + udid + "?stream=1")!) == nil, "the page's own host only")
-    #expect(DevicePageAssets.frames(for: URL(string: base + udid + "?stream=a%20b")!) == nil)
+    #expect(sent.count == before && backend.calls.allSatisfy { $0 == "frameSocket" } && model.retired && model.webView == nil)
 }
 
 @Test func theSpellingMatchesTheBackends() {
@@ -222,66 +199,81 @@ private final class SlowFirstBackend: DevicePageBackend, @unchecked Sendable {
 
 // MARK: - The real page in WebKit
 
-/// A frame socket that writes `records` to whoever connects.
+/// A WebSocket server on a loopback port, as the backend serves Synara's frame socket: it answers
+/// the upgrade, keeps what each request asked for, and sends `envelopes` as binary messages.
 private final class FrameSocketServer: @unchecked Sendable {
-    let path: String
+    let port: UInt16
     private let fd: Int32
-    private(set) var connections = 0
     private let lock = NSLock()
-    var connected: Int { lock.withLock { connections } }
+    private var _requests: [String] = []
+    var requests: [String] { lock.withLock { _requests } }
 
-    init(records: [Data]) {
-        path = "/tmp/cdp-\(UUID().uuidString.prefix(8)).sock"
-        unlink(path)
-        fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        var address = sockaddr_un()
-        address.sun_family = sa_family_t(AF_UNIX)
-        let bytes = Array(path.utf8)
-        withUnsafeMutableBytes(of: &address.sun_path) { raw in raw.copyBytes(from: bytes); raw[bytes.count] = 0 }
-        _ = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
+    init(envelopes: [Data]) {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        self.fd = fd
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        address.sin_port = 0
+        _ = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
         listen(fd, 4)
-        let fd = fd
+        var bound = sockaddr_in()
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &bound) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) } }
+        port = UInt16(bigEndian: bound.sin_port)
         Thread { [self] in
             while true {
                 let client = accept(fd, nil, nil)
                 guard client >= 0 else { return }
-                lock.withLock { connections += 1 }
-                for record in records { record.withUnsafeBytes { _ = write(client, $0.baseAddress, $0.count) } }
-                // Held open, as a live stream is, until the page lets go.
+                var head = Data()
                 var byte: UInt8 = 0
+                while !head.suffix(4).elementsEqual([13, 10, 13, 10]), read(client, &byte, 1) > 0 { head.append(byte) }
+                let text = String(decoding: head, as: UTF8.self)
+                lock.withLock { _requests.append(text.components(separatedBy: "\r\n").first ?? "") }
+                let key = text.components(separatedBy: "\r\n").first { $0.lowercased().hasPrefix("sec-websocket-key:") }?
+                    .split(separator: ":", maxSplits: 1).last?.trimmingCharacters(in: .whitespaces) ?? ""
+                let accept = Data(Insecure.SHA1.hash(data: Data((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8))).base64EncodedString()
+                let reply = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: \(accept)\r\n\r\n"
+                _ = reply.withCString { write(client, $0, strlen($0)) }
+                for envelope in envelopes {
+                    var message = Data([0x82])
+                    if envelope.count < 126 { message.append(UInt8(envelope.count)) } else {
+                        message.append(126); message.append(UInt8(envelope.count >> 8)); message.append(UInt8(envelope.count & 0xff))
+                    }
+                    message.append(envelope)
+                    message.withUnsafeBytes { _ = write(client, $0.baseAddress, $0.count) }
+                }
+                // Held open, as a live stream is, until the page lets go.
                 while read(client, &byte, 1) > 0 {}
                 close(client)
             }
         }.start()
     }
 
-    func stop() { close(fd); unlink(path) }
+    func stop() { shutdown(fd, SHUT_RDWR); close(fd) }
 
-    /// A Synara device-frame envelope with a length prefix.
-    static func record(sequence: UInt32, keyframe: Bool, config: Bool, payload: [UInt8]) -> Data {
+    /// A Synara device-frame envelope.
+    static func envelope(sequence: UInt32, keyframe: Bool, config: Bool, payload: [UInt8]) -> Data {
         var envelope = Data([0x46, 0x53, 1, (keyframe ? 1 : 0) | (config ? 2 : 0)])
         withUnsafeBytes(of: sequence.littleEndian) { envelope.append(contentsOf: $0) }
         withUnsafeBytes(of: Double(1).bitPattern.littleEndian) { envelope.append(contentsOf: $0) }
         envelope.append(UInt8(udid.utf8.count)); envelope.append(contentsOf: Array(udid.utf8)); envelope.append(contentsOf: payload)
-        var record = Data()
-        withUnsafeBytes(of: UInt32(envelope.count).littleEndian) { record.append(contentsOf: $0) }
-        record.append(envelope)
-        return record
+        return envelope
     }
 }
 
 /// The built page, loaded in WebKit through the model: it boots, reads the owner's state through the
-/// app, draws Synara's panel for it, and opens the attached device's frame stream through the
-/// page's own scheme, which the app answers from the device's socket.
-@MainActor @Test func theBuiltPageDrawsSynarasPanelAndStreamsThroughTheApp() async throws {
+/// app, draws Synara's panel for it, and opens Synara's frame socket for the attached device on the
+/// loopback origin, with the token, that the app hands it: a `cascade-chat://` page may.
+@MainActor @Test func theBuiltPageDrawsSynarasPanelAndOpensItsFrameSocket() async throws {
     ChatPageAssets.useBuiltPage()
-    let server = FrameSocketServer(records: [
-        FrameSocketServer.record(sequence: 1, keyframe: false, config: true, payload: [0, 0, 0, 1, 0x67, 0x42]),
-        FrameSocketServer.record(sequence: 2, keyframe: true, config: false, payload: [0, 0, 0, 1, 0x65, 0x88]),
+    let server = FrameSocketServer(envelopes: [
+        FrameSocketServer.envelope(sequence: 1, keyframe: false, config: true, payload: [0, 0, 0, 1, 0x67, 0x42]),
+        FrameSocketServer.envelope(sequence: 2, keyframe: true, config: false, payload: [0, 0, 0, 1, 0x65, 0x88]),
     ])
     defer { server.stop() }
     let backend = DeviceBackendFixture()
-    backend.socketPath = server.path
+    backend.socketOrigin = "ws://127.0.0.1:\(server.port)"
     backend.answers["device.getThreadState"] = DeviceSpelling.synara(backendState(version: 1))
     backend.answers["device.list"] = ["devices": [device], "availability": ["kind": "available"]]
     let model = DevicePageModel(owner: owner, backend: backend)
@@ -306,8 +298,8 @@ private final class FrameSocketServer: @unchecked Sendable {
     _ = try? await view.evaluateJavaScript(
         "Object.defineProperty(document, 'visibilityState', { get: () => 'visible' });"
             + "document.dispatchEvent(new Event('visibilitychange')); 0")
-    await eventually("the frame stream is opened through the app") { backend.calls.contains("frames \(udid)") }
-    await eventually("and reaches the device's socket") { server.connected >= 1 }
+    await eventually("the frame socket is opened") { !server.requests.isEmpty }
+    #expect(server.requests.first == "GET /ws/device-frames?token=t0k&udid=\(udid) HTTP/1.1", "\(server.requests)")
     #expect(model.failure == nil, "\(model.failure ?? "")")
     let decodes = try? await view.evaluateJavaScript("window.isSecureContext && typeof VideoDecoder === 'function'") as? Bool
     #expect(decodes == true, "the page's origin may decode video (WebCodecs needs a secure context)")

@@ -1,4 +1,4 @@
-//! The Simulator pane's routes, its frame socket, and the device tools through `POST /mcp`, on the
+//! The Simulator pane's routes, Synara's frame socket, and the device tools through `POST /mcp`, on the
 //! real router with the fake backend behind the manager. Synara's counterpart is
 //! `wsDeviceHandlers.test.ts`.
 
@@ -12,7 +12,7 @@ use axum::{
 use base64::Engine;
 use cascade_chat::{contracts::base::ThreadId, AgentGateway};
 use serde_json::{json, Value};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tower::ServiceExt;
 
 use super::fake::{FakeCall, FakeDeviceBackend, DEVICE_A, DEVICE_B};
@@ -125,15 +125,6 @@ async fn the_panel_reads_its_state_and_drives_the_device_through_synaras_rpc() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert!(matches!(app.backend.last_call(), Some(FakeCall::Swipe { gesture, .. }) if gesture.duration_ms == 250 && gesture.edge.is_none()));
-    // A drag by hand: each step as it happens, and a phase it does not know is refused.
-    for (phase, y) in [("down", 600), ("move", 400), ("up", 200)] {
-        let (status, _) = post(&app.router, "/api/device/touch", json!({ "udid": DEVICE_A, "phase": phase, "x": 200, "y": y })).await;
-        assert_eq!(status, StatusCode::OK);
-    }
-    assert_eq!(app.backend.last_call(), Some(FakeCall::Touch { udid: DEVICE_A.into(), phase: DeviceTouchPhase::Up, x: 200.0, y: 200.0 }));
-    assert_eq!(app.backend.count("touch"), 3);
-    let (status, _) = post(&app.router, "/api/device/touch", json!({ "udid": DEVICE_A, "phase": "hover", "x": 1, "y": 1 })).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
     rpc(&app.router, "device.typeText", json!({ "udid": DEVICE_A, "text": "hi" })).await;
     assert_eq!(app.backend.last_call(), Some(FakeCall::TypeText { udid: DEVICE_A.into(), text: "hi".into() }));
     let (status, _) =
@@ -182,49 +173,125 @@ async fn the_panel_reads_its_state_and_drives_the_device_through_synaras_rpc() {
     assert!(versions.windows(2).all(|pair| pair[0] <= pair[1]), "{versions:?}");
 }
 
+/// The router on a loopback port, as the backend serves the page's frame socket.
+async fn listen(app: &App) -> u16 {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let router = app.router.clone();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    app.state.device.frames().set_port(port);
+    port
+}
+
+type FrameClient = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn open_frames(origin: &str, udid: &str, token: &str) -> Result<FrameClient, tokio_tungstenite::tungstenite::Error> {
+    let url = format!("{origin}/ws/device-frames?udid={udid}&token={token}");
+    tokio_tungstenite::connect_async(url).await.map(|(socket, _)| socket)
+}
+
+/// The next frame envelope off the socket; text messages before it are kept in `texts`.
+async fn next_envelope(socket: &mut FrameClient, texts: &mut Vec<Value>) -> Vec<u8> {
+    use futures_util::StreamExt;
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(5), socket.next()).await.unwrap().unwrap().unwrap();
+        match message {
+            WsMessage::Binary(bytes) => return bytes.to_vec(),
+            WsMessage::Text(text) => texts.push(serde_json::from_str(text.as_str()).unwrap()),
+            _ => {}
+        }
+    }
+}
+
+async fn send_text(socket: &mut FrameClient, text: &str) {
+    use futures_util::SinkExt;
+    socket.send(WsMessage::Text(text.to_owned().into())).await.unwrap();
+}
+
 #[tokio::test]
-async fn the_frame_socket_streams_records_to_every_viewer_and_answers_a_resync() {
+async fn synaras_frame_socket_streams_to_every_viewer_admitted_by_the_launch_token() {
     let app = app_with(None);
     app.backend.boot(DEVICE_A).await.unwrap();
+    listen(&app).await;
 
-    let (status, body) = post(&app.router, "/api/device/frames", json!({ "owner": OWNER, "udid": DEVICE_A })).await;
-    assert_eq!(status, StatusCode::OK);
-    let path = body["socketPath"].as_str().unwrap().to_owned();
-    let (_, again) = post(&app.router, "/api/device/frames", json!({ "owner": OWNER, "udid": DEVICE_A })).await;
-    assert_eq!(again["socketPath"], path.as_str(), "one socket per device");
+    let (status, body) = post(&app.router, "/api/device/frames", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let origin = body["origin"].as_str().unwrap().to_owned();
+    let token = body["token"].as_str().unwrap().to_owned();
+    assert!(origin.starts_with("ws://127.0.0.1:"), "{origin}");
+    assert!(open_frames(&origin, DEVICE_A, "not-the-token").await.is_err(), "a socket without the launch's token is refused");
+    assert!(open_frames(&origin, DEVICE_A, "").await.is_err());
 
     // A viewer is a subscriber: connecting starts the stream.
-    let mut viewer = tokio::net::UnixStream::connect(&path).await.unwrap();
+    let mut viewer = open_frames(&origin, DEVICE_A, &token).await.unwrap();
     until("the stream", || app.backend.has_stream(DEVICE_A)).await;
     app.backend.emit_frame(DEVICE_A, false, true).unwrap();
     app.backend.emit_frame(DEVICE_A, true, false).unwrap();
 
-    let config = tokio::time::timeout(Duration::from_secs(5), read_record(&mut viewer)).await.unwrap();
+    let mut texts = Vec::new();
+    let config = next_envelope(&mut viewer, &mut texts).await;
     let (header, _) = decode_device_frame(&config).unwrap();
     assert_eq!(header.device_id, DEVICE_A);
     assert!(header.codec_config);
-    let keyframe = tokio::time::timeout(Duration::from_secs(5), read_record(&mut viewer)).await.unwrap();
+    let keyframe = next_envelope(&mut viewer, &mut texts).await;
     assert!(decode_device_frame(&keyframe).unwrap().0.keyframe);
+    assert!(texts.iter().all(|text| text["type"] == "device.frame.geometry"), "{texts:?}");
 
     // A late viewer is primed with the cached codec config and keyframe.
-    let mut late = tokio::net::UnixStream::connect(&path).await.unwrap();
-    let primed = tokio::time::timeout(Duration::from_secs(5), read_record(&mut late)).await.unwrap();
-    assert!(decode_device_frame(&primed).unwrap().0.codec_config);
-    let primed = tokio::time::timeout(Duration::from_secs(5), read_record(&mut late)).await.unwrap();
-    assert!(decode_device_frame(&primed).unwrap().0.keyframe);
+    let mut late = open_frames(&origin, DEVICE_A, &token).await.unwrap();
+    assert!(decode_device_frame(&next_envelope(&mut late, &mut texts).await).unwrap().0.codec_config);
+    assert!(decode_device_frame(&next_envelope(&mut late, &mut texts).await).unwrap().0.keyframe);
 
-    // A resync rebuilds the stream for a fresh keyframe.
+    // A resync rebuilds the stream for a fresh keyframe; a message it does not know changes nothing.
+    send_text(&mut viewer, r#"{"type":"something-else"}"#).await;
     let attaches = app.backend.count("attachStream");
-    viewer.write_all(b"{\"type\":\"device.frame.resync\"}\n").await.unwrap();
+    send_text(&mut viewer, r#"{"type":"device.frame.resync"}"#).await;
     until("the rebuilt stream", || app.backend.count("attachStream") > attaches && app.backend.has_stream(DEVICE_A)).await;
 
     // The last viewer leaving stops the encode.
     drop(viewer);
     drop(late);
     until("the stream to stop", || !app.backend.has_stream(DEVICE_A)).await;
+}
 
-    crate::stop_devices(&app.state).await;
-    assert!(!std::path::Path::new(&path).exists());
+#[tokio::test]
+async fn a_drag_on_the_frame_socket_reaches_the_device_in_order_and_a_viewer_that_leaves_lets_go() {
+    let app = app_with(None);
+    app.backend.boot(DEVICE_A).await.unwrap();
+    listen(&app).await;
+    let (_, body) = post(&app.router, "/api/device/frames", json!({})).await;
+    let (origin, token) = (body["origin"].as_str().unwrap().to_owned(), body["token"].as_str().unwrap().to_owned());
+    let mut viewer = open_frames(&origin, DEVICE_A, &token).await.unwrap();
+
+    for (phase, y) in [("down", 600), ("move", 400), ("up", 200)] {
+        send_text(&mut viewer, &json!({ "type": "device.frame.touch", "phase": phase, "x": 200, "y": y }).to_string()).await;
+    }
+    send_text(&mut viewer, r#"{"type":"device.frame.touch","phase":"hover","x":1,"y":1}"#).await;
+    until("the drag", || app.backend.count("touch") == 3).await;
+    let touches: Vec<FakeCall> = app.backend.calls().into_iter().filter(|call| matches!(call, FakeCall::Touch { .. })).collect();
+    assert_eq!(
+        touches,
+        [("down", 600.0), ("move", 400.0), ("up", 200.0)]
+            .map(|(phase, y)| FakeCall::Touch {
+                udid: DEVICE_A.into(),
+                phase: match phase { "down" => DeviceTouchPhase::Down, "move" => DeviceTouchPhase::Move, _ => DeviceTouchPhase::Up },
+                x: 200.0,
+                y,
+            })
+            .to_vec()
+    );
+
+    // A finger still down when its socket closes is lifted.
+    send_text(&mut viewer, r#"{"type":"device.frame.touch","phase":"down","x":10,"y":10}"#).await;
+    until("the press", || app.backend.count("touch") == 4).await;
+    drop(viewer);
+    until("the release", || app.backend.count("touch") == 5).await;
+    assert_eq!(
+        app.backend.calls_of("touch").last(),
+        Some(&FakeCall::Touch { udid: DEVICE_A.into(), phase: DeviceTouchPhase::Up, x: 10.0, y: 10.0 })
+    );
 }
 
 #[tokio::test]
@@ -240,15 +307,6 @@ async fn off_a_mac_the_pane_is_told_the_platform_rather_than_an_error() {
     let (status, body) = rpc(&router, "device.list", json!({})).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body["error"].as_str().unwrap().contains("requires macOS"));
-}
-
-/// One record off a frame socket, its length prefix stripped.
-async fn read_record(viewer: &mut tokio::net::UnixStream) -> Vec<u8> {
-    let mut length = [0u8; 4];
-    viewer.read_exact(&mut length).await.unwrap();
-    let mut record = vec![0u8; u32::from_le_bytes(length) as usize];
-    viewer.read_exact(&mut record).await.unwrap();
-    record
 }
 
 // ── Through the gateway ────────────────────────────────────────────────
@@ -343,38 +401,6 @@ async fn a_chat_is_offered_the_device_tools_and_drives_its_own_owner() {
 }
 
 // ── Review fixes ───────────────────────────────────────────────────────
-
-#[tokio::test]
-async fn drops_a_viewer_that_sends_more_than_a_resync_line_without_a_newline() {
-    let app = app_with(None);
-    app.backend.boot(DEVICE_A).await.unwrap();
-    let (_, body) = post(&app.router, "/api/device/frames", json!({ "owner": OWNER, "udid": DEVICE_A })).await;
-    let mut viewer = tokio::net::UnixStream::connect(body["socketPath"].as_str().unwrap()).await.unwrap();
-
-    viewer.write_all(&[b'x'; 4096]).await.unwrap();
-
-    // The backend closes the connection instead of buffering the line without end.
-    let mut rest = Vec::new();
-    let read = tokio::time::timeout(Duration::from_secs(3), viewer.read_to_end(&mut rest)).await;
-    assert!(read.is_ok(), "the connection was kept open");
-}
-
-#[tokio::test]
-async fn makes_the_socket_folder_again_when_the_temporary_folder_was_cleaned() {
-    let app = app_with(None);
-    app.backend.boot(DEVICE_A).await.unwrap();
-    let (_, body) = post(&app.router, "/api/device/frames", json!({ "owner": OWNER, "udid": DEVICE_A })).await;
-    let first = std::path::PathBuf::from(body["socketPath"].as_str().unwrap());
-    std::fs::remove_dir_all(first.parent().unwrap()).unwrap();
-
-    let (status, body) = post(&app.router, "/api/device/frames", json!({ "owner": OWNER, "udid": DEVICE_B })).await;
-
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let second = body["socketPath"].as_str().unwrap().to_owned();
-    tokio::net::UnixStream::connect(&second).await.unwrap();
-    let (_, again) = post(&app.router, "/api/device/frames", json!({ "owner": OWNER, "udid": DEVICE_A })).await;
-    tokio::net::UnixStream::connect(again["socketPath"].as_str().unwrap()).await.unwrap();
-}
 
 #[tokio::test(start_paused = true)]
 async fn a_deleted_chat_releases_the_device_its_own_owner_held() {

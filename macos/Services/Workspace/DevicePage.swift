@@ -1,18 +1,23 @@
 import AppKit
-import Darwin
 import Foundation
 import WebKit
 import os
 
-/// What the Simulator page reaches the backend for: Synara's device RPC, the live touch lane, and
-/// the frame socket of a device.
+/// What the Simulator page reaches the backend for: Synara's device RPC, and where Synara's frame
+/// socket is. The page opens that socket itself (`/ws/device-frames`), as Synara's does.
 protocol DevicePageBackend: Sendable {
     /// Synara's `device.*` method with Synara's input; Synara's result.
     func rpc(_ method: String, params: JSONValue) async throws -> JSONValue
-    /// One step of a drag, `{udid, phase, x, y}`.
-    func touch(_ params: JSONValue) async throws
-    /// The Unix socket that streams `udid`'s frames.
-    func framesSocket(udid: String) async throws -> String
+    /// The frame socket's origin (`ws://127.0.0.1:<port>`) and the token that admits one.
+    func frameSocket() async throws -> DeviceFrameSocket
+}
+
+/// Where the page opens Synara's frame socket, as its context carries it (`frameSocket`).
+struct DeviceFrameSocket: Equatable, Sendable {
+    let origin: String
+    let token: String
+
+    var json: JSONValue { ["origin": .string(origin), "token": .string(token)] }
 }
 
 struct APIDevicePageBackend: DevicePageBackend {
@@ -32,15 +37,10 @@ struct APIDevicePageBackend: DevicePageBackend {
         try await post(Routes.DEVICE_RPC, ["method": .string(method), "params": params])
     }
 
-    func touch(_ params: JSONValue) async throws {
-        _ = try await post(Routes.DEVICE_TOUCH, params)
-    }
-
-    func framesSocket(udid: String) async throws -> String {
-        guard let path = try await post(Routes.DEVICE_FRAMES, ["udid": .string(udid)])["socketPath"]?.string else {
-            throw BackendError.incompatible
-        }
-        return path
+    func frameSocket() async throws -> DeviceFrameSocket {
+        let reply = try await post(Routes.DEVICE_FRAMES, [:])
+        guard let origin = reply["origin"]?.string, let token = reply["token"]?.string else { throw BackendError.incompatible }
+        return DeviceFrameSocket(origin: origin, token: token)
     }
 }
 
@@ -78,199 +78,22 @@ enum DeviceSpelling {
     }
 }
 
-/// One frame stream the page reads: the device's frame socket, its bytes handed on as they come.
-/// It reads on a thread of its own, since a socket read blocks; after `stop` it hands on nothing.
-final class DeviceFrameRelay: @unchecked Sendable {
-    static let resyncLine = Data("{\"type\":\"device.frame.resync\"}\n".utf8)
-
-    private let path: String
-    private let received: @MainActor @Sendable (Data) -> Void
-    private let ended: @MainActor @Sendable (String?) -> Void
-    private let lock = NSLock()
-    private var fd: Int32 = -1
-    private var stopped = false
-    /// A keyframe asked for before the socket was connected, sent once it is.
-    private var resyncWanted = false
-
-    init(path: String, received: @escaping @MainActor @Sendable (Data) -> Void, ended: @escaping @MainActor @Sendable (String?) -> Void) {
-        self.path = path; self.received = received; self.ended = ended
-    }
-
-    func start() {
-        let thread = Thread { [self] in run() }
-        thread.name = "cascade.device-frames"
-        thread.qualityOfService = .userInteractive
-        thread.start()
-    }
-
-    func stop() {
-        lock.lock(); defer { lock.unlock() }
-        stopped = true
-        if fd >= 0 { Darwin.shutdown(fd, SHUT_RDWR) }
-    }
-
-    /// Asks the backend to rebuild the stream from a fresh keyframe, without waiting: a backend
-    /// that stopped reading costs a lost ask, never a blocked main thread.
-    func requestKeyframe() {
-        lock.lock(); defer { lock.unlock() }
-        guard !stopped else { return }
-        guard fd >= 0 else { resyncWanted = true; return }
-        Self.send(resyncTo: fd)
-    }
-
-    private static func send(resyncTo socket: Int32) {
-        resyncLine.withUnsafeBytes { _ = Darwin.send(socket, $0.baseAddress, $0.count, MSG_DONTWAIT) }
-    }
-
-    /// On the main queue, in the order handed: unlike tasks, a dispatch queue keeps its order, and
-    /// a chunk out of order would break the stream's record framing.
-    private static func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
-        DispatchQueue.main.async { MainActor.assumeIsolated(work) }
-    }
-
-    private func run() {
-        let socket = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-        guard socket >= 0 else { return finish(String(cString: strerror(errno))) }
-        var on: Int32 = 1
-        setsockopt(socket, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
-        var address = sockaddr_un()
-        address.sun_family = sa_family_t(AF_UNIX)
-        let bytes = Array(path.utf8)
-        guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else {
-            Darwin.close(socket); return finish(String(localized: "The frame socket's path is too long."))
-        }
-        withUnsafeMutableBytes(of: &address.sun_path) { raw in
-            raw.copyBytes(from: bytes); raw[bytes.count] = 0
-        }
-        let connected = withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.connect(socket, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-            }
-        }
-        guard connected == 0 else {
-            let message = String(cString: strerror(errno))
-            Darwin.close(socket); return finish(message)
-        }
-        lock.lock()
-        if stopped { lock.unlock(); Darwin.close(socket); return }
-        fd = socket
-        if resyncWanted { resyncWanted = false; Self.send(resyncTo: socket) }
-        lock.unlock()
-
-        var buffer = [UInt8](repeating: 0, count: 256 * 1024)
-        var failure: String?
-        while true {
-            let count = buffer.withUnsafeMutableBytes { Darwin.read(socket, $0.baseAddress, $0.count) }
-            if count == 0 { break }
-            if count < 0 {
-                if errno == EINTR { continue }
-                failure = String(cString: strerror(errno)); break
-            }
-            lock.lock(); let gone = stopped; lock.unlock()
-            if gone { break }
-            let chunk = Data(buffer[0..<count]), received = received
-            Self.onMain { received(chunk) }
-        }
-        lock.lock()
-        fd = -1
-        lock.unlock()
-        Darwin.close(socket)
-        finish(failure)
-    }
-
-    private func finish(_ message: String?) {
-        lock.lock(); let wasStopped = stopped; lock.unlock()
-        guard !wasStopped else { return }
-        let ended = ended
-        Self.onMain { ended(message) }
-    }
-}
-
-/// Serves the Simulator page (`Resources/ChatPage/DevicePage.*`, built from `macos/web/chat`) and
-/// its frame streams on `cascade-chat://page/`: a `device-frames/<udid>?stream=<id>` request is
-/// answered with the device's frame socket as it reads, length-prefixed records and all, for as
-/// long as the socket and the request last. The page's origin is the same, so no network and no
-/// cross-origin rule is involved.
+/// Serves the Simulator page (`Resources/ChatPage/DevicePage.*`, built from `macos/web/chat`) on
+/// `cascade-chat://page/`. Its video is not served here: the page opens Synara's frame socket on
+/// the backend's loopback port, as Synara's page opens it on its server.
 @MainActor final class DevicePageAssets: NSObject, WKURLSchemeHandler {
     nonisolated static let pageURL = URL(string: "\(ChatPageAssets.scheme)://page/DevicePage.html")!
-    /// Set by the model: where a stream's socket is asked for.
-    var backend: (any DevicePageBackend)?
-    /// The streams WebKit has not stopped, by task, with the page's id for each.
-    private var streams: [ObjectIdentifier: (id: String, relay: DeviceFrameRelay?)] = [:]
-    /// Made a relay for tests, rather than a socket.
-    var makeRelay: (String, @escaping @MainActor @Sendable (Data) -> Void, @escaping @MainActor @Sendable (String?) -> Void) -> DeviceFrameRelay = {
-        DeviceFrameRelay(path: $0, received: $1, ended: $2)
-    }
-
-    /// The device and stream a frames URL names: `cascade-chat://page/device-frames/<udid>?stream=<id>`,
-    /// the udid as the backend takes one and the id letters, digits and `-`.
-    nonisolated static func frames(for url: URL) -> (udid: String, stream: String)? {
-        let prefix = "/device-frames/"
-        let path = url.path(percentEncoded: true)
-        guard url.scheme == ChatPageAssets.scheme, url.host == "page", path.hasPrefix(prefix),
-              let udid = String(path.dropFirst(prefix.count)).removingPercentEncoding,
-              !udid.isEmpty, udid.count <= 128,
-              udid.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || ".:_-".contains($0)) }),
-              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
-              let stream = items.first(where: { $0.name == "stream" })?.value,
-              !stream.isEmpty, stream.count <= 128,
-              stream.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") })
-        else { return nil }
-        return (udid, stream)
-    }
 
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
-        guard let url = task.request.url else { task.didFailWithError(URLError(.badURL)); return }
-        if let (data, type) = ChatPageAssets.data(for: url) {
-            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
-                                           headerFields: ["Content-Type": "\(type); charset=utf-8", "Cache-Control": "no-store"])!
-            task.didReceive(response); task.didReceive(data); task.didFinish()
-            return
-        }
-        guard let (udid, stream) = Self.frames(for: url), let backend else {
+        guard let url = task.request.url, let (data, type) = ChatPageAssets.data(for: url) else {
             task.didFailWithError(URLError(.fileDoesNotExist)); return
         }
-        let key = ObjectIdentifier(task)
-        streams[key] = (stream, nil)
-        Task { [weak self] in
-            let path: String
-            do { path = try await backend.framesSocket(udid: udid) } catch {
-                guard let self, streams.removeValue(forKey: key) != nil else { return }
-                task.didFailWithError(error); return
-            }
-            // A task WebKit stopped meanwhile must not be answered.
-            guard let self, streams[key] != nil else { return }
-            task.didReceive(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
-                                            headerFields: ["Content-Type": "application/octet-stream", "Cache-Control": "no-store"])!)
-            let relay = makeRelay(path, { [weak self] chunk in
-                guard self?.streams[key] != nil else { return }
-                task.didReceive(chunk)
-            }, { [weak self] failure in
-                guard let self, streams.removeValue(forKey: key) != nil else { return }
-                if let failure { task.didFailWithError(NSError(domain: "DeviceFrames", code: 1, userInfo: [NSLocalizedDescriptionKey: failure])) }
-                else { task.didFinish() }
-            })
-            streams[key] = (stream, relay)
-            relay.start()
-        }
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                       headerFields: ["Content-Type": "\(type); charset=utf-8", "Cache-Control": "no-store"])!
+        task.didReceive(response); task.didReceive(data); task.didFinish()
     }
 
-    func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {
-        streams.removeValue(forKey: ObjectIdentifier(task))?.relay?.stop()
-    }
-
-    /// The page asks a keyframe of the stream it opened as `stream`.
-    func requestKeyframe(stream: String) {
-        for entry in streams.values where entry.id == stream { entry.relay?.requestKeyframe() }
-    }
-
-    /// Ends every stream, for a page that goes.
-    func stopAll() {
-        for entry in streams.values { entry.relay?.stop() }
-        streams.removeAll()
-    }
-
-    var openStreams: Int { streams.count }
+    func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {}
 }
 
 /// What the page asks of the app beyond requests.
@@ -282,8 +105,9 @@ enum DevicePageEvent: Equatable {
 /// A session's Simulator tab: Synara's own device panel in a page (`macos/web/chat`, the device
 /// entry), keyed by the session's worktree, the owner the backend's device layer keys its pane by.
 /// It owns its web view; a view only attaches it. The page asks Synara's device RPC through the
-/// app, which forwards it to the backend as is, reads its frames from the backend's socket through
-/// the page's own scheme, and is pushed the owner's state as the backend reports it. Retired is
+/// app, which forwards it to the backend as is, opens Synara's frame socket on the backend's
+/// loopback port itself, with the origin and token the app gives it in its context, and is pushed
+/// the owner's state as the backend reports it. Retired is
 /// terminal: a retired model sends nothing and answers nothing.
 @MainActor @Observable final class DevicePageModel {
     /// The session's worktree, as the backend keys it.
@@ -315,7 +139,6 @@ enum DevicePageEvent: Equatable {
         self.owner = deviceOwner(owner)
         self.backend = backend
         assets = DevicePageAssets()
-        assets.backend = backend
         if let output {
             self.output = output
         } else {
@@ -340,6 +163,7 @@ enum DevicePageEvent: Equatable {
             "locale": .string(Locale.current.identifier(.bcp47)), "visible": .bool(visible),
         ]
         if let surface = appearance.surface { context["surface"] = .string(surface) }
+        if let frameSocket { context["frameSocket"] = frameSocket.json }
         return .object(context)
     }
 
@@ -371,16 +195,11 @@ enum DevicePageEvent: Equatable {
     }
 
     private static let inputMethods: Set<String> = [
-        "device.frames.touch", "device.tap", "device.swipe", "device.typeText", "device.keyEvent", "device.pressButton",
+        "device.tap", "device.swipe", "device.typeText", "device.keyEvent", "device.pressButton",
     ]
     @ObservationIgnored private var lastInput: Task<Void, Never>?
 
     private func request(id: String, method: String, params: JSONValue) {
-        if method == "device.frames.resync" {
-            if let stream = params["stream"]?.string { assets.requestKeyframe(stream: stream) }
-            output(.reply(id: id, ["ok": true, "result": .null]))
-            return
-        }
         guard method.hasPrefix("device.") else {
             output(.reply(id: id, ChatRPCError(message: "Unknown method: \(method)", code: "unavailable").reply))
             return
@@ -394,9 +213,7 @@ enum DevicePageEvent: Equatable {
             await previous?.value
             let reply: JSONValue
             do {
-                let result: JSONValue
-                if method == "device.frames.touch" { try await backend.touch(params); result = .null }
-                else { result = try await backend.rpc(method, params: params) }
+                let result = try await backend.rpc(method, params: params)
                 reply = ["ok": true, "result": result]
             } catch let error as ChatRPCError {
                 reply = error.reply
@@ -417,6 +234,7 @@ enum DevicePageEvent: Equatable {
             ready = true
             failure = nil
             pushContext()
+            askFrameSocket()
         case "openLink":
             guard let text = payload["url"]?.string, let url = URL(string: text),
                   ["http", "https", "mailto"].contains(url.scheme?.lowercased()) else { return }
@@ -446,10 +264,30 @@ enum DevicePageEvent: Equatable {
         output(.push(channel: "device", ["type": "device.thread-state", "state": DeviceSpelling.synara(state)]))
     }
 
+    /// Where the page opens Synara's frame socket; known once the backend has said.
+    @ObservationIgnored private(set) var frameSocket: DeviceFrameSocket?
+    @ObservationIgnored private var askingFrameSocket = false
+
+    /// Asks the backend where its frame socket is, once, and tells the page.
+    private func askFrameSocket() {
+        guard !retired, frameSocket == nil, !askingFrameSocket else { return }
+        askingFrameSocket = true
+        let backend = backend
+        Task { [weak self] in
+            let socket = try? await backend.frameSocket()
+            guard let self, !retired else { return }
+            askingFrameSocket = false
+            guard let socket else { return }
+            frameSocket = socket
+            pushContext()
+        }
+    }
+
     /// Reads the owner's state once, for the device the tab is offered by: the page reads its own
-    /// when it opens, and the events that follow keep both current.
+    /// when it opens, and the events that follow keep both current. Asks where the frame socket is.
     func load() {
         guard !retired else { return }
+        askFrameSocket()
         let backend = backend, owner = owner
         Task { [weak self] in
             guard let state = try? await backend.rpc("device.getThreadState", params: ["threadId": .string(owner)]),
@@ -501,7 +339,6 @@ enum DevicePageEvent: Equatable {
         for task in requests.values { task.cancel() }
         requests = [:]
         lastInput = nil
-        assets.stopAll()
         appearanceObservation?.invalidate(); appearanceObservation = nil
         onEvent = { _ in }
         output = { _ in }

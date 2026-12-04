@@ -19,7 +19,7 @@ use cascade_chat::{
 use super::{
     backend::DeviceBackend,
     boot_ownership::{process_is_alive, BootOwnershipStore},
-    frames::FrameSockets,
+    frames::FrameSocket,
     ios_simulator::{IosSimulatorBackend, IosSimulatorOptions},
     manager::{AgentTurn, DeviceEvent, DeviceManager, DeviceManagerOptions},
     tools::{chat_holder, terminal_holder},
@@ -35,7 +35,7 @@ use crate::{
 #[derive(Default)]
 pub struct Devices {
     manager: OnceLock<DeviceManager>,
-    sockets: FrameSockets,
+    frames: FrameSocket,
     /// Where `device_screenshot` saves proof images: `<data>/device/proof`.
     proofs: OnceLock<PathBuf>,
     /// The owner each chat's tool calls acted for, by thread id, so a deleted chat's owner can be
@@ -57,8 +57,9 @@ impl Devices {
         self.manager.get().filter(|manager| manager.supported())
     }
 
-    pub fn sockets(&self) -> &FrameSockets {
-        &self.sockets
+    /// Synara's frame socket (`/ws/device-frames`): its token, port and live touches.
+    pub fn frames(&self) -> &FrameSocket {
+        &self.frames
     }
 
     pub fn proofs_dir(&self) -> PathBuf {
@@ -228,11 +229,10 @@ pub fn start(state: &AppState, data_dir: &Path) {
 }
 
 /// App quit: shuts down every simulator Cascade booted, leaves the user's own running, and stops
-/// the helper and the frame sockets. The quit waits for it no longer than `STOP_GRACE`: what is
+/// the helper; the frame sockets end with the manager's transport. The quit waits for it no longer than `STOP_GRACE`: what is
 /// still booted then stays in the boot record, and the next start shuts it down
 /// (`reclaim_orphaned_boots`).
 pub async fn stop(state: &AppState) {
-    state.device.sockets.close();
     if let Some(manager) = state.device.manager() {
         if tokio::time::timeout(STOP_GRACE, manager.dispose()).await.is_err() {
             tracing::warn!("device: simulators still shutting down at quit are left to the next start");

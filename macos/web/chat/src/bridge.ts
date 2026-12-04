@@ -26,17 +26,16 @@
 //   events  ready {} (native then pushes "context"; the panel reads the owner's state itself)
 //           openLink { url }  (the setup checklist's links; http(s) or mailto)
 //           closePanel {}     (DevicePanel's onClosePanel: native closes the Simulator tab)
-//   push    "context"  DeviceContext { threadId, appearance, surface?, locale, visible }
+//   push    "context"  DeviceContext { threadId, appearance, surface?, locale, visible, frameSocket? }
 //           "device"   one Synara DeviceEvent, as its server pushes on `device.event`:
 //                      { type: "device.thread-state", state: ThreadDeviceState } |
 //                      { type: "device.open-pane-requested", threadId, udid, reason }
 //   requests  device.<name> for Synara's DEVICE_WS_METHODS (list, boot, shutdown, attach, detach,
 //                      getThreadState, tap, swipe, typeText, keyEvent, pressButton,
 //                      screenshot, startRecording, stopRecording, describeUi): Synara's input as params, its result as the reply;
-//             device.frames.resync { stream }                 reply null
-//             device.frames.touch { udid, phase, x, y }       reply null
-//   frames    fetch("cascade-chat://page/device-frames/<udid>?stream=<id>"): a body of u32-LE length
-//             prefixed device-frame envelopes; its end is the socket closing, aborting it closes it.
+//   frames    Synara's own frame socket, opened by its vendored `lib/deviceFrameSource.ts`:
+//             ws://127.0.0.1:<port>/ws/device-frames?udid=<udid>&token=<token>, the origin and token
+//             from the context; video, resyncs and live touches go over it as in Synara.
 //
 // RPC methods: Synara's WebSocket method names and contract shapes, plus attachments.save;
 // the list the app serves is FORWARDED in shims/web/nativeApi.ts, documented in SYNARA.md.
@@ -72,6 +71,11 @@ export interface DeviceContext {
   locale: string;
   /** The tab is on screen: DevicePanel streams only while visible. */
   visible: boolean;
+  /**
+   * Where Synara's frame socket is (`/ws/device-frames`): the backend's loopback origin, and the
+   * token that admits a socket for this launch. Absent until the app has asked the backend.
+   */
+  frameSocket?: { origin: string; token: string };
 }
 
 export interface ChatContext {

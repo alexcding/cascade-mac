@@ -1,131 +1,170 @@
-//! The pane's frame socket: a Unix socket per device that hands every connected viewer the
-//! device's video, as the helper's own records (`u32` little-endian length, then the frame
-//! envelope, H.264 Annex B inside).
+//! `GET /ws/device-frames?udid=<udid>&token=<token>`: Synara's device frame socket
+//! (`apps/server/src/device/deviceFrameRoute.ts`), which the Simulator tab's page opens with
+//! Synara's own `lib/deviceFrameSource.ts`, on the backend's loopback port.
 //!
-//! Synara's counterpart is the `/ws/device-frames` WebSocket route (`deviceFrameRoute.ts`). The
-//! native pane reads a socket instead: the backend runs in the app's process, and a socket keeps
-//! video off the JSON request path. As in Synara, a viewer is primed with the latest codec config
-//! and keyframe, every viewer counts toward the stream's subscribers, and the one message a viewer
-//! may send is a resync request, a line of `{"type":"device.frame.resync"}`, which rebuilds the
-//! stream so a decoder that lost sync gets a fresh keyframe.
+//! As in Synara: each binary message is one device-frame envelope (H.264 Annex B inside); a viewer
+//! is primed with the latest codec config and keyframe and counts toward the stream's subscribers;
+//! a `device.frame.geometry` text message announces the helper's point bounds when they change; and
+//! the client sends `{"type":"device.frame.resync"}` to have the stream rebuilt from a fresh
+//! keyframe, or a live touch, `{"type":"device.frame.touch", phase, x, y}`, which goes to the device
+//! in order, at most one move waiting per contact (`Touches`, Synara's `DeviceFrameTouches`). A
+//! touch that fails is answered `{"type":"device.frame.touch-error"}`.
+//!
+//! Synara admits the upgrade as it admits its RPC socket, by its auth. Cascade's backend has no
+//! sign-in: a socket is admitted by a token made at launch (`FrameSocket::token`), which the app asks
+//! for and hands the page, so a web page in a browser cannot open one. A local process can ask for the
+//! token as it can call any other route: the backend's loopback port trusts the user's own processes.
 
 use std::{
     collections::HashMap,
-    path::PathBuf,
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex, OnceLock,
+    },
 };
 
-use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    net::{UnixListener, UnixStream},
-    task::JoinHandle,
+use axum::{
+    extract::{
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        Query, State,
+    },
+    http::StatusCode,
+    response::{IntoResponse, Response},
 };
+use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tokio::sync::mpsc;
 
-use super::manager::DeviceManager;
+use super::{backend::DeviceTouchPhase, contracts::DeviceGeometry, manager::DeviceManager};
+use crate::AppState;
 
+/// Synara `DEVICE_FRAME_WS_PATH`.
+pub const WS_PATH: &str = "/ws/device-frames";
 /// Synara `DEVICE_FRAME_RESYNC_MESSAGE`.
 pub const RESYNC_MESSAGE: &str = "device.frame.resync";
-/// A resync request is a few dozen bytes; a longer line is not one.
+/// Synara `DEVICE_FRAME_TOUCH_MESSAGE`.
+pub const TOUCH_MESSAGE: &str = "device.frame.touch";
+/// Client control messages on the frame socket are tiny JSON envelopes.
 const MAX_CLIENT_MESSAGE_BYTES: usize = 1_024;
+/// Mirrors the `DeviceCoordinate` upper bound.
+const MAX_TOUCH_COORDINATE: f64 = 20_000.0;
+/// The helper's length prefix before each envelope; the socket sends the envelope alone.
+const LENGTH_PREFIX_BYTES: usize = 4;
 
-/// The sockets the backend serves, one per device asked for.
-#[derive(Default)]
-pub struct FrameSockets {
-    inner: Mutex<Sockets>,
+/// What a client may send on the frame socket (Synara `DeviceFrameClientMessage`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ClientMessage {
+    Resync,
+    Touch { phase: DeviceTouchPhase, x: f64, y: f64 },
 }
 
-#[derive(Default)]
-struct Sockets {
-    /// `$TMPDIR/cascade-device-pane-<8 hex>/`, made on first use, the user's alone.
-    root: Option<PathBuf>,
-    listeners: HashMap<String, (PathBuf, JoinHandle<()>)>,
-    next: u64,
-    closed: bool,
-}
-
-/// Whether a line a viewer sent is a resync request (Synara `decodeFrameResyncRequest`).
-pub fn is_resync_request(line: &str) -> bool {
-    if line.len() > MAX_CLIENT_MESSAGE_BYTES {
-        return false;
+/// A client message, or `None` for anything unrecognised or out of bounds, which is ignored rather
+/// than treated as a protocol error (Synara `decodeDeviceFrameClientMessage`).
+pub fn decode_client_message(text: &str) -> Option<ClientMessage> {
+    if text.len() > MAX_CLIENT_MESSAGE_BYTES {
+        return None;
     }
-    serde_json::from_str::<serde_json::Value>(line)
-        .ok()
-        .is_some_and(|message| message.get("type").and_then(serde_json::Value::as_str) == Some(RESYNC_MESSAGE))
+    let message: Value = serde_json::from_str(text).ok()?;
+    match message.get("type")?.as_str()? {
+        RESYNC_MESSAGE => Some(ClientMessage::Resync),
+        TOUCH_MESSAGE => {
+            let phase = match message.get("phase")?.as_str()? {
+                "down" => DeviceTouchPhase::Down,
+                "move" => DeviceTouchPhase::Move,
+                "up" => DeviceTouchPhase::Up,
+                _ => return None,
+            };
+            let coordinate = |key: &str| {
+                message.get(key)?.as_f64().filter(|value| value.is_finite() && (0.0..=MAX_TOUCH_COORDINATE).contains(value))
+            };
+            Some(ClientMessage::Touch { phase, x: coordinate("x")?, y: coordinate("y")? })
+        }
+        _ => None,
+    }
 }
 
-impl FrameSockets {
-    /// The socket that streams `udid`, made the first time it is asked for. Sockets are named by a
-    /// number, not the udid: a socket path has to fit in 104 bytes.
-    pub fn socket_for(&self, manager: &DeviceManager, udid: &str) -> std::io::Result<PathBuf> {
-        let mut sockets = self.inner.lock().unwrap();
-        if sockets.closed {
-            return Err(std::io::Error::other("the device manager has stopped"));
+/// `AppState.device`'s frame socket: the token that admits one, the loopback port it is served on,
+/// and the live touches of each device being driven.
+pub struct FrameSocket {
+    token: String,
+    port: OnceLock<u16>,
+    touches: Mutex<HashMap<String, (Arc<Touches>, usize)>>,
+    next_owner: AtomicU64,
+}
+
+impl Default for FrameSocket {
+    fn default() -> Self {
+        Self {
+            token: uuid::Uuid::new_v4().simple().to_string(),
+            port: OnceLock::new(),
+            touches: Mutex::default(),
+            next_owner: AtomicU64::new(1),
         }
-        // `$TMPDIR` is cleaned behind running processes: a folder that is gone takes every socket in
-        // it, so they are all made again in a new one.
-        if sockets.root.as_ref().is_some_and(|root| !root.is_dir()) {
-            sockets.root = None;
-            for (_, (_, task)) in sockets.listeners.drain() {
-                task.abort();
+    }
+}
+
+impl FrameSocket {
+    /// The token a socket must carry, for the app to hand the page.
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
+    /// The loopback port the backend serves on, once it is known.
+    pub fn set_port(&self, port: u16) {
+        let _ = self.port.set(port);
+    }
+
+    /// `ws://127.0.0.1:<port>`, the origin the page opens the socket on.
+    pub fn origin(&self) -> Option<String> {
+        self.port.get().map(|port| format!("ws://127.0.0.1:{port}"))
+    }
+
+    fn admits(&self, token: Option<&str>) -> bool {
+        token.is_some_and(|token| token.len() == self.token.len() && token.bytes().zip(self.token.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0)
+    }
+
+    /// The device's live touches, shared by every socket driving it, and counted.
+    fn join(&self, manager: &DeviceManager, udid: &str) -> Arc<Touches> {
+        let key = udid.to_lowercase();
+        let mut touches = self.touches.lock().unwrap();
+        let entry = touches.entry(key).or_insert_with(|| (Touches::start(manager.clone(), udid.to_owned()), 0));
+        entry.1 += 1;
+        entry.0.clone()
+    }
+
+    fn leave(&self, udid: &str) {
+        let key = udid.to_lowercase();
+        let mut touches = self.touches.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = touches.get_mut(&key) {
+            entry.1 -= 1;
+            if entry.1 == 0 {
+                touches.remove(&key);
             }
         }
-        if let Some((path, task)) = sockets.listeners.get(udid) {
-            if path.exists() && !task.is_finished() {
-                return Ok(path.clone());
-            }
-        }
-        if let Some((path, task)) = sockets.listeners.remove(udid) {
-            task.abort();
-            let _ = std::fs::remove_file(path);
-        }
-        let root = match &sockets.root {
-            Some(root) => root.clone(),
-            None => {
-                let root = make_root()?;
-                sockets.root = Some(root.clone());
-                root
-            }
-        };
-        sockets.next += 1;
-        let path = root.join(format!("{}.sock", sockets.next));
-        let _ = std::fs::remove_file(&path);
-        let listener = UnixListener::bind(&path)?;
-        let task = tokio::spawn(accept(listener, manager.clone(), udid.to_owned()));
-        sockets.listeners.insert(udid.to_owned(), (path.clone(), task));
-        Ok(path)
-    }
-
-    /// Stops listening and removes the sockets; viewers end when the manager's transport closes.
-    pub fn close(&self) {
-        let mut sockets = self.inner.lock().unwrap();
-        sockets.closed = true;
-        for (_, (path, task)) in sockets.listeners.drain() {
-            task.abort();
-            let _ = std::fs::remove_file(path);
-        }
-        if let Some(root) = sockets.root.take() {
-            let _ = std::fs::remove_dir_all(root);
-        }
     }
 }
 
-fn make_root() -> std::io::Result<PathBuf> {
-    use std::os::unix::fs::DirBuilderExt;
-    let suffix: String = uuid::Uuid::new_v4().simple().to_string().chars().take(8).collect();
-    let root = std::env::temp_dir().join(format!("cascade-device-pane-{suffix}"));
-    std::fs::DirBuilder::new().mode(0o700).create(&root)?;
-    Ok(root)
+#[derive(Deserialize)]
+pub struct FrameQuery {
+    udid: Option<String>,
+    token: Option<String>,
 }
 
-async fn accept(listener: UnixListener, manager: DeviceManager, udid: String) {
-    loop {
-        let Ok((stream, _)) = listener.accept().await else { return };
-        tokio::spawn(serve_viewer(stream, manager.clone(), udid.clone()));
+pub async fn route(State(state): State<AppState>, Query(query): Query<FrameQuery>, upgrade: WebSocketUpgrade) -> Response {
+    let Some(manager) = state.device.supported().cloned() else {
+        return (StatusCode::NOT_FOUND, "Device streaming is unavailable").into_response();
+    };
+    let Some(udid) = query.udid.map(|udid| udid.trim().to_owned()).filter(|udid| !udid.is_empty()) else {
+        return (StatusCode::BAD_REQUEST, "Missing udid").into_response();
+    };
+    if !state.device.frames().admits(query.token.as_deref()) {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
     }
+    upgrade.max_message_size(MAX_CLIENT_MESSAGE_BYTES).on_upgrade(move |socket| serve(socket, state, manager, udid))
 }
 
-/// One viewer: subscribed for as long as it stays connected.
-pub async fn serve_viewer(stream: UnixStream, manager: DeviceManager, udid: String) {
+async fn serve(socket: WebSocket, state: AppState, manager: DeviceManager, udid: String) {
     let subscription = manager.subscribe_frames(&udid).await;
     let id = subscription.id();
     // An idle screen emits no frames, so a viewer joining a running stream with no keyframe cached
@@ -136,40 +175,289 @@ pub async fn serve_viewer(stream: UnixStream, manager: DeviceManager, udid: Stri
             let _ = manager.request_keyframe(&udid).await;
         });
     }
-    let (read, mut write) = stream.into_split();
-    let requests = async {
-        let mut reader = BufReader::new(read);
-        let mut line = Vec::new();
+    let frames = state.device.frames();
+    let touches = frames.join(&manager, &udid);
+    let owner = frames.next_owner.fetch_add(1, Ordering::Relaxed);
+    let open = Arc::new(AtomicBool::new(true));
+    // However the socket ends, closed, cancelled or panicking: its finger is lifted, and the device's
+    // touch lane is let go only once that has run, so a socket that comes right after shares the lane
+    // and its press is never lifted by this one's release.
+    let _visit = Visit { state: state.clone(), udid: udid.clone(), owner, open: open.clone(), touches: touches.clone() };
+    let (mut sink, mut stream) = socket.split();
+    // Touch errors come back from the touch lane; the writer is the one place that sends.
+    let (errors, mut touch_errors) = mpsc::unbounded_channel::<()>();
+    let writer = async {
+        let mut last_geometry: Option<DeviceGeometry> = None;
         loop {
-            line.clear();
-            // Read at most one message past the cap, so a client that never sends a newline cannot
-            // make the backend buffer without end; such a client is dropped.
-            let mut limited = (&mut reader).take(MAX_CLIENT_MESSAGE_BYTES as u64 + 1);
-            match limited.read_until(b'\n', &mut line).await {
-                Ok(0) | Err(_) => return,
-                Ok(_) => {}
-            }
-            if !line.ends_with(b"\n") && line.len() > MAX_CLIENT_MESSAGE_BYTES {
-                return;
-            }
-            if is_resync_request(String::from_utf8_lossy(&line).trim()) {
-                let (manager, udid) = (manager.clone(), udid.clone());
-                tokio::spawn(async move {
-                    let _ = manager.request_keyframe(&udid).await;
-                });
+            tokio::select! {
+                record = manager.transport().next(id) => {
+                    let Some(record) = record else { return };
+                    // Announce the helper's point bounds independently of the encoded scale.
+                    let geometry = manager.frame_geometry(&udid);
+                    if geometry.is_some() && geometry != last_geometry {
+                        last_geometry = geometry;
+                        let message = json!({ "type": "device.frame.geometry", "geometry": geometry });
+                        if sink.send(Message::Text(message.to_string().into())).await.is_err() {
+                            return;
+                        }
+                    }
+                    let Some(envelope) = record.get(LENGTH_PREFIX_BYTES..) else { continue };
+                    if sink.send(Message::Binary(envelope.to_vec().into())).await.is_err() {
+                        return;
+                    }
+                }
+                Some(()) = touch_errors.recv() => {
+                    let message = json!({ "type": "device.frame.touch-error" });
+                    if sink.send(Message::Text(message.to_string().into())).await.is_err() {
+                        return;
+                    }
+                }
             }
         }
     };
-    let frames = async {
-        while let Some(record) = manager.transport().next(id).await {
-            if write.write_all(&record).await.is_err() {
-                return;
+    let reader = async {
+        while let Some(Ok(message)) = stream.next().await {
+            let text = match &message {
+                Message::Text(text) => text.as_str().to_owned(),
+                Message::Binary(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+                Message::Close(_) => return,
+                _ => continue,
+            };
+            match decode_client_message(&text) {
+                Some(ClientMessage::Resync) => {
+                    let (manager, udid) = (manager.clone(), udid.clone());
+                    tokio::spawn(async move {
+                        let _ = manager.request_keyframe(&udid).await;
+                    });
+                }
+                Some(ClientMessage::Touch { phase, x, y }) => touches.touch(owner, phase, (x, y), open.clone(), errors.clone()),
+                None => {}
             }
         }
     };
     tokio::select! {
-        () = requests => {}
-        () = frames => {}
+        () = writer => {}
+        () = reader => {}
     }
     drop(subscription);
+}
+
+/// One socket's hold on its device's touch lane (Synara's connection finalizer).
+struct Visit {
+    state: AppState,
+    udid: String,
+    owner: u64,
+    open: Arc<AtomicBool>,
+    touches: Arc<Touches>,
+}
+
+impl Drop for Visit {
+    fn drop(&mut self) {
+        self.open.store(false, Ordering::Relaxed);
+        let released = self.touches.disconnect(self.owner);
+        let (state, udid) = (self.state.clone(), self.udid.clone());
+        let leave = async move {
+            let _ = released.await;
+            state.device.frames().leave(&udid);
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn(leave);
+            }
+            Err(_) => self.state.device.frames().leave(&self.udid),
+        }
+    }
+}
+
+type Point = (f64, f64);
+
+/// What the touch lane runs, in the order the sockets sent it.
+enum Job {
+    Move { owner: u64, point: Arc<Mutex<Point>>, open: Arc<AtomicBool>, errors: mpsc::UnboundedSender<()> },
+    Boundary { owner: u64, phase: DeviceTouchPhase, point: Point, open: Arc<AtomicBool>, errors: mpsc::UnboundedSender<()> },
+    Disconnect { owner: u64, released: tokio::sync::oneshot::Sender<()> },
+}
+
+#[derive(Default)]
+struct TouchState {
+    /// The finger on the glass, and the socket it belongs to.
+    contact: Option<Contact>,
+    /// The socket whose last press is down, from its `down` until its `up`.
+    requested_owner: Option<u64>,
+    /// The one move waiting to be sent, whose point later moves update.
+    pending_move: Option<(u64, Arc<Mutex<Point>>)>,
+}
+
+struct Contact {
+    owner: u64,
+    point: Point,
+    holding: bool,
+}
+
+/// Orders contact boundaries across sockets and keeps at most one queued move per contact
+/// (Synara `DeviceFrameTouches`): a lane that delivers one touch at a time, in the order sent.
+struct Touches {
+    state: Arc<Mutex<TouchState>>,
+    jobs: mpsc::UnboundedSender<Job>,
+}
+
+impl Touches {
+    fn start(manager: DeviceManager, udid: String) -> Arc<Self> {
+        let state = Arc::new(Mutex::new(TouchState::default()));
+        let (jobs, mut queue) = mpsc::unbounded_channel::<Job>();
+        let lane = state.clone();
+        tokio::spawn(async move {
+            let deliver = |phase: DeviceTouchPhase, (x, y): Point| {
+                let (manager, udid) = (manager.clone(), udid.clone());
+                async move { manager.touch(&udid, phase, x, y).await }
+            };
+            // Retains a contact whose release failed, so close or the next down can retry it.
+            let release = |point: Option<Point>| {
+                let lane = lane.clone();
+                let deliver = deliver.clone();
+                async move {
+                    let at = {
+                        let mut state = lane.lock().unwrap();
+                        let Some(contact) = state.contact.as_mut() else { return Ok(()) };
+                        contact.holding = false;
+                        point.unwrap_or(contact.point)
+                    };
+                    deliver(DeviceTouchPhase::Up, at).await?;
+                    lane.lock().unwrap().contact = None;
+                    Ok::<(), super::backend::DeviceBackendError>(())
+                }
+            };
+            while let Some(job) = queue.recv().await {
+                match job {
+                    Job::Move { owner, point, open, errors } => {
+                        let to = {
+                            let mut state = lane.lock().unwrap();
+                            if state.pending_move.as_ref().is_some_and(|(_, pending)| Arc::ptr_eq(pending, &point)) {
+                                state.pending_move = None;
+                            }
+                            let holding = state.contact.as_ref().is_some_and(|contact| contact.owner == owner && contact.holding);
+                            if !open.load(Ordering::Relaxed) || !holding {
+                                continue;
+                            }
+                            *point.lock().unwrap()
+                        };
+                        match deliver(DeviceTouchPhase::Move, to).await {
+                            Ok(()) => {
+                                if let Some(contact) = lane.lock().unwrap().contact.as_mut() {
+                                    contact.point = to;
+                                }
+                            }
+                            Err(_) => {
+                                let _ = release(None).await;
+                                let _ = errors.send(());
+                            }
+                        }
+                    }
+                    Job::Boundary { owner, phase, point, open, errors } => {
+                        if !open.load(Ordering::Relaxed) {
+                            continue;
+                        }
+                        if phase == DeviceTouchPhase::Up {
+                            let mine = lane.lock().unwrap().contact.as_ref().is_some_and(|contact| contact.owner == owner);
+                            if mine && release(Some(point)).await.is_err() {
+                                let _ = errors.send(());
+                            }
+                            continue;
+                        }
+                        if release(None).await.is_err() {
+                            let _ = errors.send(());
+                            continue;
+                        }
+                        if !open.load(Ordering::Relaxed) {
+                            continue;
+                        }
+                        lane.lock().unwrap().contact = Some(Contact { owner, point, holding: false });
+                        match deliver(DeviceTouchPhase::Down, point).await {
+                            Ok(()) => {
+                                if let Some(contact) = lane.lock().unwrap().contact.as_mut() {
+                                    contact.holding = true;
+                                }
+                            }
+                            Err(_) => {
+                                let _ = release(None).await;
+                                let _ = errors.send(());
+                            }
+                        }
+                    }
+                    Job::Disconnect { owner, released } => {
+                        let mine = lane.lock().unwrap().contact.as_ref().is_some_and(|contact| contact.owner == owner);
+                        if mine {
+                            let _ = release(None).await;
+                        }
+                        let _ = released.send(());
+                    }
+                }
+            }
+        });
+        Arc::new(Self { state, jobs })
+    }
+
+    fn touch(&self, owner: u64, phase: DeviceTouchPhase, point: Point, open: Arc<AtomicBool>, errors: mpsc::UnboundedSender<()>) {
+        let mut state = self.state.lock().unwrap();
+        if phase == DeviceTouchPhase::Move {
+            if state.requested_owner != Some(owner) {
+                return;
+            }
+            if let Some((pending_owner, pending)) = &state.pending_move {
+                if *pending_owner == owner {
+                    *pending.lock().unwrap() = point;
+                    return;
+                }
+            }
+            let shared = Arc::new(Mutex::new(point));
+            state.pending_move = Some((owner, shared.clone()));
+            let _ = self.jobs.send(Job::Move { owner, point: shared, open, errors });
+            return;
+        }
+        if phase == DeviceTouchPhase::Down {
+            state.requested_owner = Some(owner);
+        } else if state.requested_owner == Some(owner) {
+            state.requested_owner = None;
+        }
+        state.pending_move = None;
+        let _ = self.jobs.send(Job::Boundary { owner, phase, point, open, errors });
+    }
+
+    /// Lifts `owner`'s finger, in turn; the receiver hears once that has run.
+    fn disconnect(&self, owner: u64) -> tokio::sync::oneshot::Receiver<()> {
+        let (released, done) = tokio::sync::oneshot::channel();
+        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.requested_owner == Some(owner) {
+            state.requested_owner = None;
+        }
+        if state.pending_move.as_ref().is_some_and(|(pending_owner, _)| *pending_owner == owner) {
+            state.pending_move = None;
+        }
+        let _ = self.jobs.send(Job::Disconnect { owner, released });
+        done
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decode_client_message, ClientMessage, DeviceTouchPhase};
+
+    #[test]
+    fn client_messages_are_read_as_synara_reads_them() {
+        assert_eq!(decode_client_message(r#"{"type":"device.frame.resync"}"#), Some(ClientMessage::Resync));
+        assert_eq!(
+            decode_client_message(r#"{"type":"device.frame.touch","phase":"move","x":10.5,"y":20}"#),
+            Some(ClientMessage::Touch { phase: DeviceTouchPhase::Move, x: 10.5, y: 20.0 })
+        );
+        for ignored in [
+            r#"{"type":"device.frame.touch","phase":"hover","x":1,"y":1}"#,
+            r#"{"type":"device.frame.touch","phase":"down","x":-1,"y":1}"#,
+            r#"{"type":"device.frame.touch","phase":"down","x":1,"y":20001}"#,
+            r#"{"type":"other"}"#,
+            "not json",
+        ] {
+            assert_eq!(decode_client_message(ignored), None, "{ignored}");
+        }
+        assert_eq!(decode_client_message(&format!(r#"{{"type":"device.frame.resync","pad":"{}"}}"#, "x".repeat(1100))), None);
+    }
 }
