@@ -105,6 +105,12 @@ that applies is ported):
   and unknown kinds go to the log; data-loss warnings, `informational` and refusals are shown;
   `api_retry` is quiet before the third attempt unless rate limited; ambient background tasks
   are not announced. The uncached-ingestion log line is not ported (no context-usage warnings).
+- `7697b64b8` Claude's flag settings no longer force `autoCompactEnabled`: only an explicit
+  `autoCompactWindow` is passed, and the switch is the person's Claude profile's. `7e2ef7aa1`
+  every provider's `turn.completed` activity carries `provider`. `3bf4d1368` (ProviderService
+  part) a `task.completed` from a superseded generation is accepted (`is_retired_task_end`, beside
+  the subagent case of the stale-generation gate); its Claude half (`parent_task_id` routing) and
+  the startup discovery are not ported yet.
 - Not ported: `2e92edf91` (the generated session id as the resume cursor only after output).
   Synara stores the adapter's live cursor again later, before `stopSession` among others
   (`ProviderService.ts`, the binding `upsert` of `activeSession.resumeCursor`); the reactor here

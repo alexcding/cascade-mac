@@ -1269,9 +1269,8 @@ pub fn project_provider_runtime_activities(
             };
             let mut out = Map::new();
             out.insert("state".into(), json!(wire(&state)));
-            if provider == "claudeAgent" {
-                out.insert("provider".into(), json!(provider));
-            }
+            // 7e2ef7aa1: every provider keeps its identity on a terminal turn activity.
+            out.insert("provider".into(), json!(provider));
             if payload.token_accounting_version == Some(1) {
                 out.insert("tokenAccountingVersion".into(), json!(1));
                 if let Some(tokens) = payload.main_loop_tokens {
@@ -1765,7 +1764,8 @@ mod tests {
         let rows = project_provider_runtime_activities(&failed, None);
         assert_eq!(rows[0].summary, "Turn failed");
         assert_eq!(rows[0].tone, OrchestrationThreadActivityTone::Error);
-        assert_eq!(rows[0].payload, json!({ "state": "failed", "errorMessage": "boom" }));
+        // 7e2ef7aa1: every provider rides along, not only Claude.
+        assert_eq!(rows[0].payload, json!({ "state": "failed", "provider": "codex", "errorMessage": "boom" }));
         let interrupted = event(base("turn.completed", json!({ "state": "cancelled" })));
         assert_eq!(project_provider_runtime_activities(&interrupted, None)[0].summary, "Turn interrupted");
     }

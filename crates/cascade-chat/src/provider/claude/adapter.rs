@@ -1334,8 +1334,9 @@ fn plan_claude_start(input: &ProviderSessionStartInput, binary: &str) -> ClaudeS
     let permission_mode =
         claude_permission_mode(input.runtime_mode, provider_options.and_then(|o| o.permission_mode.as_deref()));
 
+    // ClaudeAdapter.ts (7697b64b8): an explicit window override only; the auto-compact switch
+    // and its defaults are the person's Claude profile's.
     let mut settings = Map::new();
-    settings.insert("autoCompactEnabled".into(), json!(true));
     if let Some(window) = auto_compact_window {
         settings.insert("autoCompactWindow".into(), json!(window));
     }

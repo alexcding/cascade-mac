@@ -1141,7 +1141,10 @@ impl Actor {
     async fn on_runtime(&mut self, event: ProviderRuntimeEvent) {
         let thread_id = event.thread_id.clone();
         if let (Some(generation), Some(current)) = (&event.lifecycle_generation, self.generations.get(&thread_id)) {
-            if generation != current && !is_superseded_subagent_settling_event(&event) {
+            if generation != current
+                && !is_superseded_subagent_settling_event(&event)
+                && !is_retired_task_end(&event)
+            {
                 return;
             }
         }
@@ -1582,6 +1585,14 @@ fn is_superseded_subagent_settling_event(event: &ProviderRuntimeEvent) -> bool {
         && (settling || matches!(event.body, ProviderRuntimeEventBody::ItemCompleted(_)))
 }
 
+/// Synara ProviderService.ts (3bf4d1368): a `task.completed` is accepted from a superseded
+/// generation. A task retired when its session stopped or rotated cannot outlive its process,
+/// and dropping its end leaves it open in the activity log ("In Background" for good). It
+/// settles only the task's own rows, never the session, so it cannot clobber the new one.
+fn is_retired_task_end(event: &ProviderRuntimeEvent) -> bool {
+    matches!(event.body, ProviderRuntimeEventBody::TaskCompleted(_))
+}
+
 /// A batch made only of streamed assistant text is saved on a timer rather than at once.
 /// The parent's turn a subagent's own event belongs to: the one running, else the last one.
 fn parent_source_turn(parent: &OrchestrationThread) -> Option<TurnId> {
@@ -1821,6 +1832,17 @@ mod tests {
             json!({ "state": "interrupted" }),
             parent
         )));
+    }
+
+    /// Synara ProviderService.test.ts (3bf4d1368): a superseded generation's task end is
+    /// accepted, for the parent's own tasks too; its other task events are not.
+    #[test]
+    fn a_superseded_generations_task_end_is_accepted() {
+        let parent = json!({ "providerThreadId": "thread-stale-subagent-child" });
+        let end = stale_child_event("task.completed", json!({ "taskId": "bg", "status": "stopped" }), parent.clone());
+        assert!(is_retired_task_end(&end));
+        let progress = stale_child_event("task.progress", json!({ "taskId": "bg", "description": "still" }), parent);
+        assert!(!is_retired_task_end(&progress));
     }
 
     /// Synara "leaves work started by this process alone".
