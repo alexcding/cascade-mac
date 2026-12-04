@@ -15,10 +15,13 @@ private final class DeviceBackendFixture: DevicePageBackend, @unchecked Sendable
     var socketOrigin = "ws://127.0.0.1:1"
     /// How many asks for the frame socket fail before one is answered.
     var socketFailures = 0
+    /// How long a boot takes to answer.
+    var bootDelay: Duration = .zero
     private func record(_ call: String) { lock.withLock { _calls.append(call) } }
 
     func rpc(_ method: String, params: JSONValue) async throws -> JSONValue {
         record("\(method) \(params.jsonText)")
+        if method == "device.boot", bootDelay > .zero { try await Task.sleep(for: bootDelay) }
         if failing.contains(method) { throw ChatRPCError(message: "\(method) failed") }
         return answers[method] ?? .null
     }
@@ -181,6 +184,7 @@ private final class SlowFirstBackend: DevicePageBackend, @unchecked Sendable {
 @MainActor @Test func aRunAttachesItsSimulatorThenBootsIt() async {
     var sent: [ChatPageOutput] = []
     let backend = DeviceBackendFixture()
+    backend.answers["device.attach"] = DeviceSpelling.synara(backendState(version: 1))
     let model = DevicePageModel(owner: owner, backend: backend, output: { sent.append($0) })
     model.run(udid: udid)
     await eventually("attach, boot, attach again") { backend.calls.count == 3 }
@@ -194,6 +198,17 @@ private final class SlowFirstBackend: DevicePageBackend, @unchecked Sendable {
     await eventually("attached anyway") { backend.calls.count == 5 }
     try? await Task.sleep(for: .milliseconds(100))
     #expect(backend.calls.count == 5 && backend.calls[3].hasPrefix("device.attach ") == true)
+    // Detached during the boot: the boot's end does not attach it again.
+    backend.failing = []
+    backend.answers["device.attach"] = DeviceSpelling.synara(backendState(version: 2))
+    backend.bootDelay = .milliseconds(500)
+    let slow = backend
+    model.run(udid: udid)
+    await eventually("attached") { slow.calls.count == 6 }
+    model.receive(state: backendState(version: 3, attached: nil, phase: nil))
+    await eventually("booted") { slow.calls.count == 7 }
+    try? await Task.sleep(for: .milliseconds(100))
+    #expect(slow.calls.count == 7, "a detach during the boot stands: \(slow.calls.suffix(2))")
 }
 
 @MainActor @Test func aClosedPanelAndALinkGoToTheApp() {

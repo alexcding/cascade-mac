@@ -347,8 +347,9 @@ enum DevicePageEvent: Equatable {
         Task { [weak self] in
             do {
                 let state = try await backend.rpc("device.attach", params: ["threadId": .string(owner), "udid": .string(udid)])
-                if let self, !retired, ready {
-                    output(.push(channel: "device", ["type": "device.thread-state", "state": state]))
+                if let self, !retired {
+                    attachedDeviceUdid = state["attachedDeviceUdid"]?.string
+                    if ready { output(.push(channel: "device", ["type": "device.thread-state", "state": state])) }
                 }
             } catch {
                 Self.log.error("run's simulator not attached: \(error.localizedDescription, privacy: .public)")
@@ -361,8 +362,9 @@ enum DevicePageEvent: Equatable {
                 return
             }
             // Booted: attach again, which is nothing more for a stream already up, and starts it
-            // afresh for an attachment that gave up waiting.
-            guard !retired, attachedDeviceUdid == nil || attachedDeviceUdid == udid else { return }
+            // afresh for an attachment that gave up waiting. Only while the device is still the
+            // one attached: a person who detached it or picked another during the boot is not undone.
+            guard !retired, attachedDeviceUdid == udid else { return }
             _ = try? await backend.rpc("device.attach", params: ["threadId": .string(owner), "udid": .string(udid)])
         }
     }

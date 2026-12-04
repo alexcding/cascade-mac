@@ -7,7 +7,7 @@
 //! the method it answers. The methods are the ones the panel
 //! calls; the agent reaches the rest through its own tools (`tools.rs`).
 
-use axum::{extract::State, Json};
+use axum::{extract::State, http::HeaderMap, Json};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -88,7 +88,12 @@ fn to_value(value: &impl serde::Serialize) -> Result<Value, ApiError> {
     serde_json::to_value(value).map_err(ApiError::internal)
 }
 
-pub async fn rpc(State(state): State<AppState>, Json(request): Json<RpcBody>) -> ApiResult {
+pub async fn rpc(State(state): State<AppState>, headers: HeaderMap, Json(request): Json<RpcBody>) -> ApiResult {
+    // As the chat's and the files' routes do: a web page that rebinds its name to the loopback
+    // address must not drive a device or read its screen.
+    if crate::local::foreign_origin(&headers) {
+        return Err(ApiError::forbidden("forbidden"));
+    }
     let params = request.params;
     let method = request.method;
     let result = match method.as_str() {

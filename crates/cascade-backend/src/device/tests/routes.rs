@@ -485,7 +485,7 @@ async fn a_terminal_session_change_ends_the_turn_its_run_held() {
 /// socket, so a page that rebinds its name to the loopback address cannot watch or drive a device.
 /// The Simulator tab's page, on the app's own scheme, is let through.
 #[tokio::test]
-async fn a_web_pages_origin_gets_neither_the_frame_token_nor_a_socket() {
+async fn a_web_pages_origin_gets_neither_the_frame_token_nor_a_socket_nor_the_rpc() {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     let app = app_with(None);
     app.backend.boot(DEVICE_A).await.unwrap();
@@ -509,4 +509,15 @@ async fn a_web_pages_origin_gets_neither_the_frame_token_nor_a_socket() {
     assert!(open_from("https://evil.example").await.is_err(), "a web page cannot open a socket, token or not");
     assert!(open_from("http://localhost:3000").await.is_ok(), "the loopback's own origin may");
     assert!(open_from("cascade-chat://page").await.is_ok(), "the Simulator tab's page may");
+    assert!(open_from("null").await.is_ok(), "as WebKit may name the page's origin");
+    assert!(open_from("chrome-extension://abc").await.is_err(), "nor may another scheme");
+
+    // Nor drive or read a device through the panel's RPC.
+    let request = Request::post("/api/device/rpc")
+        .header("content-type", "application/json")
+        .header("origin", "https://evil.example")
+        .body(Body::from(json!({ "method": "device.screenshot", "params": { "udid": DEVICE_A } }).to_string()))
+        .unwrap();
+    let (status, _) = send(&app.router, request).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "a web page cannot reach the device RPC");
 }

@@ -174,14 +174,18 @@ pub async fn route(
     upgrade.max_message_size(MAX_CLIENT_MESSAGE_BYTES).on_upgrade(move |socket| serve(socket, state, manager, udid))
 }
 
-/// A web page's origin that is not the loopback's. The Simulator tab's page is served on the app's
-/// own scheme (`cascade-chat://`), which is not the web's and is let through.
+/// An origin other than the loopback's own or the app's page. The Simulator tab's page is served
+/// on the app's own scheme (`cascade-chat://`), which WebKit may also send as `null`; a request with
+/// no origin is a native client's. Anything else, any web page or extension, is refused.
 fn web_origin(headers: &HeaderMap) -> bool {
     let Some(raw) = headers.get("origin").and_then(|v| v.to_str().ok()) else { return false };
+    if raw == "null" {
+        return false;
+    }
     match url::Url::parse(raw) {
         Ok(url) if matches!(url.scheme(), "http" | "https") => crate::local::foreign_origin(headers),
-        Ok(_) => false,
-        Err(_) => raw != "null",
+        Ok(url) => url.scheme() != "cascade-chat",
+        Err(_) => true,
     }
 }
 
