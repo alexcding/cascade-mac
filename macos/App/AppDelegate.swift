@@ -145,12 +145,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if model.hasActivePage { model.perform(command) } else { hideMainWindow() }
         case .tray: toggleTray()
         case .sidebar:
-            func findOutline(_ view: NSView) -> NSView? {
-                if view.identifier?.rawValue == "workspace-sidebar" { return view }
-                return view.subviews.lazy.compactMap(findOutline).first
-            }
             revealWindow()
-            if let root = window?.contentView, let outline = findOutline(root) { window?.makeFirstResponder(outline) }
+            // The list holding the selection, so the arrow keys start from it; the scrolling list otherwise.
+            if let root = window?.contentView {
+                let lists = [SidebarOutlineView.fixedID, SidebarOutlineView.listID].compactMap { SidebarOutlineView.find($0, in: root) }
+                if let outline = lists.first(where: { $0.selectedRow >= 0 }) ?? lists.last { window?.makeFirstResponder(outline) }
+            }
         default:
             revealWindow()
             model.perform(command)

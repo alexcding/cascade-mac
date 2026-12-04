@@ -1059,15 +1059,17 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
 
 /// New Task, Projects and Automation stay put: their list is as tall as its three rows and never
 /// scrolls, and the list under it takes the rest of the column and scrolls what does not fit.
-@MainActor @Test func theTopRowsStayPutWhileTheRestScrolls() throws {
+@MainActor @Test func theTopRowsStayPutWhileTheRestScrolls() async throws {
     let sessions = (0..<40).map { workspaceSession("s\($0)", created: "2026-\($0)") }
     let entries = SidebarEntry.make(projects: [sidebarProject], sessions: sessions)
     let top = Array(entries.prefix { SidebarView.fixedIDs.contains($0.id) })
     #expect(top.map(\.id) == ["new-session", "overview", "automation"])
+    var scrolled: [Bool] = []
     let host = NSHostingView(rootView: VStack(spacing: 0) {
         CocoaSidebar(entries: top, selection: .overview, pinnedIDs: [], onSelect: { _ in }, onTogglePin: { _ in }, fixed: true)
+            .fixedSize(horizontal: false, vertical: true)
         CocoaSidebar(entries: Array(entries.dropFirst(top.count)), selection: .overview, pinnedIDs: [],
-                     onSelect: { _ in }, onTogglePin: { _ in })
+                     onSelect: { _ in }, onTogglePin: { _ in }, onScrolled: { scrolled.append($0) })
     })
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 260, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
     window.contentView = host
@@ -1081,9 +1083,37 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
     #expect(fixedOutline.numberOfRows == 3)
     let rowsHeight = fixedOutline.rect(ofRow: 2).maxY
     #expect(abs(fixed.frame.height - rowsHeight) <= 1, "the top list is its rows' height: \(fixed.frame.height) vs \(rowsHeight)")
+    // Every row, the last one's plate included, is inside what the list shows.
+    let shown = fixed.contentView.bounds
+    #expect((0..<3).allSatisfy { shown.contains(fixedOutline.rect(ofRow: $0)) }, "rows \((0..<3).map { fixedOutline.rect(ofRow: $0) }) in \(shown)")
     #expect(!fixed.hasVerticalScroller && fixed.verticalScrollElasticity == .none)
     #expect(abs(fixed.frame.height + rest.frame.height - host.frame.height) <= 1, "the rest takes the column")
     let restOutline = try #require(rest.documentView as? NSOutlineView)
     #expect(restOutline.frame.height > rest.frame.height, "the rest is taller than its room, so it scrolls")
     #expect(restOutline.identifier?.rawValue == "workspace-sidebar" && fixedOutline.identifier?.rawValue == "workspace-sidebar-top")
+    // The divider under the fixed rows follows the list leaving its top and coming back, told once each way.
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(scrolled == [false], "a new list says it is at its top")
+    rest.contentView.scroll(to: NSPoint(x: 0, y: 80))
+    try await Task.sleep(for: .milliseconds(50))
+    rest.contentView.scroll(to: NSPoint(x: 0, y: 120))
+    try await Task.sleep(for: .milliseconds(50))
+    rest.contentView.scroll(to: NSPoint(x: 0, y: 0))
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(scrolled == [false, true, false])
+
+    // The arrow keys go on from one list into the other: down past Automation, up past the list's first row.
+    window.makeKeyAndOrderFront(nil)
+    func arrow(_ code: UInt16, in outline: NSOutlineView) {
+        let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                     context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code)!
+        outline.keyDown(with: event)
+    }
+    fixedOutline.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+    arrow(125, in: fixedOutline)
+    #expect(window.firstResponder === restOutline && restOutline.selectedRow >= 0, "down past Automation")
+    let first = try #require((restOutline as? SidebarOutlineView)?.selectable(from: -1, step: 1))
+    #expect(restOutline.selectedRow == first)
+    arrow(126, in: restOutline)
+    #expect(window.firstResponder === fixedOutline && fixedOutline.selectedRow == 2, "up past the list's first row")
 }

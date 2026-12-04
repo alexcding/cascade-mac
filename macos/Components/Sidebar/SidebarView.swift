@@ -7,6 +7,8 @@ import SwiftUI
 // Automation in a list of their own that stays put, and everything after them in one that scrolls.
 struct SidebarView: View {
     let viewModel: RootViewModel
+    /// The list under the fixed rows is scrolled away from its top: a divider then sets them apart.
+    @State private var scrolled = false
 
     /// The rows that stay at the top while the rest scrolls.
     static let fixedIDs: Set<String> = ["new-session", "overview", "automation"]
@@ -17,6 +19,13 @@ struct SidebarView: View {
         VStack(spacing: 0) {
             CocoaSidebar(entries: top, selection: viewModel.sidebarSelection, pinnedIDs: [],
                          onSelect: viewModel.select, onTogglePin: { _ in }, fixed: true)
+                .fixedSize(horizontal: false, vertical: true)
+            // A hairline, edge to edge, only while rows pass under the fixed ones.
+            Rectangle()
+                .fill(Color(nsColor: SidebarPalette.scrollEdge))
+                .frame(height: 1)
+                .opacity(scrolled ? 1 : 0)
+                .animation(.easeOut(duration: 0.15), value: scrolled)
             CocoaSidebar(entries: Array(entries.dropFirst(top.count)), selection: viewModel.sidebarSelection,
                          pinnedIDs: viewModel.pinnedIDs, forkableIDs: viewModel.forkableIDs, sessionShortcuts: viewModel.sessionShortcuts,
                          onSelect: viewModel.select, onTogglePin: viewModel.togglePin,
@@ -29,7 +38,8 @@ struct SidebarView: View {
                          onFocusSession: viewModel.focusSession,
                          gitClientLabel: viewModel.gitClientLabel, onOpenGitClient: viewModel.openGitClient,
                          onRenameChat: viewModel.renameChat(_:to:),
-                         onDeleteChat: viewModel.deleteChat(_:))
+                         onDeleteChat: viewModel.deleteChat(_:),
+                         onScrolled: { scrolled = $0 })
 
             Divider()
             SettingsFooterButton(action: viewModel.openSettings)

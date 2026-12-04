@@ -184,7 +184,7 @@ final class CascadeUITests: XCTestCase {
         app.launchArguments = ["--backend-url", base, "--data-dir", path, "--pty-socket", socket]
         app.launch()
         XCTAssertTrue(app.outlines["workspace-sidebar"].waitForExistence(timeout: 10))
-        let entry = app.outlines["workspace-sidebar"].staticTexts["Automation"]
+        let entry = app.outlines["workspace-sidebar-top"].staticTexts["Automation"]
         XCTAssertTrue(entry.waitForExistence(timeout: 10)); entry.click()
         XCTAssertTrue(app.descendants(matching: .any)["automation-screen"].firstMatch.waitForExistence(timeout: 5))
         // The project page no longer carries its own automation tab.

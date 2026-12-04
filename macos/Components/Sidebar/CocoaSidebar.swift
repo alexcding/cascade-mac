@@ -38,16 +38,19 @@ struct CocoaSidebar: NSViewRepresentable {
     /// The rows that stay put at the top of the column (New Task, Projects, Automation): their list
     /// does not scroll, and is as tall as its rows, so the list under it scrolls on its own.
     var fixed = false
+    /// Whether the list is scrolled away from its top, told when that changes: the column draws a
+    /// divider under the fixed rows while their neighbour's rows pass beneath them.
+    var onScrolled: (Bool) -> Void = { _ in }
     static let dragType = NSPasteboard.PasteboardType("com.cascade.sidebar-row")
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
     func makeNSView(context: Context) -> NSScrollView {
         let outline = SidebarOutlineView()
-        let identifier = fixed ? "workspace-sidebar-top" : "workspace-sidebar"
+        let identifier = fixed ? SidebarOutlineView.fixedID : SidebarOutlineView.listID
         outline.identifier = .init(identifier)
         outline.setAccessibilityIdentifier(identifier)
-        outline.setAccessibilityLabel(String(localized: "Workspace sidebar"))
+        outline.setAccessibilityLabel(fixed ? String(localized: "Workspace sidebar shortcuts") : String(localized: "Workspace sidebar"))
         outline.outlineTableColumn = SidebarList.configure(outline)
         outline.floatsGroupRows = false
         // Nesting is laid out by the cell, so a session's name lines up under its project's.
@@ -63,25 +66,21 @@ struct CocoaSidebar: NSViewRepresentable {
         outline.onReselect = { [weak coordinator = context.coordinator] item in coordinator?.reselected(item) }
         outline.onClick = { [weak coordinator = context.coordinator] item in coordinator?.clicked(item) }
         outline.canDrag = { [weak coordinator = context.coordinator] item in coordinator?.canDrag(item) ?? false }
-        let scroll = SidebarList.scrollView(outline)
-        if fixed {
+        let scroll = fixed ? SidebarFixedScrollView() : NSScrollView()
+        SidebarList.setUp(scroll, table: outline)
+        if let scroll = scroll as? SidebarFixedScrollView {
             scroll.hasVerticalScroller = false
             scroll.verticalScrollElasticity = .none
             scroll.contentInsets = NSEdgeInsets()
+            scroll.watchRows()
+        } else {
+            context.coordinator.watchScrolling(scroll)
         }
         context.coordinator.outline = outline
         context.coordinator.update(self)
         return scroll
     }
 
-    /// The fixed list is exactly as tall as its rows; the other takes what it is offered.
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
-        guard fixed, let outline = context.coordinator.outline else { return nil }
-        outline.layoutSubtreeIfNeeded()
-        let rows = outline.numberOfRows
-        let height = rows > 0 ? outline.rect(ofRow: rows - 1).maxY : 0
-        return CGSize(width: proposal.width ?? outline.frame.width, height: ceil(height))
-    }
 
     func updateNSView(_ nsView: NSScrollView, context: Context) {
         context.coordinator.update(self)
@@ -111,6 +110,8 @@ struct CocoaSidebar: NSViewRepresentable {
         private let preferences: UserDefaults
         private var flagsMonitor: Any?
         private var resignObserver: NSObjectProtocol?
+        private var scrollObserver: NSObjectProtocol?
+        private var scrolled = false
         private var holdingCommand = false { didSet { if oldValue != holdingCommand { refreshVisibleCells() } } }
 
         init(parent: CocoaSidebar, preferences: UserDefaults = .standard) {
@@ -142,6 +143,33 @@ struct CocoaSidebar: NSViewRepresentable {
             flagsMonitor = nil
             if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
             resignObserver = nil
+            if let scrollObserver { NotificationCenter.default.removeObserver(scrollObserver) }
+            scrollObserver = nil
+        }
+
+        /// Tells `onScrolled` when the list leaves its top or comes back to it, and once at the start,
+        /// so a list made anew says where it is. Told after the event, never inside a view update:
+        /// an update that reloads or restores the scroll position moves the clip too.
+        func watchScrolling(_ scroll: NSScrollView) {
+            let clip = scroll.contentView
+            clip.postsBoundsChangedNotifications = true
+            scrollObserver = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: .main) { [weak self, weak clip] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let clip else { return }
+                    let now = clip.bounds.minY > -clip.contentInsets.top + 0.5
+                    guard now != self.scrolled else { return }
+                    self.scrolled = now
+                    self.report(now)
+                }
+            }
+            report(false)
+        }
+
+        private func report(_ scrolled: Bool) {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.scrolled == scrolled else { return }
+                self.parent.onScrolled(scrolled)
+            }
         }
 
         func update(_ value: CocoaSidebar) {
@@ -180,6 +208,7 @@ struct CocoaSidebar: NSViewRepresentable {
                                        uniquingKeysWith: { first, _ in first })
                     snapshot = value.entries
                     outline.reloadData()
+                    (outline.enclosingScrollView as? SidebarFixedScrollView)?.rowsChanged()
                     for node in roots where !node.children.isEmpty && !collapsed.contains(Self.collapseKey(node.entry)) {
                         outline.expandItem(node)
                     }
@@ -656,6 +685,9 @@ enum SidebarPalette {
     /// hover three-quarters of the selection (Grok's list rows: 7.8% and 5.9% of #1c1c1c, 8% and 6% of #f0f0f0).
     static let selection = dynamic(0x1c1c1c, 0xf0f0f0, alpha: 0x14 / 255)
     static let hover = dynamic(0x1c1c1c, 0xf0f0f0, alpha: 0x0f / 255)
+    /// The hairline under the fixed rows while the list beneath them is scrolled: fainter than the
+    /// hover wash, so it reads as an edge and no more.
+    static let scrollEdge = dynamic(0x1c1c1c, 0xf0f0f0, alpha: 0.06)
     static let text = dynamic(0x16181d, 0xe8e8e8)      // --text
     static let text2 = dynamic(0x565d68, 0xa2a2a2)     // --text-2
     static let text3 = dynamic(0x9298a3, 0x6e6e6e)     // --text-3
@@ -699,14 +731,57 @@ enum SidebarPalette {
     /// The list's scroll view: no ground of its own, so the backdrop shows through.
     static func scrollView(_ table: NSTableView) -> NSScrollView {
         let scroll = NSScrollView()
+        setUp(scroll, table: table)
+        return scroll
+    }
+
+    static func setUp(_ scroll: NSScrollView, table: NSTableView) {
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
         scroll.automaticallyAdjustsContentInsets = false
         scroll.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 8, right: 0)
         scroll.documentView = table
-        return scroll
     }
+}
+
+/// The fixed rows' list (`CocoaSidebar.fixed`): as tall as its rows, from the list's top to the last
+/// row's foot, and told again whenever they change size. A list measures its rows short until it is
+/// in a window and takes the source list's row height there, so a height read once, at first
+/// layout, cut off the last row and its selection.
+@MainActor final class SidebarFixedScrollView: NSScrollView {
+    nonisolated(unsafe) private var observer: NSObjectProtocol?
+
+    func watchRows() {
+        guard let table = documentView else { return }
+        table.postsFrameChangedNotifications = true
+        observer = NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: table, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.rowsChanged() }
+        }
+    }
+
+    private var rowsHeight: CGFloat {
+        guard let table = documentView as? NSTableView, table.numberOfRows > 0 else { return 0 }
+        return ceil(table.rect(ofRow: table.numberOfRows - 1).maxY)
+    }
+
+    func rowsChanged() {
+        invalidateIntrinsicContentSize()
+        // The list's top, its own air above the first row included, as the one list showed it.
+        contentView.scroll(to: .zero)
+        reflectScrolledClipView(contentView)
+    }
+
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: rowsHeight) }
+    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); rowsChanged() }
+    /// A scroll over the fixed rows scrolls the list under them, as it did when they were one list.
+    override func scrollWheel(with event: NSEvent) {
+        guard let root = window?.contentView, let list = SidebarOutlineView.find(SidebarOutlineView.listID, in: root)?.enclosingScrollView
+        else { return super.scrollWheel(with: event) }
+        list.scrollWheel(with: event)
+    }
+
+    deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
 }
 
 /// A medium source list's own measures, and the few the cell adds inside it.
@@ -1309,6 +1384,40 @@ enum SidebarMetrics {
 }
 
 @MainActor final class SidebarOutlineView: NSOutlineView {
+    /// The sidebar's two lists: the fixed rows at the top, and the list that scrolls under them.
+    static let fixedID = "workspace-sidebar-top", listID = "workspace-sidebar"
+    static func find(_ id: String, in view: NSView) -> SidebarOutlineView? {
+        if let outline = view as? SidebarOutlineView, outline.identifier?.rawValue == id { return outline }
+        return view.subviews.lazy.compactMap { find(id, in: $0) }.first
+    }
+
+    /// The arrow keys go on from one list into the other, as they did through the one list: down
+    /// past the fixed rows' last into the list's first, up past the list's first into Automation.
+    override func keyDown(with event: NSEvent) {
+        let down = event.keyCode == 125, up = event.keyCode == 126
+        let plain = event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
+        let mine = identifier?.rawValue
+        guard plain, (down && mine == Self.fixedID) || (up && mine == Self.listID),
+              selectable(from: selectedRow, step: down ? 1 : -1) == nil,
+              let root = window?.contentView,
+              let other = Self.find(down ? Self.listID : Self.fixedID, in: root),
+              let row = other.selectable(from: down ? -1 : other.numberOfRows, step: down ? 1 : -1)
+        else { return super.keyDown(with: event) }
+        window?.makeFirstResponder(other)
+        other.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        other.scrollRowToVisible(row)
+    }
+
+    /// The next row from `row` in `step`'s direction that takes a selection.
+    func selectable(from row: Int, step: Int) -> Int? {
+        var next = row + step
+        while next >= 0 && next < numberOfRows {
+            if let item = item(atRow: next), delegate?.outlineView?(self, shouldSelectItem: item) ?? true { return next }
+            next += step
+        }
+        return nil
+    }
+
     var contextMenu: ((CocoaSidebar.Node) -> NSMenu?)?
     var onReselect: ((CocoaSidebar.Node) -> Void)?
     /// A click that left its row selected, as opposed to a drag or the arrow keys.
