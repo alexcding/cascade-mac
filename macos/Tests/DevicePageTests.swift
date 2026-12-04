@@ -209,6 +209,13 @@ private final class SlowFirstBackend: DevicePageBackend, @unchecked Sendable {
     model.receive(state: backendState(version: 3, attached: nil, phase: nil))
     try? await Task.sleep(for: .milliseconds(800))
     #expect(slow.calls.count == 7, "a detach during the boot stands: \(slow.calls.suffix(2))")
+    // A detach that outruns the attach's own answer: the older answer does not undo it.
+    backend.answers["device.attach"] = DeviceSpelling.synara(backendState(version: 4))
+    model.receive(state: backendState(version: 5, attached: nil, phase: nil))
+    model.run(udid: udid)
+    await eventually("booting again") { slow.calls.count == 9 }
+    try? await Task.sleep(for: .milliseconds(800))
+    #expect(slow.calls.count == 9 && model.attachedDeviceUdid == nil, "an outrun answer names nothing: \(slow.calls.suffix(2))")
 }
 
 @MainActor @Test func aClosedPanelAndALinkGoToTheApp() {

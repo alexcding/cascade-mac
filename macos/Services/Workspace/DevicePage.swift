@@ -272,10 +272,22 @@ enum DevicePageEvent: Equatable {
     /// The device the owner's state last named, for the pane to offer its tab by.
     private(set) var attachedDeviceUdid: String?
 
+    /// The newest state's `version`: an older one, such as an answer outrun by an event, names
+    /// nothing any more.
+    @ObservationIgnored private var stateVersion = -Double.infinity
+
+    /// Takes `state` if it is not older than the last; whether it was.
+    private func record(_ state: JSONValue) -> Bool {
+        let version = state["version"]?.number ?? stateVersion
+        guard version >= stateVersion else { return false }
+        stateVersion = version
+        attachedDeviceUdid = state["attachedDeviceUdid"]?.string
+        return true
+    }
+
     /// The owner's new state, as the backend's `device` event carries it.
     func receive(state: JSONValue) {
-        guard !retired else { return }
-        attachedDeviceUdid = state["attachedDeviceUdid"]?.string
+        guard !retired, record(state) else { return }
         guard ready else { return }
         output(.push(channel: "device", ["type": "device.thread-state", "state": DeviceSpelling.synara(state)]))
     }
@@ -319,8 +331,8 @@ enum DevicePageEvent: Equatable {
         let backend = backend, owner = owner
         Task { [weak self] in
             guard let state = try? await backend.rpc("device.getThreadState", params: ["threadId": .string(owner)]),
-                  let self, !retired, attachedDeviceUdid == nil else { return }
-            attachedDeviceUdid = state["attachedDeviceUdid"]?.string
+                  let self, !retired else { return }
+            _ = record(state)
         }
     }
 
@@ -347,9 +359,8 @@ enum DevicePageEvent: Equatable {
         Task { [weak self] in
             do {
                 let state = try await backend.rpc("device.attach", params: ["threadId": .string(owner), "udid": .string(udid)])
-                if let self, !retired {
-                    attachedDeviceUdid = state["attachedDeviceUdid"]?.string
-                    if ready { output(.push(channel: "device", ["type": "device.thread-state", "state": state])) }
+                if let self, !retired, record(state), ready {
+                    output(.push(channel: "device", ["type": "device.thread-state", "state": state]))
                 }
             } catch {
                 Self.log.error("run's simulator not attached: \(error.localizedDescription, privacy: .public)")
