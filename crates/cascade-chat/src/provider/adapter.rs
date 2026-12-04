@@ -48,6 +48,9 @@ pub struct ProviderAdapterCapabilities {
     pub supports_turn_steering: bool,
     pub supports_native_slash_command_discovery: bool,
     pub supports_live_turn_diff_patch: bool,
+    /// Synara's `turn:plan` session capability: the adapter turns the gateway's update-plan
+    /// calls into the turn's tasks, so the gateway offers that tool to its chats.
+    pub supports_turn_plan: bool,
 }
 
 pub type EventSink = mpsc::Sender<ProviderRuntimeEvent>;

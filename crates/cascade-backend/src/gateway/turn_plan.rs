@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 
 use cascade_chat::{
     agent_gateway::{parse_turn_plan_steps, TURN_PLAN_MAX_STEPS, UPDATE_PLAN_TOOL_NAME},
-    contracts::{base::ThreadId, orchestration::ProviderKind, provider_runtime::RuntimeTaskStatus},
+    contracts::{base::ThreadId, provider_runtime::RuntimeTaskStatus},
 };
 use serde_json::{json, Value};
 
@@ -102,11 +102,12 @@ impl Tool for UpdatePlan {
         Some(json!({ "anthropic/alwaysLoad": true }))
     }
 
-    /// Synara's `turn:plan` capability: Claude chats only, since only the Claude adapter turns the
-    /// calls into the turn's tasks. A terminal agent has no chat to show them in.
+    /// Synara's `turn:plan` capability: offered to a chat whose provider's adapter turns the calls
+    /// into the turn's tasks, as it declares. A terminal agent has no chat to show them in.
     fn offered_to(&self, state: &AppState, caller: &Caller) -> bool {
         let Caller::Chat { thread_id } = caller else { return false };
-        state.chat.engine().is_some() && state.gateway.chat_provider(thread_id) == Some(ProviderKind::ClaudeAgent)
+        let (Some(engine), Some(provider)) = (state.chat.engine(), state.gateway.chat_provider(thread_id)) else { return false };
+        engine.capabilities(provider).is_some_and(|capabilities| capabilities.supports_turn_plan)
     }
 
     fn call(&self, state: AppState, caller: Caller, arguments: Value) -> ToolFuture {

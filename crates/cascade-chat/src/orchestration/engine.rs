@@ -278,6 +278,11 @@ impl ChatEngine {
             .collect()
     }
 
+    /// What `provider`'s adapter can do, when this engine runs it.
+    pub fn capabilities(&self, provider: ProviderKind) -> Option<ProviderAdapterCapabilities> {
+        self.adapters.iter().find(|adapter| adapter.provider() == provider).map(|adapter| adapter.capabilities())
+    }
+
     /// Keeps an upload as `attachments/<id><ext>`, where the adapters look for it, and returns the
     /// attachment a `thread.turn.start` names it by.
     pub async fn save_attachment(

@@ -1339,6 +1339,7 @@ impl ProviderAdapter for ClaudeAdapter {
             supports_turn_steering: true,
             supports_native_slash_command_discovery: true,
             supports_live_turn_diff_patch: false,
+            supports_turn_plan: true,
         }
     }
 

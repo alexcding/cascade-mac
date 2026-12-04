@@ -103,6 +103,7 @@ impl ProviderAdapter for CodexAdapter {
             supports_turn_steering: true,
             supports_native_slash_command_discovery: false,
             supports_live_turn_diff_patch: true,
+            supports_turn_plan: false,
         }
     }
 
