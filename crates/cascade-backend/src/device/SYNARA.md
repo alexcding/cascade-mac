@@ -59,6 +59,12 @@ unchanged):
   probe on the input path, and the frame socket's geometry and touch messages, which only
   Synara's browser pane uses.
 
+`a2f5ce792`'s settle half: `observe` (`manager.rs`) no longer settles twice. A change grace that
+read the same screen throughout (every read succeeded) is the settle when the quiet window asked
+for fits inside it, and is reported settled and unchanged; a grace that saw the change hands that
+read to `wait_for_settle_from`, which starts from it after one poll instead of the start delay
+and a read of its own. A quiet window longer than the grace still settles in full.
+
 `4a2557192` boot before an app is put on a device: `device_install`, `device_launch` and
 `device_open_url` call `ensure_booted` (`manager.rs`) first, which boots the target if it lists as
 shut down and joins a boot already running here (`boots_in_flight` keeps each boot's outcome, so

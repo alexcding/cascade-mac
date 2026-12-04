@@ -66,6 +66,14 @@ pub const DEVICE_DEFAULT_MAX_SCROLLS: u32 = 8;
 /// Upper bound for an explicit wait, so a typo cannot hang a turn.
 pub const DEVICE_WAIT_MAX: Duration = Duration::from_millis(30_000);
 
+/// What [`DeviceManager::wait_for_change`] saw.
+enum Change {
+    /// The first read that differed from the baseline.
+    Changed { root: DeviceUiNode, fingerprint: String },
+    /// Nothing changed; the last read, when every read succeeded.
+    Unchanged { last_root: Option<DeviceUiNode> },
+}
+
 /// Synara `DEVICE_SETTLE_DEFAULTS`: the screen counts as settled once its accessibility
 /// fingerprint holds for `quiet`, and the wait gives up at `timeout`.
 pub const SETTLE_QUIET: Duration = Duration::from_millis(300);
@@ -2209,12 +2217,28 @@ impl DeviceManager {
     /// Waits until the screen stops changing, or the deadline passes. A read failing
     /// mid-transition counts as change rather than as an error.
     pub async fn wait_for_settle(&self, udid: &str, quiet: Option<Duration>, timeout: Option<Duration>) -> SettleOutcome {
+        self.wait_for_settle_from(udid, quiet, timeout, None).await
+    }
+
+    /// [`Self::wait_for_settle`], from `seed`, a read the caller just took: the change it was
+    /// waiting for has visibly begun, so the loop starts from it after one poll instead of the
+    /// start delay and a read of its own (Synara a2f5ce792).
+    async fn wait_for_settle_from(
+        &self,
+        udid: &str,
+        quiet: Option<Duration>,
+        timeout: Option<Duration>,
+        seed: Option<(DeviceUiNode, String)>,
+    ) -> SettleOutcome {
         let quiet = quiet.unwrap_or(SETTLE_QUIET);
         let timeout = timeout.unwrap_or(SETTLE_TIMEOUT);
         let started = Instant::now();
-        tokio::time::sleep(SETTLE_START_DELAY.min(timeout)).await;
-        let mut root: Option<DeviceUiNode> = None;
-        let mut fingerprint: Option<String> = None;
+        let seeded = seed.is_some();
+        let (mut root, mut fingerprint) = match seed {
+            Some((root, fingerprint)) => (Some(root), Some(fingerprint)),
+            None => (None, None),
+        };
+        tokio::time::sleep(if seeded { SETTLE_POLL } else { SETTLE_START_DELAY.min(timeout) }).await;
         let mut stable_since = Instant::now();
         loop {
             let read = self.describe_ui(udid).await.ok();
@@ -2254,10 +2278,25 @@ impl DeviceManager {
             }
         } else if let Some(before) = &before {
             let grace = if options.await_change { options.timeout.unwrap_or(SETTLE_CHANGE_GRACE) } else { SETTLE_CHANGE_GRACE };
-            let changed = self.wait_for_change(udid, before, grace).await;
-            if options.await_change && !changed {
-                let root = self.describe_ui(udid).await.ok().map(|tree| tree.root);
-                return Ok((value, Observation { settled: false, waited: acted.elapsed(), root, changed: Some(false) }));
+            match self.wait_for_change(udid, before, grace).await {
+                Change::Unchanged { last_root } if options.await_change => {
+                    let root = match last_root {
+                        Some(root) => Some(root),
+                        None => self.describe_ui(udid).await.ok().map(|tree| tree.root),
+                    };
+                    return Ok((value, Observation { settled: false, waited: acted.elapsed(), root, changed: Some(false) }));
+                }
+                // a2f5ce792: a grace window that read the same screen throughout, for at least the
+                // quiet period, already is the settle.
+                Change::Unchanged { last_root: Some(root) } if options.quiet.unwrap_or(SETTLE_QUIET) <= SETTLE_CHANGE_GRACE => {
+                    return Ok((value, Observation { settled: true, waited: acted.elapsed(), root: Some(root), changed: Some(false) }));
+                }
+                Change::Unchanged { .. } => {}
+                Change::Changed { root, fingerprint } => {
+                    let settled = self.wait_for_settle_from(udid, options.quiet, options.timeout, Some((root, fingerprint))).await;
+                    let changed = settled.root.as_ref().map(|root| ui_fingerprint(root) != *before);
+                    return Ok((value, Observation { settled: settled.settled, waited: acted.elapsed(), root: settled.root, changed }));
+                }
             }
         }
         let settled = self.wait_for_settle(udid, options.quiet, options.timeout).await;
@@ -2267,18 +2306,26 @@ impl DeviceManager {
         Ok((value, Observation { settled: settled.settled, waited: acted.elapsed(), root: settled.root, changed }))
     }
 
-    /// Polls until the screen differs from `baseline`, for at most `timeout`.
-    async fn wait_for_change(&self, udid: &str, baseline: &str, timeout: Duration) -> bool {
+    /// Polls until the screen differs from `baseline`, for at most `timeout`: the first read that
+    /// differs, or the last that still matched it, kept only when every read succeeded and matched.
+    async fn wait_for_change(&self, udid: &str, baseline: &str, timeout: Duration) -> Change {
         let started = Instant::now();
+        let mut last_root = None;
+        let mut all_matched = true;
         while started.elapsed() < timeout {
-            if let Ok(tree) = self.describe_ui(udid).await {
-                if ui_fingerprint(&tree.root) != baseline {
-                    return true;
+            match self.describe_ui(udid).await {
+                Ok(tree) => {
+                    let fingerprint = ui_fingerprint(&tree.root);
+                    if fingerprint != baseline {
+                        return Change::Changed { root: tree.root, fingerprint };
+                    }
+                    last_root = Some(tree.root);
                 }
+                Err(_) => all_matched = false,
             }
             tokio::time::sleep(SETTLE_POLL).await;
         }
-        false
+        Change::Unchanged { last_root: last_root.filter(|_| all_matched) }
     }
 
     /// Polls until an app is in front (the root carries a name; SpringBoard and the launch

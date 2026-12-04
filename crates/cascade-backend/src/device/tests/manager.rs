@@ -2144,6 +2144,47 @@ async fn reports_no_change_once_the_grace_passes_with_nothing_moving() {
     assert!(observation.waited >= Duration::from_millis(300));
 }
 
+/// Synara a2f5ce792: a grace window that read the same screen throughout is the settle; a
+/// second one would add the start delay and another quiet window.
+#[tokio::test(start_paused = true)]
+async fn does_not_run_a_second_settle_after_a_quiet_grace_window() {
+    let (_backend, manager) = booted().await;
+
+    let started = tokio::time::Instant::now();
+    let ((), observation) = manager.observe(DEVICE_A, async { Ok(()) }, ObserveOptions::default()).await.unwrap();
+
+    assert!(observation.settled);
+    assert_eq!(observation.changed, Some(false));
+    assert!(started.elapsed() < Duration::from_millis(1_000 + 120), "{:?}", started.elapsed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn respects_a_requested_quiet_window_longer_than_the_change_grace() {
+    let (_backend, manager) = booted().await;
+
+    let options = ObserveOptions { quiet: Some(Duration::from_millis(1_500)), ..ObserveOptions::default() };
+    let ((), observation) = manager.observe(DEVICE_A, async { Ok(()) }, options).await.unwrap();
+
+    assert!(observation.settled);
+    assert_eq!(observation.changed, Some(false));
+    assert!(observation.waited >= Duration::from_millis(1_500), "{:?}", observation.waited);
+}
+
+#[tokio::test(start_paused = true)]
+async fn settles_from_the_read_that_saw_the_change() {
+    let (backend, manager) = booted().await;
+
+    let ((), observation) = manager
+        .observe(DEVICE_A, async { backend.set_focused_value(DEVICE_A, "typed").await.map_err(DeviceError::from) }, ObserveOptions::default())
+        .await
+        .unwrap();
+
+    assert!(observation.settled);
+    assert_eq!(observation.changed, Some(true));
+    // One read sees the change, then 300 ms of quiet at 100 ms polls, with no start delay between.
+    assert!(observation.waited <= Duration::from_millis(400), "{:?}", observation.waited);
+}
+
 #[tokio::test(start_paused = true)]
 async fn taps_a_navigation_bar_button_that_scrolling_cannot_move() {
     let (backend, manager) = booted().await;
