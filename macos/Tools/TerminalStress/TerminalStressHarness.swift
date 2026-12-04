@@ -24,7 +24,7 @@ private struct TerminalStressReport: Encodable {
     let helperConfiguration: String
     let scope = "Native TerminalSession/WorkspaceTerminalView harness; not full-app or key-to-display benchmark"
     let clock = "ContinuousClock; latency ends when parsed viewport contains the echoed key marker"
-    let ghosttyRevision = "1e9e14af5df14211892f5fc15fd21a49c7d94868"
+    let ghosttyRevision = "4344d66ff2b8c9d865bc648d5ae4f96abed3757a"
     let workload = "One interactive visible terminal, one hidden Unicode/ANSI flood, eight hidden 10 Hz tickers"
     let machine: String
     let operatingSystem: String

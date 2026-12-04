@@ -170,7 +170,7 @@ struct DashboardSessionLane: Equatable, Identifiable, Sendable {
     var id: String { summary.id }
 }
 
-extension DashboardViewModel {
+extension ProjectsHomeViewModel {
     /// Every project's lane: its numbers and its sessions, each matched to the open pull request on
     /// its branch. Worked out with the summaries, never per redraw.
     func makeSessionLanes(_ summaries: [DashboardProjectSummary]) -> [DashboardSessionLane] {

@@ -2,13 +2,22 @@
 
 // Keep upstream enum/layout details on the C side of the Rust boundary. These
 // functions use the exact renderer revision; snapshots are not a stable disk ABI.
+// Every terminal the daemon holds, new or restored from a snapshot, runs with
+// these. The native renderer handles the Glyph Protocol; libghostty-vt leaves it
+// off unless asked (since 4344d66), which would drop registrations from snapshots.
+static bool cascade_vt_configure(GhosttyTerminal terminal) {
+    const size_t continuation = 1024 * 1024;
+    const size_t scrollback = 8 * 1024 * 1024;
+    const bool glyphs = true;
+    return ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_CONTINUATION_MAX_BYTES, &continuation) == GHOSTTY_SUCCESS &&
+        ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &scrollback) == GHOSTTY_SUCCESS &&
+        ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_GLYPH_PROTOCOL, &glyphs) == GHOSTTY_SUCCESS;
+}
+
 void *cascade_vt_new(uint16_t cols, uint16_t rows) {
     GhosttyTerminal terminal = NULL;
     if (ghostty_terminal_new(NULL, &terminal, cols, rows) != GHOSTTY_SUCCESS) return NULL;
-    const size_t continuation = 1024 * 1024;
-    const size_t scrollback = 8 * 1024 * 1024;
-    if (ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_CONTINUATION_MAX_BYTES, &continuation) != GHOSTTY_SUCCESS ||
-        ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &scrollback) != GHOSTTY_SUCCESS) {
+    if (!cascade_vt_configure(terminal)) {
         ghostty_terminal_free(terminal);
         return NULL;
     }
@@ -167,23 +176,26 @@ void *cascade_vt_restore(const uint8_t *bytes, size_t len) {
     bool valid = ghostty_snapshot_decoder_set(decoder, GHOSTTY_SNAPSHOT_DECODER_OPT_MAX_CONTINUATION_BYTES, &continuation) == GHOSTTY_SUCCESS &&
         ghostty_snapshot_decoder_set(decoder, GHOSTTY_SNAPSHOT_DECODER_OPT_RETAIN_CONTINUATION, &retain) == GHOSTTY_SUCCESS &&
         ghostty_snapshot_decoder_decode(decoder, &terminal) == GHOSTTY_SUCCESS &&
-        ghostty_snapshot_decoder_get(decoder, GHOSTTY_SNAPSHOT_DECODER_DATA_SOURCE_OFFSET, &consumed) == GHOSTTY_SUCCESS && consumed == len;
+        ghostty_snapshot_decoder_get(decoder, GHOSTTY_SNAPSHOT_DECODER_DATA_SOURCE_OFFSET, &consumed) == GHOSTTY_SUCCESS && consumed == len &&
+        cascade_vt_configure(terminal);
     ghostty_snapshot_decoder_free(decoder);
     if (!valid) { ghostty_terminal_free(terminal); return NULL; }
     return terminal;
 }
 int cascade_vt_format(void *terminal, GhosttyWriterFn write, void *userdata) {
     GhosttyFormatter formatter = NULL;
-    GhosttyFormatterTerminalOptions options = {
-        .size = sizeof(options), .emit = GHOSTTY_FORMATTER_FORMAT_VT, .unwrap = false, .trim = false,
-        .extra = {
-            .size = sizeof(GhosttyFormatterTerminalExtra), .palette = true, .modes = true,
-            .scrolling_region = true, .tabstops = true, .pwd = true, .keyboard = true,
-            .screen = { .size = sizeof(GhosttyFormatterScreenExtra), .cursor = true, .style = true,
-                .hyperlink = true, .protection = true, .kitty_keyboard = true, .charsets = true },
-        },
-    };
-    int result = ghostty_formatter_terminal_new(NULL, &formatter, terminal, options);
+    GhosttyFormatterFormat emit = GHOSTTY_FORMATTER_FORMAT_VT;
+    bool unwrap = false, trim = false;
+    GhosttyFormatterExtras extras = GHOSTTY_FORMATTER_EXTRA_PALETTE | GHOSTTY_FORMATTER_EXTRA_MODES |
+        GHOSTTY_FORMATTER_EXTRA_SCROLLING_REGION | GHOSTTY_FORMATTER_EXTRA_TABSTOPS | GHOSTTY_FORMATTER_EXTRA_PWD |
+        GHOSTTY_FORMATTER_EXTRA_KEYBOARD | GHOSTTY_FORMATTER_EXTRA_CURSOR | GHOSTTY_FORMATTER_EXTRA_STYLE |
+        GHOSTTY_FORMATTER_EXTRA_HYPERLINK | GHOSTTY_FORMATTER_EXTRA_PROTECTION |
+        GHOSTTY_FORMATTER_EXTRA_KITTY_KEYBOARD | GHOSTTY_FORMATTER_EXTRA_CHARSETS;
+    int result = ghostty_formatter_terminal_new(NULL, &formatter, terminal);
+    if (result == GHOSTTY_SUCCESS) result = ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_EMIT, &emit);
+    if (result == GHOSTTY_SUCCESS) result = ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_UNWRAP, &unwrap);
+    if (result == GHOSTTY_SUCCESS) result = ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_TRIM, &trim);
+    if (result == GHOSTTY_SUCCESS) result = ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_EXTRAS, &extras);
     if (result == GHOSTTY_SUCCESS) result = ghostty_formatter_format(formatter, (GhosttyWriter){ .write = write, .userdata = userdata });
     ghostty_formatter_free(formatter);
     return result;

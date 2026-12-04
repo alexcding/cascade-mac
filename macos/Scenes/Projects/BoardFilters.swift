@@ -9,7 +9,7 @@ struct BoardFilters: View {
     var body: some View {
         HStack(spacing: 8) {
             HStack(spacing: 6) {
-                Image(systemName: "line.3.horizontal.decrease").font(.system(size: 10, weight: .bold)).foregroundStyle(DashboardPalette.ink3)
+                Image(systemName: "line.3.horizontal.decrease").font(.system(size: 10, weight: .bold)).foregroundStyle(Theme.ink3)
                 TextField("Filter, e.g. component = iOS", text: Bindable(board).queryDraft)
                     .textFieldStyle(.plain).font(.system(size: 12.5))
                     .focused($queryFocused)
@@ -18,7 +18,7 @@ struct BoardFilters: View {
             }
             .padding(.horizontal, 10).frame(width: 240, height: 30)
             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(queryFocused ? Color.primary.opacity(0.5) : DashboardPalette.buttonBorder, lineWidth: 1))
+                .strokeBorder(queryFocused ? Color.primary.opacity(0.5) : Theme.buttonBorder, lineWidth: 1))
             .help("A JQL clause ANDed into the board (blank = everything). Return applies.")
             Menu {
                 Picker("Assignee", selection: Binding(get: { board.assigneeFilter }, set: board.setAssigneeFilter)) {

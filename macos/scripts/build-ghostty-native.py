@@ -50,7 +50,7 @@ def main():
     render_patch = patches / "0005-native-render-diagnostics.patch"
     swift_render_patch = patches / "0006-swift-render-diagnostics.patch"
     glyph_patch = patches / "0007-glyph-snapshot.patch"
-    graphics_patch = patches / "0008-graphics-snapshot.patch"
+    graphics_patch = patches / "0008-graphics-policy.patch"
     graphics_replies_patch = patches / "0009-native-graphics-replies.patch"
     appearance_native_patch = patches / "0010-native-appearance.patch"
     appearance_swift_patch = patches / "0011-swift-appearance.patch"

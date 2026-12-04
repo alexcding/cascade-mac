@@ -1,9 +1,9 @@
 {
   "repository": "https://github.com/ghostty-org/ghostty.git",
-  "revision": "1e9e14af5df14211892f5fc15fd21a49c7d94868",
+  "revision": "4344d66ff2b8c9d865bc648d5ae4f96abed3757a",
   "wrapperRepository": "https://github.com/Lakr233/libghostty-spm.git",
-  "wrapperRevision": "3404c8a2e6403d0a5e730eb08abdaa1c865a83e9",
-  "zigVersion": "0.16.0",
-  "zigURL": "https://ziglang.org/download/0.16.0/zig-aarch64-macos-0.16.0.tar.xz",
-  "zigSHA256": "b23d70deaa879b5c2d486ed3316f7eaa53e84acf6fc9cc747de152450d401489"
+  "wrapperRevision": "258187b35ae1c971bb443f4e94eebf2b71f898bf",
+  "zigVersion": "0.17.1",
+  "zigURL": "https://ziglang.org/download/0.17.1/zig-aarch64-macos-0.17.1.tar.xz",
+  "zigSHA256": "75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d"
 }

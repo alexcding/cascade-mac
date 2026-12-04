@@ -83,12 +83,12 @@ import Observation
     var appearance = AppAppearance.system {
         didSet {
             guard oldValue != appearance else { return }
-            dashboardCoordinator?.model.appearance = appearance
+            projectsHomeCoordinator?.model.appearance = appearance
         }
     }
     /// What the main window's columns stand on (`WindowBackdrop`); the shell's setting.
     var windowBackdrop = WindowBackdrop()
-    var dashboardCoordinator: DashboardCoordinator?
+    var projectsHomeCoordinator: ProjectsHomeCoordinator?
     var automationCoordinator: AutomationCoordinator?
     /// The chat on screen, while one is selected (`syncChatCoordinator`).
     var chatCoordinator: ChatCoordinator?
@@ -160,15 +160,15 @@ import Observation
 
     func navigate(to destination: SidebarDestination) {
         if selection != destination {
-            projectCoordinator?.endPresentation(); dashboardCoordinator?.model.cancelActions()
+            projectCoordinator?.endPresentation(); projectsHomeCoordinator?.model.cancelActions()
             switch destination { case .session, .terminal: WorkspaceSwitchSignpost.begin(); default: break }
         }
         routingError = nil
         // The backend syncs snapshots when they are read stale, so arriving is what refreshes them.
         let arriving = destination == .overview && selection != destination
         selection = destination
-        if arriving { dashboardCoordinator?.model.reload() }
-        dashboardCoordinator?.model.onScreen = destination == .overview
+        if arriving { projectsHomeCoordinator?.model.reload() }
+        projectsHomeCoordinator?.model.onScreen = destination == .overview
         selectionStore.save(destination)
         rootRuntime?.activateRootDestination()
         refreshRoot()
@@ -182,8 +182,8 @@ import Observation
         case .projectBoard(let id):
             // A project's board is Projects' Board tab, narrowed to that project.
             navigate(to: SidebarDestination.overview)
-            dashboardCoordinator?.model.selectProject(id)
-            dashboardCoordinator?.model.selectTab(.board)
+            projectsHomeCoordinator?.model.selectProject(id)
+            projectsHomeCoordinator?.model.selectTab(.board)
         }
     }
 
@@ -194,7 +194,7 @@ import Observation
         case .newSession:
             return newSession.map(Destination.newSession) ?? .unavailable(title: String(localized: "New Task"), message: String(localized: "Connect to start sessions."))
         case .overview:
-            return dashboardCoordinator.map(Destination.dashboardCoordinator) ?? .unavailable(title: String(localized: "Projects"), message: String(localized: "Connect to load the dashboard."))
+            return projectsHomeCoordinator.map(Destination.projectsHomeCoordinator) ?? .unavailable(title: String(localized: "Projects"), message: String(localized: "Connect to load the dashboard."))
         case .automation:
             return automationCoordinator.map(Destination.automationCoordinator) ?? .unavailable(title: String(localized: "Automation"), message: String(localized: "Connect to load automations."))
         case .project(let id):
@@ -255,7 +255,7 @@ import Observation
 
     private func cancelPageActions() {
         settingsCoordinator?.cancelNavigation()
-        dashboardCoordinator?.model.cancelActions()
+        projectsHomeCoordinator?.model.cancelActions()
         logsCoordinator?.model.cancelActions()
     }
 

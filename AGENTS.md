@@ -416,7 +416,7 @@ it was written.
   owns `AppViewModel`, the app lifetime and the main window (`MainWindowController`). `AppViewModel` is split by area into
   `AppViewModel+{Root,Workspace,Settings,Tray,Notifications}.swift`; `RootViewModel.swift`
   is what the root view binds to.
-- **`Scenes/`** — one folder per area (`Dashboard`, `Projects`, `Jira`, `Documents`,
+- **`Scenes/`** — one folder per area (`ProjectsHome`, `Projects`, `Jira`, `Documents`,
   `Activity`, `Settings`, `Welcome`, `Workspace`), each a view plus an
   `@MainActor @Observable` view model. A view model exposes an `Action` enum and an
   `onAction` closure; it never reaches
@@ -450,7 +450,7 @@ A screen is four things, in this order:
    `Action`/`onAction` rather than calling into the app.
 2. **`Coordinators/<Area>/<Area>Coordinator.swift`** — a `<Area>FeatureFactory` protocol
    plus its `Native` implementation, and the coordinator itself: `model`, `retired`,
-   `isOwned`, `canPresent`, `handle`, `retire`. `Coordinators/Dashboard/DashboardCoordinator.swift`
+   `isOwned`, `canPresent`, `handle`, `retire`. `Coordinators/ProjectsHome/ProjectsHomeCoordinator.swift`
    is the smallest complete example.
 3. **Registration** — `extension AppCoordinator { install<Area>; make<Area> }`. `install`
    gates on the current `selection` and stores the coordinator on an `AppCoordinator`

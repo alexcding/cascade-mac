@@ -42,8 +42,8 @@ import Observation
     private(set) var error: String?
     /// The toolbar's search: narrows the list by name and summary, never the open draft.
     var query = ""
-    /// The table's kind filter: every automation when nil.
-    var kindFilter: Automation.Kind?
+    /// The table's tab: the automations that are on, those that are off, or every one.
+    var stateFilter = AutomationStateFilter.all
     var panel = Panel.editor { didSet { if panel == .runs, oldValue != .runs { loadRuns() } } }
 
     private(set) var samples: [AutomationSample] = []
@@ -81,11 +81,59 @@ import Observation
     }
     /// The saved pipelines the list shows: all of them, or those the search matches.
     var shownAutomations: [Automation] {
+        automations.filter { stateFilter.admits($0.mode) && matchesQuery($0) }
+    }
+    /// Whether the search, if any, matches an automation's name or what it does.
+    private func matchesQuery(_ automation: Automation) -> Bool {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return automations.filter { automation in
-            (kindFilter == nil || automation.kind == kindFilter)
-                && (needle.isEmpty || automation.name.localizedCaseInsensitiveContains(needle)
-                    || automation.summary(catalog).localizedCaseInsensitiveContains(needle))
+        return needle.isEmpty || automation.name.localizedCaseInsensitiveContains(needle)
+            || automation.summary(catalog).localizedCaseInsensitiveContains(needle)
+    }
+    /// The table's rows in sections, one per category: the scheduled ones first, then the event
+    /// ones by what sets them off, in the catalogue's order of its trigger groups. A new pipeline
+    /// not saved yet sits last in its category's section, under the tab its mode belongs to, while
+    /// the search matches it. A pipeline whose mode changes takes the tab with it (`follow`), so
+    /// none drops out of sight.
+    var sections: [AutomationSection] {
+        var rows: [String: [AutomationSection.Row]] = [:]
+        for automation in shownAutomations {
+            rows[sectionKey(of: automation), default: []].append(.init(key: automation.id, automation: automation, isNew: false))
+        }
+        for item in newDrafts where stateFilter.admits(item.draft.mode) && matchesQuery(item.draft) {
+            rows[sectionKey(of: item.draft), default: []].append(.init(key: item.key, automation: item.draft, isNew: true))
+        }
+        return sectionOrder(Array(rows.keys)).compactMap { key in
+            rows[key].map { AutomationSection(id: key, title: sectionTitle(key), rows: $0) }
+        }
+    }
+    /// The catalogue's templates the search matches, in the table's categories and order.
+    var templateSections: [(id: String, title: String, templates: [AutomationCatalog.Template])] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matching = (catalog?.templates ?? []).filter {
+            needle.isEmpty || $0.localizedName.localizedCaseInsensitiveContains(needle)
+                || $0.localizedSummary.localizedCaseInsensitiveContains(needle)
+        }
+        let grouped = Dictionary(grouping: matching) { sectionKey(of: $0.automation) }
+        return sectionOrder(Array(grouped.keys)).compactMap { key in
+            grouped[key].map { (key, sectionTitle(key), $0) }
+        }
+    }
+    /// Scheduled first, then the catalogue's trigger groups in its order, then any others.
+    private func sectionOrder(_ keys: [String]) -> [String] {
+        var order = [AutomationSection.scheduled]
+        for trigger in catalog?.triggers ?? [] where !order.contains(trigger.group) { order.append(trigger.group) }
+        order += keys.filter { !order.contains($0) }.sorted()
+        return order.filter(keys.contains)
+    }
+    private func sectionKey(of automation: Automation) -> String {
+        if automation.kind == .schedule { return AutomationSection.scheduled }
+        return automation.trigger.types.first.flatMap { catalog?.trigger($0)?.group } ?? AutomationSection.other
+    }
+    private func sectionTitle(_ key: String) -> String {
+        switch key {
+        case AutomationSection.scheduled: String(localized: "Scheduled")
+        case AutomationSection.other: String(localized: "Other")
+        default: AutomationCatalogText.localized(key)
         }
     }
     /// A template's kicker: when a scheduled one runs, or what sets an event one off, as the
@@ -248,6 +296,7 @@ import Observation
             if automation.schedule.cli.isEmpty { automation.schedule.cli = SessionAgent.primary.rawValue }
         }
         setAside()
+        follow(automation.mode)
         let key = Self.newKey()
         newKeys.append(key)
         open(automation, baseline: nil, key: key)
@@ -399,6 +448,7 @@ import Observation
             if let index = automations.firstIndex(where: { $0.id == stored.id }) { automations[index] = stored }
             else { automations.append(stored) }
             if let key, key.hasPrefix("new:") { newKeys.removeAll { $0 == key } }
+            follow(stored.mode)
             if openKey == key {
                 // Typing that went on while the save was out is kept, on top of the saved copy.
                 if draft == sent { draft = stored } else { draft?.id = stored.id }
@@ -417,7 +467,14 @@ import Observation
     func setMode(_ mode: Automation.Mode) async {
         guard !retired, draft != nil, draft?.mode != mode else { return }
         draft?.mode = mode
+        follow(mode)
         if !isNew, !dirtyBeyondMode { await save() }
+    }
+
+    /// Move the table to a tab that shows a pipeline in this mode, if the one shown does not: a
+    /// pipeline switched or saved never vanishes from the list it was in.
+    private func follow(_ mode: Automation.Mode) {
+        if !stateFilter.admits(mode) { stateFilter = mode == .live ? .enabled : .off }
     }
 
     private var dirtyBeyondMode: Bool {
@@ -459,6 +516,7 @@ import Observation
             guard !retired, generation == token else { return }
             if let index = automations.firstIndex(where: { $0.id == stored.id }) { automations[index] = stored }
             unsaved[id]?.mode = stored.mode
+            follow(stored.mode)
             onAction(.saved(stored))
         } catch {
             if !retired, generation == token { self.error = error.localizedDescription }
@@ -580,4 +638,48 @@ import Observation
         generation = UUID(); sampleGeneration = UUID(); runGeneration = UUID()
         onAction = { _ in }
     }
+}
+
+/// The table's tabs, over each automation's mode.
+enum AutomationStateFilter: String, CaseIterable, Hashable, Sendable {
+    case enabled, off, all
+    var title: String {
+        switch self {
+        case .enabled: String(localized: "On")
+        case .off: String(localized: "Off")
+        case .all: String(localized: "All")
+        }
+    }
+    /// What the table says when the tab holds nothing.
+    var emptyHint: String {
+        switch self {
+        case .enabled: String(localized: "No automations are on.")
+        case .off: String(localized: "No automations are off.")
+        case .all: String(localized: "No automations yet.")
+        }
+    }
+    func admits(_ mode: Automation.Mode) -> Bool {
+        switch self {
+        case .enabled: mode == .live
+        case .off: mode == .off
+        case .all: true
+        }
+    }
+}
+
+/// One category of the table: its rows, saved and new, under its title.
+struct AutomationSection: Identifiable {
+    struct Row: Identifiable {
+        let key: String
+        let automation: Automation
+        let isNew: Bool
+        var id: String { key }
+    }
+    /// The scheduled automations' section and the one for event automations whose trigger the
+    /// catalogue does not know; every other section is a catalogue trigger group.
+    static let scheduled = "@scheduled"
+    static let other = "@other"
+    let id: String
+    let title: String
+    let rows: [Row]
 }

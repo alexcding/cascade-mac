@@ -4,7 +4,7 @@ import SwiftUI
 /// filters that matter, then the sortable table. It narrows to the project picked at the tab bar's
 /// end. A project's sprint board is the Board tab beside it. The page around it scrolls.
 struct DashboardTicketsPage: View {
-    @Bindable var model: DashboardViewModel
+    @Bindable var model: ProjectsHomeViewModel
 
     var body: some View {
         listPage
@@ -35,10 +35,10 @@ struct DashboardTicketsPage: View {
             if let error = tickets.error { warning(error) }
             if !model.projectTracksTickets {
                 Text("This project doesn’t track tickets. Add a Jira key or turn on GitHub issues in its Settings.")
-                    .font(.system(size: 13)).foregroundStyle(DashboardPalette.ink3).padding(.top, 12)
+                    .font(.system(size: 13)).foregroundStyle(Theme.ink3).padding(.top, 12)
             } else if rows.isEmpty {
                 Text(!model.tickets.available ? String(localized: "Not connected, so there are no tickets to show.") : model.tickets.loading ? String(localized: "Loading tickets…") : String(localized: "No tickets match."))
-                    .font(.system(size: 13)).foregroundStyle(DashboardPalette.ink3).padding(.top, 12)
+                    .font(.system(size: 13)).foregroundStyle(Theme.ink3).padding(.top, 12)
             } else {
                 DashboardTicketTable(rows: rows, opening: model.navigation.opening,
                     open: { model.open($0) }, sessionMark: model.sessionMark)
@@ -91,7 +91,7 @@ struct DashboardTicketTable: View {
         Table(sorted, selection: $selection, sortOrder: $sortOrder, columnCustomization: $columns) {
             TableColumn("Ticket", value: \.title) { row in
                 HStack(spacing: 8) {
-                    Text(row.ticket.key).font(.system(size: 13.5)).foregroundStyle(DashboardPalette.link)
+                    Text(row.ticket.key).font(.system(size: 13.5)).foregroundStyle(Theme.link)
                     Button(action: { open(row) }) {
                         Text(row.title).font(.system(size: 13.5)).lineLimit(1).truncationMode(.tail)
                     }.buttonStyle(.plain).disabled(opening == row.url.absoluteString)
@@ -110,7 +110,7 @@ struct DashboardTicketTable: View {
                 HStack(spacing: 6) {
                     TicketPriorityMark(level: row.level)
                     Text(row.priority).font(.system(size: 12, weight: row.urgent ? .semibold : .regular))
-                        .foregroundStyle(row.urgent ? DashboardPalette.criticalText : Theme.textSecondary).lineLimit(1)
+                        .foregroundStyle(row.urgent ? Theme.criticalText : Theme.textSecondary).lineLimit(1)
                 }
             }.width(min: 60, ideal: 80, max: 150).customizationID("priority")
             TableColumn("Pull Request", value: \.pullRequest) { row in

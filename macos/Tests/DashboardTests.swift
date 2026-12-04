@@ -38,7 +38,7 @@ private actor UnreachableDashboardFixture: DashboardService {
 /// when it connects, and again whenever the backend says that changed.
 @MainActor @Test func dashboardSaysOnceThatGitHubIsUnreachableAndStopsWhenItAnswers() async throws {
     let service = UnreachableDashboardFixture()
-    let model = DashboardViewModel(pageActions: ProjectPageActions())
+    let model = ProjectsHomeViewModel(pageActions: ProjectPageActions())
     model.connect(service)
     while model.prs.loading { try await Task.sleep(for: .milliseconds(10)) }
     for _ in 0..<200 where !model.prs.unreachable { try await Task.sleep(for: .milliseconds(10)) }
@@ -55,7 +55,7 @@ private actor UnreachableDashboardFixture: DashboardService {
 @MainActor @Test func dashboardGroupsReviewOrbitFiltersAndRetainsSnapshotOnFailure() async throws {
     let service = DashboardFixture()
     let actions = ProjectPageActions()
-    let model = DashboardViewModel(pageActions: actions), coordinator = DashboardCoordinator(model: model)
+    let model = ProjectsHomeViewModel(pageActions: actions), coordinator = ProjectsHomeCoordinator(model: model)
     model.connect(service)
     while model.prs.loading { try await Task.sleep(for: .milliseconds(10)) }
     #expect(model.prs.mine.map(\.pr.number) == [1])
@@ -89,7 +89,7 @@ private actor UnreachableDashboardFixture: DashboardService {
 @MainActor @Test func dashboardOpenFailurePreservesNavigationAndAllowsRetry() async throws {
     let service = DashboardFixture()
     let actions = ProjectPageActions(); actions.failOpen = true
-    let model = DashboardViewModel(pageActions: actions), coordinator = DashboardCoordinator(model: model)
+    let model = ProjectsHomeViewModel(pageActions: actions), coordinator = ProjectsHomeCoordinator(model: model)
     model.connect(service)
     while model.prs.loading { try await Task.sleep(for: .milliseconds(10)) }
     let row = try #require(model.prs.mine.first)
@@ -102,8 +102,8 @@ private actor UnreachableDashboardFixture: DashboardService {
     coordinator.retire()
 }
 
-@MainActor private func connectedDashboard(_ root: AppCoordinator, actions: ProjectPageActions) async -> DashboardViewModel {
-    let model = root.makeDashboard(factory: NativeDashboardFeatureFactory(), pageActions: actions)
+@MainActor private func connectedDashboard(_ root: AppCoordinator, actions: ProjectPageActions) async -> ProjectsHomeViewModel {
+    let model = root.makeProjectsHome(factory: NativeProjectsHomeFeatureFactory(), pageActions: actions)
     model.connect(DashboardFixture())
     while model.prs.loading { await Task.yield() }
     return model
@@ -112,7 +112,7 @@ private actor UnreachableDashboardFixture: DashboardService {
 @MainActor @Test(.timeLimit(.minutes(1))) func dashboardCoordinatorOwnsVisibleRowsAndPreservesFeedbackAcrossSnapshotReads() async throws {
     let root = AppCoordinator(factory: NativeCreationFlowFactory(chooseFolder: { nil })), actions = ProjectPageActions()
     let model = await connectedDashboard(root, actions: actions), row = try #require(model.prs.reviews.first)
-    #expect(root.dashboardCoordinator?.model === model)
+    #expect(root.projectsHomeCoordinator?.model === model)
     root.navigate(to: .terminal); model.open(row); await model.navigation.waitForOpen()
     #expect(actions.opened.isEmpty)
     root.navigate(to: .overview)
@@ -128,7 +128,7 @@ private actor UnreachableDashboardFixture: DashboardService {
     let hidden = DashboardRow(projectID: project.id, projectName: project.name, pr: missing, url: URL(string: missing.url!)!)
     model.open(hidden); await model.navigation.waitForOpen()
     #expect(!actions.opened.contains { $0.url == hidden.url.absoluteString })
-    root.dashboardCoordinator?.retire()
+    root.projectsHomeCoordinator?.retire()
     model.connect(DashboardFixture()); model.open(row)
     #expect(model.retired && !model.prs.loading && actions.opened.count == 2)
 }
@@ -147,8 +147,8 @@ func dashboardPendingOpenCancelsWhenItsOwnerOrSelectionChanges(change: String) a
     case "dialog": root.presentNewProject(service: ProjectPageService(), didSave: { _ in })
     case "restart": root.presentRestart(perform: {})
     case "disconnect": await model.stop()
-    case "replace": _ = root.makeDashboard(factory: NativeDashboardFeatureFactory(), pageActions: actions)
-    default: root.dashboardCoordinator?.retire()
+    case "replace": _ = root.makeProjectsHome(factory: NativeProjectsHomeFeatureFactory(), pageActions: actions)
+    default: root.projectsHomeCoordinator?.retire()
     }
     #expect(model.navigation.opening == nil)
     await gate.finish(failing: true); await Task.yield()
@@ -159,7 +159,7 @@ func dashboardPendingOpenCancelsWhenItsOwnerOrSelectionChanges(change: String) a
 @MainActor @Test(.timeLimit(.minutes(1))) func dashboardNewerOpenSupersedesOlderAndReleasedCoordinatorCannotAct() async throws {
     var root: AppCoordinator? = AppCoordinator(factory: NativeCreationFlowFactory(chooseFolder: { nil }))
     let actions = ProjectPageActions(), model = await connectedDashboard(root!, actions: actions)
-    let child = try #require(root?.dashboardCoordinator)
+    let child = try #require(root?.projectsHomeCoordinator)
     let first = try #require(model.prs.mine.first), second = try #require(model.prs.reviews.first)
     let gate = ProjectPageGate(); actions.gate = gate
     model.open(first); await gate.waitForStart()
@@ -179,7 +179,7 @@ private actor HeldDashboardSnapshot: DashboardService {
 
 @MainActor @Test(.timeLimit(.minutes(1))) func dashboardSnapshotRemovalCancelsAnOpenWithoutChangingFilters() async throws {
     let actions = ProjectPageActions(), service = DashboardFixture()
-    let model = DashboardViewModel(pageActions: actions), child = DashboardCoordinator(model: model)
+    let model = ProjectsHomeViewModel(pageActions: actions), child = ProjectsHomeCoordinator(model: model)
     model.connect(service); while model.prs.loading { await Task.yield() }
     let gate = ProjectPageGate(); actions.gate = gate
     model.open(try #require(model.prs.mine.first)); await gate.waitForStart()
@@ -192,7 +192,7 @@ private actor HeldDashboardSnapshot: DashboardService {
 }
 
 @MainActor @Test(.timeLimit(.minutes(1))) func dashboardPublishesDerivedRowsBeforeSnapshotCallbacks() async {
-    let service = DashboardFixture(), model = DashboardViewModel(pageActions: ProjectPageActions())
+    let service = DashboardFixture(), model = ProjectsHomeViewModel(pageActions: ProjectPageActions())
     var snapshots = 0
     model.snapshotChanged = {
         snapshots += 1
@@ -210,7 +210,7 @@ private actor HeldDashboardSnapshot: DashboardService {
 }
 
 @MainActor @Test(.timeLimit(.minutes(1))) func dashboardOldDisconnectCannotClearReplacementConnectionOrSnapshot() async throws {
-    let actions = ProjectPageActions(), model = DashboardViewModel(pageActions: actions)
+    let actions = ProjectPageActions(), model = ProjectsHomeViewModel(pageActions: actions)
     let old = HeldDashboardSnapshot(), current = DashboardFixture()
     model.connect(old); await old.gate.waitForStart()
     let stopping = Task { await model.stop() }
@@ -230,14 +230,14 @@ private actor HeldDashboardSnapshot: DashboardService {
     await model.stop()
     model.open(row)
     #expect(actions.opened.isEmpty && model.navigation.error == "Connect to open pull requests in Cascade.")
-    root.dashboardCoordinator?.retire()
+    root.projectsHomeCoordinator?.retire()
     model.open(row); await model.navigation.waitForOpen()
     #expect(actions.opened.isEmpty)
 }
 
 @MainActor @Test func dashboardRowsCarryChecksDatesAndLabelColours() async throws {
     let service = DashboardFixture()
-    let model = DashboardViewModel(pageActions: ProjectPageActions())
+    let model = ProjectsHomeViewModel(pageActions: ProjectPageActions())
     model.connect(service)
     while model.prs.loading { try await Task.sleep(for: .milliseconds(10)) }
 
@@ -256,7 +256,7 @@ private actor HeldDashboardSnapshot: DashboardService {
 
 @MainActor @Test func dashboardTicketColumnsCarryJiraLabelsReporterAndTheLowestLinkedPullRequest() async throws {
     let service = DashboardFixture()
-    let model = DashboardViewModel(pageActions: ProjectPageActions())
+    let model = ProjectsHomeViewModel(pageActions: ProjectPageActions())
     model.connect(service)
     while model.prs.loading { try await Task.sleep(for: .milliseconds(10)) }
 
@@ -313,8 +313,8 @@ private actor HeldDashboardSnapshot: DashboardService {
 }
 
 @MainActor @Test(.timeLimit(.minutes(1))) func dashboardShowTicketsPicksTheTicketsTab() async throws {
-    let model = DashboardViewModel(pageActions: ProjectPageActions())
-    let coordinator = DashboardCoordinator(model: model)
+    let model = ProjectsHomeViewModel(pageActions: ProjectPageActions())
+    let coordinator = ProjectsHomeCoordinator(model: model)
     model.showTickets(.urgent)
     #expect(model.tickets.filter == .urgent && model.tab == .tickets)
     // Tickets is a tab of the page: nothing is pushed over it.
@@ -349,7 +349,7 @@ private actor TicketFixture: DashboardService, DashboardTicketService {
 }
 
 @MainActor @Test(.timeLimit(.minutes(1))) func dashboardTicketsTabListsUrgentFirstAndCountsInOnePass() async throws {
-    let model = DashboardViewModel(pageActions: ProjectPageActions())
+    let model = ProjectsHomeViewModel(pageActions: ProjectPageActions())
     model.connect(TicketFixture())
     while model.prs.loading || model.tickets.loading || model.tickets.rows.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
 
@@ -365,7 +365,7 @@ private actor TicketFixture: DashboardService, DashboardTicketService {
 }
 
 @MainActor @Test(.timeLimit(.minutes(1))) func dashboardShowPullRequestsPicksTheTabAndAuthor() async throws {
-    let model = DashboardViewModel(pageActions: ProjectPageActions())
+    let model = ProjectsHomeViewModel(pageActions: ProjectPageActions())
     model.connect(TicketFixture())
     while model.prs.loading || model.tickets.loading || model.tickets.rows.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
 
@@ -378,7 +378,7 @@ private actor TicketFixture: DashboardService, DashboardTicketService {
 
 @MainActor @Test(.timeLimit(.minutes(1))) func dashboardSyncPRsReloadsOnceAndReportsFailure() async throws {
     let service = TicketFixture()
-    let model = DashboardViewModel(pageActions: ProjectPageActions())
+    let model = ProjectsHomeViewModel(pageActions: ProjectPageActions())
     model.connect(service)
     while model.prs.loading { try await Task.sleep(for: .milliseconds(10)) }
     let reads = await service.prs.reads

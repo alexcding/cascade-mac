@@ -5,7 +5,7 @@ import Observation
 /// hands each data source to its own model: `prs` for GitHub and `tickets` for Jira and GitHub
 /// issues. Each child loads and derives its own data asynchronously; views read only what
 /// they publish.
-@MainActor @Observable final class DashboardViewModel {
+@MainActor @Observable final class ProjectsHomeViewModel {
     @ObservationIgnored var onAction: (Action) -> Void = { _ in }
     @ObservationIgnored var snapshotChanged: () -> Void = {}
     let navigation: PageActionViewModel
@@ -117,7 +117,7 @@ import Observation
 
 // MARK: - Actions
 
-extension DashboardViewModel {
+extension ProjectsHomeViewModel {
     /// What the screen asks its coordinator to do. The flow is one way: each action carries
     /// everything needed to act on it, and the coordinator never calls back into this model.
     enum Action: Equatable {
@@ -136,7 +136,7 @@ extension DashboardViewModel {
 
 // MARK: - Tabs
 
-extension DashboardViewModel {
+extension ProjectsHomeViewModel {
     /// Projects' pages, picked from the tab bar at the top of the page: every project at a glance,
     /// every pull request, every ticket.
     enum Tab: String, CaseIterable, Identifiable {
@@ -255,7 +255,7 @@ extension DashboardViewModel {
 
 // MARK: - Opening rows
 
-extension DashboardViewModel {
+extension ProjectsHomeViewModel {
     /// Only a row the dashboard still shows opens, in its current form: a row kept by a view that
     /// has not redrawn since the snapshot dropped it resolves to nothing.
     func open(_ row: DashboardRow) {

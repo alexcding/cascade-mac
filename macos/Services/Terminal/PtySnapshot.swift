@@ -1,7 +1,7 @@
 import Foundation
 
 struct PtySnapshot: Sendable {
-    static let revision = "1e9e14af5df14211892f5fc15fd21a49c7d94868-cascade-appearance-v3"
+    static let revision = "4344d66ff2b8c9d865bc648d5ae4f96abed3757a-cascade-appearance-v3"
     static let limit = 192 * 1024 * 1024
     static let chunkBytes = 128 * 1024
 

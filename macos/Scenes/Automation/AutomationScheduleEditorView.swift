@@ -62,18 +62,18 @@ struct AutomationScheduleEditorView: View {
             PlainTextEditor(text: Binding(get: { model.draft?.schedule.prompt ?? "" }, set: { model.draft?.schedule.prompt = $0 }),
                             font: .monospacedSystemFont(ofSize: 13, weight: .regular), inset: NSSize(width: 10, height: 10))
                 .background(Theme.fieldBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(DashboardPalette.hairline, lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
                 .overlay(alignment: .topLeading) {
                     if model.draft?.schedule.prompt.isEmpty != false {
                         Text("Run the weekly dependency audit and summarize risky changes.")
-                            .font(.system(size: 13, design: .monospaced)).foregroundStyle(DashboardPalette.ink3)
+                            .font(.system(size: 13, design: .monospaced)).foregroundStyle(Theme.ink3)
                             .padding(.horizontal, 15).padding(.vertical, 10).allowsHitTesting(false)
                     }
                 }
                 .frame(maxHeight: .infinity)
                 .accessibilityIdentifier("automation-prompt")
             Text("The agent starts with this, as if typed at its prompt: skills, file paths and slash commands work.")
-                .font(.system(size: 11.5)).foregroundStyle(DashboardPalette.ink3)
+                .font(.system(size: 11.5)).foregroundStyle(Theme.ink3)
         }
     }
 
@@ -100,7 +100,7 @@ struct AutomationScheduleEditorView: View {
         }
         .controlSize(.large)
         .padding(.horizontal, 28).padding(.vertical, 12)
-        .overlay(alignment: .top) { Rectangle().fill(DashboardPalette.hairline).frame(height: 1) }
+        .overlay(alignment: .top) { Rectangle().fill(Theme.hairline).frame(height: 1) }
     }
 
     @ViewBuilder private var status: some View {
@@ -118,9 +118,9 @@ struct AutomationScheduleEditorView: View {
                 .accessibilityIdentifier("automation-saved")
         } else if model.isNew {
             Label("Once on, runs at its times while Cascade is open.", systemImage: "clock")
-                .font(.system(size: 12.5)).foregroundStyle(DashboardPalette.ink3)
+                .font(.system(size: 12.5)).foregroundStyle(Theme.ink3)
         } else if model.dirty {
-            Text("Unsaved changes").font(.system(size: 12.5)).foregroundStyle(DashboardPalette.ink3)
+            Text("Unsaved changes").font(.system(size: 12.5)).foregroundStyle(Theme.ink3)
         }
     }
 }
@@ -185,7 +185,7 @@ private struct AutomationScheduleSettings: View {
                 .font(.system(size: 12.5, design: .monospaced)).themedField()
                 .accessibilityIdentifier("automation-cron")
             Text("Minute, hour, day, month, weekday, in local time.")
-                .font(.system(size: 11)).foregroundStyle(DashboardPalette.ink3)
+                .font(.system(size: 11)).foregroundStyle(Theme.ink3)
         default:
             if schedule.repeat == .weekly { AutomationWeekdays(days: value(\.days)) }
             if schedule.repeat == .hours {
@@ -195,7 +195,7 @@ private struct AutomationScheduleSettings: View {
             }
             HStack {
                 Text(schedule.repeat == .hours ? String(localized: "Starting at") : String(localized: "Time"))
-                    .font(.system(size: 12)).foregroundStyle(DashboardPalette.ink2)
+                    .font(.system(size: 12)).foregroundStyle(Theme.ink2)
                 Spacer()
                 HStack(spacing: 4) {
                     ThemedChoice(title: String(localized: "Hour"), options: Self.hourOptions, selection: value(\.hour))
@@ -216,18 +216,18 @@ private struct AutomationScheduleSettings: View {
                                        help: String(localized: "A zsh script run in the project folder before each run. A non-zero exit skips the run; what it prints is added under the prompt."))
                 Spacer()
                 Text("Timeout").font(.system(size: 10.5, weight: .medium)).textCase(.uppercase).tracking(0.5)
-                    .foregroundStyle(DashboardPalette.ink3)
+                    .foregroundStyle(Theme.ink3)
                 ThemedChoice(title: String(localized: "Timeout"), options: timeoutOptions, selection: value(\.precheckTimeout))
                     .frame(width: 110)
             }
             PlainTextEditor(text: value(\.precheck), font: .monospacedSystemFont(ofSize: 12, weight: .regular))
                 .frame(height: 84)
                 .background(Theme.fieldBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DashboardPalette.hairline, lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
                 .overlay(alignment: .topLeading) {
                     if schedule.precheck.isEmpty {
                         Text("gh pr list --json number -q '.[0].number'")
-                            .font(.system(size: 12, design: .monospaced)).foregroundStyle(DashboardPalette.ink3)
+                            .font(.system(size: 12, design: .monospaced)).foregroundStyle(Theme.ink3)
                             .padding(.horizontal, 11).padding(.vertical, 6).allowsHitTesting(false)
                     }
                 }
@@ -288,9 +288,9 @@ struct AutomationSectionLabel: View {
         HStack(spacing: 5) {
             Text(text).textCase(.uppercase)
                 .font(.system(size: 10.5, weight: .semibold)).tracking(0.5)
-                .foregroundStyle(DashboardPalette.ink3)
+                .foregroundStyle(Theme.ink3)
             if let help {
-                Image(systemName: "info.circle").font(.system(size: 10.5)).foregroundStyle(DashboardPalette.ink3)
+                Image(systemName: "info.circle").font(.system(size: 10.5)).foregroundStyle(Theme.ink3)
                     .help(help).accessibilityLabel(help)
             }
         }
@@ -314,7 +314,7 @@ private struct AutomationWeekdays: View {
                         .foregroundStyle(on ? Color(nsColor: .windowBackgroundColor) : Color.primary)
                         .background(on ? Color.primary : .clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(on ? Color.primary : DashboardPalette.hairline, lineWidth: 1))
+                            .strokeBorder(on ? Color.primary : Theme.hairline, lineWidth: 1))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

@@ -1,6 +1,6 @@
 --- a/include/ghostty.h
 +++ b/include/ghostty.h
-@@ -1194,6 +1194,16 @@
+@@ -1241,6 +1241,16 @@
  GHOSTTY_API bool ghostty_surface_process_exited(ghostty_surface_t);
  GHOSTTY_API void ghostty_surface_write_buffer(ghostty_surface_t, const uint8_t*, uintptr_t);
  GHOSTTY_API void ghostty_surface_write_buffer_replay(ghostty_surface_t, const uint8_t*, uintptr_t);
@@ -9,7 +9,7 @@
 +GHOSTTY_API bool ghostty_surface_enable_host_state_responses(ghostty_surface_t);
 +bool ghostty_surface_enable_host_identity_responses(ghostty_surface_t);
 +GHOSTTY_API bool ghostty_surface_enable_host_geometry_responses(ghostty_surface_t);
-+typedef void (*ghostty_surface_host_geometry_cb)(void*, uint16_t, uint16_t, uint32_t, uint32_t, uint32_t, uint32_t);
++typedef void (*ghostty_surface_host_geometry_cb)(void* GHOSTTY_NULLABLE, uint16_t, uint16_t, uint32_t, uint32_t, uint32_t, uint32_t);
 +GHOSTTY_API bool ghostty_surface_set_host_geometry_callback(ghostty_surface_t, ghostty_surface_host_geometry_cb);
 +bool ghostty_surface_publish_snapshot_metadata(ghostty_surface_t);
 +GHOSTTY_API bool ghostty_surface_apply_host_grid_size(ghostty_surface_t, uint16_t, uint16_t);
@@ -19,7 +19,7 @@
  GHOSTTY_API void ghostty_surface_draw(ghostty_surface_t);
 --- a/src/apprt/embedded.zig
 +++ b/src/apprt/embedded.zig
-@@ -1517,7 +1517,9 @@
+@@ -1557,7 +1557,9 @@
      }
  } else struct {
      surface: *Surface = undefined,
@@ -30,12 +30,10 @@
      pub fn deinit(_: *@This()) void {}
  };
  
-@@ -1934,6 +1936,73 @@
-     ) void {
-         if (len == 0) return;
+@@ -1994,6 +1996,73 @@
          surface.core_surface.io.processOutputSuppressingResponses(ptr[0..len]);
-+    }
-+
+     }
+ 
 +    /// Cascade snapshot extension. Call on the UI thread on a fresh surface,
 +    /// before exposing it to input. An invalid payload returns
 +    /// false and preserves the original terminal. Revisions must match exactly.
@@ -101,16 +99,17 @@
 +            return false;
 +        };
 +        return true;
-     }
- 
++    }
++
      export fn ghostty_surface_process_exit(
+         surface: *Surface,
+         exit_code: u32,
 --- a/src/termio/Termio.zig
 +++ b/src/termio/Termio.zig
-@@ -64,6 +64,15 @@
- /// The stream parser. This parses the stream of escape codes and so on
+@@ -65,6 +65,15 @@
  /// from the child process and calls callbacks in the stream handler.
  terminal_stream: StreamHandler.Stream,
-+
+ 
 +/// A snapshot is an initial state, never a replacement for a live parser.
 +host_output_received: bool = false,
 +
@@ -119,20 +118,21 @@
 +snapshot_metadata_pending: bool = false,
 +host_snapshot_geometry: bool = false,
 +host_geometry_callback: ?HostGeometryCallback = null,
- 
++
  /// Last time the cursor was reset. This is used to prevent message
  /// flooding with cursor resets.
-@@ -498,7 +507,6 @@
+ last_cursor_reset: ?std.Io.Timestamp = null,
+@@ -526,7 +535,6 @@
      td: *ThreadData,
      size: renderer.Size,
  ) !void {
 -    self.size = size;
      const grid_size = size.grid();
  
-     // Update the size of our pty.
-@@ -509,22 +517,27 @@
-         self.renderer_state.mutex.lockUncancelable(global.io());
-         defer self.renderer_state.mutex.unlock(global.io());
+     // Enter the critical area that we want to keep small
+@@ -539,22 +547,27 @@
+         // its redraw cannot be parsed against the old terminal dimensions.
+         try self.backend.resize(grid_size, size.terminal());
  
 -        // Update the size of our terminal state
 -        try self.terminal.resize(
@@ -160,12 +160,11 @@
                  },
 -            },
 -        );
--
++            );
+ 
 -        // If we have size reporting enabled we need to send a report.
 -        if (self.terminal.modes.get(.in_band_size_reports)) {
 -            try self.sizeReportLocked(td, .mode_2048);
-+            );
-+
 +            // If we have size reporting enabled we need to send a report.
 +            if (self.terminal.modes.get(.in_band_size_reports)) {
 +                try self.sizeReportLocked(td, .mode_2048);
@@ -173,7 +172,7 @@
          }
      }
  
-@@ -533,6 +546,28 @@
+@@ -563,6 +576,28 @@
      self.renderer_wakeup.notify() catch {};
  }
  
@@ -202,7 +201,7 @@
  /// Make a size report.
  pub fn sizeReport(self: *Termio, td: *ThreadData, style: termio.Message.SizeReport) !void {
      self.renderer_state.mutex.lockUncancelable(global.io());
-@@ -541,10 +576,11 @@
+@@ -571,10 +606,11 @@
  }
  
  fn sizeReportLocked(self: *Termio, td: *ThreadData, style: termio.Message.SizeReport) !void {
@@ -216,7 +215,7 @@
          .cell_width = self.size.cell.width,
          .cell_height = self.size.cell.height,
      };
-@@ -695,8 +731,190 @@
+@@ -725,8 +761,190 @@
      self.processOutputLocked(buf);
  }
  
@@ -409,20 +408,20 @@
  
 --- a/src/termio/stream_handler.zig
 +++ b/src/termio/stream_handler.zig
-@@ -93,6 +93,12 @@
-     /// sends meanwhile (changeConfig's color_scheme_report) must not be
+@@ -98,6 +98,12 @@
      /// discarded as part of the replay.
      suppress_terminal_responses: bool = false,
-+
+ 
 +    /// Persistent daemon-state-v1 ownership. Only state query handlers consult
 +    /// this flag; clipboard, geometry, colors, and UI effects remain native.
 +    host_state_responses: bool = false,
 +    host_identity_responses: bool = false,
 +    host_geometry_responses: bool = false,
- 
++
      /// This is set to true when we've seen a title escape sequence. We use
      /// this to determine if we need to default the window title.
-@@ -498,6 +504,7 @@
+     seen_title: bool = false,
+@@ -519,6 +525,7 @@
              },
  
              .xtgettcap => |*gettcap| {
@@ -430,7 +429,7 @@
                  const map = comptime terminfo.ghostty.xtgettcapMap();
                  while (gettcap.next()) |key| {
                      const response = map.get(key) orelse continue;
-@@ -506,6 +513,7 @@
+@@ -527,6 +534,7 @@
              },
  
              .decrqss => |decrqss| {
@@ -438,7 +437,7 @@
                  var response: [terminal.dcs.Command.DECRQSS.max_response_bytes]u8 = undefined;
                  const encoded = try decrqss.encode(self.terminal, &response);
                  const msg = try termio.Message.writeReq(
-@@ -612,6 +620,8 @@
+@@ -651,6 +659,8 @@
      }
  
      fn sendModeReport(self: *StreamHandler, report: terminal.modes.Report) void {
@@ -447,7 +446,7 @@
          var data: termio.Message.WriteReq.Small.Array = undefined;
          var writer: std.Io.Writer = .fixed(&data);
          report.encode(&writer) catch |err| {
-@@ -743,7 +753,7 @@
+@@ -782,7 +792,7 @@
                  self.messageWriter(.{ .linefeed_mode = enabled });
              },
  
@@ -456,7 +455,7 @@
                  .size_report = .mode_2048,
              }),
  
-@@ -816,6 +826,7 @@
+@@ -855,6 +865,7 @@
          self: *StreamHandler,
          req: terminal.DeviceAttributeReq,
      ) !void {
@@ -464,7 +463,7 @@
          // For the below, we quack as a VT220. We don't quack as
          // a 420 because we don't support DCS sequences.
          switch (req) {
-@@ -841,6 +852,10 @@
+@@ -892,6 +903,10 @@
          self: *StreamHandler,
          req: terminal.device_status.Request,
      ) !void {
@@ -475,28 +474,26 @@
          switch (req) {
              .operating_status => self.messageWriter(.{ .write_stable = "\x1B[0n" }),
  
-@@ -931,6 +946,7 @@
+@@ -988,6 +1003,7 @@
      }
  
      pub fn queryKittyKeyboard(self: *StreamHandler) !void {
 +        if (self.host_state_responses) return;
          log.debug("querying kitty keyboard mode", .{});
          var data: termio.Message.WriteReq.Small.Array = undefined;
-         const resp = try std.fmt.bufPrint(&data, "\x1b[?{}u", .{
-@@ -948,6 +964,7 @@
+         const resp = try std.mem.print(&data, "\x1b[?{}u", .{
+@@ -1005,6 +1021,7 @@
      pub fn reportXtversion(
          self: *StreamHandler,
      ) !void {
 +        if (self.host_identity_responses) return;
          log.debug("reporting XTVERSION: ghostty {s}", .{build_config.version_string});
          var buf: [288]u8 = undefined;
-         const resp = try std.fmt.bufPrint(
-@@ -1482,6 +1499,22 @@
-         // We do this last so failures are still processed correctly
-         // above.
+         const resp = try std.mem.print(
+@@ -1541,6 +1558,22 @@
          try self.terminal.semanticPrompt(cmd);
-+    }
-+
+     }
+ 
 +    /// Publish snapshot metadata through the normal native validation/callback
 +    /// paths without feeding bytes into an unfinished VT parser.
 +    pub fn publishSnapshotMetadata(self: *StreamHandler) !void {
@@ -511,10 +508,12 @@
 +        self.surfaceMessageWriter(.{ .pwd_change = .{ .stable = "" } });
 +        if (pwd.len > 0) try self.reportPwd(pwd);
 +        try self.windowTitle(title);
-     }
- 
++    }
++
      fn reportPwd(self: *StreamHandler, url: []const u8) !void {
-@@ -1813,6 +1846,7 @@
+         // Special handling for the empty URL. We treat the empty URL
+         // as resetting the pwd as if we never saw a pwd. I can't find any
+@@ -1875,6 +1908,7 @@
  
      /// Send a report to the pty.
      pub fn sendSizeReport(self: *StreamHandler, style: terminal.SizeReportStyle) void {

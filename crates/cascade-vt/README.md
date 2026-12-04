@@ -30,10 +30,11 @@ must match. Cascade's version 2 adds a checksummed glyph registration record,
 retaining registration order, metrics, width, alignment, padding and outline data.
 Decoding uses the same glyph validation and namespace rules as a live registration,
 without replaying terminal output or emitting responses. The negotiated revision is
-`82938b633ba646db38591d969c3c526332bd7e65-taskhub-glyph-v2`. Version 1 helpers are
-rejected before attachment and their shells remain running. Kitty image payloads
-and placements are still outside this extension.
-See the [pinned snapshot format source](https://github.com/ghostty-org/ghostty/blob/1e9e14af5df14211892f5fc15fd21a49c7d94868/src/terminal/snapshot/terminal.zig).
+`GHOSTTY_REVISION` in `src/lib.rs` (the pinned Ghostty commit plus a contract
+suffix); a helper reporting another is rejected before attachment and its shells
+remain running. Kitty images are Ghostty's own snapshot records since v4
+(`SNAPSHOTS.md`).
+See the [pinned snapshot format source](https://github.com/ghostty-org/ghostty/blob/4344d66ff2b8c9d865bc648d5ae4f96abed3757a/src/terminal/snapshot/terminal.zig).
 
 The daemon now parses every output batch, serializes kernel/parser resizes on its
 I/O thread, and captures an atomic sequence boundary. Its connection-owned transfer

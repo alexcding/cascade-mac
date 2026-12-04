@@ -1,15 +1,15 @@
 --- a/src/terminal/apc/glyph/Glossary.zig
 +++ b/src/terminal/apc/glyph/Glossary.zig
-@@ -129,6 +129,9 @@
-     /// These are stored as raw outlines; rasterization is delayed to
+@@ -130,6 +130,9 @@
      /// renderers. The outlines have been validated.
      glyph: Glyph,
-+
+ 
 +    /// Validated registration retained for lossless snapshot reconstruction.
 +    registration: []const u8 = &.{},
- 
++
      /// Authored metrics for the glyph's design coordinate space.
      design: DesignMetrics,
+ 
 @@ -179,11 +182,15 @@
              .colrv0, .colrv1 => return error.UnsupportedFormat,
          };
@@ -43,70 +43,14 @@
  /// The complete compatibility boundary for snapshot layout and behavior.
  /// Version 1 readers require this value to match exactly.
 -pub const version: u16 = 1;
-+pub const version: u16 = 2; // Cascade extension, negotiated as cascade-glyph-v2.
++pub const version: u16 = 4; // Cascade: requires the glyph record (tag 0x7C01).
  
  /// Number of bytes in the fixed envelope: magic followed by version.
  pub const encoded_len = computeLen();
---- a/src/terminal/snapshot/record.zig
-+++ b/src/terminal/snapshot/record.zig
-@@ -52,6 +52,9 @@
- 
-     /// Canonical unfinished standard TerminalStream input.
-     continuation = 7,
-+
-+    /// Cascade: validated glyph registrations in FIFO order.
-+    glyphs = 8,
- };
- 
- /// The fixed framing that precedes every record payload.
---- a/src/terminal/snapshot/snapshot.zig
-+++ b/src/terminal/snapshot/snapshot.zig
-@@ -9,6 +9,7 @@
- const envelope = @import("envelope.zig");
- const test_fixture = @import("fixture.zig");
- const history = @import("history.zig");
-+const glyphs = @import("glyphs.zig");
- const page = @import("page.zig");
- const record = @import("record.zig");
- const screen = @import("screen.zig");
-@@ -29,7 +30,7 @@
-     screen.EncodeError ||
-     history.EncodeError ||
-     checkpoint.EncodeError ||
--    continuation.EncodeError;
-+    continuation.EncodeError || glyphs.EncodeError;
- 
- pub const EncodeOptions = struct {
-     continuation: Continuation,
-@@ -61,6 +62,7 @@
- 
-     // 2. Terminal
-     try terminal.encode(t, &stream);
-+    try glyphs.encode(&t.glyph_glossary, &stream);
- 
-     // 3. Primary and alt screen
-     try screen.encode(
-@@ -267,7 +269,7 @@
-     }
- 
-     /// Errors possible while decoding the renderable prefix through READY.
--    pub const ReadyError = envelope.DecodeError ||
-+    pub const ReadyError = glyphs.DecodeError || envelope.DecodeError ||
-         terminal.DecodeError ||
-         screen.DecodeError ||
-         continuation.DecodeError ||
-@@ -305,6 +307,7 @@
-         // pointer, stay valid.
-         var result = try terminal.decode(reader, io_, alloc);
-         errdefer result.deinit(alloc);
-+        try glyphs.decode(reader, alloc, &result.glyph_glossary);
- 
-         // TERMINAL initializes exactly the number of screen slots it
-         // declared. Decode that many SCREEN sequences and route each one by
 --- /dev/null
 +++ b/src/terminal/snapshot/glyphs.zig
 @@ -0,0 +1,76 @@
-+//! Cascade snapshot v2: restore validated glyph registrations without replaying
++//! Cascade snapshot v4: restore validated glyph registrations without replaying
 +//! terminal output, moving the cursor, or generating protocol responses.
 +const std = @import("std");
 +const Allocator = std.mem.Allocator;
@@ -182,3 +126,70 @@
 +    glossary.deinit(alloc);
 +    glossary.* = decoded;
 +}
+--- a/src/terminal/snapshot/record.zig
++++ b/src/terminal/snapshot/record.zig
+@@ -128,6 +128,11 @@
+     /// before this record. Optional. See `kitty.zig`.
+     kitty_image_page_placements = 10,
+ 
++    /// Cascade: validated glyph registrations in FIFO order, directly after
++    /// TERMINAL. Outside upstream's numbering so a future upstream tag never
++    /// collides with it; a stock decoder skips it as unknown.
++    glyphs = 0x7C01,
++
+     _,
+ 
+     /// Returns true if this build decodes records with this tag, and false
+@@ -149,6 +154,7 @@
+             .ready,
+             .finish,
+             .continuation,
++            .glyphs,
+             => true,
+ 
+             // A build without Kitty graphics skips these records and
+--- a/src/terminal/snapshot/snapshot.zig
++++ b/src/terminal/snapshot/snapshot.zig
+@@ -10,6 +10,7 @@
+ const test_fixture = @import("fixture.zig");
+ const history = @import("history.zig");
+ const kitty = @import("kitty.zig");
++const glyphs = @import("glyphs.zig");
+ const page = @import("page.zig");
+ const record = @import("record.zig");
+ const screen = @import("screen.zig");
+@@ -31,7 +32,7 @@
+     history.EncodeError ||
+     kitty.EncodeError ||
+     checkpoint.EncodeError ||
+-    continuation.EncodeError;
++    continuation.EncodeError || glyphs.EncodeError;
+ 
+ pub const EncodeOptions = struct {
+     continuation: Continuation,
+@@ -83,6 +84,7 @@
+ 
+     // 2. Terminal
+     try terminal.encode(t, &stream);
++    try glyphs.encode(&t.glyph_glossary, &stream);
+ 
+     // 3. Each screen, followed by its Kitty graphics images and
+     // placements. Screens may appear in any key order, so this visits
+@@ -401,7 +403,8 @@
+     }
+ 
+     /// Errors possible while decoding the renderable prefix through READY.
+-    pub const ReadyError = kitty.DecodeError ||
++    pub const ReadyError = glyphs.DecodeError ||
++        kitty.DecodeError ||
+         envelope.DecodeError ||
+         terminal.DecodeError ||
+         screen.DecodeError ||
+@@ -451,6 +454,7 @@
+             alloc,
+         );
+         errdefer result.deinit(alloc);
++        try glyphs.decode(reader, alloc, &result.glyph_glossary);
+ 
+         // TERMINAL initializes exactly the number of screen slots it
+         // declared. Decode that many SCREEN sequences and route each one by

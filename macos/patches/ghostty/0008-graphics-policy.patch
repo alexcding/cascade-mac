@@ -1,0 +1,65 @@
+--- a/src/terminal/Screen.zig
++++ b/src/terminal/Screen.zig
+@@ -293,10 +293,7 @@
+ 
+     /// The total storage limit for Kitty images in bytes for this
+     /// screen. Kitty image storage is per-screen.
+-    kitty_image_storage_limit: usize = switch (build_options.artifact) {
+-        .ghostty => 320 * 1000 * 1000, // 320MB
+-        .lib => 10 * 1000 * 1000, // 10MB
+-    },
++    kitty_image_storage_limit: usize = 32 * 1024 * 1024, // Cascade: one budget in both runtimes
+ 
+     /// The limits for what medium types are allowed for Kitty image loading.
+     kitty_image_loading_limits: if (build_options.kitty_graphics)
+--- a/src/terminal/Terminal.zig
++++ b/src/terminal/Terminal.zig
+@@ -312,14 +312,7 @@
+ 
+     /// The total storage limit for Kitty images in bytes. Has no effect
+     /// if kitty images are disabled at build-time.
+-    kitty_image_storage_limit: usize = switch (build_options.artifact) {
+-        .ghostty => 320 * 1000 * 1000, // 320MB
+-
+-        // libghostty we start with a much lower limit since this is an
+-        // embedded library and we want to be more conservative with memory
+-        // usage by default.
+-        .lib => 10 * 1000 * 1000, // 10MB
+-    },
++    kitty_image_storage_limit: usize = 32 * 1024 * 1024, // Cascade: one budget in both runtimes
+ 
+     /// The limits for what medium types are allowed for Kitty image loading.
+     /// Has no effect if kitty images are disabled otherwise. For example,
+--- a/src/terminal/kitty/graphics_image.zig
++++ b/src/terminal/kitty/graphics_image.zig
+@@ -20,7 +20,7 @@
+ const max_dimension = 10000;
+ 
+ /// Maximum size in bytes, taken from Kitty.
+-const max_size = 400 * 1024 * 1024; // 400MB
++const max_size = 32 * 1024 * 1024; // Cascade: match detached/native transfer budgets
+ 
+ /// An image that is still being loaded. The image should be initialized
+ /// using init on the first chunk and then addData for each subsequent
+--- a/src/terminal/kitty/graphics_storage.zig
++++ b/src/terminal/kitty/graphics_storage.zig
+@@ -169,7 +169,7 @@
+     /// If the limit is reached, the oldest images will be evicted to make
+     /// space. Unused images take priority.
+     total_bytes: usize = 0,
+-    total_limit: usize = 320 * 1000 * 1000, // 320MB
++    total_limit: usize = 32 * 1024 * 1024, // Cascade per-screen image budget
+ 
+     /// A ticket for attaching pixels to an image that was added before its
+     /// pixels arrived. `addPendingImage` returns one.
+--- a/src/terminal/sys.zig
++++ b/src/terminal/sys.zig
+@@ -16,7 +16,7 @@
+ /// and the exact semantics are up to callers. For example, the Kitty Graphics
+ /// Protocol will work but cannot accept PNG images.
+ pub var decode_png: ?DecodePngFn = png: {
+-    if (build_options.artifact == .lib) break :png null;
++    // Cascade ships Wuffs in both runtimes so detached PNGs decode identically.
+     break :png &decodePngWuffs;
+ };
+ 

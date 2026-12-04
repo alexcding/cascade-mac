@@ -45,7 +45,7 @@ corresponding group and target automatically.
 macos/
   Cascade.xcodeproj
   App/                   App entry, lifetime, commands, and root state
-  Scenes/                Dashboard, projects, Jira, documents, settings, welcome, workspaces
+  Scenes/                Projects home, projects, Jira, documents, settings, welcome, workspaces
   Coordinators/          Navigation, presentation, and model lifetime
   Components/            Shared sidebar, terminal, tray, and other UI
   Container/             Injected feature and platform factories
@@ -154,13 +154,13 @@ unexpected app exit can leave the detached shells alive for reattachment.
 
 ## Projects and Jira
 
-Projects (the sidebar row; the `Dashboard` scene) groups your pull requests separately from the ones in your review
+Projects (the sidebar row; the `ProjectsHome` scene) groups your pull requests separately from the ones in your review
 queue, with search, project/status filters, and CI information. Review grouping
 uses `awaitingMyReview`, including PRs you have already reviewed; menu-bar alerts
 use the narrower active-review-request classification. Failed refreshes preserve
 the last successful snapshot and offer retry.
 
-Projects is one page with an underline tab bar at its top (`DashboardUnderlineTabs`):
+Projects is one page with a tab bar at its top (`PillTabs`):
 Overview lists every project with its totals, Pull Requests every pull request a section per
 project, Tickets every ticket, and Board the picked project's Jira sprint board (shown once a
 project turns its board on); the project menu at the bar's end narrows them all. A
@@ -224,7 +224,7 @@ revisions; update both the Xcode package pin and bootstrap release together.
 Attachment negotiates the snapshot format, imports a bounded capture into a fresh
 surface, and drains newer events before enabling input. Socket I/O and parsing
 run off the main actor. Native transport preserves bytes with base64 framing,
-including UTF-8 sequences split across messages. Snapshot v3 includes terminal
+including UTF-8 sequences split across messages. Snapshot v4 includes terminal
 history, parser state, glyphs, and Kitty graphics.
 
 The daemon owns negotiated terminal replies so detached shells can keep working.

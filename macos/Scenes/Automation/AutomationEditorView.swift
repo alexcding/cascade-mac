@@ -44,7 +44,7 @@ struct AutomationEditorView: View {
     private var header: some View {
         HStack(alignment: .bottom, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(caption).font(.system(size: 13, weight: .medium)).foregroundStyle(DashboardPalette.ink3)
+                Text(caption).font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.ink3)
                     .lineLimit(1)
                 TextField("Name", text: Binding(get: { model.draft?.name ?? "" }, set: { model.draft?.name = $0 }))
                     .textFieldStyle(.plain)
@@ -87,9 +87,9 @@ struct AutomationEditorView: View {
                     .font(.system(size: 12.5)).foregroundStyle(Theme.success)
                     .accessibilityIdentifier("automation-saved")
             } else if model.isNew {
-                Text("Not saved yet").font(.system(size: 12.5)).foregroundStyle(DashboardPalette.ink3)
+                Text("Not saved yet").font(.system(size: 12.5)).foregroundStyle(Theme.ink3)
             } else if model.dirty {
-                Text("Unsaved changes").font(.system(size: 12.5)).foregroundStyle(DashboardPalette.ink3)
+                Text("Unsaved changes").font(.system(size: 12.5)).foregroundStyle(Theme.ink3)
             }
             Spacer()
             Button(model.isNew ? String(localized: "Discard") : String(localized: "Delete…"), role: .destructive) {
@@ -110,7 +110,7 @@ struct AutomationEditorView: View {
         }
         .controlSize(.large)
         .padding(.horizontal, 28).padding(.vertical, 12)
-        .overlay(alignment: .top) { Rectangle().fill(DashboardPalette.hairline).frame(height: 1) }
+        .overlay(alignment: .top) { Rectangle().fill(Theme.hairline).frame(height: 1) }
     }
 }
 
@@ -130,7 +130,7 @@ struct AutomationPanelTabs: View {
                         .padding(.horizontal, 12).frame(height: 30)
                         .background(active ? Color.primary : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(active ? Color.primary : DashboardPalette.buttonBorder, lineWidth: 1))
+                            .strokeBorder(active ? Color.primary : Theme.buttonBorder, lineWidth: 1))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -174,7 +174,7 @@ private struct AutomationChain: View {
             }
             if !catalog.variables.isEmpty {
                 Text("Text fields accept \(catalog.variables.map { "{{\($0)}}" }.joined(separator: " "))")
-                    .font(.system(size: 12)).foregroundStyle(DashboardPalette.ink3)
+                    .font(.system(size: 12)).foregroundStyle(Theme.ink3)
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     .padding(.top, 28)
             }
@@ -185,7 +185,7 @@ private struct AutomationChain: View {
 /// The rule that carries one section down into the next.
 private struct ChainConnector: View {
     var body: some View {
-        Rectangle().fill(DashboardPalette.hairline).frame(width: 1, height: 32)
+        Rectangle().fill(Theme.hairline).frame(width: 1, height: 32)
             .padding(.leading, 30).padding(.vertical, 6)
             .accessibilityHidden(true)
     }
@@ -198,7 +198,7 @@ private struct NodeCard<Content: View>: View {
         VStack(alignment: .leading, spacing: 14) { content() }
             .padding(18)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(DashboardPalette.hairline, lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
     }
 }
 
@@ -216,7 +216,7 @@ private struct NodeTitle<Trailing: View>: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.system(size: 13.5, weight: .semibold))
                 if let summary, !summary.isEmpty {
-                    Text(summary).font(.system(size: 12)).foregroundStyle(DashboardPalette.ink3)
+                    Text(summary).font(.system(size: 12)).foregroundStyle(Theme.ink3)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -237,11 +237,11 @@ private struct AutomationIconButton: View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: 11, weight: .semibold))
                 .frame(width: 26, height: 26)
-                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(DashboardPalette.buttonBorder, lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Theme.buttonBorder, lineWidth: 1))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(DashboardPalette.ink2)
+        .foregroundStyle(Theme.ink2)
         .opacity(disabled ? 0.4 : 1)
         .disabled(disabled)
         .help(help)
@@ -305,7 +305,7 @@ private struct ProjectScope: View {
                 }
             }
             if projects.isEmpty {
-                Text("No project has a GitHub repository yet.").font(.system(size: 12)).foregroundStyle(DashboardPalette.ink3)
+                Text("No project has a GitHub repository yet.").font(.system(size: 12)).foregroundStyle(Theme.ink3)
             }
         }
     }
@@ -322,7 +322,7 @@ private struct ScopeTag: View {
                 .padding(.horizontal, 12).frame(height: 28)
                 .background(active ? Color.primary : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(active ? Color.primary : DashboardPalette.buttonBorder, lineWidth: 1))
+                    .strokeBorder(active ? Color.primary : Theme.buttonBorder, lineWidth: 1))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -359,7 +359,7 @@ private struct StepCard: View {
             }
             if step.kind == .action {
                 Toggle(isOn: Binding(get: { step.continueOnError }, set: { model.setContinueOnError(step: step.id, $0) })) {
-                    Text("Continue if this fails").font(.system(size: 12.5)).foregroundStyle(DashboardPalette.ink2)
+                    Text("Continue if this fails").font(.system(size: 12.5)).foregroundStyle(Theme.ink2)
                 }
                 .toggleStyle(.switch).controlSize(.mini)
                 .help("Record the failure and still run the actions after this one.")
@@ -393,9 +393,9 @@ private struct OutlinedButtonLabel: View {
     let symbol: String
     var body: some View {
         Label(title, systemImage: symbol)
-            .font(.system(size: 12.5, weight: .medium)).foregroundStyle(DashboardPalette.ink2)
+            .font(.system(size: 12.5, weight: .medium)).foregroundStyle(Theme.ink2)
             .padding(.horizontal, 12).frame(height: 30)
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DashboardPalette.buttonBorder, lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.buttonBorder, lineWidth: 1))
             .contentShape(Rectangle())
     }
 }
@@ -403,7 +403,7 @@ private struct OutlinedButtonLabel: View {
 private struct FieldLabel: View {
     let text: String
     var body: some View {
-        Text(text).font(.system(size: 12, weight: .medium)).foregroundStyle(DashboardPalette.ink2)
+        Text(text).font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.ink2)
     }
 }
 
@@ -422,7 +422,7 @@ private struct ParamField: View {
             switch param.kind {
             case "bool":
                 Toggle(isOn: Binding(get: { value?.flag ?? false }, set: { set(.flag($0)) })) {
-                    Text(param.localizedLabel).font(.system(size: 12.5)).foregroundStyle(DashboardPalette.ink2)
+                    Text(param.localizedLabel).font(.system(size: 12.5)).foregroundStyle(Theme.ink2)
                 }
                 .toggleStyle(.switch).controlSize(.mini)
             case "enum":
@@ -451,7 +451,7 @@ private struct ParamField: View {
                     .themedField()
             }
             if let help = param.localizedHelp {
-                Text(help).font(.system(size: 11.5)).foregroundStyle(DashboardPalette.ink3)
+                Text(help).font(.system(size: 11.5)).foregroundStyle(Theme.ink3)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }

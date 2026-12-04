@@ -1,20 +1,20 @@
 import Foundation
 import Observation
 
-@MainActor protocol DashboardFeatureFactory {
-    func dashboard(pageActions: any PageActionServing) -> DashboardViewModel
+@MainActor protocol ProjectsHomeFeatureFactory {
+    func dashboard(pageActions: any PageActionServing) -> ProjectsHomeViewModel
 }
 
-@MainActor struct NativeDashboardFeatureFactory: DashboardFeatureFactory {
-    func dashboard(pageActions: any PageActionServing) -> DashboardViewModel { DashboardViewModel(pageActions: pageActions) }
+@MainActor struct NativeProjectsHomeFeatureFactory: ProjectsHomeFeatureFactory {
+    func dashboard(pageActions: any PageActionServing) -> ProjectsHomeViewModel { ProjectsHomeViewModel(pageActions: pageActions) }
 }
 
-@MainActor @Observable final class DashboardCoordinator: Coordinatable {
+@MainActor @Observable final class ProjectsHomeCoordinator: Coordinatable {
     var root: Destination = .none
     var path: [Destination] = []
     @ObservationIgnored var action: ((Action) -> Void)?
 
-    let model: DashboardViewModel
+    let model: ProjectsHomeViewModel
     let shell: ShellStore
     private(set) var retired = false
     @ObservationIgnored var isOwned: () -> Bool = { true }
@@ -27,7 +27,7 @@ import Observation
     @ObservationIgnored var requestChat: (String) -> Void = { _ in }
     @ObservationIgnored var canCreateProject: () -> Bool = { false }
 
-    init(model: DashboardViewModel, shell: ShellStore = ShellStore()) {
+    init(model: ProjectsHomeViewModel, shell: ShellStore = ShellStore()) {
         self.model = model
         self.shell = shell
         root = .dashboard(model, shell)
@@ -37,7 +37,7 @@ import Observation
     func handle(_ action: Action) {
         if case .dashboard(let action) = action { handle(action) } else { self.action?(action) }
     }
-    func handle(_ action: DashboardViewModel.Action) {
+    func handle(_ action: ProjectsHomeViewModel.Action) {
         guard !retired, isOwned(), canPresent() else { return }
         switch action {
         // Only after the gate above, so a hidden or blocked dashboard stays silent rather than warn.
@@ -65,13 +65,13 @@ import Observation
 }
 
 extension AppCoordinator {
-    @discardableResult func installDashboard(_ model: DashboardViewModel, shell: ShellStore = ShellStore()) -> DashboardCoordinator {
-        if let existing = dashboardCoordinator, existing.model === model { return existing }
-        dashboardCoordinator?.retire()
-        let child = DashboardCoordinator(model: model, shell: shell)
+    @discardableResult func installProjectsHome(_ model: ProjectsHomeViewModel, shell: ShellStore = ShellStore()) -> ProjectsHomeCoordinator {
+        if let existing = projectsHomeCoordinator, existing.model === model { return existing }
+        projectsHomeCoordinator?.retire()
+        let child = ProjectsHomeCoordinator(model: model, shell: shell)
         child.isOwned = { [weak self, weak model] in
             guard let self, let model else { return false }
-            return dashboardCoordinator?.model === model
+            return projectsHomeCoordinator?.model === model
         }
         child.canPresent = { [weak self] in
             self?.selection == .overview && self?.canPresent == true && self?.canOpenExternalRoute() == true
@@ -81,14 +81,14 @@ extension AppCoordinator {
         child.requestProject = { [weak self] id in self?.rootRuntime?.openProjectSettings(id) }
         child.requestSession = { [weak self] id in self?.rootRuntime?.openSession(id) }
         child.requestChat = { [weak self] id in self?.navigate(to: .chat(id)) }
-        dashboardCoordinator = child
+        projectsHomeCoordinator = child
         model.onScreen = selection == .overview
         model.appearance = appearance
         refreshRoot()
         return child
     }
 
-    func makeDashboard(factory: any DashboardFeatureFactory, pageActions: any PageActionServing, shell: ShellStore = ShellStore()) -> DashboardViewModel {
-        installDashboard(factory.dashboard(pageActions: pageActions), shell: shell).model
+    func makeProjectsHome(factory: any ProjectsHomeFeatureFactory, pageActions: any PageActionServing, shell: ShellStore = ShellStore()) -> ProjectsHomeViewModel {
+        installProjectsHome(factory.dashboard(pageActions: pageActions), shell: shell).model
     }
 }

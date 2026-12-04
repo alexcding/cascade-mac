@@ -18,7 +18,7 @@ private func session(_ id: String, project: String = "w", branch: String = "", u
 
 @MainActor @Test func dashboardRowOpenNamesItsProjectAndSaysWhatFailed() async throws {
     let actions = ProjectPageActions()
-    let model = DashboardViewModel(pageActions: actions), coordinator = DashboardCoordinator(model: model)
+    let model = ProjectsHomeViewModel(pageActions: actions), coordinator = ProjectsHomeCoordinator(model: model)
     model.connect(SessionRowService())
     while model.prs.loading { try await Task.sleep(for: .milliseconds(10)) }
     let row = try #require(model.prs.mine.first)

@@ -11,7 +11,7 @@ struct DashboardProjectSummary: Identifiable, Equatable {
     var syncError: String?
 }
 
-extension DashboardViewModel {
+extension ProjectsHomeViewModel {
     /// Every project the dashboard reads, in its order, with what Projects shows for it. Tickets
     /// are what the ticket model already holds; nothing is fetched here. Worked out when the pull
     /// requests or tickets change (`projectSummaries`), never per redraw.
