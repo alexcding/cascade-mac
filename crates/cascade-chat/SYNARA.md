@@ -164,6 +164,11 @@ that applies is ported):
   thread, so a task is ended where it started. `8502ff815`'s adapter half keeps the catalog default
   on the effort ladder Synara's `listModels` builds from CLI metadata, which this crate does not
   build; its web half is in the vendored page.
+- Not ported: `417f56963` (merged and checked-out history left out of turn diffs and Undo). It
+  reworks how a turn's diff is taken for Synara's whole-folder restore, and the revert here is
+  different: it reverses each removed turn's own diff (`CheckpointStore::reverse_checkpoint_diffs`,
+  see "A revert or an edit takes back the chat's own changes" below), so the upstream change does
+  not map onto it. Taking it needs that revert re-derived against it first.
 - Not ported: `2e92edf91` (the generated session id as the resume cursor only after output).
   Synara stores the adapter's live cursor again later, before `stopSession` among others
   (`ProviderService.ts`, the binding `upsert` of `activeSession.resumeCursor`); the reactor here
