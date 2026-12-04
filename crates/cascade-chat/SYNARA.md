@@ -111,12 +111,19 @@ that applies is ported):
   part) a `task.completed` from a superseded generation is accepted (`is_retired_task_end`, beside
   the subagent case of the stale-generation gate); its Claude half (`parent_task_id` routing) and
   the startup discovery are not ported yet.
-- `b39fd22cc` (classification only) Claude Code labels every 403 `authentication_failed`,
+- `b39fd22cc` (Claude half) Claude Code labels every 403 `authentication_failed`,
   Cloudflare's block page in front of the API included: an `authentication_failed` whose text
   carries a 403 and the page's markers is `edge_blocked`, says the login is fine, and does not
-  retire the process. Not ported: its three automatic retries with a synthetic continuation
-  prompt and the token accounting carried across them, the failure-category analytics, and the
-  usage fetchers' half.
+  retire the process. The turn stays open and the idle CLI is sent Synara's synthetic
+  continuation prompt (`isSynthetic`) after 5, 15 and 45 seconds, with a runtime warning each
+  time (`retry_edge_blocked_turn`; the wait is a deadline in the session loop, `run`); a Stop
+  during the wait cancels the retry and settles the turn as interrupted with the blocked result
+  it kept, a steer cancels it (the steer resumes the CLI), and a session stop drops it. Once the
+  retries are spent the turn fails saying how many there were. The CLI's "Failed to authenticate"
+  text is not shown as Claude's reply. Retried legs' processed tokens are carried in the turn and
+  folded in at completion. Not ported: the carried cache reads (no `mainLoopCacheReadTokens`
+  here), `httpStatus` on `turn.completed` and the failure-category analytics, Codex's
+  `edge_blocked` naming, and the usage fetchers' half.
 - `f24f9eaef` (server half) Codex Ultrafast: a model selection's `serviceTier: "ultrafast"` is
   sent as the turn's tier (`resolve_codex_service_tier`), the tier last sent is kept on the
   manager, and a turn that switches model away from Ultrafast without naming a tier sends

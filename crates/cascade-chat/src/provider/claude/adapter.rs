@@ -91,6 +91,16 @@ struct ClaudeResumeState {
     processed_token_total: Option<u64>,
 }
 
+/// Synara `ClaudeTurnState.edgeBlockRetry`
+#[derive(Clone)]
+struct EdgeBlockRetry {
+    attempts: usize,
+    /// The retried legs' processed tokens, past the result baseline.
+    processed_tokens: u64,
+    /// The latest blocked result; a Stop during the wait settles the turn with it.
+    last_result: Value,
+}
+
 /// Synara `ClaudeTurnState` (ClaudeAdapter.ts:225)
 struct ClaudeTurnState {
     turn_id: TurnId,
@@ -107,6 +117,9 @@ struct ClaudeTurnState {
     saw_file_change: bool,
     /// Synara `synaraPlanTasks` (e94b5c4cb): the last plan the gateway accepted this turn.
     plan_tasks: Option<Vec<RuntimeTaskListItem>>,
+    /// Synara `edgeBlockRetry` (b39fd22cc): the result legs this turn already retried after an
+    /// edge block. Their usage was not settled, so completion folds it into the turn.
+    edge_block_retry: Option<EdgeBlockRetry>,
     assistant_error: Option<(String, String)>,
     next_synthetic_assistant_block_index: i64,
     assistant_message_block_base: usize,
@@ -125,6 +138,7 @@ impl ClaudeTurnState {
             captured_proposed_plan_keys: HashSet::new(),
             saw_file_change: false,
             plan_tasks: None,
+            edge_block_retry: None,
             assistant_error: None,
             next_synthetic_assistant_block_index: -1,
             assistant_message_block_base: 0,
@@ -742,11 +756,31 @@ fn is_claude_edge_blocked_error(error: &str, message_text: &str) -> bool {
     error == "authentication_failed" && is_provider_edge_blocked_text(message_text)
 }
 
-/// Synara `claudeEdgeBlockedMessage(0)`. Its automatic retries (5, 15 and 45 seconds, with a
-/// synthetic continuation prompt) are not ported: the turn fails, the session stays, and the
-/// person sends a message to continue.
-const CLAUDE_EDGE_BLOCKED_MESSAGE: &str =
-    "Anthropic's Cloudflare edge temporarily blocked the request (HTTP 403). Your Claude login is fine; send a message to continue.";
+/// Synara `CLAUDE_EDGE_BLOCK_RETRY_DELAYS_MS`: the waits before each automatic retry; the block
+/// usually clears within seconds.
+const CLAUDE_EDGE_BLOCK_RETRY_DELAYS: [Duration; 3] = [Duration::from_secs(5), Duration::from_secs(15), Duration::from_secs(45)];
+
+/// Synara `CLAUDE_EDGE_BLOCK_CONTINUATION_PROMPT`, sent as a synthetic prompt: Claude Code drops
+/// its API-error message from the model's history, so the conversation resumes after the last
+/// real exchange.
+const CLAUDE_EDGE_BLOCK_CONTINUATION_PROMPT: &str =
+    "Your previous request was blocked by a temporary network error before a response arrived. Continue the task from where you left off.";
+
+/// Synara `claudeEdgeBlockRetryWarning`
+fn claude_edge_block_retry_warning(attempt: usize, max_retries: usize, delay: Duration) -> String {
+    let seconds = delay.as_millis().div_ceil(1000);
+    format!("Request retry {attempt}/{max_retries} in {seconds}s (HTTP 403 Cloudflare block).")
+}
+
+/// Synara `claudeEdgeBlockedMessage`
+fn claude_edge_blocked_message(retries: usize) -> String {
+    let retried = match retries {
+        0 => String::new(),
+        1 => ", still blocked after 1 automatic retry".to_owned(),
+        n => format!(", still blocked after {n} automatic retries"),
+    };
+    format!("Anthropic's Cloudflare edge temporarily blocked the request (HTTP 403){retried}. Your Claude login is fine; send a message to continue.")
+}
 
 /// Synara `claudeAssistantErrorMessage` (ClaudeAdapter.ts:1686)
 fn claude_assistant_error_message(error: &str) -> &'static str {
@@ -1266,11 +1300,24 @@ pub struct ClaudeAdapter {
     binary: String,
     /// The account's models, as the last session's `initialize` answer listed them.
     models: Arc<Mutex<Vec<ProviderModel>>>,
+    /// The waits before each automatic retry of an edge-blocked turn. Tests shrink them.
+    edge_block_retry_delays: Vec<Duration>,
 }
 
 impl ClaudeAdapter {
     pub fn new(attachments_dir: impl Into<PathBuf>) -> Self {
-        Self { attachments_dir: attachments_dir.into(), binary: "claude".into(), models: Arc::new(Mutex::new(default_claude_models())) }
+        Self {
+            attachments_dir: attachments_dir.into(),
+            binary: "claude".into(),
+            models: Arc::new(Mutex::new(default_claude_models())),
+            edge_block_retry_delays: CLAUDE_EDGE_BLOCK_RETRY_DELAYS.to_vec(),
+        }
+    }
+
+    /// Synara's `edgeBlockRetryDelaysMs` option.
+    pub fn with_edge_block_retry_delays(mut self, delays: Vec<Duration>) -> Self {
+        self.edge_block_retry_delays = delays;
+        self
     }
 
     pub fn with_binary(mut self, binary: impl Into<String>) -> Self {
@@ -1310,8 +1357,9 @@ impl ProviderAdapter for ClaudeAdapter {
         let attachments_dir = self.attachments_dir.clone();
         let binary = self.binary.clone();
         let models = self.models.clone();
+        let edge_block_retry_delays = self.edge_block_retry_delays.clone();
         tokio::spawn(async move {
-            run_session(input, events, spawner, inbox, attachments_dir, binary, models).await;
+            run_session(input, events, spawner, inbox, attachments_dir, binary, models, edge_block_retry_delays).await;
         });
         handle
     }
@@ -1606,6 +1654,10 @@ struct ClaudeSessionContext {
     /// How each settled run ended. Late messages tagged with one are dropped, not let start a turn
     /// on its child thread that would never end.
     settled_subagent_tool_use_ids: HashMap<String, &'static str>,
+    edge_block_retry_delays: Vec<Duration>,
+    /// Synara `pendingEdgeBlockRetry`: a retry waiting to re-prompt the idle CLI, for this turn,
+    /// at this time. The turn stays open meanwhile; whoever takes it first owns (or cancels) it.
+    pending_edge_block_retry: Option<(TurnId, Instant)>,
 }
 
 /// The session task: spawn, then serve the CLI and the handle until one of them ends.
@@ -1617,6 +1669,7 @@ async fn run_session(
     attachments_dir: PathBuf,
     binary: String,
     models: Arc<Mutex<Vec<ProviderModel>>>,
+    edge_block_retry_delays: Vec<Duration>,
 ) {
     let plan = plan_claude_start(&input, &binary);
     let started_at = now_iso();
@@ -1711,6 +1764,8 @@ async fn run_session(
         subagent_runs: HashMap::new(),
         pending_subagent_stops: HashSet::new(),
         settled_subagent_tool_use_ids: HashMap::new(),
+        edge_block_retry_delays,
+        pending_edge_block_retry: None,
     };
     context.update_resume_cursor(None);
     context.start(&input, &plan).await;
@@ -2131,6 +2186,7 @@ impl ClaudeSessionContext {
                     _ => None,
                 })
                 .min();
+            let retry_at = self.pending_edge_block_retry.as_ref().map(|(_, at)| *at);
             tokio::select! {
                 command = inbox.recv() => match command {
                     Some(command) => {
@@ -2167,6 +2223,9 @@ impl ClaudeSessionContext {
                 }
                 _ = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
                     self.expire_controls();
+                }
+                _ = tokio::time::sleep_until(retry_at.unwrap_or_else(Instant::now)), if retry_at.is_some() => {
+                    self.fire_edge_block_retry().await;
                 }
             }
         }
@@ -2662,6 +2721,10 @@ impl ClaudeSessionContext {
     async fn complete_turn(&mut self, status: RuntimeTurnState, error_message: Option<String>, result: Option<&Value>) {
         if let Some(turn_id) = self.current_turn_id() {
             self.settle_pending_human_interactions(Some(&turn_id)).await;
+            // A turn that ends otherwise owes its waiting edge-block retry nothing.
+            if self.subagent_refs.is_none() {
+                self.cancel_pending_edge_block_retry(Some(&turn_id));
+            }
         }
 
         // The first result after a resume may carry the session's restored totals, so it only
@@ -2689,8 +2752,12 @@ impl ClaudeSessionContext {
             .as_ref()
             .map(|a| a.total_processed_tokens.unwrap_or(a.used_tokens))
             .or(reported_zero_usage.then_some(0));
-        if let Some(processed) = result_processed_tokens {
-            let reconciled = self.processed_token_result_baseline + processed;
+        // Legs retried after an edge block left their results unsettled; the retained blocked
+        // result (a Stop during the wait) is already in their carry (b39fd22cc).
+        let retried = self.turn_state.as_ref().and_then(|turn| turn.edge_block_retry.clone());
+        let result_carried = result.is_some_and(|result| retried.as_ref().is_some_and(|retry| &retry.last_result == result));
+        if let Some(processed) = result_processed_tokens.filter(|_| !result_carried) {
+            let reconciled = self.processed_token_result_baseline + retried.as_ref().map_or(0, |retry| retry.processed_tokens) + processed;
             self.processed_token_total = if status == RuntimeTurnState::Completed {
                 reconciled
             } else {
@@ -3264,12 +3331,16 @@ impl ClaudeSessionContext {
     /// Synara `handleAssistantMessage` (ClaudeAdapter.ts:4195)
     async fn handle_assistant_message(&mut self, message: &Value) {
         self.ensure_synthetic_turn().await;
+        let edge_blocked = message.get("error").and_then(Value::as_str).is_some_and(|error| {
+            is_claude_edge_blocked_error(error, &message.pointer("/message/content").map(extract_text_content).unwrap_or_default())
+        });
         if let Some(error) = message.get("error").and_then(Value::as_str) {
             // b39fd22cc: a Cloudflare 403 is not an expired login, so it neither asks for one nor
             // retires the process (`edge_blocked` is not a restart code).
             let error_text = message.pointer("/message/content").map(extract_text_content).unwrap_or_default();
+            let retries = self.turn_state.as_ref().and_then(|turn| turn.edge_block_retry.as_ref()).map_or(0, |retry| retry.attempts);
             let assistant_error = if is_claude_edge_blocked_error(error, &error_text) {
-                (CLAUDE_EDGE_BLOCKED_ERROR_CODE.to_owned(), CLAUDE_EDGE_BLOCKED_MESSAGE.to_owned())
+                (CLAUDE_EDGE_BLOCKED_ERROR_CODE.to_owned(), claude_edge_blocked_message(retries))
             } else {
                 (error.to_owned(), claude_assistant_error_message(error).to_owned())
             };
@@ -3366,7 +3437,11 @@ impl ClaudeSessionContext {
                     self.emit_reasoning(index as i64, thinking, true, Some(key)).await;
                 }
             }
-            self.backfill_assistant_text_blocks_from_snapshot(message).await;
+            // The CLI's "Failed to authenticate" text for an edge block is not Claude's reply; the
+            // retry warning or the turn's error reports it instead (b39fd22cc).
+            if !edge_blocked {
+                self.backfill_assistant_text_blocks_from_snapshot(message).await;
+            }
         }
 
         // Per-API-call usage: the prompt plus output of this one call, which is the context size.
@@ -3407,6 +3482,72 @@ impl ClaudeSessionContext {
         self.interrupt_requested_turn_id.is_some() && self.interrupt_requested_turn_id == self.current_turn_id()
     }
 
+    /// Synara `retryEdgeBlockedTurn` (b39fd22cc): an edge block leaves the CLI idle with a
+    /// healthy login. The turn stays open and the CLI is prompted again after a wait; false once
+    /// the retries are spent, or when the turn is being stopped.
+    async fn retry_edge_blocked_turn(&mut self, result: &Value) -> bool {
+        let Some(turn) = self.turn_state.as_ref() else { return false };
+        let attempt = turn.edge_block_retry.as_ref().map_or(0, |retry| retry.attempts) + 1;
+        let Some(delay) = self.edge_block_retry_delays.get(attempt - 1).copied() else { return false };
+        if self.stopped || self.has_pending_user_interrupt() {
+            return false;
+        }
+        let turn_id = turn.turn_id.clone();
+        // Settle the failed leg as a failed turn would, but carry it in the turn instead of moving
+        // the result baseline past it.
+        let carried = turn.edge_block_retry.as_ref().map_or(0, |retry| retry.processed_tokens);
+        let leg = self.result_leg_processed_tokens(Some(result)).unwrap_or(0);
+        self.processed_token_total = self.processed_token_total.max(self.processed_token_result_baseline + carried + leg);
+        let processed_tokens = self.processed_token_total - self.processed_token_result_baseline;
+        if let Some(turn) = self.turn_state.as_mut() {
+            turn.assistant_error = None;
+            turn.edge_block_retry = Some(EdgeBlockRetry { attempts: attempt, processed_tokens, last_result: result.clone() });
+        }
+        self.pending_edge_block_retry = Some((turn_id, Instant::now() + delay));
+        let warning = claude_edge_block_retry_warning(attempt, self.edge_block_retry_delays.len(), delay);
+        self.emit_runtime_warning(&warning, Some(json!({ "errorCode": CLAUDE_EDGE_BLOCKED_ERROR_CODE, "attempt": attempt }))).await;
+        true
+    }
+
+    /// The waited-for retry: the idle CLI is prompted to continue, if its turn is still the one
+    /// running.
+    async fn fire_edge_block_retry(&mut self) {
+        let Some((turn_id, _)) = self.pending_edge_block_retry.take() else { return };
+        if self.stopped || self.current_turn_id().as_ref() != Some(&turn_id) {
+            return;
+        }
+        let mut message = protocol::user_message(vec![json!({ "type": "text", "text": CLAUDE_EDGE_BLOCK_CONTINUATION_PROMPT })]);
+        message["isSynthetic"] = json!(true);
+        if let Err(error) = self.write(&message).await {
+            tracing::warn!(thread = %self.session.thread_id, "claude: the edge-block retry could not be sent: {error}");
+        }
+    }
+
+    /// Synara `cancelPendingEdgeBlockRetry`: drops a waiting retry, of `turn_id` only when one is
+    /// named. True when one was waiting: the idle CLI then owes that turn no result.
+    fn cancel_pending_edge_block_retry(&mut self, turn_id: Option<&TurnId>) -> bool {
+        match &self.pending_edge_block_retry {
+            Some((pending, _)) if turn_id.is_none_or(|turn_id| turn_id == pending) => {
+                self.pending_edge_block_retry = None;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Synara `claudeResultLegUsage`'s processed tokens: what one result reports for its main
+    /// loop, or `None` when unknown.
+    fn result_leg_processed_tokens(&self, result: Option<&Value>) -> Option<u64> {
+        let usage = result.and_then(|r| r.get("usage"));
+        let accumulated = usage.and_then(|u| normalize_claude_token_usage(u, self.budget()));
+        let reported_zero_usage = usage.is_some_and(|u| {
+            ["input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]
+                .iter()
+                .all(|key| token_count(u, key) == 0)
+        });
+        accumulated.as_ref().map(|a| a.total_processed_tokens.unwrap_or(a.used_tokens)).or(reported_zero_usage.then_some(0))
+    }
+
     /// Synara `handleResultMessage` (ClaudeAdapter.ts:4405)
     async fn handle_result_message(&mut self, message: &Value) {
         let uuid = message.get("uuid").and_then(Value::as_str).map(str::to_owned);
@@ -3414,6 +3555,15 @@ impl ClaudeSessionContext {
             return;
         }
         self.last_result_uuid = uuid;
+
+        let edge_blocked = self
+            .turn_state
+            .as_ref()
+            .and_then(|turn| turn.assistant_error.as_ref())
+            .is_some_and(|(code, _)| code == CLAUDE_EDGE_BLOCKED_ERROR_CODE);
+        if edge_blocked && self.retry_edge_blocked_turn(message).await {
+            return;
+        }
 
         let assistant_error = self.turn_state.as_ref().and_then(|t| t.assistant_error.clone());
         let status = if self.has_pending_user_interrupt() && message_subtype(message) == Some("error_during_execution") {
@@ -4229,6 +4379,7 @@ impl ClaudeSessionContext {
         if self.stopped {
             return;
         }
+        self.cancel_pending_edge_block_retry(None);
         self.settle_pending_human_interactions(None).await;
         // The stopped completions below are published after the runs are cleared. Keep each live
         // task's launching tool call, as its own task_notification would carry, or the parent's
@@ -4464,6 +4615,8 @@ impl ClaudeSessionContext {
                 turn.interaction_mode = effective;
             }
         }
+        // The steer itself resumes a CLI idle between edge-block retries.
+        self.cancel_pending_edge_block_retry(Some(&turn_id));
         self.write(&message).await.map_err(|error| anyhow!("turn/steer failed: {error}"))?;
         self.pending_steers.insert(command_uuid, turn_id.clone());
         // Foreground work already running would hold the steer until it returns.
@@ -4536,9 +4689,11 @@ impl ClaudeSessionContext {
             let _ = reply.send(Ok(()));
             return;
         }
-        if let Some(active) = turn_id.or_else(|| self.current_turn_id()) {
-            self.interrupt_requested_turn_id = Some(active);
+        let active = turn_id.or_else(|| self.current_turn_id());
+        if let Some(active) = &active {
+            self.interrupt_requested_turn_id = Some(active.clone());
         }
+        let cancelled_edge_block_retry = active.as_ref().is_some_and(|active| self.cancel_pending_edge_block_retry(Some(active)));
         let request_id = new_id();
         match self.write(&protocol::control_request(&request_id, &ControlRequest::Interrupt)).await {
             Ok(()) => {
@@ -4548,6 +4703,12 @@ impl ClaudeSessionContext {
             Err(error) => {
                 let _ = reply.send(Err(anyhow!("turn/interrupt failed: {error}")));
             }
+        }
+        // Between edge-block retries the CLI is idle and sends no result for this Stop, so the
+        // turn is settled here, with the blocked result it kept (b39fd22cc).
+        if cancelled_edge_block_retry && self.current_turn_id() == active {
+            let last_result = self.turn_state.as_ref().and_then(|turn| turn.edge_block_retry.as_ref()).map(|retry| retry.last_result.clone());
+            self.complete_turn(RuntimeTurnState::Interrupted, None, last_result.as_ref()).await;
         }
     }
 
@@ -5195,7 +5356,8 @@ mod tests {
         ] {
             let spawner = ScriptedSpawner::new();
             let (sink, mut events) = mpsc::channel(256);
-            let handle = ClaudeAdapter::new("/tmp").start_session(start_input(RuntimeMode::FullAccess), sink, Arc::new(spawner.clone()));
+            // With no retries, the block fails the turn at once.
+            let handle = ClaudeAdapter::new("/tmp").with_edge_block_retry_delays(Vec::new()).start_session(start_input(RuntimeMode::FullAccess), sink, Arc::new(spawner.clone()));
             let mut child = spawner.next().await;
             let mut stdin = BufReader::new(child.stdin).lines();
             let _initialize = read_json_line(&mut stdin).await;
@@ -5239,6 +5401,164 @@ mod tests {
             assert_eq!(after.iter().any(|e| kind(e) == "session.exited"), !edge_blocked, "{:?}", after.iter().map(kind).collect::<Vec<_>>());
             let _ = handle.stop().await;
         }
+    }
+
+    /// A CLI that answers every prompt with Cloudflare's block page, retried at `delays`.
+    struct EdgeBlockedCli {
+        handle: ProviderSessionHandle,
+        events: mpsc::Receiver<ProviderRuntimeEvent>,
+        stdin: tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
+        stdout: tokio::io::DuplexStream,
+        _exit: oneshot::Sender<Option<i32>>,
+        turn_id: TurnId,
+        seen: Vec<ProviderRuntimeEvent>,
+        legs: usize,
+    }
+
+    impl EdgeBlockedCli {
+        async fn start(delays: Vec<Duration>) -> Self {
+            let spawner = ScriptedSpawner::new();
+            let (sink, events) = mpsc::channel(256);
+            let adapter = ClaudeAdapter::new("/tmp").with_edge_block_retry_delays(delays);
+            let handle = adapter.start_session(start_input(RuntimeMode::FullAccess), sink, Arc::new(spawner.clone()));
+            let child = spawner.next().await;
+            let mut stdin = BufReader::new(child.stdin).lines();
+            let _initialize = read_json_line(&mut stdin).await;
+            let turn = handle.send_turn(turn_input("Keep going")).await.unwrap();
+            let _user = read_json_line(&mut stdin).await;
+            Self { handle, events, stdin, stdout: child.stdout, _exit: child.exit, turn_id: turn.turn_id, seen: Vec::new(), legs: 0 }
+        }
+
+        /// One API request blocked at the edge: the CLI's error message and its result.
+        async fn block(&mut self) {
+            self.legs += 1;
+            let text = "Failed to authenticate. API Error: 403 <title>Attention Required! | Cloudflare</title>";
+            let assistant = json!({
+                "type": "assistant", "session_id": SESSION, "uuid": new_id(), "parent_tool_use_id": null,
+                "error": "authentication_failed",
+                "message": { "id": new_id(), "content": [{ "type": "text", "text": text }] },
+            });
+            let result = json!({
+                "type": "result", "subtype": "success", "is_error": true, "session_id": SESSION, "uuid": new_id(),
+                "usage": { "input_tokens": 100, "output_tokens": 0 }, "result": text,
+            });
+            self.stdout.write_all(format!("{assistant}\n{result}\n").as_bytes()).await.unwrap();
+        }
+
+        async fn next(&mut self, wanted: &str) -> ProviderRuntimeEvent {
+            next_until(&mut self.events, &mut self.seen, wanted).await
+        }
+
+        /// The synthetic continuation the adapter writes once the wait is over.
+        async fn continuation(&mut self) -> Value {
+            let line = read_json_line(&mut self.stdin).await;
+            assert_eq!(line["type"], "user");
+            assert_eq!(line["isSynthetic"], true);
+            line
+        }
+    }
+
+    fn warning_message(event: &ProviderRuntimeEvent) -> String {
+        let ProviderRuntimeEventBody::RuntimeWarning(warning) = &event.body else { panic!("not a warning: {}", kind(event)) };
+        warning.message.clone()
+    }
+
+    /// b39fd22cc: an edge-blocked turn stays open and the CLI is prompted to continue after each
+    /// wait, with a warning naming the attempt; once the retries are spent the turn fails, saying
+    /// how many there were. The CLI's "Failed to authenticate" text is never Claude's reply.
+    #[tokio::test]
+    async fn an_edge_blocked_turn_is_retried_then_fails_naming_its_retries() {
+        let mut cli = EdgeBlockedCli::start(vec![Duration::from_millis(10), Duration::from_millis(20)]).await;
+        for attempt in 1..=2 {
+            cli.block().await;
+            let warning = cli.next("runtime.warning").await;
+            assert_eq!(warning_message(&warning), format!("Request retry {attempt}/2 in 1s (HTTP 403 Cloudflare block)."));
+            assert_eq!(payload(&warning)["detail"], json!({ "errorCode": "edge_blocked", "attempt": attempt }));
+            let line = cli.continuation().await;
+            assert_eq!(line["message"]["content"][0]["text"], CLAUDE_EDGE_BLOCK_CONTINUATION_PROMPT);
+        }
+        cli.block().await;
+        let completed = cli.next("turn.completed").await;
+        assert_eq!(completed.turn_id.as_ref(), Some(&cli.turn_id));
+        let ProviderRuntimeEventBody::TurnCompleted(done) = &completed.body else { unreachable!() };
+        assert_eq!(done.state, RuntimeTurnState::Failed);
+        assert_eq!(
+            done.error_message.as_deref(),
+            Some("Anthropic's Cloudflare edge temporarily blocked the request (HTTP 403), still blocked after 2 automatic retries. Your Claude login is fine; send a message to continue.")
+        );
+        assert_eq!(of_kind(&cli.seen, "turn.completed").count(), 1, "the retried legs did not end the turn");
+        assert!(of_kind(&cli.seen, "content.delta").all(|e| !payload(e)["delta"].as_str().unwrap_or_default().contains("Failed to authenticate")));
+        let _ = cli.handle.stop().await;
+    }
+
+    /// A retry that gets through completes the turn as any other.
+    #[tokio::test]
+    async fn an_edge_blocked_turn_that_gets_through_on_a_retry_completes() {
+        let mut cli = EdgeBlockedCli::start(vec![Duration::from_millis(10)]).await;
+        cli.block().await;
+        cli.next("runtime.warning").await;
+        cli.continuation().await;
+        let reply = json!({
+            "type": "assistant", "session_id": SESSION, "uuid": new_id(), "parent_tool_use_id": null,
+            "message": { "id": new_id(), "content": [{ "type": "text", "text": "Back on it." }] },
+        });
+        cli.stdout.write_all(format!("{reply}\n{}\n", success()).as_bytes()).await.unwrap();
+        let completed = cli.next("turn.completed").await;
+        let ProviderRuntimeEventBody::TurnCompleted(done) = &completed.body else { unreachable!() };
+        assert_eq!(done.state, RuntimeTurnState::Completed);
+        assert_eq!(done.error_message, None);
+        let _ = cli.handle.stop().await;
+    }
+
+    /// A steer during the wait resumes the idle CLI itself, so the retry is dropped.
+    #[tokio::test]
+    async fn a_steer_during_the_wait_takes_the_retrys_place() {
+        let mut cli = EdgeBlockedCli::start(vec![Duration::from_millis(30)]).await;
+        cli.block().await;
+        cli.next("runtime.warning").await;
+        cli.handle.steer_turn(turn_input("try the other file")).await.unwrap();
+        // The steer re-applies the permission mode before its message.
+        let steer = loop {
+            let line = read_json_line(&mut cli.stdin).await;
+            if line["type"] == "user" {
+                break line;
+            }
+        };
+        assert_eq!(steer.get("isSynthetic"), None, "{steer}");
+        assert!(tokio::time::timeout(Duration::from_millis(100), cli.stdin.next_line()).await.is_err(), "the retry was dropped");
+        cli.stdout.write_all(format!("{}\n", success()).as_bytes()).await.unwrap();
+        let completed = cli.next("turn.completed").await;
+        let ProviderRuntimeEventBody::TurnCompleted(done) = &completed.body else { unreachable!() };
+        assert_eq!(done.state, RuntimeTurnState::Completed);
+        let _ = cli.handle.stop().await;
+    }
+
+    /// A Stop during the wait cancels the retry and settles the turn itself: the idle CLI sends no
+    /// result for it.
+    #[tokio::test]
+    async fn a_stop_during_the_wait_cancels_the_retry_and_ends_the_turn() {
+        let mut cli = EdgeBlockedCli::start(vec![Duration::from_secs(60)]).await;
+        cli.block().await;
+        cli.next("runtime.warning").await;
+        let interrupting = {
+            let handle = cli.handle.clone();
+            tokio::spawn(async move { handle.interrupt_turn(None).await })
+        };
+        let interrupt = read_json_line(&mut cli.stdin).await;
+        assert_eq!(interrupt["request"]["subtype"], "interrupt");
+        let completed = cli.next("turn.completed").await;
+        assert_eq!(completed.turn_id.as_ref(), Some(&cli.turn_id));
+        let ProviderRuntimeEventBody::TurnCompleted(done) = &completed.body else { unreachable!() };
+        assert_eq!(done.state, RuntimeTurnState::Interrupted);
+        let ack = json!({
+            "type": "control_response",
+            "response": { "subtype": "success", "request_id": interrupt["request_id"], "response": {} },
+        });
+        cli.stdout.write_all(format!("{ack}\n").as_bytes()).await.unwrap();
+        interrupting.await.unwrap().unwrap();
+        // Nothing is written to the CLI once the wait would have ended.
+        assert!(tokio::time::timeout(Duration::from_millis(100), cli.stdin.next_line()).await.is_err(), "no continuation follows a Stop");
+        let _ = cli.handle.stop().await;
     }
 
     /// 908ba5065 (ClaudeAdapter.test.ts "vendor result is_error boundary"): a `success` result
