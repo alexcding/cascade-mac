@@ -247,6 +247,10 @@ enum DevicePageEvent: Equatable {
             failure = nil
             pushContext()
             askFrameSocket()
+            if let ask = pendingOpen {
+                pendingOpen = nil
+                output(.push(channel: "device", ask))
+            }
         case "openLink":
             guard let text = payload["url"]?.string, let url = URL(string: text),
                   ["http", "https", "mailto"].contains(url.scheme?.lowercased()) else { return }
@@ -320,18 +324,23 @@ enum DevicePageEvent: Equatable {
         }
     }
 
-    /// An agent drove `udid` and asked for the pane (`device-open-pane`).
+    /// An agent drove `udid` and asked for the pane (`device-open-pane`). A page not made or not
+    /// ready yet (the tab opens with this ask) is told once it is.
     func agentOpened(udid: String, reason: String?) {
-        guard !retired, ready else { return }
-        output(.push(channel: "device", ["type": "device.open-pane-requested", "threadId": .string(owner),
-                                         "udid": .string(udid), "reason": .string(reason ?? "agent-tool")]))
+        guard !retired else { return }
+        let ask: JSONValue = ["type": "device.open-pane-requested", "threadId": .string(owner),
+                              "udid": .string(udid), "reason": .string(reason ?? "agent-tool")]
+        guard ready else { pendingOpen = ask; return }
+        output(.push(channel: "device", ask))
     }
+    @ObservationIgnored private var pendingOpen: JSONValue?
 
     /// A Run on a simulator: the pane follows the device it runs on at once, showing it connecting,
     /// and the device manager boots it while the app builds (the Run's install waits for it). The
-    /// attachment waits out a device that is not booted yet, so a boot that takes a while still ends
-    /// in a picture. Past the boot limit it is attached all the same, and the Run boots it. The state
-    /// that results reaches the page as an event.
+    /// attachment waits out a device that is not booted yet, and it is attached again once the boot
+    /// returns, so a boot slower than the attachment's wait still ends in a picture rather than its
+    /// time-out. Past the boot limit it stays attached, and the Run boots it. The state that results
+    /// reaches the page as an event.
     func run(udid: String) {
         guard !retired, !udid.isEmpty else { return }
         let backend = backend, owner = owner
@@ -349,7 +358,12 @@ enum DevicePageEvent: Equatable {
                 _ = try await backend.rpc("device.boot", params: ["udid": .string(udid)])
             } catch {
                 Self.log.info("run's simulator not booted here: \(error.localizedDescription, privacy: .public)")
+                return
             }
+            // Booted: attach again, which is nothing more for a stream already up, and starts it
+            // afresh for an attachment that gave up waiting.
+            guard !retired, attachedDeviceUdid == nil || attachedDeviceUdid == udid else { return }
+            _ = try? await backend.rpc("device.attach", params: ["threadId": .string(owner), "udid": .string(udid)])
         }
     }
 

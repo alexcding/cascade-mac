@@ -161,6 +161,15 @@ private final class SlowFirstBackend: DevicePageBackend, @unchecked Sendable {
     #expect(sent.contains { if case .push("context", let context) = $0 { context["frameSocket"] != nil } else { false } })
 }
 
+@MainActor @Test func anAgentsAskForThePaneWaitsForThePage() {
+    var sent: [ChatPageOutput] = []
+    let model = DevicePageModel(owner: owner, backend: DeviceBackendFixture(), output: { sent.append($0) })
+    model.agentOpened(udid: udid, reason: nil)
+    #expect(sent.isEmpty, "no page yet")
+    model.receive(message: ["kind": "event", "name": "ready", "payload": [:]])
+    #expect(sent.contains { if case .push("device", let ask) = $0 { ask["type"] == "device.open-pane-requested" } else { false } })
+}
+
 @MainActor @Test func aModelLearnsTheAttachedDeviceFromTheBackend() async {
     let backend = DeviceBackendFixture()
     backend.answers["device.getThreadState"] = DeviceSpelling.synara(backendState(version: 1))
@@ -174,15 +183,17 @@ private final class SlowFirstBackend: DevicePageBackend, @unchecked Sendable {
     let backend = DeviceBackendFixture()
     let model = DevicePageModel(owner: owner, backend: backend, output: { sent.append($0) })
     model.run(udid: udid)
-    await eventually("attach, then boot") { backend.calls.count == 2 }
-    // Attached first, so the tab shows the device connecting while it boots.
-    #expect(backend.calls.first?.hasPrefix("device.attach ") == true && backend.calls.last?.hasPrefix("device.boot ") == true)
+    await eventually("attach, boot, attach again") { backend.calls.count == 3 }
+    // Attached first, so the tab shows the device connecting while it boots; attached again once
+    // booted, so a boot slower than the attachment's wait still ends in a picture.
+    #expect(backend.calls.map { $0.components(separatedBy: " ")[0] } == ["device.attach", "device.boot", "device.attach"])
     #expect(backend.calls.first?.contains(owner) == true)
     // Past the boot limit (or any refusal) it stays attached: the Run boots it.
     backend.failing = ["device.boot"]
     model.run(udid: udid)
-    await eventually("attached anyway") { backend.calls.count == 4 }
-    #expect(backend.calls[2].hasPrefix("device.attach ") == true)
+    await eventually("attached anyway") { backend.calls.count == 5 }
+    try? await Task.sleep(for: .milliseconds(100))
+    #expect(backend.calls.count == 5 && backend.calls[3].hasPrefix("device.attach ") == true)
 }
 
 @MainActor @Test func aClosedPanelAndALinkGoToTheApp() {
