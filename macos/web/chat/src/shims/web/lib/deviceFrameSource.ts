@@ -6,13 +6,15 @@
 // little-endian length and then one device-frame envelope, cut at arbitrary chunk boundaries.
 // The body ending is the socket closing (`onReset("closed")`; Synara's reconnect backoff opens a
 // new stream), and aborting the fetch closes the stream natively. The resync request and the live
-// touch go to the app as bridge requests instead of socket messages.
+// touch go to the app as bridge requests instead of socket messages. Each SPS is given a VUI that
+// says no frame is reordered, for WebKit's decoder (`lowLatencySps.ts`).
 //
 // Exports, resync cooldown and touch semantics are Synara's, so useDeviceVideoStream runs as is.
 import { decodeDeviceFrame, type DeviceFrame, type DeviceFrameTouchPhase } from "@synara/shared/deviceFrame";
 import type { DeviceFrameServerMessage, DeviceUdid } from "@synara/contracts";
 
 import { request } from "../../../bridge";
+import { withLowLatencySps } from "./lowLatencySps";
 import type { FrameSourceResetReason, WebSocketLike } from "./binaryFrameSource";
 
 export interface DeviceFrameSourceHandlers {
@@ -110,7 +112,14 @@ export function createDeviceFrameSource(options: DeviceFrameSourceOptions): Devi
       reset("decode-failed");
       return;
     }
-    options.handlers.onFrame(result.frame);
+    const frame = result.frame;
+    // Parameter sets come in the config frame and may lead a keyframe: say no frame is reordered,
+    // so WebKit shows each one as it is decoded (`lowLatencySps.ts`).
+    options.handlers.onFrame(
+      frame.header.codecConfig || frame.header.keyframe
+        ? { ...frame, payload: withLowLatencySps(frame.payload) }
+        : frame,
+    );
   };
 
   /** Splits `u32le length | bytes` records across chunks. */

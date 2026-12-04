@@ -105,3 +105,20 @@ test("the close button emits closePanel", async () => {
   close.click();
   await waitFor(() => events("closePanel").length === 1, "a closePanel event");
 });
+
+// The helper's real parameter sets (an SPS with no VUI, then the PPS), as the frame socket sends them.
+test("each SPS is told no frame is reordered, so WebKit shows every frame as it is decoded", async () => {
+  const { withLowLatencySps } = await import("../src/shims/web/lib/lowLatencySps.ts");
+  const hex = (bytes) => Buffer.from(bytes).toString("hex");
+  const config = Uint8Array.from(Buffer.from("000000012742002aab405c064c800000000128ce3c80", "hex"));
+  const rewritten = withLowLatencySps(config);
+  assert.equal(
+    hex(rewritten),
+    "000000012742002aab405c064d00f08846a00000000128ce3c80",
+    "the SPS keeps its fields and gains a VUI with bitstream restrictions; the PPS is as it was",
+  );
+  assert.equal(hex(withLowLatencySps(rewritten)), hex(rewritten), "an SPS that has a VUI is left alone");
+  const slice = Uint8Array.from([0, 0, 0, 1, 0x65, 0x88, 0x84, 0x00]);
+  assert.equal(withLowLatencySps(slice), slice, "a payload with no SPS is passed on as it is");
+  assert.equal(withLowLatencySps(new Uint8Array([0, 0, 1, 0x27, 0x42])).length, 5, "a truncated SPS is left alone");
+});
