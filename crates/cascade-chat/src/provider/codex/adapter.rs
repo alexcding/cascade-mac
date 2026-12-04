@@ -45,7 +45,8 @@ use crate::provider::{
 };
 
 use super::app_server_manager::{
-    is_codex_unstable_features_warning, is_non_fatal_codex_error_message, parse_codex_user_input_questions,
+    is_codex_multi_agent_deprecation_warning, is_codex_unstable_features_warning, is_non_fatal_codex_error_message,
+    read_codex_mcp_subscription_error, parse_codex_user_input_questions,
     CodexAppServerManager, CodexAppServerSendTurnInput, CodexAppServerStartSessionInput,
 };
 use super::turn_input::CodexImageInputItem;
@@ -1455,6 +1456,33 @@ pub fn map_to_runtime_events(event: &ProviderEvent, canonical_thread_id: &Thread
                 message: message
                     .map(|message| sanitize_unmapped_provider_detail_with(message, 2_000))
                     .unwrap_or_else(|| "Codex runtime warning".into()),
+                detail: event.payload.as_ref().map(sanitize_unmapped_provider_data),
+            }))]
+        }
+        // c1da0c1e8: the manager tells the multi-agent deprecation as one `configWarning`; it is
+        // shown as the runtime warning its `warning` form would have been.
+        "configWarning" if as_trimmed(payload, "summary").is_some_and(is_codex_multi_agent_deprecation_warning) => {
+            vec![base().minimal_raw().with(ProviderRuntimeEventBody::RuntimeWarning(RuntimeWarningPayload {
+                message: sanitize_unmapped_provider_detail_with(as_trimmed(payload, "summary").unwrap_or_default(), 2_000),
+                detail: event.payload.as_ref().map(sanitize_unmapped_provider_data),
+            }))]
+        }
+        // c1da0c1e8: a failed MCP startup names its server, which the worker's stderr cannot.
+        "mcpServer/startupStatus/updated"
+            if as_str(payload, "status") == Some("failed")
+                && as_trimmed(payload, "name").is_some()
+                && as_trimmed(payload, "error").is_some() =>
+        {
+            let name = as_trimmed(payload, "name").unwrap_or_default();
+            let error = as_trimmed(payload, "error").unwrap_or_default();
+            let subscription_error = read_codex_mcp_subscription_error(error);
+            let message = format!(
+                "MCP server \"{name}\" failed to start{}: {}",
+                if subscription_error.is_some() { " (HTTP 403)" } else { "" },
+                subscription_error.as_deref().unwrap_or(error),
+            );
+            vec![base().minimal_raw().with(ProviderRuntimeEventBody::RuntimeWarning(RuntimeWarningPayload {
+                message: sanitize_unmapped_provider_detail_with(&message, 2_000),
                 detail: event.payload.as_ref().map(sanitize_unmapped_provider_data),
             }))]
         }

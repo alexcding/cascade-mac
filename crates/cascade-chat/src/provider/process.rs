@@ -214,6 +214,8 @@ pub struct ScriptedChild {
     pub stdin: DuplexStream,
     /// Where the test writes the CLI's stdout.
     pub stdout: DuplexStream,
+    /// Where the test writes the CLI's stderr.
+    pub stderr: DuplexStream,
     /// Send an exit code to end the process.
     pub exit: oneshot::Sender<Option<i32>>,
 }
@@ -249,11 +251,13 @@ impl Spawner for ScriptedSpawner {
     fn spawn(&self, spec: &SpawnSpec) -> io::Result<ChildProcess> {
         let (adapter_stdin, cli_stdin) = tokio::io::duplex(1 << 20);
         let (cli_stdout, adapter_stdout) = tokio::io::duplex(1 << 20);
+        let (cli_stderr, adapter_stderr) = tokio::io::duplex(1 << 20);
         let (exit, exited) = oneshot::channel();
         self.children.lock().unwrap().push(ScriptedChild {
             spec: spec.clone(),
             stdin: cli_stdin,
             stdout: cli_stdout,
+            stderr: cli_stderr,
             exit,
         });
         self.notify.notify_waiters();
@@ -261,7 +265,7 @@ impl Spawner for ScriptedSpawner {
         Ok(ChildProcess {
             stdin: Box::pin(adapter_stdin),
             stdout: Box::pin(adapter_stdout),
-            stderr: None,
+            stderr: Some(Box::pin(adapter_stderr)),
             exited: Box::pin(async move { exited.await.unwrap_or(None) }),
             terminate: Box::new(|| {}),
         })

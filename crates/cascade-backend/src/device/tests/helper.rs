@@ -146,7 +146,7 @@ async fn play(
     child_spec: Arc<Mutex<Option<SpawnSpec>>>,
     mut handler: Handler,
 ) {
-    let ScriptedChild { spec, stdin, stdout, exit } = spawner.next().await;
+    let ScriptedChild { spec, stdin, stdout, exit, .. } = spawner.next().await;
     *child_spec.lock().unwrap() = Some(spec);
     *exit_slot.lock().unwrap() = Some(exit);
     let stdout = Arc::new(tokio::sync::Mutex::new(stdout));

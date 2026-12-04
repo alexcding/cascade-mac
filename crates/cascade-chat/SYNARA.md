@@ -126,6 +126,16 @@ that applies is ported):
   `supportsFastMode`/`fastModeDescription`/`supportsUltrafastMode`/`ultrafastModeDescription`,
   as `codexDiscoveryCatalog` does. Not ported: carrying the tier into a gateway reload's
   `thread/resume` and a staged import (neither exists here).
+- `c1da0c1e8` Codex startup warnings: the `[features].multi_agent` deprecation, which Codex
+  sends on stderr (an ERROR from `codex_app_server`), as `configWarning` and as a thread
+  `warning`, is told once a process, as a `configWarning` the adapter shows as a runtime warning.
+  A failed `mcpServer/startupStatus/updated` is a runtime warning naming its server (with
+  `(HTTP 403)` and the refusal for a `subscription_inactive`/`subscription_required` body); the
+  rmcp worker's anonymous refusal on stderr stays visible but is told once per startup attempt,
+  until a known server starts again or one becomes ready (`handle_stderr`). Not ported: the
+  ingress compaction of a mapped warning's native event (no native event journal here).
+  `c191ee487` does not apply: it hides Codex rediscovering Synara's mirrored account overlay
+  config, and Cascade runs Codex on the person's own home with no overlay.
 - `dcebe13d3` a steer carries a `uuid`, so the CLI reports through `command_lifecycle` when the
   model reads it; until then (`pending_steers`, cleared at turn end) foreground work is moved to
   the background with the `background_tasks` control request (the SDK's `Query.backgroundTasks`,

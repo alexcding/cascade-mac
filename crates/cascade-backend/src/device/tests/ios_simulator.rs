@@ -218,7 +218,7 @@ fn broken(id: DeviceCapabilityId, symbol: &str) -> Vec<(DeviceCapabilityId, Valu
 fn play_helper(spawner: ScriptedSpawner, side: Arc<HelperSide>) {
     tokio::spawn(async move {
         loop {
-            let ScriptedChild { spec, stdin, mut stdout, exit } = spawner.next().await;
+            let ScriptedChild { spec, stdin, mut stdout, exit, .. } = spawner.next().await;
             side.spawns.lock().unwrap().push(spec.clone());
             let side = side.clone();
             tokio::spawn(async move {

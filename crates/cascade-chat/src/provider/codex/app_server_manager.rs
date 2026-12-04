@@ -274,7 +274,7 @@ pub enum CodexIncoming {
     /// A protocol message that is not a response: a notification or a server request.
     Message(Value),
     /// A stderr line worth showing (see [`classify_codex_stderr_line`]).
-    Stderr(String),
+    Stderr(CodexStderrNotice),
     /// The pipes failed; the process cannot be talked to any more.
     TransportFailure { message: String, reason: Option<CodexAppServerTransportErrorReason> },
     /// The process ended with this exit code (`None` for a signal).
@@ -715,8 +715,10 @@ pub fn parse_codex_user_input_questions(payload: Option<&Value>) -> Option<Vec<U
 /// `classifyCodexStderr` (codexStderr.ts:69) with `errorLikePlainLinesOnly`: a stderr line worth
 /// showing, or `None` for log noise below ERROR, known-benign errors, the unstable-features
 /// notice and plain lines that do not read as errors. Synara's user-config MCP OAuth and
-/// mirrored-config cases are not ported (Cascade has neither).
-pub fn classify_codex_stderr_line(raw_line: &str) -> Option<String> {
+/// mirrored-config cases are not ported (Cascade has neither). c1da0c1e8: the multi-agent
+/// deprecation is marked as a config warning, and an MCP worker's subscription refusal carries
+/// its error so the manager can collapse repeats.
+pub fn classify_codex_stderr_line(raw_line: &str) -> Option<CodexStderrNotice> {
     let line = normalize_codex_process_line(raw_line);
     if is_ignorable_codex_process_line(&line) {
         return None;
@@ -739,7 +741,65 @@ pub fn classify_codex_stderr_line(raw_line: &str) -> Option<String> {
             return None;
         }
     }
-    Some(normalize_codex_user_visible_error_message(&line))
+    let mcp_subscription_error = log
+        .as_ref()
+        .filter(|log| {
+            log.target == "rmcp::transport::worker"
+                && log.message.starts_with("worker quit with fatal: Transport channel closed, when UnexpectedServerResponse(")
+        })
+        .and_then(|log| read_codex_mcp_subscription_error(&log.message));
+    if let Some(log) = log.filter(|log| log.target == "codex_app_server" && is_codex_multi_agent_deprecation_warning(&log.message)) {
+        return Some(CodexStderrNotice { message: log.message, config_warning: true, mcp_subscription_error });
+    }
+    Some(CodexStderrNotice {
+        message: normalize_codex_user_visible_error_message(&line),
+        config_warning: false,
+        mcp_subscription_error,
+    })
+}
+
+/// What [`classify_codex_stderr_line`] keeps of a stderr line (Synara's `notice` result).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodexStderrNotice {
+    pub message: String,
+    /// The multi-agent deprecation, which Codex also sends as `configWarning` and `warning`.
+    pub config_warning: bool,
+    /// An MCP worker's HTTP 403 subscription refusal, its `error` text.
+    pub mcp_subscription_error: Option<String>,
+}
+
+/// Synara `isCodexMultiAgentDeprecationWarning` (codexStderr.ts, c1da0c1e8): the legacy opt-out
+/// stays intact; this diagnostic arrives as stderr, `configWarning` and `warning`.
+pub(crate) fn is_codex_multi_agent_deprecation_warning(message: &str) -> bool {
+    message
+        == "`[features].multi_agent` is deprecated. It still controls the V1 fallback. `[agents].enabled = false` disables subagent tools even when the model selects a subagent version, unless `[features].multi_agent_v2` is enabled."
+}
+
+/// Synara `readCodexMcpSubscriptionError` (codexStderr.ts, c1da0c1e8): the `error` of an MCP
+/// `HTTP 403: {"error":"subscription_inactive: ..."}` (or `subscription_required`) body, read
+/// from the text itself or from a quoted `UnexpectedServerResponse("...")` at its end. A server
+/// is never inferred from an anonymous worker log.
+pub(crate) fn read_codex_mcp_subscription_error(message: &str) -> Option<String> {
+    const RESPONSE: &str = "UnexpectedServerResponse(";
+    let mut message = message.to_string();
+    if let Some(quoted) = message
+        .rfind(RESPONSE)
+        .map(|at| &message[at + RESPONSE.len()..])
+        .and_then(|rest| rest.strip_suffix(')'))
+        .filter(|quoted| quoted.len() >= 2 && quoted.starts_with('"') && quoted.ends_with('"'))
+        .and_then(|quoted| serde_json::from_str::<String>(quoted).ok())
+    {
+        // A tail that is not one JSON string is read as it stands, as Synara's regex then is.
+        message = quoted;
+    }
+    let body = &message[message.find("HTTP 403: ")? + "HTTP 403: ".len()..];
+    let body: Value = serde_json::Deserializer::from_str(body).into_iter::<Value>().next()?.ok()?;
+    let fields = body.as_object().filter(|fields| fields.len() == 1)?;
+    let error = fields.get("error")?.as_str()?;
+    ["subscription_inactive: ", "subscription_required: "]
+        .iter()
+        .any(|prefix| error.starts_with(prefix))
+        .then(|| error.to_string())
 }
 
 /// Synara `isCodexUnstableFeaturesWarning` (codexStderr.ts:23): this startup notice describes
@@ -752,6 +812,7 @@ pub(crate) fn is_codex_unstable_features_warning(message: &str) -> bool {
 /// A Codex log line, as Synara `readLog` (codexStderr.ts:31) reads it.
 struct CodexLog {
     level: String,
+    target: String,
     message: String,
 }
 
@@ -772,10 +833,9 @@ fn read_codex_log(line: &str) -> Option<CodexLog> {
         .or_else(|| fields.and_then(|fields| fields.get("error")))?
         .as_str()?;
     let level = log.get("level").and_then(Value::as_str)?;
-    let valid = log.get("timestamp").is_some_and(Value::is_string)
-        && log.get("target").is_some_and(Value::is_string)
-        && CODEX_LOG_LEVELS.contains(&level);
-    valid.then(|| CodexLog { level: level.to_string(), message: message.to_string() })
+    let target = log.get("target").and_then(Value::as_str)?;
+    let valid = log.get("timestamp").is_some_and(Value::is_string) && CODEX_LOG_LEVELS.contains(&level);
+    valid.then(|| CodexLog { level: level.to_string(), target: target.to_string(), message: message.to_string() })
 }
 
 const CODEX_LOG_LEVELS: [&str; 5] = ["TRACE", "DEBUG", "INFO", "WARN", "ERROR"];
@@ -801,7 +861,7 @@ fn read_codex_text_log(line: &str) -> Option<CodexLog> {
     let (level, rest) = token(rest)?;
     let (target, message) = token(rest)?;
     (dated && CODEX_LOG_LEVELS.contains(&level) && target.len() > 1 && target.ends_with(':'))
-        .then(|| CodexLog { level: level.to_string(), message: message.to_string() })
+        .then(|| CodexLog { level: level.to_string(), target: target[..target.len() - 1].to_string(), message: message.to_string() })
 }
 
 /// Synara `isRecoverableThreadResumeError` (codexAppServerManager.ts:1047)
@@ -898,6 +958,12 @@ pub struct CodexAppServerManager {
     /// Cascade: the text of the review that just exited, and the agent messages that only repeat
     /// it (see [`Self::is_review_echo`]).
     review_echo: Option<String>,
+    /// Synara c1da0c1e8 `reportedMultiAgentDeprecation`: the deprecation is told once a process.
+    reported_multi_agent_deprecation: bool,
+    /// Synara `reportedMcpSubscriptionErrors`: subscription refusals told this startup attempt.
+    reported_mcp_subscription_errors: HashSet<String>,
+    /// Synara `mcpStartupServers`: `<threadId>:<name>` of MCP servers seen starting.
+    mcp_startup_servers: HashSet<String>,
     review_echo_items: HashSet<String>,
     active_interaction_mode: Option<ProviderInteractionMode>,
     /// Synara `context.serviceTier`: the speed tier last sent, so a model switch away from
@@ -950,6 +1016,9 @@ impl CodexAppServerManager {
             collab_receiver_parents: RecentCache::default(),
             review_turn_ids: HashSet::new(),
             review_echo: None,
+            reported_multi_agent_deprecation: false,
+            reported_mcp_subscription_errors: HashSet::new(),
+            mcp_startup_servers: HashSet::new(),
             review_echo_items: HashSet::new(),
             active_interaction_mode: None,
             service_tier: None,
@@ -1710,9 +1779,9 @@ impl CodexAppServerManager {
     pub async fn handle_incoming(&mut self, incoming: CodexIncoming) -> bool {
         match incoming {
             CodexIncoming::Message(message) => self.handle_stdout_message(message).await,
-            CodexIncoming::Stderr(message) => {
+            CodexIncoming::Stderr(notice) => {
                 if !self.stopping {
-                    self.emit_error_event("process/stderr", &message).await;
+                    self.handle_stderr(notice).await;
                 }
             }
             CodexIncoming::TransportFailure { message, reason } => {
@@ -1740,7 +1809,7 @@ impl CodexAppServerManager {
             let Some(incoming) = self.incoming.as_mut() else { break };
             match tokio::time::timeout_at(deadline, incoming.recv()).await {
                 Ok(Some(CodexIncoming::Message(message))) => self.handle_stdout_message(message).await,
-                Ok(Some(CodexIncoming::Stderr(message))) => self.emit_error_event("process/stderr", &message).await,
+                Ok(Some(CodexIncoming::Stderr(notice))) => self.handle_stderr(notice).await,
                 Ok(Some(_)) => {}
                 Ok(None) | Err(_) => break,
             }
@@ -1826,9 +1895,69 @@ impl CodexAppServerManager {
         }
     }
 
+    /// The stderr listener of Synara `attachProcessListeners` (c1da0c1e8): the multi-agent
+    /// deprecation goes the way of its `configWarning`, and a subscription refusal already told
+    /// this startup attempt is not told again (at most 32 kept; an unknown error always shows).
+    async fn handle_stderr(&mut self, notice: CodexStderrNotice) {
+        if notice.config_warning {
+            let params = json!({ "summary": notice.message, "details": null });
+            self.handle_server_notification("configWarning", Some(params)).await;
+            return;
+        }
+        if let Some(error) = notice.mcp_subscription_error {
+            if self.reported_mcp_subscription_errors.contains(&error) {
+                return;
+            }
+            if self.reported_mcp_subscription_errors.len() < 32 {
+                self.reported_mcp_subscription_errors.insert(error);
+            }
+        }
+        self.emit_error_event("process/stderr", &notice.message).await;
+    }
+
     /// Synara `handleServerNotification` (codexAppServerManager.ts:4039)
     async fn handle_server_notification(&mut self, method: &str, params: Option<Value>) {
         let mut params = params;
+        let mut method = method;
+        // c1da0c1e8: Codex tells the multi-agent deprecation through stderr, `configWarning` and a
+        // thread `warning`; whichever comes first is told, as a `configWarning`, and only once.
+        let config_summary = match method {
+            "configWarning" => read_string(params.as_ref(), "summary"),
+            "warning" => read_string(params.as_ref(), "message"),
+            _ => None,
+        };
+        let present = |key: &str| read_string(params.as_ref(), key).is_some_and(|value| !value.is_empty());
+        if let Some(summary) = config_summary
+            .filter(|summary| is_codex_multi_agent_deprecation_warning(summary))
+            .filter(|_| !present("details") && !present("path"))
+            .filter(|_| params.as_ref().and_then(|params| params.get("range")).is_none_or(Value::is_null))
+            .map(str::to_string)
+        {
+            if self.reported_multi_agent_deprecation {
+                return;
+            }
+            self.reported_multi_agent_deprecation = true;
+            let mut consolidated = json!({ "summary": summary, "details": null });
+            if let Some(thread_id) = read_string(params.as_ref(), "threadId") {
+                consolidated["threadId"] = json!(thread_id);
+            }
+            params = Some(consolidated);
+            method = "configWarning";
+        }
+        if method == "mcpServer/startupStatus/updated" {
+            let named = |key: &str| read_string(params.as_ref(), key).filter(|value| !value.is_empty());
+            if let (Some(name), Some(status)) = (named("name"), named("status")) {
+                let key = format!("{}:{name}", read_string(params.as_ref(), "threadId").unwrap_or_default());
+                // Initial stdout can arrive after stderr from that same attempt: only a known
+                // server restarting, or one becoming ready, lets a refusal be told again.
+                if status == "ready" || (status == "starting" && self.mcp_startup_servers.contains(&key)) {
+                    self.reported_mcp_subscription_errors.clear();
+                }
+                if self.mcp_startup_servers.len() < 32 {
+                    self.mcp_startup_servers.insert(key);
+                }
+            }
+        }
         self.fold_inner_review_turn_start(method, &mut params);
         let raw_route = read_route_fields(params.as_ref());
         self.remember_collab_receiver_turns(params.as_ref(), raw_route.turn_id.as_ref());
@@ -2364,8 +2493,8 @@ fn attach_process_listeners(
         tokio::spawn(async move {
             let mut lines = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = lines.next_line().await {
-                if let Some(message) = classify_codex_stderr_line(&line) {
-                    let _ = incoming.send(CodexIncoming::Stderr(message));
+                if let Some(notice) = classify_codex_stderr_line(&line) {
+                    let _ = incoming.send(CodexIncoming::Stderr(notice));
                 }
             }
         });
@@ -2487,6 +2616,47 @@ fn is_turn_already_idle_error(message: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// The message [`classify_codex_stderr_line`] keeps of a line.
+    fn stderr_message(line: &str) -> Option<String> {
+        classify_codex_stderr_line(line).map(|notice| notice.message)
+    }
+
+    const MULTI_AGENT: &str = "`[features].multi_agent` is deprecated. It still controls the V1 fallback. `[agents].enabled = false` disables subagent tools even when the model selects a subagent version, unless `[features].multi_agent_v2` is enabled.";
+
+    /// Synara c1da0c1e8: the deprecation is a config warning only from Codex's own app-server
+    /// target, and an MCP worker's subscription refusal carries its error, read from the quoted
+    /// response or the plain text; any other 403 carries none.
+    #[test]
+    fn stderr_marks_the_multi_agent_deprecation_and_mcp_subscription_refusals() {
+        let log = |target: &str, message: &str| json!({ "timestamp": "2026-11-17T10:00:00Z", "level": "ERROR", "target": target, "fields": { "message": message } }).to_string();
+        let notice = classify_codex_stderr_line(&log("codex_app_server", MULTI_AGENT)).unwrap();
+        assert_eq!(notice, CodexStderrNotice { message: MULTI_AGENT.into(), config_warning: true, mcp_subscription_error: None });
+        let text = format!("2026-11-17T10:00:00Z ERROR codex_app_server: {MULTI_AGENT}");
+        assert!(classify_codex_stderr_line(&text).unwrap().config_warning, "the text form too");
+        assert!(!classify_codex_stderr_line(&log("codex_core::config", MULTI_AGENT)).unwrap().config_warning);
+        let warned = json!({ "timestamp": "2026-11-17T10:00:00Z", "level": "WARN", "target": "codex_app_server", "fields": { "message": MULTI_AGENT } });
+        assert_eq!(classify_codex_stderr_line(&warned.to_string()), None, "below ERROR it is noise, as upstream");
+
+        let refusal = r#"subscription_inactive: Your SuperX subscription is not active"#;
+        let body = format!(r#"HTTP 403: {{"error":"{refusal}"}}"#);
+        let quoted = format!(
+            "worker quit with fatal: Transport channel closed, when UnexpectedServerResponse({})",
+            serde_json::to_string(&body).unwrap()
+        );
+        let notice = classify_codex_stderr_line(&log("rmcp::transport::worker", &quoted)).unwrap();
+        assert_eq!(notice.mcp_subscription_error.as_deref(), Some(refusal));
+        assert!(!notice.config_warning);
+        assert_eq!(classify_codex_stderr_line(&log("rmcp::transport::other", &quoted)).unwrap().mcp_subscription_error, None);
+        assert_eq!(read_codex_mcp_subscription_error(&format!("failed: {body}")).as_deref(), Some(refusal));
+        assert_eq!(read_codex_mcp_subscription_error(r#"HTTP 403: {"error":"forbidden: no"}"#), None);
+        assert_eq!(read_codex_mcp_subscription_error(r#"HTTP 403: {"error":"subscription_required: x","more":1}"#), None);
+        assert_eq!(read_codex_mcp_subscription_error(r#"HTTP 401: {"error":"subscription_required: x"}"#), None);
+        assert_eq!(
+            read_codex_mcp_subscription_error(r#"UnexpectedServerResponse("HTTP 403: {"error":"subscription_inactive: x"}")"#).as_deref(),
+            Some("subscription_inactive: x"),
+            "an unescaped tail is read as it stands"
+        );
+    }
     use super::*;
 
     #[test]
@@ -2587,13 +2757,13 @@ mod tests {
 
     #[test]
     fn stderr_lines_are_classified() {
-        assert_eq!(classify_codex_stderr_line("2026-10-05T10:00:00Z  INFO codex: started"), None);
+        assert_eq!(stderr_message("2026-10-05T10:00:00Z  INFO codex: started"), None);
         assert_eq!(
-            classify_codex_stderr_line("2026-10-05T10:00:00Z ERROR codex: \u{1b}[31mboom\u{1b}[0m"),
+            stderr_message("2026-10-05T10:00:00Z ERROR codex: \u{1b}[31mboom\u{1b}[0m"),
             Some("2026-10-05T10:00:00Z ERROR codex: boom".into())
         );
-        assert_eq!(classify_codex_stderr_line("^CToken usage: 12"), None);
-        assert_eq!(classify_codex_stderr_line("plain write failed"), Some("plain write failed".into()));
+        assert_eq!(stderr_message("^CToken usage: 12"), None);
+        assert_eq!(stderr_message("plain write failed"), Some("plain write failed".into()));
     }
 
     /// 89ca18cdf: JSON log lines are read as logs, so a WARN stays out and an ERROR shows its
@@ -2606,7 +2776,7 @@ mod tests {
             "fields": { "message": "ignoring interface.icon_small: icon path must resolve under plugin assets/" },
             "target": "codex_skills::interface",
         });
-        assert_eq!(classify_codex_stderr_line(&warn.to_string()), None);
+        assert_eq!(stderr_message(&warn.to_string()), None);
         let error = json!({
             "timestamp": "2026-10-15T20:05:42.503791Z",
             "level": "ERROR",
@@ -2614,7 +2784,7 @@ mod tests {
             "target": "codex_core::runtime",
         });
         assert_eq!(
-            classify_codex_stderr_line(&error.to_string()),
+            stderr_message(&error.to_string()),
             Some("Permission denied opening the working directory".into())
         );
         let by_error_field = json!({
@@ -2624,7 +2794,7 @@ mod tests {
             "target": "codex_rmcp_client::oauth::refresh_transaction",
         });
         assert_eq!(
-            classify_codex_stderr_line(&by_error_field.to_string()),
+            stderr_message(&by_error_field.to_string()),
             Some("failed to refresh OAuth tokens for server cascade: invalid_grant".into())
         );
         let benign = json!({
@@ -2633,10 +2803,10 @@ mod tests {
             "fields": { "message": "state db missing rollout path for thread 019" },
             "target": "codex_core::state",
         });
-        assert_eq!(classify_codex_stderr_line(&benign.to_string()), None);
+        assert_eq!(stderr_message(&benign.to_string()), None);
         // Not a complete log envelope: kept whole when it reads as an error.
         let loose = json!({ "level": "ERROR", "message": "upstream error" }).to_string();
-        assert_eq!(classify_codex_stderr_line(&loose), Some(loose.clone()));
+        assert_eq!(stderr_message(&loose), Some(loose.clone()));
     }
 
     /// 374d19b40: plain stderr keeps only lines that read as errors.
@@ -2647,7 +2817,7 @@ mod tests {
             "Connecting to MCP server stripe",
             r#"{"level":"WARN","message":"Check the project configuration"}"#,
         ] {
-            assert_eq!(classify_codex_stderr_line(line), None, "{line}");
+            assert_eq!(stderr_message(line), None, "{line}");
         }
         for line in [
             "thread/resume failed: no rollout found",
@@ -2657,7 +2827,7 @@ mod tests {
             "connection refused by upstream",
             "Access denied for the workspace",
         ] {
-            assert_eq!(classify_codex_stderr_line(line), Some(line.to_string()), "{line}");
+            assert_eq!(stderr_message(line), Some(line.to_string()), "{line}");
         }
     }
 
@@ -2667,14 +2837,14 @@ mod tests {
     fn the_unstable_features_notice_is_dropped_from_stderr() {
         let notice = "Under-development features enabled: default_mode_request_user_input. To suppress this warning, \
                       set `suppress_unstable_features_warning = true` in /tmp/codex/config.toml.";
-        assert_eq!(classify_codex_stderr_line(notice), None);
+        assert_eq!(stderr_message(notice), None);
         let logged = json!({
             "timestamp": "2026-10-15T20:05:42.503791Z",
             "level": "ERROR",
             "fields": { "message": notice },
             "target": "codex_core::features",
         });
-        assert_eq!(classify_codex_stderr_line(&logged.to_string()), None);
+        assert_eq!(stderr_message(&logged.to_string()), None);
     }
 
     #[test]

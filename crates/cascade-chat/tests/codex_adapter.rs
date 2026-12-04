@@ -403,3 +403,90 @@ async fn a_model_switch_away_from_ultrafast_returns_to_the_default_speed() {
     assert_eq!(turn_starts[2]["serviceTier"], "default", "leaving Ultrafast's model leaves Ultrafast");
     assert_eq!(turn_starts[3].get("serviceTier"), None, "the default stands without being sent again");
 }
+
+/// Synara c1da0c1e8: Codex tells the multi-agent deprecation on stderr, as `configWarning` and as
+/// a thread `warning`, and it is shown once. A failed MCP startup is told with its server's name,
+/// and the worker's anonymous subscription refusal on stderr once per startup attempt, until the
+/// server is seen starting again.
+#[tokio::test]
+async fn startup_warnings_are_told_once_and_a_failed_mcp_server_by_name() {
+    const MULTI_AGENT: &str = "`[features].multi_agent` is deprecated. It still controls the V1 fallback. `[agents].enabled = false` disables subagent tools even when the model selects a subagent version, unless `[features].multi_agent_v2` is enabled.";
+    let spawner = ScriptedSpawner::new();
+    let thread_id = ThreadId::new("thread-codex-startup-warnings");
+    let (sink, mut events) = mpsc::channel(4096);
+    let handle = CodexAdapter::new().start_session(
+        start_input(&thread_id, "/tmp/probe", RuntimeMode::FullAccess),
+        sink,
+        Arc::new(spawner.clone()),
+    );
+    let child = timeout(WAIT, spawner.next()).await.unwrap();
+    let mut stderr = child.stderr;
+    let child = ScriptedChild { stderr: tokio::io::duplex(1).0, ..child };
+    let (mut cli, exit) = ScriptedCli::new(child);
+    let handshake = tokio::spawn(async move {
+        let request = cli.expect_request("initialize").await;
+        cli.write(&json!({ "id": request["id"], "result": {} })).await;
+        let request = cli.expect_request("thread/start").await;
+        cli.write(&json!({ "id": request["id"], "result": { "thread": { "id": "codex-thread" }, "model": "gpt-6-astra" } })).await;
+        cli
+    });
+    events_until(&mut events, "session.started", WAIT).await;
+    let mut cli = timeout(WAIT, handshake).await.unwrap().unwrap();
+
+    let mut next_warning = async move || loop {
+        let event = timeout(WAIT, events.recv()).await.expect("a warning").expect("the stream is open");
+        if let ProviderRuntimeEventBody::RuntimeWarning(warning) = event.body {
+            return warning.message;
+        }
+    };
+    let notify = |method: &str, params: Value| json!({ "method": method, "params": params });
+    let log = |target: &str, message: &str| {
+        let line = json!({ "timestamp": "2026-11-17T10:00:00Z", "level": "ERROR", "target": target, "fields": { "message": message } });
+        format!("{line}\n")
+    };
+    let refusal = "subscription_inactive: Your SuperX subscription is not active";
+    let body = format!(r#"HTTP 403: {{"error":"{refusal}"}}"#);
+    let worker = log(
+        "rmcp::transport::worker",
+        &format!("worker quit with fatal: Transport channel closed, when UnexpectedServerResponse({})", serde_json::to_string(&body).unwrap()),
+    );
+    let sentinel = |text: &str| notify("warning", json!({ "threadId": "codex-thread", "message": text }));
+
+    // The deprecation, three ways: one warning.
+    stderr.write_all(log("codex_app_server", MULTI_AGENT).as_bytes()).await.unwrap();
+    assert_eq!(next_warning().await, MULTI_AGENT);
+    cli.write(&notify("configWarning", json!({ "summary": MULTI_AGENT, "details": null }))).await;
+    cli.write(&notify("warning", json!({ "threadId": "codex-thread", "message": MULTI_AGENT }))).await;
+    cli.write(&sentinel("after the deprecation")).await;
+    assert_eq!(next_warning().await, "after the deprecation");
+
+    // The worker's refusal is told once however often it repeats.
+    stderr.write_all(worker.as_bytes()).await.unwrap();
+    let anonymous = next_warning().await;
+    assert!(anonymous.contains(refusal), "{anonymous}");
+    stderr.write_all(worker.as_bytes()).await.unwrap();
+    cli.write(&sentinel("after the repeat")).await;
+    assert_eq!(next_warning().await, "after the repeat");
+
+    // The startup notification names the server.
+    let status = |status: &str| {
+        notify("mcpServer/startupStatus/updated", json!({ "threadId": "codex-thread", "name": "superx", "status": status, "error": body }))
+    };
+    cli.write(&status("starting")).await;
+    cli.write(&status("failed")).await;
+    assert_eq!(next_warning().await, format!("MCP server \"superx\" failed to start (HTTP 403): {refusal}"));
+
+    // A known server starting again is a new attempt, whose refusal is told again.
+    cli.write(&status("starting")).await;
+    cli.write(&sentinel("restarting")).await;
+    assert_eq!(next_warning().await, "restarting");
+    stderr.write_all(worker.as_bytes()).await.unwrap();
+    assert_eq!(next_warning().await, anonymous);
+
+    let ends = tokio::spawn(async move {
+        while cli.read().await.is_some() {}
+        let _ = exit.send(Some(0));
+    });
+    handle.stop().await.unwrap();
+    timeout(WAIT, ends).await.unwrap().unwrap();
+}
