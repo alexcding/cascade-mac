@@ -218,7 +218,7 @@ fn definition(kind: Kind) -> ToolDefinition {
         },
         Kind::Install => ToolDefinition {
             name: "device_install",
-            description: built_app_description("Install a built .app bundle on a booted simulator and pass the resulting bundle path. Reinstalling over an existing copy keeps its data; for a clean first-run state, uninstall from the shell first."),
+            description: built_app_description("Install a built .app bundle on a simulator, booting it first if it is shut down, and pass the resulting bundle path. Reinstalling over an existing copy keeps its data; for a clean first-run state, uninstall from the shell first."),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -232,7 +232,7 @@ fn definition(kind: Kind) -> ToolDefinition {
         },
         Kind::Launch => ToolDefinition {
             name: "device_launch",
-            description: built_app_description("Launch an installed app by bundle id and return its first settled screen. restart: true kills a running copy first, which is how to check that state survives a relaunch. environment sets process environment variables (for test flags). Use Logger, NSLog or os_log for output read by device_logs; raw stdout/stderr are not captured. Launch system apps directly by bundle id; Settings is com.apple.Preferences."),
+            description: built_app_description("Launch an installed app by bundle id, booting the simulator first if it is shut down, and return its first settled screen. restart: true kills a running copy first, which is how to check that state survives a relaunch. environment sets process environment variables (for test flags). Use Logger, NSLog or os_log for output read by device_logs; raw stdout/stderr are not captured. Launch system apps directly by bundle id; Settings is com.apple.Preferences."),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -249,7 +249,7 @@ fn definition(kind: Kind) -> ToolDefinition {
         },
         Kind::OpenUrl => ToolDefinition {
             name: "device_open_url",
-            description: "Open a URL on the device through its deep-link handlers and return the settled screen. For Expo Go, boot with device_boot and then use exp://127.0.0.1:8081; if Metro is needed, start it detached in the background so it does not block the turn. Never run expo start --ios, expo run:ios, or npm run ios: they open Simulator.app outside the pane, and on Xcode 27+, where DeviceHub replaced it, they fail outright. For a development build, build the native ios/ project with xcodebuild and use device_install and device_launch. When the user asks to see the app working, finish with it visible in the streamed pane.".into(),
+            description: "Open a URL on the device through its deep-link handlers, booting it first if it is shut down, and return the settled screen. For Expo Go, use exp://127.0.0.1:8081; if Metro is needed, start it detached in the background so it does not block the turn. Never run expo start --ios, expo run:ios, or npm run ios: they open Simulator.app outside the pane, and on Xcode 27+, where DeviceHub replaced it, they fail outright. For a development build, build the native ios/ project with xcodebuild and use device_install and device_launch. When the user asks to see the app working, finish with it visible in the streamed pane.".into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -707,6 +707,7 @@ async fn dispatch(kind: Kind, context: &Context, args: &Args) -> Result<Reply, S
         Kind::Install => {
             let udid = read_udid(args)?;
             let app_path = read_string(args, "appPath", true)?.unwrap_or_default();
+            manager.ensure_booted(&udid).await.map_err(|error| error.message)?;
             let result = manager.install(&udid, &app_path).await.map_err(|error| error.message)?;
             manager.surface_device_for_agent(&context.owner, &udid, OpenPaneReason::AgentInstall).await;
             Ok(Reply::Json(to_value(&result)))
@@ -717,6 +718,7 @@ async fn dispatch(kind: Kind, context: &Context, args: &Args) -> Result<Reply, S
             let arguments = read_string_array(args, "arguments")?.unwrap_or_default();
             let restart = read_bool(args, "restart")?.unwrap_or(false);
             let options = DeviceLaunchOptions { terminate_existing: restart, environment: read_environment(args)?.unwrap_or_default() };
+            manager.ensure_booted(&udid).await.map_err(|error| error.message)?;
             let (launched, observation) = manager
                 .observe(
                     &udid,
@@ -735,6 +737,7 @@ async fn dispatch(kind: Kind, context: &Context, args: &Args) -> Result<Reply, S
         Kind::OpenUrl => {
             let udid = read_udid(args)?;
             let url = read_string(args, "url", true)?.unwrap_or_default();
+            manager.ensure_booted(&udid).await.map_err(|error| error.message)?;
             let ((), observation) = manager
                 .observe(
                     &udid,

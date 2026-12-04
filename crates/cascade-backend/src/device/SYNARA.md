@@ -37,6 +37,38 @@ two-minute idle retirement and the five-second release of a failed attachment), 
 threaded through input, and the manager's disposal and switch reworks. `HEADER.md` describes the
 per-simulator helpers as Synara runs them; Cascade still runs one helper for every simulator.
 
+The helper is now vendored from `bd36bdd5d0c3d212c1601f6b0bb02c38bd680219` (Synara 1.7.5). Since
+`c96b82879` only two commits touched it, both in `FrameStream.swift`, `main.swift` and `HEADER.md`,
+and its protocol only grew (`ready.protocolVersion` is still 1; the frame socket's records are
+unchanged):
+
+- `c7198db5d` live touches get their own input lane: the helper reads stdin on a thread of its own
+  and runs HID methods on a queue of their own, so a drag does not wait behind a `describe-ui`.
+  Nothing to port: `helper.rs` already matches replies by id, so they may come back interleaved.
+  Its server half (`injectPaneTouch`, a per-device input chain) is not needed with one client.
+- `49b79fb0a` frame pacing: hardware H.264 at a bounded bitrate, an 8-second keyframe interval
+  (2 before), the newest surface coalesced rather than dropped, the encoder rebuilt when the
+  source size changes, and frames scaled to at most 1600 px on the long edge (`stream.start`'s
+  `maxDimension`, which Cascade leaves at the helper's default; input is in points, so it is
+  unaffected). Ported with it: `stream.keyframe`, an in-place keyframe, is what
+  `request_keyframe` (`manager.rs`) asks first, rebuilding the stream only when it fails
+  (`DeviceBackend::request_keyframe`, `helper.rs`, `ios_simulator.rs`); with the longer interval,
+  a resync would otherwise wait up to 8 seconds. With the higher bitrate, `transport.rs` takes
+  `a2f5ce792`'s smaller viewer queue (4 frames) and socket budget (512 KB), so a slow pane sheds
+  frames rather than lagging. Not ported: the touch-move coalescing and the cached capability
+  probe on the input path, and the frame socket's geometry and touch messages, which only
+  Synara's browser pane uses.
+
+`4a2557192` boot before an app is put on a device: `device_install`, `device_launch` and
+`device_open_url` call `ensure_booted` (`manager.rs`) first, which boots the target if it lists as
+shut down and joins a boot already running here (`boots_in_flight` keeps each boot's outcome, so
+two tools reaching a booting device start one boot); past the cap it is an error naming the
+devices that hold the slots. As in Synara, a boot is not its caller's: it runs on a task of its
+own (`run_boot`) that every caller waits on, the one that started it too, so a caller that goes
+away cancels nothing and leaves no half-made boot to the others; the waiters are answered only
+once the device is recorded as Cascade's. A caller joins a running boot before it believes the
+listing, since simctl lists a device as booted before `bootstatus` says it is.
+
 ## Vendored helper
 
 `vendor/synara-device-helper/` is `apps/server/native/device-helper/` (`build.sh`,

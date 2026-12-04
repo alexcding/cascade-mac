@@ -1066,6 +1066,24 @@ impl IosSimulatorBackend {
         helper.stop_stream().await;
     }
 
+    /// Synara `requestKeyframe`: only the helper streaming this device is asked.
+    pub async fn request_keyframe(&self, udid: &str) -> DeviceResult<()> {
+        let helper = {
+            let state = self.state.lock().unwrap();
+            if state.streaming_udid.as_deref() != Some(udid) {
+                None
+            } else {
+                state.helper.as_ref().map(|(_, helper)| helper.clone())
+            }
+        };
+        let Some(helper) = helper.filter(|helper| {
+            helper.running() && helper.attached_device().is_some_and(|attachment| attachment.udid == udid)
+        }) else {
+            return Err(DeviceBackendError::new(format!("No active simulator stream for {udid}")));
+        };
+        helper.request_keyframe().await.map_err(|error| helper_error(&error))
+    }
+
     pub fn subscribe_frames(&self) -> broadcast::Receiver<DeviceFrameRecord> {
         self.frames.subscribe()
     }
@@ -2135,6 +2153,10 @@ impl DeviceBackend for IosSimulatorBackend {
 
     fn detach_stream<'a>(&'a self, udid: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(IosSimulatorBackend::detach_stream(self, udid))
+    }
+
+    fn request_keyframe<'a>(&'a self, udid: &'a str) -> BoxFuture<'a, DeviceResult<()>> {
+        Box::pin(IosSimulatorBackend::request_keyframe(self, udid))
     }
 
     fn subscribe_frames(&self) -> broadcast::Receiver<DeviceFrameRecord> {

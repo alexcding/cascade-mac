@@ -23,9 +23,9 @@ use super::{
 };
 
 /// Synara `DEVICE_FRAME_QUEUE_LIMIT`.
-pub const DEVICE_FRAME_QUEUE_LIMIT: usize = 8;
+pub const DEVICE_FRAME_QUEUE_LIMIT: usize = 4;
 /// Synara `DEVICE_FRAME_SOCKET_BUDGET_BYTES`.
-pub const DEVICE_FRAME_SOCKET_BUDGET_BYTES: usize = 2 * 1024 * 1024;
+pub const DEVICE_FRAME_SOCKET_BUDGET_BYTES: usize = 512 * 1024;
 
 /// One encoded record: the `u32` little-endian length, then the envelope.
 pub type FrameRecord = Arc<[u8]>;

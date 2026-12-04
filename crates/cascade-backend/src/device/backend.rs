@@ -350,6 +350,11 @@ pub trait DeviceBackend: Send + Sync {
     /// receiver; the backend streams one device at a time.
     fn attach_stream<'a>(&'a self, udid: &'a str) -> BoxFuture<'a, DeviceResult<()>>;
     fn detach_stream<'a>(&'a self, udid: &'a str) -> BoxFuture<'a, ()>;
+    /// Force an in-place keyframe on the running stream without rebuilding it (Synara
+    /// `requestKeyframe`). A backend that cannot fails, and the caller rebuilds the stream.
+    fn request_keyframe<'a>(&'a self, udid: &'a str) -> BoxFuture<'a, DeviceResult<()>> {
+        Box::pin(async move { Err(DeviceBackendError::new(format!("No in-place keyframe for {udid}."))) })
+    }
     /// Every frame of every stream from now on. A receiver that lags loses frames and should wait
     /// for the next keyframe.
     fn subscribe_frames(&self) -> broadcast::Receiver<DeviceFrameRecord>;

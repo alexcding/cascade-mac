@@ -47,6 +47,8 @@ pub mod methods {
     pub const STREAM_START: &str = "stream.start";
     pub const STREAM_STOP: &str = "stream.stop";
     pub const STREAM_STATS: &str = "stream.stats";
+    /// An in-place IDR on the running stream (49b79fb0a).
+    pub const STREAM_KEYFRAME: &str = "stream.keyframe";
     pub const TAP: &str = "tap";
     pub const TOUCH: &str = "touch";
     pub const SWIPE: &str = "swipe";
@@ -488,6 +490,15 @@ impl HelperClient {
             return Err(error);
         }
         Ok(())
+    }
+
+    /// Asks the running encoder for an immediate keyframe, with fresh parameter sets, without
+    /// tearing down its socket or compression session. The helper refuses it with no stream.
+    pub async fn request_keyframe(&self) -> Result<(), DeviceHelperError> {
+        if self.shared.state.lock().unwrap().frame_server.is_none() {
+            return Err(DeviceHelperError::new("helper_not_attached", "No simulator stream is running."));
+        }
+        self.request(methods::STREAM_KEYFRAME, json!({})).await.map(|_| ())
     }
 
     pub async fn stop_stream(&self) {

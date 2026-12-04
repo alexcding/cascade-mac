@@ -723,3 +723,76 @@ async fn a_terminal_agent_in_a_subfolder_acts_for_its_sessions_worktree() {
     std::fs::create_dir_all(root.join("loose")).unwrap();
     assert_eq!(tools::owner_of(&state, &caller(&root.join("loose"))).await, root.join("loose").to_str().unwrap());
 }
+
+// ── Booting before an app is put on a device (Synara 4a2557192) ─────────
+
+#[tokio::test]
+async fn boots_a_shut_down_simulator_before_installing_on_it() {
+    let fixture = setup().await;
+
+    let result = fixture.call("device_install", json!({ "udid": DEVICE_B, "appPath": "/tmp/Demo.app" })).await;
+
+    assert!(!result.is_error, "{:?}", texts(&result));
+    assert_eq!(fixture.backend.udids_of("boot"), [DEVICE_A, DEVICE_B]);
+    assert_eq!(fixture.backend.udids_of("install"), [DEVICE_B]);
+}
+
+#[tokio::test]
+async fn rejects_a_missing_app_path_without_booting_the_target() {
+    let fixture = setup().await;
+
+    let result = fixture.call("device_install", json!({ "udid": DEVICE_B })).await;
+
+    assert!(result.is_error);
+    assert!(screen_text(&result).contains("appPath"), "{:?}", texts(&result));
+    assert_eq!(fixture.backend.udids_of("boot"), [DEVICE_A]);
+}
+
+#[tokio::test]
+async fn brings_back_a_simulator_powered_off_while_idle_when_the_agent_launches_again() {
+    let fixture = setup().await;
+    fixture.manager.shutdown(DEVICE_A).await.unwrap();
+
+    let result = fixture.call("device_launch", json!({ "udid": DEVICE_A, "bundleId": "com.example.Demo" })).await;
+
+    assert!(!result.is_error, "{:?}", texts(&result));
+    assert_eq!(fixture.backend.udids_of("boot"), [DEVICE_A, DEVICE_A]);
+    assert_eq!(fixture.backend.udids_of("launch"), [DEVICE_A]);
+}
+
+#[tokio::test]
+async fn names_the_simulators_holding_the_boot_cap_when_a_run_cannot_boot_its_device() {
+    let fixture = setup().await;
+    fixture.call("device_boot", json!({ "udid": DEVICE_B })).await;
+    fixture.call("device_boot", json!({ "udid": DEVICE_C })).await;
+
+    let result = fixture.call("device_open_url", json!({ "udid": DEVICE_D, "url": "demo://home" })).await;
+
+    assert!(result.is_error);
+    assert!(screen_text(&result).contains("Ask the user which one to shut down"), "{:?}", texts(&result));
+    assert!(fixture.backend.udids_of("openUrl").is_empty());
+}
+
+#[tokio::test]
+async fn overlapping_tools_on_the_same_shut_down_simulator_wait_for_one_boot() {
+    let fixture = setup().await;
+    let (started, release) = fixture.backend.hold_boot_reporting(DEVICE_B);
+    let args = json!({ "udid": DEVICE_B, "appPath": "/tmp/Demo.app" });
+
+    let first = fixture.call("device_install", args.clone());
+    let second = async {
+        started.notified().await;
+        let result = fixture.call("device_install", args.clone());
+        tokio::pin!(result);
+        // The second call has seen the boot running and is waiting on it.
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(50), &mut result).await.is_err());
+        release.notify_one();
+        result.await
+    };
+    let (first, second) = tokio::join!(first, second);
+
+    assert!(!first.is_error, "{:?}", texts(&first));
+    assert!(!second.is_error, "{:?}", texts(&second));
+    assert_eq!(fixture.backend.udids_of("boot"), [DEVICE_A, DEVICE_B]);
+    assert_eq!(fixture.backend.udids_of("install"), [DEVICE_B, DEVICE_B]);
+}

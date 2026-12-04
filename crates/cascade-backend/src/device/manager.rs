@@ -389,8 +389,10 @@ struct State {
     last_discovery: Option<(DeviceAvailability, Vec<DeviceDescriptor>)>,
     /// Devices this manager booted, in boot order, and therefore may shut down again.
     booted: Vec<String>,
-    /// Boots still running: a device being booted can still list as shut down meanwhile.
-    boots_in_flight: HashSet<String>,
+    /// Boots still running: a device being booted can still list as shut down meanwhile. Each
+    /// carries its outcome once known, so a second caller joins the boot rather than starting
+    /// another (Synara `bootsInFlight`, 4a2557192).
+    boots_in_flight: HashMap<String, BootFlight>,
     /// When each idle Cascade-booted device is shut down.
     idle: HashMap<String, Instant>,
     active_stream: Option<String>,
@@ -430,7 +432,7 @@ impl State {
     /// attachment, or an agent turn that used it and has not settled. An agent's attachment alone
     /// does not keep a simulator alive after the work ends.
     fn is_busy(&self, transport: &FrameTransport, udid: &str) -> bool {
-        self.boots_in_flight.contains(udid)
+        self.boots_in_flight.contains_key(udid)
             || self.recording.contains(udid)
             || self.active_actions.contains_key(udid)
             || transport.subscriber_count(udid) > 0
@@ -637,19 +639,46 @@ impl Drop for ActivityGuard {
 
 /// Undoes a boot's reservation if the boot is dropped before it returns, so a cancelled boot
 /// neither keeps its slot in the cap nor counts as a boot in flight for good.
+/// A boot running now, as its callers see it: `None` until it has an outcome.
+type BootFlight = watch::Receiver<Option<DeviceResult<DeviceBootResult>>>;
+
+/// Waits for a boot's outcome; `None` when its task ended without one (the runtime went away).
+async fn join_boot(mut flight: BootFlight) -> Option<DeviceResult<DeviceBootResult>> {
+    flight.wait_for(Option::is_some).await.ok().map(|outcome| outcome.clone().expect("waited for an outcome"))
+}
+
+/// The boot of `udid` still running here, if any. A flight whose task ended without an outcome
+/// is cleared, with its slot, so no caller waits on (or spins over) a boot nobody runs.
+fn live_flight(state: &mut State, udid: &str) -> Option<BootFlight> {
+    let flight = state.boots_in_flight.get(udid)?;
+    if flight.has_changed().is_err() && flight.borrow().is_none() {
+        state.boots_in_flight.remove(udid);
+        state.disown(udid);
+        return None;
+    }
+    Some(flight.clone())
+}
+
+/// Ends a boot's flight however its task ends: its entry in `boots_in_flight` always, and its slot
+/// too while the boot itself had not happened (`disown`). Its step is queued before the outcome
+/// is sent, so a caller woken by the outcome finds the flight gone.
 struct BootGuard {
     manager: Option<DeviceManager>,
     udid: String,
+    disown: bool,
 }
 
 impl Drop for BootGuard {
     fn drop(&mut self) {
         let Some(manager) = self.manager.take() else { return };
         let udid = std::mem::take(&mut self.udid);
+        let disown = self.disown;
         manager.step_now(move |state, shared| {
             state.boots_in_flight.remove(&udid);
-            state.disown(&udid);
-            state.update_idle(&shared.transport, &udid, shared.idle_shutdown);
+            if disown {
+                state.disown(&udid);
+                state.update_idle(&shared.transport, &udid, shared.idle_shutdown);
+            }
         });
     }
 }
@@ -989,7 +1018,7 @@ impl DeviceManager {
             let gone: Vec<String> = state
                 .booted
                 .iter()
-                .filter(|udid| !running.contains(*udid) && !state.boots_in_flight.contains(*udid))
+                .filter(|udid| !running.contains(*udid) && !state.boots_in_flight.contains_key(*udid))
                 .cloned()
                 .collect();
             for udid in gone {
@@ -1011,56 +1040,139 @@ impl DeviceManager {
 
     /// `boot` without waiting out an idle poweroff: the boot that restores one.
     async fn boot_now(&self, udid: &str) -> DeviceResult<DeviceBootResult> {
+        loop {
+            self.ensure_live().await?;
+            if let Some(outcome) = self.boot_or_join(udid).await {
+                return outcome;
+            }
+        }
+    }
+
+    /// One round of `boot_now`: `None` when it should look again (the device was booted here
+    /// since its listing, or the boot it waited on ended without an outcome).
+    ///
+    /// A boot runs on a task of its own, which every caller only waits on, the one that started
+    /// it too (Synara keeps the boot's promise in `bootsInFlight`): a caller that goes away, at
+    /// any await, neither cancels the boot nor leaves the others a half-made one.
+    async fn boot_or_join(&self, udid: &str) -> Option<DeviceResult<DeviceBootResult>> {
+        // A boot running here is joined before the listing is believed: simctl lists a device as
+        // booted as soon as `simctl boot` returns, while the boot still waits for `bootstatus`.
+        let target = udid.to_owned();
+        if let Some(flight) = self.with(move |state| live_flight(state, &target)).await {
+            return join_boot(flight).await;
+        }
         let listed = self.shared.backend.list_devices(DeviceListOptions { include_shutdown: true }).await.ok();
+        let reconciled = listed.is_some();
         if let Some(listed) = &listed {
             self.reconcile_booted(listed).await;
         }
         let known = listed.unwrap_or_default().into_iter().find(|device| device.udid == udid);
-        // Viewing an already-booted device is uncapped: the cap stops Cascade accumulating
-        // simulators, not what the user watches.
-        if let Some(known) = known.filter(|device| device.state == DeviceRuntimeState::Booted) {
-            let booted = self.with(|state| state.booted.clone()).await;
-            return Ok(DeviceBootResult::Booted { device: self.describe(known, &booted) });
-        }
         let limit = self.shared.boot_limit;
         let target = udid.to_owned();
+        let booted_now = known.as_ref().is_some_and(|device| device.state == DeviceRuntimeState::Booted);
+        let manager = self.clone();
+        enum Reservation {
+            Disposed,
+            Join(BootFlight),
+            AlreadyBooted(Vec<String>),
+            LookAgain,
+            Full,
+        }
         // The slot is taken before the boot runs, not after: a boot takes the better part of a
-        // minute, and two asks inside that window would otherwise both pass the cap.
-        let reserved = self
+        // minute, and two asks inside that window would otherwise both pass the cap. The boot's
+        // task is started here, inside the step, so nothing between taking the slot and starting
+        // the boot can be dropped.
+        let reservation = self
             .with(move |state| {
+                if state.disposed {
+                    return Reservation::Disposed;
+                }
+                if let Some(flight) = live_flight(state, &target) {
+                    return Reservation::Join(flight);
+                }
+                // Viewing an already-booted device is uncapped: the cap stops Cascade
+                // accumulating simulators, not what the user watches.
+                if booted_now {
+                    return Reservation::AlreadyBooted(state.booted.clone());
+                }
+                // Listed as shut down, yet Cascade's after the listing reconciled it away: a boot
+                // here finished in between.
+                if reconciled && state.owns(&target) {
+                    return Reservation::LookAgain;
+                }
                 if state.booted.len() >= limit {
-                    return false;
+                    return Reservation::Full;
                 }
                 state.own(&target);
-                state.boots_in_flight.insert(target);
-                true
+                let (sender, receiver) = watch::channel(None);
+                state.boots_in_flight.insert(target.clone(), receiver.clone());
+                tokio::spawn(manager.run_boot(target, sender));
+                Reservation::Join(receiver)
             })
             .await;
-        if !reserved {
-            return Ok(DeviceBootResult::BootLimitReached { limit, cascade_booted: self.cascade_booted_devices().await });
-        }
-        let mut guard = BootGuard { manager: Some(self.clone()), udid: udid.to_owned() };
-        let outcome = self.shared.backend.boot(udid).await;
-        guard.manager = None;
-        let target = udid.to_owned();
-        let failed = outcome.is_err();
-        self.with(move |state| {
-            state.boots_in_flight.remove(&target);
-            // A reservation only stands for a boot that happened.
-            if failed {
-                state.disown(&target);
+        match reservation {
+            Reservation::Disposed => Some(Err(disposed_error())),
+            Reservation::Join(flight) => join_boot(flight).await,
+            Reservation::AlreadyBooted(booted) => {
+                let known = known.expect("listed as booted");
+                Some(Ok(DeviceBootResult::Booted { device: self.describe(known, &booted) }))
             }
-        })
-        .await;
-        let mut device = outcome?;
-        // Persisted before the caller is told, so a crash in the next instant still leaves a
-        // record to reclaim from.
-        self.record_boot_ownership().await;
-        // A device booted for a new purpose is no longer idle-condemned.
-        self.clear_idle_timer(udid).await;
-        self.publish_all().await;
-        device.boot_source = DeviceBootSource::Cascade;
-        Ok(DeviceBootResult::Booted { device })
+            Reservation::LookAgain => None,
+            Reservation::Full => {
+                Some(Ok(DeviceBootResult::BootLimitReached { limit, cascade_booted: self.cascade_booted_devices().await }))
+            }
+        }
+    }
+
+    /// A boot's task: boots, records the device as Cascade's, and only then hands every waiting
+    /// caller the outcome (Synara `completeBoot`).
+    async fn run_boot(self, udid: String, outcome: watch::Sender<Option<DeviceResult<DeviceBootResult>>>) {
+        let mut guard = BootGuard { manager: Some(self.clone()), udid: udid.clone(), disown: true };
+        let result = match self.shared.backend.boot(&udid).await {
+            // A reservation only stands for a boot that happened.
+            Err(error) => Err(error),
+            Ok(mut device) => {
+                guard.disown = false;
+                // Persisted before anyone is told, so a crash in the next instant still leaves a
+                // record to reclaim from.
+                self.record_boot_ownership().await;
+                // A device booted for a new purpose is no longer idle-condemned.
+                self.clear_idle_timer(&udid).await;
+                self.publish_all().await;
+                device.boot_source = DeviceBootSource::Cascade;
+                Ok(DeviceBootResult::Booted { device })
+            }
+        };
+        drop(guard);
+        let _ = outcome.send(Some(result));
+    }
+
+    /// Synara `ensureBooted` (4a2557192): boots `udid` if it is shut down, so putting an app on a
+    /// simulator never stops at the one step the caller skipped. Cascade powers the simulators it
+    /// booted off once an agent's turn settles, so the device an agent used last turn is routinely
+    /// off by the next one. A boot already running here is joined. A device booting outside
+    /// Cascade and an unknown udid are left for the action itself; with no pane dialog on this
+    /// path, the boot cap is an error naming the devices that hold the slots.
+    pub async fn ensure_booted(&self, udid: &str) -> DeviceResult<()> {
+        self.ensure_live().await?;
+        let listed = self.shared.backend.list_devices(DeviceListOptions { include_shutdown: true }).await.ok();
+        let device = listed.and_then(|listed| listed.into_iter().find(|device| device.udid == udid));
+        let target = udid.to_owned();
+        let in_flight = self.with(move |state| state.boots_in_flight.contains_key(&target)).await;
+        if !in_flight && device.as_ref().map(|device| device.state) != Some(DeviceRuntimeState::Shutdown) {
+            return Ok(());
+        }
+        match self.boot(udid).await? {
+            DeviceBootResult::Booted { .. } => Ok(()),
+            DeviceBootResult::BootLimitReached { limit, cascade_booted } => {
+                let running = cascade_booted.iter().map(|device| device.name.as_str()).collect::<Vec<_>>().join(", ");
+                let name = device.as_ref().map_or(udid, |device| device.name.as_str());
+                let holders = if running.is_empty() { String::new() } else { format!(" ({running})") };
+                Err(DeviceBackendError::new(format!(
+                    "{name} is shut down, and Cascade already runs the {limit} simulators it may boot{holders}. Ask the user which one to shut down, then retry."
+                )))
+            }
+        }
     }
 
     pub async fn shutdown(&self, udid: &str) -> DeviceResult<()> {
@@ -1584,10 +1696,23 @@ impl DeviceManager {
         }
     }
 
-    /// Forces a fresh codec config and keyframe by rebuilding the stream: the helper has no
-    /// "keyframe now" call, and a new compression session always starts with both. Cached frames
-    /// are dropped first so a late viewer is not primed with the previous generation's keyframe.
+    /// Forces a fresh codec config and keyframe. The helper's `stream.keyframe` asks the live
+    /// encoder for one in place (49b79fb0a); when it cannot (an older backend, a stream that died
+    /// meanwhile) the stream is rebuilt, since a new compression session always starts with both.
+    /// Cached frames are dropped first so a late viewer is not primed with a keyframe from before
+    /// the resync.
     pub async fn request_keyframe(&self, udid: &str) -> DeviceResult<()> {
+        let target = udid.to_owned();
+        let in_place = self
+            .with(move |state| !state.disposed && state.active_stream.as_deref() == Some(target.as_str()))
+            .await;
+        if !in_place {
+            return Ok(());
+        }
+        self.shared.transport.reset(udid);
+        if self.shared.backend.request_keyframe(udid).await.is_ok() {
+            return Ok(());
+        }
         let target = udid.to_owned();
         let streaming = self
             .with(move |state| {

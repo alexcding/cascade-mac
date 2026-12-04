@@ -66,6 +66,7 @@ pub enum FakeCall {
     DescribeUi(String),
     AttachStream(String),
     DetachStream(String),
+    RequestKeyframe(String),
 }
 
 impl FakeCall {
@@ -90,6 +91,7 @@ impl FakeCall {
             Self::StopRecording(_) => "stopRecording",
             Self::DescribeUi(_) => "describeUi",
             Self::AttachStream(_) => "attachStream",
+            Self::RequestKeyframe(_) => "requestKeyframe",
             Self::DetachStream(_) => "detachStream",
         }
     }
@@ -104,7 +106,8 @@ impl FakeCall {
             | Self::StopRecording(udid)
             | Self::DescribeUi(udid)
             | Self::AttachStream(udid)
-            | Self::DetachStream(udid) => udid,
+            | Self::DetachStream(udid)
+            | Self::RequestKeyframe(udid) => udid,
             Self::Install { udid, .. }
             | Self::Launch { udid, .. }
             | Self::OpenUrl { udid, .. }
@@ -132,6 +135,9 @@ struct Fake {
     streams: HashSet<String>,
     next_stream_failure: Option<String>,
     persistent_stream_failure: Option<String>,
+    /// Whether `request_keyframe` works in place, as the helper's `stream.keyframe` does; off, the
+    /// fake is a backend without it and the manager rebuilds the stream.
+    in_place_keyframes: bool,
     sequences: HashMap<String, u32>,
     attached_geometry: HashSet<String>,
     animating_reads: u32,
@@ -209,6 +215,7 @@ impl FakeDeviceBackend {
                 streams: HashSet::new(),
                 next_stream_failure: None,
                 persistent_stream_failure: None,
+                in_place_keyframes: false,
                 sequences: HashMap::new(),
                 attached_geometry: HashSet::new(),
                 animating_reads: 0,
@@ -353,6 +360,16 @@ impl FakeDeviceBackend {
         let release = Arc::new(Notify::new());
         self.state.lock().unwrap().attach_holds.insert(udid.to_owned(), (started.clone(), release.clone()));
         (started, release)
+    }
+
+    /// Forgets a running stream without recording a detach, as a helper whose stream died does.
+    pub fn drop_stream_silently(&self, udid: &str) {
+        self.state.lock().unwrap().streams.remove(udid);
+    }
+
+    /// Makes `request_keyframe` work in place on a running stream.
+    pub fn support_in_place_keyframes(&self) {
+        self.state.lock().unwrap().in_place_keyframes = true;
     }
 
     /// Holds the next `boot` of `udid` until the notify.
@@ -784,6 +801,17 @@ impl DeviceBackend for FakeDeviceBackend {
             let mut state = self.state.lock().unwrap();
             state.attached_geometry.insert(udid.to_owned());
             state.streams.insert(udid.to_owned());
+            Ok(())
+        })
+    }
+
+    fn request_keyframe<'a>(&'a self, udid: &'a str) -> BoxFuture<'a, DeviceResult<()>> {
+        Box::pin(async move {
+            let mut state = self.state.lock().unwrap();
+            if !state.in_place_keyframes || !state.streams.contains(udid) {
+                return Err(DeviceBackendError::new(format!("No active simulator stream for {udid}")));
+            }
+            state.calls.push(FakeCall::RequestKeyframe(udid.to_owned()));
             Ok(())
         })
     }

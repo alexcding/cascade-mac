@@ -269,6 +269,47 @@ async fn rebuilds_the_capture_session_so_the_encoder_emits_new_parameter_sets() 
     assert!(backend.has_stream(DEVICE_A));
 }
 
+/// Synara DeviceManager.test.ts (49b79fb0a): the helper's `stream.keyframe` is asked first, and
+/// the stream is rebuilt only when it cannot answer.
+#[tokio::test(start_paused = true)]
+async fn asks_the_running_encoder_for_a_keyframe_in_place_when_it_can() {
+    let (backend, manager) = setup();
+    backend.support_in_place_keyframes();
+    backend.boot(DEVICE_A).await.unwrap();
+    manager.attach(OWNER_A, DEVICE_A).await;
+    let _viewer = manager.subscribe_frames(DEVICE_A).await;
+    until("the stream", || backend.has_stream(DEVICE_A)).await;
+    backend.emit_frame(DEVICE_A, true, false).unwrap();
+    until("the keyframe cached", || manager.transport().has_keyframe(DEVICE_A)).await;
+
+    manager.request_keyframe(DEVICE_A).await.unwrap();
+
+    assert_eq!(backend.udids_of("requestKeyframe"), [DEVICE_A]);
+    assert_eq!(backend.count("detachStream"), 0);
+    assert_eq!(backend.count("attachStream"), 1);
+    // A keyframe from before the resync is not handed to a late viewer.
+    assert!(!manager.transport().has_keyframe(DEVICE_A));
+}
+
+#[tokio::test(start_paused = true)]
+async fn rebuilds_the_stream_when_the_in_place_keyframe_fails() {
+    let (backend, manager) = setup();
+    backend.support_in_place_keyframes();
+    backend.boot(DEVICE_A).await.unwrap();
+    manager.attach(OWNER_A, DEVICE_A).await;
+    let _viewer = manager.subscribe_frames(DEVICE_A).await;
+    until("the stream", || backend.has_stream(DEVICE_A)).await;
+    settle().await;
+    // The helper's stream died under it: the backend no longer has it, though the manager does.
+    backend.drop_stream_silently(DEVICE_A);
+
+    manager.request_keyframe(DEVICE_A).await.unwrap();
+
+    assert!(backend.udids_of("requestKeyframe").is_empty());
+    assert_eq!(backend.count("attachStream"), 2);
+    assert!(backend.has_stream(DEVICE_A));
+}
+
 #[tokio::test(start_paused = true)]
 async fn does_not_restart_the_stream_on_a_plain_reattach() {
     let (backend, manager) = setup();
@@ -867,11 +908,13 @@ async fn a_restore_finishes_when_the_call_that_started_it_is_dropped() {
     until("the second idle shutdown", || backend.count("shutdown") == 2).await;
 }
 
+/// Synara's boot is a promise nobody's abort cancels (4a2557192): a caller that goes away leaves
+/// the boot running, and the device it boots is Cascade's, holding its slot.
 #[tokio::test(start_paused = true)]
-async fn a_dropped_boot_gives_its_slot_back() {
+async fn a_dropped_caller_leaves_its_boot_running_to_the_end() {
     let backend = FakeDeviceBackend::new();
     let manager = manager_with(&backend, |options| options.boot_limit = 1);
-    let (started, _never) = backend.hold_boot_reporting(DEVICE_B);
+    let (started, release) = backend.hold_boot_reporting(DEVICE_B);
     let boot = {
         let manager = manager.clone();
         tokio::spawn(async move { manager.boot(DEVICE_B).await })
@@ -879,8 +922,93 @@ async fn a_dropped_boot_gives_its_slot_back() {
     reached("the boot", &started).await;
     boot.abort();
     let _ = boot.await;
+
+    release.notify_one();
+    until("the boot", || backend.udids_of("boot") == [DEVICE_B]).await;
     settle().await;
 
+    let DeviceBootResult::BootLimitReached { cascade_booted, .. } = manager.boot(DEVICE_A).await.unwrap() else {
+        panic!("the finished boot holds the only slot")
+    };
+    assert_eq!(cascade_booted.into_iter().map(|device| device.udid).collect::<Vec<_>>(), [DEVICE_B]);
+}
+
+/// Synara `bootsInFlight` (4a2557192): simctl lists a device as booted once `simctl boot`
+/// returns, while the boot still waits for `bootstatus`; a second ask joins the running boot
+/// rather than believing the listing.
+#[tokio::test(start_paused = true)]
+async fn a_second_ask_waits_for_the_running_boot_even_once_simctl_lists_it_booted() {
+    let (backend, manager) = setup();
+    let (started, release) = backend.hold_boot_reporting(DEVICE_B);
+    let first = {
+        let manager = manager.clone();
+        tokio::spawn(async move { manager.boot(DEVICE_B).await })
+    };
+    reached("the boot", &started).await;
+    backend.boot_externally(DEVICE_B);
+
+    let second = {
+        let manager = manager.clone();
+        tokio::spawn(async move { manager.ensure_booted(DEVICE_B).await })
+    };
+    settle().await;
+    assert!(!second.is_finished(), "the second ask returned before the boot it should join");
+
+    release.notify_one();
+    assert!(matches!(first.await.unwrap().unwrap(), DeviceBootResult::Booted { .. }));
+    second.await.unwrap().unwrap();
+    assert_eq!(backend.udids_of("boot"), [DEVICE_B]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_boot_whose_caller_is_dropped_still_answers_the_one_waiting_on_it() {
+    let (backend, manager) = setup();
+    let (started, release) = backend.hold_boot_reporting(DEVICE_B);
+    let owner = {
+        let manager = manager.clone();
+        tokio::spawn(async move { manager.boot(DEVICE_B).await })
+    };
+    reached("the boot", &started).await;
+    let joiner = {
+        let manager = manager.clone();
+        tokio::spawn(async move { manager.boot(DEVICE_B).await })
+    };
+    settle().await;
+    assert!(!joiner.is_finished());
+
+    owner.abort();
+    let _ = owner.await;
+    settle().await;
+    assert!(!joiner.is_finished(), "the boot goes on without its caller");
+
+    release.notify_one();
+    let joined = tokio::time::timeout(Duration::from_secs(60), joiner).await.expect("the joiner finished").unwrap();
+    assert!(matches!(joined.unwrap(), DeviceBootResult::Booted { .. }));
+    assert_eq!(backend.udids_of("boot"), [DEVICE_B]);
+    assert_eq!(manager.cascade_booted_devices().await.into_iter().map(|device| device.udid).collect::<Vec<_>>(), [DEVICE_B]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_boot_fails_its_joiners_and_gives_its_slot_back() {
+    let backend = FakeDeviceBackend::new();
+    let manager = manager_with(&backend, |options| options.boot_limit = 1);
+    let (started, release) = backend.hold_boot_reporting(DEVICE_B);
+    backend.fail_next("boot", DeviceBackendError::new("Unable to boot"));
+    let owner = {
+        let manager = manager.clone();
+        tokio::spawn(async move { manager.boot(DEVICE_B).await })
+    };
+    reached("the boot", &started).await;
+    let joiner = {
+        let manager = manager.clone();
+        tokio::spawn(async move { manager.ensure_booted(DEVICE_B).await })
+    };
+    settle().await;
+
+    release.notify_one();
+
+    assert_eq!(owner.await.unwrap().unwrap_err().message, "Unable to boot");
+    assert_eq!(joiner.await.unwrap().unwrap_err().message, "Unable to boot");
     assert!(matches!(manager.boot(DEVICE_A).await.unwrap(), DeviceBootResult::Booted { .. }));
 }
 
