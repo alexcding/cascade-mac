@@ -117,6 +117,17 @@ that applies is ported):
   retire the process. Not ported: its three automatic retries with a synthetic continuation
   prompt and the token accounting carried across them, the failure-category analytics, and the
   usage fetchers' half.
+- `dcebe13d3` a steer carries a `uuid`, so the CLI reports through `command_lifecycle` when the
+  model reads it; until then (`pending_steers`, cleared at turn end) foreground work is moved to
+  the background with the `background_tasks` control request (the SDK's `Query.backgroundTasks`,
+  the CLI's Ctrl+B): all of it when the steer is written with foreground work running, and by
+  tool use for foreground work that starts before the steer is read. A failure is only logged.
+- Checked and not applicable: `3bf4d1368`'s Claude half routes a subagent's background work
+  (`parent_task_id`, a Bash command matched to its tool call) to the child thread, and ends it
+  there on a session stop; this port publishes every task event, and the stop sweep, on the root
+  thread, so a task is ended where it started. `8502ff815`'s adapter half keeps the catalog default
+  on the effort ladder Synara's `listModels` builds from CLI metadata, which this crate does not
+  build; its web half is in the vendored page.
 - Not ported: `2e92edf91` (the generated session id as the resume cursor only after output).
   Synara stores the adapter's live cursor again later, before `stopSession` among others
   (`ProviderService.ts`, the binding `upsert` of `activeSession.resumeCursor`); the reactor here
@@ -164,7 +175,7 @@ that applies is ported):
   no SDK, so `claude/protocol.rs` speaks the wire the SDK speaks: the CLI launched with
   `--output-format stream-json --input-format stream-json --verbose --permission-prompt-tool stdio`,
   user messages and `control_request`s on stdin, messages and `control_request`s
-  (`can_use_tool`) on stdout. Read from `@anthropic-ai/claude-agent-sdk` 0.3.259 `sdk.mjs`
+  (`can_use_tool`) on stdout. Read from `@anthropic-ai/claude-agent-sdk` 0.3.259 `sdk.mjs` (checked against 0.3.296, which Synara 1.7.5 pins: same launch flags for what this crate passes, and the control requests it sends unchanged)
   (`ProcessTransport` arguments, `Query.request`, `processControlRequest`). The adapter keeps
   ClaudeAdapter.ts's names and mapping; only the call into the SDK is replaced.
 - **A read model, not an event store.** Synara persists every orchestration event and projects

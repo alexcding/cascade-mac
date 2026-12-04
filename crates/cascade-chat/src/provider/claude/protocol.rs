@@ -115,6 +115,10 @@ pub enum ControlRequest {
     ApplyFlagSettings { settings: Map<String, Value> },
     /// `Query.stopTask`: ends one background or subagent task.
     StopTask { task_id: String },
+    /// `Query.backgroundTasks`: moves foreground work to the background (the CLI's Ctrl+B), one
+    /// tool use's or, with none named, all of it. It keeps running and reports through
+    /// `task_notification`.
+    BackgroundTasks { tool_use_id: Option<String> },
 }
 
 impl ControlRequest {
@@ -126,6 +130,7 @@ impl ControlRequest {
             Self::SetModel { .. } => "set_model",
             Self::ApplyFlagSettings { .. } => "apply_flag_settings",
             Self::StopTask { .. } => "stop_task",
+            Self::BackgroundTasks { .. } => "background_tasks",
         }
     }
 
@@ -153,6 +158,11 @@ impl ControlRequest {
             }
             Self::StopTask { task_id } => {
                 body.insert("task_id".into(), json!(task_id));
+            }
+            Self::BackgroundTasks { tool_use_id } => {
+                if let Some(tool_use_id) = tool_use_id {
+                    body.insert("tool_use_id".into(), json!(tool_use_id));
+                }
             }
         }
         Value::Object(body)

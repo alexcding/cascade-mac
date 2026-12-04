@@ -1453,6 +1453,10 @@ impl ForegroundTasks {
     fn clear(&mut self) {
         self.0.clear();
     }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
 }
 
 /// A control request of ours that is waiting for the CLI's answer.
@@ -1461,6 +1465,8 @@ enum PendingControl {
     Interrupt { reply: oneshot::Sender<Result<()>>, deadline: Instant },
     /// Answered by nothing but a warning when it fails.
     Fire { subtype: &'static str },
+    /// Best effort: a failure is only logged.
+    Quiet { subtype: &'static str },
 }
 
 /// Synara `ClaudeSubagentRun` (ClaudeAdapter.ts:341): one live Task tool spawn. Its traffic is
@@ -1573,6 +1579,12 @@ struct ClaudeSessionContext {
     /// foreground (task id -> the subagent's Task tool use id, if any) that have not published
     /// terminal evidence. A foreground task cannot outlive its turn, so turn end publishes it.
     foreground_tasks: ForegroundTasks,
+    /// Synara `pendingSteers` (dcebe13d3), root only: steers written into a live turn that the
+    /// CLI has not started reading yet (command uuid -> steered turn). The CLI reads a queued
+    /// message only when it builds its next model request, so a foreground Bash call or subagent
+    /// would hold the steer until it returns, often minutes. While one is pending, that
+    /// foreground work moves to the background.
+    pending_steers: HashMap<String, TurnId>,
     /// Tasks a subagent started itself (a subagent's own Bash), whose lifecycle is the subagent's,
     /// not the main conversation's: Synara's `subagentTaskOwners`, reduced to membership.
     subagent_owned_task_ids: HashSet<String>,
@@ -1684,6 +1696,7 @@ async fn run_session(
         task_turn_ids: HashMap::new(),
         terminal_task_ids: HashSet::new(),
         foreground_tasks: ForegroundTasks::default(),
+        pending_steers: HashMap::new(),
         subagent_owned_task_ids: HashSet::new(),
         pending_controls: HashMap::new(),
         subagent_refs: None,
@@ -2240,6 +2253,11 @@ impl ClaudeSessionContext {
                     self.emit_runtime_warning(&format!("Claude {subtype} failed: {error}"), None).await;
                 }
             }
+            Some(PendingControl::Quiet { subtype }) => {
+                if let Err(error) = result {
+                    tracing::warn!(thread = %self.session.thread_id, "claude: {subtype} failed: {error}");
+                }
+            }
             None => {}
         }
     }
@@ -2712,6 +2730,11 @@ impl ClaudeSessionContext {
         // Auto-closing a stale synthetic turn (completed, no result) does not end the CLI's own
         // turn, so its foreground tasks may still be running (587083ded).
         let settles_foreground_tasks = self.subagent_refs.is_none() && (result.is_some() || status != RuntimeTurnState::Completed);
+        // Only the live turn owns steers. One the CLI still holds runs as its own next turn, where
+        // foreground work no longer delays it (dcebe13d3).
+        if self.subagent_refs.is_none() {
+            self.pending_steers.clear();
+        }
 
         let Some(turn_state) = self.turn_state.take() else {
             if settles_foreground_tasks {
@@ -3624,6 +3647,12 @@ impl ClaudeSessionContext {
                     && self.turn_state.is_some()
                 {
                     self.foreground_tasks.insert(task_id.clone(), started_run);
+                    // Work that started after a steer would otherwise hold it until it returns.
+                    if self.has_pending_steer() {
+                        if let Some(tool_use_id) = text("tool_use_id") {
+                            self.release_foreground_work_for_steer(Some(tool_use_id)).await;
+                        }
+                    }
                 }
                 let mut payload = json!({ "taskId": task_id, "description": field("description") });
                 for (from, to) in [("task_type", "taskType"), ("subagent_type", "subagentType"), ("workflow_name", "workflowName"), ("tool_use_id", "toolUseId")] {
@@ -3868,6 +3897,16 @@ impl ClaudeSessionContext {
 
         self.ensure_thread_id(&message).await;
         match message_type(&message).unwrap_or_default() {
+            // Synara `handleCommandLifecycleMessage` (dcebe13d3): the CLI reports a queued
+            // command's progress by the uuid it was sent with. Once it leaves `queued` the model
+            // has the steer (or the CLI dropped it). It carries no transcript content.
+            "command_lifecycle" => {
+                if let Some(uuid) = message.get("command_uuid").and_then(Value::as_str) {
+                    if message.get("state").and_then(Value::as_str) != Some("queued") {
+                        self.pending_steers.remove(uuid);
+                    }
+                }
+            }
             "stream_event" => self.handle_stream_event(&message).await,
             "user" => self.handle_user_message(&message).await,
             "assistant" => self.handle_assistant_message(&message).await,
@@ -4370,7 +4409,10 @@ impl ClaudeSessionContext {
         let Some((turn_id, live_mode)) = live else {
             return self.send_turn(input).await;
         };
-        let message = build_user_message(&input, &self.attachments_dir, self.native_command_names.as_ref())?;
+        let mut message = build_user_message(&input, &self.attachments_dir, self.native_command_names.as_ref())?;
+        // The uuid makes the CLI report, through `command_lifecycle`, when the model reads it.
+        let command_uuid = new_id();
+        message["uuid"] = json!(command_uuid);
         let effective = self.apply_interaction_mode_permission(input.interaction_mode).await?;
         if effective != live_mode {
             if let Some(turn) = self.turn_state.as_mut() {
@@ -4378,6 +4420,11 @@ impl ClaudeSessionContext {
             }
         }
         self.write(&message).await.map_err(|error| anyhow!("turn/steer failed: {error}"))?;
+        self.pending_steers.insert(command_uuid, turn_id.clone());
+        // Foreground work already running would hold the steer until it returns.
+        if !self.foreground_tasks.is_empty() {
+            self.release_foreground_work_for_steer(None).await;
+        }
         if let Some(text) = input.input.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
             let steered = self
                 .event(ProviderRuntimeEventBody::TurnSteered(TurnSteeredPayload {
@@ -4411,6 +4458,23 @@ impl ClaudeSessionContext {
             }
         }
         Ok(())
+    }
+
+    /// Synara `hasPendingSteer`: a steer written into the live turn has not reached the model.
+    fn has_pending_steer(&self) -> bool {
+        let Some(live) = self.turn_state.as_ref().map(|turn| &turn.turn_id) else { return false };
+        self.pending_steers.values().any(|steered| steered == live)
+    }
+
+    /// Synara `releaseForegroundWorkForSteer` (dcebe13d3): moves foreground work (a Bash call or
+    /// a subagent) to the background so the CLI reaches its next model request, where it reads
+    /// the queued steer. Without a tool use id every foreground task moves. Best effort: the steer
+    /// is already queued, and a failure only means it waits for the work.
+    async fn release_foreground_work_for_steer(&mut self, tool_use_id: Option<String>) {
+        let request = ControlRequest::BackgroundTasks { tool_use_id };
+        if let Err(error) = self.send_control(request, PendingControl::Quiet { subtype: "background_tasks" }).await {
+            tracing::warn!(thread = %self.session.thread_id, "claude: could not move foreground work aside for a steer: {error}");
+        }
     }
 
     /// `Query.stopTask`
@@ -5446,6 +5510,82 @@ mod tests {
             assert_eq!(of_kind(&cli.seen, "task.started").count(), 2, "{terminal_source}");
             let _ = cli.handle.stop().await;
         }
+    }
+
+    /// The next stdin line, if one comes within a beat.
+    async fn stdin_line_soon(stdin: &mut tokio::io::Lines<BufReader<tokio::io::DuplexStream>>) -> Option<Value> {
+        let line = tokio::time::timeout(std::time::Duration::from_millis(200), stdin.next_line()).await.ok()?.ok()??;
+        Some(serde_json::from_str(&line).unwrap())
+    }
+
+    /// The steer a `steer_turn` wrote, past the permission mode it re-applies first.
+    async fn steer_line(stdin: &mut tokio::io::Lines<BufReader<tokio::io::DuplexStream>>) -> Value {
+        loop {
+            let line = read_json_line(stdin).await;
+            if line["type"] == "user" {
+                return line;
+            }
+            assert_eq!(line["request"]["subtype"], "set_permission_mode", "{line}");
+        }
+    }
+
+    /// dcebe13d3: a steer carries a uuid, and until `command_lifecycle` says the model read it,
+    /// foreground work is moved to the background, the work already running (all of it) and work
+    /// that starts after (by its tool use); once read, or with nothing in the foreground, nothing
+    /// moves.
+    #[tokio::test]
+    async fn a_steer_moves_foreground_work_aside_until_the_model_reads_it() {
+        const BASH: &str = "toolu_steer_bash";
+        const LATER: &str = "toolu_steer_later";
+        let mut cli = ScriptedTurn::start(None).await;
+        // With nothing in the foreground, a steer is only written.
+        cli.handle.steer_turn(turn_input("first nudge")).await.unwrap();
+        let first = steer_line(&mut cli.stdin).await["uuid"].as_str().unwrap().to_owned();
+        assert_eq!(stdin_line_soon(&mut cli.stdin).await, None);
+
+        cli.emit(&[
+            // The model reads the first one; then foreground work starts.
+            json!({ "type": "command_lifecycle", "command_uuid": first, "state": "queued", "session_id": SESSION }),
+            json!({ "type": "command_lifecycle", "command_uuid": first, "state": "started", "session_id": SESSION }),
+            root_tool_use(0, BASH, "Bash", json!({ "command": "make", "description": "Build" })),
+            system("task_started", json!({ "task_id": "task-steer-bash", "tool_use_id": BASH, "task_type": "local_bash", "is_backgrounded": false, "description": "Build" })),
+        ])
+        .await;
+        next_until(&mut cli.events, &mut cli.seen, "task.started").await;
+
+        cli.handle.steer_turn(turn_input("also check the docs")).await.unwrap();
+        let steer = steer_line(&mut cli.stdin).await;
+        let uuid = steer["uuid"].as_str().expect("the steer carries a uuid").to_owned();
+        let release = read_json_line(&mut cli.stdin).await;
+        assert_eq!(release["type"], "control_request");
+        assert_eq!(release["request"], json!({ "subtype": "background_tasks" }));
+
+        // Work that starts after the steer is written but before it is read moves too, by its tool
+        // use; `queued` (which the CLI may report more than once) does not mean read.
+        cli.emit(&[
+            json!({ "type": "command_lifecycle", "command_uuid": uuid, "state": "queued", "session_id": SESSION }),
+            root_tool_use(1, LATER, "Bash", json!({ "command": "make test", "description": "Test" })),
+            system("task_started", json!({ "task_id": "task-steer-later", "tool_use_id": LATER, "task_type": "local_bash", "is_backgrounded": false, "description": "Test" })),
+        ])
+        .await;
+        let release = read_json_line(&mut cli.stdin).await;
+        assert_eq!(release["request"], json!({ "subtype": "background_tasks", "tool_use_id": LATER }));
+
+        // Once the model has it, new foreground work stays put.
+        cli.emit(&[
+            json!({ "type": "command_lifecycle", "command_uuid": uuid, "state": "started", "session_id": SESSION }),
+            root_tool_use(2, "toolu_steer_after", "Bash", json!({ "command": "ls", "description": "List" })),
+            system("task_started", json!({ "task_id": "task-steer-after", "tool_use_id": "toolu_steer_after", "task_type": "local_bash", "is_backgrounded": false, "description": "List" })),
+        ])
+        .await;
+        loop {
+            let started = next_until(&mut cli.events, &mut cli.seen, "task.started").await;
+            if payload(&started)["taskId"] == "task-steer-after" {
+                break;
+            }
+        }
+        assert_eq!(stdin_line_soon(&mut cli.stdin).await, None);
+        let _ = cli.handle.stop().await;
     }
 
     /// 587083ded and a769ed0fa: a turn that fails with foreground work open ends that work with it.
