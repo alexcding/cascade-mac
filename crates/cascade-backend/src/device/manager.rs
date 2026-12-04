@@ -85,6 +85,8 @@ const SETTLE_CHANGE_GRACE: Duration = Duration::from_millis(1_000);
 /// How long a launch may take to bring its app to the front.
 const APP_CHANGE_TIMEOUT: Duration = Duration::from_millis(10_000);
 const WAIT_POLL: Duration = Duration::from_millis(200);
+/// The pause before `boot_now` looks at a device again.
+const BOOT_LOOK_AGAIN: Duration = Duration::from_millis(250);
 
 /// USB HID keyboard usages used for editing chords.
 const HID_A: u16 = 0x04;
@@ -1053,6 +1055,8 @@ impl DeviceManager {
             if let Some(outcome) = self.boot_or_join(udid).await {
                 return outcome;
             }
+            // Each round lists the devices with simctl; give the state it is waiting on a moment.
+            tokio::time::sleep(BOOT_LOOK_AGAIN).await;
         }
     }
 
@@ -1078,6 +1082,7 @@ impl DeviceManager {
         let limit = self.shared.boot_limit;
         let target = udid.to_owned();
         let booted_now = known.as_ref().is_some_and(|device| device.state == DeviceRuntimeState::Booted);
+        let booting_now = known.as_ref().is_some_and(|device| device.state == DeviceRuntimeState::Booting);
         let manager = self.clone();
         enum Reservation {
             Disposed,
@@ -1104,11 +1109,13 @@ impl DeviceManager {
                     return Reservation::AlreadyBooted(state.booted.clone());
                 }
                 // Listed as shut down, yet Cascade's after the listing reconciled it away: a boot
-                // here finished in between.
-                if reconciled && state.owns(&target) {
+                // here finished in between, so look again. Not when it is listed as booting with
+                // no boot running here (ownership restored at start while it booted): looking
+                // again would find the same, so a boot of its own waits it out, in the slot it has.
+                if reconciled && state.owns(&target) && !booting_now {
                     return Reservation::LookAgain;
                 }
-                if state.booted.len() >= limit {
+                if !state.owns(&target) && state.booted.len() >= limit {
                     return Reservation::Full;
                 }
                 state.own(&target);

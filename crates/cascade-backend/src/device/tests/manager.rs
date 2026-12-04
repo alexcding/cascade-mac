@@ -2329,3 +2329,18 @@ async fn rebuilds_the_stream_when_the_frame_forwarder_falls_behind() {
 
     until("the rebuilt stream", || backend.count("attachStream") > attaches && backend.has_stream(DEVICE_A)).await;
 }
+
+/// A device Cascade owns that lists as still booting with no boot running here (ownership
+/// restored at start mid-boot) is waited out by a boot of its own, not looked at again forever.
+#[tokio::test]
+async fn a_boot_of_an_owned_device_still_booting_waits_it_out() {
+    let (backend, manager) = setup();
+    assert!(matches!(manager.boot(DEVICE_A).await.unwrap(), DeviceBootResult::Booted { .. }));
+    backend.list_as_booting(DEVICE_A);
+    let boots = backend.count("boot");
+
+    let outcome = tokio::time::timeout(Duration::from_secs(5), manager.boot(DEVICE_A)).await.expect("the boot ends");
+
+    assert!(matches!(outcome.unwrap(), DeviceBootResult::Booted { .. }));
+    assert_eq!(backend.count("boot"), boots + 1, "one boot, which waits for bootstatus");
+}

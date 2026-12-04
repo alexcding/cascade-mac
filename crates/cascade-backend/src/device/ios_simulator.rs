@@ -430,8 +430,9 @@ impl IosSimulatorBackend {
     pub async fn boot(&self, udid: &str) -> DeviceResult<DeviceDescriptor> {
         self.state.lock().unwrap().keyboard_layouts.remove(udid);
         let result = self.simctl(&["boot", udid], BOOT_TIMEOUT, &[]).await?;
-        // Booting an already-booted device is success: the pane and an agent can race on it.
-        if !result.succeeded() && !regex_matches(r"(?i)current state: Booted", &result.stderr) {
+        // Booting an already-booted device is success: the pane and an agent can race on it. One
+        // still booting is too; `bootstatus` below waits for it to finish.
+        if !result.succeeded() && !regex_matches(r"(?i)current state: Boot(ed|ing)", &result.stderr) {
             return Err(simctl_error("boot", &result));
         }
         self.simctl(&["bootstatus", udid], BOOT_TIMEOUT, &[]).await?;

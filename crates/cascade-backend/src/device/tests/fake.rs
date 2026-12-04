@@ -314,6 +314,13 @@ impl FakeDeviceBackend {
         device.boot_source = DeviceBootSource::User;
     }
 
+    /// List a device as still booting, as simctl does between `boot` and `bootstatus`.
+    pub fn list_as_booting(&self, udid: &str) {
+        let mut state = self.state.lock().unwrap();
+        let device = state.devices.iter_mut().find(|device| device.udid == udid).expect("a seeded device");
+        device.state = DeviceRuntimeState::Booting;
+    }
+
     /// Stop a device behind Cascade's back, as `simctl shutdown` from a shell would.
     pub fn shutdown_externally(&self, udid: &str) {
         let mut state = self.state.lock().unwrap();
