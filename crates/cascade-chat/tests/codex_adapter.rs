@@ -340,3 +340,66 @@ async fn live_turn_against_codex_app_server() {
     handle.stop().await.unwrap();
     events_until(&mut events, "session.exited", live_wait).await;
 }
+
+/// Synara f24f9eaef: Ultrafast is chosen per model. A turn that names it sends it; a later turn on
+/// the same model sends no tier, so Codex keeps it; a turn on another model that names no tier
+/// goes back to `default`; and the default then stands without being sent again. The session
+/// starts on a third model, so "the same model" is the last turn's, not the session's first.
+#[tokio::test]
+async fn a_model_switch_away_from_ultrafast_returns_to_the_default_speed() {
+    use cascade_chat::contracts::{model::CodexModelOptions, orchestration::{CodexModelSelection, ModelSelection}};
+    let spawner = ScriptedSpawner::new();
+    let thread_id = ThreadId::new("thread-codex-ultrafast");
+    let (sink, mut events) = mpsc::channel(4096);
+    let handle = CodexAdapter::new().start_session(
+        start_input(&thread_id, "/tmp/probe", RuntimeMode::FullAccess),
+        sink,
+        Arc::new(spawner.clone()),
+    );
+    let (mut cli, exit) = ScriptedCli::new(timeout(WAIT, spawner.next()).await.unwrap());
+    let script = tokio::spawn(async move {
+        let request = cli.expect_request("initialize").await;
+        cli.write(&json!({ "id": request["id"], "result": {} })).await;
+        let request = cli.expect_request("thread/start").await;
+        cli.write(&json!({ "id": request["id"], "result": { "thread": { "id": "codex-thread" }, "model": "gpt-6-sol" } })).await;
+        let mut turn_starts = Vec::new();
+        for n in 0..4 {
+            let request = cli.expect_request("turn/start").await;
+            turn_starts.push(request["params"].clone());
+            let turn = json!({ "id": format!("codex-turn-{n}"), "items": [], "status": "completed", "error": null });
+            cli.write(&json!({ "id": request["id"], "result": { "turn": turn } })).await;
+            cli.write(&json!({ "method": "turn/completed", "params": { "threadId": "codex-thread", "turn": turn } })).await;
+        }
+        while cli.read().await.is_some() {}
+        let _ = exit.send(Some(0));
+        turn_starts
+    });
+    events_until(&mut events, "session.started", WAIT).await;
+
+    let turn = |model: &str, service_tier: Option<&str>| ProviderSendTurnInput {
+        model_selection: Some(ModelSelection::Codex(CodexModelSelection {
+            instance_id: None,
+            model: model.to_string(),
+            options: service_tier.map(|tier| CodexModelOptions { service_tier: Some(tier.to_string()), ..Default::default() }),
+        })),
+        ..turn_input(&thread_id)
+    };
+    let turns = [
+        turn("gpt-6-astra", Some("ultrafast")),
+        turn("gpt-6-astra", None),
+        turn("gpt-6-nova", None),
+        turn("gpt-6-nova", None),
+    ];
+    for input in turns {
+        handle.send_turn(input).await.unwrap();
+        events_until(&mut events, "turn.completed", WAIT).await;
+    }
+    handle.stop().await.unwrap();
+
+    let turn_starts = timeout(WAIT, script).await.unwrap().unwrap();
+    assert_eq!(turn_starts[0]["serviceTier"], "ultrafast");
+    assert_eq!(turn_starts[1].get("serviceTier"), None, "Ultrafast stands while its model does");
+    assert_eq!(turn_starts[2]["model"], "gpt-6-nova");
+    assert_eq!(turn_starts[2]["serviceTier"], "default", "leaving Ultrafast's model leaves Ultrafast");
+    assert_eq!(turn_starts[3].get("serviceTier"), None, "the default stands without being sent again");
+}

@@ -117,6 +117,15 @@ that applies is ported):
   retire the process. Not ported: its three automatic retries with a synthetic continuation
   prompt and the token accounting carried across them, the failure-category analytics, and the
   usage fetchers' half.
+- `f24f9eaef` (server half) Codex Ultrafast: a model selection's `serviceTier: "ultrafast"` is
+  sent as the turn's tier (`resolve_codex_service_tier`), the tier last sent is kept on the
+  manager, and a turn that switches model away from Ultrafast without naming a tier sends
+  `default`. A started turn records its model on the session, as Synara's `sendTurn` does, so
+"another model" is the last turn's (and a turn naming none falls back to it). The backend's Codex catalog (`agents/codex.rs` `speed_tiers`) reads each model's
+  `service_tiers` (or the legacy `additional_speed_tiers`) into the descriptor's
+  `supportsFastMode`/`fastModeDescription`/`supportsUltrafastMode`/`ultrafastModeDescription`,
+  as `codexDiscoveryCatalog` does. Not ported: carrying the tier into a gateway reload's
+  `thread/resume` and a staged import (neither exists here).
 - `dcebe13d3` a steer carries a `uuid`, so the CLI reports through `command_lifecycle` when the
   model reads it; until then (`pending_steers`, cleared at turn end) foreground work is moved to
   the background with the `background_tasks` control request (the SDK's `Query.backgroundTasks`,

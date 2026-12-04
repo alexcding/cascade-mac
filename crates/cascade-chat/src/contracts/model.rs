@@ -119,6 +119,9 @@ pub struct CodexModelOptions {
     pub reasoning_effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fast_mode: Option<bool>,
+    /// Synara f24f9eaef: `"ultrafast"`, Codex's Ultrafast tier, where the model offers it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<String>,
 }
 
 /// Synara `ClaudeModelOptions` (model.ts:120)

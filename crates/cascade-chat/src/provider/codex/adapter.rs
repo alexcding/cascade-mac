@@ -313,7 +313,8 @@ struct CodexModelSelectionOverrides {
 }
 
 /// Synara `codexModelSelectionOverrides` (CodexAdapter.ts:196), with `resolveCodexServiceTier`
-/// (codexServiceTier.ts:3): Fast mode is the `fast` tier, its absence keeps Codex's own.
+/// (codexServiceTier.ts:3, f24f9eaef): Ultrafast is its own tier, Fast mode is the `fast` tier,
+/// and neither keeps Codex's current speed.
 fn codex_model_selection_overrides(model_selection: Option<&ModelSelection>) -> CodexModelSelectionOverrides {
     let Some(ModelSelection::Codex(selection)) = model_selection else {
         return CodexModelSelectionOverrides { model: None, effort: None, service_tier: None };
@@ -322,9 +323,32 @@ fn codex_model_selection_overrides(model_selection: Option<&ModelSelection>) -> 
     CodexModelSelectionOverrides {
         model: Some(selection.model.clone()),
         effort: options.and_then(|options| options.reasoning_effort.clone()),
-        service_tier: options
-            .and_then(|options| options.fast_mode)
-            .map(|fast| if fast { "fast".to_string() } else { "default".to_string() }),
+        service_tier: resolve_codex_service_tier(options),
+    }
+}
+
+fn resolve_codex_service_tier(options: Option<&crate::contracts::model::CodexModelOptions>) -> Option<String> {
+    let options = options?;
+    if options.service_tier.as_deref() == Some("ultrafast") {
+        return Some("ultrafast".to_string());
+    }
+    options.fast_mode.map(|fast| if fast { "fast".to_string() } else { "default".to_string() })
+}
+
+#[cfg(test)]
+mod service_tier_tests {
+    use super::resolve_codex_service_tier;
+    use crate::contracts::model::CodexModelOptions;
+
+    #[test]
+    fn ultrafast_is_its_own_tier_and_fast_mode_the_fast_one() {
+        let tier = |options: CodexModelOptions| resolve_codex_service_tier(Some(&options));
+        let ultrafast = CodexModelOptions { service_tier: Some("ultrafast".into()), fast_mode: Some(false), ..Default::default() };
+        assert_eq!(tier(ultrafast).as_deref(), Some("ultrafast"));
+        assert_eq!(tier(CodexModelOptions { fast_mode: Some(true), ..Default::default() }).as_deref(), Some("fast"));
+        assert_eq!(tier(CodexModelOptions { fast_mode: Some(false), ..Default::default() }).as_deref(), Some("default"));
+        assert_eq!(tier(CodexModelOptions::default()), None, "no choice keeps Codex's current speed");
+        assert_eq!(resolve_codex_service_tier(None), None);
     }
 }
 

@@ -900,6 +900,9 @@ pub struct CodexAppServerManager {
     review_echo: Option<String>,
     review_echo_items: HashSet<String>,
     active_interaction_mode: Option<ProviderInteractionMode>,
+    /// Synara `context.serviceTier`: the speed tier last sent, so a model switch away from
+    /// Ultrafast can drop it (f24f9eaef).
+    service_tier: Option<String>,
     next_request_id: u64,
     stopping: bool,
     terminal_failure: Option<String>,
@@ -949,6 +952,7 @@ impl CodexAppServerManager {
             review_echo: None,
             review_echo_items: HashSet::new(),
             active_interaction_mode: None,
+            service_tier: None,
             next_request_id: 1,
             stopping: false,
             terminal_failure: None,
@@ -1049,6 +1053,9 @@ impl CodexAppServerManager {
             }
         }
 
+        if input.service_tier.is_some() {
+            self.service_tier = input.service_tier.clone();
+        }
         let normalized_model =
             resolve_codex_model_for_account(normalize_codex_model_slug(input.model.as_deref()), &self.account);
         let session_overrides = CodexThreadSessionOverrides {
@@ -1170,7 +1177,16 @@ impl CodexAppServerManager {
                 params.insert("summary".into(), json!("none"));
             }
         }
-        if let Some(service_tier) = &input.service_tier {
+        // Ultrafast belongs to the model it was chosen for: a turn that switches model without
+        // naming a tier goes back to the default speed (Synara f24f9eaef).
+        let switching_away_from_ultrafast = self.service_tier.as_deref() == Some("ultrafast")
+            && normalized_model.is_some()
+            && normalized_model != self.session.model;
+        let service_tier = match &input.service_tier {
+            None if switching_away_from_ultrafast => Some("default".to_string()),
+            tier => tier.clone(),
+        };
+        if let Some(service_tier) = &service_tier {
             params.insert("serviceTier".into(), json!(service_tier));
         }
         if let Some(effort) = &input.effort {
@@ -1189,10 +1205,16 @@ impl CodexAppServerManager {
         let response = self.send_request("turn/start", Value::Object(params)).await?;
         let turn_id = to_turn_id(read_string(read_object(Some(&response), "turn"), "id"))
             .ok_or_else(|| anyhow!("turn/start response did not include a turn id."))?;
+        if service_tier.is_some() {
+            self.service_tier = service_tier;
+        }
         let interaction_mode = self.active_interaction_mode;
         self.update_session(|session| {
             session.status = ProviderSessionStatus::Running;
             session.active_turn_id = Some(turn_id.clone());
+            if let Some(model) = normalized_model {
+                session.model = Some(model);
+            }
         });
         self.active_interaction_mode = interaction_mode;
         Ok(ProviderTurnStartResult {

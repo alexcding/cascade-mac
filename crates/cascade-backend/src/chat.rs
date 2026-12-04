@@ -798,6 +798,17 @@ fn model_descriptor(row: &Value) -> Option<Value> {
     if let Some(effort) = row["defaultEffort"].as_str().filter(|effort| !effort.trim().is_empty()) {
         descriptor["defaultReasoningEffort"] = json!(effort);
     }
+    // The speed tiers the catalog found (Synara f24f9eaef).
+    for (from, to) in [
+        ("fast", "supportsFastMode"),
+        ("fastDescription", "fastModeDescription"),
+        ("ultrafast", "supportsUltrafastMode"),
+        ("ultrafastDescription", "ultrafastModeDescription"),
+    ] {
+        if !row[from].is_null() {
+            descriptor[to] = row[from].clone();
+        }
+    }
     Some(descriptor)
 }
 
@@ -1091,3 +1102,18 @@ fn version_of(output: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod descriptor_tests {
+    use super::model_descriptor;
+    use serde_json::json;
+
+    #[test]
+    fn a_descriptor_carries_the_speed_tiers_the_catalog_found() {
+        let row = json!({"id": "sol", "name": "Sol", "efforts": [], "fast": true, "fastDescription": "2x speed",
+            "ultrafast": true, "ultrafastDescription": "Lowest latency"});
+        assert_eq!(model_descriptor(&row).unwrap(), json!({"slug": "sol", "name": "Sol", "supportsFastMode": true,
+            "fastModeDescription": "2x speed", "supportsUltrafastMode": true, "ultrafastModeDescription": "Lowest latency"}));
+        assert_eq!(model_descriptor(&json!({"id": "plain"})).unwrap(), json!({"slug": "plain", "name": "plain"}));
+    }
+}

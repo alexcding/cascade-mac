@@ -164,15 +164,45 @@ fn models(catalog: &Value) -> Vec<Value> {
                 .filter_map(|level| level["effort"].as_str().or_else(|| level.as_str()))
                 .map(|id| json!({"id": id, "name": effort_name(id)}))
                 .collect();
-            Some(json!({
+            let mut row = json!({
                 "id": slug,
                 "alias": slug,
                 "name": model["display_name"].as_str().unwrap_or(slug),
                 "efforts": efforts,
                 "defaultEffort": model["default_reasoning_level"],
-            }))
+            });
+            speed_tiers(model, &mut row);
+            Some(row)
         })
         .collect()
+}
+
+/// Synara `codexDiscoveryCatalog` (f24f9eaef): the speeds a model offers this account, from
+/// `service_tiers` or, in an older CLI, `additional_speed_tiers`. Fast is the `priority` (or
+/// `fast`) tier and Ultrafast the `ultrafast` one; each keeps its description for the picker.
+fn speed_tiers(model: &Value, row: &mut Value) {
+    let tiers = model["service_tiers"].as_array().or_else(|| model["additional_speed_tiers"].as_array());
+    let tiers: Vec<(String, Option<&str>)> = tiers
+        .into_iter()
+        .flatten()
+        .filter_map(|tier| {
+            let id = tier.as_str().or_else(|| tier["id"].as_str())?.trim().to_lowercase();
+            let description = tier["description"].as_str().map(str::trim).filter(|text| !text.is_empty());
+            Some((id, description))
+        })
+        .collect();
+    if let Some((_, description)) = tiers.iter().find(|(id, _)| id == "priority" || id == "fast") {
+        row["fast"] = json!(true);
+        if let Some(description) = description {
+            row["fastDescription"] = json!(description);
+        }
+    }
+    if let Some((_, description)) = tiers.iter().find(|(id, _)| id == "ultrafast") {
+        row["ultrafast"] = json!(true);
+        if let Some(description) = description {
+            row["ultrafastDescription"] = json!(description);
+        }
+    }
 }
 
 fn effort_name(id: &str) -> String {
@@ -262,6 +292,37 @@ fn newest_session(home: &Path, worktree: &str, accept: impl Fn(&Value) -> bool) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Synara f24f9eaef's discovery cases: the tier list wins over the legacy one, Fast is
+    /// `priority` or `fast`, Ultrafast `ultrafast`, and each carries its description.
+    #[test]
+    fn a_model_reports_the_speed_tiers_it_offers() {
+        let model = |extra: Value| {
+            let mut model = json!({"slug": "m", "visibility": "list", "supported_reasoning_levels": []});
+            model.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            model
+        };
+        let catalog = json!({"models": [
+            model(json!({"slug": "sol", "service_tiers": [
+                {"id": "priority", "name": "Fast", "description": "2x speed, increased usage"},
+                {"id": "ultrafast", "description": "Lowest latency"},
+            ]})),
+            model(json!({"slug": "astra", "service_tiers": [{"id": "priority"}], "additional_speed_tiers": ["fast", "ultrafast"]})),
+            model(json!({"slug": "legacy", "additional_speed_tiers": ["ultrafast"]})),
+            model(json!({"slug": "plain"})),
+        ]});
+        let found = models(&catalog);
+        let speeds: Vec<Value> = found
+            .iter()
+            .map(|row| json!([row["fast"], row["fastDescription"], row["ultrafast"], row["ultrafastDescription"]]))
+            .collect();
+        assert_eq!(speeds, [
+            json!([true, "2x speed, increased usage", true, "Lowest latency"]),
+            json!([true, null, null, null]),
+            json!([null, null, true, null]),
+            json!([null, null, null, null]),
+        ]);
+    }
 
     #[test]
     fn a_fork_starts_from_the_agents_own_conversation_not_a_subagents() {
