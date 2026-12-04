@@ -1,5 +1,5 @@
 // What the page took from Synara 0cf5ea460 beyond the vendored files: the parts of ChatView and
-// its hooks that ChatController.tsx ports by hand, and the shims that keep the page English.
+// its hooks that ChatController.tsx ports by hand, and the interface staying English.
 //
 //   a new /goal on an idle thread is one visible message, sent as Synara sends it
 //   a /goal the engine refuses stays in the composer

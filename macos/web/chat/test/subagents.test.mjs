@@ -47,6 +47,9 @@ function show(thread, extra = {}) {
 
 /** Opens the card's rows (it starts folded, as an expanded tool group would not). */
 async function expandCard() {
+  // A finished turn folds its work under "Worked for ..."; open that first.
+  const worked = [...document.querySelectorAll("button")].find((b) => /^Worked for/.test(b.textContent ?? ""));
+  if (worked && worked.getAttribute("aria-expanded") !== "true") worked.click();
   const toggle = await waitFor(() => card()?.querySelector("button[aria-expanded]"), "the card's header");
   if (toggle.getAttribute("aria-expanded") !== "true") toggle.click();
   return waitFor(() => (rows().length > 0 ? rows() : null), "the card's rows");

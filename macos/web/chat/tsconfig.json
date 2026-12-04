@@ -20,6 +20,8 @@
       "~/*": ["./src/shims/web/*", "./vendor/synara/apps/web/src/*"],
       "@synara/contracts": ["./vendor/synara/packages/contracts/src/index.ts"],
       "@synara/shared/*": ["./vendor/synara/packages/shared/src/*"],
+      "@synara/profile-ui/logo": ["./vendor/synara/packages/profile-ui/src/logo.tsx"],
+      "@synara/profile-ui/provider-icon": ["./vendor/synara/packages/profile-ui/src/providerIcon.tsx"],
       "cascade:central-icons": ["./src/central-icons.d.ts"]
     }
   },

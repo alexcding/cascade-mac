@@ -40,6 +40,7 @@ import {
   resolveTailUserMessageEditTarget,
 } from "@synara/shared/conversationEdit";
 import { isProviderDeliveryBlockDetail } from "@synara/shared/providerDeliveryBlock";
+import { resolveTurnResumeTarget } from "@synara/shared/turnResume";
 import { providerSupportsNativeTurnSteering } from "@synara/shared/providerMetadata";
 import { resolveThreadWorkspaceCwd as resolveSharedThreadWorkspaceCwd } from "@synara/shared/threadEnvironment";
 import { type LegendListRef } from "@legendapp/list/react";
@@ -88,6 +89,7 @@ import {
   resolveQueuedTurnDispatchSettings,
   resolveWorkingLabel,
   shouldEnableComposerPastedTextCollapse,
+  shouldOfferComposerResume,
   threadSettingsDispatchFields,
   turnStartDispatchFields,
   type PendingFileUndo,
@@ -95,6 +97,7 @@ import {
 } from "~/components/ChatView.logic";
 import { createRunningChildThreadIdsSelector } from "~/components/ChatView.selectors";
 import { ComposerPromptEditor } from "~/components/ComposerPromptEditor";
+import { useNewChatDefault } from "~/hooks/useNewChatDefault";
 import { composerFooterPlanForTier } from "~/components/composerFooterLayout";
 import { ChatComposerFooter } from "~/components/chat/ChatComposerFooter";
 import { ChatTranscriptPane } from "~/components/chat/ChatTranscriptPane";
@@ -108,7 +111,6 @@ import { ComposerPendingApprovalPanel } from "~/components/chat/ComposerPendingA
 import { ComposerPendingUserInputPanel } from "~/components/chat/ComposerPendingUserInputPanel";
 import { ComposerQueuedHeader } from "~/components/chat/ComposerQueuedHeader";
 import { ComposerTransportNotice } from "~/components/chat/ComposerTransportNotice";
-import { collectRunningSubagentStripItems } from "~/components/chat/ComposerSubagentStrip.logic";
 import {
   scanSubagentRunCards,
   subagentRunPhaseStatusKind,
@@ -131,7 +133,6 @@ import { ChatThreadFindHost } from "~/components/chat/ThreadFindBar";
 import { createThreadFindHighlightStore, shouldCaptureChatFindShortcut, type ThreadFindMatch } from "~/components/chat/threadFind.logic";
 import {
   CHAT_COLUMN_GUTTER_CLASS_NAME,
-  COMPOSER_COLUMN_FRAME_CLASS_NAME,
   COMPOSER_COMMAND_MENU_FLOATING_WRAPPER_CLASS_NAME,
   COMPOSER_EDITOR_PADDING_CLASS_NAME,
   COMPOSER_INPUT_SHELL_CLASS_NAME,
@@ -413,6 +414,8 @@ export function ChatController({ context }: { context: ChatContext }) {
   const sendInFlightRef = useRef(false);
   const sendPreflightInFlightRef = useRef(false);
   const lateComposerSendHandlersRef = useRef<LateComposerSendHandlers | null>(null);
+  // The composer's Resume while it is offered (below), for Enter on an empty draft.
+  const composerResumeRef = useRef<(() => Promise<boolean>) | null>(null);
   const dragDepthRef = useRef(0);
   const [, setIsDragOverComposer] = useState(false);
 
@@ -470,10 +473,9 @@ export function ChatController({ context }: { context: ChatContext }) {
       })
     : (context.cwd ?? null);
 
+  const newChatDefault = useNewChatDefault(settings);
   const {
     lockedProvider,
-    boundProvider,
-    boundProviderInstanceId,
     serverConfigQuery,
     selectedProvider,
     providerInstances,
@@ -505,6 +507,7 @@ export function ChatController({ context }: { context: ChatContext }) {
     settings,
     resolvedThreadWorktreePath,
     allowProviderHandoff: false,
+    newChatDefault,
   });
   const {
     selectedComposerSkillsRef,
@@ -532,12 +535,12 @@ export function ChatController({ context }: { context: ChatContext }) {
     subagentRuntimeRetired,
     subagentRootSessionStatus,
     subagentThreadRunRow,
-    composerSubagentStripItems,
     stripSourceThreadId,
   } = useChatWorkLog({
     activeThread,
     latestTurnSettled,
     latestTurnLive,
+    keepMissingCheckpointNotices: true,
   });
   // The subagent cards read the threads around this one: its subagents, or its parent and
   // siblings when it is a subagent's. The app pushes only this thread, so the page reads them.
@@ -614,10 +617,6 @@ export function ChatController({ context }: { context: ChatContext }) {
       workLogEntries,
     ],
   );
-  const hasRunningSubagents = useMemo(
-    () => collectRunningSubagentStripItems(composerSubagentStripItems).length > 0,
-    [composerSubagentStripItems],
-  );
   // ChatView's subagent intro on a subagent's own thread: whose subagent it is, its role, model
   // and state. The launching agent is the thread's parent (Cascade threads carry no other origin).
   const subagentParentTitle = parentThread
@@ -674,9 +673,11 @@ export function ChatController({ context }: { context: ChatContext }) {
     ],
   );
   const [openAgentActivityId, setOpenAgentActivityId] = useState<string | null>(null);
+  // The provider names a running tool call in the working indicator (Synara 1.7.5).
+  const threadProvider = activeThread?.session?.provider ?? activeThread?.modelSelection.provider;
   const agentActivityTimelineState = useMemo(
-    () => deriveAgentActivityTimelineState(workLogEntries),
-    [workLogEntries],
+    () => deriveAgentActivityTimelineState(workLogEntries, threadProvider),
+    [workLogEntries, threadProvider],
   );
   const openAgentActivityDetail = openAgentActivityId
     ? (agentActivityTimelineState.detailById.get(openAgentActivityId) ?? null)
@@ -892,6 +893,15 @@ export function ChatController({ context }: { context: ChatContext }) {
 
   // --- focus ---------------------------------------------------------------------------
   const focusComposer = useCallback(() => {
+    // ChatView: a deferred focus request yields to a picker or dialog the person opened since.
+    const focused = document.activeElement;
+    if (
+      focused instanceof HTMLElement &&
+      focused.closest('[role="menu"], [role="listbox"], [role="dialog"], [aria-expanded="true"]')
+    ) {
+      pendingComposerFocusRef.current = false;
+      return;
+    }
     const editor = composerEditorRef.current;
     if (
       !editor ||
@@ -1236,11 +1246,11 @@ export function ChatController({ context }: { context: ChatContext }) {
       }),
     [composerHighlightedItemId, composerMenuItems, composerMenuOpen],
   );
-  useEffect(() => {
-    if (resolvedComposerHighlightedItemId !== composerHighlightedItemId) {
-      setComposerHighlightedItemId(resolvedComposerHighlightedItemId);
-    }
-  }, [composerHighlightedItemId, resolvedComposerHighlightedItemId]);
+  // Menu arrays can change without changing the highlight. Adjusted during render (ChatView), so a
+  // stale highlight never reaches a commit.
+  if (resolvedComposerHighlightedItemId !== composerHighlightedItemId) {
+    setComposerHighlightedItemId(resolvedComposerHighlightedItemId);
+  }
   useLayoutEffect(() => {
     composerMenuOpenRef.current = composerMenuOpen;
     composerMenuItemsRef.current = composerMenuItems;
@@ -1262,9 +1272,9 @@ export function ChatController({ context }: { context: ChatContext }) {
         return;
       }
       const resolvedInstanceId = selectionOptions?.instanceId ?? resolveDefaultProviderInstanceId(settings, provider);
-      const instanceLockedProvider = lockedProvider ?? boundProvider;
+      // A thread that cannot hand off stays on its own account (ChatView).
       const lockedInstanceId =
-        instanceLockedProvider !== null && provider === instanceLockedProvider
+        lockedProvider !== null
           ? (activeThread.session?.providerInstanceId ?? activeThread.modelSelection.instanceId ?? selectedProviderInstanceId)
           : undefined;
       if (lockedInstanceId && resolvedInstanceId !== lockedInstanceId) {
@@ -1305,7 +1315,6 @@ export function ChatController({ context }: { context: ChatContext }) {
     },
     [
       activeThread,
-      boundProvider,
       customModelsByProvider,
       lockedProvider,
       modelOptionsByProvider,
@@ -1480,6 +1489,8 @@ export function ChatController({ context }: { context: ChatContext }) {
       event?.preventDefault();
       if (readOnly || !activeThread || isRevertingCheckpoint) return false;
       if (activeThread.claudeCacheReview != null) return false;
+      // ChatView: an empty composer's Send is Resume, and Enter on that empty draft resumes too.
+      if (queuedTurn === undefined && composerResumeRef.current) return composerResumeRef.current();
       // useChatTurnSubmission's blocked-send notice: a refused press says why, once per chat;
       // queue drains retry on their own.
       const sendInFlight = isSendBusy || sendInFlightRef.current || sendPreflightInFlightRef.current;
@@ -2033,8 +2044,11 @@ export function ChatController({ context }: { context: ChatContext }) {
     [activeThread, hasLiveTurn, isConnecting, isRevertingCheckpoint, isSendBusy, readOnly, setThreadError],
   );
 
-  // useChatTurnFollowUps' onContinueFailedTurn: the failed turn's "Continue" sends Synara's
-  // resume prompt as a turn of its own, with the composer's current settings.
+  // useChatTurnFollowUps' onResumeTurn, as Synara had it before 1.7.5: the failed turn's
+  // "Continue" (and the composer's Resume on an interrupted one) sends Synara's resume prompt as a
+  // turn of its own, with the composer's current settings. Synara 1.7.5 asks its server instead
+  // (`thread.turn.resume`), which continues the turn without a chat message; the engine here has
+  // no such command, so the prompt shows as the person's message.
   const onContinueFailedTurn = useCallback(
     async (turnId: TurnId): Promise<boolean> => {
       const current = getThreadFromState(useStore.getState(), threadId);
@@ -2044,7 +2058,7 @@ export function ChatController({ context }: { context: ChatContext }) {
         !handlers ||
         !current ||
         current.latestTurn?.turnId !== turnId ||
-        current.latestTurn.state !== "error" ||
+        (current.latestTurn.state !== "error" && current.latestTurn.state !== "interrupted") ||
         current.session?.status === "running" ||
         current.hasPendingApprovals ||
         current.hasPendingUserInput
@@ -2076,10 +2090,39 @@ export function ChatController({ context }: { context: ChatContext }) {
     },
     [readOnly, selectedModel, selectedPromptEffort, selectedProvider, threadId, turnDispatchSettings],
   );
+  // ChatView's showComposerResume: an idle thread whose latest turn was interrupted offers Resume in
+  // place of an empty composer's Send. Synara also offers it to resend a request that never reached
+  // the provider; that needs its server's resend, so it is not offered here.
+  const composerResumeTarget = activeThread ? resolveTurnResumeTarget(activeThread) : null;
+  const composerResumeTurnId =
+    !readOnly &&
+    !composerSendState.hasSendableContent &&
+    composerResumeTarget?.kind === "continue" &&
+    shouldOfferComposerResume({
+      isServerThread,
+      messages: activeThread?.messages ?? EMPTY_MESSAGES,
+      latestTurn: activeLatestTurn,
+      hasLiveWork: isWorking,
+      hasPendingRequests: pendingApprovals.length > 0 || pendingUserInputs.length > 0,
+      hasUsageLimitRecovery: activeThread?.usageLimitRecovery != null,
+      hasQueuedTurns: queuedComposerTurns.length > 0,
+      hasCacheReview: activeThread?.claudeCacheReview != null,
+      deliveryBlocked: isProviderDeliveryBlockDetail(activeThread?.error),
+    })
+      ? composerResumeTarget.turnId
+      : null;
+  const onResumeFromComposer = useCallback(() => {
+    if (composerResumeTurnId !== null) void onContinueFailedTurn(composerResumeTurnId);
+  }, [composerResumeTurnId, onContinueFailedTurn]);
+  useLayoutEffect(() => {
+    composerResumeRef.current =
+      composerResumeTurnId !== null ? () => onContinueFailedTurn(composerResumeTurnId) : null;
+  }, [composerResumeTurnId, onContinueFailedTurn]);
 
   const { onSelectComposerItem, onComposerMenuItemHighlighted, onPromptChange, onComposerCommandKey } =
     useChatComposerCommands({
       threadId,
+      composerEditorRef,
       composerSelectLockRef,
       setComposerCommandPicker,
       setComposerHighlightedItemId,
@@ -2272,14 +2315,15 @@ export function ChatController({ context }: { context: ChatContext }) {
   }, []);
 
   // ChatView's single-row composer: a started thread's composer is one pill row (+ / text / send)
-  // while the draft is one plain line; anything that needs the block's room keeps the block.
+  // while the draft is one plain line; anything that needs the block's room keeps the block. A
+  // pending question keeps the row: its card above holds the choices, and the row only takes an
+  // optional typed answer, measured instead of the parked draft.
   const composerSingleRow = useComposerSingleRow({
     formRef: composerFormRef,
-    prompt,
+    prompt: activePendingProgress ? activePendingProgress.customAnswer : prompt,
     eligible:
       !readOnly &&
       !isComposerApprovalState &&
-      pendingUserInputs.length === 0 &&
       !isPreparingComposerImages &&
       composerAssistantSelections.length === 0 &&
       composerBrowserAnnotations.length === 0 &&
@@ -2351,10 +2395,12 @@ export function ChatController({ context }: { context: ChatContext }) {
         turnTakenOver,
         isConnecting,
         providerName: PROVIDER_DISPLAY_NAMES[activeThread.session?.provider ?? selectedProvider],
+        awaitingApproval: activePendingApproval !== null,
+        awaitingUserInput: pendingUserInputs.length > 0,
       })}
       worktreeSetup={null}
       activeTurnInProgress={activeTurnInProgress}
-      subagentsRunning={hasRunningSubagents}
+      liveSubagentRunEntryIds={subagentCardScan.liveCardEntryIds}
       subagentRun={subagentRunContext}
       // The composer's "N agents running" capsule already counts and scrolls to these agents;
       // one indicator is enough (ChatView).
@@ -2434,19 +2480,15 @@ export function ChatController({ context }: { context: ChatContext }) {
 
   const composerPickerControls = (
     <ComposerModelPicker
-      hideModelLabel={!composerFooterControlsPlan.showModelLabel}
-      hideStatusLabel={!composerFooterControlsPlan.showTraitsLabel}
+      collapseAccountName={!composerFooterControlsPlan.showAccountName}
+      hideContextWindowLabel={!composerFooterControlsPlan.showContextWindowLabel}
+      showEffortBars={settings.composerEffortBars && composerFooterControlsPlan.showEffortBars}
       contextWindowLabel={composerContextWindowLabel}
       fastModeNotice={composerFastModeNotice}
       effortControl={settings.composerEffortSlider ? "slider" : "menu"}
       provider={selectedProvider}
       model={selectedModelForPickerWithCustomFallback}
       lockedProvider={lockedProvider}
-      boundProviderInstance={
-        lockedProvider === null && boundProvider !== null && boundProviderInstanceId !== null
-          ? { provider: boundProvider, instanceId: boundProviderInstanceId }
-          : null
-      }
       providers={providerStatuses}
       modelOptionsByProvider={modelOptionsByProvider}
       modelOptionsByProviderInstance={modelOptionsByProviderInstance}
@@ -2460,6 +2502,7 @@ export function ChatController({ context }: { context: ChatContext }) {
       threadId={threadId}
       runtimeModel={selectedRuntimeModel}
       runtimeModelsByProvider={runtimeModelsByProvider}
+      runtimeModelsByProviderInstance={runtimeModelsByProviderInstance}
       runtimeAgents={dynamicAgents}
       modelOptions={currentProviderModelOptions}
       prompt={prompt}
@@ -2543,6 +2586,8 @@ export function ChatController({ context }: { context: ChatContext }) {
         onSubmit={(event: FormEvent) => void onSend(event)}
         className="pointer-events-auto relative z-10 w-full overflow-visible"
         data-chat-composer-form="true"
+        // The input sits in a grey tray; the stacked rail above it takes the tray's tone.
+        data-composer-tray-host=""
       >
         <ComposerColumnFrame>
           {/* As ChatView: activity above the input floats as capsules; queued follow-ups keep the
@@ -2579,6 +2624,8 @@ export function ChatController({ context }: { context: ChatContext }) {
             onDragOver={onComposerDragOver}
             onDragLeave={onComposerDragLeave}
             onDrop={onComposerDrop}
+            // Soft grey tray behind the composer and its status row (ChatView).
+            data-composer-tray=""
             data-composer-layout={composerSingleRow ? "row" : undefined}
           >
             <div
@@ -2679,14 +2726,18 @@ export function ChatController({ context }: { context: ChatContext }) {
                     isComposerApprovalState
                       ? t("chat:placeholder_resolveApproval")
                       : activePendingProgress
-                        ? activePendingProgress.activeQuestion?.options.length === 0
-                          ? t("chat:placeholder_typeAnswer")
-                          : t("chat:placeholder_typeOwnAnswer")
+                        ? activePendingProgress.activeQuestion?.allowCustomAnswer === false
+                          ? ""
+                          : activePendingProgress.activeQuestion?.options.length === 0
+                            ? t("chat:placeholder_typeAnswer")
+                            : t("chat:orTypeYourOwnAnswer")
                         : hasLiveTurn
                           ? t("chat:placeholder_followUp")
                           : t("common:placeholder_default")
                   }
-                  disabled={isComposerEditorDisabled}
+                  disabled={
+                    isComposerEditorDisabled || activePendingProgress?.activeQuestion?.allowCustomAnswer === false
+                  }
                   singleLine={composerSingleRow}
                 />
               </div>
@@ -2728,9 +2779,37 @@ export function ChatController({ context }: { context: ChatContext }) {
                     hasPrompt: prompt.trim().length > 0,
                     onInterrupt,
                     onImplementInNewThread: () => undefined,
+                    ...(composerResumeTurnId !== null ? { onResume: onResumeFromComposer } : {}),
                   }}
                 />
               )}
+            </div>
+            {/* ChatView's row under the composer card, inside the grey tray: permission, then
+                model/effort and the context ring. */}
+            <div
+              data-chat-composer-status-row=""
+              className="@container flex min-h-8 w-full min-w-0 flex-wrap items-center gap-1 px-0.5 pb-0.5 pt-1"
+            >
+              <RuntimeUsageControls
+                provider={selectedProvider}
+                runtimeModel={selectedRuntimeModel}
+                providerStatus={activeProviderStatus}
+                runtimeMode={runtimeMode}
+                activeRuntimeMode={
+                  activeThread.session?.activeTurnId ? activeThread.session.runtimeMode : undefined
+                }
+                onRuntimeModeChange={handleRuntimeModeChange}
+                contextWindow={activeContextWindow}
+                cumulativeCostUsd={activeCumulativeCostUsd}
+                activeContextWindowLabel={contextWindowSelectionStatus.activeLabel}
+                pendingContextWindowLabel={contextWindowSelectionStatus.pendingSelectedLabel}
+                className="shrink-0"
+              />
+              <div className="min-w-0 flex-1" />
+              <div className="ml-auto flex min-w-0 shrink items-center gap-2 pr-0.5">
+                {composerPickerControls}
+                {composerContextMeter}
+              </div>
             </div>
           </div>
         </ComposerColumnFrame>
@@ -2750,38 +2829,8 @@ export function ChatController({ context }: { context: ChatContext }) {
           {composer}
           {readOnly ? null : (
             <>
-              <div className="pt-0.5" />
-              {/* ChatView's row under the composer: permission, then model/effort and the
-                  context ring. */}
-              <div className={CHAT_COLUMN_GUTTER_CLASS_NAME}>
-                <div className={COMPOSER_COLUMN_FRAME_CLASS_NAME}>
-                  <div
-                    data-chat-composer-status-row=""
-                    className="@container flex min-h-9 w-full min-w-0 flex-wrap items-center gap-1 pb-1.5 pt-1"
-                  >
-                    <RuntimeUsageControls
-                      provider={selectedProvider}
-                      runtimeModel={selectedRuntimeModel}
-                      providerStatus={activeProviderStatus}
-                      runtimeMode={runtimeMode}
-                      activeRuntimeMode={
-                        activeThread.session?.activeTurnId ? activeThread.session.runtimeMode : undefined
-                      }
-                      onRuntimeModeChange={handleRuntimeModeChange}
-                      contextWindow={activeContextWindow}
-                      cumulativeCostUsd={activeCumulativeCostUsd}
-                      activeContextWindowLabel={contextWindowSelectionStatus.activeLabel}
-                      pendingContextWindowLabel={contextWindowSelectionStatus.pendingSelectedLabel}
-                      className="shrink-0"
-                    />
-                    <div className="min-w-0 flex-1" />
-                    <div className="ml-auto flex shrink-0 items-center gap-2 pr-1">
-                      {composerPickerControls}
-                      {composerContextMeter}
-                    </div>
-                  </div>
-                </div>
-              </div>
+              {/* Gap under the composer tray; its status row lives inside the tray (ChatView). */}
+              <div className="pb-1.5" />
             </>
           )}
         </div>

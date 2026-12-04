@@ -96,9 +96,12 @@ if (missing.length) {
   process.exit(1);
 }
 
-// Extras: the stylesheet, the licence, and the icons the closure names.
+// Extras: the stylesheet, the licence, the manifests whose `exports` map `@synara/<pkg>/<sub>`
+// to a file (the build resolves the vendored copy as this script resolved the checkout), and the
+// icons the closure names.
 files.add("apps/web/src/index.css");
 files.add("LICENSE");
+for (const pkg of ["shared", "profile-ui"]) files.add(`packages/${pkg}/package.json`);
 const iconDirs = ["central-icons-reversed", "central-icons-fill"];
 const literal = /["'`]([a-z0-9][a-z0-9-]*)(?:\.svg)?["'`]/g;
 const named = new Set();

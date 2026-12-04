@@ -3,10 +3,11 @@
 // copy). Both must agree, or the vendored tree would not be the tree the build reads.
 //
 // Paths are relative to a Synara root (the checkout, or vendor/synara): apps/web/src/...,
-// packages/contracts/src/..., packages/shared/src/...
+// packages/contracts/src/..., packages/shared/src/..., packages/profile-ui/src/...
 //
 // A shim replaces one Synara module. It lives at src/shims/<area>/<path>, where <area> is
-// `web` (apps/web/src), `shared` (packages/shared/src) or `contracts` (packages/contracts/src),
+// `web` (apps/web/src), `shared` (packages/shared/src), `contracts` (packages/contracts/src) or
+// `profile-ui` (packages/profile-ui/src),
 // and the path is the module's own path under it. src/shims/npm/<pkg with / as __>.ts replaces
 // an npm package.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -21,6 +22,7 @@ export const AREAS = {
   web: "apps/web/src",
   shared: "packages/shared/src",
   contracts: "packages/contracts/src",
+  "profile-ui": "packages/profile-ui/src",
 };
 
 const EXTENSIONS = ["", ".ts", ".tsx", "/index.ts", "/index.tsx"];
@@ -53,20 +55,22 @@ export function loadShims() {
   return { modules, packages };
 }
 
-let sharedExports;
-function sharedSubpath(root, sub) {
-  sharedExports ??= new Map();
-  if (!sharedExports.has(root)) {
-    const pkg = join(root, "packages/shared/package.json");
-    sharedExports.set(root, existsSync(pkg) ? JSON.parse(readFileSync(pkg, "utf8")).exports : null);
+let packageExports;
+/** `@synara/<pkg>/<sub>` through the package's own `exports` map (shared, profile-ui). */
+function packageSubpath(root, pkg, sub) {
+  packageExports ??= new Map();
+  const key = `${root}\0${pkg}`;
+  if (!packageExports.has(key)) {
+    const manifest = join(root, `packages/${pkg}/package.json`);
+    packageExports.set(key, existsSync(manifest) ? JSON.parse(readFileSync(manifest, "utf8")).exports : null);
   }
-  const exportsMap = sharedExports.get(root);
+  const exportsMap = packageExports.get(key);
   const entry = exportsMap?.[`./${sub}`];
   const target = typeof entry === "string" ? entry : entry?.import;
-  if (target) return `packages/shared/${target.replace(/^\.\//, "")}`;
+  if (target) return `packages/${pkg}/${target.replace(/^\.\//, "")}`;
   // A data file the package does not export by name (a shim reaching a catalogue its original
   // imported relatively, such as `@synara/shared/locales/en/chat.json`) is its own path.
-  return /\.json$/.test(sub) ? `packages/shared/src/${sub}` : `packages/shared/src/${sub}.ts`;
+  return /\.json$/.test(sub) ? `packages/${pkg}/src/${sub}` : `packages/${pkg}/src/${sub}.ts`;
 }
 
 /** The package name of a bare specifier: `@scope/pkg/sub` → `@scope/pkg`. */
@@ -92,7 +96,8 @@ export function resolveSpec(root, from, spec, shims) {
   if (clean.startsWith("~/")) base = `${AREAS.web}/${clean.slice(2)}`;
   else if (clean === "@synara/contracts") base = `${AREAS.contracts}/index`;
   else if (clean.startsWith("@synara/contracts/")) base = `${AREAS.contracts}/${clean.slice(18)}`;
-  else if (clean.startsWith("@synara/shared/")) base = sharedSubpath(root, clean.slice(15));
+  else if (clean.startsWith("@synara/shared/")) base = packageSubpath(root, "shared", clean.slice(15));
+  else if (clean.startsWith("@synara/profile-ui/")) base = packageSubpath(root, "profile-ui", clean.slice(19));
   else if (clean.startsWith(".")) {
     const fromAbs = from.startsWith("/") ? from : join(root, from);
     const target = resolve(dirname(fromAbs), clean);

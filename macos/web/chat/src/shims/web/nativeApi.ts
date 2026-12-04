@@ -59,6 +59,8 @@ const ABSENT_OPTIONAL = new Set([
   "projects.onFileChange",
   "server.prewarmVoice",
   "browser.vault",
+  "orchestration.settleTurnDispatch",
+  "orchestration.supportsSidechatSourceTranscript",
 ]);
 
 function unavailable(method: string): Promise<never> {
