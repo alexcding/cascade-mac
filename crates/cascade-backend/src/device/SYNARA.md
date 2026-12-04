@@ -123,12 +123,13 @@ profile is read from. No app-bundle resource is involved.
   boot that is gone. An `attach` that times out replaces the helper process and is asked once more
   (`ios_simulator.rs` `replace_helper`): a helper that lived through a reboot was seen to stall on
   attach for good, behind a message blaming the sandbox. Synara lets both stand.
-- **A drag follows the pointer.** Synara's pane sends a drag as one `swipe` on release, so the
-  screen replays it afterwards. Cascade's pane holds the finger down through the helper's own
-  `touch` method once a press moves past a tap: `POST /api/device/touch {udid, phase, x, y}`
-  (`routes.rs` `touch`, `DeviceBackend::touch`), its moves sent one at a time and folded into the
-  newest while one is in flight (`SimulatorPaneModel.handle`). A press released before it moved is
-  still a tap, or a swipe if no drag was seen.
+- **The panel's RPC and frame socket.** Synara's panel talks to its server over the WebSocket RPC
+  (`wsDeviceHandlers.ts`) and reads frames, and sends live touches, over a WebSocket per device.
+  Here the app carries both: the RPC is `POST /api/device/rpc {method, params}` (`rpc.rs`, which
+  calls the same handlers as `routes.rs`; a `threadId` is the owner, and results are respelled
+  as Synara's), the frames are the device's Unix socket relayed as a `fetch` body, and a live
+  touch (Synara's `device.frame.touch`) is `POST /api/device/touch {udid, phase, x, y}` (`routes.rs`
+  `touch`, `DeviceBackend::touch`).
 - **Names.** Cache root `~/Library/Caches/Cascade/device-helper/<key>/` (override
   `CASCADE_DEVICE_HELPER_CACHE`), with the sources beside the binary in `<key>/source/`; the binary
   keeps Synara's name, `synara-device-helper`, since `build.sh` writes it. Sandbox opt-out

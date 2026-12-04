@@ -7,12 +7,12 @@ import Foundation
     func build(api: APIClient, project: Project, session: WorkspaceSession,
                terminalFactory: @escaping () throws -> any BuildTerminal) -> BuildWorkspaceViewModel
     func buildDestination(runtime: BuildWorkspaceViewModel) -> BuildDestinationViewModel
-    /// A session's Simulator pane, for the worktree `owner`.
-    func simulator(api: APIClient, owner: String) -> SimulatorPaneModel
+    /// A session's Simulator tab, Synara's device panel, for the worktree `owner`.
+    func simulator(api: APIClient, owner: String) -> DevicePageModel
 }
 extension WorkspaceFeatureFactory {
-    func simulator(api: APIClient, owner: String) -> SimulatorPaneModel {
-        SimulatorPaneModel(owner: owner, service: APIDeviceService(api: api))
+    func simulator(api: APIClient, owner: String) -> DevicePageModel {
+        DevicePageModel(owner: owner, backend: APIDevicePageBackend(api: api))
     }
 }
 

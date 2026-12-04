@@ -22,6 +22,22 @@
 //       log     { level, message }           diagnostics (an RPC the app does not serve, a
 //                                            push that does not decode with Synara's schema)
 //
+// The device page (DevicePage.html, src/device/main.tsx) speaks the same protocol with:
+//   events  ready {} (native then pushes "context"; the panel reads the owner's state itself)
+//           openLink { url }  (the setup checklist's links; http(s) or mailto)
+//           closePanel {}     (DevicePanel's onClosePanel: native closes the Simulator tab)
+//   push    "context"  DeviceContext { threadId, appearance, surface?, locale, visible }
+//           "device"   one Synara DeviceEvent, as its server pushes on `device.event`:
+//                      { type: "device.thread-state", state: ThreadDeviceState } |
+//                      { type: "device.open-pane-requested", threadId, udid, reason }
+//   requests  device.<name> for Synara's DEVICE_WS_METHODS (list, boot, shutdown, attach, detach,
+//                      getThreadState, tap, swipe, typeText, keyEvent, pressButton,
+//                      screenshot, startRecording, stopRecording, describeUi): Synara's input as params, its result as the reply;
+//             device.frames.resync { stream }                 reply null
+//             device.frames.touch { udid, phase, x, y }       reply null
+//   frames    fetch("cascade-chat://page/device-frames/<udid>?stream=<id>"): a body of u32-LE length
+//             prefixed device-frame envelopes; its end is the socket closing, aborting it closes it.
+//
 // RPC methods: Synara's WebSocket method names and contract shapes, plus attachments.save;
 // the list the app serves is FORWARDED in shims/web/nativeApi.ts, documented in SYNARA.md.
 //
@@ -47,6 +63,17 @@
 //                                         paste of Finder files, which the app takes whole and
 //                                         WebKit never delivers (nativeFiles.ts)
 
+/** The device page's context push (see src/device/main.tsx). */
+export interface DeviceContext {
+  /** The device owner (the session's worktree path); the page passes it as DevicePanel's threadId. */
+  threadId: string;
+  appearance: "light" | "dark";
+  surface?: string;
+  locale: string;
+  /** The tab is on screen: DevicePanel streams only while visible. */
+  visible: boolean;
+}
+
 export interface ChatContext {
   /** The thread this page shows. A change replaces the conversation. */
   threadId: string;
@@ -69,7 +96,7 @@ export interface ChatContext {
 }
 
 type Reply = { ok: true; result: unknown } | { ok: false; error: { message: string; code?: string } };
-type PushChannel = "context" | "providers" | "thread" | "files";
+type PushChannel = "context" | "providers" | "thread" | "files" | "device";
 
 declare global {
   interface Window {

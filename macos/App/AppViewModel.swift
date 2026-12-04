@@ -127,7 +127,7 @@ public final class AppViewModel {
     @ObservationIgnored private var forkingSessions: Set<String> = []
     private(set) var buildModels: [String: BuildWorkspaceViewModel] = [:]
     /// Each session context's Simulator pane, by context id.
-    private(set) var simulatorModels: [String: SimulatorPaneModel] = [:]
+    private(set) var simulatorModels: [String: DevicePageModel] = [:]
     private(set) var historyModels: [String: GitHistoryViewModel] = [:]
     private(set) var diffModels: [String: DiffViewModel] = [:]
     @ObservationIgnored private var pendingPins: Set<String> = []
@@ -1138,7 +1138,7 @@ public final class AppViewModel {
         })
         model.onSimulatorRun = { [weak self, weak context] udid in
             guard let self, let context, let simulator = simulatorModel(for: record, context: context) else { return }
-            simulator.attach(udid: udid)
+            simulator.run(udid: udid)
             context.setPane(.simulator)
         }
         buildModels[context.id] = model
@@ -1148,11 +1148,21 @@ public final class AppViewModel {
     }
 
     /// The session's Simulator pane, made the first time the session is shown or asked for one.
-    @discardableResult func simulatorModel(for record: WorkspaceSession, context: WorkspaceContext) -> SimulatorPaneModel? {
+    @discardableResult func simulatorModel(for record: WorkspaceSession, context: WorkspaceContext) -> DevicePageModel? {
         if let existing = simulatorModels[context.id] { return existing }
         guard let api, !record.worktree.isEmpty, viewer.contexts[context.id] === context else { return nil }
         let model = workspaceFactory.simulator(api: api, owner: record.worktree)
+        model.onEvent = { [weak context] event in
+            switch event {
+            case .openLink(let url): NSWorkspace.shared.open(url)
+            case .closePanel:
+                guard let context else { return }
+                if context.activeTool == .simulator { context.showPages() }
+                context.close(.tool(.simulator))
+            }
+        }
         simulatorModels[context.id] = model
+        model.load()
         // It streams only while the workspace says it is on screen.
         context.workspaceViewModel?.documentStateChanged()
         return model
@@ -1166,12 +1176,12 @@ public final class AppViewModel {
         for session in matching {
             let key = "task:\(session.id)"
             if event.type == "device" {
-                if let state = event.deviceState { simulatorModels[key]?.receive(state) }
+                if let state = event.state { simulatorModels[key]?.receive(state: state) }
                 continue
             }
             guard let context = viewer.contexts[key], let udid = event.udid,
                   let simulator = simulatorModel(for: session, context: context) else { continue }
-            simulator.agentOpened(udid: udid)
+            simulator.agentOpened(udid: udid, reason: event.reason)
             context.setPane(.simulator)
         }
     }

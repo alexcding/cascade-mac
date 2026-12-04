@@ -19,6 +19,7 @@ page reaches it only through the app.
 | `scripts/synara-paths.mjs` | Import resolution shared by the vendor script and the build. |
 | `src/shims/` | Replacements for Synara modules that reach its server, router or Electron. |
 | `src/bridge.ts` | The native bridge (protocol below). |
+| `src/device/main.tsx` | Entry of the device page: Synara's `DevicePanel` alone in the pane's Simulator tab (see "The device page"). |
 | `src/main.tsx` | Entry: React Query, toasts, theme and type scale, the controller. |
 | `src/ChatController.tsx` | A slim ChatView: Synara's hooks and components for one thread, with its single-row composer and the status row under it. |
 | `src/TurnDiffPanel.tsx` | A slim DiffPanel: the turn and whole-thread checkpoint diffs, drawn over the chat, in DiffPanel's per-thread layout. |
@@ -29,7 +30,7 @@ page reaches it only through the app.
 | `src/storageMerge.ts` | Merges a page's whole-state write onto what another page stored since. |
 | `src/editorDropPaths.ts` | Reads the paths a folder dragged from an editor's file tree carries (`codefiles`, file:// `text/uri-list`), as Synara's `composerDropPaths.ts` does under its desktop shell only. |
 | `src/styles.css` | Synara's `index.css` through Tailwind v4, then Cascade's overrides (system fonts, a transparent ground, the composer's 24px side gutters). |
-| `build.mjs` | esbuild + Tailwind into `macos/Resources/ChatPage`. |
+| `build.mjs` | esbuild + Tailwind into `macos/Resources/ChatPage`: both entries (`ChatPage.*`, `DevicePage.*`) in one build, sharing chunks. |
 | `test/` | DOM smoke test, the composer's layout (`layout`, laid out in headless Chrome when it is installed), subagent run cards and the composer's running-agents capsule (`subagents`), the queue's survival across pages (`queue-restore`, which loads fresh pages through `remount.mjs`), the storage merge, file attachment by path (`attach-paths`), inline visuals (`visuals`: a `visual.shown` activity drawn with Synara's components where its reply's fence places it, and its follow-up choice sent), what came by hand from Synara 0cf5ea460 (`ported`: the interface English with another language stored, a new `/goal` sent as a visible goal start, Stop on an idle thread blocked by a provider failure, a folder dragged from an editor's tree mentioned by path, an assistant's inline image drawn from its kept attachment), what came by hand from Synara 1.7.5 (`ported-1.7.5`: Resume in an empty composer on an interrupted turn, by click and by Enter, and a background task's row with no Stop), and the fixture harness (`npm test`, `npm run dev:fixture`). |
 
 ## Commands
@@ -79,6 +80,8 @@ replaces an npm package.
 | Shim | Why |
 |---|---|
 | `web/nativeApi.ts` | Synara's `NativeApi` is a WebSocket RPC client (`wsNativeApi.ts`, `wsTransport.ts`) or Electron's preload. Here it is a proxy over the bridge: the methods listed below are forwarded as RPCs, a few are answered in the page, everything else rejects as unavailable. Cuts the whole transport out of the bundle. |
+| `web/lib/deviceFrameSource.ts` | Synara reads a device's video from a binary WebSocket (`/ws/device-frames`). The page has no network, so the same exports (`createDeviceFrameSource`, `DEVICE_FRAME_RESYNC_COOLDOWN_MS`, the cooldown and touch semantics) read a streaming `fetch` of `cascade-chat://page/device-frames/<udid>?stream=<id>`: u32-LE length-prefixed records across arbitrary chunk boundaries, each decoded with Synara's `decodeDeviceFrame`. The body ending is the socket closing (`onReset("closed")`, Synara's reconnect backoff opens a new stream); closing aborts the fetch. Resync and live touch go as bridge requests (`device.frames.resync`, `device.frames.touch`). |
+| `web/lib/binaryFrameSource.ts` | The mechanism under Synara's frame sources, which imports the whole transport (`wsTransport.ts`) for a socket URL. The panel and its video hook only need the status and reset types and `frameReconnectDelayMs`, kept as they are. |
 | `web/lib/central-icons.tsx` | Synara serves its icons as files under `/central-icons-*`; the app's scheme serves only flat html/css/js. The build inlines the vendored SVGs and the shim hands them out as `data:` URLs. Same exports. |
 | `web/lib/icons.tsx` | Synara draws a fork with its branch glyph, which in Cascade is the session's branch. `GitForkIcon` is Cascade's own fork mark; same exports otherwise. |
 | `web/components/chat/ChatEmptyStateHero.tsx` | A blank chat is headed by Synara's logo, which in Cascade stands for nothing. The words stay without it; same exports. |
@@ -255,6 +258,42 @@ through `orchestration.onThreadEvent`). Optional members of `NativeApi` the app 
 (`dialogs.saveFile`, `projects.onFileChange`, `server.prewarmVoice`, `browser.vault`) read as
 absent, so Synara's feature checks see them missing. Any other method rejects with
 `{ code: "unavailable" }` and is logged once.
+
+## The device page
+
+`DevicePage.html` (`src/device/main.tsx`, same build, same scheme, same CSP as the chat page except
+`connect-src cascade-chat:` so the page may `fetch` its own frame stream and nothing else) renders
+Synara's `DevicePanel` unedited, alone in the pane's Simulator tab: `mode="sidebar"`,
+`runtimeMode="live"`, `isVisible` from the context's `visible`, `onClosePanel` emitting
+`closePanel`. Synara's `useDeviceEventBridge` (vendored) feeds `deviceStateStore` from
+`device.onEvent`, which the NativeApi shim subscribes to the `"device"` push. It has the chat page's
+appearance (theme, surface, type scale, toasts). `device.*` requests are forwarded
+(`DEVICE_FORWARDED` in `shims/web/nativeApi.ts`); the chat page's `FORWARDED` is unchanged.
+
+Native sends (`nativeChat.push`):
+
+- `"context"` `{ threadId, appearance, surface?, locale, visible }`. `threadId` is the device owner
+  (the session's worktree path) and is DevicePanel's `threadId`.
+- `"device"`: one Synara `DeviceEvent` as its server pushes it on `device.event`:
+  `{ type: "device.thread-state", state }` or `{ type: "device.open-pane-requested", threadId, udid, reason }`.
+
+The page sends:
+
+- events `ready` (native then pushes `context`; the panel reads the owner's state itself), `openLink { url }`
+  (setup links), `closePanel`, and `error`/`log` as the chat page's;
+- requests `device.<name>` for `list, boot, shutdown, attach, detach, getThreadState, tap, swipe,
+  typeText, keyEvent, pressButton, screenshot, startRecording, stopRecording, describeUi`, the ones
+  the panel calls (an agent reaches the rest through its tools): Synara's input as `params`, its result as the reply
+  (the backend's `POST /api/device/rpc {method, params}`); `device.frames.resync { stream }` and
+  `device.frames.touch { udid, phase, x, y }`, each answered `null`;
+- a streaming `fetch("cascade-chat://page/device-frames/<encodeURIComponent(udid)>?stream=<id>")`, `id`
+  unique per open; native answers a body of `u32le length | device-frame envelope` records. The body
+  ending is the socket closing; aborting the fetch closes the stream. The text control messages of
+  Synara's socket (`device.frame.geometry`, errors) have no place in this stream: the panel uses the
+  device descriptor's geometry.
+
+`test/device.test.mjs` loads the page in happy-dom, pushes a context and device state, and checks
+the picker, the `getThreadState` read, the frame stream's URL, the state version gate and `closePanel`.
 
 ## Inline visuals
 

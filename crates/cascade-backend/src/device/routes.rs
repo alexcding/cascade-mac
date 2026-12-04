@@ -1,7 +1,8 @@
-//! The Simulator pane's routes: its state, the device picker, and the user's own input.
+//! The Simulator pane's handlers: its state, the device picker, and the user's own input.
 //!
-//! Synara's pane talks to its server over the WebSocket RPC (`wsDeviceHandlers.ts`); Cascade's
-//! native pane posts to these routes, with the same semantics. Input here is the user's, so it is
+//! Synara's pane talks to its server over the WebSocket RPC (`wsDeviceHandlers.ts`); here it reaches
+//! these handlers through `POST /api/device/rpc` (`rpc.rs`), with the same semantics, and its live
+//! touches through `POST /api/device/touch`. Input here is the user's, so it is
 //! sent as is: no settle observation, no agent badge, no pane surfacing. Changes reach the pane as
 //! `device` and `device-open-pane` events.
 
@@ -20,18 +21,18 @@ use super::{
 };
 use crate::{error::ApiError, AppState};
 
-const UNSUPPORTED_MESSAGE: &str = "The device pane requires macOS with Xcode and an iOS simulator runtime.";
+pub(super) const UNSUPPORTED_MESSAGE: &str = "The device pane requires macOS with Xcode and an iOS simulator runtime.";
 const UDID_MAX_LENGTH: usize = 128;
 const TEXT_MAX_LENGTH: usize = 4_096;
 
-type ApiResult = Result<Json<Value>, ApiError>;
+pub(super) type ApiResult = Result<Json<Value>, ApiError>;
 
 fn manager(state: &AppState) -> Result<DeviceManager, ApiError> {
     state.device.supported().cloned().ok_or_else(|| ApiError::bad_request(UNSUPPORTED_MESSAGE))
 }
 
 /// Synara `DeviceUdid`: trimmed, non-empty, at most 128 of `[A-Za-z0-9._:-]`.
-fn udid(raw: &str) -> Result<String, ApiError> {
+pub(super) fn udid(raw: &str) -> Result<String, ApiError> {
     let udid = raw.trim();
     let valid = !udid.is_empty()
         && udid.len() <= UDID_MAX_LENGTH
@@ -69,7 +70,7 @@ pub struct OwnerBody {
     owner: String,
 }
 
-/// `POST /api/device/state {owner}`: what the owner's pane shows, discovered fresh. Off a Mac it
+/// `device.getThreadState {threadId}`: what the owner's pane shows, discovered fresh. Off a Mac it
 /// answers a state naming the unsupported platform rather than an error, so the pane can say so.
 pub async fn owner_state(State(state): State<AppState>, Json(body): Json<OwnerBody>) -> ApiResult {
     let owner = owner(&body.owner)?;
@@ -95,7 +96,7 @@ pub struct ListBody {
     include_shutdown: bool,
 }
 
-/// `POST /api/device/list {includeShutdown?}`.
+/// `device.list {includeShutdown?}`.
 pub async fn list(State(state): State<AppState>, body: axum::body::Bytes) -> ApiResult {
     // An empty body is `{}`.
     let include_shutdown = if body.iter().all(u8::is_ascii_whitespace) {
@@ -111,13 +112,13 @@ pub struct UdidBody {
     udid: String,
 }
 
-/// `POST /api/device/boot {udid}`: `booted`, or `boot-limit-reached` with the candidates.
+/// `device.boot {udid}`: `booted`, or `boot-limit-reached` with the candidates.
 pub async fn boot(State(state): State<AppState>, Json(body): Json<UdidBody>) -> ApiResult {
     let udid = udid(&body.udid)?;
     to_json(&manager(&state)?.boot(&udid).await.map_err(failed)?)
 }
 
-/// `POST /api/device/shutdown {udid}`.
+/// `device.shutdown {udid}`.
 pub async fn shutdown(State(state): State<AppState>, Json(body): Json<UdidBody>) -> ApiResult {
     let udid = udid(&body.udid)?;
     manager(&state)?.shutdown(&udid).await.map_err(failed)?;
@@ -130,14 +131,14 @@ pub struct AttachBody {
     udid: String,
 }
 
-/// `POST /api/device/attach {owner, udid}`: answers once the attachment is recorded; the stream
+/// `device.attach {threadId, udid}`: answers once the attachment is recorded; the stream
 /// comes up behind it, reported as `device` events.
 pub async fn attach(State(state): State<AppState>, Json(body): Json<AttachBody>) -> ApiResult {
     let (owner, udid) = (owner(&body.owner)?, udid(&body.udid)?);
     to_json(&manager(&state)?.attach(&owner, &udid).await)
 }
 
-/// `POST /api/device/detach {owner}`.
+/// `device.detach {threadId}`.
 pub async fn detach(State(state): State<AppState>, Json(body): Json<OwnerBody>) -> ApiResult {
     let owner = owner(&body.owner)?;
     to_json(&manager(&state)?.detach(&owner).await)
@@ -153,7 +154,7 @@ pub struct TapBody {
     role: Option<String>,
 }
 
-/// `POST /api/device/tap {udid, x, y}` (or an element by `label`/`identifier`/`role`).
+/// `device.tap {udid, x, y}` (or an element by `label`/`identifier`/`role`).
 pub async fn tap(State(state): State<AppState>, Json(body): Json<TapBody>) -> ApiResult {
     let udid = udid(&body.udid)?;
     let manager = manager(&state)?;
@@ -188,7 +189,7 @@ pub struct SwipeBody {
     duration_ms: u32,
 }
 
-/// `POST /api/device/swipe {udid, fromX, fromY, toX, toY, durationMs}`.
+/// `device.swipe {udid, fromX, fromY, toX, toY, durationMs}`.
 pub async fn swipe(State(state): State<AppState>, Json(body): Json<SwipeBody>) -> ApiResult {
     let udid = udid(&body.udid)?;
     if body.duration_ms > DEVICE_SWIPE_DURATION_MAX_MS {
@@ -216,7 +217,8 @@ pub struct TouchBody {
 
 /// `POST /api/device/touch {udid, phase, x, y}`: one step of a drag the user is making, `phase`
 /// `down`, `move` or `up`, so the screen follows the pointer rather than replaying the drag after
-/// it ends. Cascade's own; the pane sends a drag's steps in order, one at a time.
+/// it ends: Synara's `device.frame.touch`, which its pane sends over the frame socket. The app sends
+/// a drag's steps in order, one at a time (`DevicePageModel`).
 pub async fn touch(State(state): State<AppState>, Json(body): Json<TouchBody>) -> ApiResult {
     let udid = udid(&body.udid)?;
     let phase = match body.phase.as_str() {
@@ -236,7 +238,7 @@ pub struct TypeBody {
     text: String,
 }
 
-/// `POST /api/device/type {udid, text}`: keystrokes for printable ASCII.
+/// `device.typeText {udid, text}`: keystrokes for printable ASCII.
 pub async fn type_text(State(state): State<AppState>, Json(body): Json<TypeBody>) -> ApiResult {
     let udid = udid(&body.udid)?;
     if body.text.chars().count() > TEXT_MAX_LENGTH {
@@ -256,7 +258,7 @@ pub struct KeyBody {
     direction: DeviceKeyDirection,
 }
 
-/// `POST /api/device/key {udid, keyCode, modifiers, direction}`: one HID key, down or up, so held
+/// `device.keyEvent {udid, keyCode, modifiers, direction}`: one HID key, down or up, so held
 /// keys and repeats survive the hop.
 pub async fn key(State(state): State<AppState>, Json(body): Json<KeyBody>) -> ApiResult {
     let udid = udid(&body.udid)?;
@@ -274,7 +276,7 @@ pub struct ButtonBody {
     button: DeviceHardwareButton,
 }
 
-/// `POST /api/device/button {udid, button}`: home, lock, volume-up, volume-down (`rotate` is
+/// `device.pressButton {udid, button}`: home, lock, volume-up, volume-down (`rotate` is
 /// refused by the backend).
 pub async fn button(State(state): State<AppState>, Json(body): Json<ButtonBody>) -> ApiResult {
     let udid = udid(&body.udid)?;

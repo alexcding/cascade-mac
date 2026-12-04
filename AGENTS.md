@@ -17,9 +17,10 @@ The app and backend have two main languages:
 - **Rust** (`crates/`) — the API, poller, CLI integrations and SQLite stores, linked
   **into the app** as a static library and called over a C ABI.
 
-There is no Node or Tauri app host. The only bundled application JavaScript is two
-network-less pages, the working-changes diff (`macos/Resources/DiffPage/`) and the agent
-chat (`macos/Resources/ChatPage/`, built from `macos/web/chat/`), plus one script built
+There is no Node or Tauri app host. The only bundled application JavaScript is three
+network-less pages, the working-changes diff (`macos/Resources/DiffPage/`), the agent
+chat and the Simulator tab's device panel (`macos/Resources/ChatPage/`, built from
+`macos/web/chat/`), plus one script built
 beside the chat page that the app runs in JavaScriptCore for the chat's model list
 (`ChatModelCatalog`); WebKit also hosts remote context pages. GitHub uses `gh`, Git uses `git`, and most Jira operations use
 `acli`. Optional Jira REST features, including board columns and Fix Versions, use
@@ -310,9 +311,10 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
 ## Native app architecture
 
 The app is SwiftUI + AppKit over a Rust backend linked into the same process.
-Remote context pages use WebKit. **There are two bundled app pages**, each HTML + JS in a
-`WKWebView`. Both have no network access (CSP `connect-src 'none'`), are served on a scheme of
-their own, and report back through one message handler.
+Remote context pages use WebKit. **There are three bundled app pages**, each HTML + JS in a
+`WKWebView`. None has network access (CSP `connect-src 'none'`, but for the device page's fetch of
+its own scheme), each is served on a scheme of its own, and each reports back through one message
+handler.
 
 - **Working-changes diff** (`macos/Resources/DiffPage/`, hand-written). Push-only:
   `DiffViewModel` loads the snapshot through `APIClient` and hands it to
@@ -335,28 +337,33 @@ their own, and report back through one message handler.
   have a page each. Only native reaches the backend; the page never does. The app
   ships only the built files: run `npm run build` there after changing it, and commit the output.
 
-Do not add a third page, and do not give either page a way to reach the backend.
+- **Device panel** (`DevicePage.*` beside the chat page, built from the same project). Synara's own
+  `DevicePanel`, vendored verbatim with the chat's files; see "The Simulator pane".
+
+Do not add another page, and do not give any page a way to reach the backend.
 
 ## The Simulator pane
 
-The pane's Simulator tab is native: no page and no Node. The backend's device layer
-(`crates/cascade-backend/src/device/`, Synara's simulator stack; `device/SYNARA.md`) owns which
-device each owner watches, boots and streams it, and takes input, on `POST /api/device/*`. An
-owner is a session's worktree, so the session's pane, its terminal agent and its chats share one
-attachment. `SimulatorPaneModel` (`Services/Workspace/SimulatorPane.swift`, one per session
-context, `AppViewModel.simulatorModels`) shows the newest `OwnerDeviceState` — answered by a route
-or pushed as a `device` event, an older `version` never over a newer — and the device picker, the
-attach phase, the agent's badge and the setup checklist a Mac without Xcode or a runtime gets
-come from it. The video is H.264 over a Unix socket per device (`/api/device/frames` names it),
-read off the main actor (`DeviceStream.swift` `DeviceFrameConnection`: length-prefixed records,
-Synara's keyframe gate, Annex B to AVCC) into an `AVSampleBufferDisplayLayer` the model keeps
-(`DeviceScreenView`); a renderer that fails is flushed and the backend asked for a keyframe, and a
-socket that closes is opened again. The stream runs while the tab is on screen in the session on
-screen, and a few seconds after, so switching back is instant. A click is a tap and a drag a
-swipe, in device points (`DeviceInputMapping`); typing goes as text and other keys as HID usages,
-⌘⇧H, ⌘L and ⌘↑/↓ as the hardware buttons, all in order, and only once the screen was clicked, so
-the terminal keeps the keyboard otherwise. A Run on a simulator attaches its device and opens the
-tab (`BuildWorkspaceViewModel.onSimulatorRun`); a `device-open-pane` event opens it in the session
+The pane's Simulator tab is Synara's own device panel (`DevicePanel.tsx` and its hooks, vendored
+verbatim in `macos/web/chat`, built as `DevicePage.*`), as Synara shows it, in a page. The backend's
+device layer (`crates/cascade-backend/src/device/`, Synara's simulator stack; `device/SYNARA.md`)
+owns which device each owner watches, boots and streams it, and takes input. An owner is a
+session's worktree, so the session's pane, its terminal agent and its chats share one attachment;
+the page is told the owner as its `threadId`, and what Synara keys by thread Cascade keys by owner.
+`DevicePageModel` (`Services/Workspace/DevicePage.swift`, one per session context,
+`AppViewModel.simulatorModels`) hosts it: the page's `device.*` requests go as they are to
+`POST /api/device/rpc` (`device/rpc.rs`, Synara's `wsDeviceHandlers`), which answers in Synara's
+spelling (`threadId`, `bootSource: "synara"`, `synaraBooted`; `DeviceSpelling` spells the pushed
+states the same way), and the backend's `device` and `device-open-pane` events are pushed to it as
+Synara's `device.event`s. The video is the device's Unix frame socket (`/api/device/frames` names
+it), relayed by the app as the body of a `fetch` of `cascade-chat://page/device-frames/<udid>`
+(`DevicePageAssets`, `DeviceFrameRelay`) in place of Synara's WebSocket, and decoded by the page
+with WebCodecs; a resync and a live touch go back as requests (`device.frames.resync`,
+`device.frames.touch` to `POST /api/device/touch`). The page streams while its tab is on screen
+(`DevicePageModel.visible`) and the document is visible. A Run on a simulator boots its device
+through the device manager and attaches it (`DevicePageModel.run`; past the boot limit it attaches
+all the same, and the Run's own `simctl bootstatus -b` boots it), then opens the tab
+(`BuildWorkspaceViewModel.onSimulatorRun`); a `device-open-pane` event opens it in the session
 working in that folder. Removing a session's record detaches its owner (`owner_removed`), and
 deleting the simulator an earlier version made for a session (`made_sim`; none is made now, Run
 runs where the person picked) shuts it down through the device manager first.
@@ -494,8 +501,7 @@ user collapses from the divider is told back to the workspace.
   the pane shows; closing a tab selects its nearest neighbour. Diff's tab goes through the app, which loads the changes first, and over it
   the pane's next row is its review controls (`ReviewBar`: Changes/History, Commit and Push, the
   changed files' toggle); over a web page that row is its navigation and address (`.address`),
-  whose suggestions hang under it. Over the Simulator that row is its device picker, the agent's
-  badge and the hardware buttons (`SimulatorBar`); a simulator Run, or an agent's
+  whose suggestions hang under it. The Simulator has no such row: Synara's panel draws its own header; a simulator Run, or an agent's
   `device-open-pane`, opens the Simulator's tab (see "The Simulator pane"). A blank page is a New Tab in the strip, and its start page offers the tools; the
   one the pane opens for itself when it has no tab is its empty state, not a tab
   (`WorkspaceContext.stripTabs`) — no tab and no New Tab button — until something is typed in it; the Files explorer is a Files tab that stays

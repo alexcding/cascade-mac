@@ -23,7 +23,7 @@ import { Schema } from "effect";
 import { showConfirmDialogFallback } from "~/confirmDialogFallback";
 import { showContextMenuFallback } from "~/contextMenuFallback";
 
-import { BridgeError, emit, latestPush, logOnce, request, type ChatContext } from "../../bridge";
+import { BridgeError, emit, latestPush, logOnce, onPush, request, type ChatContext } from "../../bridge";
 import { decodeProviderStatuses } from "../../decode";
 import { containedPath } from "../../filePaths";
 import { refreshSnapshot, streamThreadId } from "../../threadStream";
@@ -46,6 +46,25 @@ export const FORWARDED = new Set([
   "projects.searchEntries",
   "projects.readFile",
   "projects.resolveWorkspaceFileReferences",
+]);
+
+/** The device page's requests: Synara's DEVICE_WS_METHODS, answered by the backend's device layer. */
+const DEVICE_FORWARDED = new Set([
+  "device.list",
+  "device.boot",
+  "device.shutdown",
+  "device.attach",
+  "device.detach",
+  "device.getThreadState",
+  "device.tap",
+  "device.swipe",
+  "device.typeText",
+  "device.keyEvent",
+  "device.pressButton",
+  "device.screenshot",
+  "device.startRecording",
+  "device.stopRecording",
+  "device.describeUi",
 ]);
 
 /**
@@ -137,6 +156,9 @@ const LOCAL: Record<string, Handler> = {
   // window.confirm only if its UI delegate implements the panel, so the page draws its own.
   "dialogs.confirm": (message: string) => showConfirmDialogFallback(message),
   "dialogs.pickFolder": async () => null,
+  // Synara's `device.event` channel arrives as the "device" push (DeviceEvent as is). The device
+  // page's useDeviceEventBridge feeds it to deviceStateStore, as it does over Synara's socket.
+  "device.onEvent": (listener: (event: unknown) => void) => onPush("device", listener),
 };
 
 function methodOf(group: string, name: string): Handler | undefined {
@@ -145,7 +167,7 @@ function methodOf(group: string, name: string): Handler | undefined {
   // Subscriptions: `onX(callback)` hands back an unsubscribe; none of them fires. The thread
   // reaches Synara's store through threadStream.ts, not through a subscription.
   if (/^on[A-Z]/.test(name)) return () => () => undefined;
-  if (FORWARDED.has(method)) return (params: unknown = {}) => request(method, params ?? {});
+  if (FORWARDED.has(method) || DEVICE_FORWARDED.has(method)) return (params: unknown = {}) => request(method, params ?? {});
   return () => unavailable(method);
 }
 

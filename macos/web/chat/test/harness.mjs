@@ -83,8 +83,8 @@ function answer(method, params) {
 
 /** Loads the page. Returns the messages it posted and helpers to drive it. `storage` is what
  *  the page's localStorage holds before it loads, as an earlier page left it. */
-export async function loadPage({ storage = {} } = {}) {
-  GlobalRegistrator.register({ url: "http://localhost/ChatPage.html", width: 900, height: 900 });
+export async function loadPage({ storage = {}, entry = "ChatPage" } = {}) {
+  GlobalRegistrator.register({ url: `http://localhost/${entry}.html`, width: 900, height: 900 });
   for (const [key, value] of Object.entries(storage)) window.localStorage.setItem(key, value);
   document.body.innerHTML = '<div id="chat"></div>';
   // happy-dom lays nothing out: every box is 0×0, and Synara's virtualized transcript
@@ -168,7 +168,7 @@ export async function loadPage({ storage = {} } = {}) {
     },
   };
   // The bundle installs window.nativeChat and posts `ready` on load.
-  await import(pathToFileURL(join(pageDir, "ChatPage.js")).href);
+  await import(pathToFileURL(join(pageDir, `${entry}.js`)).href);
   await waitFor(() => posted.some((m) => m.kind === "event" && m.name === "ready"), "the page's ready event");
   const push = (channel, payload) => window.nativeChat.push(channel, payload);
   return {

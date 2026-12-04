@@ -1,0 +1,314 @@
+import AppKit
+import Foundation
+import Testing
+import WebKit
+@testable import Cascade
+
+/// What the Simulator page asked of the backend, with answers a test sets.
+private final class DeviceBackendFixture: DevicePageBackend, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _calls: [String] = []
+    var calls: [String] { lock.withLock { _calls } }
+    var answers: [String: JSONValue] = [:]
+    var failing: Set<String> = []
+    var socketPath = "/tmp/none.sock"
+    private func record(_ call: String) { lock.withLock { _calls.append(call) } }
+
+    func rpc(_ method: String, params: JSONValue) async throws -> JSONValue {
+        record("\(method) \(params.jsonText)")
+        if failing.contains(method) { throw ChatRPCError(message: "\(method) failed") }
+        return answers[method] ?? .null
+    }
+    func touch(_ params: JSONValue) async throws { record("touch \(params.jsonText)") }
+    func framesSocket(udid: String) async throws -> String {
+        record("frames \(udid)")
+        return socketPath
+    }
+}
+
+private let owner = "/tmp/device-page-owner"
+private let udid = "22222222-2222-2222-2222-222222222222"
+private let device: JSONValue = [
+    "udid": .string(udid), "platform": "ios-simulator", "name": "iPhone Test Pro", "runtime": "iOS 27.0",
+    "state": "booted", "bootSource": "cascade", "geometry": ["pointWidth": 402, "pointHeight": 874, "scale": 3],
+]
+private func backendState(version: Int, attached: String? = udid, phase: String? = "streaming") -> JSONValue {
+    ["owner": .string(owner), "version": .number(Double(version)), "attachedDeviceUdid": attached.map(JSONValue.string) ?? .null,
+     "attachPhase": phase.map(JSONValue.string) ?? .null, "devices": [device], "agentActive": false,
+     "availability": ["kind": "available"], "lastError": .null]
+}
+
+@MainActor private func eventually(_ what: String, _ condition: () -> Bool) async {
+    for _ in 0..<100 where !condition() { try? await Task.sleep(for: .milliseconds(50)) }
+    #expect(condition(), "never: \(what)")
+}
+
+// MARK: - The model, without a page
+
+@MainActor @Test func thePageIsToldItsOwnerAndWhetherItIsOnScreen() {
+    var sent: [ChatPageOutput] = []
+    let model = DevicePageModel(owner: owner + "/", backend: DeviceBackendFixture(), output: { sent.append($0) })
+    #expect(model.owner == owner, "keyed as the backend keys it")
+    model.shown = true
+    #expect(sent.isEmpty, "nothing goes before the page is up")
+    model.receive(message: ["kind": "event", "name": "ready", "payload": [:]])
+    #expect(sent.last == .push(channel: "context", model.context))
+    #expect(model.context["threadId"] == .string(owner) && model.context["visible"] == .bool(false))
+    model.active = true
+    #expect(sent.last.map { if case .push("context", let context) = $0 { context["visible"] == .bool(true) } else { false } } == true)
+}
+
+@MainActor @Test func theStateIsPushedInSynarasSpellingAndNamesTheTabsDevice() {
+    var sent: [ChatPageOutput] = []
+    let model = DevicePageModel(owner: owner, backend: DeviceBackendFixture(), output: { sent.append($0) })
+    model.receive(state: backendState(version: 1))
+    #expect(sent.isEmpty && model.attachedDeviceUdid == udid, "kept, not pushed, before the page is up: the page asks for it")
+    model.receive(message: ["kind": "event", "name": "ready", "payload": [:]])
+    model.receive(state: backendState(version: 2))
+    guard case .push("device", let event) = sent.last else { Issue.record("no device push"); return }
+    #expect(event["type"] == "device.thread-state")
+    #expect(event["state"]?["threadId"] == .string(owner) && event["state"]?["owner"] == nil)
+    #expect(event["state"]?["devices"]?.array?.first?["bootSource"] == "synara")
+    model.agentOpened(udid: udid, reason: "agent-launch")
+    #expect(sent.last == .push(channel: "device", ["type": "device.open-pane-requested", "threadId": .string(owner),
+                                                   "udid": .string(udid), "reason": "agent-launch"]))
+}
+
+@MainActor @Test func requestsGoToTheBackendAndAreAnsweredByTheirId() async {
+    var sent: [ChatPageOutput] = []
+    let backend = DeviceBackendFixture()
+    backend.answers["device.attach"] = ["threadId": .string(owner), "version": 3]
+    backend.failing = ["device.boot"]
+    let model = DevicePageModel(owner: owner, backend: backend, output: { sent.append($0) })
+    model.receive(message: ["kind": "request", "id": "a-1", "method": "device.attach",
+                            "params": ["threadId": .string(owner), "udid": .string(udid)]])
+    model.receive(message: ["kind": "request", "id": "a-2", "method": "device.boot", "params": ["udid": .string(udid)]])
+    model.receive(message: ["kind": "request", "id": "a-3", "method": "device.frames.touch",
+                            "params": ["udid": .string(udid), "phase": "down", "x": 10, "y": 20]])
+    model.receive(message: ["kind": "request", "id": "a-4", "method": "orchestration.dispatchCommand", "params": [:]])
+    await eventually("every reply") { sent.count == 4 }
+    #expect(sent.contains(.reply(id: "a-1", ["ok": true, "result": ["threadId": .string(owner), "version": 3]])))
+    #expect(sent.contains(.reply(id: "a-2", ["ok": false, "error": ["message": "device.boot failed"]])))
+    #expect(sent.contains(.reply(id: "a-3", ["ok": true, "result": .null])))
+    #expect(sent.contains(.reply(id: "a-4", ["ok": false, "error": ["message": "Unknown method: orchestration.dispatchCommand", "code": "unavailable"]])),
+            "only device methods reach the backend")
+    #expect(backend.calls.contains { $0.hasPrefix("touch ") } && !backend.calls.contains { $0.hasPrefix("orchestration") })
+}
+
+/// A backend whose touch and RPC calls finish in reverse of how they are asked, unless the model
+/// waits for each before the next.
+private final class SlowFirstBackend: DevicePageBackend, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _done: [String] = []
+    private var count = 0
+    var done: [String] { lock.withLock { _done } }
+    private func run(_ name: String) async {
+        let index = lock.withLock { count += 1; return count }
+        try? await Task.sleep(for: .milliseconds(index == 1 ? 200 : 10))
+        lock.withLock { _done.append(name) }
+    }
+    func rpc(_ method: String, params: JSONValue) async throws -> JSONValue {
+        await run(params["direction"]?.string.map { "\(method) \($0)" } ?? method); return .null
+    }
+    func touch(_ params: JSONValue) async throws { await run("touch \(params["phase"]?.string ?? "")") }
+    func framesSocket(udid: String) async throws -> String { "" }
+}
+
+@MainActor @Test func thePersonsInputReachesTheDeviceInTheOrderItWasMade() async {
+    var sent: [ChatPageOutput] = []
+    let backend = SlowFirstBackend()
+    let model = DevicePageModel(owner: owner, backend: backend, output: { sent.append($0) })
+    let steps: [(String, JSONValue)] = [
+        ("device.frames.touch", ["udid": .string(udid), "phase": "down", "x": 1, "y": 1]),
+        ("device.frames.touch", ["udid": .string(udid), "phase": "move", "x": 2, "y": 2]),
+        ("device.frames.touch", ["udid": .string(udid), "phase": "up", "x": 2, "y": 2]),
+        ("device.keyEvent", ["udid": .string(udid), "keyCode": 4, "direction": "down"]),
+        ("device.keyEvent", ["udid": .string(udid), "keyCode": 4, "direction": "up"]),
+    ]
+    for (index, step) in steps.enumerated() {
+        model.receive(message: ["kind": "request", "id": .string("i-\(index)"), "method": .string(step.0), "params": step.1])
+    }
+    await eventually("every step") { backend.done.count == steps.count }
+    #expect(backend.done == ["touch down", "touch move", "touch up", "device.keyEvent down", "device.keyEvent up"])
+}
+
+@MainActor @Test func aModelLearnsTheAttachedDeviceFromTheBackend() async {
+    let backend = DeviceBackendFixture()
+    backend.answers["device.getThreadState"] = DeviceSpelling.synara(backendState(version: 1))
+    let model = DevicePageModel(owner: owner, backend: backend, output: { _ in })
+    model.load()
+    await eventually("seeded") { model.attachedDeviceUdid == udid }
+}
+
+@MainActor @Test func aKeyframeAskedBeforeTheSocketConnectsIsSentOnceItDoes() async throws {
+    let path = "/tmp/cdr-\(UUID().uuidString.prefix(8)).sock"
+    unlink(path)
+    let listener = socket(AF_UNIX, SOCK_STREAM, 0)
+    defer { close(listener); unlink(path) }
+    var address = sockaddr_un()
+    address.sun_family = sa_family_t(AF_UNIX)
+    let bytes = Array(path.utf8)
+    withUnsafeMutableBytes(of: &address.sun_path) { raw in raw.copyBytes(from: bytes); raw[bytes.count] = 0 }
+    _ = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(listener, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
+    listen(listener, 1)
+    let relay = DeviceFrameRelay(path: path, received: { _ in }, ended: { _ in })
+    relay.requestKeyframe()
+    relay.start()
+    defer { relay.stop() }
+    let line = await Task.detached { () -> String in
+        let client = accept(listener, nil, nil)
+        defer { close(client) }
+        var buffer = [UInt8](repeating: 0, count: 256)
+        let count = read(client, &buffer, buffer.count)
+        return count > 0 ? String(decoding: buffer[0..<count], as: UTF8.self) : ""
+    }.value
+    #expect(line == String(decoding: DeviceFrameRelay.resyncLine, as: UTF8.self))
+}
+
+@MainActor @Test func aRunBootsItsSimulatorThenAttachesIt() async {
+    var sent: [ChatPageOutput] = []
+    let backend = DeviceBackendFixture()
+    let model = DevicePageModel(owner: owner, backend: backend, output: { sent.append($0) })
+    model.run(udid: udid)
+    await eventually("boot, then attach") { backend.calls.count == 2 }
+    #expect(backend.calls.first?.hasPrefix("device.boot ") == true && backend.calls.last?.hasPrefix("device.attach ") == true)
+    #expect(backend.calls.last?.contains(owner) == true)
+    // Past the boot limit (or any refusal) it is attached all the same: the Run boots it.
+    backend.failing = ["device.boot"]
+    model.run(udid: udid)
+    await eventually("attached anyway") { backend.calls.count == 4 }
+    #expect(backend.calls.last?.hasPrefix("device.attach ") == true)
+}
+
+@MainActor @Test func aClosedPanelAndALinkGoToTheApp() {
+    var events: [DevicePageEvent] = []
+    let model = DevicePageModel(owner: owner, backend: DeviceBackendFixture(), output: { _ in })
+    model.onEvent = { events.append($0) }
+    model.receive(message: ["kind": "event", "name": "openLink", "payload": ["url": "https://developer.apple.com/xcode/"]])
+    model.receive(message: ["kind": "event", "name": "openLink", "payload": ["url": "file:///etc/passwd"]])
+    model.receive(message: ["kind": "event", "name": "closePanel", "payload": [:]])
+    #expect(events == [.openLink(URL(string: "https://developer.apple.com/xcode/")!), .closePanel], "only a web link goes out")
+}
+
+@MainActor @Test func aRetiredPageModelDoesNothingMore() async {
+    var sent: [ChatPageOutput] = []
+    let backend = DeviceBackendFixture()
+    let model = DevicePageModel(owner: owner, backend: backend, output: { sent.append($0) })
+    model.receive(message: ["kind": "event", "name": "ready", "payload": [:]])
+    let before = sent.count
+    model.retire()
+    model.receive(state: backendState(version: 9))
+    model.receive(message: ["kind": "request", "id": "r", "method": "device.list", "params": [:]])
+    model.run(udid: udid)
+    model.shown = true; model.active = true
+    try? await Task.sleep(for: .milliseconds(100))
+    #expect(sent.count == before && backend.calls.isEmpty && model.retired && model.webView == nil)
+}
+
+@Test func aFramesURLNamesItsDeviceAndStreamAndNothingElse() {
+    let base = "cascade-chat://page/device-frames/"
+    let parsed = DevicePageAssets.frames(for: URL(string: base + udid + "?stream=s-1")!)
+    #expect(parsed?.udid == udid && parsed?.stream == "s-1")
+    #expect(DevicePageAssets.frames(for: URL(string: base + udid)!) == nil, "a stream id is required")
+    #expect(DevicePageAssets.frames(for: URL(string: base + "..%2Fetc?stream=1")!) == nil)
+    #expect(DevicePageAssets.frames(for: URL(string: "cascade-chat://device-frames/" + udid + "?stream=1")!) == nil, "the page's own host only")
+    #expect(DevicePageAssets.frames(for: URL(string: base + udid + "?stream=a%20b")!) == nil)
+}
+
+@Test func theSpellingMatchesTheBackends() {
+    let spelled = DeviceSpelling.synara(["owner": "/w", "cascadeBooted": [["bootSource": "cascade", "name": "cascade"]]])
+    #expect(spelled == ["threadId": "/w", "synaraBooted": [["bootSource": "synara", "name": "cascade"]]])
+}
+
+// MARK: - The real page in WebKit
+
+/// A frame socket that writes `records` to whoever connects.
+private final class FrameSocketServer: @unchecked Sendable {
+    let path: String
+    private let fd: Int32
+    private(set) var connections = 0
+    private let lock = NSLock()
+    var connected: Int { lock.withLock { connections } }
+
+    init(records: [Data]) {
+        path = "/tmp/cdp-\(UUID().uuidString.prefix(8)).sock"
+        unlink(path)
+        fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(path.utf8)
+        withUnsafeMutableBytes(of: &address.sun_path) { raw in raw.copyBytes(from: bytes); raw[bytes.count] = 0 }
+        _ = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
+        listen(fd, 4)
+        let fd = fd
+        Thread { [self] in
+            while true {
+                let client = accept(fd, nil, nil)
+                guard client >= 0 else { return }
+                lock.withLock { connections += 1 }
+                for record in records { record.withUnsafeBytes { _ = write(client, $0.baseAddress, $0.count) } }
+                // Held open, as a live stream is, until the page lets go.
+                var byte: UInt8 = 0
+                while read(client, &byte, 1) > 0 {}
+                close(client)
+            }
+        }.start()
+    }
+
+    func stop() { close(fd); unlink(path) }
+
+    /// A Synara device-frame envelope with a length prefix.
+    static func record(sequence: UInt32, keyframe: Bool, config: Bool, payload: [UInt8]) -> Data {
+        var envelope = Data([0x46, 0x53, 1, (keyframe ? 1 : 0) | (config ? 2 : 0)])
+        withUnsafeBytes(of: sequence.littleEndian) { envelope.append(contentsOf: $0) }
+        withUnsafeBytes(of: Double(1).bitPattern.littleEndian) { envelope.append(contentsOf: $0) }
+        envelope.append(UInt8(udid.utf8.count)); envelope.append(contentsOf: Array(udid.utf8)); envelope.append(contentsOf: payload)
+        var record = Data()
+        withUnsafeBytes(of: UInt32(envelope.count).littleEndian) { record.append(contentsOf: $0) }
+        record.append(envelope)
+        return record
+    }
+}
+
+/// The built page, loaded in WebKit through the model: it boots, reads the owner's state through the
+/// app, draws Synara's panel for it, and opens the attached device's frame stream through the
+/// page's own scheme, which the app answers from the device's socket.
+@MainActor @Test func theBuiltPageDrawsSynarasPanelAndStreamsThroughTheApp() async throws {
+    ChatPageAssets.useBuiltPage()
+    let server = FrameSocketServer(records: [
+        FrameSocketServer.record(sequence: 1, keyframe: false, config: true, payload: [0, 0, 0, 1, 0x67, 0x42]),
+        FrameSocketServer.record(sequence: 2, keyframe: true, config: false, payload: [0, 0, 0, 1, 0x65, 0x88]),
+    ])
+    defer { server.stop() }
+    let backend = DeviceBackendFixture()
+    backend.socketPath = server.path
+    backend.answers["device.getThreadState"] = DeviceSpelling.synara(backendState(version: 1))
+    backend.answers["device.list"] = ["devices": [device], "availability": ["kind": "available"]]
+    let model = DevicePageModel(owner: owner, backend: backend)
+    defer { model.retire() }
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 800), styleMask: [.titled], backing: .buffered, defer: false)
+    let view = try #require(model.webView)
+    view.frame = window.contentView!.bounds
+    window.contentView!.addSubview(view)
+    model.shown = true; model.active = true
+
+    await eventually("the panel reads the owner's state") { backend.calls.contains { $0.hasPrefix("device.getThreadState") } }
+    #expect(backend.calls.first { $0.hasPrefix("device.getThreadState") }?.contains(owner) == true)
+    var drawn = ""
+    for _ in 0..<100 {
+        drawn = (try? await view.evaluateJavaScript("document.body ? document.body.innerText : ''") as? String) ?? ""
+        if drawn.contains("iPhone Test Pro") { break }
+        try await Task.sleep(for: .milliseconds(50))
+    }
+    #expect(drawn.contains("iPhone Test Pro"), "the panel names the attached device: \(drawn.prefix(300))")
+    // Synara's stream waits while the document is hidden, and a test host's window never counts as
+    // on screen to WebKit: say it is, as WebKit does for the pane in a window someone sees.
+    _ = try? await view.evaluateJavaScript(
+        "Object.defineProperty(document, 'visibilityState', { get: () => 'visible' });"
+            + "document.dispatchEvent(new Event('visibilitychange')); 0")
+    await eventually("the frame stream is opened through the app") { backend.calls.contains("frames \(udid)") }
+    await eventually("and reaches the device's socket") { server.connected >= 1 }
+    #expect(model.failure == nil, "\(model.failure ?? "")")
+    let decodes = try? await view.evaluateJavaScript("window.isSecureContext && typeof VideoDecoder === 'function'") as? Bool
+    #expect(decodes == true, "the page's origin may decode video (WebCodecs needs a secure context)")
+}

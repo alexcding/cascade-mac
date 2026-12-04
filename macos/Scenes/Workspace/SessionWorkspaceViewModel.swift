@@ -7,8 +7,9 @@ import Observation
     var terminal: TerminalSession?
     var buildTerminal: TerminalSession?
     var build: BuildWorkspaceViewModel?
-    /// The session's Simulator pane, which streams the simulator its worktree's agents and Runs use.
-    var simulator: SimulatorPaneModel?
+    /// The session's Simulator tab (Synara's device panel), which streams the simulator its
+    /// worktree's agents and Runs use.
+    var simulator: DevicePageModel?
     var history: GitHistoryViewModel?
     var diff: DiffViewModel?
     var appearance: AppAppearance = .system
@@ -211,7 +212,7 @@ extension WorkspaceServing {
         }
     }
     /// The Simulator panel's model, one per session.
-    var simulator: SimulatorPaneModel? { state.simulator }
+    var simulator: DevicePageModel? { state.simulator }
     var showsBrowser: Bool { showsPage && !showsChanges && shownPane == .term }
     /// Beside a terminal the context pane is the window's inspector column, with its own section of
     /// the toolbar tracking the divider (`MainSplitViewController`).
@@ -414,7 +415,7 @@ extension WorkspaceServing {
         tools.append(.init(id: "chat", title: WorkspaceTool.chat.title, symbol: WorkspaceTool.chat.symbol) { [weak context] in
             context?.openChat(replacingBlank: true)
         })
-        if let simulator, state.project?.ide == "xcode" || simulator.state?.attachedDeviceUdid != nil,
+        if let simulator, state.project?.ide == "xcode" || simulator.attachedDeviceUdid != nil,
            !open.contains(.simulator) {
             tools.append(.init(id: "simulator", title: WorkspaceTool.simulator.title, symbol: WorkspaceTool.simulator.symbol) { [weak context] in
                 context?.openTool(.simulator, replacingBlank: true)

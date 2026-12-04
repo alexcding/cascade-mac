@@ -26,6 +26,7 @@ pub mod logs;
 pub mod manager;
 pub mod process;
 pub mod routes;
+pub mod rpc;
 pub mod sandbox;
 pub mod service;
 pub mod tools;

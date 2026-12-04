@@ -141,7 +141,7 @@ const common = {
 
 const result = await build({
   ...common,
-  entryPoints: { ChatPage: join(here, "src/main.tsx") },
+  entryPoints: { ChatPage: join(here, "src/main.tsx"), DevicePage: join(here, "src/device/main.tsx") },
   outdir: out,
   splitting: true,
   format: "esm",
@@ -163,27 +163,31 @@ execFileSync(join(here, "node_modules/.bin/tailwindcss"), ["-i", join(here, "src
   cwd: here,
   stdio: ["ignore", "ignore", "inherit"],
 });
-const bundledCss = existsSync(join(out, "ChatPage.css")) ? readFileSync(join(out, "ChatPage.css"), "utf8") : "";
-writeFileSync(join(out, "ChatPage.css"), `${readFileSync(tailwindOut, "utf8")}\n${bundledCss}`);
+const tailwindCss = readFileSync(tailwindOut, "utf8");
+for (const page of ["ChatPage", "DevicePage"]) {
+  const bundledCss = existsSync(join(out, `${page}.css`)) ? readFileSync(join(out, `${page}.css`), "utf8") : "";
+  writeFileSync(join(out, `${page}.css`), `${tailwindCss}\n${bundledCss}`);
+}
 
 // No network (connect-src 'none'). The one frame the page may load is an inline visual's document,
 // which the app serves at cascade-chat://visual/<id>.html (shims/web/components/chat/InlineVisualFrame).
-writeFileSync(
-  join(out, "ChatPage.html"),
-  `<!doctype html>
+// The device page differs: it may `fetch` its own scheme, for the frame stream
+// (cascade-chat://page/device-frames/<udid>), and loads no frame.
+const pageHtml = ({ title, script, css, connect, frame }) => `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src data:; media-src 'self' data: blob:; frame-src cascade-chat://visual; connect-src 'none'; base-uri 'none'; form-action 'none'">
-  <title>Conversation</title>
-  <link rel="stylesheet" href="ChatPage.css">
-  <script type="module" src="ChatPage.js"></script>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src data:; media-src 'self' data: blob:; frame-src ${frame}; connect-src ${connect}; base-uri 'none'; form-action 'none'">
+  <title>${title}</title>
+  <link rel="stylesheet" href="${css}">
+  <script type="module" src="${script}"></script>
 </head>
 <body><div id="chat"></div></body>
 </html>
-`,
-);
+`;
+writeFileSync(join(out, "ChatPage.html"), pageHtml({ title: "Conversation", script: "ChatPage.js", css: "ChatPage.css", connect: "'none'", frame: "cascade-chat://visual" }));
+writeFileSync(join(out, "DevicePage.html"), pageHtml({ title: "Simulator", script: "DevicePage.js", css: "DevicePage.css", connect: "cascade-chat:", frame: "'none'" }));
 rmSync(temp, { recursive: true, force: true });
 
 const files = readdirSync(out).sort();
@@ -191,7 +195,7 @@ const size = (name) => statSync(join(out, name)).size;
 const total = files.reduce((sum, name) => sum + size(name), 0);
 const kb = (bytes) => `${(bytes / 1024).toFixed(0)} KB`;
 console.log(`${files.length} files, ${kb(total)} in ${relative(process.cwd(), out) || out}`);
-for (const name of ["ChatPage.js", "ChatPage.css", ...files.filter((f) => f.endsWith(".worker.js"))]) {
+for (const name of ["ChatPage.js", "ChatPage.css", "DevicePage.js", "DevicePage.css", ...files.filter((f) => f.endsWith(".worker.js"))]) {
   if (files.includes(name)) console.log(`  ${name} ${kb(size(name))}`);
 }
 const chunks = files.filter((name) => name.startsWith("chunk-"));

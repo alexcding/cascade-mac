@@ -59,6 +59,10 @@ async fn post(router: &Router, path: &str, body: Value) -> (StatusCode, Value) {
     send(router, request).await
 }
 
+async fn rpc(router: &Router, method: &str, params: Value) -> (StatusCode, Value) {
+    post(router, "/api/device/rpc", json!({ "method": method, "params": params })).await
+}
+
 async fn until(what: &str, mut check: impl FnMut() -> bool) {
     for _ in 0..2_000 {
         if check() {
@@ -80,42 +84,42 @@ fn events_of(receiver: &mut tokio::sync::broadcast::Receiver<Value>, kind: &str)
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_pane_reads_its_state_and_drives_the_device_through_its_routes() {
+async fn the_panel_reads_its_state_and_drives_the_device_through_synaras_rpc() {
     let app = app_with(None);
     let mut events = app.state.events.subscribe();
 
-    let (status, state) = post(&app.router, "/api/device/state", json!({ "owner": "/work/session/" })).await;
+    let (status, state) = rpc(&app.router, "device.getThreadState", json!({ "threadId": "/work/session/" })).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(state["owner"], OWNER, "a trailing slash names the same owner");
+    assert_eq!(state["threadId"], OWNER, "a trailing slash names the same owner, as Synara's threadId");
     assert_eq!(state["attachedDeviceUdid"], Value::Null);
     assert_eq!(state["availability"], json!({ "kind": "available" }));
     assert_eq!(state["devices"].as_array().unwrap().len(), 4);
 
-    let (_, listed) = post(&app.router, "/api/device/list", json!({})).await;
+    let (_, listed) = rpc(&app.router, "device.list", json!({})).await;
     assert_eq!(listed["devices"], json!([]), "only booted devices without includeShutdown");
-    let (_, listed) = post(&app.router, "/api/device/list", json!({ "includeShutdown": true })).await;
+    let (_, listed) = rpc(&app.router, "device.list", json!({ "includeShutdown": true })).await;
     assert_eq!(listed["devices"].as_array().unwrap().len(), 4);
 
-    let (status, booted) = post(&app.router, "/api/device/boot", json!({ "udid": DEVICE_A })).await;
+    let (status, booted) = rpc(&app.router, "device.boot", json!({ "udid": DEVICE_A })).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(booted["kind"], "booted");
-    assert_eq!(booted["device"]["bootSource"], "cascade");
+    assert_eq!(booted["device"]["bootSource"], "synara", "Synara's spelling for a device it booted");
 
-    let (_, attached) = post(&app.router, "/api/device/attach", json!({ "owner": OWNER, "udid": DEVICE_A })).await;
+    let (_, attached) = rpc(&app.router, "device.attach", json!({ "threadId": OWNER, "udid": DEVICE_A })).await;
     assert_eq!(attached["attachedDeviceUdid"], DEVICE_A);
     assert_eq!(attached["attachPhase"], "connecting");
     until("the stream", || app.backend.has_stream(DEVICE_A)).await;
 
     // The user's own input: sent as is, with no settle observation.
-    let (status, _) = post(&app.router, "/api/device/tap", json!({ "udid": DEVICE_A, "x": 10, "y": 20 })).await;
+    let (status, _) = rpc(&app.router, "device.tap", json!({ "udid": DEVICE_A, "x": 10, "y": 20 })).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(app.backend.last_call(), Some(FakeCall::Tap { udid: DEVICE_A.into(), x: 10.0, y: 20.0, hold_ms: None }));
     assert_eq!(app.backend.count("describeUi"), 0);
-    post(&app.router, "/api/device/tap", json!({ "udid": DEVICE_A, "label": "Continue" })).await;
+    rpc(&app.router, "device.tap", json!({ "udid": DEVICE_A, "label": "Continue" })).await;
     assert_eq!(app.backend.last_call(), Some(FakeCall::Tap { udid: DEVICE_A.into(), x: 196.0, y: 725.0, hold_ms: None }));
-    let (status, _) = post(
+    let (status, _) = rpc(
         &app.router,
-        "/api/device/swipe",
+        "device.swipe",
         json!({ "udid": DEVICE_A, "fromX": 200, "fromY": 600, "toX": 200, "toY": 200, "durationMs": 250 }),
     )
     .await;
@@ -130,28 +134,42 @@ async fn the_pane_reads_its_state_and_drives_the_device_through_its_routes() {
     assert_eq!(app.backend.count("touch"), 3);
     let (status, _) = post(&app.router, "/api/device/touch", json!({ "udid": DEVICE_A, "phase": "hover", "x": 1, "y": 1 })).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    post(&app.router, "/api/device/type", json!({ "udid": DEVICE_A, "text": "hi" })).await;
+    rpc(&app.router, "device.typeText", json!({ "udid": DEVICE_A, "text": "hi" })).await;
     assert_eq!(app.backend.last_call(), Some(FakeCall::TypeText { udid: DEVICE_A.into(), text: "hi".into() }));
     let (status, _) =
-        post(&app.router, "/api/device/key", json!({ "udid": DEVICE_A, "keyCode": 40, "modifiers": ["shift"], "direction": "down" })).await;
+        rpc(&app.router, "device.keyEvent", json!({ "udid": DEVICE_A, "keyCode": 40, "modifiers": ["shift"], "direction": "down" })).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(app.backend.count("keyEvent"), 1);
-    post(&app.router, "/api/device/button", json!({ "udid": DEVICE_A, "button": "home" })).await;
+    rpc(&app.router, "device.pressButton", json!({ "udid": DEVICE_A, "button": "home" })).await;
     assert_eq!(app.backend.count("pressButton"), 1);
+    // What the panel's toolbar reads: the accessibility tree and a screenshot, in Synara's shapes.
+    let (status, tree) = rpc(&app.router, "device.describeUi", json!({ "udid": DEVICE_A })).await;
+    assert_eq!(status, StatusCode::OK, "{tree}");
+    assert_eq!(tree["udid"], DEVICE_A);
+    assert!(tree["root"].is_object());
+    let (status, shot) = rpc(&app.router, "device.screenshot", json!({ "udid": DEVICE_A })).await;
+    assert_eq!(status, StatusCode::OK, "{shot}");
+    assert_eq!(shot["mimeType"], "image/png");
+    // Synara's void results are null; a method the panel never calls is refused by name.
+    let (status, nothing) = rpc(&app.router, "device.pressButton", json!({ "udid": DEVICE_A, "button": "home" })).await;
+    assert_eq!((status, nothing), (StatusCode::OK, Value::Null));
+    let (status, error) = rpc(&app.router, "device.installApp", json!({ "udid": DEVICE_A, "appPath": "/tmp/A.app" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(error["error"].as_str().unwrap().contains("Unknown device method"));
 
     // Refused before anything is sent.
-    let (status, error) = post(&app.router, "/api/device/tap", json!({ "udid": "not a udid", "x": 1, "y": 1 })).await;
+    let (status, error) = rpc(&app.router, "device.tap", json!({ "udid": "not a udid", "x": 1, "y": 1 })).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(error["error"].is_string());
-    let (status, _) = post(&app.router, "/api/device/tap", json!({ "udid": DEVICE_A, "x": -1, "y": 1 })).await;
+    let (status, _) = rpc(&app.router, "device.tap", json!({ "udid": DEVICE_A, "x": -1, "y": 1 })).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    let (status, error) = post(&app.router, "/api/device/tap", json!({ "udid": DEVICE_B, "x": 1, "y": 1 })).await;
+    let (status, error) = rpc(&app.router, "device.tap", json!({ "udid": DEVICE_B, "x": 1, "y": 1 })).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "a device that is not booted");
     assert!(error["error"].as_str().unwrap().contains("not booted"));
 
-    let (_, detached) = post(&app.router, "/api/device/detach", json!({ "owner": OWNER })).await;
+    let (_, detached) = rpc(&app.router, "device.detach", json!({ "threadId": OWNER })).await;
     assert_eq!(detached["attachedDeviceUdid"], Value::Null);
-    let (status, _) = post(&app.router, "/api/device/shutdown", json!({ "udid": DEVICE_A })).await;
+    let (status, _) = rpc(&app.router, "device.shutdown", json!({ "udid": DEVICE_A })).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(app.backend.udids_of("shutdown"), [DEVICE_A]);
 
@@ -215,11 +233,11 @@ async fn off_a_mac_the_pane_is_told_the_platform_rather_than_an_error() {
     let state = AppState::new(crate::Database::open(dir.path()).unwrap(), None);
     let router = crate::build_app(state);
 
-    let (status, body) = post(&router, "/api/device/state", json!({ "owner": OWNER })).await;
+    let (status, body) = rpc(&router, "device.getThreadState", json!({ "threadId": OWNER })).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["availability"]["kind"], "unsupported-platform");
     assert_eq!(body["devices"], json!([]));
-    let (status, body) = post(&router, "/api/device/list", json!({})).await;
+    let (status, body) = rpc(&router, "device.list", json!({})).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body["error"].as_str().unwrap().contains("requires macOS"));
 }
