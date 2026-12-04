@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// Automation: every pipeline as a row of a table across the page, or the open one as a page of
-/// its own. The toolbar (`Destination.windowToolbar`) carries the page's name, the way back from
-/// a pipeline, the search over the table and New. Webhook forwarding is under Settings → Integrations.
+/// Automation: every pipeline as a row of a table across the page, in a section per category under
+/// tabs by state and a search, or the open one as a page of its own. The toolbar
+/// (`Destination.windowToolbar`) carries the page's name, the way back from a pipeline and New. Webhook forwarding is under Settings → Integrations.
 struct AutomationView: View {
     @Bindable var model: AutomationViewModel
 
@@ -14,8 +14,6 @@ struct AutomationView: View {
                 AutomationEditorView(model: model)
             } else if model.loading {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if model.automations.isEmpty && model.newKeys.isEmpty {
-                AutomationEmptyState(model: model)
             } else {
                 AutomationTablePage(model: model)
             }
@@ -71,39 +69,40 @@ struct AutomationNewMenu: View {
     }
 }
 
-/// The table's kind filter beside its search, in the Pull Requests tab's chips: every
-/// automation, the scheduled ones, or the event ones, each with its count.
-private struct AutomationKindFilter: View {
-    let model: AutomationViewModel
-
-    private enum Choice: String, CaseIterable, Hashable {
-        case all, scheduled, events
-        var kind: Automation.Kind? {
-            switch self {
-            case .all: nil
-            case .scheduled: .schedule
-            case .events: .event
-            }
-        }
-        var title: String {
-            switch self {
-            case .all: String(localized: "All")
-            case .scheduled: String(localized: "Scheduled")
-            case .events: String(localized: "Events")
-            }
-        }
-    }
+/// The table's tabs, above its search: the automations that are on, those that are off, or every
+/// one. The chosen tab stands on a soft plate; the others are its quieter text.
+private struct AutomationStateTabs: View {
+    @Bindable var model: AutomationViewModel
 
     var body: some View {
-        let selection = Choice.allCases.first { $0.kind == model.kindFilter } ?? .all
         HStack(spacing: 4) {
-            ForEach(Choice.allCases, id: \.self) { choice in
-                DashboardChip(title: choice.title,
-                              count: model.automations.filter { choice.kind == nil || $0.kind == choice.kind }.count,
-                              active: choice == selection, id: "automation-kind-\(choice.rawValue)") { model.kindFilter = choice.kind }
+            ForEach(AutomationStateFilter.allCases, id: \.self) { tab in
+                AutomationStateTab(title: tab.title, selected: model.stateFilter == tab) { model.stateFilter = tab }
+                    .accessibilityIdentifier("automation-state-\(tab.rawValue)")
             }
         }
-        .fixedSize()
+        .accessibilityElement(children: .contain)
+    }
+}
+
+private struct AutomationStateTab: View {
+    let title: String
+    let selected: Bool
+    let select: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: select) {
+            Text(title)
+                .font(.system(size: 14))
+                .foregroundStyle(selected ? Color.primary : hovering ? DashboardPalette.ink2 : DashboardPalette.ink3)
+                .padding(.horizontal, 12).frame(height: 30)
+                .background(selected ? Color.primary.opacity(0.06) : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -115,52 +114,75 @@ private struct AutomationTablePage: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 10) {
-                    AutomationSearchField(text: Bindable(model).query)
-                    AutomationKindFilter(model: model)
-                }
+                AutomationStateTabs(model: model)
+                AutomationSearchField(text: Bindable(model).query)
                 if model.settings?.paused == true { AutomationPausedNotice(model: model) }
                 if let error = model.error {
                     Text(error).font(.system(size: 12.5)).foregroundStyle(Theme.warn).textSelection(.enabled)
                 }
-                VStack(spacing: 0) {
-                    AutomationTableHeader()
-                    ForEach(model.shownAutomations) { automation in
-                        Divider().overlay(DashboardPalette.hairline)
-                        AutomationTableRow(model: model, automation: automation)
-                            .accessibilityIdentifier("automation-row-\(automation.id)")
-                    }
-                    // Last, where they land once saved: a new pipeline takes the next position.
-                    ForEach(model.newDrafts, id: \.key) { item in
-                        Divider().overlay(DashboardPalette.hairline)
-                        AutomationTableRow(model: model, automation: item.draft, newKey: item.key)
-                            .accessibilityIdentifier("automation-row-\(item.key)")
-                    }
-                    if !model.automations.isEmpty && model.shownAutomations.isEmpty && model.newKeys.isEmpty {
-                        Divider().overlay(DashboardPalette.hairline)
-                        Text(model.query.isEmpty ? String(localized: "No automations of this kind.") : String(localized: "No automations match “\(model.query)”."))
-                            .font(Theme.Typography.emptyHint).foregroundStyle(DashboardPalette.ink3)
-                            .frame(maxWidth: .infinity).padding(.vertical, 24)
-                    }
+                if model.automations.isEmpty && model.newKeys.isEmpty {
+                    AutomationEmptyState(model: model)
+                } else {
+                    table
                 }
-                .background(Color.primary.opacity(0.015), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(DashboardPalette.hairline, lineWidth: 1))
-                .accessibilityIdentifier("automation-list")
             }
             .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 40)
         }
     }
+
+    private var table: some View {
+        VStack(spacing: 0) {
+            AutomationTableHeader()
+            ForEach(model.sections) { section in
+                Divider().overlay(DashboardPalette.hairline)
+                AutomationSectionHeader(title: section.title, count: section.rows.count)
+                    .accessibilityIdentifier("automation-section-\(section.id)")
+                // A new pipeline is last in its section, where it lands once saved.
+                ForEach(section.rows) { row in
+                    Divider().overlay(DashboardPalette.hairline)
+                    AutomationTableRow(model: model, automation: row.automation, newKey: row.isNew ? row.key : nil)
+                        .accessibilityIdentifier("automation-row-\(row.key)")
+                }
+            }
+            if model.sections.isEmpty {
+                Divider().overlay(DashboardPalette.hairline)
+                Text(model.query.isEmpty ? model.stateFilter.emptyHint : String(localized: "No automations match “\(model.query)”."))
+                    .font(Theme.Typography.emptyHint).foregroundStyle(DashboardPalette.ink3)
+                    .frame(maxWidth: .infinity).padding(.vertical, 24)
+            }
+        }
+        .background(Color.primary.opacity(0.015), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(DashboardPalette.hairline, lineWidth: 1))
+        .accessibilityIdentifier("automation-list")
+    }
 }
 
-/// The search over the table, under the toolbar at the page's leading edge.
+/// A category's band across the table: its name and how many of its automations are shown.
+private struct AutomationSectionHeader: View {
+    let title: String
+    let count: Int
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(DashboardPalette.ink2)
+            Text(count, format: .number).font(.system(size: 12)).foregroundStyle(DashboardPalette.ink3).monospacedDigit()
+            Spacer()
+        }
+        .padding(.horizontal, 16).frame(height: 30)
+        .background(Color.primary.opacity(0.015))
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// The search over the table, under its tabs and across the page.
 private struct AutomationSearchField: View {
     @Binding var text: String
     @FocusState private var focused: Bool
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass").font(.system(size: 12)).foregroundStyle(DashboardPalette.ink3)
+            Image(systemName: "magnifyingglass").font(.system(size: 13)).foregroundStyle(DashboardPalette.ink3)
             TextField("Search automations", text: $text)
                 .textFieldStyle(.plain).font(.system(size: 13)).focused($focused)
                 .accessibilityIdentifier("automation-search")
@@ -171,7 +193,7 @@ private struct AutomationSearchField: View {
                 .buttonStyle(.plain).help(String(localized: "Clear search"))
             }
         }
-        .padding(.horizontal, 10).frame(width: 320, height: 30)
+        .padding(.horizontal, 12).frame(maxWidth: .infinity).frame(height: 34)
         .background(Color.primary.opacity(0.02), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
             .strokeBorder(focused ? Theme.accent.opacity(0.6) : DashboardPalette.hairline, lineWidth: 1))
@@ -341,46 +363,55 @@ private struct AutomationPausedNotice: View {
     }
 }
 
-/// Nothing open: the templates as a column of cards to start from, and a blank one last.
+/// No automations yet, under the tabs and the search: a line saying so, then the templates the
+/// search matches under their own title, a section per category with its cards side by side. A blank one is New's, in the toolbar.
 private struct AutomationEmptyState: View {
     let model: AutomationViewModel
+    private let columns = [GridItem(.adaptive(minimum: 260), spacing: 12, alignment: .top)]
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                Text("No automations yet")
-                    .font(.system(size: 14)).foregroundStyle(DashboardPalette.ink2)
-                    .padding(.bottom, 8)
-                Text("A scheduled automation starts an agent with a prompt at the times you choose. An event automation waits for a GitHub or Jira event, checks its filters, then acts. Every template starts Off.")
-                    .font(.system(size: 12)).foregroundStyle(DashboardPalette.ink3)
-                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                    .padding(.bottom, 48)
-                if model.settings?.paused == true { AutomationPausedNotice(model: model).padding(.bottom, 20) }
-                if let error = model.error {
-                    Text(error).font(.system(size: 12.5)).foregroundStyle(Theme.warn).textSelection(.enabled).padding(.bottom, 20)
-                }
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Start from a template")
-                        .font(.system(size: 14, weight: .medium))
-                        .padding(.leading, 4).padding(.bottom, 2)
-                    ForEach(model.catalog?.templates ?? []) { template in
-                        AutomationTemplateCard(category: model.category(of: template), name: template.localizedName,
-                                               summary: template.localizedSummary) {
-                            model.create(from: template)
-                        }
-                        .accessibilityIdentifier("automation-template-\(template.id)")
-                    }
-                    HStack(spacing: 10) {
-                        AutomationAddNewCard(title: String(localized: "New scheduled"), symbol: "clock") { model.create(.schedule) }
-                            .accessibilityIdentifier("automation-add-schedule")
-                        AutomationAddNewCard(title: String(localized: "New on an event"), symbol: "bolt") { model.create(.event) }
-                            .accessibilityIdentifier("automation-add-new")
-                    }
+        let sections = model.templateSections
+        VStack(alignment: .leading, spacing: 32) {
+            // Only when the list loaded: after a failure the page's error says what happened.
+            if model.error == nil {
+                Text("No automation tasks yet")
+                    .font(Theme.Typography.emptyHint).foregroundStyle(DashboardPalette.ink3)
+                    .accessibilityIdentifier("automation-empty")
+            }
+            // The templates are a part of their own, under their own title, not the empty list's.
+            if !sections.isEmpty || !model.query.isEmpty {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("Templates").font(.system(size: 15, weight: .semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    templates(sections)
                 }
             }
-            .frame(maxWidth: Theme.Size.readableColumn)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 28).padding(.top, 56).padding(.bottom, 40)
+        }
+        .padding(.top, 8)
+    }
+
+    private func templates(_ sections: [(id: String, title: String, templates: [AutomationCatalog.Template])]) -> some View {
+        VStack(alignment: .leading, spacing: 24) {
+            ForEach(sections, id: \.id) { section in
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(section.title).font(.system(size: 12, weight: .semibold)).foregroundStyle(DashboardPalette.ink2)
+                        .accessibilityAddTraits(.isHeader)
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
+                        ForEach(section.templates) { template in
+                            AutomationTemplateCard(category: model.category(of: template), name: template.localizedName,
+                                                   summary: template.localizedSummary) {
+                                model.create(from: template)
+                            }
+                            .accessibilityIdentifier("automation-template-\(template.id)")
+                        }
+                    }
+                }
+                .accessibilityIdentifier("automation-template-section-\(section.id)")
+            }
+            if sections.isEmpty {
+                Text("No templates match “\(model.query)”.")
+                    .font(Theme.Typography.emptyHint).foregroundStyle(DashboardPalette.ink3)
+            }
         }
     }
 }
@@ -401,25 +432,11 @@ private struct AutomationTemplateCard: View {
                         .foregroundStyle(DashboardPalette.ink3).lineLimit(1)
                 }
                 Text(name).font(.system(size: 13.5, weight: .medium)).lineLimit(1)
+                // Two lines kept whatever the summary's length, so the cards of a row are one height.
                 Text(summary).font(.system(size: 12)).foregroundStyle(DashboardPalette.ink3)
-                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(2, reservesSpace: true)
             }
             .padding(.horizontal, 14).padding(.vertical, 11)
-        }
-    }
-}
-
-/// A blank automation of one kind, last under the templates.
-private struct AutomationAddNewCard: View {
-    let title: String
-    let symbol: String
-    let open: () -> Void
-
-    var body: some View {
-        AutomationCardButton(action: open) {
-            Label(title, systemImage: symbol)
-                .font(.system(size: 13.5, weight: .medium))
-                .padding(.horizontal, 14).padding(.vertical, 10)
         }
     }
 }

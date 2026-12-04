@@ -382,12 +382,19 @@ private func fixtureAutomation(id: String, name: String) -> Automation {
     await model.save()
     await model.runScheduled()
     #expect(await service.runCalls.count == 1 && model.trace?.status == "completed")
-    // The kind filter narrows the table to one kind.
+    // The table's sections: the scheduled one first, then the event one under its trigger's group.
     model.close()
-    model.kindFilter = .schedule
-    #expect(model.shownAutomations.map(\.kind) == [.schedule])
-    model.kindFilter = .event
-    #expect(model.shownAutomations.map(\.id) == ["a1"])
+    #expect(model.sections.first?.id == AutomationSection.scheduled)
+    #expect(model.sections.first?.rows.map(\.automation.kind) == [.schedule])
+    #expect(model.sections.last?.rows.map(\.key) == ["a1"])
+    // The tabs go by mode: the saved schedule starts Off, as the fixture's event one is.
+    let modes = Dictionary(uniqueKeysWithValues: model.automations.map { ($0.id, $0.mode) })
+    model.stateFilter = .enabled
+    #expect(Set(model.shownAutomations.map(\.id)) == Set(modes.filter { $0.value == .live }.keys))
+    model.stateFilter = .off
+    #expect(Set(model.shownAutomations.map(\.id)) == Set(modes.filter { $0.value == .off }.keys))
+    model.stateFilter = .all
+    #expect(model.shownAutomations.count == model.automations.count)
     await model.stop()
 }
 
@@ -410,4 +417,40 @@ private func fixtureAutomation(id: String, name: String) -> Automation {
     var cron = Automation.Schedule()
     cron.repeat = .cron; cron.cron = "0 9 * * 1-5"
     #expect(cron.summary.contains("0 9 * * 1-5"))
+}
+
+// The table's sections: by category in the catalogue's order, an unknown trigger under Other; a new
+// automation in its section on every tab, but only while the search matches it.
+@MainActor @Test func automationSectionsGroupByCategoryAndKeepNewOnesInSearch() async throws {
+    var unknown = Automation(name: "Mystery", mode: .off, trigger: .init(types: ["nobody.knows"]))
+    unknown.id = "u1"
+    let service = AutomationFixture(automations: [unknown, fixtureAutomation(id: "a1", name: "Approve")], catalog: fixtureCatalog())
+    let model = await connectedAutomation(service)
+    #expect(model.sections.map(\.id) == ["PR", AutomationSection.other])
+    #expect(model.sections.first?.title == "PR" && model.sections.last?.title == "Other")
+    // Off and still being made: it shows on the Enabled tab, last in its section.
+    model.create(from: try #require(model.catalog?.templates.first))
+    model.close()
+    model.stateFilter = .enabled
+    let pr = try #require(model.sections.first { $0.id == "PR" })
+    #expect(pr.rows.map(\.automation.name) == ["Approve", "Auto approve"] && pr.rows.last?.isNew == true)
+    #expect(!model.sections.contains { $0.id == AutomationSection.other }, "the saved Off one is not on the Enabled tab")
+    // A search that matches nothing leaves no section, the new one included.
+    model.query = "zzz"
+    #expect(model.sections.isEmpty)
+    model.query = "auto"
+    #expect(model.sections.flatMap(\.rows).map(\.isNew) == [true])
+    await model.stop()
+}
+
+// With no automations, the templates in the table's categories, narrowed by the search.
+@MainActor @Test func automationTemplateSectionsFollowTheSearch() async throws {
+    let model = await connectedAutomation(AutomationFixture(automations: [], catalog: fixtureCatalog()))
+    #expect(model.templateSections.map(\.id) == ["PR"])
+    #expect(model.templateSections.first?.templates.map(\.id) == ["tpl-1"])
+    model.query = "trusted"
+    #expect(model.templateSections.first?.templates.map(\.id) == ["tpl-1"], "the summary is searched too")
+    model.query = "nothing like it"
+    #expect(model.templateSections.isEmpty)
+    await model.stop()
 }
