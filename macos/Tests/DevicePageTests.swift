@@ -204,10 +204,10 @@ private final class SlowFirstBackend: DevicePageBackend, @unchecked Sendable {
     backend.bootDelay = .milliseconds(500)
     let slow = backend
     model.run(udid: udid)
-    await eventually("attached") { slow.calls.count == 6 }
+    // The boot is asked only once the attach's answer is in, so the detach lands while it boots.
+    await eventually("booting") { slow.calls.count == 7 }
     model.receive(state: backendState(version: 3, attached: nil, phase: nil))
-    await eventually("booted") { slow.calls.count == 7 }
-    try? await Task.sleep(for: .milliseconds(100))
+    try? await Task.sleep(for: .milliseconds(800))
     #expect(slow.calls.count == 7, "a detach during the boot stands: \(slow.calls.suffix(2))")
 }
 
