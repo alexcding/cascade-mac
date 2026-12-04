@@ -4,7 +4,8 @@ import SwiftUI
 /// window title's own face: a unified toolbar sets its title in 15-point semibold, in the label
 /// colour (measured from an `NSWindow` with `titleVisibility = .visible`). The window's own title
 /// is hidden, so every screen names itself in its toolbar. An optional accessory (a brand icon,
-/// say) sits before the title.
+/// say) sits before the title. It starts where AppKit starts a visible title, `leadingInset` in from
+/// where the toolbar puts a first item after the sidebar's divider (measured the same way).
 struct PageTitle<Accessory: View>: View {
     let title: String
     /// A session's title is a branch name or a PR subject, far longer than "Settings" or a
@@ -25,7 +26,11 @@ struct PageTitle<Accessory: View>: View {
                 .frame(maxWidth: 320, alignment: .leading)
         }
         .buttonStyle(.plain)
+        .padding(.leading, Self.leadingInset)
     }
+
+    /// The text of a visible title starts 21.5 points past the sidebar's divider; a first item, 5.5.
+    static var leadingInset: CGFloat { 16 }
 }
 
 extension PageTitle where Accessory == EmptyView {
