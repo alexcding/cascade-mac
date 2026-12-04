@@ -274,6 +274,9 @@ enum DevicePageEvent: Equatable {
 
     /// The newest state's `version`: an older one, such as an answer outrun by an event, names
     /// nothing any more.
+    /// The backend counts versions per owner from 0, again after its owner state is dropped or the
+    /// backend restarts: the app retires the model then (session removal, backend stop), and a
+    /// model kept across either would ignore every state after it.
     @ObservationIgnored private var stateVersion = -Double.infinity
 
     /// Takes `state` if it is not older than the last; whether it was.
