@@ -480,3 +480,33 @@ async fn a_terminal_session_change_ends_the_turn_its_run_held() {
     tokio::time::sleep(crate::device::manager::DEVICE_IDLE_SHUTDOWN + Duration::from_millis(1)).await;
     until("the idle shutdown", || app.backend.count("shutdown") == 1).await;
 }
+
+/// As the chat's and the files' routes refuse one: a web page's origin gets neither the token nor a
+/// socket, so a page that rebinds its name to the loopback address cannot watch or drive a device.
+/// The Simulator tab's page, on the app's own scheme, is let through.
+#[tokio::test]
+async fn a_web_pages_origin_gets_neither_the_frame_token_nor_a_socket() {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let app = app_with(None);
+    app.backend.boot(DEVICE_A).await.unwrap();
+    listen(&app).await;
+
+    let request = Request::post("/api/device/frames")
+        .header("content-type", "application/json")
+        .header("origin", "https://evil.example")
+        .body(Body::from("{}"))
+        .unwrap();
+    let (status, _) = send(&app.router, request).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "a web page cannot read the token");
+
+    let (_, body) = post(&app.router, "/api/device/frames", json!({})).await;
+    let (origin, token) = (body["origin"].as_str().unwrap().to_owned(), body["token"].as_str().unwrap().to_owned());
+    let open_from = |page: &'static str| {
+        let mut request = format!("{origin}/ws/device-frames?udid={DEVICE_A}&token={token}").into_client_request().unwrap();
+        request.headers_mut().insert("origin", page.parse().unwrap());
+        tokio_tungstenite::connect_async(request)
+    };
+    assert!(open_from("https://evil.example").await.is_err(), "a web page cannot open a socket, token or not");
+    assert!(open_from("http://localhost:3000").await.is_ok(), "the loopback's own origin may");
+    assert!(open_from("cascade-chat://page").await.is_ok(), "the Simulator tab's page may");
+}

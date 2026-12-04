@@ -14,6 +14,8 @@
 //! sign-in: a socket is admitted by a token made at launch (`FrameSocket::token`), which the app asks
 //! for and hands the page, so a web page in a browser cannot open one. A local process can ask for the
 //! token as it can call any other route: the backend's loopback port trusts the user's own processes.
+//! A web page's own origin is refused besides (`web_origin`), as the backend's other routes refuse
+//! one, so a page that rebinds its name to the loopback address gets no socket either.
 
 use std::{
     collections::HashMap,
@@ -28,7 +30,7 @@ use axum::{
         ws::{Message, WebSocket, WebSocketUpgrade},
         Query, State,
     },
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
 use futures_util::{SinkExt, StreamExt};
@@ -151,7 +153,15 @@ pub struct FrameQuery {
     token: Option<String>,
 }
 
-pub async fn route(State(state): State<AppState>, Query(query): Query<FrameQuery>, upgrade: WebSocketUpgrade) -> Response {
+pub async fn route(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<FrameQuery>,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    if web_origin(&headers) {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
     let Some(manager) = state.device.supported().cloned() else {
         return (StatusCode::NOT_FOUND, "Device streaming is unavailable").into_response();
     };
@@ -162,6 +172,17 @@ pub async fn route(State(state): State<AppState>, Query(query): Query<FrameQuery
         return (StatusCode::FORBIDDEN, "Forbidden").into_response();
     }
     upgrade.max_message_size(MAX_CLIENT_MESSAGE_BYTES).on_upgrade(move |socket| serve(socket, state, manager, udid))
+}
+
+/// A web page's origin that is not the loopback's. The Simulator tab's page is served on the app's
+/// own scheme (`cascade-chat://`), which is not the web's and is let through.
+fn web_origin(headers: &HeaderMap) -> bool {
+    let Some(raw) = headers.get("origin").and_then(|v| v.to_str().ok()) else { return false };
+    match url::Url::parse(raw) {
+        Ok(url) if matches!(url.scheme(), "http" | "https") => crate::local::foreign_origin(headers),
+        Ok(_) => false,
+        Err(_) => raw != "null",
+    }
 }
 
 async fn serve(socket: WebSocket, state: AppState, manager: DeviceManager, udid: String) {

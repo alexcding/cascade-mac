@@ -26,7 +26,7 @@ pub struct Session {
     pub pinned: bool,
     pub run_scheme: String,
     pub run_sim: String,
-    /// The simulator made for this session (`xcode::session_simulator`), deleted with it.
+    /// The simulator an earlier version made for this session, deleted with it; none is made now.
     pub made_sim: String,
     pub name: String,
     pub fork_from: String,

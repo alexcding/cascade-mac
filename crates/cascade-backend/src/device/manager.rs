@@ -647,8 +647,6 @@ impl Drop for ActivityGuard {
     }
 }
 
-/// Undoes a boot's reservation if the boot is dropped before it returns, so a cancelled boot
-/// neither keeps its slot in the cap nor counts as a boot in flight for good.
 /// A boot running now, as its callers see it: `None` until it has an outcome.
 type BootFlight = watch::Receiver<Option<DeviceResult<DeviceBootResult>>>;
 

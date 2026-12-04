@@ -13,6 +13,8 @@ private final class DeviceBackendFixture: DevicePageBackend, @unchecked Sendable
     var answers: [String: JSONValue] = [:]
     var failing: Set<String> = []
     var socketOrigin = "ws://127.0.0.1:1"
+    /// How many asks for the frame socket fail before one is answered.
+    var socketFailures = 0
     private func record(_ call: String) { lock.withLock { _calls.append(call) } }
 
     func rpc(_ method: String, params: JSONValue) async throws -> JSONValue {
@@ -22,6 +24,9 @@ private final class DeviceBackendFixture: DevicePageBackend, @unchecked Sendable
     }
     func frameSocket() async throws -> DeviceFrameSocket {
         record("frameSocket")
+        if lock.withLock({ () -> Bool in socketFailures -= 1; return socketFailures >= 0 }) {
+            throw ChatRPCError(message: "frames failed")
+        }
         return DeviceFrameSocket(origin: socketOrigin, token: "t0k")
     }
 }
@@ -144,6 +149,18 @@ private final class SlowFirstBackend: DevicePageBackend, @unchecked Sendable {
     #expect(backend.done == ["device.tap", "device.typeText", "device.keyEvent down", "device.keyEvent up"])
 }
 
+@MainActor @Test func aFailedAskForTheFrameSocketIsTriedAgain() async {
+    var sent: [ChatPageOutput] = []
+    let backend = DeviceBackendFixture()
+    backend.socketFailures = 1
+    let model = DevicePageModel(owner: owner, backend: backend, output: { sent.append($0) })
+    defer { model.retire() }
+    model.receive(message: ["kind": "event", "name": "ready", "payload": [:]])
+    await eventually("asked again, and the page told") { model.frameSocket != nil }
+    #expect(backend.calls.filter { $0 == "frameSocket" }.count == 2)
+    #expect(sent.contains { if case .push("context", let context) = $0 { context["frameSocket"] != nil } else { false } })
+}
+
 @MainActor @Test func aModelLearnsTheAttachedDeviceFromTheBackend() async {
     let backend = DeviceBackendFixture()
     backend.answers["device.getThreadState"] = DeviceSpelling.synara(backendState(version: 1))
@@ -152,19 +169,20 @@ private final class SlowFirstBackend: DevicePageBackend, @unchecked Sendable {
     await eventually("seeded") { model.attachedDeviceUdid == udid }
 }
 
-@MainActor @Test func aRunBootsItsSimulatorThenAttachesIt() async {
+@MainActor @Test func aRunAttachesItsSimulatorThenBootsIt() async {
     var sent: [ChatPageOutput] = []
     let backend = DeviceBackendFixture()
     let model = DevicePageModel(owner: owner, backend: backend, output: { sent.append($0) })
     model.run(udid: udid)
-    await eventually("boot, then attach") { backend.calls.count == 2 }
-    #expect(backend.calls.first?.hasPrefix("device.boot ") == true && backend.calls.last?.hasPrefix("device.attach ") == true)
-    #expect(backend.calls.last?.contains(owner) == true)
-    // Past the boot limit (or any refusal) it is attached all the same: the Run boots it.
+    await eventually("attach, then boot") { backend.calls.count == 2 }
+    // Attached first, so the tab shows the device connecting while it boots.
+    #expect(backend.calls.first?.hasPrefix("device.attach ") == true && backend.calls.last?.hasPrefix("device.boot ") == true)
+    #expect(backend.calls.first?.contains(owner) == true)
+    // Past the boot limit (or any refusal) it stays attached: the Run boots it.
     backend.failing = ["device.boot"]
     model.run(udid: udid)
     await eventually("attached anyway") { backend.calls.count == 4 }
-    #expect(backend.calls.last?.hasPrefix("device.attach ") == true)
+    #expect(backend.calls[2].hasPrefix("device.attach ") == true)
 }
 
 @MainActor @Test func aClosedPanelAndALinkGoToTheApp() {
@@ -278,11 +296,12 @@ private final class FrameSocketServer: @unchecked Sendable {
     backend.answers["device.list"] = ["devices": [device], "availability": ["kind": "available"]]
     let model = DevicePageModel(owner: owner, backend: backend)
     defer { model.retire() }
+    #expect(model.webView == nil, "no page until the tab is shown")
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 800), styleMask: [.titled], backing: .buffered, defer: false)
+    model.shown = true; model.active = true
     let view = try #require(model.webView)
     view.frame = window.contentView!.bounds
     window.contentView!.addSubview(view)
-    model.shown = true; model.active = true
 
     await eventually("the panel reads the owner's state") { backend.calls.contains { $0.hasPrefix("device.getThreadState") } }
     #expect(backend.calls.first { $0.hasPrefix("device.getThreadState") }?.contains(owner) == true)

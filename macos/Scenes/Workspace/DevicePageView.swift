@@ -1,9 +1,11 @@
 import AppKit
 import SwiftUI
+import WebKit
 
 /// Where the Simulator tab shows its page: attaches the model's web view, never makes one.
 @MainActor struct DevicePageSurface: NSViewRepresentable {
-    let model: DevicePageModel
+    /// The model's page, read by the view's body so that the page made on first show is attached.
+    let webView: WKWebView?
 
     func makeNSView(context: Context) -> NSView {
         let container = NSView()
@@ -16,7 +18,7 @@ import SwiftUI
     }
 
     private func attach(to container: NSView) {
-        guard let webView = model.webView, webView.superview !== container else { return }
+        guard let webView, webView.superview !== container else { return }
         webView.removeFromSuperview()
         webView.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(webView)
@@ -34,7 +36,7 @@ struct DevicePageView: View {
     let model: DevicePageModel
 
     var body: some View {
-        DevicePageSurface(model: model)
+        DevicePageSurface(webView: model.webView)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             // Under the pane's bar, not behind it: a background into the top safe area hides its tabs.
             .paneSurface(ignoresSafeAreaEdges: [])

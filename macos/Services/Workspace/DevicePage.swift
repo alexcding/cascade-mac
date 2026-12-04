@@ -115,13 +115,22 @@ enum DevicePageEvent: Equatable {
     private(set) var retired = false
     /// The last error the page reported, or a failure to reach it.
     private(set) var failure: String?
-    /// The tab is in the window, as its view says.
-    var shown = false { didSet { if shown != oldValue { pushContext() } } }
+    /// The tab is in the window, as its view says. The page is made the first time it is: a session
+    /// whose Simulator tab is never opened costs no web view.
+    var shown = false {
+        didSet {
+            guard shown != oldValue else { return }
+            if shown { startPage() }
+            pushContext()
+        }
+    }
     /// The workspace showing the tab is on screen.
     var active = false { didSet { if active != oldValue { pushContext() } } }
     var visible: Bool { shown && active }
     @ObservationIgnored var onEvent: (DevicePageEvent) -> Void = { _ in }
-    @ObservationIgnored private(set) var webView: WKWebView?
+    /// Made when the tab is first shown (`startPage`).
+    private(set) var webView: WKWebView?
+    @ObservationIgnored private let makesPage: Bool
     @ObservationIgnored let assets: DevicePageAssets
     @ObservationIgnored private let backend: any DevicePageBackend
     @ObservationIgnored private var output: (ChatPageOutput) -> Void = { _ in }
@@ -139,22 +148,25 @@ enum DevicePageEvent: Equatable {
         self.owner = deviceOwner(owner)
         self.backend = backend
         assets = DevicePageAssets()
-        if let output {
-            self.output = output
-        } else {
-            let host = DevicePageHost(assets: assets)
-            self.host = host
-            webView = host.webView
-            host.model = self
-            self.output = { [weak host] value in host?.send(value) }
-            appearanceObservation = host.webView.observe(\.effectiveAppearance, options: [.initial, .new]) { [weak self] view, _ in
-                MainActor.assumeIsolated {
-                    let dark = view.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-                    self?.setAppearance(dark ? "dark" : "light", surface: ChatPageContext.surface(in: view.effectiveAppearance))
-                }
+        makesPage = output == nil
+        if let output { self.output = output }
+    }
+
+    /// Makes the page and loads it, once.
+    private func startPage() {
+        guard !retired, makesPage, host == nil else { return }
+        let host = DevicePageHost(assets: assets)
+        self.host = host
+        webView = host.webView
+        host.model = self
+        output = { [weak host] value in host?.send(value) }
+        appearanceObservation = host.webView.observe(\.effectiveAppearance, options: [.initial, .new]) { [weak self] view, _ in
+            MainActor.assumeIsolated {
+                let dark = view.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+                self?.setAppearance(dark ? "dark" : "light", surface: ChatPageContext.surface(in: view.effectiveAppearance))
             }
-            host.load()
         }
+        host.load()
     }
 
     var context: JSONValue {
@@ -268,18 +280,30 @@ enum DevicePageEvent: Equatable {
     @ObservationIgnored private(set) var frameSocket: DeviceFrameSocket?
     @ObservationIgnored private var askingFrameSocket = false
 
-    /// Asks the backend where its frame socket is, once, and tells the page.
+    /// Asks the backend where its frame socket is, and tells the page. A failed ask is tried again,
+    /// a second later and then less often, up to half a minute apart: without it the page has no
+    /// socket to open, and its picture stays blank.
     private func askFrameSocket() {
         guard !retired, frameSocket == nil, !askingFrameSocket else { return }
         askingFrameSocket = true
         let backend = backend
         Task { [weak self] in
-            let socket = try? await backend.frameSocket()
-            guard let self, !retired else { return }
-            askingFrameSocket = false
-            guard let socket else { return }
-            frameSocket = socket
-            pushContext()
+            var wait = Duration.seconds(1)
+            while true {
+                do {
+                    let socket = try await backend.frameSocket()
+                    guard let self, !retired else { return }
+                    askingFrameSocket = false
+                    frameSocket = socket
+                    pushContext()
+                    return
+                } catch {
+                    guard let self, !retired else { return }
+                    Self.log.error("frame socket not known: \(error.localizedDescription, privacy: .public)")
+                }
+                try? await Task.sleep(for: wait)
+                wait = min(wait * 2, .seconds(30))
+            }
         }
     }
 
@@ -303,25 +327,28 @@ enum DevicePageEvent: Equatable {
                                          "udid": .string(udid), "reason": .string(reason ?? "agent-tool")]))
     }
 
-    /// A Run on a simulator: the pane follows the device it runs on, and the device manager boots it
-    /// while the app builds (the Run's install waits for it). Past the boot limit it is attached all
-    /// the same, and the Run boots it. The state that results reaches the page as an event.
+    /// A Run on a simulator: the pane follows the device it runs on at once, showing it connecting,
+    /// and the device manager boots it while the app builds (the Run's install waits for it). The
+    /// attachment waits out a device that is not booted yet, so a boot that takes a while still ends
+    /// in a picture. Past the boot limit it is attached all the same, and the Run boots it. The state
+    /// that results reaches the page as an event.
     func run(udid: String) {
         guard !retired, !udid.isEmpty else { return }
         let backend = backend, owner = owner
         Task { [weak self] in
             do {
-                _ = try await backend.rpc("device.boot", params: ["udid": .string(udid)])
+                let state = try await backend.rpc("device.attach", params: ["threadId": .string(owner), "udid": .string(udid)])
+                if let self, !retired, ready {
+                    output(.push(channel: "device", ["type": "device.thread-state", "state": state]))
+                }
             } catch {
-                Self.log.info("run's simulator not booted here: \(error.localizedDescription, privacy: .public)")
+                Self.log.error("run's simulator not attached: \(error.localizedDescription, privacy: .public)")
             }
             guard let self, !retired else { return }
             do {
-                let state = try await backend.rpc("device.attach", params: ["threadId": .string(owner), "udid": .string(udid)])
-                guard !retired, ready else { return }
-                output(.push(channel: "device", ["type": "device.thread-state", "state": state]))
+                _ = try await backend.rpc("device.boot", params: ["udid": .string(udid)])
             } catch {
-                Self.log.error("run's simulator not attached: \(error.localizedDescription, privacy: .public)")
+                Self.log.info("run's simulator not booted here: \(error.localizedDescription, privacy: .public)")
             }
         }
     }

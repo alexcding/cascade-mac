@@ -6,7 +6,7 @@
 //! sent as is: no settle observation, no agent badge, no pane surfacing. Changes reach the pane as
 //! `device` and `device-open-pane` events.
 
-use axum::{extract::State, Json};
+use axum::{extract::State, http::HeaderMap, Json};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -262,7 +262,12 @@ pub async fn button(State(state): State<AppState>, Json(body): Json<ButtonBody>)
 /// `POST /api/device/frames` → `{origin, token}`: where Synara's frame socket is
 /// (`ws://127.0.0.1:<port>`, the path `/ws/device-frames`) and the token that admits one, for the
 /// app to hand the Simulator tab's page (`frames.rs`).
-pub async fn frames(State(state): State<AppState>) -> ApiResult {
+pub async fn frames(State(state): State<AppState>, headers: HeaderMap) -> ApiResult {
+    // As the chat's and the files' routes do: a web page that rebinds its name to the loopback
+    // address must not read the token.
+    if crate::local::foreign_origin(&headers) {
+        return Err(ApiError::forbidden("forbidden"));
+    }
     manager(&state)?;
     let frames = state.device.frames();
     let origin = frames.origin().ok_or_else(|| ApiError::internal("the backend's port is not known yet"))?;
