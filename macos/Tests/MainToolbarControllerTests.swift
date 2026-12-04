@@ -17,6 +17,10 @@ import Testing
     var open = false
 }
 
+@MainActor @Observable private final class SidebarFixture {
+    var bell = false
+}
+
 @MainActor struct MainToolbarControllerTests {
     private let fixture = PickerFixture()
     private let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 300),
@@ -210,8 +214,9 @@ import Testing
         #expect(controller.room.afterLeading > 500)
     }
 
-    // The sidebar's own items come before its toggle, which stays against the divider.
-    @Test(.timeLimit(.minutes(1))) func sidebarItemsPrecedeTheToggle() async throws {
+    // The sidebar's toggle leads, after the traffic lights, and its own items follow it; the
+    // section's slack is after them, against the divider.
+    @Test(.timeLimit(.minutes(1))) func sidebarItemsFollowTheToggle() async throws {
         let window = Self.splitWindow()
         defer { window.close() }
         let controller = MainToolbarController {
@@ -221,9 +226,34 @@ import Testing
         controller.window = window
         window.orderFront(nil)
         let ids = window.toolbar?.items.map(\.itemIdentifier.rawValue) ?? []
-        #expect(Array(ids.prefix(5)) == [NSToolbarItem.Identifier.flexibleSpace.rawValue, "activity",
-                                         NSToolbarItem.Identifier.toggleSidebar.rawValue,
+        #expect(Array(ids.prefix(5)) == ["sidebar-toggle", "activity",
+                                         NSToolbarItem.Identifier.flexibleSpace.rawValue,
                                          NSToolbarItem.Identifier.sidebarTrackingSeparator.rawValue, "title"])
+    }
+
+    // With the sidebar collapsed its section is the toggle alone, still first and still the window's
+    // split view controller's, and the bell coming back is put in after it, in place.
+    @Test(.timeLimit(.minutes(1))) func aCollapsedSidebarKeepsItsToggleFirst() async throws {
+        let window = Self.splitWindow()
+        defer { window.close() }
+        let state = SidebarFixture()
+        let controller = MainToolbarController {
+            WindowToolbar(sidebar: state.bell ? [WindowToolbarItem("activity") { Color.clear.frame(width: 20, height: 20) }] : [],
+                          leading: [WindowToolbarItem("title", style: .plain) { Color.clear.frame(width: 100, height: 20) }])
+        }
+        controller.window = window
+        window.orderFront(nil)
+        let toolbar = try #require(window.toolbar)
+        func ids() -> [String] { toolbar.items.map(\.itemIdentifier.rawValue) }
+        #expect(Array(ids().prefix(4)) == ["sidebar-toggle", NSToolbarItem.Identifier.flexibleSpace.rawValue,
+                                           NSToolbarItem.Identifier.sidebarTrackingSeparator.rawValue, "title"])
+        let toggle = try #require(toolbar.items.first)
+        #expect(toggle.target === window.contentViewController)
+        state.bell = true
+        try await settle { ids().contains("activity") }
+        #expect(window.toolbar === toolbar)
+        #expect(toolbar.items.first === toggle)
+        #expect(Array(ids().prefix(3)) == ["sidebar-toggle", "activity", NSToolbarItem.Identifier.flexibleSpace.rawValue])
     }
 
     // The pane opening adds its tabs to the toolbar and shutting takes them out. The toolbar is

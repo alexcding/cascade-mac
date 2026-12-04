@@ -140,9 +140,10 @@ import SwiftUI
                 (index > 0 && item.glass && items[index - 1].glass ? [.space] : []) + [NSToolbarItem.Identifier(item.id)]
             }
         }
-        // The sidebar's section holds its own items and then its toggle, against the divider, the
-        // same over every screen.
-        var identifiers: [NSToolbarItem.Identifier] = [.flexibleSpace] + run(toolbar.sidebar) + [.toggleSidebar, .sidebarTrackingSeparator]
+        // The sidebar's section holds its toggle and then its own items, after the traffic lights,
+        // the same over every screen, in one capsule: the toggle is ours, as the system's sits in a
+        // capsule of its own, and nothing parts it from the items after it.
+        var identifiers: [NSToolbarItem.Identifier] = [.sidebarToggle] + run(toolbar.sidebar) + [.flexibleSpace, .sidebarTrackingSeparator]
         identifiers += run(toolbar.leading)
         // Beside a bar that fills there is no slack to centre the middle in.
         let balanced = !toolbar.center.isEmpty && !toolbar.leading.contains(where: \.fills)
@@ -208,6 +209,7 @@ import SwiftUI
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         if identifier == .leadingBalance || identifier == .trailingBalance { return balanceItem(identifier) }
         if identifier == .roomSpacer { return roomSpacerItem() }
+        if identifier == .sidebarToggle { return sidebarToggleItem() }
         guard let spec = allItems(current).first(where: { $0.id == identifier.rawValue }) else { return nil }
         let item: NSToolbarItem
         switch spec.style {
@@ -296,6 +298,21 @@ import SwiftUI
         item.view = view
         item.isBordered = false
         item.visibilityPriority = .low
+        return item
+    }
+
+    /// The sidebar's toggle, as the system's item is but drawn in the capsule it shares with the
+    /// items after it. It goes to the window's split view controller itself, whatever has the
+    /// keyboard, and up the responder chain only before the window has one.
+    private func sidebarToggleItem() -> NSToolbarItem {
+        let item = NSToolbarItem(itemIdentifier: .sidebarToggle)
+        item.label = String(localized: "Toggle Sidebar")
+        item.toolTip = item.label
+        item.target = window?.contentViewController as? NSSplitViewController
+        item.image = NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: item.label)
+        item.action = #selector(NSSplitViewController.toggleSidebar(_:))
+        item.isBordered = true
+        item.visibilityPriority = .high
         return item
     }
 
@@ -465,6 +482,7 @@ private extension NSToolbarItem.Identifier {
     static let leadingBalance = Self("center-balance-leading")
     static let trailingBalance = Self("center-balance-trailing")
     static let roomSpacer = Self("leading-room")
+    static let sidebarToggle = Self("sidebar-toggle")
 }
 
 private extension WindowToolbarItem {

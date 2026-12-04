@@ -8,7 +8,7 @@ extension AppCoordinator {
             ?? root.windowToolbar
         // Only while there is a Today menu for it to open.
         if let model = rootModel, model.todayActivity != nil, !sidebarCollapsed {
-            // Before the sidebar's toggle on every screen, while the sidebar is open.
+            // After the sidebar's toggle on every screen, while the sidebar is open.
             toolbar.sidebar = [WindowToolbarItem("activity", priority: .high) {
                 ActivityToolbarItem(viewModel: model) { [weak self, weak model] entry in self?.openActivityLink(entry, root: model) }
             }]

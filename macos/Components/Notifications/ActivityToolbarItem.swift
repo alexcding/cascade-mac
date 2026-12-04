@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The activity bell before the sidebar's toggle in the toolbar: badged while there is activity to
+/// The activity bell after the sidebar's toggle in the toolbar, in its capsule: badged while there is activity to
 /// read, the latest of it in its tooltip, and the Today menu dropping from it. Opening the menu reads
 /// that activity; activity that comes while it is open is read there, as it is listed.
 struct ActivityToolbarItem: View {
