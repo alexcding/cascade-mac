@@ -846,12 +846,12 @@ enum SidebarMetrics {
         }
     }
     /// The plate's shape, as the source list draws its selection: in from each side and rounded, but
-    /// a half point short of the row at top and bottom, so neighbouring plates (a selection and the
-    /// hover beside it) keep a point between them. Ours rather than the list's, so the hover plate can share it: a table draws no
+    /// a point short of the row at top and bottom, so neighbouring plates (a selection and the
+    /// hover beside it) keep two points between them. Ours rather than the list's, so the hover plate can share it: a table draws no
     /// selection for a row that is not selected.
     static let plateInset: CGFloat = 10
     static let plateRadius: CGFloat = 8
-    static let plateGap: CGFloat = 0.5
+    static let plateGap: CGFloat = 1
     private func fillPlate(_ color: NSColor) {
         color.setFill()
         NSBezierPath(roundedRect: bounds.insetBy(dx: Self.plateInset, dy: Self.plateGap), xRadius: Self.plateRadius, yRadius: Self.plateRadius).fill()
