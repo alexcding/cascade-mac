@@ -1056,3 +1056,34 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
     outline.selectRowIndexes([1], byExtendingSelection: false); check("select")
     #expect(shown > 0, "the list added its selection view at all")
 }
+
+/// New Task, Projects and Automation stay put: their list is as tall as its three rows and never
+/// scrolls, and the list under it takes the rest of the column and scrolls what does not fit.
+@MainActor @Test func theTopRowsStayPutWhileTheRestScrolls() throws {
+    let sessions = (0..<40).map { workspaceSession("s\($0)", created: "2026-\($0)") }
+    let entries = SidebarEntry.make(projects: [sidebarProject], sessions: sessions)
+    let top = Array(entries.prefix { SidebarView.fixedIDs.contains($0.id) })
+    #expect(top.map(\.id) == ["new-session", "overview", "automation"])
+    let host = NSHostingView(rootView: VStack(spacing: 0) {
+        CocoaSidebar(entries: top, selection: .overview, pinnedIDs: [], onSelect: { _ in }, onTogglePin: { _ in }, fixed: true)
+        CocoaSidebar(entries: Array(entries.dropFirst(top.count)), selection: .overview, pinnedIDs: [],
+                     onSelect: { _ in }, onTogglePin: { _ in })
+    })
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 260, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+    window.contentView = host
+    host.frame = window.contentLayoutRect
+    host.layoutSubtreeIfNeeded()
+    func scrolls(_ view: NSView) -> [NSScrollView] { (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrolls) }
+    let lists = scrolls(host).sorted { $0.convert($0.bounds, to: nil).maxY > $1.convert($1.bounds, to: nil).maxY }
+    try #require(lists.count == 2)
+    let (fixed, rest) = (lists[0], lists[1])
+    let fixedOutline = try #require(fixed.documentView as? NSOutlineView)
+    #expect(fixedOutline.numberOfRows == 3)
+    let rowsHeight = fixedOutline.rect(ofRow: 2).maxY
+    #expect(abs(fixed.frame.height - rowsHeight) <= 1, "the top list is its rows' height: \(fixed.frame.height) vs \(rowsHeight)")
+    #expect(!fixed.hasVerticalScroller && fixed.verticalScrollElasticity == .none)
+    #expect(abs(fixed.frame.height + rest.frame.height - host.frame.height) <= 1, "the rest takes the column")
+    let restOutline = try #require(rest.documentView as? NSOutlineView)
+    #expect(restOutline.frame.height > rest.frame.height, "the rest is taller than its room, so it scrolls")
+    #expect(restOutline.identifier?.rawValue == "workspace-sidebar" && fixedOutline.identifier?.rawValue == "workspace-sidebar-top")
+}

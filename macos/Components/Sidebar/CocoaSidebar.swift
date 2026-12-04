@@ -35,14 +35,18 @@ struct CocoaSidebar: NSViewRepresentable {
     var onRenameChat: (String, String) -> Void = { _, _ in }
     /// Called once the deletion was confirmed.
     var onDeleteChat: (String) -> Void = { _ in }
+    /// The rows that stay put at the top of the column (New Task, Projects, Automation): their list
+    /// does not scroll, and is as tall as its rows, so the list under it scrolls on its own.
+    var fixed = false
     static let dragType = NSPasteboard.PasteboardType("com.cascade.sidebar-row")
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
     func makeNSView(context: Context) -> NSScrollView {
         let outline = SidebarOutlineView()
-        outline.identifier = .init("workspace-sidebar")
-        outline.setAccessibilityIdentifier("workspace-sidebar")
+        let identifier = fixed ? "workspace-sidebar-top" : "workspace-sidebar"
+        outline.identifier = .init(identifier)
+        outline.setAccessibilityIdentifier(identifier)
         outline.setAccessibilityLabel(String(localized: "Workspace sidebar"))
         outline.outlineTableColumn = SidebarList.configure(outline)
         outline.floatsGroupRows = false
@@ -60,9 +64,23 @@ struct CocoaSidebar: NSViewRepresentable {
         outline.onClick = { [weak coordinator = context.coordinator] item in coordinator?.clicked(item) }
         outline.canDrag = { [weak coordinator = context.coordinator] item in coordinator?.canDrag(item) ?? false }
         let scroll = SidebarList.scrollView(outline)
+        if fixed {
+            scroll.hasVerticalScroller = false
+            scroll.verticalScrollElasticity = .none
+            scroll.contentInsets = NSEdgeInsets()
+        }
         context.coordinator.outline = outline
         context.coordinator.update(self)
         return scroll
+    }
+
+    /// The fixed list is exactly as tall as its rows; the other takes what it is offered.
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
+        guard fixed, let outline = context.coordinator.outline else { return nil }
+        outline.layoutSubtreeIfNeeded()
+        let rows = outline.numberOfRows
+        let height = rows > 0 ? outline.rect(ofRow: rows - 1).maxY : 0
+        return CGSize(width: proposal.width ?? outline.frame.width, height: ceil(height))
     }
 
     func updateNSView(_ nsView: NSScrollView, context: Context) {

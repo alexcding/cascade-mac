@@ -105,11 +105,13 @@ private actor RefreshTransport: BackendTransport {
     window.contentView = hosting
     defer { window.close() }
     hosting.layoutSubtreeIfNeeded()
-    func outline(in view: NSView) -> NSOutlineView? {
-        if let outline = view as? NSOutlineView { return outline }
-        return view.subviews.lazy.compactMap { outline(in: $0) }.first
+    func outlines(in view: NSView) -> [NSOutlineView] {
+        (view as? NSOutlineView).map { [$0] } ?? view.subviews.flatMap(outlines)
     }
-    let list = try #require(outline(in: hosting))
+    // New Task, Projects and Automation in the list that stays put, the rest in the one that scrolls.
+    let lists = outlines(in: hosting)
+    let list = try #require(lists.first { $0.identifier?.rawValue == "workspace-sidebar-top" })
+    let rest = try #require(lists.first { $0.identifier?.rawValue == "workspace-sidebar" })
     // No await or run-loop turn: inspect and render the first layout, before the
     // scheduled sidebar load or backend startup can supply any rows.
     if let bitmap = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) {
@@ -122,8 +124,9 @@ private actor RefreshTransport: BackendTransport {
     }
     #expect(initial.map(\.id) == ["new-session", "overview", "automation", "label:projects"])
     #expect(model.root.entries == initial)
-    #expect(list.numberOfRows == 4)
+    #expect(list.numberOfRows == 3 && rest.numberOfRows == 1)
     #expect((list.item(atRow: 0) as? CocoaSidebar.Node)?.entry.id == "new-session")
+    #expect((rest.item(atRow: 0) as? CocoaSidebar.Node)?.entry.id == "label:projects")
 }
 
 @MainActor @Test func snapshotEventsBatchWithoutReloadingInventoryAndLegacyEventsStillReload() async throws {

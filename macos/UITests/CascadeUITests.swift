@@ -24,7 +24,7 @@ final class CascadeUITests: XCTestCase {
         let saved = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: app.buttons["● Editable.swift"])
         wait(for: [saved], timeout: 6)
         editor.click(); app.typeText(" // unsaved")
-        app.outlines["workspace-sidebar"].descendants(matching: .any)["overview"].firstMatch.click()
+        app.outlines["workspace-sidebar-top"].descendants(matching: .any)["overview"].firstMatch.click()
         row.click()
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         XCTAssertEqual(editor.value as? String, "let saved = true // unsaved")
@@ -711,7 +711,7 @@ final class CascadeUITests: XCTestCase {
         XCTAssertTrue(pid.waitForExistence(timeout: 15), app.debugDescription)
         let original = try XCTUnwrap(pid.value as? String)
         XCTAssertTrue(original.hasPrefix("PID "))
-        app.outlines["workspace-sidebar"].descendants(matching: .any)["overview"].firstMatch.click()
+        app.outlines["workspace-sidebar-top"].descendants(matching: .any)["overview"].firstMatch.click()
         row.click()
         XCTAssertTrue(pid.waitForExistence(timeout: 5))
         XCTAssertEqual(pid.value as? String, original)
@@ -769,7 +769,7 @@ final class CascadeUITests: XCTestCase {
 
         // Use XCTAssert and related functions to verify your tests produce the correct results.
         XCTAssertTrue(app.outlines["workspace-sidebar"].waitForExistence(timeout: 5))
-        app.outlines["workspace-sidebar"].descendants(matching: .any)["overview"].firstMatch.click()
+        app.outlines["workspace-sidebar-top"].descendants(matching: .any)["overview"].firstMatch.click()
         XCTAssertTrue(app.descendants(matching: .any)["native-dashboard"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Reconnect"].waitForExistence(timeout: 15))
     }

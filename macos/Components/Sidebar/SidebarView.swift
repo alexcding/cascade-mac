@@ -3,13 +3,21 @@ import SwiftUI
 
 // The chrome around the outline: a footer, below a divider, that is the Settings button. The activity capsule is in
 // the toolbar after the sidebar's toggle, in its capsule, as a bell (`ActivityToolbarItem`). New Project is File → New Project
-// and New Task's project picker. The outline itself starts at the top of the column.
+// and New Task's project picker. The outline starts at the top of the column: New Task, Projects and
+// Automation in a list of their own that stays put, and everything after them in one that scrolls.
 struct SidebarView: View {
     let viewModel: RootViewModel
 
+    /// The rows that stay at the top while the rest scrolls.
+    static let fixedIDs: Set<String> = ["new-session", "overview", "automation"]
+
     var body: some View {
+        let entries = viewModel.entries
+        let top = Array(entries.prefix { Self.fixedIDs.contains($0.id) })
         VStack(spacing: 0) {
-            CocoaSidebar(entries: viewModel.entries, selection: viewModel.sidebarSelection,
+            CocoaSidebar(entries: top, selection: viewModel.sidebarSelection, pinnedIDs: [],
+                         onSelect: viewModel.select, onTogglePin: { _ in }, fixed: true)
+            CocoaSidebar(entries: Array(entries.dropFirst(top.count)), selection: viewModel.sidebarSelection,
                          pinnedIDs: viewModel.pinnedIDs, forkableIDs: viewModel.forkableIDs, sessionShortcuts: viewModel.sessionShortcuts,
                          onSelect: viewModel.select, onTogglePin: viewModel.togglePin,
                          onNewTask: viewModel.newTask(in:),
