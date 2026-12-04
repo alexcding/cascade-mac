@@ -1,20 +1,9 @@
 import SwiftUI
 
-/// The Dashboard's own colours: the text steps, the priority ramp and the status pills the app palette
-/// does not carry. Bars and usage take the menu bar tray's colours, so the two read alike.
-enum DashboardPalette {
-    static let ink2 = ThemeColor(light: 0x52514E, dark: 0xC3C2B7).color
-    static let ink3 = ThemeColor(light: 0x6E6D68, dark: 0x9B9A90).color
-    static let hairline = ThemeColor(light: 0xE6E5E0, dark: 0x2C2C2A).color
-    static let link = ThemeColor(light: 0x1C5CAB, dark: 0x86B6EF).color
-    static let criticalText = ThemeColor(light: 0xB02A2A, dark: 0xF08A8A).color
-    static let buttonBorder = ThemeColor(light: 0xDDDCD6, dark: 0x383835).color
-    /// What waits on the user: Needs you's amber, washed for a box behind it, and its outline.
-    static let attention = ThemeColor(light: 0xFDF8EC, dark: 0x2A2310).color
-    static let attentionRule = ThemeColor(light: 0xEAD7A6, dark: 0x4A3A14).color
-    /// Needs you's words on the page or its box, clearing 4.5:1 in both appearances.
-    static let attentionText = ThemeColor(light: 0x8A5A00, dark: 0xF5C45C).color
-
+/// The Projects page's own colours: the priority ramp, the stage chips and the status pills, built
+/// on its own types. The text steps and rules every page shares are the theme's (`Theme.ink2`…).
+/// Bars and usage take the menu bar tray's colours, so the two read alike.
+enum ProjectsHomePalette {
     /// A stage's chip: its words on a soft fill of its colour, clearing 4.5:1 in both appearances,
     /// in the ticket status pills' fills.
     static func stageChip(_ stage: DashboardSessionStage) -> (text: Color, fill: Color) {
@@ -22,7 +11,7 @@ enum DashboardPalette {
         case .needsYou: (ThemeColor(light: 0x6A4200, dark: 0xF5C45C).color, ThemeColor(light: 0xFCF0D6, dark: 0x382C14).color)
         case .working: (ThemeColor(light: 0x135E3C, dark: 0x6FD49C).color, ThemeColor(light: 0xDEF3E8, dark: 0x15302A).color)
         case .inReview: (ThemeColor(light: 0x1C4F8F, dark: 0x9EC5F4).color, ThemeColor(light: 0xE6F0FC, dark: 0x1B2B42).color)
-        case .idle: (ink2, ThemeColor(light: 0xEEEDE8, dark: 0x2A2A28).color)
+        case .idle: (Theme.ink2, ThemeColor(light: 0xEEEDE8, dark: 0x2A2A28).color)
         }
     }
 
@@ -65,7 +54,7 @@ struct DashboardSectionHeader: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Text(title).font(.system(size: 17, weight: .semibold)).tracking(-0.3)
-            Text(detail).font(.system(size: 12.5)).foregroundStyle(DashboardPalette.ink3).lineLimit(1)
+            Text(detail).font(.system(size: 12.5)).foregroundStyle(Theme.ink3).lineLimit(1)
             Spacer(minLength: 12)
             if let refresh {
                 DashboardRefreshButton(name: title, id: id, busy: busy, action: refresh)
@@ -90,11 +79,11 @@ struct DashboardRefreshButton: View {
                 .overlay { if busy { ProgressView().controlSize(.small).scaleEffect(0.6) } }
                 .frame(width: 26, height: 26)
                 .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(DashboardPalette.buttonBorder, lineWidth: 1))
+                    .strokeBorder(Theme.buttonBorder, lineWidth: 1))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(DashboardPalette.ink2)
+        .foregroundStyle(Theme.ink2)
         .disabled(busy)
         .accessibilityLabel("Refresh \(name)")
         .accessibilityIdentifier("dashboard-refresh-\(id)")
@@ -135,7 +124,7 @@ struct TicketPriorityMark: View {
     let level: TicketPriority
     var body: some View {
         Image(systemName: level.symbol).font(.system(size: 10, weight: .bold))
-            .foregroundStyle(DashboardPalette.priority(level)).frame(width: 14)
+            .foregroundStyle(ProjectsHomePalette.priority(level)).frame(width: 14)
             .help("\(level.title) priority").accessibilityLabel("\(level.title) priority")
     }
 }
@@ -145,7 +134,7 @@ struct TicketStatusPill: View {
     let row: DashboardTicketRow
     var body: some View {
         if !row.status.isEmpty {
-            let colors = DashboardPalette.pill(row.stage)
+            let colors = ProjectsHomePalette.pill(row.stage)
             Text(row.status).font(.system(size: 11, weight: .semibold)).foregroundStyle(colors.text)
                 .lineLimit(1).fixedSize()
                 .padding(.horizontal, 7).frame(height: 20)

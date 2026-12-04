@@ -91,14 +91,15 @@ import Observation
     }
     /// The table's rows in sections, one per category: the scheduled ones first, then the event
     /// ones by what sets them off, in the catalogue's order of its trigger groups. A new pipeline
-    /// not saved yet sits last in its category's section on every tab, so it never drops out of
-    /// sight before it is saved, but only while the search matches it.
+    /// not saved yet sits last in its category's section, under the tab its mode belongs to, while
+    /// the search matches it. A pipeline whose mode changes takes the tab with it (`follow`), so
+    /// none drops out of sight.
     var sections: [AutomationSection] {
         var rows: [String: [AutomationSection.Row]] = [:]
         for automation in shownAutomations {
             rows[sectionKey(of: automation), default: []].append(.init(key: automation.id, automation: automation, isNew: false))
         }
-        for item in newDrafts where matchesQuery(item.draft) {
+        for item in newDrafts where stateFilter.admits(item.draft.mode) && matchesQuery(item.draft) {
             rows[sectionKey(of: item.draft), default: []].append(.init(key: item.key, automation: item.draft, isNew: true))
         }
         return sectionOrder(Array(rows.keys)).compactMap { key in
@@ -295,6 +296,7 @@ import Observation
             if automation.schedule.cli.isEmpty { automation.schedule.cli = SessionAgent.primary.rawValue }
         }
         setAside()
+        follow(automation.mode)
         let key = Self.newKey()
         newKeys.append(key)
         open(automation, baseline: nil, key: key)
@@ -446,6 +448,7 @@ import Observation
             if let index = automations.firstIndex(where: { $0.id == stored.id }) { automations[index] = stored }
             else { automations.append(stored) }
             if let key, key.hasPrefix("new:") { newKeys.removeAll { $0 == key } }
+            follow(stored.mode)
             if openKey == key {
                 // Typing that went on while the save was out is kept, on top of the saved copy.
                 if draft == sent { draft = stored } else { draft?.id = stored.id }
@@ -464,7 +467,14 @@ import Observation
     func setMode(_ mode: Automation.Mode) async {
         guard !retired, draft != nil, draft?.mode != mode else { return }
         draft?.mode = mode
+        follow(mode)
         if !isNew, !dirtyBeyondMode { await save() }
+    }
+
+    /// Move the table to a tab that shows a pipeline in this mode, if the one shown does not: a
+    /// pipeline switched or saved never vanishes from the list it was in.
+    private func follow(_ mode: Automation.Mode) {
+        if !stateFilter.admits(mode) { stateFilter = mode == .live ? .enabled : .off }
     }
 
     private var dirtyBeyondMode: Bool {
@@ -506,6 +516,7 @@ import Observation
             guard !retired, generation == token else { return }
             if let index = automations.firstIndex(where: { $0.id == stored.id }) { automations[index] = stored }
             unsaved[id]?.mode = stored.mode
+            follow(stored.mode)
             onAction(.saved(stored))
         } catch {
             if !retired, generation == token { self.error = error.localizedDescription }
@@ -634,7 +645,7 @@ enum AutomationStateFilter: String, CaseIterable, Hashable, Sendable {
     case enabled, off, all
     var title: String {
         switch self {
-        case .enabled: String(localized: "Enabled")
+        case .enabled: String(localized: "On")
         case .off: String(localized: "Off")
         case .all: String(localized: "All")
         }

@@ -17,7 +17,7 @@ enum DashboardSessionLayout: String, CaseIterable, Identifiable {
 /// `SessionCorner.box` and anything inside one at `SessionCorner.card`. Everything shown is what the
 /// app already holds (`DashboardSession`); a click on a session shows it.
 struct DashboardSessionsSection: View {
-    let model: DashboardViewModel
+    let model: ProjectsHomeViewModel
     /// Wide enough for the board's columns in one row; narrower, they pair up.
     let wide: Bool
     @AppStorage("dashboard.sessions.layout") private var layout = DashboardSessionLayout.list
@@ -45,7 +45,7 @@ struct DashboardSessionsSection: View {
             // An empty board is four empty columns: one line says it instead.
             case .board where lanes.contains { !$0.rows.isEmpty }: board(lanes)
             case .board:
-                Text("No sessions yet").font(Theme.Typography.emptyHint).foregroundStyle(DashboardPalette.ink3)
+                Text("No sessions yet").font(Theme.Typography.emptyHint).foregroundStyle(Theme.ink3)
                     .frame(maxWidth: .infinity).padding(.vertical, 24)
             }
         }
@@ -61,14 +61,14 @@ struct DashboardSessionsSection: View {
                     HStack(spacing: 7) {
                         DashboardStageChip(stage: column.stage)
                         Spacer(minLength: 4)
-                        Text(column.rows.count, format: .number).font(.system(size: 12).monospacedDigit()).foregroundStyle(DashboardPalette.ink3)
+                        Text(column.rows.count, format: .number).font(.system(size: 12).monospacedDigit()).foregroundStyle(Theme.ink3)
                     }
                     .padding(.horizontal, 2).padding(.top, 2).padding(.bottom, 4)
                     if column.rows.isEmpty {
-                        Text("No sessions").font(.system(size: 12)).foregroundStyle(DashboardPalette.ink3)
+                        Text("No sessions").font(.system(size: 12)).foregroundStyle(Theme.ink3)
                             .frame(maxWidth: .infinity, minHeight: 56)
                             .overlay(RoundedRectangle(cornerRadius: SessionCorner.card, style: .continuous)
-                                .strokeBorder(DashboardPalette.hairline, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+                                .strokeBorder(Theme.hairline, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
                     }
                     ForEach(column.rows) { row in
                         DashboardSessionCard(row: row, lane: lanes.first { $0.id == row.session.projectID }) {
@@ -120,7 +120,7 @@ private struct DashboardNeedsYouBox: View {
                 Text(rows.count, format: .number).monospacedDigit()
             }
             .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(DashboardPalette.attentionText)
+            .foregroundStyle(Theme.attentionText)
             .padding(.horizontal, 6).frame(height: 26)
             ForEach(rows) { row in
                 DashboardNeedsYouRow(row: row, project: lanes.first { $0.id == row.session.projectID }?.summary.name) {
@@ -129,8 +129,8 @@ private struct DashboardNeedsYouBox: View {
             }
         }
         .padding(8)
-        .background(DashboardPalette.attention, in: RoundedRectangle(cornerRadius: SessionCorner.box, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: SessionCorner.box, style: .continuous).strokeBorder(DashboardPalette.attentionRule))
+        .background(Theme.attention, in: RoundedRectangle(cornerRadius: SessionCorner.box, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: SessionCorner.box, style: .continuous).strokeBorder(Theme.attentionRule))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dashboard-needs-you")
     }
@@ -149,17 +149,17 @@ private struct DashboardNeedsYouRow: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(row.session.title).font(.system(size: 13, weight: .medium))
                     Text([project ?? "", row.detail].filter { !$0.isEmpty }.joined(separator: " · "))
-                        .font(.system(size: 12)).foregroundStyle(DashboardPalette.ink3)
+                        .font(.system(size: 12)).foregroundStyle(Theme.ink3)
                 }
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 DashboardSessionTiming(row: row).fixedSize()
-                Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(DashboardPalette.ink3)
+                Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.ink3)
             }
             .padding(.horizontal, 12).padding(.vertical, 9)
             .background(hovering ? Theme.surfaceHover : Theme.paneBackground,
                         in: RoundedRectangle(cornerRadius: SessionCorner.card, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: SessionCorner.card, style: .continuous).strokeBorder(DashboardPalette.attentionRule))
+            .overlay(RoundedRectangle(cornerRadius: SessionCorner.card, style: .continuous).strokeBorder(Theme.attentionRule))
             .contentShape(RoundedRectangle(cornerRadius: SessionCorner.card, style: .continuous))
         }
         .buttonStyle(.plain)
@@ -173,7 +173,7 @@ private struct DashboardNeedsYouRow: View {
 /// titles on the tinted strip and its sessions as ruled rows, in a lightly filled box.
 private struct DashboardSessionList: View {
     let lanes: [DashboardSessionLane]
-    let model: DashboardViewModel
+    let model: ProjectsHomeViewModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -197,7 +197,7 @@ private struct DashboardSessionList: View {
             Button { model.openProject(summary.id) } label: {
                 HStack(alignment: .center, spacing: 8) {
                     ProjectSymbol(symbol: lane.symbol, size: 14)
-                        .foregroundStyle(DashboardPalette.ink3).accessibilityHidden(true)
+                        .foregroundStyle(Theme.ink3).accessibilityHidden(true)
                     Text(summary.name).font(.system(size: 14, weight: .medium))
                 }
                 .lineLimit(1)
@@ -214,11 +214,11 @@ private struct DashboardSessionList: View {
                         Text("^[\(lane.rows.count) session](inflect: true)")
                     }
                 }
-                .font(.system(size: 12).monospacedDigit()).foregroundStyle(DashboardPalette.ink3)
+                .font(.system(size: 12).monospacedDigit()).foregroundStyle(Theme.ink3)
             }
             Spacer(minLength: 12)
             if let error = summary.syncError {
-                Text("Sync failed").font(.system(size: 12)).foregroundStyle(DashboardPalette.criticalText).help(error)
+                Text("Sync failed").font(.system(size: 12)).foregroundStyle(Theme.criticalText).help(error)
             }
         }
         .padding(.horizontal, 2)
@@ -227,32 +227,32 @@ private struct DashboardSessionList: View {
     private func table(_ lane: DashboardSessionLane) -> some View {
         VStack(spacing: 0) {
             if lane.rows.isEmpty {
-                Text("No sessions yet").font(Theme.Typography.emptyHint).foregroundStyle(DashboardPalette.ink3)
+                Text("No sessions yet").font(Theme.Typography.emptyHint).foregroundStyle(Theme.ink3)
                     .frame(maxWidth: .infinity).padding(.vertical, 24)
             } else {
                 headings
                 ForEach(lane.rows) { row in
-                    Divider().overlay(DashboardPalette.hairline)
+                    Divider().overlay(Theme.hairline)
                     DashboardSessionRowView(row: row) { model.openSession(row.id) }
                 }
             }
             if !lane.chats.isEmpty {
-                Divider().overlay(DashboardPalette.hairline)
+                Divider().overlay(Theme.hairline)
                 Text("Chats").textCase(.uppercase)
-                    .font(.system(size: 10.5, weight: .medium)).tracking(0.5).foregroundStyle(DashboardPalette.ink3)
+                    .font(.system(size: 10.5, weight: .medium)).tracking(0.5).foregroundStyle(Theme.ink3)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, SessionColumn.inset).frame(height: 36)
                     .background(Color.primary.opacity(0.025))
                     .accessibilityHidden(true)
                 ForEach(lane.chats) { chat in
-                    Divider().overlay(DashboardPalette.hairline)
+                    Divider().overlay(Theme.hairline)
                     DashboardChatRowView(chat: chat) { model.openChat(chat.id) }
                 }
             }
         }
         .background(Color.primary.opacity(0.015), in: RoundedRectangle(cornerRadius: SessionCorner.box, style: .continuous))
         .clipShape(RoundedRectangle(cornerRadius: SessionCorner.box, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: SessionCorner.box, style: .continuous).strokeBorder(DashboardPalette.hairline, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: SessionCorner.box, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
     }
 
     /// The column titles, as Automation's table sets them, laid out as the rows are.
@@ -272,7 +272,7 @@ private struct DashboardSessionList: View {
     private func heading(_ text: LocalizedStringKey) -> some View {
         Text(text).textCase(.uppercase)
             .font(.system(size: 10.5, weight: .medium)).tracking(0.5)
-            .foregroundStyle(DashboardPalette.ink3).lineLimit(1)
+            .foregroundStyle(Theme.ink3).lineLimit(1)
     }
 }
 
@@ -282,7 +282,7 @@ private struct DashboardStageChip: View {
     let stage: DashboardSessionStage
     var title: String?
     var body: some View {
-        DashboardTag(text: title ?? stage.title, tint: DashboardPalette.stageChip(stage))
+        DashboardTag(text: title ?? stage.title, tint: ProjectsHomePalette.stageChip(stage))
     }
 }
 
@@ -301,7 +301,7 @@ private struct DashboardSessionRowView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(row.session.title).font(.system(size: 13, weight: .medium))
                     if !row.detail.isEmpty {
-                        Text(row.detail).font(.system(size: 12)).foregroundStyle(DashboardPalette.ink3)
+                        Text(row.detail).font(.system(size: 12)).foregroundStyle(Theme.ink3)
                     }
                 }
                 .lineLimit(1).truncationMode(.tail)
@@ -346,7 +346,7 @@ private struct DashboardChatRowView: View {
                 DashboardStageChip(stage: chat.stage, title: chat.stateLabel)
                     .frame(width: SessionColumn.status, alignment: .leading)
                 HStack(spacing: 6) {
-                    Image(systemName: "bubble.left").font(.system(size: 11)).foregroundStyle(DashboardPalette.ink3)
+                    Image(systemName: "bubble.left").font(.system(size: 11)).foregroundStyle(Theme.ink3)
                     Text(chat.title).font(.system(size: 13, weight: .medium))
                 }
                 .lineLimit(1).truncationMode(.tail)
@@ -381,16 +381,16 @@ private struct DashboardSessionCard: View {
                     if let lane { Text(lane.summary.name) }
                     if let ticket = row.session.ticket, !ticket.isEmpty { Text("· \(ticket)") }
                 }
-                .font(.system(size: 11.5)).foregroundStyle(DashboardPalette.ink3).lineLimit(1)
+                .font(.system(size: 11.5)).foregroundStyle(Theme.ink3).lineLimit(1)
                 Text(row.session.title).font(.system(size: 13, weight: .medium)).lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if waiting {
                     Text("Waiting for your answer").font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(DashboardPalette.attentionText)
+                        .foregroundStyle(Theme.attentionText)
                 } else {
                     let parts = row.activityParts
                     Text("\(parts.lead) \(parts.rest)").font(.system(size: 12))
-                        .foregroundStyle(DashboardPalette.ink2).lineLimit(1).truncationMode(.middle)
+                        .foregroundStyle(Theme.ink2).lineLimit(1).truncationMode(.middle)
                 }
                 // Wraps rather than cuts off: a narrow card puts the run time on a line of its own.
                 FlowRow(spacing: 12, lineSpacing: 4) {
@@ -400,7 +400,7 @@ private struct DashboardSessionCard: View {
                             DashboardChecksIcon(checks: pr.checks)
                             Text(pr.number).monospacedDigit()
                         }
-                        .font(.system(size: 11.5)).foregroundStyle(DashboardPalette.ink3).fixedSize()
+                        .font(.system(size: 11.5)).foregroundStyle(Theme.ink3).fixedSize()
                     }
                     DashboardSessionTiming(row: row).fixedSize()
                 }
@@ -409,7 +409,7 @@ private struct DashboardSessionCard: View {
             .padding(12)
             .background(hovering ? Theme.surfaceHover : Theme.paneBackground,
                         in: RoundedRectangle(cornerRadius: SessionCorner.card, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: SessionCorner.card, style: .continuous).strokeBorder(DashboardPalette.hairline))
+            .overlay(RoundedRectangle(cornerRadius: SessionCorner.card, style: .continuous).strokeBorder(Theme.hairline))
             .contentShape(RoundedRectangle(cornerRadius: SessionCorner.card, style: .continuous))
         }
         .buttonStyle(.plain)
@@ -426,7 +426,7 @@ private struct DashboardSessionTiming: View {
         TimelineView(.periodic(from: .now, by: row.ticksBySecond ? 5 : 60)) { context in
             let text = row.timing(now: context.date)
             if !text.isEmpty {
-                Text(text).font(.system(size: 12).monospacedDigit()).foregroundStyle(DashboardPalette.ink3).lineLimit(1)
+                Text(text).font(.system(size: 12).monospacedDigit()).foregroundStyle(Theme.ink3).lineLimit(1)
             }
         }
     }
@@ -439,7 +439,7 @@ private struct DashboardSessionAgent: View {
         HStack(spacing: 5) {
             if let cli { AgentMark(key: cli, size: 12) }
             Text(cli.flatMap { AgentDrivers.of($0)?.shortName } ?? String(localized: "Agent"))
-                .font(.system(size: 12)).foregroundStyle(DashboardPalette.ink2).lineLimit(1)
+                .font(.system(size: 12)).foregroundStyle(Theme.ink2).lineLimit(1)
         }
     }
 }
@@ -450,7 +450,7 @@ private struct DashboardChecksIcon: View {
     var body: some View {
         Image(systemName: symbol)
             .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(checks == .failing ? DashboardPalette.criticalText : DashboardPalette.ink3)
+            .foregroundStyle(checks == .failing ? Theme.criticalText : Theme.ink3)
             .help(checks.sessionLabel)
             .accessibilityLabel(checks.sessionLabel)
     }
@@ -473,11 +473,11 @@ private struct DashboardSessionPR: View {
             HStack(spacing: 6) {
                 DashboardChecksIcon(checks: pr.checks)
                 Text(pr.number).font(.system(size: 12.5)).monospacedDigit()
-                Text(pr.reviewLabel ?? String(localized: "Open")).font(.system(size: 12)).foregroundStyle(DashboardPalette.ink3)
+                Text(pr.reviewLabel ?? String(localized: "Open")).font(.system(size: 12)).foregroundStyle(Theme.ink3)
             }
             .lineLimit(1)
         } else {
-            Text("No pull request").font(.system(size: 12)).foregroundStyle(DashboardPalette.ink3.opacity(0.75))
+            Text("No pull request").font(.system(size: 12)).foregroundStyle(Theme.ink3.opacity(0.75))
         }
     }
 }

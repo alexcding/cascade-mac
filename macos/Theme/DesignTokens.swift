@@ -57,6 +57,18 @@ struct ThemePalette: Sendable {
     /// under the pick, its accent, its star, and its shadow.
     let chatPanel, chatPanelText, chatPanelMuted, chatPanelBorder, chatPanelHover, chatPanelSelected: ThemeColor
     let chatPanelAccent, chatPanelStar, chatPanelShadow: ThemeColor
+    /// The pages' text steps under the primary ink: secondary words, then quieter labels and hints.
+    let ink2, ink3: ThemeColor
+    /// A page's rules and card outlines, and a plain button's outline.
+    let hairline, buttonBorder: ThemeColor
+    /// A link in page text, and words that report something broken.
+    let link, criticalText: ThemeColor
+    /// What waits on the user: its amber washed for a box behind it, the box's outline, and its
+    /// words on the page or in the box, clearing 4.5:1 in both appearances.
+    let attention, attentionRule, attentionText: ThemeColor
+    /// The shadow under the chosen tab in a page's tab pill, which lifts it out of the pill as the
+    /// system's segmented control's thumb is.
+    let segmentThumbShadow: ThemeColor
 }
 
 extension ThemePalette {
@@ -94,7 +106,17 @@ extension ThemePalette {
         chatPanelSelected: .init(light: 0x0D0D0D, dark: 0xFCFCFC, lightAlpha: 0.04, darkAlpha: 0.008),
         chatPanelAccent: .init(light: 0x0169CC, dark: 0x3386D6),
         chatPanelStar: .init(light: 0xFBBF24, dark: 0xFBBF24),
-        chatPanelShadow: .init(light: 0x0D0D0D, dark: 0x000000, lightAlpha: 0.07, darkAlpha: 0.30)
+        chatPanelShadow: .init(light: 0x0D0D0D, dark: 0x000000, lightAlpha: 0.07, darkAlpha: 0.30),
+        ink2: .init(light: 0x52514E, dark: 0xC3C2B7),
+        ink3: .init(light: 0x6E6D68, dark: 0x9B9A90),
+        hairline: .init(light: 0xE6E5E0, dark: 0x2C2C2A),
+        buttonBorder: .init(light: 0xDDDCD6, dark: 0x383835),
+        link: .init(light: 0x1C5CAB, dark: 0x86B6EF),
+        criticalText: .init(light: 0xB02A2A, dark: 0xF08A8A),
+        attention: .init(light: 0xFDF8EC, dark: 0x2A2310),
+        attentionRule: .init(light: 0xEAD7A6, dark: 0x4A3A14),
+        attentionText: .init(light: 0x8A5A00, dark: 0xF5C45C),
+        segmentThumbShadow: .init(light: 0x000000, dark: 0x000000, lightAlpha: 0.14, darkAlpha: 0.45)
     )
 }
 
@@ -127,6 +149,16 @@ enum Theme {
     static var chatPanelAccent: Color { palette.chatPanelAccent.color }
     static var chatPanelStar: Color { palette.chatPanelStar.color }
     static var chatPanelShadow: Color { palette.chatPanelShadow.color }
+    static var ink2: Color { palette.ink2.color }
+    static var ink3: Color { palette.ink3.color }
+    static var hairline: Color { palette.hairline.color }
+    static var buttonBorder: Color { palette.buttonBorder.color }
+    static var link: Color { palette.link.color }
+    static var criticalText: Color { palette.criticalText.color }
+    static var attention: Color { palette.attention.color }
+    static var attentionRule: Color { palette.attentionRule.color }
+    static var attentionText: Color { palette.attentionText.color }
+    static var segmentThumbShadow: Color { palette.segmentThumbShadow.color }
 
     enum Typography {
         /// 11.5 — `.hook-pill`.

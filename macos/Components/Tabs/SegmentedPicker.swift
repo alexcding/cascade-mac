@@ -39,6 +39,66 @@ struct SegmentedPicker<Option: Hashable & Identifiable>: View {
     }
 }
 
+/// A page's tabs in one grey pill, the chosen one a raised thumb, as the system's segmented
+/// control draws it, sliding to the next choice; `trailing` sits at the row's far end, outside
+/// the pill. `id` is the row's accessibility id and prefixes each tab's, as `<id>-<value id>`.
+struct PillTabs<Value: Hashable & Identifiable, Trailing: View>: View {
+    let values: [Value]
+    let selection: Value
+    let title: (Value) -> String
+    let id: String
+    let select: (Value) -> Void
+    /// What sits at the row's far end: controls that apply to every tab.
+    @ViewBuilder var trailing: Trailing
+    @Namespace private var slide
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 0) {
+                ForEach(values) { value in
+                    let selected = value == selection
+                    Button {
+                        withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) { select(value) }
+                    } label: {
+                        Text(title(value))
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(selected ? AnyShapeStyle(.primary) : AnyShapeStyle(Theme.ink2))
+                            .padding(.horizontal, 12)
+                            .frame(maxHeight: .infinity)
+                            .background {
+                                if selected {
+                                    Capsule()
+                                        .fill(Theme.segmentSelected)
+                                        .shadow(color: Theme.segmentThumbShadow, radius: 1, y: 1)
+                                        .pixelOutline(Capsule())
+                                        .matchedGeometryEffect(id: "pill", in: slide)
+                                }
+                            }
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("\(id)-\(value.id)")
+                    .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
+                }
+            }
+            .modifier(SegmentPill())
+            .fixedSize()
+            Spacer(minLength: 0)
+            trailing
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(id)
+    }
+}
+
+extension PillTabs where Trailing == EmptyView {
+    init(values: [Value], selection: Value, title: @escaping (Value) -> String, id: String,
+         select: @escaping (Value) -> Void) {
+        self.init(values: values, selection: selection, title: title, id: id, select: select) { EmptyView() }
+    }
+}
+
 /// Buttons that go together, beside a segmented pill: one capsule as tall as the pill, on the
 /// pane's own colour with an outline round it and a divider between them — the run controls'
 /// shape, without glass. A grey fill read as disabled. The outline is one display pixel, as the

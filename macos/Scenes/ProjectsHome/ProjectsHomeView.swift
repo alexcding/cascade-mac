@@ -1,12 +1,12 @@
 import Foundation
 import SwiftUI
 
-/// Projects' home. An underline tab bar at the top of the page picks what the page lists: Overview,
+/// Projects' home. A tab bar (`PillTabs`) at the top of the page picks what the page lists: Overview,
 /// the totals across every project and a table with one row per project, whose name opens that
 /// project's page; Pull Requests, every pull request a section per project; Tickets, every ticket;
 /// Board, the picked project's Jira sprint board.
-struct DashboardView: View {
-    @Bindable var model: DashboardViewModel
+struct ProjectsHomeView: View {
+    @Bindable var model: ProjectsHomeViewModel
     let shell: ShellStore
     /// Below this width the totals pair up.
     private static let splitWidth: CGFloat = 900
@@ -55,8 +55,8 @@ struct DashboardView: View {
 
     /// The tabs, and at their end the project every tab narrows to.
     private var tabBar: some View {
-        DashboardUnderlineTabs(values: model.tabs, selection: model.tab,
-                               title: \.title, id: "dashboard-tabs") { model.selectTab($0) } trailing: {
+        PillTabs(values: model.tabs, selection: model.tab,
+                 title: \.title, id: "dashboard-tabs") { model.selectTab($0) } trailing: {
             DashboardProjectTag(projects: model.prs.projects, selection: model.project,
                                 id: "dashboard-project") { model.selectProject($0) }
                 .disabled(model.prs.projects.isEmpty)
@@ -74,7 +74,7 @@ struct DashboardView: View {
                 BoardFilters(board: board)
                 Spacer(minLength: 12)
                 if let sprint = board.sprintTitle {
-                    Text(sprint).font(.system(size: 12)).foregroundStyle(DashboardPalette.ink3).lineLimit(1)
+                    Text(sprint).font(.system(size: 12)).foregroundStyle(Theme.ink3).lineLimit(1)
                 }
                 DashboardRefreshButton(name: String(localized: "Sprint board"), id: "board", busy: board.loading, action: board.reload)
             }
@@ -88,7 +88,7 @@ struct DashboardView: View {
                 Text(model.projectShowsBoard ? String(localized: "Connect to load the board.")
                      : model.project != nil ? String(localized: "This project has no sprint board. Turn on Show board in its Settings.")
                      : String(localized: "Pick a project to see its sprint board."))
-                    .font(.system(size: 13)).foregroundStyle(DashboardPalette.ink3)
+                    .font(.system(size: 13)).foregroundStyle(Theme.ink3)
                 if !model.projectShowsBoard {
                     FlowRow(spacing: 4, lineSpacing: 6) {
                         ForEach(projects) { project in
@@ -123,7 +123,7 @@ struct DashboardView: View {
             }
             HStack(spacing: 10) {
                 TimelineView(.periodic(from: .now, by: 60)) { _ in
-                    Text(updatedLabel).font(.system(size: 12)).foregroundStyle(DashboardPalette.ink3)
+                    Text(updatedLabel).font(.system(size: 12)).foregroundStyle(Theme.ink3)
                 }
                 DashboardRefreshButton(name: String(localized: "Pull requests"), id: "prs",
                                        busy: prs.loading || prs.syncing, action: { prs.sync() })
@@ -181,15 +181,15 @@ struct DashboardView: View {
         let rows = stride(from: 0, to: cells.count, by: perRow).map { Array(cells[$0 ..< min($0 + perRow, cells.count)]) }
         return VStack(spacing: 0) {
             ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
-                if index > 0 { DashboardPalette.hairline.frame(height: 1) }
+                if index > 0 { Theme.hairline.frame(height: 1) }
                 HStack(spacing: 0) {
                     ForEach(Array(row.enumerated()), id: \.element.id) { index, cell in
-                        if index > 0 { DashboardPalette.hairline.frame(width: 1) }
+                        if index > 0 { Theme.hairline.frame(width: 1) }
                         cell
                     }
                     // A short last row keeps its cells the width of the ones above.
                     ForEach(row.count ..< perRow, id: \.self) { _ in
-                        DashboardPalette.hairline.frame(width: 1)
+                        Theme.hairline.frame(width: 1)
                         Color.clear.frame(maxWidth: .infinity)
                     }
                 }
@@ -199,7 +199,7 @@ struct DashboardView: View {
         // Automation's table: a lightly filled box with a hairline edge.
         .background(Color.primary.opacity(0.015), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(DashboardPalette.hairline, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
     }
 
     // MARK: Pull requests
@@ -221,14 +221,14 @@ struct DashboardView: View {
 
     private var noProjects: some View {
         VStack(spacing: 5) {
-            Image(systemName: "folder").imageScale(.large).foregroundStyle(DashboardPalette.ink2)
+            Image(systemName: "folder").imageScale(.large).foregroundStyle(Theme.ink2)
                 .frame(width: 44, height: 44)
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DashboardPalette.hairline, lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
                 .padding(.bottom, 9)
                 .accessibilityHidden(true)
-            Text("No projects yet").font(.system(size: 13, weight: .semibold)).foregroundStyle(DashboardPalette.ink2)
+            Text("No projects yet").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.ink2)
             Text("Add one with New Project to track its pull requests and tickets.")
-                .font(.system(size: 12)).foregroundStyle(DashboardPalette.ink3).multilineTextAlignment(.center)
+                .font(.system(size: 12)).foregroundStyle(Theme.ink3).multilineTextAlignment(.center)
         }
         .frame(maxWidth: 260)
         .frame(maxWidth: .infinity)
@@ -263,12 +263,12 @@ struct DashboardView: View {
     // MARK: States
 
     private func placeholder(_ text: String) -> some View {
-        Text(text).font(.system(size: 13)).foregroundStyle(DashboardPalette.ink3).padding(.vertical, 12)
+        Text(text).font(.system(size: 13)).foregroundStyle(Theme.ink3).padding(.vertical, 12)
     }
 
     private func warning(_ text: String, retry: Bool = false) -> some View {
         // Needs you's amber, as the tags draw it, rather than the system's orange.
-        let tint = DashboardPalette.stageChip(.needsYou)
+        let tint = ProjectsHomePalette.stageChip(.needsYou)
         return HStack(spacing: 8) {
             Label(text, systemImage: "exclamationmark.triangle.fill"); Spacer()
             if retry { Button("Retry") { model.prs.refresh(look: true) } }
@@ -277,7 +277,7 @@ struct DashboardView: View {
     }
 }
 
-/// One choice in a tab's row of controls: its name and how many it leaves, a soft grey fill and
+/// One choice in a tab's row of controls: its name and how many it leaves, a soft grey capsule and
 /// full ink when chosen, quiet grey otherwise.
 /// Whose and which filter share this one face, so the row reads as one set of controls.
 struct DashboardChip: View {
@@ -291,14 +291,14 @@ struct DashboardChip: View {
     var body: some View {
         Button(action: select) {
             HStack(spacing: 5) {
-                Text(title).foregroundStyle(active ? Color.primary : DashboardPalette.ink3)
-                if let count { Text(count, format: .number).monospacedDigit().foregroundStyle(DashboardPalette.ink3) }
+                Text(title).foregroundStyle(active ? Color.primary : Theme.ink3)
+                if let count { Text(count, format: .number).monospacedDigit().foregroundStyle(Theme.ink3) }
             }
             .font(.system(size: 13))
             .padding(.horizontal, 12).frame(height: 28)
             .background(active ? Theme.surfaceHover : hovering ? Theme.surfaceHover.opacity(0.5) : .clear,
-                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        in: Capsule())
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
@@ -328,8 +328,8 @@ struct DashboardTotal: View, Identifiable {
 
     /// What a count above zero is tagged with: a failure in red, a wait on the user in amber.
     private var tag: (text: String, tint: (text: Color, fill: Color))? {
-        if critical { return (String(localized: "Failing"), DashboardPalette.criticalChip) }
-        if waiting { return (String(localized: "Needs you"), DashboardPalette.stageChip(.needsYou)) }
+        if critical { return (String(localized: "Failing"), ProjectsHomePalette.criticalChip) }
+        if waiting { return (String(localized: "Needs you"), ProjectsHomePalette.stageChip(.needsYou)) }
         return nil
     }
 
@@ -339,7 +339,7 @@ struct DashboardTotal: View, Identifiable {
             VStack(alignment: .leading, spacing: 6) {
                 // A long translation wraps rather than truncating; the strip keeps a row one height.
                 HStack(alignment: .top, spacing: 8) {
-                    Text(title).font(.system(size: 12)).foregroundStyle(DashboardPalette.ink3).lineLimit(2)
+                    Text(title).font(.system(size: 12)).foregroundStyle(Theme.ink3).lineLimit(2)
                     Spacer(minLength: 0)
                     if value > 0, let tag { DashboardTag(text: tag.text, tint: tag.tint).fixedSize() }
                 }
@@ -355,52 +355,6 @@ struct DashboardTotal: View, Identifiable {
         .onHover { hovering = $0 }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
-        .accessibilityIdentifier(id)
-    }
-}
-
-/// The page's tabs as a row of titles over a hairline, the chosen one in full ink with a bar under
-/// it that slides to the next choice, and `trailing` at the far end. `id` prefixes each tab's
-/// accessibility id.
-struct DashboardUnderlineTabs<Value: Hashable & Identifiable, Trailing: View>: View {
-    let values: [Value]
-    let selection: Value
-    let title: (Value) -> String
-    let id: String
-    let select: (Value) -> Void
-    /// What sits at the bar's far end, over the hairline: controls that apply to every tab.
-    @ViewBuilder var trailing: Trailing
-    @Namespace private var slide
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        HStack(spacing: 22) {
-            ForEach(values) { value in
-                let active = value == selection
-                Button {
-                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) { select(value) }
-                } label: {
-                    Text(title(value))
-                        .font(.system(size: 13, weight: active ? .semibold : .regular))
-                        .foregroundStyle(active ? Color.primary : DashboardPalette.ink3)
-                        .padding(.vertical, 8)
-                        .overlay(alignment: .bottom) {
-                            if active {
-                                Rectangle().fill(Color.primary).frame(height: 2)
-                                    .matchedGeometryEffect(id: "underline", in: slide)
-                            }
-                        }
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("\(id)-\(value.id)")
-                .accessibilityAddTraits(active ? [.isSelected, .isButton] : .isButton)
-            }
-            Spacer(minLength: 12)
-            trailing
-        }
-        .overlay(alignment: .bottom) { Rectangle().fill(DashboardPalette.hairline).frame(height: 1) }
-        .accessibilityElement(children: .contain)
         .accessibilityIdentifier(id)
     }
 }
@@ -428,9 +382,9 @@ struct DashboardProjectTag: View {
             HStack(spacing: 4) {
                 Text(selected?.name ?? String(localized: "All Projects"))
                     .font(.system(size: 13, weight: selected != nil ? .semibold : .regular))
-                    .foregroundStyle(selected != nil ? Color.primary : DashboardPalette.ink2)
+                    .foregroundStyle(selected != nil ? Color.primary : Theme.ink2)
                 Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(DashboardPalette.ink3)
+                    .foregroundStyle(Theme.ink3)
             }
             .padding(.vertical, 8)
             .contentShape(Rectangle())
@@ -474,7 +428,7 @@ struct DashboardTagLabel: View {
             .padding(.horizontal, 12).frame(height: 30)
         .background(filled ? Color.primary : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .strokeBorder(active ? Color.primary : DashboardPalette.buttonBorder, lineWidth: active && outlined ? 1.5 : 1))
+            .strokeBorder(active ? Color.primary : Theme.buttonBorder, lineWidth: active && outlined ? 1.5 : 1))
         .contentShape(Rectangle())
     }
 }
@@ -496,7 +450,7 @@ struct DashboardHoverRow: ViewModifier {
     }
 
     private var rule: some View {
-        Rectangle().fill(DashboardPalette.hairline).frame(height: 1).accessibilityHidden(true)
+        Rectangle().fill(Theme.hairline).frame(height: 1).accessibilityHidden(true)
     }
 }
 
@@ -515,21 +469,21 @@ struct DashboardPRRow: View {
             HStack(spacing: 10) {
                 ChecksIcon(row: row)
                 Text(row.number).font(.system(size: 12, weight: .medium).monospacedDigit())
-                    .foregroundStyle(DashboardPalette.ink3).frame(width: 40, alignment: .leading)
+                    .foregroundStyle(Theme.ink3).frame(width: 40, alignment: .leading)
                 Text(row.title).font(.system(size: 13.5)).lineLimit(1).truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if let key = row.pr.ticketLabels.first {
-                    Text(key).font(.system(size: 11, weight: .semibold)).foregroundStyle(DashboardPalette.link)
+                    Text(key).font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.link)
                         .padding(.horizontal, 8).padding(.vertical, 2)
                         .background(Theme.accentBackground, in: Capsule())
                 }
                 reviewState
                 if let mark { AgentChip(mark: mark) }
                 if showsAuthor, !row.author.isEmpty {
-                    Text(row.author).font(.system(size: 12)).foregroundStyle(DashboardPalette.ink3).lineLimit(1)
+                    Text(row.author).font(.system(size: 12)).foregroundStyle(Theme.ink3).lineLimit(1)
                 }
                 Text(row.ageLabel)
-                    .font(.system(size: 12).monospacedDigit()).foregroundStyle(DashboardPalette.ink3)
+                    .font(.system(size: 12).monospacedDigit()).foregroundStyle(Theme.ink3)
                     .fixedSize().frame(minWidth: 30, alignment: .trailing)
             }
             .modifier(DashboardHoverRow(first: first))
@@ -544,14 +498,14 @@ struct DashboardPRRow: View {
         if let status = row.reviewLabel {
             if row.pr.isDraft == true {
                 Text(status.uppercased()).font(.system(size: 10, weight: .semibold)).tracking(0.3)
-                    .foregroundStyle(DashboardPalette.ink3)
+                    .foregroundStyle(Theme.ink3)
                     .padding(.horizontal, 5).padding(.vertical, 2)
-                    .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(DashboardPalette.buttonBorder, lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Theme.buttonBorder, lineWidth: 1))
             } else {
                 let approved = row.pr.reviewDecision == "APPROVED"
                 Label(status, systemImage: approved ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                     .font(.system(size: 11, weight: .semibold)).lineLimit(1).fixedSize()
-                    .foregroundStyle(approved ? DashboardPalette.pill(.pendingRelease).text : DashboardPalette.pill(.inProgress).text)
+                    .foregroundStyle(approved ? ProjectsHomePalette.pill(.pendingRelease).text : ProjectsHomePalette.pill(.inProgress).text)
             }
         }
     }

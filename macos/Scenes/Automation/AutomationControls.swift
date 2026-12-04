@@ -178,7 +178,7 @@ struct AutomationModeLabel: View {
             Text("On").hidden()
             Text("Off").hidden()
             Text(live ? String(localized: "On") : String(localized: "Off"))
-                .foregroundStyle(live ? Theme.success : DashboardPalette.ink3)
+                .foregroundStyle(live ? Theme.success : Theme.ink3)
         }
         .font(.system(size: 13, weight: .medium))
         .accessibilityHidden(true)

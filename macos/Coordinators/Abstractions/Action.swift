@@ -7,7 +7,7 @@ import Foundation
 /// forwards the rest to its parent.
 enum Action {
     case root(RootViewModel.Action)
-    case dashboard(DashboardViewModel.Action)
+    case dashboard(ProjectsHomeViewModel.Action)
     case logs(LogsViewModel.Action)
     case settings(SettingsViewModel.Action)
     case project(ProjectPageViewModel.Action)

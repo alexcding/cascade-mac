@@ -12,12 +12,12 @@ struct AutomationDryRunSheet: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Dry Run").font(.system(size: 20, weight: .bold)).tracking(-0.4)
                 Text("Plans every step against a sample. Lookups run; nothing is written.")
-                    .font(.system(size: 12.5)).foregroundStyle(DashboardPalette.ink3)
+                    .font(.system(size: 12.5)).foregroundStyle(Theme.ink3)
             }
             .padding(.bottom, 18)
             HStack(spacing: 10) {
                 let sampleTitle = model.sampleKind == "jira" ? String(localized: "Ticket") : String(localized: "Pull request")
-                Text(sampleTitle).font(.system(size: 12, weight: .medium)).foregroundStyle(DashboardPalette.ink2)
+                Text(sampleTitle).font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.ink2)
                 // By id: a sample kept across a reload may carry an older title than the listed one.
                 ThemedChoice(title: sampleTitle,
                              options: model.samples.map { sample in
@@ -34,7 +34,7 @@ struct AutomationDryRunSheet: View {
             }
             if let types = model.draft?.trigger.types, types.count > 1 {
                 HStack(spacing: 10) {
-                    Text("As if").font(.system(size: 12, weight: .medium)).foregroundStyle(DashboardPalette.ink2)
+                    Text("As if").font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.ink2)
                     ThemedChoice(title: String(localized: "As if"),
                                  options: types.map { ThemedOption($0, model.catalog?.trigger($0)?.localizedLabel ?? $0) },
                                  selection: Binding(get: { model.sampleEvent ?? types.first ?? "" }, set: { model.sampleEvent = $0 }))
@@ -53,7 +53,7 @@ struct AutomationDryRunSheet: View {
                     }
                     if let trace = model.trace { AutomationTraceSteps(trace: trace) }
                     else if !model.dryRunning && model.dryRunError == nil {
-                        Text("Choose a sample and run.").font(Theme.Typography.emptyHint).foregroundStyle(DashboardPalette.ink3)
+                        Text("Choose a sample and run.").font(Theme.Typography.emptyHint).foregroundStyle(Theme.ink3)
                             .frame(maxWidth: .infinity).padding(.vertical, 40)
                     }
                 }
@@ -61,7 +61,7 @@ struct AutomationDryRunSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(minHeight: 240)
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(DashboardPalette.hairline, lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
             .padding(.vertical, 18)
             HStack {
                 Button("Run for Real…") { confirmLive = true }
@@ -115,7 +115,7 @@ struct AutomationTraceSteps: View {
                     if let status { Text(status).font(.system(size: 12, weight: .medium)).foregroundStyle(tint) }
                 }
                 if !detail.isEmpty {
-                    Text(detail).font(.system(size: 12.5)).foregroundStyle(DashboardPalette.ink2)
+                    Text(detail).font(.system(size: 12.5)).foregroundStyle(Theme.ink2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 ForEach(commands, id: \.self) { command in
@@ -141,7 +141,7 @@ struct AutomationRunsView: View {
                                    refresh: model.loadRuns, busy: model.runsLoading, id: "automation-runs")
             if model.runs.isEmpty && !model.runsLoading {
                 Text("No runs yet. They appear here once the automation is on and an event matches its trigger, or after Run for Real.")
-                    .font(Theme.Typography.emptyHint).foregroundStyle(DashboardPalette.ink3)
+                    .font(Theme.Typography.emptyHint).foregroundStyle(Theme.ink3)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.vertical, 20)
             }
@@ -158,9 +158,9 @@ struct AutomationRunsView: View {
                         Text(AutomationStatus.title(run.status)).font(.system(size: 12, weight: .medium))
                             .foregroundStyle(AutomationStatus.tint(run.status))
                         Text(AutomationStatus.relative(run.finishedAt)).font(.system(size: 12).monospacedDigit())
-                            .foregroundStyle(DashboardPalette.ink3).fixedSize()
+                            .foregroundStyle(Theme.ink3).fixedSize()
                         Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(DashboardPalette.ink3).rotationEffect(.degrees(open ? 90 : 0))
+                            .foregroundStyle(Theme.ink3).rotationEffect(.degrees(open ? 90 : 0))
                     }
                     .modifier(DashboardHoverRow(first: index == 0))
                 }
@@ -169,7 +169,7 @@ struct AutomationRunsView: View {
                 if open {
                     AutomationTraceSteps(trace: run)
                         .padding(.horizontal, 31).padding(.vertical, 16)
-                        .overlay(alignment: .bottom) { Rectangle().fill(DashboardPalette.hairline).frame(height: 1) }
+                        .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: 1) }
                 }
             }
         }

@@ -11,7 +11,7 @@ import Observation
     var projects: [Project] = []
     var sessions: [WorkspaceSession] = []
     var projectModels: [String: ProjectPageViewModel] = [:]
-    var dashboard: DashboardViewModel?
+    var dashboard: ProjectsHomeViewModel?
     var logs: LogsViewModel?
     var todayActivity: TodayActivityViewModel?
     var settings: SettingsViewModel?

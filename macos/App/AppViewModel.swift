@@ -20,7 +20,7 @@ public final class AppViewModel {
     @ObservationIgnored private let documentFactory: any DocumentFeatureFactory
     @ObservationIgnored private let trayFactory: any TrayFeatureFactory
     @ObservationIgnored private let copy: (String) -> Void
-    var dashboard: DashboardViewModel? { coordinator.dashboardCoordinator?.model }
+    var dashboard: ProjectsHomeViewModel? { coordinator.projectsHomeCoordinator?.model }
     var automation: AutomationViewModel? { coordinator.automationCoordinator?.model }
     var logs: LogsViewModel? { coordinator.logsCoordinator?.model }
     var settings: SettingsViewModel? { coordinator.settingsCoordinator?.model }
@@ -167,7 +167,7 @@ public final class AppViewModel {
          platformFactory: any AppPlatformFactory = NativeAppPlatformFactory(),
          workspaceFactory: any WorkspaceFeatureFactory = NativeWorkspaceFeatureFactory(),
          rootFactory: any RootFeatureFactory = NativeRootFeatureFactory(),
-         dashboardFactory: any DashboardFeatureFactory = NativeDashboardFeatureFactory(),
+         projectsHomeFactory: any ProjectsHomeFeatureFactory = NativeProjectsHomeFeatureFactory(),
          logsFactory: any LogsFeatureFactory = NativeLogsFeatureFactory(),
          settingsFactory: (any SettingsFeatureFactory)? = nil,
          welcomeFactory: (any WelcomeFeatureFactory)? = nil,
@@ -241,7 +241,7 @@ public final class AppViewModel {
         viewer.pageMemoryLimit = shell.pageMemoryLimit
         sessionPool.sessions = { [weak self] in self?.poolSessions() ?? [] }
         sessionPool.stop = { [weak self] id in await self?.stopPooledSession(id) ?? false }
-        _ = coordinator.makeDashboard(factory: dashboardFactory, pageActions: platformFactory.pageActions(open: { [weak self] request in
+        _ = coordinator.makeProjectsHome(factory: projectsHomeFactory, pageActions: platformFactory.pageActions(open: { [weak self] request in
             guard let self else { throw BackendError.operation(String(localized: "The workspace has closed.")) }
             try await self.openPage(request)
         }, session: { [weak self] request in self?.pageSessionMark(request) }), shell: shell)

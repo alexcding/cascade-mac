@@ -85,7 +85,7 @@ private struct RoutingRows: DashboardService {
 @MainActor @Test func dashboardRowsReportTheirSessionWithTheSessionRequest() async throws {
     let actions = RoutingPageActions()
     actions.sessionURLs = [prURL]
-    let model = DashboardViewModel(pageActions: actions), coordinator = DashboardCoordinator(model: model)
+    let model = ProjectsHomeViewModel(pageActions: actions), coordinator = ProjectsHomeCoordinator(model: model)
     model.connect(RoutingRows())
     while model.prs.loading { try await Task.sleep(for: .milliseconds(10)) }
     let worked = try #require(model.prs.mine.first { $0.pr.number == 9 }), fresh = try #require(model.prs.mine.first { $0.pr.number == 5 })

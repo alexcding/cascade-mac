@@ -288,10 +288,10 @@ private func makeTicketRow(_ ticket: Ticket) -> DashboardTicketRow {
     #expect(await fixture.ticketReads == 0)
 }
 
-// MARK: - DashboardViewModel
+// MARK: - ProjectsHomeViewModel
 
 @MainActor @Test func showTicketsAndSelectTabChangeTheTab() {
-    let model = DashboardViewModel(pageActions: ProjectPageActions())
+    let model = ProjectsHomeViewModel(pageActions: ProjectPageActions())
     model.showTickets()
     #expect(model.tab == .tickets)
     model.selectTab(.pullRequests)
@@ -303,8 +303,8 @@ private func makeTicketRow(_ ticket: Ticket) -> DashboardTicketRow {
 }
 
 @MainActor @Test(.timeLimit(.minutes(1))) func disconnectedOpenWarnsOnlyWhenTheDashboardCanPresent() async throws {
-    let model = DashboardViewModel(pageActions: ProjectPageActions())
-    let coordinator = DashboardCoordinator(model: model)
+    let model = ProjectsHomeViewModel(pageActions: ProjectPageActions())
+    let coordinator = ProjectsHomeCoordinator(model: model)
     model.connect(ModelFixture(projects: [makeProject("p", prs: [makePR(1)])]))
     while model.prs.loading { try await Task.sleep(for: .milliseconds(10)) }
     let row = try #require(model.prs.visibleRows.first)
@@ -320,8 +320,8 @@ private func makeTicketRow(_ ticket: Ticket) -> DashboardTicketRow {
 }
 
 @MainActor @Test(.timeLimit(.minutes(1))) func openEmitsTheResolvedRequestAndSkipsRowsNoLongerShown() async throws {
-    let model = DashboardViewModel(pageActions: ProjectPageActions())
-    var emitted: [DashboardViewModel.Action] = []
+    let model = ProjectsHomeViewModel(pageActions: ProjectPageActions())
+    var emitted: [ProjectsHomeViewModel.Action] = []
     model.onAction = { emitted.append($0) }
     model.connect(ModelFixture(projects: [makeProject("p", prs: [makePR(1)])]))
     while model.prs.loading { try await Task.sleep(for: .milliseconds(10)) }
@@ -337,7 +337,7 @@ private func makeTicketRow(_ ticket: Ticket) -> DashboardTicketRow {
 }
 
 @MainActor @Test(.timeLimit(.minutes(1))) func retireRetiresAllThreeChildModels() async throws {
-    let model = DashboardViewModel(pageActions: ProjectPageActions())
+    let model = ProjectsHomeViewModel(pageActions: ProjectPageActions())
     model.connect(ModelFixture())
     while model.prs.loading { try await Task.sleep(for: .milliseconds(10)) }
     model.retire()
@@ -377,8 +377,8 @@ private func makeTicketRow(_ ticket: Ticket) -> DashboardTicketRow {
 }
 
 @MainActor @Test(.timeLimit(.minutes(1))) func othersRowsOutsideTheReviewOrbitOpenWithTheirBranchAndTickets() async throws {
-    let model = DashboardViewModel(pageActions: ProjectPageActions())
-    var emitted: [DashboardViewModel.Action] = []
+    let model = ProjectsHomeViewModel(pageActions: ProjectPageActions())
+    var emitted: [ProjectsHomeViewModel.Action] = []
     model.onAction = { emitted.append($0) }
     let json = #"[{"id":"p","name":"Proj","repo":"o/r","lastSynced":"2026-01-01T00:00:00Z","prs":[{"number":7,"title":"Teammate","url":"https://github.com/o/r/pull/7","state":"OPEN","category":"other","awaitingMyReview":false,"headRefName":"REC-1-fix","jiraKeys":["REC-1"]}]}]"#
     model.connect(ModelFixture(projects: try JSONDecoder().decode([DashboardProject].self, from: Data(json.utf8))))
@@ -397,7 +397,7 @@ private func makeTicketRow(_ ticket: Ticket) -> DashboardTicketRow {
 /// an echo, which must start no search.
 @MainActor @Test func myTicketsSaysWhyItReads() async throws {
     let fixture = ModelFixture()
-    let model = DashboardViewModel(pageActions: ProjectPageActions())
+    let model = ProjectsHomeViewModel(pageActions: ProjectPageActions())
     // Waits for the read just asked for to have been made and finished: an echo shows no busy
     // state to wait on, so the count of reads is what says it ran.
     func settled(_ reads: Int) async throws {
@@ -432,7 +432,7 @@ private func makeTicketRow(_ ticket: Ticket) -> DashboardTicketRow {
     ], jiraKey: "OPS")
     let quiet = makeProject("q", name: "Docs", repo: "o/d", prs: [], lastSynced: nil, syncError: "gone")
     let fixture = ModelFixture(projects: [project, quiet], tickets: [makeTicketRow(makeTicket("OPS-1", status: "Open"))])
-    let model = DashboardViewModel(pageActions: ProjectPageActions())
+    let model = ProjectsHomeViewModel(pageActions: ProjectPageActions())
     var opened: [String] = []
     model.onAction = { if case .openProject(let id) = $0 { opened.append(id) } }
     model.connect(fixture)
@@ -462,7 +462,7 @@ private func makeTicketRow(_ ticket: Ticket) -> DashboardTicketRow {
     }
     let fixture = ModelFixture(projects: [makeProject("p", prs: [pr(1, branch: "feat-a", additions: 10), pr(2, branch: "feat-b")]),
                                           makeProject("q", name: "Other", repo: "o/q", prs: [])])
-    let model = DashboardViewModel(pageActions: ProjectPageActions())
+    let model = ProjectsHomeViewModel(pageActions: ProjectPageActions())
     var opened: [String] = []
     model.onAction = { if case .openSession(let id) = $0 { opened.append(id) } }
     model.sessions = [session("review", "p", branch: "feat-a", .idle), session("asks", "p", branch: "feat-b", .needsYou),

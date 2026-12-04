@@ -30,9 +30,9 @@ private func ticketRow(_ key: String) -> DashboardTicketRow {
 }
 
 @MainActor private func connectedDashboard(_ root: AppCoordinator, _ actions: ProjectPageActions,
-                                           projects: [DashboardProject], tickets: [DashboardTicketRow] = []) async -> DashboardViewModel {
-    let model = DashboardViewModel(pageActions: actions)
-    root.installDashboard(model)
+                                           projects: [DashboardProject], tickets: [DashboardTicketRow] = []) async -> ProjectsHomeViewModel {
+    let model = ProjectsHomeViewModel(pageActions: actions)
+    root.installProjectsHome(model)
     model.connect(BoardDashboardFixture(projects: projects, tickets: tickets))
     while model.prs.loading || model.tickets.loading || model.prs.projects.isEmpty { await Task.yield() }
     return model
@@ -103,7 +103,7 @@ private func ticketRow(_ key: String) -> DashboardTicketRow {
 @MainActor @Test(.timeLimit(.minutes(1))) func boardCardOpensAreGatedByTheTabAndTheCoordinator() async throws {
     let root = makeRoot(), actions = ProjectPageActions()
     let model = await connectedDashboard(root, actions, projects: [jiraProject("web", key: "WEB")])
-    let coordinator = try #require(root.dashboardCoordinator)
+    let coordinator = try #require(root.projectsHomeCoordinator)
     model.boardProjectIDs = ["web"]
     model.connectBoards(BoardFixture())
     root.navigate(to: .overview)
@@ -172,7 +172,7 @@ private func ticketRow(_ key: String) -> DashboardTicketRow {
 }
 
 @MainActor @Test func aBoardProjectCanBePickedBeforeThePullRequestsArrive() {
-    let model = DashboardViewModel(pageActions: ProjectPageActions())
+    let model = ProjectsHomeViewModel(pageActions: ProjectPageActions())
     model.boardProjectIDs = ["web"]
     model.selectProject("web")
     #expect(model.project == "web" && model.projectShowsBoard, "A board link at launch keeps its project")

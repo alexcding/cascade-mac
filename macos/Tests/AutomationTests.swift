@@ -420,7 +420,7 @@ private func fixtureAutomation(id: String, name: String) -> Automation {
 }
 
 // The table's sections: by category in the catalogue's order, an unknown trigger under Other; a new
-// automation in its section on every tab, but only while the search matches it.
+// automation in its section under its mode's tab, which the table moves to, while the search matches it.
 @MainActor @Test func automationSectionsGroupByCategoryAndKeepNewOnesInSearch() async throws {
     var unknown = Automation(name: "Mystery", mode: .off, trigger: .init(types: ["nobody.knows"]))
     unknown.id = "u1"
@@ -428,18 +428,37 @@ private func fixtureAutomation(id: String, name: String) -> Automation {
     let model = await connectedAutomation(service)
     #expect(model.sections.map(\.id) == ["PR", AutomationSection.other])
     #expect(model.sections.first?.title == "PR" && model.sections.last?.title == "Other")
-    // Off and still being made: it shows on the Enabled tab, last in its section.
+    // Made from a template on the On tab, it starts Off: the table moves to Off, where it sits last
+    // in its section, and the On tab leaves it out.
+    model.stateFilter = .enabled
     model.create(from: try #require(model.catalog?.templates.first))
     model.close()
-    model.stateFilter = .enabled
+    #expect(model.stateFilter == .off)
     let pr = try #require(model.sections.first { $0.id == "PR" })
-    #expect(pr.rows.map(\.automation.name) == ["Approve", "Auto approve"] && pr.rows.last?.isNew == true)
-    #expect(!model.sections.contains { $0.id == AutomationSection.other }, "the saved Off one is not on the Enabled tab")
+    #expect(pr.rows.map(\.automation.name) == ["Auto approve"] && pr.rows.last?.isNew == true)
+    #expect(model.sections.contains { $0.id == AutomationSection.other }, "the saved Off one is on the Off tab")
+    model.stateFilter = .enabled
+    #expect(model.sections.flatMap(\.rows).map(\.automation.name) == ["Approve"])
+    model.stateFilter = .off
     // A search that matches nothing leaves no section, the new one included.
     model.query = "zzz"
     #expect(model.sections.isEmpty)
     model.query = "auto"
     #expect(model.sections.flatMap(\.rows).map(\.isNew) == [true])
+    await model.stop()
+}
+
+// A row switched on from the Off tab takes the table to the On tab, so it never vanishes.
+@MainActor @Test func automationSwitchedRowTakesTheTableToItsTab() async throws {
+    var off = Automation(name: "Quiet", mode: .off, trigger: .init(types: ["pr.opened"]))
+    off.id = "q1"
+    let model = await connectedAutomation(AutomationFixture(automations: [off], catalog: fixtureCatalog()))
+    model.stateFilter = .off
+    await model.setMode(.live, of: "q1")
+    #expect(model.stateFilter == .enabled && model.shownAutomations.map(\.id) == ["q1"])
+    model.stateFilter = .all
+    await model.setMode(.off, of: "q1")
+    #expect(model.stateFilter == .all, "All shows every mode, so it stays")
     await model.stop()
 }
 

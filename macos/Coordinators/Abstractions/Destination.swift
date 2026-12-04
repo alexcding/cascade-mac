@@ -5,7 +5,7 @@ import SwiftUI
 enum Destination: Hashable {
     // MARK: App-level destinations (child coordinators)
 
-    case dashboardCoordinator(DashboardCoordinator)
+    case projectsHomeCoordinator(ProjectsHomeCoordinator)
     case automationCoordinator(AutomationCoordinator)
     case projectCoordinator(ProjectCoordinator)
     case sessionWorkspaceCoordinator(SessionWorkspaceCoordinator)
@@ -13,7 +13,7 @@ enum Destination: Hashable {
 
     // MARK: Screen destinations (view models)
 
-    case dashboard(DashboardViewModel, ShellStore)
+    case dashboard(ProjectsHomeViewModel, ShellStore)
     case automation(AutomationViewModel)
     case newSession(NewSessionViewModel)
     case logs(LogsViewModel)
@@ -35,7 +35,7 @@ enum Destination: Hashable {
     /// The destination the user is looking at, drilling through child coordinators.
     @MainActor var visibleDestination: Destination {
         switch self {
-        case .dashboardCoordinator(let child): child.visibleDestination
+        case .projectsHomeCoordinator(let child): child.visibleDestination
         case .automationCoordinator(let child): child.visibleDestination
         case .projectCoordinator(let child): child.visibleDestination
         case .sessionWorkspaceCoordinator(let child): child.visibleDestination
@@ -53,8 +53,8 @@ extension Destination {
     func view() -> some View {
         switch self {
         // Child coordinators
-        case .dashboardCoordinator(let coordinator):
-            DashboardCoordinatorView(coordinator: coordinator)
+        case .projectsHomeCoordinator(let coordinator):
+            ProjectsHomeCoordinatorView(coordinator: coordinator)
         case .automationCoordinator(let coordinator):
             AutomationCoordinatorView(coordinator: coordinator)
         case .projectCoordinator(let coordinator):
@@ -66,7 +66,7 @@ extension Destination {
 
         // Screens
         case .dashboard(let viewModel, let shell):
-            DashboardView(model: viewModel, shell: shell)
+            ProjectsHomeView(model: viewModel, shell: shell)
         case .automation(let viewModel):
             AutomationView(model: viewModel)
         case .newSession(let viewModel):
@@ -107,7 +107,7 @@ extension Destination {
     /// child coordinator's screens share their coordinator's toolbar, so its screens have none.
     var windowToolbar: WindowToolbar {
         switch self {
-        case .dashboardCoordinator(let coordinator):
+        case .projectsHomeCoordinator(let coordinator):
             // The page's name leads: its lists and their filters are all on the page itself.
             return WindowToolbar(
                 leading: [.title(String(localized: "Projects"))],
@@ -167,7 +167,7 @@ extension Destination {
 // MARK: - Identity
 
 // Destinations compare their payloads by identity, never by state.
-extension DashboardViewModel: HashableObject {}
+extension ProjectsHomeViewModel: HashableObject {}
 extension AutomationViewModel: HashableObject {}
 extension NewSessionViewModel: HashableObject {}
 extension LogsViewModel: HashableObject {}
