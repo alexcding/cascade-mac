@@ -468,7 +468,7 @@ impl Actor {
             provider_options: provider_options.clone(),
             auto_approve_synara_tools: None,
             runtime_mode: desired_runtime_mode,
-            agent_gateway: self.agent_gateway.as_ref().and_then(|gateway| gateway.connection(&thread_id)),
+            agent_gateway: self.agent_gateway.as_ref().and_then(|gateway| gateway.connection(&thread_id, desired_provider)),
         };
         let handle = adapter.start_session(input, self.sink.clone(), self.spawner.clone());
         self.generations.insert(thread_id.clone(), generation.clone());

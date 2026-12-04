@@ -422,7 +422,7 @@ mod end_to_end {
             "workingDirectory": work.path().to_string_lossy(), "createdAt": T0,
         }});
         assert_eq!(rpc(&router, "orchestration.dispatchCommand", create).await.0, StatusCode::OK);
-        let token = state.gateway.connection(&cascade_chat::contracts::base::ThreadId::new("chat-v")).unwrap().bearer_token;
+        let token = state.gateway.connection(&cascade_chat::contracts::base::ThreadId::new("chat-v"), cascade_chat::contracts::orchestration::ProviderKind::ClaudeAgent).unwrap().bearer_token;
 
         // Offered to the chat, with Synara's policy line as the server's instructions.
         let (_, listed) = post(&router, crate::gateway::MCP_PATH, Some(&token), json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).await;
@@ -430,6 +430,27 @@ mod end_to_end {
         let (_, initialized) =
             post(&router, crate::gateway::MCP_PATH, Some(&token), json!({ "jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {} })).await;
         assert_eq!(initialized["result"]["instructions"], INSTRUCTIONS);
+
+        // e94b5c4cb: the plan tool is a Claude chat's alone, always loaded. A Codex chat's token
+        // and a terminal's are not offered it.
+        let plan_tool = |listed: &Value| {
+            listed["result"]["tools"].as_array().unwrap().iter().find(|tool| tool["name"] == "synara_update_plan").cloned()
+        };
+        assert_eq!(plan_tool(&listed).expect("a Claude chat is offered the plan")["_meta"], json!({ "anthropic/alwaysLoad": true }));
+        let codex = state
+            .gateway
+            .connection(&cascade_chat::contracts::base::ThreadId::new("chat-codex"), cascade_chat::contracts::orchestration::ProviderKind::Codex)
+            .unwrap()
+            .bearer_token;
+        let (_, codex_listed) = post(&router, crate::gateway::MCP_PATH, Some(&codex), json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" })).await;
+        assert!(plan_tool(&codex_listed).is_none(), "Codex keeps its own plan");
+        let plan_call = json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {
+            "name": "synara_update_plan", "arguments": { "items": [{ "content": "Chart it", "status": "in_progress" }] },
+        }});
+        let (_, refused_plan) = post(&router, crate::gateway::MCP_PATH, Some(&token), plan_call.clone()).await;
+        assert_eq!(refused_plan["result"]["isError"], true, "no turn runs: {refused_plan}");
+        let (_, codex_call) = post(&router, crate::gateway::MCP_PATH, Some(&codex), plan_call.clone()).await;
+        assert!(codex_call["error"]["message"].as_str().unwrap().contains("Unknown tool"), "{codex_call}");
 
         let blocks = json!({ "title": "Latency", "blocks": [{ "type": "stats", "items": [{ "label": "p95", "value": "120 ms" }] }] });
         // No turn runs: refused, nothing recorded.
@@ -467,6 +488,8 @@ mod end_to_end {
         .await
         .expect("the turn runs");
 
+        let (_, plan_shown) = post(&router, crate::gateway::MCP_PATH, Some(&token), plan_call).await;
+        assert_eq!(plan_shown["result"]["content"][0]["text"], "Plan shown (1 step, 1 open).", "{plan_shown}");
         let shown = call_tool(&router, &token, blocks).await;
         assert!(shown.get("isError").is_none(), "{shown}");
         let reply: Value = serde_json::from_str(shown["content"][0]["text"].as_str().unwrap()).unwrap();

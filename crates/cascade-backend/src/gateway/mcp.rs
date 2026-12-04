@@ -87,12 +87,16 @@ pub(crate) async fn handle(state: &AppState, caller: &Caller, message: Value) ->
                 .iter()
                 .map(|tool| {
                     let definition = tool.definition();
-                    json!({
+                    let mut listed = json!({
                         "name": definition.name,
                         "description": definition.description,
                         "inputSchema": definition.input_schema,
                         "annotations": definition.annotations,
-                    })
+                    });
+                    if let Some(meta) = tool.meta() {
+                        listed["_meta"] = meta;
+                    }
+                    listed
                 })
                 .collect();
             rpc_result(id, json!({ "tools": tools }))

@@ -136,6 +136,16 @@ that applies is ported):
   ingress compaction of a mapped warning's native event (no native event journal here).
   `c191ee487` does not apply: it hides Codex rediscovering Synara's mirrored account overlay
   config, and Cascade runs Codex on the person's own home with no overlay.
+- `e94b5c4cb` Claude's turn plan through the gateway: Claude Code offers current models no
+  task-list tool, so the backend's gateway serves `synara_update_plan`
+  (`cascade-backend/src/gateway/turn_plan.rs`, `_meta` `anthropic/alwaysLoad`), offered only to a
+  chat whose CLI is Claude (the reactor names the provider when it asks for the thread's
+  connection, as Synara's `turn:plan` capability) and only during a running turn. Both sides read
+  a call with `agent_gateway::parse_turn_plan_steps`. The Claude adapter classifies
+  `mcp__cascade__synara_update_plan` as a plan item, shows an accepted call (a tool result that is
+  not an error) as `turn.tasks.updated`, and checks the open steps off when the turn completes
+  normally. Not in Synara: the call is allowed without asking in approval mode (Synara asks unless
+  the person opted into its gateway tools), since a prompt for every step would bury the work.
 - `dcebe13d3` a steer carries a `uuid`, so the CLI reports through `command_lifecycle` when the
   model reads it; until then (`pending_steers`, cleared at turn end) foreground work is moved to
   the background with the `background_tasks` control request (the SDK's `Query.backgroundTasks`,

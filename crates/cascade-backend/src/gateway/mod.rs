@@ -1,5 +1,6 @@
 //! The agent gateway: the MCP server Cascade gives the agents it runs, so a chat's or a terminal
-//! session's CLI can show an inline visual or drive an iOS Simulator. A port of Synara's agent
+//! session's CLI can show an inline visual or drive an iOS Simulator, and a Claude chat can report
+//! its turn's plan. A port of Synara's agent
 //! gateway transport (`apps/server/src/agentGateway/{httpRoute,mcpTransport,mcpInjection}.ts`),
 //! reduced to what a single-user app needs.
 //!
@@ -17,6 +18,7 @@
 //! tool-call approval), so the gateway keeps no approval gate of its own, unlike Synara's.
 
 pub mod mcp;
+pub mod turn_plan;
 pub mod visuals;
 
 use std::{
@@ -27,13 +29,16 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
-use cascade_chat::{contracts::base::ThreadId, AgentGateway, GatewayConnection};
+use cascade_chat::{
+    contracts::{base::ThreadId, orchestration::ProviderKind},
+    AgentGateway, GatewayConnection,
+};
 use serde_json::Value;
 
 use crate::AppState;
 
 /// The name the CLIs know the gateway by: Claude calls its tools `mcp__cascade__<tool>`.
-pub const SERVER_NAME: &str = "cascade";
+pub const SERVER_NAME: &str = cascade_chat::agent_gateway::SERVER_NAME;
 /// The route, as Synara's `AGENT_GATEWAY_MCP_PATH`.
 pub const MCP_PATH: &str = "/mcp";
 /// The header the stdio proxy names its terminal by (`CASCADE_RUN_ID`, set by cascade-ptyd).
@@ -93,6 +98,10 @@ pub trait Tool: Send + Sync {
     fn instructions(&self) -> Option<&'static str> {
         None
     }
+    /// The definition's MCP `_meta`, such as Claude's `anthropic/alwaysLoad`.
+    fn meta(&self) -> Option<Value> {
+        None
+    }
     /// Whether `caller` is offered the tool at all.
     fn offered_to(&self, state: &AppState, caller: &Caller) -> bool;
     fn call(&self, state: AppState, caller: Caller, arguments: Value) -> ToolFuture;
@@ -102,10 +111,15 @@ pub trait Tool: Send + Sync {
 #[derive(Default)]
 pub struct Gateway {
     endpoint: OnceLock<Endpoint>,
-    /// Chat tokens, minted per thread.
-    chats: Mutex<HashMap<String, String>>,
+    /// Chat tokens, minted per thread, with the provider whose CLI holds each.
+    chats: Mutex<HashMap<String, ChatToken>>,
     /// Registered at startup by the modules that serve tools.
     registered: Mutex<Vec<Arc<dyn Tool>>>,
+}
+
+struct ChatToken {
+    token: String,
+    provider: ProviderKind,
 }
 
 struct Endpoint {
@@ -124,7 +138,7 @@ impl Gateway {
     /// Every tool the backend serves, registered once at startup. A module that serves tools
     /// adds its line here.
     pub fn register_all(&self) {
-        let mut tools: Vec<Arc<dyn Tool>> = vec![Arc::new(visuals::ShowVisual::default())];
+        let mut tools: Vec<Arc<dyn Tool>> = vec![Arc::new(visuals::ShowVisual::default()), Arc::new(turn_plan::UpdatePlan)];
         tools.extend(crate::device::tools::all());
         self.register(tools);
     }
@@ -157,8 +171,13 @@ impl Gateway {
         let chats = self.chats.lock().unwrap();
         chats
             .iter()
-            .find(|(_, issued)| constant_time_eq(token, issued))
+            .find(|(_, issued)| constant_time_eq(token, &issued.token))
             .map(|(thread_id, _)| Caller::Chat { thread_id: thread_id.clone() })
+    }
+
+    /// The provider whose CLI a chat's token was issued to.
+    pub fn chat_provider(&self, thread_id: &str) -> Option<ProviderKind> {
+        self.chats.lock().unwrap().get(thread_id).map(|issued| issued.provider)
     }
 
     /// The tools `caller` is offered, in registration order.
@@ -168,11 +187,13 @@ impl Gateway {
 }
 
 impl AgentGateway for Gateway {
-    fn connection(&self, thread_id: &ThreadId) -> Option<GatewayConnection> {
+    fn connection(&self, thread_id: &ThreadId, provider: ProviderKind) -> Option<GatewayConnection> {
         let url = self.url()?;
         let mut chats = self.chats.lock().unwrap();
-        let token = chats.entry(thread_id.as_str().to_owned()).or_insert_with(new_token).clone();
-        Some(GatewayConnection { name: SERVER_NAME.to_owned(), url, bearer_token: token })
+        let issued = chats.entry(thread_id.as_str().to_owned()).or_insert_with(|| ChatToken { token: new_token(), provider });
+        // The thread's next CLI may be another provider's; the token stays, its provider follows.
+        issued.provider = provider;
+        Some(GatewayConnection { name: SERVER_NAME.to_owned(), url, bearer_token: issued.token.clone() })
     }
 
     fn release(&self, thread_id: &ThreadId) {
@@ -267,6 +288,23 @@ mod tests {
         (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
     }
 
+    /// A thread keeps its token across CLIs; its provider is the last one started.
+    #[test]
+    fn a_chat_tokens_provider_follows_the_threads_cli() {
+        use cascade_chat::contracts::orchestration::ProviderKind;
+        let dir = tempfile::tempdir().unwrap();
+        let gateway = Gateway::default();
+        gateway.configure(4321, dir.path()).unwrap();
+        let thread = ThreadId::new("thread-flip");
+        let claude = gateway.connection(&thread, ProviderKind::ClaudeAgent).unwrap();
+        assert_eq!(gateway.chat_provider("thread-flip"), Some(ProviderKind::ClaudeAgent));
+        let codex = gateway.connection(&thread, ProviderKind::Codex).unwrap();
+        assert_eq!(codex.bearer_token, claude.bearer_token);
+        assert_eq!(gateway.chat_provider("thread-flip"), Some(ProviderKind::Codex));
+        gateway.release(&thread);
+        assert_eq!(gateway.chat_provider("thread-flip"), None);
+    }
+
     #[tokio::test]
     async fn chat_and_terminal_callers_are_told_apart_by_their_token() {
         let dir = tempfile::tempdir().unwrap();
@@ -275,9 +313,9 @@ mod tests {
         state.gateway.register(vec![Arc::new(Echo)]);
         let app = crate::build_app(state.clone());
 
-        let connection = state.gateway.connection(&ThreadId::new("thread-1")).unwrap();
+        let connection = state.gateway.connection(&ThreadId::new("thread-1"), cascade_chat::contracts::orchestration::ProviderKind::ClaudeAgent).unwrap();
         assert_eq!(connection.url, "http://127.0.0.1:4321/mcp");
-        assert_eq!(state.gateway.connection(&ThreadId::new("thread-1")).unwrap(), connection, "one token per thread");
+        assert_eq!(state.gateway.connection(&ThreadId::new("thread-1"), cascade_chat::contracts::orchestration::ProviderKind::ClaudeAgent).unwrap(), connection, "one token per thread");
         let chat = connection.bearer_token.as_str();
 
         let (status, body) = mcp(&app, None, None, json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" })).await;

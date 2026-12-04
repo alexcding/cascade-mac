@@ -36,6 +36,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
+use crate::agent_gateway::{parse_turn_plan_steps, CLAUDE_UPDATE_PLAN_TOOL_NAME};
 use crate::contracts::{
     base::{
         now_iso, ApprovalRequestId, EventId, IsoDateTime, ProviderItemId,
@@ -104,6 +105,8 @@ struct ClaudeTurnState {
     assistant_text_block_order: Vec<AssistantTextBlockState>,
     captured_proposed_plan_keys: HashSet<String>,
     saw_file_change: bool,
+    /// Synara `synaraPlanTasks` (e94b5c4cb): the last plan the gateway accepted this turn.
+    plan_tasks: Option<Vec<RuntimeTaskListItem>>,
     assistant_error: Option<(String, String)>,
     next_synthetic_assistant_block_index: i64,
     assistant_message_block_base: usize,
@@ -121,6 +124,7 @@ impl ClaudeTurnState {
             assistant_text_block_order: Vec::new(),
             captured_proposed_plan_keys: HashSet::new(),
             saw_file_change: false,
+            plan_tasks: None,
             assistant_error: None,
             next_synthetic_assistant_block_index: -1,
             assistant_message_block_base: 0,
@@ -313,6 +317,10 @@ fn read_claude_resume_state(resume_cursor: Option<&Value>) -> Option<ClaudeResum
 
 /// Synara `classifyToolItemType` (ClaudeAdapter.ts:1173)
 pub fn classify_tool_item_type(tool_name: &str) -> CanonicalItemType {
+    // e94b5c4cb: the turn plan arrives through the gateway's tool under its MCP name.
+    if tool_name == CLAUDE_UPDATE_PLAN_TOOL_NAME {
+        return CanonicalItemType::Plan;
+    }
     let normalized = tool_name.to_lowercase();
     let n = normalized.as_str();
     if n == "todowrite" || n.contains("todo") || matches!(n, "taskcreate" | "taskupdate" | "taskget" | "tasklist") {
@@ -2497,18 +2505,25 @@ impl ClaudeSessionContext {
         self.offer(event).await;
     }
 
-    /// Synara `emitTodoTasksUpdated` (ClaudeAdapter.ts:2922)
-    async fn emit_todo_tasks_updated(&mut self, tool_input: &Map<String, Value>, tool_use_id: &str, raw_method: &str, raw_payload: Value) {
+    /// Synara `emitTodoTasksUpdated` (ClaudeAdapter.ts:2922): a whole-list plan (TodoWrite,
+    /// the gateway's update-plan tool) as the shared runtime task-list event.
+    async fn emit_todo_tasks_updated(
+        &mut self,
+        payload: Option<TurnTasksUpdatedPayload>,
+        tool_use_id: Option<&str>,
+        raw_method: &str,
+        raw_payload: Value,
+    ) {
         let Some(turn_id) = self.current_turn_id() else {
             return;
         };
-        let Some(payload) = normalize_claude_todo_tasks(tool_input) else {
+        let Some(payload) = payload else {
             return;
         };
         let event = self
             .event(ProviderRuntimeEventBody::TurnTasksUpdated(payload))
             .turn(Some(turn_id))
-            .provider_item(Some(tool_use_id))
+            .provider_item(tool_use_id)
             .raw(raw(RuntimeEventRawSource::ClaudeSdkMessage, raw_method, raw_payload));
         self.offer(event).await;
     }
@@ -2804,6 +2819,17 @@ impl ClaudeSessionContext {
         if settles_foreground_tasks {
             self.settle_foreground_tasks_at_turn_end(status).await;
         }
+        // The update-plan tool tells the model to leave its last step in_progress: a turn that
+        // ends normally checks the plan off, an interrupted or failed one keeps the steps it never
+        // reached (e94b5c4cb).
+        let plan_tasks = self.turn_state.as_ref().and_then(|turn| turn.plan_tasks.clone());
+        if let Some(tasks) = plan_tasks.filter(|tasks| {
+            status == RuntimeTurnState::Completed && tasks.iter().any(|task| task.status != RuntimeTaskStatus::Completed)
+        }) {
+            let tasks = tasks.into_iter().map(|task| RuntimeTaskListItem { task: task.task, status: RuntimeTaskStatus::Completed }).collect();
+            let payload = TurnTasksUpdatedPayload { explanation: None, tasks };
+            self.emit_todo_tasks_updated(Some(payload), None, "claude/result/synara-plan-finished", raw_result.clone()).await;
+        }
 
         let block_count = self.turn_state.as_ref().map_or(0, |t| t.assistant_text_block_order.len());
         for position in 0..block_count {
@@ -2883,7 +2909,8 @@ impl ClaudeSessionContext {
             .raw(raw(RuntimeEventRawSource::ClaudeSdkMessage, raw_method, raw_payload.clone()));
         self.offer(started).await;
         if tool.tool_name == "TodoWrite" {
-            self.emit_todo_tasks_updated(&tool.input, &tool.item_id, raw_method, raw_payload).await;
+            self.emit_todo_tasks_updated(normalize_claude_todo_tasks(&tool.input), Some(&tool.item_id), raw_method, raw_payload)
+                .await;
         }
     }
 
@@ -3080,8 +3107,8 @@ impl ClaudeSessionContext {
                 self.offer(updated).await;
                 if tool.tool_name == "TodoWrite" {
                     self.emit_todo_tasks_updated(
-                        &tool.input,
-                        &tool.item_id,
+                        normalize_claude_todo_tasks(&tool.input),
+                        Some(&tool.item_id),
                         "claude/stream_event/content_block_delta/input_json_delta",
                         message.clone(),
                     )
@@ -3196,6 +3223,19 @@ impl ClaudeSessionContext {
                 if let Some(turn) = self.turn_state.as_mut() {
                     turn.saw_file_change = true;
                 }
+            }
+
+            // Shown only once the gateway accepted it, so a refused plan never reaches the person
+            // while the model is told to send it again (e94b5c4cb).
+            if tool.tool_name == CLAUDE_UPDATE_PLAN_TOOL_NAME && !tool_result.is_error {
+                let payload = parse_turn_plan_steps(&Value::Object(tool.input.clone()))
+                    .ok()
+                    .filter(|tasks| !tasks.is_empty())
+                    .map(|tasks| TurnTasksUpdatedPayload { explanation: None, tasks });
+                if let (Some(payload), Some(turn)) = (&payload, self.turn_state.as_mut()) {
+                    turn.plan_tasks = Some(payload.tasks.clone());
+                }
+                self.emit_todo_tasks_updated(payload, Some(&tool.item_id), "claude/user/synara-plan-result", message.clone()).await;
             }
         }
     }
@@ -3989,8 +4029,13 @@ impl ClaudeSessionContext {
             return;
         }
 
+        // Not in Synara, which asks unless the person opted into its gateway tools: the plan only
+        // draws the turn's checklist, and a prompt for every step would bury the work.
         let runtime_mode = self.session.runtime_mode;
-        if runtime_mode == RuntimeMode::FullAccess || self.approvals_always_allowed_for_session {
+        if runtime_mode == RuntimeMode::FullAccess
+            || self.approvals_always_allowed_for_session
+            || request.tool_name == CLAUDE_UPDATE_PLAN_TOOL_NAME
+        {
             let allow = PermissionResult::Allow { updated_input: tool_input, updated_permissions: None };
             self.answer_permission(&cli_request_id, allow, tool_use_id.as_deref()).await;
             return;
@@ -5460,6 +5505,79 @@ mod tests {
         assert_eq!(progress, [json!({ "toolUseId": "tool-bash-1", "toolName": "Bash", "elapsedSeconds": 30.0 })]);
         assert!(cli.seen.iter().all(|e| subagent_of(e).is_none()), "a heartbeat is the tool's own progress");
         let _ = cli.handle.stop().await;
+    }
+
+    /// e94b5c4cb: an accepted update-plan call is the turn's task list, a refused one shows
+    /// nothing, and a turn that ends normally checks the open steps off; one that fails keeps them.
+    #[tokio::test]
+    async fn the_gateways_plan_is_the_turns_tasks_and_a_finished_turn_checks_it_off() {
+        let tasks = |seen: &[ProviderRuntimeEvent]| -> Vec<Value> {
+            of_kind(seen, "turn.tasks.updated").map(|event| payload(event)["tasks"].clone()).collect()
+        };
+        let refused = |id: &str| {
+            json!({
+                "type": "user", "session_id": SESSION, "uuid": new_id(), "parent_tool_use_id": null,
+                "message": { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": id, "content": "items[0].status must be one of pending, in_progress, completed.", "is_error": true }] },
+            })
+        };
+        let plan = json!({ "items": [{ "content": "Read", "status": "completed" }, { "content": "Fix", "status": "in_progress" }] });
+        let mut cli = ScriptedTurn::start(None).await;
+        cli.emit(&[
+            root_tool_use(0, "toolu_plan_bad", CLAUDE_UPDATE_PLAN_TOOL_NAME, json!({ "items": [{ "content": "Read", "status": "done" }] })),
+            refused("toolu_plan_bad"),
+            root_tool_use(1, "toolu_plan", CLAUDE_UPDATE_PLAN_TOOL_NAME, plan.clone()),
+            tool_result("toolu_plan", "Plan shown (2 steps, 1 open)."),
+            success(),
+        ])
+        .await;
+        cli.until_root_turn_completed().await;
+        assert_eq!(tasks(&cli.seen), [
+            json!([{ "task": "Read", "status": "completed" }, { "task": "Fix", "status": "inProgress" }]),
+            json!([{ "task": "Read", "status": "completed" }, { "task": "Fix", "status": "completed" }]),
+        ]);
+        assert!(of_kind(&cli.seen, "item.started").all(|event| payload(event)["itemType"] == "plan"), "the call is a plan row");
+
+        cli.seen.clear();
+        cli.next_turn("again").await;
+        cli.emit(&[
+            root_tool_use(0, "toolu_plan_2", CLAUDE_UPDATE_PLAN_TOOL_NAME, plan),
+            tool_result("toolu_plan_2", "Plan shown (2 steps, 1 open)."),
+            json!({ "type": "result", "subtype": "error_during_execution", "is_error": true, "errors": ["boom"], "session_id": SESSION, "uuid": new_id() }),
+        ])
+        .await;
+        cli.until_root_turn_completed().await;
+        assert_eq!(tasks(&cli.seen), [json!([{ "task": "Read", "status": "completed" }, { "task": "Fix", "status": "inProgress" }])], "a failed turn keeps its open step");
+        let _ = cli.handle.stop().await;
+    }
+
+    /// Not in Synara: the plan only draws a checklist, so it never waits on an approval.
+    #[tokio::test]
+    async fn the_plan_tool_is_allowed_without_asking() {
+        let spawner = ScriptedSpawner::new();
+        let (sink, mut events) = mpsc::channel(256);
+        let handle = ClaudeAdapter::new("/tmp").start_session(start_input(RuntimeMode::ApprovalRequired), sink, Arc::new(spawner.clone()));
+        let mut child = spawner.next().await;
+        let mut stdin = BufReader::new(child.stdin).lines();
+        let _initialize = read_json_line(&mut stdin).await;
+        handle.send_turn(turn_input("go")).await.unwrap();
+        loop {
+            if read_json_line(&mut stdin).await["type"] == "user" {
+                break;
+            }
+        }
+        let ask = json!({
+            "type": "control_request", "request_id": "plan-perm",
+            "request": { "subtype": "can_use_tool", "tool_name": CLAUDE_UPDATE_PLAN_TOOL_NAME, "tool_use_id": "toolu_plan",
+                "input": { "items": [{ "content": "Fix", "status": "in_progress" }] } },
+        });
+        child.stdout.write_all(format!("{ask}\n").as_bytes()).await.unwrap();
+        let response = read_json_line(&mut stdin).await;
+        assert_eq!(response["response"]["request_id"], "plan-perm");
+        assert_eq!(response["response"]["response"]["behavior"], "allow");
+        while let Ok(Some(event)) = tokio::time::timeout(Duration::from_millis(50), events.recv()).await {
+            assert_ne!(kind(&event), "request.opened", "no approval is asked for");
+        }
+        let _ = handle.stop().await;
     }
 
     /// b2d550f91: once a task has terminal evidence, queued progress, status patches and background

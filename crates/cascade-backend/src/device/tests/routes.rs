@@ -312,7 +312,7 @@ async fn a_chat_is_offered_the_device_tools_and_drives_its_own_owner() {
     let app = app_with(None);
     app.state.gateway.configure(4321, app.dir.path()).unwrap();
     app.state.gateway.register_all();
-    let token = app.state.gateway.connection(&ThreadId::new("thread-1")).unwrap().bearer_token;
+    let token = app.state.gateway.connection(&ThreadId::new("thread-1"), cascade_chat::contracts::orchestration::ProviderKind::ClaudeAgent).unwrap().bearer_token;
 
     let listed = mcp(&app, &token, None, None, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).await;
     let names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();
@@ -363,7 +363,7 @@ async fn a_deleted_chat_releases_the_device_its_own_owner_held() {
     let app = app_with(None);
     app.state.gateway.configure(4321, app.dir.path()).unwrap();
     app.state.gateway.register_all();
-    let token = app.state.gateway.connection(&ThreadId::new("thread-1")).unwrap().bearer_token;
+    let token = app.state.gateway.connection(&ThreadId::new("thread-1"), cascade_chat::contracts::orchestration::ProviderKind::ClaudeAgent).unwrap().bearer_token;
     first_json(&call_tool(&app, &token, None, None, "device_boot", json!({ "udid": DEVICE_A })).await);
     let manager = app.state.device.manager().unwrap().clone();
     assert_eq!(manager.owner_state("chat:thread-1").await.attached_device_udid.as_deref(), Some(DEVICE_A));
