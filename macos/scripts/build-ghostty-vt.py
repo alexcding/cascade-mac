@@ -54,7 +54,7 @@ def main():
     output = (args.output or build / "runtime").resolve()
     query_patch = Path(__file__).resolve().parents[1] / "patches/ghostty/0003-terminal-query-validation.patch"
     glyph_patch = Path(__file__).resolve().parents[1] / "patches/ghostty/0007-glyph-snapshot.patch"
-    graphics_patch = Path(__file__).resolve().parents[1] / "patches/ghostty/0008-graphics-snapshot.patch"
+    graphics_patch = Path(__file__).resolve().parents[1] / "patches/ghostty/0008-graphics-policy.patch"
     applied = []
     try:
         for patch in [query_patch, glyph_patch, graphics_patch]:

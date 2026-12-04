@@ -1,8 +1,6 @@
-diff --git a/src/terminal/stream.zig b/src/terminal/stream.zig
-index 8e8672c9a..420497065 100644
 --- a/src/terminal/stream.zig
 +++ b/src/terminal/stream.zig
-@@ -1897,6 +1897,11 @@ pub fn Stream(comptime H: type) type {
+@@ -2171,6 +2171,11 @@
  
                  // c - Device Attributes (DA1)
                  'c' => {
@@ -14,11 +12,9 @@ index 8e8672c9a..420497065 100644
                      const req: ?device_attributes.Req = switch (input.intermediates.len) {
                          0 => .primary,
                          1 => switch (input.intermediates[0]) {
-diff --git a/src/terminal/stream_terminal.zig b/src/terminal/stream_terminal.zig
-index a643b0ce4..6b0fd2474 100644
 --- a/src/terminal/stream_terminal.zig
 +++ b/src/terminal/stream_terminal.zig
-@@ -1666,6 +1666,7 @@ pub const Handler = struct {
+@@ -2116,6 +2116,7 @@
              // the dimensions they need for their first image frame.
              .in_band_size_reports => if (enabled) self.reportMode2048(),
  

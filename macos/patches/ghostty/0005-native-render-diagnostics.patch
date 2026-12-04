@@ -1,6 +1,6 @@
 --- a/include/ghostty.h
 +++ b/include/ghostty.h
-@@ -1207,6 +1207,8 @@
+@@ -1254,6 +1254,8 @@
  GHOSTTY_API void ghostty_surface_process_exit(ghostty_surface_t, uint32_t, uint64_t);
  GHOSTTY_API void ghostty_surface_refresh(ghostty_surface_t);
  GHOSTTY_API void ghostty_surface_draw(ghostty_surface_t);
@@ -11,7 +11,9 @@
  GHOSTTY_API void ghostty_surface_set_occlusion(ghostty_surface_t, bool);
 --- a/src/apprt/embedded.zig
 +++ b/src/apprt/embedded.zig
-@@ -2106,6 +2106,11 @@
+@@ -2216,6 +2216,11 @@
+         surface.refresh();
+     }
  
 +    /// Read-only diagnostic. The caller must keep the surface alive.
 +    export fn ghostty_surface_submitted_frame_count(surface: *Surface) u64 {
@@ -21,22 +23,20 @@
      /// Tell the surface that it needs to schedule a render
      /// call as soon as possible (NOW if possible).
      export fn ghostty_surface_draw(surface: *Surface) void {
-         surface.draw();
-     }
 --- a/src/renderer/generic.zig
 +++ b/src/renderer/generic.zig
-@@ -101,6 +101,10 @@
-         /// This mutex must be held whenever any state used in `drawFrame` is
-         /// being modified, and also when it's being accessed in `drawFrame`.
-         draw_mutex: std.Io.Mutex = .init,
-+
+@@ -415,6 +415,10 @@
+         /// completion callback, read by `Surface.smoothScrollPresented`.
+         scroll_presented: std.atomic.Value(u64) = .init(0),
+ 
 +        /// Cascade diagnostic: actual frame submissions, including native-thread
 +        /// draws. Atomic reads do not acquire render locks or schedule work.
 +        submitted_frame_count: std.atomic.Value(u64) = .init(0),
- 
++
          /// The configuration we need derived from the main config.
          config: DerivedConfig,
-@@ -1784,7 +1788,10 @@
+ 
+@@ -2292,7 +2296,10 @@
  
              // Get a frame context from the graphics API.
              var frame_ctx = try self.api.beginFrame(self, &frame.target);
@@ -45,6 +45,6 @@
 +                frame_ctx.complete(sync);
 +                _ = self.submitted_frame_count.fetchAdd(1, .monotonic);
 +            }
- 
-             {
-                 var pass = frame_ctx.renderPass(&.{.{
+             // libghostty-spm (0023): the frame carries the scroll it holds
+             // to its completion callback (graphics APIs that present there).
+             if (@hasDecl(@TypeOf(frame_ctx), "setScrollSeq")) {

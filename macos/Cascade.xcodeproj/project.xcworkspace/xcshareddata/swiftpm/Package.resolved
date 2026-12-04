@@ -51,8 +51,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/alexcding/ghostty-terminal-spm",
       "state" : {
-        "revision" : "332c13e3df705764069ea1993419517aa4c09f91",
-        "version" : "2.2.2026103001-cascade.1"
+        "revision" : "8e3d9d989731604bf132b2f7a61ef63e13a53623",
+        "version" : "2.2.2026113001-cascade.2"
       }
     },
     {

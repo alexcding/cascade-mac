@@ -224,7 +224,7 @@ revisions; update both the Xcode package pin and bootstrap release together.
 Attachment negotiates the snapshot format, imports a bounded capture into a fresh
 surface, and drains newer events before enabling input. Socket I/O and parsing
 run off the main actor. Native transport preserves bytes with base64 framing,
-including UTF-8 sequences split across messages. Snapshot v3 includes terminal
+including UTF-8 sequences split across messages. Snapshot v4 includes terminal
 history, parser state, glyphs, and Kitty graphics.
 
 The daemon owns negotiated terminal replies so detached shells can keep working.

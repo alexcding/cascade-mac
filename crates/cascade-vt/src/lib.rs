@@ -1,9 +1,10 @@
 //! Owned, exclusively accessed headless Ghostty state for daemon snapshots.
 //! The renderer and daemon share the pinned runtime and Cascade snapshot format.
-//! Snapshot v3 retains glyph registrations, Kitty images, placements and transfers.
+//! Snapshot v4 retains glyph registrations (Cascade's record) and Kitty images,
+//! placements and transfers (Ghostty's own records).
 use std::{ffi::c_void, fmt, ptr::NonNull};
 
-pub const GHOSTTY_REVISION: &str = "1e9e14af5df14211892f5fc15fd21a49c7d94868-cascade-appearance-v3";
+pub const GHOSTTY_REVISION: &str = "4344d66ff2b8c9d865bc648d5ae4f96abed3757a-cascade-appearance-v3";
 pub const SNAPSHOT_LIMIT: usize = 192 * 1024 * 1024;
 pub const RESPONSE_LIMIT: usize = 256 * 1024;
 /// Fixed ownership contract; extending this set requires a new version.

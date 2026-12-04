@@ -1,6 +1,6 @@
 use std::{env, fs, path::PathBuf, process::Command};
 
-const REVISION: &str = "1e9e14af5df14211892f5fc15fd21a49c7d94868";
+const REVISION: &str = "4344d66ff2b8c9d865bc648d5ae4f96abed3757a";
 
 fn run(command: &mut Command) {
     assert!(
@@ -47,14 +47,14 @@ fn main() {
         fs::read(glyph_patch).expect("missing shared glyph snapshot patch"),
         "The daemon and native renderer require the same glyph snapshot extension"
     );
-    let graphics_patch = root.join("../../macos/patches/ghostty/0008-graphics-snapshot.patch");
+    let graphics_patch = root.join("../../macos/patches/ghostty/0008-graphics-policy.patch");
     let applied_graphics_patch = runtime.join("cascade-ghostty-graphics-patch");
     println!("cargo:rerun-if-changed={}", graphics_patch.display());
     println!("cargo:rerun-if-changed={}", applied_graphics_patch.display());
     assert_eq!(
         fs::read(applied_graphics_patch).expect("Rebuild the headless runtime with build-ghostty-vt.py"),
-        fs::read(graphics_patch).expect("missing shared graphics snapshot patch"),
-        "The daemon and native renderer require the same graphics snapshot extension"
+        fs::read(graphics_patch).expect("missing shared graphics policy patch"),
+        "The daemon and native renderer require the same Kitty graphics policy"
     );
     let archive = runtime.join("lib/libghostty-vt.a");
     println!("cargo:rerun-if-changed={}", archive.display());
