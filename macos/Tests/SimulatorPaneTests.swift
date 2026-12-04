@@ -451,7 +451,8 @@ private func encodedKeyframe(width: Int = 96, height: Int = 64) throws -> (confi
     let model = SimulatorPaneModel(owner: "/w", service: service, connector: StreamRecorder().connector)
     model.attach(udid: "PHONE-1")
     await eventually { !model.busy }
-    #expect(service.calls == ["attach /w PHONE-1"] && model.state?.attachedDeviceUdid == "PHONE-1")
+    // Not known to be up: booted through the manager while the app builds, then attached.
+    #expect(service.calls == ["boot PHONE-1", "attach /w PHONE-1"] && model.state?.attachedDeviceUdid == "PHONE-1")
     service.states = [OwnerDeviceState(owner: "/w", version: 5, attachedDeviceUdid: "PHONE-1", devices: [phone], agentActive: true)]
     model.agentOpened(udid: "PHONE-1")
     await eventually { model.state?.version == 5 }

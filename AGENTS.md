@@ -358,7 +358,8 @@ swipe, in device points (`DeviceInputMapping`); typing goes as text and other ke
 the terminal keeps the keyboard otherwise. A Run on a simulator attaches its device and opens the
 tab (`BuildWorkspaceViewModel.onSimulatorRun`); a `device-open-pane` event opens it in the session
 working in that folder. Removing a session's record detaches its owner (`owner_removed`), and
-deleting a session's own simulator shuts it down through the device manager first.
+deleting the simulator an earlier version made for a session (`made_sim`; none is made now, Run
+runs where the person picked) shuts it down through the device manager first.
 
 ## Chat sessions
 

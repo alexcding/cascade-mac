@@ -163,14 +163,21 @@ typealias DeviceStreamConnector = @MainActor (_ socketPath: String, _ udid: Stri
         load()
     }
 
-    /// A Run on a simulator: the pane follows the device it runs on. The Run boots it, so this only
-    /// attaches; the backend waits out the boot.
+    /// A Run on a simulator: the pane follows the device it runs on, and boots it through the
+    /// device manager while the app builds (the Run's install waits for it), offering slots at the
+    /// boot limit as a pick does. A device already up is answered at once.
     func attach(udid: String) {
         guard !retired, !udid.isEmpty else { return }
-        if let known = state?.devices.first(where: { $0.udid == udid }) { pick(known) }
+        let known = state?.devices.first(where: { $0.udid == udid })
+        if let known { pick(known) }
         perform(failure: String(localized: "Could not open that simulator")) { model, service in
-            do { model.receive(try await service.attach(owner: model.owner, udid: udid)) }
-            catch { model.pending = nil; throw error }
+            do {
+                if known?.state != .booted {
+                    let device = known ?? DeviceDescriptor(udid: udid, name: "", runtime: "", state: .shutdown)
+                    if try await model.bootOrOfferSlots(device) == false { return }
+                }
+                model.receive(try await service.attach(owner: model.owner, udid: udid))
+            } catch { model.pending = nil; throw error }
         }
     }
 

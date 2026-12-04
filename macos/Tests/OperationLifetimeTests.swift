@@ -64,10 +64,6 @@ private actor OperationBuildService: BuildServing {
         savedSessions.append(session.id); seededProject.append(seedingProject); savedSimulators.append(simulator)
         if projectScheme { projectSchemes.append(scheme) }
     }
-    /// The session's own already: the one it would run on.
-    func sessionSimulator(session: WorkspaceSession, from: String) throws -> BuildSimulator? {
-        BuildSimulator(udid: from, name: from, runtime: "iOS")
-    }
 }
 
 @MainActor private final class OperationBuildTerminal: BuildTerminal {

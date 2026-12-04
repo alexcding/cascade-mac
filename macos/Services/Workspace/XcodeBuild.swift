@@ -35,13 +35,9 @@ struct XcodeBuildService: BuildServing {
         let body = ["runScheme": scheme, "runSim": simulator]
         let _: OperationOK = try await api.request(Routes.task(session.id), method: "PATCH", body: body)
         if seedingProject { let _: Project = try await api.request(Routes.project(session.projectId), method: "PUT", body: body) }
-        // The scheme alone: the backend keeps a session's own simulator out of the project, and with
-        // it the scheme when the project already has one.
+        // The scheme alone: the backend keeps a simulator an earlier version made for a session out
+        // of the project, and with it the scheme when the project already has one.
         if projectScheme { let _: Project = try await api.request(Routes.project(session.projectId), method: "PUT", body: ["runScheme": scheme]) }
-    }
-    /// Long, since `simctl create` can take a while on a busy Mac.
-    func sessionSimulator(session: WorkspaceSession, from: String) async throws -> BuildSimulator? {
-        try await api.request(Routes.taskSimulator(session.id), method: "POST", body: ["from": from], timeout: 90)
     }
 }
 
@@ -134,15 +130,13 @@ extension BuildSettings {
                 + " && /usr/bin/xcrun devicectl device install app --device \(q(simulator)) \(q(appPath))"
                 + " && \(environment("DEVICECTL_CHILD_"))exec /usr/bin/xcrun devicectl device process launch --console --terminate-existing --device \(q(simulator)) \(app); })"
         }
-        // The simulator boots and Simulator opens while the app builds, as they do in Xcode, and
-        // the install waits for both. Boot still comes first: Simulator opened with nothing
-        // booted boots a device of its own. The subshell has no job control, so the pair
-        // prints no job notice; it also ignores Stop's interrupt, which leaves a simulator
-        // booting, not a build running.
-        return "(cd \(q(cwd)) && { { /usr/bin/xcrun simctl boot \(q(simulator)); "
-            + "/usr/bin/open \"$(/usr/bin/xcode-select -p)/Applications/Simulator.app\" || /usr/bin/open \"$(/usr/bin/xcode-select -p)/../Applications/DeviceHub.app\" || /usr/bin/open -a Simulator; } >/dev/null 2>&1 & "
+        // As the Run starts, the Simulator pane has the device manager boot the device and attaches
+        // it, while the app builds; the install waits until it is up. `-b` boots it here only when
+        // nothing did, as for a build adopted from another Run.
+        return "(cd \(q(cwd)) && { "
             + build
-            + " && { wait; /usr/bin/xcrun simctl install \(q(simulator)) \(q(appPath)); }"
+            + " && /usr/bin/xcrun simctl bootstatus \(q(simulator)) -b >/dev/null"
+            + " && /usr/bin/xcrun simctl install \(q(simulator)) \(q(appPath))"
             + " && \(environment("SIMCTL_CHILD_"))exec /usr/bin/xcrun simctl launch --console-pty --terminate-running-process \(q(simulator)) \(q(bundleId))\(arguments); })"
     }
 }
