@@ -13,9 +13,10 @@ import SwiftUI
     /// A row with a link, clicked: opened in the session on show's pane.
     private let openLink: (LogEntry) -> Void
     private var popover: NSPopover?
-    /// When the last menu closed: a click on the bell closes an open menu before the bell hears it,
-    /// and that click must not open it again.
-    private var closedAt = Date.distantPast
+    /// The click that closed the last menu, if one did: a click on the bell closes an open menu as
+    /// the button goes down, before the bell hears it go up, and that same click must not open it
+    /// again however quick or slow it is. A click's down and up share an event number.
+    private var closingClick: Int?
 
     init(openLink: @escaping (LogEntry) -> Void) {
         self.openLink = openLink
@@ -37,7 +38,7 @@ import SwiftUI
 
     private func toggle(from item: NSToolbarItem) {
         if let popover, popover.isShown { popover.performClose(nil); return }
-        guard Date().timeIntervalSince(closedAt) > 0.3 else { return }
+        if let event = NSApp.currentEvent, event.type == .leftMouseUp, event.eventNumber == closingClick { return }
         guard let viewModel, let today = viewModel.todayActivity else { return }
         let menu = ActivityBellMenu(viewModel: viewModel, today: today, open: { [weak self] entry in
             self?.close()
@@ -61,9 +62,14 @@ import SwiftUI
     func close() { popover?.performClose(nil) }
 
     /// Gone with the window or a click elsewhere: stop refreshing what nobody sees.
+    func popoverWillClose(_ notification: Notification) {
+        guard let closing = notification.object as? NSPopover, closing === popover else { return }
+        let event = NSApp.currentEvent
+        closingClick = event?.type == .leftMouseDown ? event?.eventNumber : nil
+    }
+
     func popoverDidClose(_ notification: Notification) {
         guard let closed = notification.object as? NSPopover, closed === popover else { return }
-        closedAt = Date()
         viewModel?.todayActivity?.setVisible(false)
         popover = nil
     }
