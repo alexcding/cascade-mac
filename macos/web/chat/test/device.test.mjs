@@ -34,14 +34,23 @@ before(async () => {
   page = await loadPage({ entry: "DevicePage" });
   page.answerWith("device.getThreadState", () => state(1));
   // Installed after the page's window (which brings its own fetch). WebCodecs does not exist in happy-dom; the panel streams only where it does.
+  // A configured decoder turns each chunk into a frame of the device's pixel size.
   globalThis.VideoDecoder = class {
     static isConfigSupported = async () => ({ supported: true });
-    constructor() {
+    constructor(init) {
       this.state = "unconfigured";
+      this.decodeQueueSize = 0;
+      this.output = init?.output;
     }
-    configure() {}
-    decode() {}
-    close() {}
+    configure() {
+      this.state = "configured";
+    }
+    decode() {
+      this.output?.({ displayWidth: 1206, displayHeight: 2622, close() {} });
+    }
+    close() {
+      this.state = "closed";
+    }
   };
   globalThis.EncodedVideoChunk = class {};
   // Synara's frame socket: what the page opens and sends, a socket a test can drive.
@@ -116,3 +125,67 @@ test("the close button emits closePanel", async () => {
   await waitFor(() => events("closePanel").length === 1, "a closePanel event");
 });
 
+
+// Synara's frame envelope (packages/shared/src/frameTransport.ts), written by hand.
+function frame(sequence, { keyframe = false, codecConfig = false, payload }) {
+  const id = new TextEncoder().encode(UDID);
+  const bytes = new Uint8Array(17 + id.byteLength + payload.byteLength);
+  const view = new DataView(bytes.buffer);
+  view.setUint16(0, 0x5346, true);
+  view.setUint8(2, 1);
+  view.setUint8(3, (keyframe ? 1 : 0) | (codecConfig ? 2 : 0));
+  view.setUint32(4, sequence, true);
+  view.setFloat64(8, sequence * 16, true);
+  view.setUint8(16, id.byteLength);
+  bytes.set(id, 17);
+  bytes.set(payload, 17 + id.byteLength);
+  return bytes.buffer;
+}
+// An SPS (baseline, level 3.1) as the helper sends before a keyframe, then the keyframe.
+const SPS = new Uint8Array([0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x1f, 0xaa]);
+const IDR = new Uint8Array([0, 0, 0, 1, 0x65, 0x88, 0x84]);
+
+async function stream(socket, from) {
+  socket.fire("open");
+  socket.fire("message", { data: frame(from, { codecConfig: true, payload: SPS }) });
+  socket.fire("message", { data: frame(from + 1, { keyframe: true, payload: IDR }) });
+  const canvas = await waitFor(() => document.querySelector("canvas:not(.invisible)"), "a streaming canvas");
+  // happy-dom lays nothing out and captures no pointer.
+  Object.defineProperty(canvas, "clientWidth", { configurable: true, value: 402 });
+  Object.defineProperty(canvas, "clientHeight", { configurable: true, value: 874 });
+  canvas.setPointerCapture = () => {};
+  canvas.hasPointerCapture = () => false;
+  canvas.releasePointerCapture = () => {};
+  return canvas;
+}
+
+function press(canvas) {
+  const init = { bubbles: true, button: 0, pointerId: 1, offsetX: 201, offsetY: 437 };
+  canvas.dispatchEvent(new window.PointerEvent("pointerdown", init));
+  canvas.dispatchEvent(new window.PointerEvent("pointerup", init));
+}
+
+const touches = (socket) =>
+  socket.sent.map((data) => JSON.parse(data)).filter((message) => message.type === "device.frame.touch");
+
+test("a touch still lands after the tab is hidden and shown again", async () => {
+  const context = {
+    threadId: OWNER, appearance: "dark", locale: "en-US",
+    frameSocket: { origin: "ws://127.0.0.1:4321", token: "t0k" },
+  };
+  page.push("context", { ...context, visible: true });
+  page.push("device", { type: "device.thread-state", state: state(4) });
+  const first = await waitFor(() => sockets.at(-1)?.readyState !== 3 && sockets.at(-1), "an open frame socket");
+  press(await stream(first, 10));
+  await waitFor(() => touches(first).length === 2, "a touch over the first socket");
+  assert.deepEqual(touches(first).map((t) => t.phase), ["down", "up"]);
+
+  // Another tab: the stream stops, and the canvas keeps its size.
+  page.push("context", { ...context, visible: false });
+  await waitFor(() => first.readyState === 3, "the first socket closed");
+  page.push("context", { ...context, visible: true });
+  const second = await waitFor(() => sockets.at(-1) !== first && sockets.at(-1), "a second frame socket");
+  press(await stream(second, 20));
+  await waitFor(() => touches(second).length === 2, "a touch over the second socket");
+  assert.deepEqual(touches(second).map((t) => t.phase), ["down", "up"]);
+});

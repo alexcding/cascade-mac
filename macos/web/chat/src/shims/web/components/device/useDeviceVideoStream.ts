@@ -1,3 +1,11 @@
+// Shim of apps/web/src/components/device/useDeviceVideoStream.ts: Synara's file, one change.
+//
+// Synara clears `dimensions` when the stream is turned off (the tab hidden), and sets them again
+// only when a frame's size differs from the canvas's. The canvas stays mounted with its old size,
+// so on return the size is never set again, and DevicePanel's pointFromEvent, which needs it,
+// drops every touch: the picture comes back and input stays dead. Here the size is also set when
+// it is not yet known for this stream. Remove this shim once Synara fixes it.
+//
 // FILE: useDeviceVideoStream.ts
 // Purpose: Drive a WebCodecs H.264 decoder from the device frame socket into a canvas.
 // Layer: Device pane runtime hook
@@ -12,7 +20,7 @@ import {
   createDeviceFrameGateState,
   stepDeviceFrameGate,
   type DeviceFrameGateState,
-} from "../DevicePanel.logic";
+} from "~/components/DevicePanel.logic";
 import { frameReconnectDelayMs, type FrameStreamStatus } from "~/lib/binaryFrameSource";
 import {
   createDeviceFrameSource,
@@ -143,6 +151,8 @@ export function useDeviceVideoStream(input: {
     let streaming = false;
     let cachedCanvas: HTMLCanvasElement | null = null;
     let cachedContext: CanvasRenderingContext2D | null = null;
+    // Whether `dimensions` were set for this stream: they were cleared when it was last turned off.
+    let sizeKnown = false;
 
     const openFrameSource = () => {
       const next = createDeviceFrameSource({
@@ -195,7 +205,10 @@ export function useDeviceVideoStream(input: {
             canvas.width = width;
             canvas.height = height;
             setDimensions({ width, height });
+          } else if (!sizeKnown) {
+            setDimensions({ width, height });
           }
+          sizeKnown = true;
           if (cachedCanvas !== canvas) {
             cachedCanvas = canvas;
             // Opaque backing store skips per-frame alpha compositing in Chromium.
