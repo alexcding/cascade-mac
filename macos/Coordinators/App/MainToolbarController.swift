@@ -108,6 +108,7 @@ import SwiftUI
         pickers[id] = nil
         toggles[id] = nil
         segmentActions[id] = nil
+        buttons[id] = nil
         balances[identifier] = nil
     }
 
@@ -121,6 +122,7 @@ import SwiftUI
         pickers = [:]
         toggles = [:]
         segmentActions = [:]
+        buttons = [:]
         balances = [:]
         // Its own identifier: toolbars sharing one keep their items in step, and the old one may
         // not be gone yet.

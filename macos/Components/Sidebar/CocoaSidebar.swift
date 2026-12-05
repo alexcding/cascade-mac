@@ -771,11 +771,15 @@ enum SidebarPalette {
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: rowsHeight) }
     override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); rowsChanged() }
     /// A scroll over the fixed rows scrolls the list under them, as it did when they were one list.
+    /// The list is found once, not on every event of a fling.
     override func scrollWheel(with event: NSEvent) {
-        guard let root = window?.contentView, let list = SidebarOutlineView.find(SidebarOutlineView.listID, in: root)?.enclosingScrollView
-        else { return super.scrollWheel(with: event) }
+        if list?.window !== window, let root = window?.contentView {
+            list = SidebarOutlineView.find(SidebarOutlineView.listID, in: root)?.enclosingScrollView
+        }
+        guard let list else { return super.scrollWheel(with: event) }
         list.scrollWheel(with: event)
     }
+    private weak var list: NSScrollView?
 
     deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
 }
@@ -1410,7 +1414,8 @@ enum SidebarMetrics {
         let down = event.keyCode == 125, up = event.keyCode == 126
         let plain = event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
         let mine = identifier?.rawValue
-        guard plain, (down && mine == Self.fixedID) || (up && mine == Self.listID),
+        // From a selected row only: with none, the list's own keys pick its first or last row.
+        guard plain, selectedRow >= 0, (down && mine == Self.fixedID) || (up && mine == Self.listID),
               selectable(from: selectedRow, step: down ? 1 : -1) == nil,
               let root = window?.contentView,
               let other = Self.find(down ? Self.listID : Self.fixedID, in: root),

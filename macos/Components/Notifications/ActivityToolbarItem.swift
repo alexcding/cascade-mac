@@ -13,6 +13,9 @@ import SwiftUI
     /// A row with a link, clicked: opened in the session on show's pane.
     private let openLink: (LogEntry) -> Void
     private var popover: NSPopover?
+    /// When the last menu closed: a click on the bell closes an open menu before the bell hears it,
+    /// and that click must not open it again.
+    private var closedAt = Date.distantPast
 
     init(openLink: @escaping (LogEntry) -> Void) {
         self.openLink = openLink
@@ -34,34 +37,51 @@ import SwiftUI
 
     private func toggle(from item: NSToolbarItem) {
         if let popover, popover.isShown { popover.performClose(nil); return }
+        guard Date().timeIntervalSince(closedAt) > 0.3 else { return }
         guard let viewModel, let today = viewModel.todayActivity else { return }
-        let menu = TodayActivityMenu(model: today, open: { [weak self] entry in
+        let menu = ActivityBellMenu(viewModel: viewModel, today: today, open: { [weak self] entry in
             self?.close()
             self?.openLink(entry)
         }, showAllEvents: { [weak self, weak viewModel] in
             self?.close()
             viewModel?.openActivity()
         })
-        .frame(width: 320)
-        // Activity that comes while the menu is open is read there, as it is listed.
-        .onChange(of: viewModel.shell.notifications.toast) { [weak viewModel] _, latest in
-            if latest != nil { viewModel?.shell.notifications.dismissToast() }
-        }
         let popover = NSPopover()
         popover.behavior = .transient
         popover.contentViewController = NSHostingController(rootView: menu)
         popover.delegate = self
+        popover.show(relativeTo: item)
+        // An item with nowhere to hang from (gone to the overflow menu) shows nothing: nothing is read then.
+        guard popover.isShown else { return }
         self.popover = popover
         today.setVisible(true)
         viewModel.shell.notifications.dismissToast()
-        popover.show(relativeTo: item)
     }
 
     func close() { popover?.performClose(nil) }
 
     /// Gone with the window or a click elsewhere: stop refreshing what nobody sees.
     func popoverDidClose(_ notification: Notification) {
+        guard let closed = notification.object as? NSPopover, closed === popover else { return }
+        closedAt = Date()
         viewModel?.todayActivity?.setVisible(false)
         popover = nil
+    }
+}
+
+/// The Today menu in the bell's popover. It reads the notice in its body, so a notice that comes
+/// while the menu is open is read there, as it is listed.
+private struct ActivityBellMenu: View {
+    let viewModel: RootViewModel
+    let today: TodayActivityViewModel
+    let open: (LogEntry) -> Void
+    let showAllEvents: () -> Void
+
+    var body: some View {
+        TodayActivityMenu(model: today, open: open, showAllEvents: showAllEvents)
+            .frame(width: 320)
+            .onChange(of: viewModel.shell.notifications.toast) { _, latest in
+                if latest != nil { viewModel.shell.notifications.dismissToast() }
+            }
     }
 }
