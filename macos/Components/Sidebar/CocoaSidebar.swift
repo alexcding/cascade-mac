@@ -67,6 +67,7 @@ struct CocoaSidebar: NSViewRepresentable {
         outline.onClick = { [weak coordinator = context.coordinator] item in coordinator?.clicked(item) }
         outline.canDrag = { [weak coordinator = context.coordinator] item in coordinator?.canDrag(item) ?? false }
         let scroll = fixed ? SidebarFixedScrollView() : NSScrollView()
+        if fixed { scroll.contentView = SidebarFixedClipView() }
         SidebarList.setUp(scroll, table: outline)
         if let scroll = scroll as? SidebarFixedScrollView {
             scroll.hasVerticalScroller = false
@@ -765,12 +766,7 @@ enum SidebarPalette {
         return ceil(table.rect(ofRow: table.numberOfRows - 1).maxY)
     }
 
-    func rowsChanged() {
-        invalidateIntrinsicContentSize()
-        // The list's top, its own air above the first row included, as the one list showed it.
-        contentView.scroll(to: .zero)
-        reflectScrolledClipView(contentView)
-    }
+    func rowsChanged() { invalidateIntrinsicContentSize() }
 
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: rowsHeight) }
     override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); rowsChanged() }
@@ -782,6 +778,23 @@ enum SidebarPalette {
     }
 
     deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
+}
+
+/// The fixed list's clip, held at the list's top, its air above the first row included: whatever
+/// asks it to move (a selection shown, a reload, the list's own wish to start at its first row)
+/// moves nothing, so the rows never jump.
+final class SidebarFixedClipView: NSClipView {
+    override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
+        var bounds = super.constrainBoundsRect(proposedBounds)
+        bounds.origin = .zero
+        return bounds
+    }
+    override func setBoundsOrigin(_ newOrigin: NSPoint) { super.setBoundsOrigin(.zero) }
+    override func scroll(to newOrigin: NSPoint) { super.scroll(to: .zero) }
+    override var bounds: NSRect {
+        get { super.bounds }
+        set { super.bounds = NSRect(origin: .zero, size: newValue.size) }
+    }
 }
 
 /// A medium source list's own measures, and the few the cell adds inside it.

@@ -1083,6 +1083,11 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
     #expect(fixedOutline.numberOfRows == 3)
     let rowsHeight = fixedOutline.rect(ofRow: 2).maxY
     #expect(abs(fixed.frame.height - rowsHeight) <= 1, "the top list is its rows' height: \(fixed.frame.height) vs \(rowsHeight)")
+    // Held at its top: asked to show its last row, or to scroll, it does not move.
+    fixedOutline.scrollRowToVisible(2)
+    fixed.contentView.scroll(to: NSPoint(x: 0, y: 10))
+    #expect(fixed.contentView is SidebarFixedClipView)
+    #expect(fixed.contentView.bounds.origin == .zero, "the fixed rows never move: \(fixed.contentView.bounds)")
     // Every row, the last one's plate included, is inside what the list shows.
     let shown = fixed.contentView.bounds
     #expect((0..<3).allSatisfy { shown.contains(fixedOutline.rect(ofRow: $0)) }, "rows \((0..<3).map { fixedOutline.rect(ofRow: $0) }) in \(shown)")
