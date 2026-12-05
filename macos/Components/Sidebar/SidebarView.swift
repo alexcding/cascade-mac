@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 // The chrome around the outline: a footer, below a divider, that is the Settings button. The activity capsule is in
-// the toolbar after the sidebar's toggle, in its capsule, as a bell (`ActivityToolbarItem`). New Project is File → New Project
+// the toolbar after the sidebar's toggle, in its capsule, as a bell (`ActivityBell`). New Project is File → New Project
 // and New Task's project picker. The outline starts at the top of the column: New Task, Projects and
 // Automation in a list of their own that stays put, and everything after them in one that scrolls.
 struct SidebarView: View {

@@ -36,6 +36,10 @@ struct WindowToolbarItem: Identifiable {
         /// `toggle`: then none is while `selected` is -1, and clicking the selected one reports it
         /// again rather than leaving it selected, so the caller can turn it off.
         case picker(label: String, choices: [Choice], selected: Int, toggles: Bool, select: (Int) -> Void)
+        /// The toolbar's own bordered button, a symbol in its capsule, drawn by AppKit in every state
+        /// (dimmed while the window is in the background, as the sidebar's toggle beside it is).
+        /// `press` is handed the item, for a popover to hang from.
+        case button(label: String, symbol: String, help: String, press: (NSToolbarItem) -> Void)
     }
 
     struct Choice {
@@ -67,6 +71,12 @@ struct WindowToolbarItem: Identifiable {
                        priority: NSToolbarItem.VisibilityPriority = .standard, select: @escaping (Int) -> Void) -> Self {
         Self(id, style: .picker(label: label, choices: choices, selected: selected, toggles: toggles, select: select),
              priority: priority) { EmptyView() }
+    }
+
+    /// A native button: see `Style.button`.
+    static func button(_ id: String, label: String, symbol: String, help: String,
+                       priority: NSToolbarItem.VisibilityPriority = .standard, press: @escaping (NSToolbarItem) -> Void) -> Self {
+        Self(id, style: .button(label: label, symbol: symbol, help: help, press: press), priority: priority) { EmptyView() }
     }
 
     /// The page name, flat at the leading edge: the window's own title is hidden.

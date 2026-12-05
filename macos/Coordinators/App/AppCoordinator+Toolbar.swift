@@ -9,11 +9,17 @@ extension AppCoordinator {
         // Only while there is a Today menu for it to open.
         if let model = rootModel, model.todayActivity != nil, !sidebarCollapsed {
             // After the sidebar's toggle on every screen, while the sidebar is open.
-            toolbar.sidebar = [WindowToolbarItem("activity", priority: .high) {
-                ActivityToolbarItem(viewModel: model) { [weak self, weak model] entry in self?.openActivityLink(entry, root: model) }
-            }]
+            toolbar.sidebar = [activityBell.item(for: model)]
         }
         return toolbar
+    }
+
+    /// The toolbar's bell, made once: it holds the Today menu while it is open.
+    var activityBell: ActivityBell {
+        if let bell = activityBellStorage { return bell }
+        let bell = ActivityBell { [weak self] entry in self?.openActivityLink(entry, root: self?.rootModel) }
+        activityBellStorage = bell
+        return bell
     }
 
     /// A Today row's link: a web address only, opened beside the session on show, else as a notice's

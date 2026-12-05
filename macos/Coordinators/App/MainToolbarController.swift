@@ -30,6 +30,8 @@ import SwiftUI
     /// `colored` the segments drawn in their choice's `selectedColor`.
     private var toggles: [String: (control: NSSegmentedControl, selected: Int, colored: Set<Int>)] = [:]
     private var segmentActions: [String: (Int) -> Void] = [:]
+    /// Each native button's item, and what a press does: updated in place as the toolbar is described.
+    private var buttons: [String: (item: NSToolbarItem, symbol: String, press: (NSToolbarItem) -> Void)] = [:]
     /// The widths of the spacers either side of the middle items, which keep them centred in the
     /// screen's section however wide its leading and trailing items are.
     private var balances: [NSToolbarItem.Identifier: NSLayoutConstraint] = [:]
@@ -194,9 +196,25 @@ import SwiftUI
             for (subitem, choice) in zip(group.subitems, choices) where subitem.isEnabled != choice.enabled {
                 subitem.isEnabled = choice.enabled
             }
+        case .button(let label, let symbol, let help, let press):
+            guard let button = buttons[item.id] else { break }
+            Self.configure(button.item, label: label, symbol: button.symbol == symbol ? nil : symbol, help: help)
+            buttons[item.id] = (button.item, symbol, press)
         case .glass, .plain, .fill:
             hosts[item.id]?.rootView = AnyView(item.content.environment(room))
         }
+    }
+
+    /// A native button's label and tooltip, and its symbol when it is a new one; each set only when
+    /// changed, so the item does not redraw for nothing.
+    private static func configure(_ item: NSToolbarItem, label: String, symbol: String?, help: String) {
+        if item.label != label { item.label = label }
+        if item.toolTip != help { item.toolTip = help }
+        if let symbol { item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label) }
+    }
+
+    @objc private func buttonPressed(_ sender: NSToolbarItem) {
+        buttons[sender.itemIdentifier.rawValue]?.press(sender)
     }
 
     // MARK: NSToolbarDelegate
@@ -255,6 +273,13 @@ import SwiftUI
             item = group
             pickers[spec.id] = (group, choices)
             segmentActions[spec.id] = select
+        case .button(let label, let symbol, let help, let press):
+            item = NSToolbarItem(itemIdentifier: identifier)
+            Self.configure(item, label: label, symbol: symbol, help: help)
+            item.isBordered = true
+            item.target = self
+            item.action = #selector(buttonPressed(_:))
+            buttons[spec.id] = (item, symbol, press)
         case .glass, .plain, .fill:
             item = NSToolbarItem(itemIdentifier: identifier)
             let host = NSHostingView(rootView: AnyView(spec.content.environment(room)))
@@ -490,7 +515,7 @@ private extension WindowToolbarItem {
     /// Drawn in the toolbar's own capsule: a picker's group is, like a hosted glass item.
     var glass: Bool {
         switch style {
-        case .glass, .picker: true
+        case .glass, .picker, .button: true
         default: false
         }
     }

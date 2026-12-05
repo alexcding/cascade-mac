@@ -80,6 +80,8 @@ import Observation
     @ObservationIgnored var projectRuntimes: [String: WeakProjectRuntime] = [:]
     /// The sidebar and root placeholders bind to this; `makeRoot` installs it.
     var rootModel: RootViewModel?
+    /// The toolbar's activity bell and its Today menu (`activityBell`).
+    @ObservationIgnored var activityBellStorage: ActivityBell?
     var appearance = AppAppearance.system {
         didSet {
             guard oldValue != appearance else { return }
