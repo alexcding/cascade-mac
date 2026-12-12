@@ -16,6 +16,7 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use crate::{PrSnapshot, Project, Session};
+use crate::domain::now;
 
 type Job = Box<dyn FnOnce(&mut Connection) + Send>;
 
@@ -435,59 +436,22 @@ impl Database {
             .await
     }
 
-    pub async fn links(&self, project: Option<&str>) -> rusqlite::Result<Vec<Value>> {
-        let project = project.map(str::to_owned);
+    /// The PR–Jira links an earlier version stored. Nothing adds one now; automations still read
+    /// the ones there are.
+    pub async fn links(&self) -> rusqlite::Result<Vec<Value>> {
         self.durable
-            .call(move |conn| {
-                let sql = if project.is_some() {
-                    "SELECT * FROM links WHERE project_id=?1"
-                } else {
-                    "SELECT * FROM links"
-                };
-                let mut statement = conn.prepare(sql)?;
-                let map = |row: &Row<'_>| {
-                    Ok(json!({
-                        "id": row.get::<_, String>("id")?, "pr_number": row.get::<_, Option<i64>>("pr_number")?,
-                        "pr_repo": row.get::<_, Option<String>>("pr_repo")?, "jira_key": row.get::<_, Option<String>>("jira_key")?,
-                        "project_id": row.get::<_, Option<String>>("project_id")?, "created_at": row.get::<_, String>("created_at")?,
-                    }))
-                };
-                if let Some(project) = project {
-                    statement.query_map([project], map)?.collect()
-                } else {
-                    statement.query_map([], map)?.collect()
-                }
-            })
-            .await
-    }
-
-    pub async fn add_link(
-        &self,
-        number: i64,
-        repo: &str,
-        jira_key: &str,
-        project: Option<&str>,
-    ) -> rusqlite::Result<()> {
-        let repo = repo.to_owned();
-        let jira_key = jira_key.to_uppercase();
-        let project = project.map(str::to_owned);
-        self.durable
-            .call(move |conn| {
-                conn.execute(
-                    "INSERT INTO links (id,pr_number,pr_repo,jira_key,project_id,created_at) SELECT ?1,?2,?3,?4,?5,?6 WHERE NOT EXISTS (SELECT 1 FROM links WHERE pr_number=?2 AND pr_repo=?3 AND jira_key=?4)",
-                    params![Uuid::new_v4().to_string(), number, repo, jira_key, project, now()],
-                )?;
-                Ok(())
-            })
-            .await
-    }
-
-    pub async fn delete_link(&self, id: &str) -> rusqlite::Result<()> {
-        let id = id.to_owned();
-        self.durable
-            .call(move |conn| {
-                conn.execute("DELETE FROM links WHERE id=?1", [id])?;
-                Ok(())
+            .call(|conn| {
+                let mut statement = conn.prepare("SELECT * FROM links")?;
+                let rows = statement
+                    .query_map([], |row| {
+                        Ok(json!({
+                            "id": row.get::<_, String>("id")?, "pr_number": row.get::<_, Option<i64>>("pr_number")?,
+                            "pr_repo": row.get::<_, Option<String>>("pr_repo")?, "jira_key": row.get::<_, Option<String>>("jira_key")?,
+                            "project_id": row.get::<_, Option<String>>("project_id")?, "created_at": row.get::<_, String>("created_at")?,
+                        }))
+                    })?
+                    .collect();
+                rows
             })
             .await
     }
@@ -1144,9 +1108,6 @@ fn js_string(value: &Value) -> String {
         Value::Null => "null".into(),
         _ => value.to_string(),
     }
-}
-fn now() -> String {
-    Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 /// What a scoped snapshot was taken for: a project whose repo, Jira key or creation changed is a
 /// different one, and its old snapshot does not apply.

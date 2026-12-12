@@ -188,36 +188,6 @@ struct StartAgentMark: View {
     }
 }
 
-/// One of an agent chooser's tabs: its mark and name, filled while chosen or under the pointer.
-/// `unavailable` is why it cannot be chosen, when it cannot.
-struct AgentTab: View {
-    let agent: SessionAgent
-    let selected: Bool
-    var unavailable: String?
-    let action: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 7) {
-                StartAgentMark(agent: agent)
-                Text(agent == .shell ? SessionAgent.shell.label : agent.driver?.shortName ?? agent.label)
-                    .font(.system(size: 13.5, weight: selected ? .semibold : .regular)).lineLimit(1)
-            }
-            .frame(maxWidth: .infinity).frame(height: 34)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(selected ? Theme.surfaceHover : hovering ? Theme.surfaceHover.opacity(0.5) : .clear))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .disabled(unavailable != nil)
-        .opacity(unavailable == nil ? 1 : 0.5)
-        .help(unavailable ?? "")
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-}
-
 /// A model or an effort: its full name, and a check on the one chosen.
 struct ChoiceRow: View {
     let title: String

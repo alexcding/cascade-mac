@@ -1,15 +1,16 @@
 //! The JSON settings files a CLI reads (`~/.claude/settings.json`, Codex's config): read whole,
 //! and written whole, atomically, readable by the owner alone. Shared by the hook installer and
-//! the status line installer.
+//! the status line installer; `read_json` is also how any other local JSON file is read whole
+//! (Xcode's package state, Claude's plugin list).
 
-use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
+use std::{fs, os::unix::fs::PermissionsExt, path::{Path, PathBuf}};
 
 use serde_json::Value;
 use uuid::Uuid;
 
 use crate::error::ApiError;
 
-pub(crate) fn read_json(path: &PathBuf) -> Option<Value> {
+pub(crate) fn read_json(path: &Path) -> Option<Value> {
     fs::read_to_string(path)
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok())

@@ -45,7 +45,6 @@ pub struct LocalQuery {
     #[serde(rename = "aheadOnly")]
     ahead_only: Option<String>,
     base: Option<String>,
-    repo: Option<String>,
     sha: Option<String>,
     q: Option<String>,
     all: Option<String>,

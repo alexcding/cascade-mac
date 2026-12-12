@@ -34,8 +34,6 @@ import SwiftUI
         }
     }
 
-    var menuShown: Bool { popover?.isShown == true }
-
     private func toggle(from item: NSToolbarItem) {
         if let popover, popover.isShown { popover.performClose(nil); return }
         if let event = NSApp.currentEvent, event.type == .leftMouseUp, event.eventNumber == closingClick { return }

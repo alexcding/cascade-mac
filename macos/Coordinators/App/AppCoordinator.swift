@@ -6,7 +6,6 @@ import Observation
 /// Follows record-ios: route -> model-bearing destination -> `Destination.view()`.
 @MainActor @Observable final class AppCoordinator: Coordinatable {
     var root: Destination = .none
-    var path: [Destination] = []
     /// The sidebar column is collapsed (`MainSplitViewController`): the toolbar shows its toggle alone.
     var sidebarCollapsed = false
     @ObservationIgnored var action: ((Action) -> Void)?

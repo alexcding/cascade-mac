@@ -321,12 +321,10 @@ pub async fn settle(app: &AppState, automation: &Automation, key: &str, ok: bool
     let Ok(Some(trace)) = store::settle_launch(&app.db, &automation.id, key, ok, detail).await else { return false };
     let kind = if ok { "automation_run" } else { "automation_failed" };
     let status = trace["status"].as_str().unwrap_or("");
-    if let Ok(event) = app.db.add_event(
+    app.record(
         kind,
-        &serde_json::json!({"automation":automation.name,"subject":trace["subject"],"mode":"live","status":status}),
-    ).await {
-        app.publish(crate::Event::Activity { event });
-    }
+        serde_json::json!({"automation":automation.name,"subject":trace["subject"],"mode":"live","status":status}),
+    ).await;
     app.publish(crate::Event::Automations { scope: Some("runs"), id: Some(automation.id.clone()) });
     true
 }
@@ -342,13 +340,9 @@ fn step(id: &str, label: &str, status: &str, detail: impl Into<String>, commands
     }
 }
 
-fn stamp() -> String {
-    Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-}
-
 /// The run as far as the backend takes it, and the launch to send the app once it is recorded.
 async fn run(app: &AppState, automation: &Automation, key: &str, origin: &str) -> (Trace, Option<crate::Event>) {
-    let started_at = stamp();
+    let started_at = crate::domain::now();
     let schedule = &automation.schedule;
     let mut steps = Vec::new();
     let mut launch = None;
@@ -369,7 +363,7 @@ async fn run(app: &AppState, automation: &Automation, key: &str, origin: &str) -
         status: status.into(),
         steps,
         started_at,
-        finished_at: stamp(),
+        finished_at: crate::domain::now(),
     };
     (trace, launch)
 }

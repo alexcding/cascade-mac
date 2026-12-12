@@ -4,7 +4,6 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use chrono::Utc;
 use serde_json::json;
 
 use super::{
@@ -15,6 +14,7 @@ use super::{
     store,
 };
 use crate::AppState;
+use crate::domain::now;
 
 /// Live runs per pipeline per hour before it is held back. A pipeline that loops (it comments,
 /// which updates the PR, which triggers it again) stops here instead of flooding a repo.
@@ -59,10 +59,6 @@ impl Limits {
         runs.push(Instant::now());
         true
     }
-}
-
-fn now() -> String {
-    Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
 pub async fn run(app: &AppState, automation: &Automation, event: &Event, mode: RunMode) -> Trace {
@@ -205,12 +201,10 @@ pub async fn finish(app: &AppState, automation: &Automation, trace: Trace) -> Tr
             "limited" => "automation_limited",
             _ => "automation_run",
         };
-        if let Ok(event) = app.db.add_event(
+        app.record(
             kind,
-            &json!({"automation":automation.name,"subject":trace.subject,"mode":trace.mode,"status":trace.status}),
-        ).await {
-            app.publish(crate::Event::Activity { event });
-        }
+            json!({"automation":automation.name,"subject":trace.subject,"mode":trace.mode,"status":trace.status}),
+        ).await;
     }
     app.publish(crate::Event::Automations { scope: Some("runs"), id: Some(automation.id.to_string()) });
     trace

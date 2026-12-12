@@ -101,6 +101,13 @@ impl AppState {
         let _ = self.events.send(event.into());
     }
 
+    /// Logs a line of activity and tells the app of it.
+    pub async fn record(&self, kind: &str, payload: Value) {
+        if let Ok(event) = self.db.add_event(kind, &payload).await {
+            self.publish(Event::Activity { event });
+        }
+    }
+
     /// An agent hook relayed as it arrived, under its own `type`. Everything the backend says
     /// itself goes through `publish`.
     pub fn broadcast(&self, value: Value) {
@@ -192,7 +199,6 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/git/log", get(local::git_log))
         .route("/api/git/refs", get(local::git_refs))
         .route("/api/git/tracked", get(local::git_tracked))
-        .route("/api/git/commit-avatars", get(local::commit_avatars))
         .route("/api/git/show", get(local::git_show))
         .route("/api/git/discard", post(local::git_discard))
         .route("/api/git/switch", post(local::git_switch))
@@ -210,14 +216,10 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/prs/tray", get(routes::prs_tray))
         .route("/api/prs/viewed", post(routes::pr_viewed))
         .route("/api/dashboard", get(routes::dashboard))
-        .route("/api/links", get(routes::get_links).post(routes::add_link))
-        .route("/api/links/{id}", delete(routes::delete_link))
-        .route("/api/events", get(routes::get_events))
         .route("/api/logs", get(routes::get_logs))
         .route("/api/logs/categories", get(routes::log_categories))
         .route("/api/logs/clear", post(routes::clear_logs))
         .route("/api/db", get(routes::inspect_db))
-        .route("/api/whoami", get(routes::whoami))
         .route("/api/poll", post(routes::poll))
         .route("/api/upstreams", get(routes::upstreams))
         .route("/api/jira/search", post(routes::jira_search))
@@ -266,7 +268,6 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/agent/last-hook", get(integrations::last_hook))
         .route("/api/agent/permission", post(agents::permission::answer))
         .route("/api/hooks/permission", post(agents::permission::request))
-        .route("/api/forwarders", get(automation::routes::forwarders))
         .route("/api/forwarders/fix", post(automation::routes::fix_forwarder))
         .route(
             "/api/automations",

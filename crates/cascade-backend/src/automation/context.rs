@@ -219,7 +219,7 @@ async fn linked_keys(app: &AppState, event: &Event) -> Vec<String> {
     }
     let number = pr["number"].as_i64().unwrap_or(0);
     let repo = event.repo();
-    for link in app.db.links(None).await.unwrap_or_default() {
+    for link in app.db.links().await.unwrap_or_default() {
         if link["pr_number"] == number
             && link["pr_repo"]
                 .as_str()

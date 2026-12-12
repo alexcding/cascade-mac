@@ -37,6 +37,7 @@ use tokio::{
 
 use crate::{cli, github, AppState};
 use crate::{Fault, PrSnapshot, Project};
+use crate::domain::now;
 
 /// How many projects sync against GitHub at once. `sync_all` asks for every project together,
 /// and each runs two or three `gh` calls; GitHub rate-limits such a burst, and a request the
@@ -1100,7 +1101,7 @@ async fn record_prs(
             let message = error.message;
             let prs = previous.as_ref().map(|v| v.prs.clone()).unwrap_or_default();
             if previous.as_ref().and_then(|v| v.error.as_deref()) != Some(&message) {
-                event(app, "sync_failed", json!({"repo":repo,"error":message})).await;
+                app.record("sync_failed", json!({"repo":repo,"error":message})).await;
             }
             let changed = snapshot_changed(previous.as_ref(), &prs, Some(&message));
             if !generation.current(app, &id).await {
@@ -1268,8 +1269,7 @@ async fn write_jira(
                         .and_then(Value::as_str)
                         != Some(&message)
                 {
-                    event(
-                        app,
+                    app.record(
                         "jira_sync_failed",
                         json!({"id":id,"jql":jql,"error":message}),
                     ).await;
@@ -1322,7 +1322,7 @@ async fn record_lifecycle(
         if quiet {
             payload["quiet"] = json!(true);
         }
-        event(app, kind, payload).await;
+        app.record(kind, payload).await;
     }
     for (index, transition) in &transitions {
         if *transition == Transition::Merged {
@@ -1337,7 +1337,7 @@ async fn record_lifecycle(
             "closed": count(Transition::Closed),
             "merged": count(Transition::Merged),
         });
-        event(app, "prs_caught_up", counts).await;
+        app.record("prs_caught_up", counts).await;
     }
 }
 
@@ -1348,7 +1348,7 @@ async fn dispatch_merge(app: &AppState, project: &Project, pr: &Value, quiet: bo
     if quiet {
         payload["quiet"] = json!(true);
     }
-    event(app, "pr_merged", payload).await;
+    app.record("pr_merged", payload).await;
     crate::automation::merged(app, project, pr).await;
 }
 
@@ -1374,13 +1374,6 @@ pub async fn jira_poll_interval(app: &AppState) -> u64 {
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(120)
         .clamp(30, 86400)
-}
-
-/// A line of activity, logged and told.
-async fn event(app: &AppState, kind: &str, payload: Value) {
-    if let Ok(event) = app.db.add_event(kind, &payload).await {
-        app.publish(crate::Event::Activity { event });
-    }
 }
 
 /// Whether a fetched PR list, or the error that stood in for one, differs from the stored
@@ -2364,8 +2357,5 @@ async fn jira_limit(app: &AppState, key: &str, default: usize) -> usize {
         .and_then(|v| v.parse().ok())
         .unwrap_or(default)
         .max(1)
-}
-fn now() -> String {
-    Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 

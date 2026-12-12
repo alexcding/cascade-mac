@@ -98,13 +98,7 @@ public actor APIClient {
         var request = URLRequest(url: try url(path))
         request.timeoutInterval = timeout
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        let (data, response) = try await transport.perform(request)
-        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode),
-           let failure = try? JSONDecoder().decode(Failure.self, from: data), let error = failure.error {
-            throw BackendError.operation(error)
-        }
-        try Self.validate(response)
-        return try JSONDecoder().decode(T.self, from: data)
+        return try await decoded(transport.perform(request))
     }
 
     public func health() async throws -> BackendHealth {
@@ -114,14 +108,8 @@ public actor APIClient {
     }
 
     func setPinned(_ pinned: Bool, for sessionID: String) async throws {
-        struct Payload: Encodable { let pinned: Bool }
-        var request = URLRequest(url: try url(Routes.taskPin(sessionID)))
-        request.httpMethod = "PATCH"
-        request.timeoutInterval = 10
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(Payload(pinned: pinned))
-        let (_, response) = try await transport.perform(request)
-        try Self.validate(response)
+        struct Payload: Encodable, Sendable { let pinned: Bool }
+        try await send(Routes.taskPin(sessionID), method: "PATCH", body: Payload(pinned: pinned))
     }
 
     func acknowledgeReview(repo: String, number: Int) async throws {
@@ -142,41 +130,57 @@ public actor APIClient {
     }
 
     private func send<T: Encodable & Sendable>(_ path: String, method: String, body: T) async throws {
-        var request = URLRequest(url: try url(path))
-        request.httpMethod = method
-        request.timeoutInterval = 10
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(body)
-        let (_, response) = try await transport.perform(request)
+        let (_, response) = try await transport.perform(jsonRequest(path, method: method, body: JSONEncoder().encode(body), timeout: 10))
         try Self.validate(response)
     }
 
     func request<Response: Decodable & Sendable, Body: Encodable & Sendable>(
         _ path: String, method: String, body: Body, timeout: TimeInterval = 120
     ) async throws -> Response {
+        try await decoded(transport.perform(jsonRequest(path, method: method, body: JSONEncoder().encode(body), timeout: timeout)))
+    }
+
+    private func jsonRequest(_ path: String, method: String, body: Data, timeout: TimeInterval) throws -> URLRequest {
         var request = URLRequest(url: try url(path))
         request.httpMethod = method; request.timeoutInterval = timeout
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(body)
-        let (data, response) = try await transport.perform(request)
+        request.httpBody = body
+        return request
+    }
+
+    /// The answer decoded, or the backend's own message for a failure that carries one.
+    private func decoded<T: Decodable>(_ reply: (Data, URLResponse)) throws -> T {
+        let (data, response) = reply
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode),
            let failure = try? JSONDecoder().decode(Failure.self, from: data), let message = failure.error {
             throw BackendError.operation(message)
         }
         try Self.validate(response)
-        return try JSONDecoder().decode(Response.self, from: data)
+        return try JSONDecoder().decode(T.self, from: data)
     }
 
     /// A JSON body posted as it is, answered with the body and status as they came: for a route
     /// whose failures carry a body of their own (`/api/chat/rpc`'s `{error:{message, code}}`).
     func post(_ path: String, json body: Data, timeout: TimeInterval = 120) async throws -> (Data, Int) {
-        var request = URLRequest(url: try url(path))
-        request.httpMethod = "POST"; request.timeoutInterval = timeout
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = body
-        let (data, response) = try await transport.perform(request)
+        let (data, response) = try await transport.perform(jsonRequest(path, method: "POST", body: body, timeout: timeout))
         guard let http = response as? HTTPURLResponse else { throw BackendError.incompatible }
         return (data, http.statusCode)
+    }
+
+    /// A JSON body posted to an RPC route (the chat's, the device page's), answered with the reply,
+    /// or nil for one that is not JSON. A failure throws its message as a `ChatRPCError`:
+    /// `{error:{message, code}}`, or a plain `{error:"…"}` from the router itself.
+    func postRPC(_ path: String, _ body: JSONValue) async throws -> JSONValue? {
+        let (data, status) = try await post(path, json: body.encoded())
+        let reply = try? JSONDecoder().decode(JSONValue.self, from: data)
+        guard (200..<300).contains(status) else {
+            if let error = reply?["error"] {
+                if let message = error["message"]?.string { throw ChatRPCError(message: message, code: error["code"]?.string) }
+                if let message = error.string { throw ChatRPCError(message: message) }
+            }
+            throw BackendError.http(status)
+        }
+        return reply
     }
 
     nonisolated static func query(_ path: String, _ values: [String: String]) -> String {

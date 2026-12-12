@@ -36,7 +36,7 @@ import Observation
 
 enum WorkspaceOperation: Equatable {
     case openEditor, openFile
-    case changes, openTerminal, hookSettings, prepareChanges
+    case changes, openTerminal, prepareChanges
 }
 
 /// Where a terminal's approval requests go while its chat is on screen.
@@ -575,7 +575,6 @@ extension WorkspaceServing {
         guard context != nil, agentCommandError == error else { return }
         agentCommandError = nil
     }
-    func openHookSettings() { perform(.hookSettings) }
     func stopBuild() async { await build?.stop() }
     func toggleContext() { setContextPresented(!showsPage) }
 

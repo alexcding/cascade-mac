@@ -36,6 +36,7 @@ use crate::{
     warmup::{stamp_of, Plan},
     AppState,
 };
+use crate::settings_file::read_json;
 
 type ApiResult<T> = Result<Json<T>, ApiError>;
 
@@ -385,10 +386,6 @@ fn derived_data_folder(workspace: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
             (recorded_workspace(&plist)? == spelled).then_some(folder)
         })
     })
-}
-
-fn read_json(path: &Path) -> Option<Value> {
-    serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
 /// Whether the SwiftPM checkouts in `sources` (`workspace-state.json` beside `checkouts/`)

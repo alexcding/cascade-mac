@@ -12,7 +12,6 @@ import Observation
 
 @MainActor @Observable final class LogsCoordinator: Coordinatable {
     var root: Destination = .none
-    var path: [Destination] = []
     @ObservationIgnored var action: ((Action) -> Void)?
 
     let model: LogsViewModel
@@ -27,7 +26,6 @@ import Observation
         root = .logs(model)
         model.onAction = { [weak self] in self?.handle($0) }
     }
-    func makeDestination(for route: Route) -> Destination { .none }
     func handle(_ action: Action) {
         if case .logs(let action) = action { handle(action) } else { self.action?(action) }
     }

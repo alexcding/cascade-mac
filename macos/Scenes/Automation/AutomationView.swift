@@ -288,8 +288,7 @@ private struct AutomationTableRow: View {
     private var nextRun: String {
         guard automation.kind == .schedule else { return "—" }
         guard let next = automation.nextRun else { return automation.mode == .live ? "—" : String(localized: "Off") }
-        let parser = ISO8601DateFormatter()
-        guard let date = parser.date(from: next) else { return next }
+        guard let date = backendTimestamp(next) else { return next }
         return date.formatted(.dateTime.weekday(.abbreviated).hour().minute())
     }
 
@@ -520,9 +519,7 @@ enum AutomationStatus {
         "\(title(run.status)) \(relative(run.finishedAt))"
     }
     static func relative(_ timestamp: String) -> String {
-        let parser = ISO8601DateFormatter()
-        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        guard let date = parser.date(from: timestamp) ?? ISO8601DateFormatter().date(from: timestamp) else { return timestamp }
+        guard let date = backendTimestamp(timestamp) else { return timestamp }
         return RelativeDateTimeFormatter().localizedString(for: date, relativeTo: Date())
     }
 }

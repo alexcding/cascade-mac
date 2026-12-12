@@ -17,7 +17,6 @@ import Observation
         case saved(Project, ProjectSaveSource), deleted(String), presentationEnded, sessionCreated(WorkspaceSession, prompt: String?, launch: AgentLaunchChoice?)
     }
     var root: Destination = .none
-    var path: [Destination] = []
     @ObservationIgnored var action: ((Action) -> Void)?
 
     let model: ProjectPageViewModel
@@ -37,9 +36,6 @@ import Observation
         root = .project(model)
         model.onAction = { [weak self] in self?.handle($0) }
     }
-    func makeDestination(for route: Route) -> Destination { .none }
-    /// The page is one screen: nothing is pushed on it.
-    func navigate(to route: Route) {}
     func handle(_ action: Action) {
         if case .project(let action) = action { handle(action) } else { self.action?(action) }
     }

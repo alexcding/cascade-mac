@@ -64,6 +64,7 @@ import SwiftUI
         addSplitViewItem(sidebarItem)
         addSplitViewItem(contentItem)
         addSplitViewItem(paneItem)
+        // AppKit's own key for the widths it saves under `autosaveName`.
         needsInitialWidths = UserDefaults.standard.object(forKey: "NSSplitView Subview Frames \(Self.autosaveName)") == nil
         splitView.autosaveName = Self.autosaveName
         // AppKit changes the column on the main thread: from the divider, a menu, or `observePane`.

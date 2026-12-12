@@ -356,8 +356,8 @@ fn copy_one(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// Runs the project's setup script in the new worktree, in the background. It never blocks or
-/// fails New Session: the outcome goes to Activity, and a `worktree-setup` event says when it is
-/// done. The script is per project only, since one command rarely suits every repo.
+/// fails New Session: the outcome goes to Activity. The script is per project only, since one
+/// command rarely suits every repo.
 pub(crate) async fn spawn_setup(app: &AppState, source: &str, worktree: &Path, branch: &str) {
     let Some(command) = project_field(app, Path::new(source), |project| &project.worktree_setup).await else {
         return;
@@ -367,7 +367,6 @@ pub(crate) async fn spawn_setup(app: &AppState, source: &str, worktree: &Path, b
     let worktree = worktree.to_string_lossy().into_owned();
     let branch = branch.to_owned();
     tokio::spawn(async move {
-        app.publish(crate::Event::WorktreeSetup { worktree: worktree.clone(), state: "running", error: String::new() });
         let shell = std::env::var("SHELL")
             .ok()
             .filter(|v| v.starts_with('/'))
@@ -384,9 +383,9 @@ pub(crate) async fn spawn_setup(app: &AppState, source: &str, worktree: &Path, b
             ],
         )
         .await;
-        let (state, level, kind, detail) = match &result {
-            Ok(_) => ("ready", "info", "worktree_setup_finished", String::new()),
-            Err(error) => ("failed", "error", "worktree_setup_failed", tail(&error.to_string())),
+        let (level, kind, detail) = match &result {
+            Ok(_) => ("info", "worktree_setup_finished", String::new()),
+            Err(error) => ("error", "worktree_setup_failed", tail(&error.to_string())),
         };
         let _ = app.db.add_log(
             "worktree",
@@ -394,7 +393,6 @@ pub(crate) async fn spawn_setup(app: &AppState, source: &str, worktree: &Path, b
             kind,
             &json!({"worktree":worktree,"command":command,"error":detail}),
         ).await;
-        app.publish(crate::Event::WorktreeSetup { worktree: worktree.clone(), state, error: detail });
     });
 }
 

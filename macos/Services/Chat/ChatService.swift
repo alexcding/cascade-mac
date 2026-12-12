@@ -14,18 +14,9 @@ struct APIChatService: ChatServing {
     var path = Routes.CHAT_RPC
 
     func rpc(_ method: String, params: JSONValue) async throws -> JSONValue {
-        let body: JSONValue = ["method": .string(method), "params": params]
-        let (data, status) = try await api.post(path, json: body.encoded())
-        let reply = try? JSONDecoder().decode(JSONValue.self, from: data)
-        guard (200..<300).contains(status) else {
-            if let error = reply?["error"] {
-                // `{error:{message, code}}`, or a plain `{error:"…"}` from the router itself.
-                if let message = error["message"]?.string { throw ChatRPCError(message: message, code: error["code"]?.string) }
-                if let message = error.string { throw ChatRPCError(message: message) }
-            }
-            throw BackendError.http(status)
+        guard let reply = try await api.postRPC(path, ["method": .string(method), "params": params]) else {
+            throw BackendError.incompatible
         }
-        guard let reply else { throw BackendError.incompatible }
         return reply["result"] ?? .null
     }
 }

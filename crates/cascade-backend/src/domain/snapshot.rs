@@ -1,4 +1,4 @@
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -23,7 +23,7 @@ impl PrSnapshot {
     pub fn taken(prs: Vec<Value>, error: Option<String>) -> Self {
         Self {
             prs,
-            last_synced: Some(Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)),
+            last_synced: Some(super::now()),
             error,
         }
     }

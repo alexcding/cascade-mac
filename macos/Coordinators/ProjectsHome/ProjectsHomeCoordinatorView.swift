@@ -5,7 +5,7 @@ struct ProjectsHomeCoordinatorView: View {
     @Bindable var coordinator: ProjectsHomeCoordinator
 
     var body: some View {
-        (coordinator.path.last ?? coordinator.root).view()
+        coordinator.root.view()
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }

@@ -24,13 +24,7 @@ struct APIDevicePageBackend: DevicePageBackend {
     let api: APIClient
 
     private func post(_ path: String, _ body: JSONValue) async throws -> JSONValue {
-        let (data, status) = try await api.post(path, json: body.encoded())
-        let reply = try? JSONDecoder().decode(JSONValue.self, from: data)
-        guard (200..<300).contains(status) else {
-            if let message = reply?["error"]?.string ?? reply?["error"]?["message"]?.string { throw ChatRPCError(message: message) }
-            throw BackendError.http(status)
-        }
-        return reply ?? .null
+        try await api.postRPC(path, body) ?? .null
     }
 
     func rpc(_ method: String, params: JSONValue) async throws -> JSONValue {

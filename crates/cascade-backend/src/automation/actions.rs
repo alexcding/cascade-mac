@@ -455,7 +455,7 @@ impl Plan {
                 }
                 cli::run("gh", close_issue_args(repo, *number, reason, comment), Duration::from_secs(60)).await?;
                 let status = if reason == "not planned" { crate::issues::NOT_PLANNED } else { crate::issues::CLOSED };
-                activity(app, "issue_status_changed", json!({
+                app.record("issue_status_changed", json!({
                     "key": crate::issues::key(repo, *number), "transition": status,
                     "url": format!("https://github.com/{repo}/issues/{number}"), "trigger": trigger,
                 })).await;
@@ -475,12 +475,12 @@ impl Plan {
             }
             Plan::Transition { key, status } => {
                 jira::transition(key, status).await?;
-                activity(app, "jira_transitioned", json!({"key":key,"transition":status,"trigger":trigger})).await;
+                app.record("jira_transitioned", json!({"key":key,"transition":status,"trigger":trigger})).await;
                 Ok(format!("{key} → {status}"))
             }
             Plan::Assign { key, assignee } => {
                 jira::assign(key, assignee).await?;
-                activity(app, "jira_assigned", json!({"key":key,"assignee":if assignee.is_empty(){"(unassigned)"}else{assignee},"trigger":trigger})).await;
+                app.record("jira_assigned", json!({"key":key,"assignee":if assignee.is_empty(){"(unassigned)"}else{assignee},"trigger":trigger})).await;
                 Ok(format!("{key} assigned"))
             }
             Plan::JiraComment { key, body } => {
@@ -518,7 +518,7 @@ impl Plan {
                     .await
                     {
                         Ok(_) => {
-                            activity(app, "jira_fixversion_set", json!({"key":key,"version":version,"trigger":trigger})).await;
+                            app.record("jira_fixversion_set", json!({"key":key,"version":version,"trigger":trigger})).await;
                             set.push(key.as_str());
                         }
                         Err(error) => failed.push(format!("{key}: {error}")),
@@ -530,7 +530,7 @@ impl Plan {
                 Ok(format!("{version} on {}", set.join(", ")))
             }
             Plan::Notify { title, body, url } => {
-                activity(app, "automation_notify", json!({"title":title,"body":body,"url":url,"trigger":trigger})).await;
+                app.record("automation_notify", json!({"title":title,"body":body,"url":url,"trigger":trigger})).await;
                 Ok("notified".into())
             }
             Plan::Shell { script, cwd, env } => {
@@ -546,12 +546,6 @@ impl Plan {
             }
             Plan::Skip(reason) => Ok(reason.clone()),
         }
-    }
-}
-
-async fn activity(app: &AppState, kind: &str, payload: Value) {
-    if let Ok(event) = app.db.add_event(kind, &payload).await {
-        app.publish(crate::Event::Activity { event });
     }
 }
 

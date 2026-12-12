@@ -52,7 +52,7 @@ pub enum Event {
     Reviews,
     /// Events were missed on the way to this subscriber; it should refetch everything.
     Reload,
-    /// A line of activity, as `GET /api/events` lists it.
+    /// A line of activity, as `GET /api/logs?category=event` lists it.
     Activity { event: Value },
     /// An automation, or the automations' settings or runs, changed.
     Automations {
@@ -76,13 +76,6 @@ pub enum Event {
         /// Older sessions this automation's New runs made, past the ones it keeps and with nothing
         /// unsaved or unpushed in their worktrees: the app removes them as Remove Session would.
         prune: Vec<String>,
-    },
-    /// A new worktree's setup command started, finished or failed.
-    WorktreeSetup {
-        worktree: String,
-        state: &'static str,
-        #[serde(skip_serializing_if = "String::is_empty")]
-        error: String,
     },
     /// An IDE warm-up moved; the same fields the warm-up endpoint answers with.
     IdeWarmup {
@@ -234,14 +227,6 @@ mod tests {
                 id: Some("a".into())
             }),
             json!({"type":"automations","scope":"runs","id":"a"})
-        );
-        assert_eq!(
-            Value::from(Event::WorktreeSetup {
-                worktree: "/w".into(),
-                state: "running",
-                error: String::new()
-            }),
-            json!({"type":"worktree-setup","worktree":"/w","state":"running"})
         );
         assert_eq!(
             Value::from(Event::TerminalOpenUrl {

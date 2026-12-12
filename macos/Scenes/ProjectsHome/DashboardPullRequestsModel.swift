@@ -247,12 +247,9 @@ extension DashboardPullRequestsModel {
             if project.lastSynced == nil, project.syncError == nil { messages.append(String(localized: "\(project.name): waiting for the first sync.")) }
             return messages
         }
-        // The backend stamps to the millisecond; a stamp without them reads too.
-        let precise = ISO8601DateFormatter(), plain = ISO8601DateFormatter()
-        precise.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         snapshot.synced = projects.compactMap { project -> Date? in
             guard !project.repo.isEmpty, project.syncError == nil, let stamp = project.lastSynced else { return nil }
-            return precise.date(from: stamp) ?? plain.date(from: stamp)
+            return backendTimestamp(stamp)
         }.min()
         return snapshot
     }

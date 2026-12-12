@@ -35,7 +35,6 @@ import Observation
 @MainActor @Observable final class SettingsCoordinator: Coordinatable {
     /// Unused: `SettingsWindowView` builds the window's content, which also needs the logs coordinator.
     var root: Destination = .none
-    var path: [Destination] = []
     @ObservationIgnored var action: ((Action) -> Void)?
 
     let model: SettingsViewModel
@@ -49,7 +48,6 @@ import Observation
         self.model = model; self.shell = shell; self.runtime = runtime
         model.onAction = { [weak self] in self?.handle($0) }
     }
-    func makeDestination(for route: Route) -> Destination { .none }
     func handle(_ action: Action) {
         if case .settings(let action) = action { handle(action) } else { self.action?(action) }
     }

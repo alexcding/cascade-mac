@@ -500,17 +500,6 @@ final class TerminalSession: Identifiable {
         guard ready, let client, let termID else { throw PtyError.closed }
         return try await client.request(.init(op: "foreground", term: termID))
     }
-    func waitForAutomaticLaunch() async throws {
-        try await waitUntilReady()
-        let launch = launchTask
-        await withTaskCancellationHandler {
-            if Task.isCancelled { launch?.cancel() }
-            await launch?.value
-        } onCancel: { launch?.cancel() }
-        if launch != nil { try await Task.sleep(for: .seconds(2)) }
-        try Task.checkCancellation()
-        if let error { throw BackendError.operation(error) }
-    }
     func writeAgentInput(_ data: String) async throws {
         guard ready, let client, let termID else { throw PtyError.closed }
         guard commandWrites == 0 else { throw BackendError.operation(String(localized: "Another terminal command is being delivered.")) }

@@ -339,11 +339,6 @@ pub async fn get_settings(State(app): State<AppState>) -> ApiResult<Value> {
     })))
 }
 
-/// The repos whose webhooks are being forwarded right now.
-pub async fn forwarders(State(app): State<AppState>) -> ApiResult<Vec<String>> {
-    Ok(Json(app.forwarders.list().await))
-}
-
 #[derive(Deserialize)]
 pub struct FixForwarderBody {
     repo: String,

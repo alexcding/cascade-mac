@@ -19,16 +19,13 @@ struct BrowserHistoryEntry: Codable, Identifiable, Equatable, Sendable {
 @MainActor @Observable final class BrowserHistoryStore {
     static let limit = 2000
     private(set) var entries: [BrowserHistoryEntry] = []
-    @ObservationIgnored private let fileURL: URL?
-    @ObservationIgnored private var write: Task<Void, Never>?
+    @ObservationIgnored private let file: DebouncedJSONFile<[BrowserHistoryEntry]>?
     @ObservationIgnored private let now: () -> Date
 
     init(fileURL: URL? = nil, now: @escaping () -> Date = Date.init) {
-        self.fileURL = fileURL
+        file = fileURL.map { DebouncedJSONFile($0) }
         self.now = now
-        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
-        if let fileURL, let data = try? Data(contentsOf: fileURL),
-           let saved = try? decoder.decode([BrowserHistoryEntry].self, from: data) {
+        if let saved = file?.read() {
             // Written newest first; a sort would scramble the seeded entries, which share a date.
             entries = Array(saved.prefix(Self.limit))
         }
@@ -84,24 +81,7 @@ struct BrowserHistoryEntry: Codable, Identifiable, Equatable, Sendable {
     }
 
     /// Everything written so far is on disk. Tests wait on this; the app never needs to.
-    func flush() async { await write?.value }
+    func flush() async { await file?.flush() }
 
-    /// Writes are chained: each waits for the one before it, so a slow write can never land
-    /// after a newer one and leave a stale file behind.
-    private func scheduleWrite() {
-        guard let fileURL else { return }
-        let previous = write
-        previous?.cancel()
-        let snapshot = entries
-        write = Task.detached(priority: .utility) {
-            await previous?.value
-            try? await Task.sleep(for: .milliseconds(500))
-            guard !Task.isCancelled else { return }
-            do {
-                try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
-                try encoder.encode(snapshot).write(to: fileURL, options: .atomic)
-            } catch { /* History is a convenience; a failed write is retried on the next visit. */ }
-        }
-    }
+    private func scheduleWrite() { file?.schedule(entries) }
 }

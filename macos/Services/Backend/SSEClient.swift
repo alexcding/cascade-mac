@@ -66,9 +66,9 @@ public struct ServerEvent: Decodable, Sendable, Equatable {
     var args: JSONValue? = nil
     /// `device` and `device-open-pane`: the working folder whose Simulator pane it is about (a
     /// session's worktree). `device` carries the pane's new `OwnerDeviceState` under `state`, read
-    /// as it comes since `worktree-setup` names a plain string `state`; `device-open-pane` the
-    /// device an agent drove and why (`agent-install`, `agent-launch`, `agent-tool`). The Simulator
-    /// page reads the state as Synara's `ThreadDeviceState` (`DevicePageModel.receive(state:)`).
+    /// as it comes; `device-open-pane` the device an agent drove and why (`agent-install`,
+    /// `agent-launch`, `agent-tool`). The Simulator page reads the state as Synara's
+    /// `ThreadDeviceState` (`DevicePageModel.receive(state:)`).
     var owner: String? = nil
     var state: JSONValue? = nil
     var udid: String? = nil

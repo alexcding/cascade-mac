@@ -149,32 +149,6 @@ pub fn forget_login() {
     *RETRY_AFTER.lock().unwrap() = None;
 }
 
-pub async fn user_name() -> String {
-    if let Ok(name) = cli::run(
-        "gh",
-        ["api", "user", "--jq", ".name"],
-        Duration::from_secs(60),
-    )
-    .await
-    {
-        if !name.is_empty() {
-            return name;
-        }
-    }
-    if let Ok(name) = cli::run(
-        "git",
-        ["config", "--get", "user.name"],
-        Duration::from_secs(10),
-    )
-    .await
-    {
-        if !name.is_empty() {
-            return name;
-        }
-    }
-    current_user().await.unwrap_or_default()
-}
-
 pub async fn remote_repo(dir: &str) -> Option<String> {
     let out = cli::run(
         "git",

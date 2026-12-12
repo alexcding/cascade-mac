@@ -11,7 +11,6 @@ import Observation
 
 @MainActor @Observable final class AutomationCoordinator: Coordinatable {
     var root: Destination = .none
-    var path: [Destination] = []
     @ObservationIgnored var action: ((Action) -> Void)?
 
     let model: AutomationViewModel
@@ -24,7 +23,6 @@ import Observation
         root = .automation(model)
         model.onAction = { [weak self] in self?.handle($0) }
     }
-    func makeDestination(for route: Route) -> Destination { .none }
     func handle(_ action: Action) { self.action?(action) }
     /// Saves and deletes are the model's own business; nothing above it needs to know yet.
     func handle(_ action: AutomationViewModel.Action) {

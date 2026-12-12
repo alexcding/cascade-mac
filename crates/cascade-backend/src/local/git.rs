@@ -429,44 +429,6 @@ pub async fn git_show(Query(query): Query<LocalQuery>) -> ApiResult<Value> {
     ))
 }
 
-pub async fn commit_avatars(Query(query): Query<LocalQuery>) -> ApiResult<Value> {
-    let Some(repo) = query
-        .repo
-        .filter(|v| Regex::new(r"^[\w.-]+/[\w.-]+$").unwrap().is_match(v))
-    else {
-        return Ok(Json(json!({})));
-    };
-    let mut endpoint = format!(
-        "/repos/{repo}/commits?per_page={}",
-        query.limit.unwrap_or(100).clamp(1, 100)
-    );
-    if let Some(reference) = query.reference {
-        endpoint.push_str("&sha=");
-        endpoint.push_str(&reference)
-    }
-    let raw = cli::run(
-        "gh",
-        [
-            "api",
-            &endpoint,
-            "--jq",
-            ".[] | [.sha, (.author.avatar_url // \"\")] | @tsv",
-        ],
-        Duration::from_secs(30),
-    )
-    .await
-    .unwrap_or_default();
-    let mut map = Map::new();
-    for line in raw.lines() {
-        if let Some((sha, url)) = line.split_once('\t') {
-            if !url.is_empty() {
-                map.insert(sha.into(), Value::String(url.into()));
-            }
-        }
-    }
-    Ok(Json(Value::Object(map)))
-}
-
 /// Whether `dir` is in a git repository a worktree can be made from: one with a commit, or a `.git`
 /// in it or above it that git refuses just now (a repository all the same). A repository with no
 /// commit yet is not one: there is nothing to make a worktree from, and it may be one `init_git` is

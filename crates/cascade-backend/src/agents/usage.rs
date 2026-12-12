@@ -12,7 +12,7 @@ use std::{
 use chrono::Local;
 use serde_json::{json, Value};
 
-use super::Agent;
+use super::{home, Agent};
 use crate::{cli, http_client};
 
 /// `ccusage`'s JSON for `args`, from whichever of its installs answers.
@@ -62,10 +62,6 @@ pub(crate) async fn daily(agent: &str) -> Option<Value> {
         .max_by(|a, b| a.1.total_cmp(&b.1).then_with(|| b.0.cmp(&a.0)))
         .map(|(name, _)| name);
     Some(json!({"tokens":today["tokens"],"cost":today["cost"],"history":history,"topModel":top_model}))
-}
-
-fn home() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
 }
 
 pub(crate) async fn claude_limits() -> Option<Value> {

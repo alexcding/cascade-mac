@@ -231,8 +231,7 @@ moves under test. Status as of 2026-09-29:
    statement runs on a runtime worker, and no connection is behind a mutex. Twenty-six functions
    that reached the database became async with it.
 4. **Done. `local.rs` split** into `local/{files,ide,worktree,git,patch}.rs` under one `mod.rs`
-   that holds what they share and re-exports their handlers. The avatar fetch is still in
-   `local/git.rs`.
+   that holds what they share and re-exports their handlers.
 5. **Done for the records, deferred for the pull request. Domain types.** `src/domain/` holds
    `Project`, `Session` (the task record) and `PrSnapshot` (`{prs, lastSynced, error}`), converted
    at the SQLite functions: `projects`, `project`, `add_project`, `update_project`, `tasks`,

@@ -63,7 +63,6 @@ extension ChatCoordinating {
 /// selection moves on or the chat is deleted; its model and page go with it.
 @MainActor @Observable final class ChatCoordinator: Coordinatable {
     var root: Destination = .none
-    var path: [Destination] = []
     @ObservationIgnored var action: ((Action) -> Void)?
 
     let model: ChatViewModel
@@ -84,7 +83,6 @@ extension ChatCoordinating {
 
     var threadID: String { model.threadID }
 
-    func makeDestination(for route: Route) -> Destination { .none }
     func handle(_ action: Action) { self.action?(action) }
     func handle(_ action: ChatViewModel.Action) {
         guard !retired, isOwned() else { return }

@@ -375,9 +375,6 @@ pub async fn lookup_pr(Query(query): Query<PathQuery>) -> ApiResult<Value> {
         None => Value::Null,
     }))
 }
-pub async fn whoami() -> ApiResult<Value> {
-    Ok(Json(json!({"name":crate::github::user_name().await})))
-}
 
 #[derive(Default, Deserialize)]
 pub struct PollQuery {
@@ -528,7 +525,7 @@ async fn search_issues(repos: Vec<String>, query: String, limit: usize) -> anyho
     let warning = login
         .is_none()
         .then_some("GitHub didn’t say who is signed in, so no issue could be marked yours. Run gh auth login.");
-    Ok(json!({"items":items,"jql":query,"lastSynced":chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis,true),"error":null,"warning":warning}))
+    Ok(json!({"items":items,"jql":query,"lastSynced":crate::domain::now(),"error":null,"warning":warning}))
 }
 
 pub async fn issue_lookup(Query(query): Query<PathQuery>) -> ApiResult<Value> {
@@ -564,7 +561,7 @@ pub async fn jira_search(
 
 async fn search_jira(jql: String, limit: usize) -> anyhow::Result<Value> {
     let items = crate::jira::search_jira(&jql, limit).await?;
-    Ok(json!({"items":items,"jql":jql,"lastSynced":chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis,true),"error":null}))
+    Ok(json!({"items":items,"jql":jql,"lastSynced":crate::domain::now(),"error":null}))
 }
 pub async fn jira_transition(
     State(app): State<AppState>,
@@ -576,9 +573,7 @@ pub async fn jira_transition(
         .await
         .map_err(ApiError::internal)?;
     let payload = json!({"key":key,"transition":transition,"trigger":"manual"});
-    if let Ok(event) = app.db.add_event("jira_transitioned", &payload).await {
-        app.publish(crate::Event::Activity { event })
-    }
+    app.record("jira_transitioned", payload).await;
     Ok(Json(json!({"ok":true})))
 }
 pub async fn jira_assign(
@@ -595,9 +590,7 @@ pub async fn jira_assign(
         .await
         .map_err(ApiError::internal)?;
     let payload = json!({"key":key,"assignee":if assignee.is_empty(){"(unassigned)"}else{assignee},"trigger":"manual"});
-    if let Ok(event) = app.db.add_event("jira_assigned", &payload).await {
-        app.publish(crate::Event::Activity { event })
-    }
+    app.record("jira_assigned", payload).await;
     Ok(Json(json!({"ok":true})))
 }
 
@@ -736,52 +729,12 @@ pub async fn dashboard(
 }
 
 #[derive(Default, Deserialize)]
-pub struct LinksQuery {
-    project: Option<String>,
-}
-
-pub async fn get_links(
-    State(state): State<AppState>,
-    Query(query): Query<LinksQuery>,
-) -> ApiResult<Vec<Value>> {
-    Ok(Json(state.db.links(query.project.as_deref()).await?))
-}
-
-pub async fn add_link(State(state): State<AppState>, Json(body): Json<Value>) -> ApiResult<Value> {
-    let number = body
-        .get("prNumber")
-        .and_then(Value::as_i64)
-        .filter(|v| *v != 0)
-        .ok_or_else(|| ApiError::bad_request("prNumber, prRepo, jiraKey required"))?;
-    let repo = required_string(&body, "prRepo", "prNumber, prRepo, jiraKey required")?;
-    let jira = required_string(&body, "jiraKey", "prNumber, prRepo, jiraKey required")?;
-    state.db.add_link(
-        number,
-        repo,
-        jira,
-        body.get("projectId").and_then(Value::as_str),
-    ).await?;
-    Ok(Json(json!({ "ok": true })))
-}
-
-pub async fn delete_link(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> ApiResult<Value> {
-    state.db.delete_link(&id).await?;
-    Ok(Json(json!({ "ok": true })))
-}
-
-#[derive(Default, Deserialize)]
 pub struct LogsQuery {
     category: Option<String>,
     level: Option<String>,
     limit: Option<i64>,
 }
 
-pub async fn get_events(State(state): State<AppState>) -> ApiResult<Vec<Value>> {
-    Ok(Json(state.db.query_logs(Some("event"), None, 100).await?))
-}
 pub async fn get_logs(
     State(state): State<AppState>,
     Query(query): Query<LogsQuery>,
@@ -808,7 +761,7 @@ pub async fn clear_logs(
 pub async fn inspect_db(State(state): State<AppState>) -> ApiResult<Value> {
     let config = state.db.config().await?;
     let projects = state.db.projects().await?;
-    let links = state.db.links(None).await?;
+    let links = state.db.links().await?;
     let snapshots: Map<String, Value> = state
         .db
         .all_pr_snapshots().await?
@@ -929,38 +882,13 @@ fn sanitize_project_patch(body: &Value) -> Result<Map<String, Value>, ApiError> 
         let repo = if raw.is_empty() {
             String::new()
         } else {
-            parse_repo(raw).ok_or_else(|| {
+            crate::github::parse_repo(raw).ok_or_else(|| {
                 ApiError::bad_request("Invalid repo — use owner/repo or a GitHub URL")
             })?
         };
         patch.insert("repo".into(), Value::String(repo));
     }
     Ok(patch)
-}
-
-fn parse_repo(input: &str) -> Option<String> {
-    let mut repo = input
-        .trim()
-        .trim_end_matches('/')
-        .trim_end_matches(".git")
-        .to_owned();
-    if let Some(index) = repo.find("github.com") {
-        repo = repo[index + "github.com".len()..]
-            .trim_start_matches([':', '/'])
-            .to_owned();
-    }
-    let pieces = repo.split('/').collect::<Vec<_>>();
-    if pieces.len() != 2
-        || pieces.iter().any(|piece| {
-            piece.is_empty()
-                || !piece
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
-        })
-    {
-        return None;
-    }
-    Some(repo)
 }
 
 /// Each Jira snapshot as its item count under `count_key`, its stamp and its error.
@@ -978,13 +906,6 @@ fn summarize_snapshots(value: Value, count_key: &str) -> Value {
         );
     }
     Value::Object(out)
-}
-
-fn required_string<'a>(body: &'a Value, key: &str, error: &str) -> Result<&'a str, ApiError> {
-    body.get(key)
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| ApiError::bad_request(error))
 }
 
 #[cfg(test)]

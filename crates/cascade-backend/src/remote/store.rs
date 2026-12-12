@@ -8,10 +8,7 @@ use uuid::Uuid;
 
 use super::identity::{self, Identity};
 use crate::Database;
-
-fn now() -> String {
-    Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-}
+use crate::domain::now;
 
 /// How stale `last_seen_at` may be before a request writes it again.
 const SEEN_EVERY: Duration = Duration::seconds(60);
@@ -203,7 +200,6 @@ pub(crate) async fn peer_tokens(db: &Database) -> rusqlite::Result<std::collecti
 }
 
 /// The token a request to a peer carries.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn peer_token(db: &Database, id: &str) -> rusqlite::Result<Option<String>> {
     let id = id.to_owned();
     db.durable

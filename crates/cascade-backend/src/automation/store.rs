@@ -9,10 +9,7 @@ use uuid::Uuid;
 
 use super::model::{Automation, Kind, Mode, Schedule, Step, Trace};
 use crate::Database;
-
-fn now() -> String {
-    Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-}
+use crate::domain::now;
 
 fn from_row(row: &Row<'_>) -> rusqlite::Result<Automation> {
     let trigger: String = row.get("trigger")?;

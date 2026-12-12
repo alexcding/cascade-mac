@@ -31,18 +31,6 @@ enum Destination: Hashable {
     // MARK: Empty state
 
     case none
-
-    /// The destination the user is looking at, drilling through child coordinators.
-    @MainActor var visibleDestination: Destination {
-        switch self {
-        case .projectsHomeCoordinator(let child): child.visibleDestination
-        case .automationCoordinator(let child): child.visibleDestination
-        case .projectCoordinator(let child): child.visibleDestination
-        case .sessionWorkspaceCoordinator(let child): child.visibleDestination
-        case .chatCoordinator(let child): child.visibleDestination
-        default: self
-        }
-    }
 }
 
 // MARK: - View Builder

@@ -17,10 +17,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Utc};
 use serde_json::{json, Map, Value};
 
 use crate::{cli, AppState, Fault};
+use crate::domain::now;
 
 /// Why a kept answer is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,10 +194,6 @@ fn for_store(answer: &Value) -> Value {
         "error": answer.get("error").cloned().unwrap_or(Value::Null),
         "meta": meta,
     })
-}
-
-fn now() -> String {
-    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
 #[cfg(test)]

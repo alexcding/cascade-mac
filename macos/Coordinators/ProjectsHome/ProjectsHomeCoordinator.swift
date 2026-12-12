@@ -11,7 +11,6 @@ import Observation
 
 @MainActor @Observable final class ProjectsHomeCoordinator: Coordinatable {
     var root: Destination = .none
-    var path: [Destination] = []
     @ObservationIgnored var action: ((Action) -> Void)?
 
     let model: ProjectsHomeViewModel
@@ -33,7 +32,6 @@ import Observation
         root = .dashboard(model, shell)
         model.onAction = { [weak self] in self?.handle($0) }
     }
-    func makeDestination(for route: Route) -> Destination { .none }
     func handle(_ action: Action) {
         if case .dashboard(let action) = action { handle(action) } else { self.action?(action) }
     }

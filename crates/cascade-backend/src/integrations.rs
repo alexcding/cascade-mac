@@ -700,9 +700,7 @@ pub(crate) async fn ensure_hooks(app: &AppState) {
     .await
     .unwrap_or_default();
     for (kind, payload) in outcomes {
-        if let Ok(event) = app.db.add_event(kind, &payload).await {
-            app.publish(crate::Event::Activity { event });
-        }
+        app.record(kind, payload).await;
     }
 }
 /// Brings the installed hooks up to date, asked by the app once it can show the toasts that say so.

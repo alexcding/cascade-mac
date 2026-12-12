@@ -20,16 +20,7 @@ struct TranscriptTurn: Codable, Equatable, Identifiable, Sendable {
     var date: Date? { Self.parse(timestamp) }
     var endDate: Date? { Self.parse(ended) }
 
-    static func parse(_ timestamp: String?) -> Date? {
-        guard let timestamp else { return nil }
-        return fractional.date(from: timestamp) ?? plain.date(from: timestamp)
-    }
-    nonisolated(unsafe) private static let fractional: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter
-    }()
-    nonisolated(unsafe) private static let plain = ISO8601DateFormatter()
+    static func parse(_ timestamp: String?) -> Date? { timestamp.flatMap(backendTimestamp) }
 }
 
 /// Text, thinking, or a tool call with its output and, for a file edit, both sides of it.

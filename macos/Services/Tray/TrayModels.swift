@@ -57,14 +57,6 @@ func webAddress(_ input: String) -> URL? {
     return safeWebURL((local ? "http://" : "https://") + text)
 }
 
-func backendTimestamp(_ value: String) -> Date? {
-    let formatter = ISO8601DateFormatter()
-    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    if let date = formatter.date(from: value) { return date }
-    formatter.formatOptions = [.withInternetDateTime]
-    return formatter.date(from: value)
-}
-
 public enum AppAppearance: String, CaseIterable, Identifiable, Sendable {
     case system = "auto", light, dark
     public var id: String { rawValue }

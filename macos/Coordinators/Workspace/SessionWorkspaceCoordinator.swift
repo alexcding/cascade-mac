@@ -6,7 +6,6 @@ import Observation
 /// the runtime or a sheet is forwarded to the parent as `.workspace`.
 @MainActor @Observable final class SessionWorkspaceCoordinator: Coordinatable {
     var root: Destination = .none
-    var path: [Destination] = []
 
     @ObservationIgnored var action: ((Action) -> Void)?
 
@@ -19,8 +18,6 @@ import Observation
         root = .sessionWorkspace(model, context)
         model.onAction = { [weak self] in self?.handle($0) }
     }
-
-    func makeDestination(for route: Route) -> Destination { .none }
 
     func handle(_ action: Action) { self.action?(action) }
 

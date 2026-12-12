@@ -317,10 +317,8 @@ private actor HeldDashboardSnapshot: DashboardService {
     let coordinator = ProjectsHomeCoordinator(model: model)
     model.showTickets(.urgent)
     #expect(model.tickets.filter == .urgent && model.tab == .tickets)
-    // Tickets is a tab of the page: nothing is pushed over it.
-    #expect(coordinator.path.isEmpty)
     model.showTickets()
-    #expect(coordinator.path.isEmpty && model.tickets.filter == .all)
+    #expect(model.tickets.filter == .all)
     coordinator.retire()
 }
 

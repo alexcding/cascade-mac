@@ -137,12 +137,6 @@ pub async fn board_columns(app: &AppState, board: i64) -> Result<Value> {
         .collect::<Vec<_>>()))
 }
 
-async fn event(app: &AppState, kind: &str, payload: Value) {
-    if let Ok(event) = app.db.add_event(kind, &payload).await {
-        app.publish(crate::Event::Activity { event });
-    }
-}
-
 /// Make sure `project` has a release named `version`, creating it when missing.
 pub async fn ensure_version(app: &AppState, project: &str, version: &str, trigger: &str) -> Result<()> {
     ensure!(
@@ -176,8 +170,7 @@ pub async fn ensure_version(app: &AppState, project: &str, version: &str, trigge
             return Err(error);
         }
     } else {
-        event(
-            app,
+        app.record(
             "jira_version_created",
             json!({"version":version,"project":project,"trigger":trigger}),
         ).await;

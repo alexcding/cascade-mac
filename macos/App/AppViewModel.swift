@@ -1072,10 +1072,6 @@ public final class AppViewModel {
         }
     }
 
-    func openWorkflowHookSettings() {
-        settings?.section = .clis; presentSettings()
-    }
-
     func removalModel(for record: WorkspaceSession) -> SessionRemovalViewModel? {
         guard let api else { return nil }
         let operationID = UUID()

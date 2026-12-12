@@ -3,6 +3,7 @@
 //! asked (`claude::initialize`); Codex has no way to, so its are written down here.
 
 use super::Agent;
+use crate::settings_file::read_json;
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
@@ -262,10 +263,6 @@ fn head(path: &Path) -> Option<String> {
     let mut bytes = Vec::new();
     fs::File::open(path).ok()?.take(8 * 1024).read_to_end(&mut bytes).ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
-}
-
-fn read_json(path: &Path) -> Option<Value> {
-    serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
 }
 
 /// The `key: value` lines of a leading `---` block, and the text after it. A folded value (`>` or
