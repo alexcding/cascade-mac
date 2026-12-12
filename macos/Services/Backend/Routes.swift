@@ -25,6 +25,11 @@ public enum Routes {
     public static func taskFork(_ value: String) -> String {
         "/api/tasks/\(encodeComponent(value))/fork"
     }
+    /// A name for the session from what it is about now, by its own CLI; not saved.
+    public static let TASK_NAME = "/api/tasks/:id/name"
+    public static func taskName(_ value: String) -> String {
+        "/api/tasks/\(encodeComponent(value))/name"
+    }
     public static let FILE = "/api/file"
     public static let FILES = "/api/files"
     public static let LAUNCH_TARGET = "/api/launch-target"

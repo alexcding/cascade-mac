@@ -14,6 +14,12 @@ import Testing
     var focuses: [String] = []
     weak var coordinator: AppCoordinator?
     func rootState() -> RootState { state }
+    var suggestions: [String] = []
+    func suggestSessionName(_ id: String) async throws -> String {
+        suggestions.append(id)
+        guard id != "remote-session:peer:s" else { throw SessionNameUnavailable() }
+        return "Checkout fix"
+    }
     func workspaceState(in context: WorkspaceContext) -> SessionWorkspaceState { SessionWorkspaceState() }
     /// Stands in for `AppViewModel.showSelectedContext`: activates the viewer context for the selection.
     var onActivate: (SidebarDestination) -> Void = { _ in }
@@ -186,6 +192,20 @@ private struct InertRemovalService: SessionRemoving {
     model.renameSession("s", to: "Checkout fix")
     model.renameSession("s", to: "")
     #expect(runtime.renames == ["s=Checkout fix", "s="])
+}
+
+/// The Rename prompt's Generate asks the runtime for a name and hands it back unsaved: a rename is
+/// only ever what Rename sends.
+@MainActor @Test func renamePromptGenerateAsksTheRuntimeAndSavesNothing() async throws {
+    let preferences = try #require(UserDefaults(suiteName: "CascadeRootTests-\(UUID().uuidString)"))
+    let shell = ShellStore(preferences: preferences), viewer = ViewerStore()
+    let coordinator = AppCoordinator(factory: NativeCreationFlowFactory(chooseFolder: { nil }),
+                                     selectionStore: TransientSidebarSelectionStore(.overview))
+    let runtime = RootRuntimeFixture(); runtime.coordinator = coordinator
+    let model = coordinator.makeRoot(factory: RecordingRootFactory(), runtime: runtime, shell: shell, viewer: viewer)
+    #expect(try await model.suggestSessionName("s") == "Checkout fix")
+    await #expect(throws: SessionNameUnavailable.self) { try await model.suggestSessionName("remote-session:peer:s") }
+    #expect(runtime.suggestions == ["s", "remote-session:peer:s"] && runtime.renames.isEmpty)
 }
 
 /// A session clicked in the sidebar asks the runtime to hand the keyboard to its agent.

@@ -10,12 +10,32 @@
 //!
 //! Either way the name is written only while the session has none, so a rename made meanwhile
 //! wins, and a session removed meanwhile is not brought back.
+//!
+//! - The Rename prompt's Generate asks for one on demand, from what the session is about by now
+//!   (`suggest`): its page or first prompt, the agent's conversation so far, its branch and its
+//!   commits and changed files. The session's own CLI writes it, as the background name is
+//!   written; it is handed back unsaved, for the person to keep, edit or cancel.
 
 use cascade_chat::text_generation::{
     is_usable_generated_thread_title, limit_section, sanitize_generated_thread_title,
 };
 
-use crate::{chat::titles, cli, AppState, Event};
+use std::{path::Path, time::Duration};
+
+use axum::{
+    extract::{Path as UrlPath, State},
+    Json,
+};
+use serde_json::{json, Value};
+
+use crate::{
+    chat::titles,
+    cli,
+    error::ApiError,
+    AppState, Event, Session,
+};
+
+type ApiResult<T> = Result<Json<T>, ApiError>;
 
 /// The prompt a typed task is named with. Synara's thread-title prompt asks for a summary of the
 /// request, which for a task of several steps reads as a list of them ("Redesign cancel button,
@@ -38,6 +58,122 @@ pub(crate) fn session_name_prompt(message: &str) -> String {
         &limit_section(message.trim(), 8_000),
     ]
     .join("\n")
+}
+
+/// The prompt a running session is renamed with: what it is about by now, of which `context` is
+/// what Cascade knows (`session_context`).
+pub(crate) fn rename_prompt(context: &str) -> String {
+    [
+        "You name coding sessions. Each session is one task a developer is doing with an AI agent.",
+        "Name this session for what it is about now, from its context below: the work its conversation and changes show, not only how it started.",
+        "Return a JSON object with key: title.",
+        "Respond with only the JSON object, no prose and no code fences.",
+        "Rules:",
+        "- Write a real title for the whole task, as a good pull request title would be: 3-6 words naming its main goal.",
+        "- Never list several steps or tasks. No commas, semicolons, slashes, ampersands or dashes; do not join two tasks with \"and\".",
+        "- Be specific: keep distinguishing identifiers (PR/issue numbers, file, feature or product names, error codes).",
+        "- Fix spelling mistakes, but never add details the context does not say.",
+        "- Sentence case: capitalize the first word and proper nouns only. No quotes, markdown, emoji or trailing punctuation.",
+        "- Never a generic title such as Session, Task, Chat or Update.",
+        "",
+        "Session context:",
+        &limit_section(context.trim(), 12_000),
+    ]
+    .join("\n")
+}
+
+/// How long the git reads behind a generated name may take.
+const GIT_TIMEOUT: Duration = Duration::from_secs(5);
+/// The most of the person's messages a generated name reads, the latest kept.
+const MESSAGES: usize = 12;
+
+/// What a session is about, as text for `rename_prompt`: its page or first prompt, the person's
+/// messages to its agent, its branch, the commits on it no remote has and the files it changed.
+/// Whatever cannot be read is left out.
+pub(crate) async fn session_context(session: &Session) -> String {
+    let mut parts = Vec::new();
+    if !session.title.trim().is_empty() {
+        parts.push(format!("Started from: {}", limit_section(session.title.trim(), 1_000)));
+    }
+    if !session.url.trim().is_empty() && !session.url.starts_with("session:") {
+        parts.push(format!("Page: {}", session.url.trim()));
+    }
+    if !session.branch.trim().is_empty() {
+        parts.push(format!("Branch: {}", session.branch.trim()));
+    }
+    let messages = conversation_messages(session).await;
+    if !messages.is_empty() {
+        parts.push(format!("The developer's messages to the agent, oldest first:\n{}", messages.join("\n")));
+    }
+    let worktree = Path::new(&session.worktree);
+    if worktree.is_dir() {
+        // The commits no remote has, which are the branch's own only where there is a remote:
+        // without one they are the whole history, which says nothing of this session.
+        let remotes = cli::run_in("git", ["remote"], GIT_TIMEOUT, Some(worktree)).await.unwrap_or_default();
+        if !remotes.trim().is_empty() {
+            if let Ok(log) = cli::run_in("git", ["log", "--format=%s", "-n", "15", "HEAD", "--not", "--remotes"], GIT_TIMEOUT, Some(worktree)).await {
+                if !log.trim().is_empty() {
+                    parts.push(format!("Commits on the branch:\n{}", log.trim()));
+                }
+            }
+        }
+        if let Ok(status) = cli::run_in("git", ["status", "--short", "--untracked-files=normal"], GIT_TIMEOUT, Some(worktree)).await {
+            let files: Vec<&str> = status.lines().take(40).collect();
+            if !files.is_empty() {
+                parts.push(format!("Uncommitted changes:\n{}", files.join("\n")));
+            }
+        }
+    }
+    parts.join("\n\n")
+}
+
+/// The person's messages in the session's agent conversation, the latest `MESSAGES`, each cut short.
+/// Only the conversation the session names: without its ID the worktree's newest would be read,
+/// which may be another one's (a chat's in the same folder).
+async fn conversation_messages(session: &Session) -> Vec<String> {
+    if session.session_id.trim().is_empty() {
+        return Vec::new();
+    }
+    let query = json!({ "cli": session.cli, "worktree": session.worktree, "session": session.session_id });
+    let Ok(query) = serde_json::from_value::<crate::agents::TranscriptQuery>(query) else { return Vec::new() };
+    let found = tokio::task::spawn_blocking(move || crate::agents::transcript(&query)).await.ok().flatten();
+    let Some((_, found)) = found else { return Vec::new() };
+    let mut messages: Vec<String> = found["turns"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|turn| turn["role"] == "user")
+        .filter_map(|turn| {
+            let text: Vec<&str> = turn["blocks"]
+                .as_array()?
+                .iter()
+                .filter(|block| block["type"] == "text")
+                .filter_map(|block| block["text"].as_str())
+                .collect();
+            let text = text.join(" ");
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            (!text.is_empty()).then(|| format!("- {}", limit_section(&text, 600)))
+        })
+        .collect();
+    let skip = messages.len().saturating_sub(MESSAGES);
+    messages.drain(..skip);
+    messages
+}
+
+/// `POST /api/tasks/{id}/name`: a name for the session from what it is about now, written by its
+/// own CLI, not saved: `{"name"}`. The Rename prompt's Generate puts it in the field.
+pub async fn suggest(State(app): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult<Value> {
+    let session = app.db.task(&id).await?.ok_or_else(|| ApiError::not_found("Session not found"))?;
+    let context = session_context(&session).await;
+    if context.trim().is_empty() {
+        return Err(ApiError::bad_request("This session has nothing yet to name it by."));
+    }
+    let raw = titles::title_by(titles::TitleCli::of_session(&session.cli), &rename_prompt(&context))
+        .await
+        .map_err(|error| ApiError::status(axum::http::StatusCode::BAD_GATEWAY, format!("The agent's CLI could not name the session: {error}")))?;
+    let name = tidy_session_name(&raw)
+        .ok_or_else(|| ApiError::status(axum::http::StatusCode::BAD_GATEWAY, format!("The agent's CLI gave no usable name: {raw:?}")))?;
+    Ok(Json(json!({ "name": name })))
 }
 
 /// Words a title does not end on.
@@ -175,6 +311,116 @@ mod tests {
         assert_eq!(page_name("issue", "https://github.com/o/r/issues/12", "#12 Sidebar scroll").as_deref(), Some("#12 Sidebar scroll"));
         assert_eq!(page_name("jira", "https://x.atlassian.net/browse/P-1", "P-1 Export CSV").as_deref(), Some("P-1 Export CSV"));
         assert_eq!(page_name("session", "session:abc", "fix the thing"), None);
+    }
+
+    use std::sync::Arc;
+
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+
+    async fn ask(router: axum::Router, id: &str) -> (u16, Value) {
+        let request = Request::post(format!("/api/tasks/{id}/name")).body(Body::empty()).unwrap();
+        let response = router.oneshot(request).await.unwrap();
+        let code = response.status().as_u16();
+        let bytes = http_body_util::BodyExt::collect(response.into_body()).await.unwrap().to_bytes();
+        (code, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    #[tokio::test]
+    async fn generate_names_a_session_from_what_it_is_about_and_saves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let worktree = dir.path().join("fix-login");
+        std::fs::create_dir_all(&worktree).unwrap();
+        let app = AppState::new(crate::Database::open(dir.path()).unwrap(), None);
+        let session = Session {
+            id: "s1".into(), project_id: "p".into(), workspace: "/w".into(),
+            worktree: worktree.to_string_lossy().into_owned(), branch: "fix-login".into(),
+            title: "fix the login".into(), cli: "claude".into(), ..Default::default()
+        };
+        assert!(app.db.upsert_task(&session).await.unwrap());
+        let envelope = json!({ "type": "result", "is_error": false, "structured_output": { "title": "Keep iOS login alive after resume" } }).to_string();
+        let runner = Arc::new(
+            cli::ScriptedRunner::new()
+                .on("git", |args| {
+                    let args: Vec<String> = args.iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
+                    match args[0].as_str() {
+                        "remote" => Some(Ok(b"origin\n".to_vec())),
+                        "log" => Some(Ok(b"Refresh the token on resume\nAdd a login test\n".to_vec())),
+                        "status" => Some(Ok(b" M Sources/Auth/Session.swift\n".to_vec())),
+                        _ => None,
+                    }
+                })
+                .on("claude", move |_| Some(Ok(envelope.clone().into_bytes()))),
+        );
+        let scripted: Arc<dyn cli::CommandRunner> = runner.clone();
+
+        let (code, body) = cli::scoped(scripted, ask(crate::build_app(app.clone()), "s1")).await;
+
+        assert_eq!(code, 200, "{body}");
+        assert_eq!(body["name"], "Keep iOS login alive after resume");
+        assert_eq!(app.db.task("s1").await.unwrap().unwrap().name, "", "only Rename saves it");
+        let asked = runner.asked.lock().unwrap().clone();
+        let call = asked.iter().find(|call| call.program == "claude").expect("its own CLI was asked");
+        let prompt = String::from_utf8(call.input.clone().unwrap()).unwrap();
+        assert!(prompt.starts_with("You name coding sessions."), "{prompt}");
+        for part in ["Started from: fix the login", "Branch: fix-login", "Refresh the token on resume", "M Sources/Auth/Session.swift"] {
+            assert!(prompt.contains(part), "{part} in {prompt}");
+        }
+    }
+
+    #[tokio::test]
+    async fn generate_answers_with_why_it_could_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = AppState::new(crate::Database::open(dir.path()).unwrap(), None);
+        let router = crate::build_app(app.clone());
+        let runner: Arc<dyn cli::CommandRunner> = Arc::new(cli::ScriptedRunner::new());
+
+        let (code, _) = cli::scoped(runner.clone(), ask(router.clone(), "missing")).await;
+        assert_eq!(code, 404);
+
+        // Nothing to name it by: no page or prompt, no branch, no folder.
+        let bare = Session { id: "bare".into(), project_id: "p".into(), workspace: "/w".into(), worktree: "/nowhere/at/all".into(), cli: "claude".into(), ..Default::default() };
+        assert!(app.db.upsert_task(&bare).await.unwrap());
+        let (code, body) = cli::scoped(runner.clone(), ask(router.clone(), "bare")).await;
+        assert_eq!(code, 400, "{body}");
+
+        // A CLI that cannot answer is said, not taken for a name.
+        let named = Session { title: "fix the login".into(), ..bare.clone() };
+        let named = Session { id: "named".into(), ..named };
+        assert!(app.db.upsert_task(&named).await.unwrap());
+        let failing: Arc<dyn cli::CommandRunner> = Arc::new(
+            cli::ScriptedRunner::new().on("claude", |_| Some(Err(cli::Failed::from("not signed in")))).on("codex", |_| Some(Err(cli::Failed::from("not installed")))),
+        );
+        let (code, body) = cli::scoped(failing, ask(router, "named")).await;
+        assert_eq!(code, 502, "{body}");
+        assert!(body["error"].as_str().unwrap().contains("could not name"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_repo_with_no_remote_gives_no_commits_and_an_unknown_conversation_no_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = Session {
+            worktree: dir.path().to_string_lossy().into_owned(), branch: "local".into(), cli: "claude".into(), ..Default::default()
+        };
+        let runner: Arc<dyn cli::CommandRunner> = Arc::new(cli::ScriptedRunner::new().on("git", |args| {
+            match args[0].to_string_lossy().as_ref() {
+                "remote" => Some(Ok(Vec::new())),
+                "log" => Some(Ok(b"Initial import of the whole history\n".to_vec())),
+                "status" => Some(Ok(Vec::new())),
+                _ => None,
+            }
+        }));
+
+        let context = cli::scoped(runner, session_context(&session)).await;
+
+        assert_eq!(context, "Branch: local", "only what is the session's own: {context}");
+    }
+
+    #[test]
+    fn the_rename_prompt_names_the_work_now_from_its_context() {
+        let prompt = rename_prompt("Branch: fix-login");
+        assert!(prompt.contains("for what it is about now"));
+        assert!(prompt.ends_with("Session context:\nBranch: fix-login"));
     }
 
     #[test]

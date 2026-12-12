@@ -1838,6 +1838,16 @@ public final class AppViewModel {
         }
     }
 
+    /// The Rename prompt's Generate: the backend has the session's own CLI name it from its page,
+    /// conversation, branch and changes. Only a name: saving it is Rename's.
+    func suggestSessionName(_ id: String) async throws -> String {
+        guard Self.remoteSession(id) == nil, let api else { throw SessionNameUnavailable() }
+        struct Named: Decodable, Sendable { let name: String }
+        struct Empty: Encodable, Sendable {}
+        let named: Named = try await api.request(Routes.taskName(id), method: "POST", body: Empty())
+        return named.name
+    }
+
     /// Renames a paired Mac's session there; its list says the new name once it is saved.
     func renameRemoteSession(peer: String, session: String, to name: String) {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)

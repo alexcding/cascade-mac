@@ -155,6 +155,7 @@ pub fn build_app(state: AppState) -> Router {
         )
         .route("/api/tasks/{id}/pin", patch(routes::pin_task))
         .route("/api/tasks/{id}/fork", post(fork::fork_task))
+        .route("/api/tasks/{id}/name", post(session_names::suggest))
         .route("/api/tasks/{id}", patch(routes::patch_task))
         .route(
             "/api/projects",

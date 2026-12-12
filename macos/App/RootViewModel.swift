@@ -28,7 +28,20 @@ import Observation
     var remoteTitles: [SidebarDestination: String] = [:]
 }
 
-@MainActor protocol RootServing: AnyObject { func rootState() -> RootState }
+@MainActor protocol RootServing: AnyObject {
+    func rootState() -> RootState
+    /// A name for the session from what it is about now, written by its agent's CLI; not saved.
+    func suggestSessionName(_ id: String) async throws -> String
+}
+
+extension RootServing {
+    func suggestSessionName(_ id: String) async throws -> String { throw SessionNameUnavailable() }
+}
+
+/// No name can be generated here: a paired Mac's session, or a service that cannot ask.
+struct SessionNameUnavailable: LocalizedError {
+    var errorDescription: String? { String(localized: "A name cannot be generated for this session.") }
+}
 
 @MainActor @Observable final class RootViewModel {
     enum Action: Equatable {
@@ -100,6 +113,11 @@ import Observation
     func removeSession(_ id: String) { onAction(.removeSession(id)) }
     /// A session row's right-click Rename Session, with the name typed into the prompt.
     func renameSession(_ id: String, to name: String) { onAction(.renameSession(id, name: name)) }
+    /// The Rename prompt's Generate: a name from what the session is about, for the field.
+    func suggestSessionName(_ id: String) async throws -> String {
+        guard let service else { throw SessionNameUnavailable() }
+        return try await service.suggestSessionName(id)
+    }
     /// A session row's right-click Fork Session.
     func forkSession(_ id: String) { onAction(.forkSession(id)) }
     /// A stopped session row's right-click Reattach Session.

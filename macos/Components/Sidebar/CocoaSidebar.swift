@@ -26,6 +26,9 @@ struct CocoaSidebar: NSViewRepresentable {
     var onMovePinned: (String, String?) -> Void = { _, _ in }
     var onRemoveSession: (String) -> Void = { _ in }
     var onRenameSession: (String, String) -> Void = { _, _ in }
+    /// The Rename prompt's Generate: a name for the session by its agent's CLI, or nil where none
+    /// can be asked (a paired Mac's session).
+    var onSuggestSessionName: ((String) async throws -> String)?
     var onForkSession: (String) -> Void = { _ in }
     var onReattachSession: (String) -> Void = { _ in }
     /// A session clicked in the sidebar hands the keyboard to its agent; the arrow keys leave it here.
@@ -579,11 +582,19 @@ struct CocoaSidebar: NSViewRepresentable {
             alert.addButton(withTitle: String(localized: "Cancel"))
             let field = NSTextField(string: node.entry.title)
             field.placeholderString = String(localized: "Task name")
-            field.frame = NSRect(x: 0, y: 0, width: 260, height: 24)
             field.setAccessibilityIdentifier("rename-session-input")
             field.setAccessibilityLabel(String(localized: "Task name"))
-            alert.accessoryView = field
+            let generator = parent.onSuggestSessionName.flatMap { suggest in
+                id.hasPrefix("remote-") ? nil : SessionNameGenerator(field: field, suggest: { try await suggest(id) })
+            }
+            if let generator {
+                alert.accessoryView = generator.view
+            } else {
+                field.frame = NSRect(x: 0, y: 0, width: 260, height: 24)
+                alert.accessoryView = field
+            }
             let rename = { [weak self] (response: NSApplication.ModalResponse) in
+                generator?.cancel()
                 guard response == .alertFirstButtonReturn else { return }
                 self?.parent.onRenameSession(id, field.stringValue)
             }
