@@ -32,10 +32,20 @@ that commit's server changes these are ported:
   down on SIGTERM), closes the frame socket, and does nothing a second time; an `attach` answered
   after disposal, and a stream's socket set up after it, are refused (`helper.rs`).
 
-Not ported: one helper per simulator (`SimulatorHelperSession`, with its per-session queue, the
-two-minute idle retirement and the five-second release of a failed attachment), the abort signals
-threaded through input, and the manager's disposal and switch reworks. `HEADER.md` describes the
-per-simulator helpers as Synara runs them; Cascade still runs one helper for every simulator.
+One helper per simulator, as `HEADER.md` describes Synara running them: `ios_simulator.rs` keeps
+a helper for each udid (`State.helpers`), started on its first call and attached to that simulator
+alone, with a start lock of its own, and retires it once the simulator is shut down through
+Cascade, when a device listing shows it shut down or gone, as one shut down outside Cascade is, or
+when no session holds it and nothing streams it (`DeviceBackend::release_device`).
+Each records whether it streams (`State.streaming`), so several stream at once and a helper's
+death is told for its own stream. With one helper shared by
+every simulator, a call for one re-attached it between another call's attach and its input, so two
+sessions on two simulators sent each other's touches to the wrong device and tore down the first
+one's input connection under it (`each_simulator_has_a_helper_of_its_own_and_no_call_reaches_another`).
+Not ported with it: `SimulatorHelperSession`'s per-session queue, the two-minute idle retirement
+(a helper goes when its simulator is let go of instead) and the five-second release of a failed
+attachment, the abort signals threaded through input, and the manager's disposal and switch
+reworks.
 
 The helper is now vendored from `bd36bdd5d0c3d212c1601f6b0bb02c38bd680219` (Synara 1.7.5). Since
 `c96b82879` only two commits touched it, both in `FrameStream.swift`, `main.swift` and `HEADER.md`,

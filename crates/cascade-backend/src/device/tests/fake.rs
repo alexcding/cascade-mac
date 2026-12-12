@@ -155,6 +155,8 @@ struct Fake {
     detach_holds: HashMap<String, (Arc<Notify>, Arc<Notify>)>,
     key_up_holds: HashMap<String, (Arc<Notify>, Arc<Notify>)>,
     key_down_holds: HashMap<String, (Arc<Notify>, Arc<Notify>)>,
+    /// Each device the manager let go of entirely (`release_device`), in order.
+    released: Vec<String>,
 }
 
 pub struct FakeDeviceBackend {
@@ -233,6 +235,7 @@ impl FakeDeviceBackend {
                 detach_holds: HashMap::new(),
                 key_up_holds: HashMap::new(),
                 key_down_holds: HashMap::new(),
+                released: Vec::new(),
             }),
             frames,
             interruptions,
@@ -327,6 +330,10 @@ impl FakeDeviceBackend {
         let device = state.devices.iter_mut().find(|device| device.udid == udid).expect("a seeded device");
         device.state = DeviceRuntimeState::Shutdown;
         state.streams.remove(udid);
+    }
+
+    pub fn released(&self) -> Vec<String> {
+        self.state.lock().unwrap().released.clone()
     }
 
     pub fn has_stream(&self, udid: &str) -> bool {
@@ -835,6 +842,10 @@ impl DeviceBackend for FakeDeviceBackend {
                 state.calls.push(FakeCall::DetachStream(udid.to_owned()));
             }
         })
+    }
+
+    fn release_device<'a>(&'a self, udid: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async move { self.state.lock().unwrap().released.push(udid.to_owned()) })
     }
 
     fn subscribe_frames(&self) -> broadcast::Receiver<DeviceFrameRecord> {

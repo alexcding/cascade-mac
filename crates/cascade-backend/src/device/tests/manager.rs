@@ -193,10 +193,14 @@ async fn detaches_and_forgets_an_owner_that_is_removed() {
     manager.attach(OWNER_A, DEVICE_A).await;
     until("the stream", || backend.has_stream(DEVICE_A)).await;
 
+    assert!(backend.released().is_empty(), "held: nothing let go");
+
     manager.handle_owner_removed(OWNER_A).await;
 
     assert_eq!(manager.owner_state(OWNER_A).await.attached_device_udid, None);
     until("the stream to stop", || !backend.has_stream(DEVICE_A)).await;
+    // Nobody holds the device now: the backend frees what it kept for it (its helper).
+    assert_eq!(backend.released(), vec![DEVICE_A.to_owned()]);
 }
 
 // ── Discovery before the helper exists ─────────────────────────────────

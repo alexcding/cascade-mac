@@ -350,6 +350,12 @@ pub trait DeviceBackend: Send + Sync {
     /// receiver; the backend streams one device at a time.
     fn attach_stream<'a>(&'a self, udid: &'a str) -> BoxFuture<'a, DeviceResult<()>>;
     fn detach_stream<'a>(&'a self, udid: &'a str) -> BoxFuture<'a, ()>;
+    /// Nothing holds the device any more (no owner attached, nothing streaming): free what the
+    /// backend keeps for it, such as its helper process. Its next use starts again.
+    fn release_device<'a>(&'a self, udid: &'a str) -> BoxFuture<'a, ()> {
+        let _ = udid;
+        Box::pin(async {})
+    }
     /// Force an in-place keyframe on the running stream without rebuilding it (Synara
     /// `requestKeyframe`). A backend that cannot fails, and the caller rebuilds the stream.
     fn request_keyframe<'a>(&'a self, udid: &'a str) -> BoxFuture<'a, DeviceResult<()>> {

@@ -1883,6 +1883,8 @@ impl DeviceManager {
         }
         if self.shared.transport.subscriber_count(udid) == 0 {
             let _ = self.stop_stream(udid).await;
+            // No owner and no viewer: whatever the backend kept for the device goes too.
+            self.shared.backend.release_device(udid).await;
         }
         let target = udid.to_owned();
         if !self.with(move |state| state.owns(&target)).await {

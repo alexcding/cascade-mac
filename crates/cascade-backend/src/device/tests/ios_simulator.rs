@@ -122,6 +122,8 @@ enum Reply {
     Hang,
     /// Answered once the notify lets it, as a helper still busy with the request would.
     Gated(Arc<Notify>, Value),
+    /// Never answered: the helper process exits, as one that crashed does.
+    Exit,
 }
 
 impl Reply {
@@ -157,6 +159,8 @@ fn default_reply(method: &str) -> Reply {
 struct HelperSide {
     spawns: Mutex<Vec<SpawnSpec>>,
     requests: Mutex<Vec<(String, Value)>>,
+    /// Every request with the helper process it went to, numbered in spawn order from 0.
+    routed: Mutex<Vec<(usize, String, Value)>>,
     closed: AtomicUsize,
     probe: Mutex<String>,
     handler: Mutex<Handler>,
@@ -220,6 +224,7 @@ fn play_helper(spawner: ScriptedSpawner, side: Arc<HelperSide>) {
         loop {
             let ScriptedChild { spec, stdin, mut stdout, exit, .. } = spawner.next().await;
             side.spawns.lock().unwrap().push(spec.clone());
+            let process = side.helper_spawns().saturating_sub(1);
             let side = side.clone();
             tokio::spawn(async move {
                 if is_probe(&spec) {
@@ -235,9 +240,11 @@ fn play_helper(spawner: ScriptedSpawner, side: Arc<HelperSide>) {
                     let method = request["method"].as_str().unwrap_or_default().to_owned();
                     let params = request["params"].clone();
                     side.requests.lock().unwrap().push((method.clone(), params.clone()));
+                    side.routed.lock().unwrap().push((process, method.clone(), params.clone()));
                     let reply = (side.handler.lock().unwrap())(&method, &params);
                     let answer = match reply {
                         Reply::Hang => continue,
+                        Reply::Exit => break,
                         Reply::Gated(gate, result) => {
                             gate.notified().await;
                             json!({ "jsonrpc": "2.0", "id": request["id"], "result": result })
@@ -370,6 +377,7 @@ impl Rig {
         let helper = Arc::new(HelperSide {
             spawns: Mutex::new(Vec::new()),
             requests: Mutex::new(Vec::new()),
+            routed: Mutex::new(Vec::new()),
             closed: AtomicUsize::new(0),
             probe: Mutex::new(String::new()),
             handler: Mutex::new(Box::new(|method, _| default_reply(method))),
@@ -1507,6 +1515,136 @@ mod helper_process {
         .await;
 
         assert_eq!(rig.helper.helper_spawns(), 1);
+    }
+
+    const OTHER: &str = "BBBB-2222";
+
+    /// `simctl list devices` with both simulators, `other` in the state given.
+    fn two_devices(other: &'static str) -> Arc<ScriptedRunner> {
+        let list = json!({
+            "devices": {
+                "com.apple.CoreSimulator.SimRuntime.iOS-26-0": [
+                    { "udid": DEVICE, "name": "iPhone 17 Pro", "state": "Booted", "isAvailable": true },
+                    { "udid": OTHER, "name": "iPhone 17", "state": other, "isAvailable": true },
+                ],
+            },
+        })
+        .to_string();
+        Arc::new(with_defaults(ScriptedRunner::new().on("xcrun", move |args| {
+            if words(args).iter().any(|arg| arg == "devices") { ok(&list) } else { None }
+        })))
+    }
+
+    #[tokio::test]
+    async fn each_simulator_has_a_helper_of_its_own_and_no_call_reaches_another() {
+        // Two sessions, two simulators: one person taps theirs while the other session's agent
+        // reads its own. With one helper for both, a read re-attached it between the tap's attach
+        // and its touch, and the tap landed on the other simulator.
+        let (rig, backend, _simulator) = rig();
+
+        cli::scoped(two_devices("Booted"), async {
+            let taps = async {
+                for _ in 0..20 {
+                    backend.touch(DEVICE, crate::device::backend::DeviceTouchPhase::Down, 10.0, 10.0).await.unwrap();
+                    backend.touch(DEVICE, crate::device::backend::DeviceTouchPhase::Up, 10.0, 10.0).await.unwrap();
+                }
+            };
+            let reads = async {
+                for _ in 0..20 {
+                    backend.describe_ui(OTHER).await.unwrap();
+                }
+            };
+            tokio::join!(taps, reads);
+        })
+        .await;
+
+        assert_eq!(rig.helper.helper_spawns(), 2, "one helper per simulator");
+        let routed = rig.helper.routed.lock().unwrap().clone();
+        let attached = |process: usize| -> Vec<String> {
+            routed
+                .iter()
+                .filter(|(to, method, _)| *to == process && method == "attach")
+                .map(|(_, _, params)| params["udid"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let (first, second) = (attached(0), attached(1));
+        assert_eq!(first.len(), 1, "a helper is attached once: {first:?}");
+        assert_eq!(second.len(), 1, "a helper is attached once: {second:?}");
+        let device_process = if first[0] == DEVICE { 0 } else { 1 };
+        assert_eq!(attached(1 - device_process), vec![OTHER.to_owned()]);
+        for (to, method, _) in &routed {
+            match method.as_str() {
+                "touch" => assert_eq!(*to, device_process, "a touch reached the other simulator's helper"),
+                "describe-ui" => assert_eq!(*to, 1 - device_process, "a read reached the tapped simulator's helper"),
+                _ => {}
+            }
+        }
+        assert_eq!(routed.iter().filter(|(_, method, _)| method == "touch").count(), 40);
+    }
+
+    #[tokio::test]
+    async fn two_simulators_stream_at_once_and_each_helper_death_is_told_for_its_own_stream() {
+        let (rig, backend, _simulator) = rig();
+        let mut interruptions = backend.subscribe_interruptions();
+        let crash = Arc::new(AtomicBool::new(false));
+        let crashing = crash.clone();
+        rig.helper.on_request(move |method, _| {
+            if method == "describe-ui" && crashing.swap(false, Ordering::SeqCst) {
+                return Reply::Exit;
+            }
+            default_reply(method)
+        });
+
+        cli::scoped(two_devices("Booted"), async {
+            // OTHER first, so a single "the one streaming" would name DEVICE when OTHER's helper dies.
+            backend.attach_stream(OTHER).await.unwrap();
+            backend.attach_stream(DEVICE).await.unwrap();
+            backend.request_keyframe(OTHER).await.unwrap();
+            backend.request_keyframe(DEVICE).await.unwrap();
+
+            crash.store(true, Ordering::SeqCst);
+            backend.describe_ui(OTHER).await.unwrap_err();
+            let told = tokio::time::timeout(Duration::from_secs(2), interruptions.recv()).await.unwrap().unwrap();
+            assert_eq!(told.udid, OTHER);
+
+            // DEVICE streams on, untouched, and OTHER gets a helper of its own again.
+            backend.request_keyframe(DEVICE).await.unwrap();
+            backend.request_keyframe(OTHER).await.unwrap_err();
+            backend.describe_ui(OTHER).await.unwrap();
+        })
+        .await;
+
+        assert_eq!(rig.helper.helper_spawns(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_helper_goes_when_its_simulator_is_shut_down_inside_cascade_or_out() {
+        let (rig, backend, _simulator) = rig();
+
+        cli::scoped(two_devices("Booted"), async {
+            backend.tap(DEVICE, 1.0, 1.0, None).await.unwrap();
+            backend.tap(OTHER, 1.0, 1.0, None).await.unwrap();
+            backend.shutdown(DEVICE).await.unwrap();
+        })
+        .await;
+        for _ in 0..100 {
+            if rig.helper.closed.load(Ordering::SeqCst) == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(rig.helper.closed.load(Ordering::SeqCst), 1, "shut down through Cascade");
+
+        // Shut down outside Cascade: the next listing that says so retires its helper.
+        backend.forget_listing();
+        cli::scoped(two_devices("Shutdown"), backend.list_devices(DeviceListOptions::default())).await;
+        for _ in 0..100 {
+            if rig.helper.closed.load(Ordering::SeqCst) == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(rig.helper.closed.load(Ordering::SeqCst), 2, "shut down outside Cascade");
     }
 
     #[tokio::test]

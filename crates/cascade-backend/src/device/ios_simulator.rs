@@ -231,8 +231,9 @@ struct ListCache {
 #[derive(Default)]
 struct State {
     disposed: bool,
-    /// The device the helper is streaming, so a helper death can name it.
-    streaming_udid: Option<String>,
+    /// The devices whose helpers are streaming, so a helper's death can name its stream. Each
+    /// simulator has a helper of its own, so several stream at once.
+    streaming: HashSet<String>,
     warned_unsandboxed: bool,
     /// Geometry learned from helper attachments.
     device_geometry: HashMap<String, DeviceGeometry>,
@@ -245,9 +246,12 @@ struct State {
     /// Bumped by every simctl command that may change the device list.
     list_generation: u64,
     list_cache: Option<ListCache>,
-    /// The helper and the number it was started as, so an old one's exit is not taken for the
-    /// current one's.
-    helper: Option<(u64, HelperClient)>,
+    /// One helper per simulator, as Synara's server keeps them (`HEADER.md`), each with the
+    /// number it was started as, so an old one's exit is not taken for the current one's. A
+    /// helper holds one attachment, so a helper shared between simulators let one session's call
+    /// re-attach it between another's attach and its input: a touch meant for one simulator
+    /// landed on the other, and the first one's input connection was torn down under it.
+    helpers: HashMap<String, (u64, HelperClient)>,
     helpers_started: u64,
     helper_build_failure: Option<String>,
     /// Keyed on the binary, so a rebuilt helper is probed again rather than assumed.
@@ -272,8 +276,9 @@ pub struct IosSimulatorBackend {
     device_types: OnceCell<DeviceTypeCatalogue>,
     /// Held while listing, so concurrent callers share one `simctl list`.
     list_lock: tokio::sync::Mutex<()>,
-    /// Held while a helper starts, so two callers arriving together start one.
-    helper_start: tokio::sync::Mutex<()>,
+    /// Held while a simulator's helper starts, so two callers arriving together start one; one
+    /// per simulator, so a slow start for one never holds up another's input.
+    helper_starts: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Held while the helper builds, so concurrent callers share one compilation.
     helper_build: tokio::sync::Mutex<()>,
     frames: broadcast::Sender<DeviceFrameRecord>,
@@ -293,7 +298,7 @@ impl IosSimulatorBackend {
             state: Mutex::new(State::default()),
             device_types: OnceCell::new(),
             list_lock: tokio::sync::Mutex::new(()),
-            helper_start: tokio::sync::Mutex::new(()),
+            helper_starts: Mutex::new(HashMap::new()),
             helper_build: tokio::sync::Mutex::new(()),
             frames,
             interruptions,
@@ -441,7 +446,7 @@ impl IosSimulatorBackend {
         // attach rebinds. Dropped once the boot is done, so an attach made while it ran, against
         // the display on its way out, goes too; a device that was already up keeps its own.
         if result.succeeded() {
-            if let Some(helper) = self.current_helper() {
+            if let Some(helper) = self.current_helper(udid) {
                 helper.invalidate_attachment(udid);
             }
         }
@@ -457,17 +462,24 @@ impl IosSimulatorBackend {
     pub async fn shutdown(&self, udid: &str) -> DeviceResult<()> {
         self.stop_recording_for_lifecycle(udid).await;
         self.detach_stream(udid).await;
-        // The helper outlives the simulator, and its attachment holds a display descriptor bound
-        // to this boot; dropping it here makes the next attach rebind.
-        let helper = self.current_helper();
-        if let Some(helper) = helper {
-            helper.invalidate_attachment(udid);
-        }
         self.state.lock().unwrap().keyboard_layouts.remove(udid);
-        let result = self.simctl(&["shutdown", udid], SIMCTL_TIMEOUT, &[]).await?;
-        if !result.succeeded() && !regex_matches(r"(?i)current state: Shutdown", &result.stderr) {
-            return Err(simctl_error("shutdown", &result));
+        match self.simctl(&["shutdown", udid], SIMCTL_TIMEOUT, &[]).await {
+            Ok(result) if result.succeeded() || regex_matches(r"(?i)current state: Shutdown", &result.stderr) => {}
+            failed => {
+                // It may have gone down all the same: the attachment, bound to that boot, is not
+                // trusted again; a helper still serving a device that stayed up re-attaches.
+                if let Some(helper) = self.current_helper(udid) {
+                    helper.invalidate_attachment(udid);
+                }
+                return Err(match failed {
+                    Ok(result) => simctl_error("shutdown", &result),
+                    Err(error) => error,
+                });
+            }
         }
+        // The device's helper holds a display descriptor bound to that boot, and has nothing
+        // else to serve: retired once the device is down, so the next boot starts a fresh one.
+        self.retire_helpers(&[udid.to_owned()], None).await;
         Ok(())
     }
 
@@ -588,11 +600,11 @@ impl IosSimulatorBackend {
     /// and through `simctl io` otherwise (~430 ms, but public API that survives a broken
     /// framebuffer path).
     async fn capture_screenshot(&self, udid: &str, file: &Path) -> DeviceResult<()> {
-        let helper = self.current_helper();
+        let helper = self.current_helper(udid);
         if let Some(helper) = helper {
             if helper.running() && helper.attached_device().is_some_and(|attachment| attachment.udid == udid) {
                 let path = file.to_string_lossy();
-                if self.helper_request(methods::SCREENSHOT, json!({ "path": path })).await.is_ok() {
+                if self.helper_request(udid, methods::SCREENSHOT, json!({ "path": path })).await.is_ok() {
                     return Ok(());
                 }
             }
@@ -754,7 +766,7 @@ impl IosSimulatorBackend {
         self.assert_capability(DeviceCapabilityId::Hid).await?;
         let helper = self.attached_helper(udid, false).await?;
         let first = match params(&helper) {
-            Ok(params) => self.helper_request(method, params).await,
+            Ok(params) => self.helper_request(udid, method, params).await,
             Err(error) => Err(helper_error(&error)),
         };
         match first {
@@ -773,13 +785,13 @@ impl IosSimulatorBackend {
                 // while a re-attach would restart the wait.
                 if regex_matches(r"(?i)still starting", &error.message) {
                     let params = params(&helper).map_err(|error| helper_error(&error))?;
-                    return self.helper_request(method, params).await;
+                    return self.helper_request(udid, method, params).await;
                 }
             }
         }
         let rebound = self.attached_helper(udid, true).await?;
         let params = params(&rebound).map_err(|error| helper_error(&error))?;
-        self.helper_request(method, params).await
+        self.helper_request(udid, method, params).await
     }
 
     pub async fn tap(&self, udid: &str, x: f64, y: f64, hold_ms: Option<u32>) -> DeviceResult<()> {
@@ -844,7 +856,7 @@ impl IosSimulatorBackend {
     pub async fn set_focused_value(&self, udid: &str, value: &str) -> DeviceResult<()> {
         self.assert_capability(DeviceCapabilityId::Accessibility).await?;
         self.attached_helper(udid, false).await?;
-        self.helper_request(methods::SET_FOCUSED_VALUE, json!({ "value": value })).await.map(drop)
+        self.helper_request(udid, methods::SET_FOCUSED_VALUE, json!({ "value": value })).await.map(drop)
     }
 
     /// HID keystrokes go through the guest's hardware keyboard layout: on an Italian simulator
@@ -1015,7 +1027,7 @@ impl IosSimulatorBackend {
     pub async fn describe_ui(&self, udid: &str) -> DeviceResult<DeviceDescribeUiResult> {
         self.assert_capability(DeviceCapabilityId::Accessibility).await?;
         self.attached_helper(udid, false).await?;
-        let result = self.helper_request(methods::DESCRIBE_UI, json!({})).await?;
+        let result = self.helper_request(udid, methods::DESCRIBE_UI, json!({})).await?;
         let tree = result.get("tree").filter(|tree| tree.is_object() || tree.is_array());
         let Some(tree) = tree else {
             return Err(DeviceBackendError::new("Device helper returned no accessibility tree"));
@@ -1047,19 +1059,17 @@ impl IosSimulatorBackend {
             let helper = self.attached_helper(udid, true).await?;
             helper.start_stream(udid).await.map_err(|error| helper_error(&error))?;
         }
-        self.state.lock().unwrap().streaming_udid = Some(udid.to_owned());
+        self.state.lock().unwrap().streaming.insert(udid.to_owned());
         Ok(())
     }
 
     pub async fn detach_stream(&self, udid: &str) {
         let helper = {
             let mut state = self.state.lock().unwrap();
-            if state.streaming_udid.as_deref() == Some(udid) {
-                state.streaming_udid = None;
-            }
-            state.helper.as_ref().map(|(_, helper)| helper.clone())
+            state.streaming.remove(udid);
+            state.helpers.get(udid).map(|(_, helper)| helper.clone())
         };
-        // The helper holds one attachment, so its stream is this device's stream.
+        // The device's own helper, so its stream is this device's stream.
         let Some(helper) = helper.filter(|helper| helper.attached_device().is_some_and(|attachment| attachment.udid == udid))
         else {
             return;
@@ -1071,10 +1081,10 @@ impl IosSimulatorBackend {
     pub async fn request_keyframe(&self, udid: &str) -> DeviceResult<()> {
         let helper = {
             let state = self.state.lock().unwrap();
-            if state.streaming_udid.as_deref() != Some(udid) {
+            if !state.streaming.contains(udid) {
                 None
             } else {
-                state.helper.as_ref().map(|(_, helper)| helper.clone())
+                state.helpers.get(udid).map(|(_, helper)| helper.clone())
             }
         };
         let Some(helper) = helper.filter(|helper| {
@@ -1095,17 +1105,59 @@ impl IosSimulatorBackend {
 
     /// The helper exited. A running stream died with it, which nothing else reports: frames just
     /// stop. The next request starts a new helper; listeners decide whether to stream again.
-    fn helper_exited(&self, number: u64, reason: String) {
-        let udid = {
+    fn helper_exited(&self, udid: &str, number: u64, reason: String) {
+        let streaming = {
             let mut state = self.state.lock().unwrap();
-            if state.disposed || state.helper.as_ref().map(|(current, _)| *current) != Some(number) {
+            if state.disposed || state.helpers.get(udid).map(|(current, _)| *current) != Some(number) {
                 return;
             }
-            state.streaming_udid.take()
+            // Gone, so nothing is asked of it again: the next call starts a new one.
+            state.helpers.remove(udid);
+            state.streaming.remove(udid)
         };
-        if let Some(udid) = udid {
-            let _ = self.interruptions.send(DeviceStreamInterruption { udid, reason });
+        if streaming {
+            let _ = self.interruptions.send(DeviceStreamInterruption { udid: udid.to_owned(), reason });
         }
+    }
+
+    /// Disposes the helpers of `udids`, devices that are down. A stream one still carried is told
+    /// interrupted with `reason`, so its viewers learn it ended rather than watch a frozen frame.
+    async fn retire_helpers(&self, udids: &[String], reason: Option<&str>) {
+        let (retired, ended): (Vec<HelperClient>, Vec<String>) = {
+            let mut state = self.state.lock().unwrap();
+            let mut ended = Vec::new();
+            let retired = udids
+                .iter()
+                .filter_map(|udid| {
+                    if state.streaming.remove(udid) {
+                        ended.push(udid.clone());
+                    }
+                    state.helpers.remove(udid).map(|(_, helper)| helper)
+                })
+                .collect();
+            (retired, ended)
+        };
+        {
+            // A start lock nothing waits on goes with its helper.
+            let mut starts = self.helper_starts.lock().unwrap();
+            for udid in udids {
+                if starts.get(udid).is_some_and(|lock| Arc::strong_count(lock) == 1) {
+                    starts.remove(udid);
+                }
+            }
+        }
+        futures_util::future::join_all(retired.into_iter().map(|helper| async move { helper.dispose().await })).await;
+        if let Some(reason) = reason {
+            for udid in ended {
+                let _ = self.interruptions.send(DeviceStreamInterruption { udid, reason: reason.to_owned() });
+            }
+        }
+    }
+
+    /// Drops the listing cache, so the next listing asks `simctl`.
+    #[cfg(test)]
+    pub(crate) fn forget_listing(&self) {
+        self.state.lock().unwrap().list_cache = None;
     }
 
     pub async fn dispose(&self) {
@@ -1122,15 +1174,14 @@ impl IosSimulatorBackend {
         };
         futures_util::future::join_all(active.iter().map(|recording| interrupt_recording(recording))).await;
         futures_util::future::join_all(starts).await;
-        let helper = {
+        let helpers = {
             let mut state = self.state.lock().unwrap();
             state.recordings.clear();
             state.reserved_capture_paths.clear();
-            state.helper.take()
+            std::mem::take(&mut state.helpers)
         };
-        if let Some((_, helper)) = helper {
-            helper.dispose().await;
-        }
+        self.helper_starts.lock().unwrap().clear();
+        futures_util::future::join_all(helpers.into_values().map(|(_, helper)| async move { helper.dispose().await })).await;
     }
 
     // ── Recording ──────────────────────────────────────────────────────
@@ -1336,27 +1387,52 @@ impl IosSimulatorBackend {
         if !self.darwin() {
             return Vec::new();
         }
-        let _listing = self.list_lock.lock().await;
-        let generation = {
+        let listing = self.list_lock.lock().await;
+        let (generation, helpers_before) = {
             let state = self.state.lock().unwrap();
             if let Some(cache) = &state.list_cache {
                 if cache.generation == state.list_generation && cache.listed_at.elapsed() < DEVICE_LIST_CACHE {
                     return cache.devices.clone();
                 }
             }
-            state.list_generation
+            (state.list_generation, state.helpers_started)
         };
         let listed_at = Instant::now();
         let catalogue = self.device_type_catalogue().await;
-        let devices = match self.simctl(&["list", "devices", "--json"], SIMCTL_TIMEOUT, &[]).await {
-            Ok(result) if result.succeeded() => parse_simctl_devices(&result.stdout, catalogue).unwrap_or_default(),
-            _ => Vec::new(),
+        let listed = match self.simctl(&["list", "devices", "--json"], SIMCTL_TIMEOUT, &[]).await {
+            Ok(result) if result.succeeded() => parse_simctl_devices(&result.stdout, catalogue).ok(),
+            _ => None,
         };
-        let mut state = self.state.lock().unwrap();
-        if state.list_generation == generation {
-            state.list_cache = Some(ListCache { listed_at, generation, devices: devices.clone() });
-        }
-        devices
+        let down: Vec<String> = {
+            let mut state = self.state.lock().unwrap();
+            // Overtaken by a boot or shutdown while it ran: neither kept nor believed.
+            if state.list_generation != generation {
+                Vec::new()
+            } else {
+                // A listing that failed is not kept as "no simulators": the next caller asks again.
+                if let Some(devices) = &listed {
+                    state.list_cache = Some(ListCache { listed_at, generation, devices: devices.clone() });
+                }
+                // A helper whose simulator was shut down or deleted outside Cascade, which no hook
+                // here hears, goes when a listing says so; one that could not be read retires none,
+                // and nor does a helper started after the listing began, which it cannot speak for.
+                listed.as_ref().map_or_else(Vec::new, |devices| {
+                    state
+                        .helpers
+                        .iter()
+                        .filter(|(udid, (number, _))| {
+                            *number <= helpers_before
+                                && !devices.iter().any(|device| &device.udid == *udid && device.state != DeviceRuntimeState::Shutdown)
+                        })
+                        .map(|(udid, _)| udid.clone())
+                        .collect()
+                })
+            }
+        };
+        // Disposing waits for each helper to exit: not with every other listing held behind it.
+        drop(listing);
+        self.retire_helpers(&down, Some("The simulator was shut down")).await;
+        listed.unwrap_or_default()
     }
 
     async fn device_type_catalogue(&self) -> &DeviceTypeCatalogue {
@@ -1439,19 +1515,21 @@ impl IosSimulatorBackend {
 
     // ── Helper lifecycle ───────────────────────────────────────────────
 
-    fn current_helper(&self) -> Option<HelperClient> {
-        self.state.lock().unwrap().helper.as_ref().map(|(_, helper)| helper.clone())
+    /// The helper `udid` has, running or not.
+    fn current_helper(&self, udid: &str) -> Option<HelperClient> {
+        self.state.lock().unwrap().helpers.get(udid).map(|(_, helper)| helper.clone())
     }
 
-    async fn helper_request(&self, method: &str, params: Value) -> DeviceResult<Value> {
-        let helper = self.require_helper().await?;
+    /// A request to `udid`'s own helper, which no other simulator's call can re-attach.
+    async fn helper_request(&self, udid: &str, method: &str, params: Value) -> DeviceResult<Value> {
+        let helper = self.require_helper(udid).await?;
         helper.request(method, params).await.map_err(|error| helper_error(&error))
     }
 
-    /// The helper bound to `udid`. Every input and read acts on the helper's one attachment, so
-    /// each call asserts it; `attach` is a no-op when the device is already the attached one.
+    /// `udid`'s helper, attached to it. Each simulator has a helper of its own, so the attachment
+    /// is made once and `attach` is a no-op after it.
     async fn attached_helper(&self, udid: &str, force: bool) -> DeviceResult<HelperClient> {
-        let mut helper = self.require_helper().await?;
+        let mut helper = self.require_helper(udid).await?;
         let attachment = match helper.attach(udid, force).await {
             Ok(attachment) => attachment,
             // A device can be rebooted outside Cascade, which no hook here observes; a
@@ -1465,7 +1543,7 @@ impl IosSimulatorBackend {
             // Not forced: a new process holds no attachment, and a caller that timed out alongside
             // the one that replaced it takes the attachment that one made rather than redo it.
             Err(error) if error.code == "helper_timeout" => {
-                helper = self.replace_helper(&helper).await?;
+                helper = self.replace_helper(udid, &helper).await?;
                 helper.attach(udid, false).await.map_err(|error| helper_error(&error))?
             }
             Err(error) => return Err(helper_error(&error)),
@@ -1480,15 +1558,19 @@ impl IosSimulatorBackend {
     /// A new helper in place of `stuck`, unless a caller arriving with it already replaced it. A
     /// stream the old one carried is reported interrupted, so the manager brings it up again on
     /// the new one.
-    async fn replace_helper(&self, stuck: &HelperClient) -> DeviceResult<HelperClient> {
-        let _starting = self.helper_start.lock().await;
-        if let Some(current) = self.current_helper().filter(|current| !current.same_process(stuck) && current.running()) {
+    async fn replace_helper(&self, udid: &str, stuck: &HelperClient) -> DeviceResult<HelperClient> {
+        let start = self.start_lock(udid);
+        let _starting = start.lock().await;
+        if let Some(current) = self.current_helper(udid).filter(|current| !current.same_process(stuck) && current.running()) {
             return Ok(current);
         }
-        let streaming = self.state.lock().unwrap().streaming_udid.take();
+        let streaming = {
+            let mut state = self.state.lock().unwrap();
+            state.streaming.remove(udid).then(|| udid.to_owned())
+        };
         // The old one is gone either way, so its stream is told interrupted even if no new one
         // starts.
-        let helper = self.start_helper().await;
+        let helper = self.start_helper(udid).await;
         if let Some(udid) = streaming {
             let reason = "The device helper stopped answering and was restarted".to_owned();
             let _ = self.interruptions.send(DeviceStreamInterruption { udid, reason });
@@ -1496,21 +1578,27 @@ impl IosSimulatorBackend {
         helper
     }
 
-    async fn require_helper(&self) -> DeviceResult<HelperClient> {
-        if let Some(helper) = self.current_helper().filter(HelperClient::running) {
+    async fn require_helper(&self, udid: &str) -> DeviceResult<HelperClient> {
+        if let Some(helper) = self.current_helper(udid).filter(HelperClient::running) {
             return Ok(helper);
         }
         // Starting takes several awaits; without sharing it two callers arriving together would
         // each spawn a helper, and the first would never be disposed.
-        let _starting = self.helper_start.lock().await;
-        if let Some(helper) = self.current_helper().filter(HelperClient::running) {
+        let start = self.start_lock(udid);
+        let _starting = start.lock().await;
+        if let Some(helper) = self.current_helper(udid).filter(HelperClient::running) {
             return Ok(helper);
         }
-        self.start_helper().await
+        self.start_helper(udid).await
     }
 
-    async fn start_helper(&self) -> DeviceResult<HelperClient> {
-        let retired = self.state.lock().unwrap().helper.take();
+    /// The lock `udid`'s helper starts under.
+    fn start_lock(&self, udid: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.helper_starts.lock().unwrap().entry(udid.to_owned()).or_default().clone()
+    }
+
+    async fn start_helper(&self, udid: &str) -> DeviceResult<HelperClient> {
+        let retired = self.state.lock().unwrap().helpers.remove(udid);
         if let Some((_, retired)) = retired {
             retired.dispose().await;
         }
@@ -1528,6 +1616,7 @@ impl IosSimulatorBackend {
             state.helpers_started
         };
         let backend = self.this.clone();
+        let owner = udid.to_owned();
         let helper = HelperClient::new(HelperClientOptions {
             spawner: self.options.spawner.clone(),
             launch: HelperLaunch { command: sandbox.command, args: sandbox.args, env, profile_path: sandbox.profile_path },
@@ -1535,12 +1624,12 @@ impl IosSimulatorBackend {
             frames: self.frames.clone(),
             on_exit: Some(Arc::new(move |reason| {
                 if let Some(backend) = backend.upgrade() {
-                    backend.helper_exited(number, reason);
+                    backend.helper_exited(&owner, number, reason);
                 }
             })),
         });
         helper.start().map_err(|error| helper_error(&error))?;
-        self.state.lock().unwrap().helper = Some((number, helper.clone()));
+        self.state.lock().unwrap().helpers.insert(udid.to_owned(), (number, helper.clone()));
         Ok(helper)
     }
 
@@ -2154,6 +2243,10 @@ impl DeviceBackend for IosSimulatorBackend {
 
     fn detach_stream<'a>(&'a self, udid: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(IosSimulatorBackend::detach_stream(self, udid))
+    }
+    /// The device's helper goes: a booted simulator no session holds keeps no process here.
+    fn release_device<'a>(&'a self, udid: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async move { self.retire_helpers(&[udid.to_owned()], None).await })
     }
 
     fn request_keyframe<'a>(&'a self, udid: &'a str) -> BoxFuture<'a, DeviceResult<()>> {
