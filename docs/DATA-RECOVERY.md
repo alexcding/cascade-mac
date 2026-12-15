@@ -50,7 +50,7 @@ directory alone does not change the PTY daemon's default socket.
 
 With `CASCADE_PACKAGED=1`, startup acquires the existing SQLite ownership lock in
 `DATA_DIR/native-backups/owner.db` before opening any application store. The lock
-remains held until process exit and coordinates with older packaged Node owners.
+remains held until process exit.
 Standalone development and external backends do not acquire this lease; stop them
 before upgrading shared data.
 
@@ -81,14 +81,10 @@ up to two minutes for startup; cancellation terminates its owned backend.
 | Terminal screen state and live process metadata | Daemon memory and PTY manifests; omitted. Closing or updating Cascade terminates its PTYs; saved CLI conversation IDs recreate and resume sessions on launch. |
 | Native sidebar selection/collapse, window geometry | AppKit/UserDefaults in `com.alexcding.cascade`; left in place during same-bundle upgrades. Not part of this data-directory snapshot. |
 | Native cached settings and pending preference writes | UserDefaults `native.*`; not copied by this tool. Synced values are in SQLite. Reconnect and let pending writes finish before taking an offline checkpoint. |
-| Tauri localStorage appearance | Theme is mirrored to SQLite; the database remains authoritative. |
-| Tauri localStorage layout | `cascade.prRatio`, `cascade.projCollapsed`, `cascade.sidebarWidth`, `cascade.histSplit` are web layout preferences. Native layouts use their own defaults; the web values are left untouched for rollback. |
 | Remote website logins/cookies, OS notification/login approvals | Browser and macOS stores; not moved by this tool. Cross-host login migration and real OS upgrade behavior still require acceptance. |
 
 ## Validation status
 
-The Rust recovery implementation and release helper compile. Further unit/UI
-execution remains deferred by user direction. Earlier Node snapshot tests describe
-the previous implementation; they are not evidence that the Rust recovery paths
-have been exercised. Manual review, signed updates and clean-Mac acceptance remain
+The Rust recovery implementation compiles. Further unit/UI execution remains
+deferred by user direction. Manual review, signed updates and clean-Mac acceptance remain
 separate from the implementation and local packaging work.

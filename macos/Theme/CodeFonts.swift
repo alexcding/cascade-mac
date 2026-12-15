@@ -108,7 +108,7 @@ struct FontSettingsView: View {
                     .help("Default size: \(kind.defaultSize). Choose View → Actual Size to reset.")
                 } label: {
                     // Keep the kind in the label: the two rows are otherwise identical to
-                    // VoiceOver and to `staticTexts[…]` in CascadeUITests.
+                    // VoiceOver.
                     Text("\(kind.title) size: \(font.size)")
                 }
             }

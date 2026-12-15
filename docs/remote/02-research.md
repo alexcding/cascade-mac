@@ -27,6 +27,10 @@ request when the `Origin` header is **absent** or loopback. A native client send
 
 ### Route inventory (from `build_app`, `lib.rs:64-201`)
 
+These tables are that commit's. Some routes in them have since been removed: `/api/tabs`,
+`/api/events`, `/api/whoami`, `/api/links`, `/api/git/commit-avatars`, and `GET /api/forwarders`
+(`/api/forwarders/fix` stays). `build_app` in `lib.rs` is the current list.
+
 Read-only, safe to allowlist in phase 1:
 
 | Route | Handler |

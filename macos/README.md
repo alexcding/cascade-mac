@@ -308,13 +308,10 @@ xcodebuild test -project macos/Cascade.xcodeproj -scheme Cascade \
   -only-testing:CascadeUITests
 ```
 
-Many UI tests require prepared fixture data and `CASCADE_UI_BACKEND_URL`,
-`CASCADE_UI_DATA_DIR`, and `CASCADE_UI_PTY_SOCKET`. Some also require
-`CASCADE_UI_PTYD_PATH`; real-build coverage is opt-in with `CASCADE_UI_REAL_BUILD=1`.
-Read the selected test's setup in [`CascadeUITests.swift`](UITests/CascadeUITests.swift)
-and provide its expected records and files through an isolated Rust backend.
-Without the fixtures, tests skip; a successful invocation is not proof of UI
-coverage. The old fixture launcher is no longer part of this repository.
+[`CascadeUITests.swift`](UITests/CascadeUITests.swift) needs nothing set up. The
+simulator-touch tests in [`SimulatorTouchUITests.swift`](UITests/SimulatorTouchUITests.swift)
+need booted simulators and the `TEST_RUNNER_SIMTOUCH_*` variables its setup reads; without them they
+skip, so a successful invocation is not proof of their coverage.
 
 [`GhosttySnapshotTests`](GhosttySnapshotTests/Package.swift) is a separate package
 for bridge work. It expects a prepared local Ghostty package, selected through
