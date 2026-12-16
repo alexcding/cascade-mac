@@ -7,6 +7,7 @@ mod claude;
 mod codex;
 mod commands;
 pub mod permission;
+pub mod prompt;
 pub mod statusline;
 pub(crate) mod transcript;
 pub(crate) mod usage;
@@ -62,6 +63,16 @@ pub trait AgentProbe {
     /// path, what is there, and what would be.
     fn tool_change(_name: &str, _input: &Value) -> Option<(String, String, String)> {
         None
+    }
+    /// What its `PermissionRequest` hook asks, from the hook's payload, as the app's cards draw it
+    /// (`prompt::Prompt`). A CLI that asks only yes or no keeps the default.
+    fn prompt(_payload: &Value) -> prompt::Prompt {
+        prompt::approval()
+    }
+    /// The hook's output for the person's reply to `prompt`, in the CLI's own schema; None when
+    /// the reply cannot be one, and the CLI then asks in its terminal.
+    fn hook_reply(_payload: &Value, prompt: &prompt::Prompt, reply: &prompt::Reply) -> Option<Value> {
+        prompt::plain_reply(prompt, reply)
     }
     /// Its Stop hook's payload says the turn ended with work it set going in the background still
     /// running: the agent is not done, and takes up what that work reports in a turn of its own.
@@ -229,6 +240,20 @@ impl Agent {
         match self {
             Agent::Claude => claude::Claude::tool_change(name, input),
             Agent::Codex => codex::Codex::tool_change(name, input),
+        }
+    }
+
+    pub fn prompt(self, payload: &Value) -> prompt::Prompt {
+        match self {
+            Agent::Claude => claude::Claude::prompt(payload),
+            Agent::Codex => codex::Codex::prompt(payload),
+        }
+    }
+
+    pub fn hook_reply(self, payload: &Value, prompt: &prompt::Prompt, reply: &prompt::Reply) -> Option<Value> {
+        match self {
+            Agent::Claude => claude::Claude::hook_reply(payload, prompt, reply),
+            Agent::Codex => codex::Codex::hook_reply(payload, prompt, reply),
         }
     }
 

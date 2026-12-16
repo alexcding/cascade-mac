@@ -53,8 +53,9 @@ public final class AppViewModel {
     /// The chat screen's page, kept across the chats it shows (`ChatFeatureFactory.chatPage`):
     /// made for the first chat, or ahead of it (`loadChatPage`).
     @ObservationIgnored var chatPage: ChatPageHost?
-    /// The chat views on screen, by the terminal they sit over: an agent's approval request goes
-    /// to its chat, and one with no chat watching goes straight back to the terminal.
+    /// What shows each terminal's prompts while it is on screen, by the terminal: the chat view
+    /// over it, or the card over the terminal itself. A prompt with nothing watching goes straight
+    /// back to the terminal.
     @ObservationIgnored private var permissionWatchers: [String: PermissionWatcher] = [:]
     /// The requests each watched terminal is waiting on, oldest first: an agent can ask again
     /// before the first is answered, and each must be shown in turn, not dropped.
@@ -449,22 +450,38 @@ public final class AppViewModel {
         return (try? await APIFileSearchService(api: api).files(in: worktree, matching: query)) ?? []
     }
 
+    /// The watcher takes the terminal's prompts over from whichever had them, which shows none now.
     func watchPermissions(runID: String, _ watcher: PermissionWatcher) {
+        if let old = permissionWatchers[runID], old.id != watcher.id { old.show(nil) }
         permissionWatchers[runID] = watcher
         watcher.show(offeredPermissions[runID]?.first)
     }
 
-    /// The chat left the screen. The requests it was showing go back to the terminal, which would
-    /// otherwise show nothing while their hooks wait.
-    func unwatchPermissions(runID: String) {
+    /// The watcher left the screen. The chat and the terminal's card take over from each other as
+    /// one covers the other, in no set order, so a watcher that has already been replaced changes
+    /// nothing, and the requests wait a moment for the next. With none by then they go back to the
+    /// terminal, which would otherwise show nothing while their hooks wait.
+    func unwatchPermissions(runID: String, watcher: UUID) {
+        guard permissionWatchers[runID]?.id == watcher else { return }
         permissionWatchers[runID] = nil
-        for prompt in offeredPermissions.removeValue(forKey: runID) ?? [] { pass(prompt.id) }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.permissionHandover)
+            guard let self, permissionWatchers[runID] == nil else { return }
+            for prompt in offeredPermissions.removeValue(forKey: runID) ?? [] { pass(prompt.id) }
+        }
     }
+    static let permissionHandover: Duration = .milliseconds(500)
 
     func answerPermission(_ id: String, decision: String) async throws {
         guard let api else { throw BackendError.operation(String(localized: "Connect to the backend to answer the agent.")) }
         withdrawPermission(id)
         try await api.answerPermission(id: id, decision: decision)
+    }
+
+    func answerPermission(_ id: String, reply: AgentPromptReply) async throws {
+        guard let api else { throw BackendError.operation(String(localized: "Connect to the backend to answer the agent.")) }
+        withdrawPermission(id)
+        try await api.answerPermission(id: id, reply: reply)
     }
 
     private func pass(_ id: String) { Task { try? await answerPermission(id, decision: "pass") } }

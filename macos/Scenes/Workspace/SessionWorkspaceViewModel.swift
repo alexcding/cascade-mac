@@ -39,8 +39,10 @@ enum WorkspaceOperation: Equatable {
     case changes, openTerminal, prepareChanges
 }
 
-/// Where a terminal's approval requests go while its chat is on screen.
+/// Where a terminal's prompts go while something shows them: its chat, or the card over it.
 struct PermissionWatcher {
+    /// Which watcher this is, so one that has been replaced cannot take the prompts back.
+    var id = UUID()
     /// The request to show, the oldest still waiting, or nil for none.
     let show: (AgentPermissionPrompt?) -> Void
     /// A request the chat held fell back to the terminal's own prompt, which the chat covers.
@@ -74,8 +76,9 @@ struct TranscriptThreadQuery: Equatable, Sendable {
     /// Files of the worktree matching a query, best first, for the chat's `@` suggestions.
     func worktreeFiles(_ worktree: String, matching query: String) async -> [String]
     func watchPermissions(runID: String, _ watcher: PermissionWatcher)
-    func unwatchPermissions(runID: String)
+    func unwatchPermissions(runID: String, watcher: UUID)
     func answerPermission(_ id: String, decision: String) async throws
+    func answerPermission(_ id: String, reply: AgentPromptReply) async throws
     /// A pane Terminal tab's shell, once it has been prepared.
     func workspaceShell(_ tab: WorkspaceToolTab, in context: WorkspaceContext) -> TerminalSession?
     /// Starts a pane Terminal tab's shell in the session's worktree, if it has none.
@@ -109,8 +112,9 @@ extension WorkspaceServing {
     func workspaceShell(_ tab: WorkspaceToolTab, in context: WorkspaceContext) -> TerminalSession? { nil }
     func prepareWorkspaceShell(_ tab: WorkspaceToolTab, in context: WorkspaceContext) async {}
     func watchPermissions(runID: String, _ watcher: PermissionWatcher) {}
-    func unwatchPermissions(runID: String) {}
+    func unwatchPermissions(runID: String, watcher: UUID) {}
     func answerPermission(_ id: String, decision: String) async throws {}
+    func answerPermission(_ id: String, reply: AgentPromptReply) async throws {}
     func chatFolderRead(_ method: String, params: JSONValue) async throws -> JSONValue { throw TranscriptPageBackend.unavailable }
     func agentCatalog(cli: String) async -> AgentCatalog? { nil }
     func agentStatus(cli: String, worktree: String, task: String) async -> AgentStatus? { nil }
@@ -673,8 +677,14 @@ extension WorkspaceServing {
                 permissions: .init(
                     // Read on every poll: a restarted session's terminal runs under a new id.
                     runID: { [weak self] in self?.terminal?.termID },
-                    watch: { [weak self] runID, watcher in self?.service?.watchPermissions(runID: runID, watcher) },
-                    unwatch: { [weak self] runID in self?.service?.unwatchPermissions(runID: runID) },
+                    watch: { [weak self] runID, watcher in
+                        self?.chatWatcher = watcher.id
+                        self?.service?.watchPermissions(runID: runID, watcher)
+                    },
+                    unwatch: { [weak self] runID in
+                        guard let self, let watcher = chatWatcher else { return }
+                        service?.unwatchPermissions(runID: runID, watcher: watcher)
+                    },
                     answer: { [weak self] id, decision in
                         guard let service = self?.service else { throw BackendError.operation(String(localized: "The workspace is closed.")) }
                         try await service.answerPermission(id, decision: decision)
@@ -710,7 +720,39 @@ extension WorkspaceServing {
     }
 
     /// The workspace owns its chat, so its chat goes with it.
-    isolated deinit { chat?.retire(); live?.retire(); paneChats.values.forEach { $0.retire() } }
+    isolated deinit { chat?.retire(); live?.retire(); paneChats.values.forEach { $0.retire() }; terminalPromptModel?.retire() }
+
+    // MARK: The terminal's prompts
+
+    /// The watcher the chat view last gave its prompts to, which its leaving names.
+    @ObservationIgnored private var chatWatcher: UUID?
+    @ObservationIgnored private var terminalPromptModel: TerminalPromptModel?
+    /// The card over the terminal that answers what its agent asks; made when first drawn.
+    var terminalAsks: TerminalPromptModel {
+        if let terminalPromptModel { return terminalPromptModel }
+        let model = TerminalPromptModel(service: .init(
+            watch: { [weak self] runID, watcher in self?.service?.watchPermissions(runID: runID, watcher) },
+            unwatch: { [weak self] runID, watcher in self?.service?.unwatchPermissions(runID: runID, watcher: watcher) },
+            answer: { [weak self] id, reply in
+                guard let service = self?.service else { throw BackendError.operation(String(localized: "The workspace is closed.")) }
+                try await service.answerPermission(id, reply: reply)
+            },
+            pass: { [weak self] id in
+                guard let service = self?.service else { throw BackendError.operation(String(localized: "The workspace is closed.")) }
+                try await service.answerPermission(id, decision: "pass")
+            }))
+        terminalPromptModel = model
+        return model
+    }
+
+    /// The card over the terminal is what shows its agent's prompts: the workspace on screen, an
+    /// agent in its terminal, and no chat over it. The card is drawn, and watches, by this one rule:
+    /// a watch with no card drawn would hold a prompt nobody sees.
+    var showsTerminalAsks: Bool { active && !showsChat && session?.agent.driver != nil }
+
+    func watchTerminalPrompts(runID: String?) {
+        terminalAsks.watch(runID: showsTerminalAsks ? runID : nil)
+    }
 
     // MARK: Chat tabs
 

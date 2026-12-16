@@ -1,4 +1,8 @@
-use super::{newest_jsonl, percent, tail, AgentProbe, Hooks, Profile};
+use super::{
+    newest_jsonl, percent,
+    prompt::{self, Choice, Prompt, Question, QuestionOption, Reply},
+    tail, AgentProbe, Hooks, Profile,
+};
 use crate::cli;
 use serde_json::{json, Value};
 use std::{
@@ -103,6 +107,64 @@ impl AgentProbe for Claude {
             "NotebookEdit" => text("notebook_path").map(|path| (path.into(), String::new(), text("new_source").unwrap_or("").into())),
             _ => None,
         }
+    }
+
+    /// Claude asks three ways through its hook (Claude Code 2.1.348's hooks reference): a tool
+    /// approval, which may carry the rules its own "don't ask again" answer would keep
+    /// (`permission_suggestions`); `AskUserQuestion`, the agent's questions; and `ExitPlanMode`,
+    /// its plan. The last two are answered only with `updatedInput`: an allow alone does not
+    /// answer them.
+    fn prompt(payload: &Value) -> Prompt {
+        let input = &payload["tool_input"];
+        match payload["tool_name"].as_str().unwrap_or_default() {
+            "AskUserQuestion" => Prompt {
+                kind: "question",
+                choices: vec![Choice::allow("answer"), Choice::deny()],
+                questions: questions(input),
+                plan: None,
+            },
+            "ExitPlanMode" => Prompt {
+                kind: "plan",
+                choices: vec![Choice::allow("allow-edits"), Choice::allow("allow"), Choice::deny()],
+                questions: Vec::new(),
+                plan: Some(input["plan"].as_str().unwrap_or_default().to_owned()),
+            },
+            _ => {
+                let mut prompt = prompt::approval();
+                if let Some(detail) = remembered(&payload["permission_suggestions"]) {
+                    let always = Choice { detail: Some(detail), ..Choice::allow("allow-always") };
+                    prompt.choices.insert(1, always);
+                }
+                prompt
+            }
+        }
+    }
+
+    fn hook_reply(payload: &Value, prompt: &Prompt, reply: &Reply) -> Option<Value> {
+        let choice = prompt.choices.iter().find(|choice| choice.id == reply.choice)?;
+        if choice.role != "allow" {
+            return Some(prompt::deny(reply));
+        }
+        let input = &payload["tool_input"];
+        let decision = match (prompt.kind, choice.id) {
+            ("question", _) => {
+                // Every question answered, or none of it: a partial answer would read to Claude as
+                // the person's whole say.
+                let answers = answers(&prompt.questions, reply);
+                if answers.len() != prompt.questions.len() {
+                    return None;
+                }
+                json!({"behavior": "allow", "updatedInput": {"questions": input["questions"], "answers": answers}})
+            }
+            ("plan", "allow-edits") => json!({
+                "behavior": "allow", "updatedInput": input,
+                "updatedPermissions": [{"type": "setMode", "mode": "acceptEdits", "destination": "session"}],
+            }),
+            ("plan", _) => json!({"behavior": "allow", "updatedInput": input}),
+            (_, "allow-always") => json!({"behavior": "allow", "updatedPermissions": payload["permission_suggestions"]}),
+            _ => json!({"behavior": "allow"}),
+        };
+        Some(prompt::decision(decision))
     }
 
     /// `background_tasks` lists the work still in flight, each with its `type`. An agent there ends
@@ -386,10 +448,189 @@ fn effort_name(level: &str) -> String {
     }
 }
 
+/// `AskUserQuestion`'s questions, each keyed by its place: two may share a header, and an answer
+/// keyed by one would be taken for both.
+fn questions(input: &Value) -> Vec<Question> {
+    let text = |value: &Value, key: &str| value[key].as_str().unwrap_or_default().to_owned();
+    input["questions"].as_array().map(Vec::as_slice).unwrap_or_default().iter().enumerate().map(|(index, question)| {
+        let header = question["header"].as_str().filter(|header| !header.is_empty());
+        Question {
+            id: format!("q-{index}"),
+            header: header.map_or_else(|| format!("Question {}", index + 1), str::to_owned),
+            question: text(question, "question"),
+            options: question["options"].as_array().map(Vec::as_slice).unwrap_or_default().iter()
+                .map(|option| QuestionOption { label: text(option, "label"), description: text(option, "description") })
+                .collect(),
+            multi_select: question["multiSelect"].as_bool().unwrap_or(false),
+        }
+    }).collect()
+}
+
+/// The answers as Claude takes them: keyed by each question's text, several labels joined with
+/// ", " (Synara's `remapAnswersToClaudeQuestionText`). An empty answer is left out.
+fn answers(questions: &[Question], reply: &Reply) -> serde_json::Map<String, Value> {
+    questions.iter().filter_map(|question| {
+        let answer = match reply.answers.get(&question.id)? {
+            Value::String(text) => text.trim().to_owned(),
+            Value::Array(labels) => labels.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
+            _ => return None,
+        };
+        (!answer.is_empty()).then(|| (question.question.clone(), Value::String(answer)))
+    }).collect()
+}
+
+/// What Claude's "don't ask again" would keep, from the hook's `permission_suggestions`: its rules,
+/// a mode, folders it may reach, each with where it is kept. None when there is nothing, or
+/// something the card could not say, which it must not keep unseen.
+fn remembered(suggestions: &Value) -> Option<String> {
+    let suggestions = suggestions.as_array().filter(|list| !list.is_empty())?;
+    let mut lines = Vec::new();
+    for suggestion in suggestions {
+        let kept = match suggestion["destination"].as_str()? {
+            "session" => "this session",
+            "localSettings" => "this project, on this Mac",
+            "projectSettings" => "this project, for everyone",
+            "userSettings" => "every project",
+            _ => return None,
+        };
+        let first = lines.len();
+        match suggestion["type"].as_str()? {
+            "addRules" if suggestion["behavior"] == "allow" => {
+                for rule in suggestion["rules"].as_array()? {
+                    let tool = rule["toolName"].as_str()?;
+                    lines.push(match rule["ruleContent"].as_str() {
+                        Some(content) => format!("{tool}({content})"),
+                        None => tool.to_owned(),
+                    });
+                }
+            }
+            "setMode" => lines.push(format!("Mode: {}", suggestion["mode"].as_str()?)),
+            "addDirectories" => {
+                for directory in suggestion["directories"].as_array()? {
+                    lines.push(directory.as_str()?.to_owned());
+                }
+            }
+            _ => return None,
+        }
+        for line in &mut lines[first..] {
+            line.push_str(&format!(" — {kept}"));
+        }
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::agents::Agent;
+
+    fn ids(prompt: &Prompt) -> Vec<&str> {
+        prompt.choices.iter().map(|choice| choice.id).collect()
+    }
+
+    fn decision(output: Option<Value>) -> Value {
+        output.expect("an answer")["hookSpecificOutput"]["decision"].clone()
+    }
+
+    #[test]
+    fn an_approval_offers_what_claude_would_keep() {
+        let payload = json!({"tool_name":"Bash","tool_input":{"command":"npm test"},"permission_suggestions":[
+            {"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"npm test:*"}],"behavior":"allow","destination":"localSettings"},
+            {"type":"addDirectories","directories":["/tmp/x"],"destination":"session"}]});
+        let prompt = Claude::prompt(&payload);
+        assert_eq!((prompt.kind, ids(&prompt)), ("approval", vec!["allow", "allow-always", "deny"]));
+        assert_eq!(prompt.choices[1].detail.as_deref(), Some("Bash(npm test:*) — this project, on this Mac\n/tmp/x — this session"));
+        let always = decision(Claude::hook_reply(&payload, &prompt, &Reply::choice("allow-always")));
+        assert_eq!(always["updatedPermissions"], payload["permission_suggestions"]);
+        let unknown = json!({"tool_name":"Bash","tool_input":{},"permission_suggestions":[{"type":"replaceRules"}]});
+        assert_eq!(ids(&Claude::prompt(&unknown)), ["allow", "deny"], "nothing kept that the card cannot say");
+        assert_eq!(ids(&Claude::prompt(&json!({"tool_name":"Bash","tool_input":{}}))), ["allow", "deny"]);
+    }
+
+    /// What Claude Code 2.1.348's hook sent for each approval it asked here, trimmed of the fields
+    /// every hook carries: the card offers "don't ask again" with what Claude would keep.
+    #[test]
+    fn claudes_own_suggestions_read_as_what_is_kept() {
+        let cases = [
+            (json!({"tool_name":"Bash","tool_input":{"command":"touch made-by-bash.txt","description":"Create empty file made-by-bash.txt"},
+                    "permission_suggestions":[{"type":"addDirectories","directories":["/w"],"destination":"session"},
+                                              {"type":"setMode","mode":"acceptEdits","destination":"session"}]}),
+             "/w — this session\nMode: acceptEdits — this session"),
+            (json!({"tool_name":"Write","tool_input":{"file_path":"/w/notes.txt","content":"hello"},
+                    "permission_suggestions":[{"type":"setMode","mode":"acceptEdits","destination":"session"}]}),
+             "Mode: acceptEdits — this session"),
+            (json!({"tool_name":"Edit","tool_input":{"file_path":"/w/existing.txt","old_string":"one","new_string":"two","replace_all":false},
+                    "permission_suggestions":[{"type":"setMode","mode":"acceptEdits","destination":"session"}]}),
+             "Mode: acceptEdits — this session"),
+            (json!({"agent_id":"a2aa6efea167fcf57","agent_type":"web-fetch","tool_name":"WebFetch",
+                    "tool_input":{"url":"https://example.com","prompt":"What is the title?"},
+                    "permission_suggestions":[{"type":"addRules","destination":"localSettings","rules":[{"toolName":"WebFetch","ruleContent":"domain:example.com"}],"behavior":"allow"}]}),
+             "WebFetch(domain:example.com) — this project, on this Mac"),
+            (json!({"tool_name":"Read","tool_input":{"file_path":"/etc/hosts"},"permission_suggestions":[
+                    {"type":"addRules","rules":[{"toolName":"Read","ruleContent":"//etc/**"}],"behavior":"allow","destination":"session"},
+                    {"type":"addRules","rules":[{"toolName":"Read","ruleContent":"//private/etc/**"}],"behavior":"allow","destination":"session"}]}),
+             "Read(//etc/**) — this session\nRead(//private/etc/**) — this session"),
+        ];
+        for (payload, kept) in cases {
+            let prompt = Claude::prompt(&payload);
+            assert_eq!(ids(&prompt), ["allow", "allow-always", "deny"], "{payload}");
+            assert_eq!(prompt.choices[1].detail.as_deref(), Some(kept));
+        }
+    }
+
+    /// The question and the plan as Claude Code 2.1.348 asked them in its terminal: the plan names
+    /// the file it was kept in, which goes back unchanged.
+    #[test]
+    fn claudes_own_question_and_plan_read_as_asked() {
+        let question = json!({"permission_mode":"auto","tool_name":"AskUserQuestion","tool_input":{"questions":[
+            {"question":"Do you prefer red or blue?","header":"Color","options":[{"label":"Red","description":"Choose red"},{"label":"Blue","description":"Choose blue"}],"multiSelect":false}]}});
+        let prompt = Claude::prompt(&question);
+        assert_eq!((prompt.questions[0].header.as_str(), prompt.questions[0].options.len()), ("Color", 2));
+        let mut reply = Reply::choice("answer");
+        reply.answers.insert("q-0".into(), json!(["Blue"]));
+        assert_eq!(decision(Claude::hook_reply(&question, &prompt, &reply))["updatedInput"]["answers"], json!({"Do you prefer red or blue?":"Blue"}));
+        let plan = json!({"permission_mode":"plan","tool_name":"ExitPlanMode","tool_input":{"plan":"# Plan: Add README.md\n","planFilePath":"/h/.claude/plans/p.md"}});
+        let prompt = Claude::prompt(&plan);
+        assert_eq!(prompt.plan.as_deref(), Some("# Plan: Add README.md\n"));
+        assert_eq!(decision(Claude::hook_reply(&plan, &prompt, &Reply::choice("allow")))["updatedInput"], plan["tool_input"]);
+    }
+
+    #[test]
+    fn a_question_is_answered_by_question_text() {
+        let payload = json!({"tool_name":"AskUserQuestion","tool_input":{"questions":[
+            {"question":"Which store?","header":"Store","multiSelect":false,"options":[{"label":"SQLite","description":"Local"},{"label":"Postgres","description":""}]},
+            {"question":"Which parts?","multiSelect":true,"options":[{"label":"A","description":""},{"label":"B","description":""}]}]}});
+        let prompt = Claude::prompt(&payload);
+        assert_eq!((prompt.kind, ids(&prompt)), ("question", vec!["answer", "deny"]));
+        assert_eq!(prompt.questions.iter().map(|q| q.id.as_str()).collect::<Vec<_>>(), ["q-0", "q-1"]);
+        assert_eq!(prompt.questions[0].header, "Store");
+        assert!(prompt.questions[1].multi_select);
+        let mut reply = Reply::choice("answer");
+        reply.answers.insert("q-0".into(), json!("SQLite"));
+        assert!(Claude::hook_reply(&payload, &prompt, &reply).is_none(), "one of two answered: the terminal asks");
+        reply.answers.insert("q-1".into(), json!(["A", "B"]));
+        let answered = decision(Claude::hook_reply(&payload, &prompt, &reply));
+        assert_eq!(answered["behavior"], "allow");
+        assert_eq!(answered["updatedInput"]["answers"], json!({"Which store?":"SQLite","Which parts?":"A, B"}));
+        assert_eq!(answered["updatedInput"]["questions"], payload["tool_input"]["questions"]);
+        assert!(Claude::hook_reply(&payload, &prompt, &Reply::choice("answer")).is_none(), "no answers: the terminal asks");
+        assert!(Claude::hook_reply(&payload, &prompt, &Reply::choice("allow")).is_none(), "never offered");
+    }
+
+    #[test]
+    fn a_plan_is_approved_with_its_input() {
+        let payload = json!({"tool_name":"ExitPlanMode","tool_input":{"plan":"# Do it"}});
+        let prompt = Claude::prompt(&payload);
+        assert_eq!((prompt.kind, prompt.plan.as_deref()), ("plan", Some("# Do it")));
+        assert_eq!(ids(&prompt), ["allow-edits", "allow", "deny"]);
+        let edits = decision(Claude::hook_reply(&payload, &prompt, &Reply::choice("allow-edits")));
+        assert_eq!(edits["updatedInput"], payload["tool_input"]);
+        assert_eq!(edits["updatedPermissions"][0]["mode"], "acceptEdits");
+        let plain = decision(Claude::hook_reply(&payload, &prompt, &Reply::choice("allow")));
+        assert!(plain.get("updatedPermissions").is_none() && plain["updatedInput"] == payload["tool_input"]);
+        let keep = Reply { choice: "deny".into(), text: Some("Split step 2".into()), ..Reply::default() };
+        assert_eq!(decision(Claude::hook_reply(&payload, &prompt, &keep)), json!({"behavior":"deny","message":"Split step 2"}));
+    }
 
     #[test]
     fn a_stop_waits_only_on_a_background_agent() {

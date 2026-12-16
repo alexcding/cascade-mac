@@ -269,6 +269,16 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
   the `AgentProfile` the backend reports, and draws a tool call by its `kind` and the agent's
   `activity`. Nothing else compares a CLI's name. A new CLI is one adapter and one driver; tests
   fail until `SessionAgent`, `ManagedCLI` and the backend's registry all name it.
+- **What a terminal's agent asks goes through one bridge** (`agents/permission.rs`). Both CLIs run
+  a `PermissionRequest` hook before their own prompt; the hook waits on the backend, and each
+  CLI's adapter reads its payload into one `prompt::Prompt` (`AgentProbe::prompt`: an approval, the
+  agent's questions, its plan) and writes the person's `prompt::Reply` back in the CLI's own hook
+  schema (`AgentProbe::hook_reply`). The app draws it without knowing the CLI: the chat view over
+  the terminal, or the card over the terminal itself (`TerminalPromptCard`), whichever is on
+  screen. Every way out but an answer — a pass, nothing watching, a reply the adapter cannot
+  give, a timeout — answers nothing, and the CLI asks in its terminal. A prompt the terminal
+  moved past (the call ran, or a turn started or ended) is withdrawn, since Claude shows its own
+  prompt beside the hook's and an answer there leaves the hook waiting.
 - **Views present what the API returns.** No view computes `gh`/`acli`-shaped logic or
   reaches for a CLI; that belongs in the backend.
 - **Theme tokens only** (`Theme/`). The dark theme is a palette swap, never per-widget

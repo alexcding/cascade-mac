@@ -122,6 +122,12 @@ public actor APIClient {
         try await send(Routes.AGENT_PERMISSION, method: "POST", body: Payload(id: id, decision: decision))
     }
 
+    /// Answers a prompt with one of the choices it offered (`AgentPrompt`).
+    func answerPermission(id: String, reply: AgentPromptReply) async throws {
+        struct Payload: Encodable, Sendable { let id: String; let reply: AgentPromptReply }
+        try await send(Routes.AGENT_PERMISSION, method: "POST", body: Payload(id: id, reply: reply))
+    }
+
     /// Has the backend bring the agent hooks the person installed up to date. Each update, or a
     /// failed one, arrives as activity: a toast.
     func updateAgentHooks() async throws {

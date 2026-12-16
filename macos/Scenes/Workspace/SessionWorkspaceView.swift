@@ -287,6 +287,15 @@ struct SessionWorkspaceView: View {
                     // In Chat the composer names the model; over the terminal, nothing else does.
                     if !model.showsChat, model.agentDriver != nil { AgentSwitchNoticeView(model: model) }
                 }
+                .overlay(alignment: .bottom) {
+                    // In Chat the chat view answers what the agent asks; over the terminal, this card.
+                    if model.showsTerminalAsks, let agent = model.session?.agent {
+                        TerminalPromptCard(model: model.terminalAsks, agentName: agent.label)
+                    }
+                }
+                .onChange(of: TerminalPromptWatch(runID: terminal.termID, shown: model.showsTerminalAsks),
+                          initial: true) { _, watch in model.watchTerminalPrompts(runID: watch.runID) }
+                .onDisappear { model.terminalAsks.watch(runID: nil) }
                 .task(id: terminal.id) { model.restoreChatMode() }
         } else if model.removingSession {
             ProgressView(String(localized: "Removing Session…"))
@@ -734,3 +743,9 @@ private struct SessionWorkspaceBuildLogButton: View {
     }
 }
 
+/// What decides whether the terminal's card watches its prompts: the terminal, and whether it is
+/// on screen with no chat over it.
+private struct TerminalPromptWatch: Equatable {
+    let runID: String?
+    let shown: Bool
+}

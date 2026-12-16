@@ -776,6 +776,11 @@ pub async fn tool_event(
         return StatusCode::NO_CONTENT;
     };
     if let crate::event::Event::AgentTool { run_id, phase, agent_id, .. } = &event {
+        // The call ran, so whatever its prompt asked was answered in the terminal: Claude shows
+        // its own prompt beside the hook's, and leaves the hook waiting.
+        if let ("done" | "failed", Some(tool)) = (*phase, body["tool_name"].as_str()) {
+            app.permissions.withdraw_call(run_id, tool, &body["tool_input"]);
+        }
         match (*phase, agent_id) {
             ("subagent-start", Some(id)) => app.subagents.started(run_id, id),
             ("subagent-done", Some(id)) => {
@@ -932,6 +937,8 @@ pub async fn turn_start(
     // A turn of its own begins: a Stop held for the subagents is not the one that ends it.
     if let Some(run) = query.run_id.as_deref().filter(|run| is_run_id(run)) {
         app.subagents.turn_started(run);
+        // A prompt typed means the agent is at its prompt: nothing it asked before still waits.
+        app.permissions.withdraw_run(run);
     }
     // The device layer leases the simulators a terminal agent uses to its turn, and releases
     // them at the `Stop` after it.
@@ -986,6 +993,7 @@ pub async fn turn_done(
 async fn end_turn(app: AppState, query: HookQuery, body: Value) -> StatusCode {
     if let Some(run) = query.run_id.as_deref().filter(|run| is_run_id(run)) {
         crate::device::service::terminal_turn_ended(&app, run);
+        app.permissions.withdraw_run(run);
     }
     relay(app, query, body, "agent-turn-done").await
 }

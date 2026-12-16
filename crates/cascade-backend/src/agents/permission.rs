@@ -1,11 +1,15 @@
-//! Tool approvals answered from the chat view (prototype). Claude Code and Codex both run a
-//! `PermissionRequest` hook before they show their own approval prompt, and take `allow` or `deny`
-//! from it; a hook that answers nothing leaves the prompt to the terminal, as without Cascade.
+//! What a terminal's agent asks, answered from the app. Claude Code and Codex both run a
+//! `PermissionRequest` hook before they show their own prompt; a hook that answers nothing leaves
+//! the prompt to the terminal, as without Cascade.
 //!
-//! The hook posts here and waits. The request is offered to the app as an `agent-permission`
-//! event; the app answers it from a chat card, or passes at once when that session's chat is not
-//! on screen. Nothing listening, a pass, or no answer in time all fall back to the terminal.
-//! However the request ends, an `agent-permission-done` event says how, so no card outlives it.
+//! This is the bridge: the hook posts here and waits. The CLI's adapter reads what it asks into a
+//! `prompt::Prompt` (`AgentProbe::prompt`), offered to the app as an `agent-permission` event; the
+//! app answers it from a card over the terminal or in the chat view, or passes when neither is on
+//! screen, and the adapter writes the answer in the CLI's schema (`AgentProbe::hook_reply`).
+//! Nothing listening, a pass, an answer the adapter cannot give, or no answer in time all fall
+//! back to the terminal. A prompt the terminal has moved past (`Permissions::withdraw`) is no
+//! longer offered. However the request ends, an `agent-permission-done` event says how, so no card
+//! outlives it.
 
 use std::{collections::HashMap, time::Duration};
 
@@ -20,7 +24,10 @@ use serde_json::{json, Value};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use uuid::Uuid;
 
-use super::Agent;
+use super::{
+    prompt::{self, Reply},
+    Agent,
+};
 use crate::AppState;
 
 /// Under the hook's own timeout (`HOOK_TIMEOUT`), so the answer — or the pass — gets back to it.
@@ -31,11 +38,13 @@ pub(crate) const HOOK_TIMEOUT: u64 = 300;
 /// person must never approve what they were not shown.
 const MAX_DETAIL: usize = 20_000;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 enum Answer {
-    Allow,
-    Deny,
+    Reply(Reply),
+    /// The person hands it to the terminal.
     Pass,
+    /// The terminal moved past it: answered there, or its turn is over.
+    Withdraw,
 }
 
 /// The offers waiting for an answer, owned by one task; `AppState.permissions` is its handle. An
@@ -73,6 +82,8 @@ enum PermissionMsg {
     Waiting(String, oneshot::Sender<(Vec<Waiting>, chrono::DateTime<chrono::Utc>)>),
     /// Hands an answer to an offer; replies whether one was waiting and took it.
     Answer(String, Answer, oneshot::Sender<bool>),
+    /// Withdraws terminal `run_id`'s offers, or only those for one tool call (its tool and input).
+    Withdraw(String, Option<(String, Value)>),
     Forget(String),
 }
 
@@ -109,6 +120,28 @@ impl Permissions {
                             .is_some_and(|offer| offer.sender.send(answer).is_ok());
                         changed = chrono::Utc::now();
                         let _ = reply.send(taken);
+                    }
+                    PermissionMsg::Withdraw(run_id, call) => {
+                        let mut matching: Vec<(&String, &Pending)> = pending
+                            .iter()
+                            .filter(|(_, offer)| offer.run_id == run_id)
+                            .filter(|(_, offer)| {
+                                call.as_ref().is_none_or(|(tool, input)| {
+                                    offer.waiting.tool == *tool && offer.waiting.input == *input
+                                })
+                            })
+                            .collect();
+                        // One call that ran answers one prompt: the oldest asking about it. Another
+                        // just like it (a retry, a second subagent) still waits.
+                        matching.sort_by_key(|(_, offer)| offer.waiting.at);
+                        let take = if call.is_some() { 1 } else { matching.len() };
+                        let ids: Vec<String> = matching.into_iter().take(take).map(|(id, _)| id.clone()).collect();
+                        for id in ids {
+                            if let Some(offer) = pending.remove(&id) {
+                                let _ = offer.sender.send(Answer::Withdraw);
+                                changed = chrono::Utc::now();
+                            }
+                        }
                     }
                     PermissionMsg::Forget(id) => {
                         if pending.remove(&id).is_some() {
@@ -147,6 +180,20 @@ impl Permissions {
         taken.await.unwrap_or(false)
     }
 
+    /// What terminal `run_id` asked is past: its turn started or ended, so nothing it asked before
+    /// still waits. Each such offer's hook answers nothing, and its card goes.
+    pub fn withdraw_run(&self, run_id: &str) {
+        let _ = self.tx.send(PermissionMsg::Withdraw(run_id.to_owned(), None));
+    }
+
+    /// A tool call of terminal `run_id` ran, so whatever asked about it was answered in the
+    /// terminal: Claude shows its own prompt beside the hook's, and an answer there leaves the hook
+    /// waiting. Matched by the call's tool and input, as the hooks carry no shared id.
+    pub fn withdraw_call(&self, run_id: &str, tool: &str, input: &Value) {
+        let call = Some((tool.to_owned(), input.clone()));
+        let _ = self.tx.send(PermissionMsg::Withdraw(run_id.to_owned(), call));
+    }
+
     fn forget(&self, id: &str) {
         let _ = self.tx.send(PermissionMsg::Forget(id.to_owned()));
     }
@@ -171,7 +218,8 @@ fn bounded(text: &str) -> (String, bool) {
 /// What a tool call runs or touches, from its input: the command, the file, the address or what it
 /// searches for, else the input as it is; cut to `MAX_DETAIL`, and whether anything was cut.
 pub(crate) fn tool_detail(input: &Value) -> (String, bool) {
-    let detail = ["command", "file_path", "notebook_path", "path", "url", "pattern", "query"]
+    // `chars` is what Codex's `write_stdin` would type into a process it runs.
+    let detail = ["command", "file_path", "notebook_path", "path", "url", "pattern", "query", "chars"]
         .iter()
         .find_map(|key| match &input[*key] {
             Value::String(text) => Some(text.clone()),
@@ -193,7 +241,8 @@ fn describe(payload: &Value, agent: Option<Agent>) -> Value {
     let kind = agent.map_or("other", |agent| agent.tool_kind(tool));
     let change = agent.and_then(|agent| agent.tool_change(tool, input));
     let (detail, mut truncated) = tool_detail(input);
-    let reason = text("description").or_else(|| text("justification")).unwrap_or("");
+    // Codex's `request_permissions` gives its reason as `reason`.
+    let reason = text("description").or_else(|| text("justification")).or_else(|| text("reason")).unwrap_or("");
     let mut request = json!({"tool": tool, "kind": kind, "detail": detail, "reason": reason});
     if let Some((_, old, new)) = change {
         let (old, cut_old) = bounded(&old);
@@ -202,17 +251,26 @@ fn describe(payload: &Value, agent: Option<Agent>) -> Value {
         request["old"] = json!(old);
         request["new"] = json!(new);
     }
-    request["truncated"] = json!(truncated);
+    let prompt = agent.map_or_else(prompt::approval, |agent| agent.prompt(payload));
+    // A question or a plan goes to the card whole, in the prompt: only a tool's detail is cut.
+    request["truncated"] = json!(truncated && prompt.kind == "approval");
+    request["prompt"] = serde_json::to_value(prompt).unwrap_or_default();
     request
 }
 
-fn decision(answer: Answer) -> Option<Value> {
-    let decision = match answer {
-        Answer::Allow => json!({"behavior": "allow"}),
-        Answer::Deny => json!({"behavior": "deny", "message": "Denied from Cascade's chat view."}),
-        Answer::Pass => return None,
-    };
-    Some(json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}}))
+/// The hook's output for `answer`, written by the CLI's adapter; None answers nothing, and the CLI
+/// asks in its terminal. A request too long to have been shown whole is never allowed.
+fn hook_output(payload: &Value, agent: Option<Agent>, truncated: bool, answer: &Answer) -> Option<Value> {
+    let Answer::Reply(reply) = answer else { return None };
+    let prompt = agent.map_or_else(prompt::approval, |agent| agent.prompt(payload));
+    let choice = prompt.choices.iter().find(|choice| choice.id == reply.choice)?;
+    if truncated && choice.role == "allow" {
+        return None;
+    }
+    match agent {
+        Some(agent) => agent.hook_reply(payload, &prompt, reply),
+        None => prompt::plain_reply(&prompt, reply),
+    }
 }
 
 /// One offered request. Dropped however the hook's request ends — answered, timed out, or
@@ -265,7 +323,9 @@ pub async fn request(
         events: app.events.clone(),
         outcome: "cancelled",
     };
-    let request = describe(&payload, query.cli.as_deref().and_then(Agent::of));
+    let agent = query.cli.as_deref().and_then(Agent::of);
+    let request = describe(&payload, agent);
+    let truncated = request["truncated"].as_bool().unwrap_or(true);
     let cli = query.cli.unwrap_or_default();
     let waiting = Waiting {
         id: offer.id.clone(),
@@ -284,8 +344,12 @@ pub async fn request(
     } else {
         None
     };
-    let output = answer.and_then(decision);
-    offer.outcome = if output.is_some() { "answered" } else { "terminal" };
+    let output = answer.as_ref().and_then(|answer| hook_output(&payload, agent, truncated, answer));
+    offer.outcome = match (&output, &answer) {
+        (Some(_), _) => "answered",
+        (None, Some(Answer::Withdraw)) => "cancelled",
+        (None, _) => "terminal",
+    };
     drop(offer);
     match output {
         Some(output) => ([(header::CONTENT_TYPE, "application/json")], output.to_string()).into_response(),
@@ -296,8 +360,13 @@ pub async fn request(
 #[derive(Deserialize)]
 pub struct AnswerBody {
     id: String,
-    /// `allow`, `deny`, or `pass` to hand the prompt back to the terminal.
-    decision: String,
+    /// `allow`, `deny`, or `pass` to hand the prompt back to the terminal: the chat view's answer,
+    /// for a card that offers only those.
+    #[serde(default)]
+    decision: Option<String>,
+    /// A choice the prompt offered, by its id, with what goes with it (`prompt::Reply`).
+    #[serde(default)]
+    reply: Option<Reply>,
 }
 
 /// An answer runs a tool on the person's behalf, so a page in a browser must not reach it.
@@ -309,10 +378,10 @@ pub async fn answer(
     if crate::local::foreign_origin(&headers) {
         return StatusCode::FORBIDDEN;
     }
-    let answer = match body.decision.as_str() {
-        "allow" => Answer::Allow,
-        "deny" => Answer::Deny,
-        "pass" => Answer::Pass,
+    let answer = match (body.reply, body.decision.as_deref()) {
+        (Some(reply), _) => Answer::Reply(reply),
+        (None, Some("pass")) => Answer::Pass,
+        (None, Some(decision @ ("allow" | "deny"))) => Answer::Reply(Reply::choice(decision)),
         _ => return StatusCode::BAD_REQUEST,
     };
     if app.permissions.answer(&body.id, answer).await {
@@ -329,7 +398,9 @@ mod tests {
     #[test]
     fn describes_a_command_and_a_file_edit() {
         let claude = Some(Agent::Claude);
-        let bash = describe(&json!({"tool_name":"Bash","tool_input":{"command":"gh repo view","description":"Check the branch"}}), claude);
+        let mut bash = describe(&json!({"tool_name":"Bash","tool_input":{"command":"gh repo view","description":"Check the branch"}}), claude);
+        assert_eq!(bash["prompt"]["kind"], "approval");
+        bash.as_object_mut().unwrap().remove("prompt");
         assert_eq!(bash, json!({"tool":"Bash","kind":"run","detail":"gh repo view","reason":"Check the branch","truncated":false}));
         let edit = describe(&json!({"tool_name":"Edit","tool_input":{"file_path":"/a/b.rs","old_string":"x","new_string":"y"}}), claude);
         assert_eq!((edit["detail"].as_str(), edit["old"].as_str(), edit["new"].as_str()), (Some("/a/b.rs"), Some("x"), Some("y")));
@@ -343,6 +414,64 @@ mod tests {
         assert_eq!(argv["kind"], "run", "another CLI's name for the same kind of tool");
         let unknown = describe(&json!({"tool_name":"Edit","tool_input":{"file_path":"/a"}}), None);
         assert_eq!((unknown["kind"].as_str(), unknown.get("old")), (Some("other"), None), "a CLI the app does not know");
+        assert_eq!(unknown["prompt"]["kind"], "approval", "asked as yes or no");
+    }
+
+    /// Every way Codex 0.178.0 asks through the hook (`ApprovalAction::permission_request_payload`
+    /// in `core/src/tools/approvals.rs`), as the card reads it. Its questions and plans never do.
+    #[test]
+    fn every_codex_request_reads_as_an_approval() {
+        let codex = Some(Agent::Codex);
+        let read = |tool: &str, input: Value| describe(&json!({"hook_event_name":"PermissionRequest","tool_name":tool,"tool_input":input}), codex);
+        let shell = read("Bash", json!({"command":"touch made.txt","description":"Create the file outside the sandbox"}));
+        assert_eq!((shell["kind"].as_str(), shell["detail"].as_str(), shell["reason"].as_str()),
+                   (Some("run"), Some("touch made.txt"), Some("Create the file outside the sandbox")));
+        let network = read("Bash", json!({"command":"curl https://api.example.com","description":"network-access api.example.com"}));
+        assert_eq!(network["reason"], "network-access api.example.com");
+        let patch = read("apply_patch", json!({"command":"*** Begin Patch\n*** Add File: a.txt\n+x\n*** End Patch\n"}));
+        assert_eq!((patch["kind"].as_str(), patch["detail"].as_str().map(|d| d.starts_with("*** Begin Patch"))), (Some("patch"), Some(true)));
+        let mcp = read("mcp__fs__read", json!({"path":"/etc/hosts"}));
+        assert_eq!((mcp["kind"].as_str(), mcp["detail"].as_str()), (Some("other"), Some("/etc/hosts")));
+        let more = read("request_permissions", json!({"reason":"Needs the network for npm","permissions":{"network":{"enabled":true}}}));
+        assert_eq!(more["reason"], "Needs the network for npm");
+        let typed = read("write_stdin", json!({"session_id":3,"chars":"y\n","tty":true}));
+        assert_eq!(typed["detail"], "y\n");
+        for request in [shell, network, patch, mcp, more, typed] {
+            assert_eq!(request["prompt"], json!({"kind":"approval","choices":[{"id":"allow","role":"allow"},{"id":"deny","role":"deny","takesText":true}]}));
+        }
+    }
+
+    /// Codex fails closed on `updatedInput`, `updatedPermissions` and `interrupt`
+    /// (`permission-request.command.output.schema.json`): its answers carry none of them.
+    #[test]
+    fn codex_answers_carry_only_what_it_takes() {
+        let bash = json!({"tool_name":"Bash","tool_input":{"command":"ls"}});
+        let note = Answer::Reply(Reply { choice: "deny".into(), text: Some("Use rg".into()), ..Reply::default() });
+        for answer in [Answer::Reply(Reply::choice("allow")), note] {
+            let decision = hook_output(&bash, Some(Agent::Codex), false, &answer).unwrap()["hookSpecificOutput"]["decision"].clone();
+            let keys: Vec<&String> = decision.as_object().unwrap().keys().collect();
+            assert!(keys.iter().all(|key| ["behavior", "message"].contains(&key.as_str())), "{decision}");
+        }
+    }
+
+    #[test]
+    fn a_long_plan_is_shown_whole_rather_than_cut() {
+        let plan = describe(&json!({"tool_name":"ExitPlanMode","tool_input":{"plan":"x".repeat(MAX_DETAIL + 1)}}), Some(Agent::Claude));
+        assert_eq!((plan["truncated"].as_bool(), plan["prompt"]["plan"].as_str().map(str::len)), (Some(false), Some(MAX_DETAIL + 1)));
+    }
+
+    #[tokio::test]
+    async fn a_call_that_ran_answers_only_the_oldest_prompt_about_it() {
+        let permissions = Permissions::new();
+        let (first, first_rx) = oneshot::channel();
+        let (second, _keep) = oneshot::channel();
+        permissions.offer("first", "run", waiting("first"), first);
+        let later = Waiting { at: chrono::Utc::now() + chrono::Duration::seconds(1), ..waiting("second") };
+        permissions.offer("second", "run", later, second);
+        permissions.withdraw_call("run", "Bash", &json!({"command": "ls"}));
+        assert_eq!(first_rx.await.unwrap(), Answer::Withdraw);
+        let (listed, _) = permissions.waiting("run").await;
+        assert_eq!(listed.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), ["second"]);
     }
 
     #[test]
@@ -355,13 +484,40 @@ mod tests {
     }
 
     #[test]
-    fn decisions_match_the_hook_schema() {
-        assert_eq!(
-            decision(Answer::Allow).unwrap(),
-            json!({"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}})
-        );
-        assert_eq!(decision(Answer::Deny).unwrap()["hookSpecificOutput"]["decision"]["behavior"], "deny");
-        assert!(decision(Answer::Pass).is_none());
+    fn answers_match_the_hook_schema() {
+        let bash = json!({"tool_name":"Bash","tool_input":{"command":"ls"}});
+        let reply = |choice: &str| Answer::Reply(Reply::choice(choice));
+        for agent in [Some(Agent::Claude), Some(Agent::Codex), None] {
+            assert_eq!(
+                hook_output(&bash, agent, false, &reply("allow")).unwrap(),
+                json!({"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}})
+            );
+            let deny = hook_output(&bash, agent, false, &reply("deny")).unwrap();
+            assert_eq!(deny["hookSpecificOutput"]["decision"]["behavior"], "deny");
+            assert!(hook_output(&bash, agent, false, &Answer::Pass).is_none());
+            assert!(hook_output(&bash, agent, false, &Answer::Withdraw).is_none());
+            assert!(hook_output(&bash, agent, true, &reply("allow")).is_none(), "never allowed unseen");
+            assert!(hook_output(&bash, agent, true, &reply("deny")).is_some(), "a refusal needs nothing shown");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_withdrawn_offer_ends_for_its_terminal_alone() {
+        let permissions = Permissions::new();
+        let (ran, ran_rx) = oneshot::channel();
+        let (other_call, other_call_rx) = oneshot::channel();
+        let (elsewhere, _keep) = oneshot::channel();
+        permissions.offer("ran", "run", waiting("ran"), ran);
+        let other = Waiting { input: json!({"command": "pwd"}), ..waiting("other") };
+        permissions.offer("other", "run", other, other_call);
+        permissions.offer("elsewhere", "run2", waiting("elsewhere"), elsewhere);
+        permissions.withdraw_call("run", "Bash", &json!({"command": "ls"}));
+        assert_eq!(ran_rx.await.unwrap(), Answer::Withdraw);
+        let (listed, _) = permissions.waiting("run").await;
+        assert_eq!(listed.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), ["other"], "another call still asks");
+        permissions.withdraw_run("run");
+        assert_eq!(other_call_rx.await.unwrap(), Answer::Withdraw);
+        assert_eq!(permissions.waiting("run2").await.0.len(), 1, "another terminal's offer stands");
     }
 
     fn waiting(id: &str) -> Waiting {
@@ -384,7 +540,7 @@ mod tests {
         permissions.offer("b", "elsewhere", waiting("b"), other);
         let (listed, before) = permissions.waiting("run").await;
         assert_eq!(listed.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), ["a"]);
-        assert!(permissions.answer("a", Answer::Allow).await);
+        assert!(permissions.answer("a", Answer::Reply(Reply::choice("allow"))).await);
         let (listed, after) = permissions.waiting("run").await;
         assert!(listed.is_empty() && after >= before, "an answer takes it, and moves the time on");
     }
@@ -402,7 +558,7 @@ mod tests {
             events,
             outcome: "cancelled",
         });
-        assert!(!permissions.answer("abandoned", Answer::Allow).await, "nothing is waiting");
+        assert!(!permissions.answer("abandoned", Answer::Pass).await, "nothing is waiting");
         assert!(receiver.await.is_err(), "the hook's side was dropped with the offer");
         let done = heard.try_recv().unwrap();
         assert_eq!((done["type"].as_str(), done["outcome"].as_str()), (Some("agent-permission-done"), Some("cancelled")));
@@ -413,12 +569,12 @@ mod tests {
         let permissions = Permissions::new();
         let (sender, receiver) = oneshot::channel();
         permissions.offer("asked", "run", waiting("asked"), sender);
-        assert!(permissions.answer("asked", Answer::Deny).await);
-        assert_eq!(receiver.await.unwrap(), Answer::Deny);
-        assert!(!permissions.answer("asked", Answer::Allow).await, "taken already");
+        assert!(permissions.answer("asked", Answer::Reply(Reply::choice("deny"))).await);
+        assert_eq!(receiver.await.unwrap(), Answer::Reply(Reply::choice("deny")));
+        assert!(!permissions.answer("asked", Answer::Pass).await, "taken already");
         let (sender, receiver) = oneshot::channel();
         permissions.offer("gone", "run", waiting("gone"), sender);
         drop(receiver);
-        assert!(!permissions.answer("gone", Answer::Allow).await, "the hook stopped waiting");
+        assert!(!permissions.answer("gone", Answer::Pass).await, "the hook stopped waiting");
     }
 }
