@@ -13,12 +13,9 @@ pub struct Project {
     pub repo: String,
     pub workspace: String,
     pub jira_project_key: String,
-    pub merge_transition: String,
     pub forward_webhooks: bool,
     #[serde(rename = "created_at")]
     pub created_at: String,
-    pub fix_version_enabled: bool,
-    pub fix_version_script: String,
     pub ide: String,
     pub ide_cmd: String,
     pub ide_target: String,
@@ -42,11 +39,8 @@ impl Default for Project {
             repo: String::new(),
             workspace: String::new(),
             jira_project_key: String::new(),
-            merge_transition: String::new(),
             forward_webhooks: true,
             created_at: String::new(),
-            fix_version_enabled: false,
-            fix_version_script: String::new(),
             ide: String::new(),
             ide_cmd: String::new(),
             ide_target: String::new(),
@@ -97,9 +91,8 @@ mod tests {
         assert_eq!(value["created_at"], "2026-01-01T00:00:00Z");
         assert_eq!(value["forwardWebhooks"], true);
         assert_eq!(value["boardEnabled"], false);
-        assert_eq!(value["fixVersionScript"], "");
         assert_eq!(value["icon"], "");
-        assert_eq!(value.as_object().unwrap().len(), 20, "every column the row has");
+        assert_eq!(value.as_object().unwrap().len(), 17, "every column the row has");
         let back: Project = serde_json::from_value(value).unwrap();
         assert_eq!(back, project);
     }

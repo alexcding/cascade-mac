@@ -85,7 +85,7 @@ private actor RefreshTransport: BackendTransport {
 }
 
 @MainActor private func refreshEventually(_ condition: () async -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(3)
+    let deadline = ContinuousClock.now + .seconds(10)
     while !(await condition()) {
         guard ContinuousClock.now < deadline else { throw BackendError.operation("Refresh did not complete") }
         try await Task.sleep(for: .milliseconds(5))

@@ -17,24 +17,6 @@ enum WorkspacePane: String, Codable, CaseIterable {
     init?(saved: String) { self.init(rawValue: saved == "files" ? "term" : saved) }
 }
 
-/// A file or page an earlier version kept in a snapshot, before documents had records of their own.
-struct SavedTabContent: Codable, Equatable, Sendable {
-    var kind: String? = nil
-    var url: String? = nil
-    var title: String? = nil
-    var path: String? = nil
-    var active: Bool? = nil
-
-    var filePath: String? {
-        guard kind == "file" else { return nil }
-        if let path, path.hasPrefix("/"), !path.contains("\0") { return (path as NSString).standardizingPath }
-        guard let url, let value = URL(string: url), value.isFileURL,
-              value.host == nil || value.host == "" || value.host == "localhost",
-              !value.path.contains("\0") else { return nil }
-        return value.path
-    }
-}
-
 /// A tool the pane holds as a tab beside its pages and files: the worktree's changes, the
 /// Simulator, the worktree's files to pick one from, the agent's live diagram, a shell in the
 /// worktree, and a chat working in it. At most one tab of each, but for Files, Terminal and Chat,
@@ -116,8 +98,6 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
     var chats: [String: String]? = nil
     var fileHistory: [FileDocumentRecord]? = nil
     var historyOrder: [String]? = nil
-    var legacyDocuments: [SavedTabContent]? = nil
-    var legacyFileHistory: [SavedTabContent]? = nil
 }
 
 @MainActor @Observable final class WorkspaceContext: @MainActor Identifiable {
@@ -150,8 +130,6 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
     var findVisible = false
     var findText = ""
     var error: String?
-    private(set) var legacyDocuments: [SavedTabContent] = []
-    private(set) var legacyFileHistory: [SavedTabContent] = []
     @ObservationIgnored var changed: () -> Void = {}
     /// The app-wide history every visit is also recorded in. Nil in a bare context (tests).
     @ObservationIgnored var globalHistory: BrowserHistoryStore?
@@ -221,23 +199,16 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
         self.documentFactory = documentFactory
         self.closeCoordinator = closeCoordinator ?? EditorCloseCoordinator(factory: documentFactory)
         if let snapshot {
-            legacyDocuments = snapshot.legacyDocuments ?? []
-            legacyFileHistory = snapshot.legacyFileHistory ?? []
             var ids: Set<String> = []
             pages = snapshot.pages.filter { safeWebURL($0.url) != nil && ids.insert($0.id).inserted }.map(pageFactory.make)
             history = Array(snapshot.history.filter { safeWebURL($0.url) != nil }.suffix(100))
-            let records = snapshot.documents ?? legacyDocuments.compactMap { entry in
-                entry.filePath.map { FileDocumentRecord(path: $0) }
-            }
-            documents = records.filter { $0.path.hasPrefix("/") && ids.insert($0.id).inserted }.map { documentFactory.editor(record: $0) }
+            documents = (snapshot.documents ?? []).filter { $0.path.hasPrefix("/") && ids.insert($0.id).inserted }.map { documentFactory.editor(record: $0) }
             tools = (snapshot.tools ?? []).compactMap(WorkspaceToolTab.init(rawValue:)).filter { ids.insert($0.id).inserted }
             for (raw, thread) in snapshot.chats ?? [:] {
                 if let tab = WorkspaceToolTab(rawValue: raw), tab.tool == .chat, tools.contains(tab), !thread.isEmpty { chatThreads[tab] = thread }
             }
             tabOrder = Self.order(snapshot.tabOrder, ids: pages.map(\.id) + documents.map(\.id) + tools.map(\.id))
-            fileHistory = snapshot.fileHistory ?? legacyFileHistory.compactMap { entry in
-                entry.filePath.map { FileDocumentRecord(path: $0) }
-            }
+            fileHistory = snapshot.fileHistory ?? []
             historyOrder = Self.order(snapshot.historyOrder, ids: history.map(\.id) + fileHistory.map(\.id))
             activeID = tabOrder.contains(snapshot.activeID ?? "") ? snapshot.activeID : tabOrder.first
             // The active tab decides the pane. A snapshot from before tools were tabs said Diff with
@@ -323,8 +294,7 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
                      reviewSection: reviewSection, documents: documents.map(\.record), tabOrder: tabOrder.filter { $0 != simulator },
                      tools: tools.filter { $0 != .simulator }.map(\.rawValue),
                      chats: chatThreads.isEmpty ? nil : Dictionary(uniqueKeysWithValues: chatThreads.map { ($0.key.rawValue, $0.value) }),
-                     fileHistory: fileHistory, historyOrder: historyOrder,
-                     legacyDocuments: legacyDocuments, legacyFileHistory: legacyFileHistory)
+                     fileHistory: fileHistory, historyOrder: historyOrder)
     }
     func setReviewSection(_ value: ReviewSection) { reviewSection = value; changed() }
     /// Diff and Simulator are tabs: asking for either opens its tab, or selects it. The pages and
@@ -564,7 +534,6 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
         reviewSection = restored.reviewSection
         documents = restored.documents; tabOrder = restored.tabOrder; fileHistory = restored.fileHistory; historyOrder = restored.historyOrder
         documents.forEach(wire)
-        legacyDocuments = restored.legacyDocuments; legacyFileHistory = restored.legacyFileHistory
         pages.forEach(wire)
         remember()
     }
@@ -648,11 +617,6 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
     @ObservationIgnored private var api: APIClient?
     /// Every context's last snapshot, open or not: what `cacheURL` holds between launches.
     @ObservationIgnored private var saved: [String: ContextSnapshot] = [:]
-    /// True until the page-tab snapshots an earlier version kept in the backend have been looked
-    /// at. Only a Mac with no page-tabs.json of its own has anything to adopt (a data directory
-    /// carried over, a file lost): the Mac they were written on rewrote the file after every
-    /// restore, so it already holds them.
-    @ObservationIgnored private(set) var needsImport = false
     /// Whether the file's contents are in `saved`, or there was no file. A file that was not read
     /// is never written over: it is set aside first.
     @ObservationIgnored private var readFromDisk = false
@@ -697,8 +661,7 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
         pagePool.pages = { [weak self] in self?.contexts.values.flatMap(\.pages) ?? [] }
         pagePool.shown = { [weak self] in self?.active?.activePage }
         guard let cacheURL, FileManager.default.fileExists(atPath: cacheURL.path) else {
-            // No file: nothing saved on this Mac yet, and what the backend kept is adopted on connect.
-            needsImport = cacheURL != nil
+            // No file: nothing saved on this Mac yet.
             readFromDisk = true
             return
         }
@@ -708,8 +671,7 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
             return
         }
         guard let cache = try? JSONDecoder().decode(Cache.self, from: data) else {
-            // A file this build wrote that no longer reads: set aside now, for a look. The backend's
-            // old snapshots are not adopted over it; that import happened when the file was first written.
+            // A file this build wrote that no longer reads: set aside now, for a look.
             recoveryNotice = setAside(cacheURL)
                 ? String(localized: "The saved page tabs could not be read and were set aside.")
                 : String(localized: "The saved page tabs could not be read; they start empty.")
@@ -737,24 +699,6 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
         return true
     }
 
-    /// Takes over, once, the snapshots an earlier version kept in the backend as
-    /// `native.context.<id>`, for every context `keeping` still knows and this Mac has nothing
-    /// saved for. Contexts already open take theirs at once. The file is written either way, so
-    /// the next launch finds it and asks no more.
-    func importLegacySnapshots(_ settings: [String: String?], keeping: (String) -> Bool = { _ in true }) {
-        guard needsImport else { return }
-        needsImport = false
-        for (key, value) in settings where key.hasPrefix("native.context.") {
-            let id = String(key.dropFirst("native.context.".count))
-            guard keeping(id), saved[id] == nil, let value, let data = value.data(using: .utf8),
-                  let snapshot = try? JSONDecoder().decode(ContextSnapshot.self, from: data) else { continue }
-            saved[id] = snapshot
-            contexts[id]?.apply(snapshot)
-            contexts[id]?.documents.forEach(configure)
-            browserHistory.seed(snapshot.history)
-        }
-        cache()
-    }
     var active: WorkspaceContext? { activeContextID.flatMap { contexts[$0] } }
     func configure(_ document: EditorDocumentViewModel) {
         guard let api else { return }
@@ -890,26 +834,6 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
         for context in contexts.values {
             for page in context.pages where page.webView != nil { page.reload() }
         }
-    }
-    /// A worktree moved: the file tabs and file visits saved for these contexts follow it to `to`.
-    /// Only what is saved: it runs as the app starts, before any of them is restored.
-    func moveFiles(contextIDs: Set<String>, from: String, to: String) {
-        let from = from.hasSuffix("/") ? String(from.dropLast()) : from
-        func moved(_ records: [FileDocumentRecord]?) -> [FileDocumentRecord]? {
-            records?.map { record in
-                guard record.path == from || record.path.hasPrefix(from + "/") else { return record }
-                return FileDocumentRecord(id: record.id, path: to + record.path.dropFirst(from.count))
-            }
-        }
-        var changed = false
-        for id in contextIDs where contexts[id] == nil {
-            guard var snapshot = saved[id] else { continue }
-            let before = snapshot
-            snapshot.documents = moved(snapshot.documents)
-            snapshot.fileHistory = moved(snapshot.fileHistory)
-            if snapshot != before { saved[id] = snapshot; changed = true }
-        }
-        if changed { cache() }
     }
     private func save(_ context: WorkspaceContext) {
         saved[context.id] = context.snapshot

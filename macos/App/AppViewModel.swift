@@ -544,14 +544,6 @@ public final class AppViewModel {
         model.retire()
     }
 
-    /// Shells an earlier version's project terminal panel left running: the panel is gone, so
-    /// each is stopped at launch.
-    private func stopLeftoverProjectTerminals() async {
-        guard let shells = try? await terminalControl.pairedShells() else { return }
-        let keys = shells.keys.filter { $0.hasPrefix("project:") }
-        if !keys.isEmpty { try? await terminalControl.stopPaired(keys: Set(keys)) }
-    }
-
     /// A new project: New Task on it, where its first session starts, or its Settings while it has no folder.
     private func savedProject(_ project: Project) {
         applyProjectSave(project, source: .configuration)
@@ -2078,7 +2070,6 @@ public final class AppViewModel {
         viewer.fileOpenCoordinator.enabled = true
         coordinator.setRoutingReady(false)
         started = true
-        Task { [weak self] in await self?.stopLeftoverProjectTerminals() }
         let generation = UUID()
         startGeneration = generation
         backendRuntime.onEvent = { [weak self] event in
@@ -2089,9 +2080,6 @@ public final class AppViewModel {
         coordinator.settingsCoordinator?.setActive(coordinator.settingsPresented)
         do {
             let connectedAPI = try await backendRuntime.start()
-            guard started, startGeneration == generation else { return }
-            // Before anything reads the sessions, so none starts in a folder about to move.
-            await settleWorktreeRelocation(api: connectedAPI)
             guard started, startGeneration == generation else { return }
             api = connectedAPI
             if let api {
@@ -2190,20 +2178,8 @@ public final class AppViewModel {
                 do {
                     async let projectRequest: [Project]? = inventory.contains(.projects) ? api.get(Routes.PROJECTS) : nil
                     async let sessionRequest: [WorkspaceSession]? = inventory.contains(.sessions) ? api.get(Routes.TASKS) : nil
-                    // Preferences are the app's now; what an earlier version left in the
-                    // backend is adopted once, alongside the first inventory read, and a failure
-                    // there costs nothing but a retry with the next refresh.
-                    let importsSettings = shell.needsLegacyPreferenceImport || viewer.needsImport
-                    async let settingsRequest: [String: String?]? = importsSettings ? (try? await api.get(Routes.SETTINGS)) : nil
-                    let (snapshot, sessionSnapshot, legacy) = try await (projectRequest, sessionRequest, settingsRequest)
+                    let (snapshot, sessionSnapshot) = try await (projectRequest, sessionRequest)
                     try Task.checkCancellation()
-                    if let legacy {
-                        shell.importLegacyPreferences(legacy)
-                        // Only sessions that still exist: the backend kept snapshots of ones deleted
-                        // long ago, and nothing else would prune them.
-                        let live = Set((sessionSnapshot ?? sessions).map { "task:\($0.id)" })
-                        viewer.importLegacySnapshots(legacy) { live.contains($0) || !($0.hasPrefix("task:") || $0.hasPrefix("tab:")) }
-                    }
                     // A newer request invalidates only its own inventory. Keep the other
                     // results, and let the pending set reload only what changed mid-flight.
                     let current = inventory.filter { generations[$0] == inventoryGenerations[$0] }
@@ -2230,10 +2206,9 @@ public final class AppViewModel {
                     if selection.isSidebarBacked,
                        !sidebarEntries.flatMap(\.descendants).contains(where: { $0.destinations.contains(selection) }) { select(.overview) }
                     lastUpdate = Date()
-                    // The pass is clean; what is left to say is the page tabs' store's notice, or
-                    // that an earlier build's sidebar tabs are gone, each told once, after the pass
-                    // so nothing here clears it: neither has a screen of its own.
-                    error = viewer.takeRecoveryNotice() ?? platformFactory.sidebarTabsRemovalNotice() ?? viewer.lastError
+                    // The pass is clean; what is left to say is the page tabs' store's notice, told
+                    // once, after the pass so nothing here clears it: it has no screen of its own.
+                    error = viewer.takeRecoveryNotice() ?? viewer.lastError
                     coordinator.setRoutingReady(started && connection == "Connected")
                 } catch {
                     if !Task.isCancelled { self.error = error.localizedDescription; coordinator.setRoutingReady(false) }
@@ -2568,77 +2543,5 @@ extension AppViewModel: ExistingWorktreeManaging {
         let folder = SessionRemovalPlan.path(worktree)
         let place = { (path: String) in URL(fileURLWithPath: path).pathComponents.suffix(2) }
         return sessions.contains { $0.path == folder || ($0.gone && place($0.path) == place(folder)) }
-    }
-}
-
-/// The one-time move of sessions' worktrees into Cascade's folder (`crates/cascade-backend/src/local/relocate.rs`).
-/// Asked once: whatever the answer, the backend makes the folder, and a made folder is never asked
-/// about. It is settled as the app starts, before the sessions are read, so no session's terminal
-/// or agent starts in a folder about to move; until it is answered the app shows no session. An app
-/// started hidden (a login item) is not held up for a question nobody sees: it asks at a launch
-/// whose window shows.
-extension AppViewModel {
-    private struct Relocation: Decodable, Sendable {
-        struct Tree: Decodable, Sendable { let path: String; let to: String; let sessions: [String]; let blocked: String? }
-        let due: Bool
-        let worktrees: [Tree]
-    }
-    private struct Relocated: Decodable, Sendable {
-        struct Moved: Decodable, Sendable { let stored: [String]; let to: String; let sessions: [String] }
-        struct Skip: Decodable, Sendable { let path: String; let reason: String }
-        let moved: [Moved]
-        let skipped: [Skip]
-    }
-
-    func settleWorktreeRelocation(api: APIClient) async {
-        guard let state: Relocation = try? await api.get(Routes.WORKTREES_RELOCATION), state.due else { return }
-        let movable = state.worktrees.filter { $0.blocked == nil }
-        // Nothing to move: the folder is made without a word.
-        guard !movable.isEmpty else { return await answerRelocation(move: false, api: api) }
-        guard !NSApp.isHidden, let window = NSApp.windows.first(where: { $0.windowController is MainWindowController }),
-              window.isVisible else { return }
-        let alert = NSAlert()
-        alert.messageText = String(localized: "Move your worktrees to Cascade’s folder?")
-        var lines = [String(localized: "Cascade can keep worktrees in ~/.cascade/worktrees, out of your projects’ folders. Move the \(movable.count) your sessions use there: uncommitted changes go with them, agents pick up their conversations in the new place, and new worktrees go there too.")]
-        let stuck = state.worktrees.count - movable.count
-        if stuck > 0 { lines.append(String(localized: "\(stuck) can’t move, because the folder they’d go to already exists, and stay where they are.")) }
-        lines.append(String(localized: "If you keep them where they are, new worktrees keep going next to your projects. You can change that in Settings → Worktrees. You won’t be asked again."))
-        alert.informativeText = lines.joined(separator: "\n\n")
-        alert.addButton(withTitle: String(localized: "Move Worktrees"))
-        alert.addButton(withTitle: String(localized: "Keep Where They Are"))
-        let answer = window.attachedSheet == nil ? await alert.beginSheetModal(for: window) : alert.runModal()
-        guard answer == .alertFirstButtonReturn else { return await answerRelocation(move: false, api: api) }
-        await relocateWorktrees(movable, api: api)
-    }
-
-    private func answerRelocation(move: Bool, api: APIClient) async {
-        do {
-            let _: OperationOK = try await api.request(Routes.WORKTREES_RELOCATION, method: "POST", body: ["move": move])
-        } catch { reportRootError(error.localizedDescription) }
-    }
-
-    /// Nothing of the sessions has started this launch, but a shell an earlier one left running (it
-    /// quit unexpectedly) still sits in the folder: it is stopped first, since a folder moved under
-    /// a shell leaves it nowhere. One that will not stop moves nothing, and the offer comes again.
-    private func relocateWorktrees(_ trees: [Relocation.Tree], api: APIClient) async {
-        let ids = Set(trees.flatMap(\.sessions))
-        let records: [WorkspaceSession] = ((try? await api.get(Routes.TASKS)) ?? []).filter { ids.contains($0.id) }
-        let shellPrefixes = ids.map { Self.shellPrefix(contextID: "task:\($0)") }
-        let running = (try? await terminalControl.pairedShells())?.keys.filter { key in shellPrefixes.contains { key.hasPrefix($0) } } ?? []
-        do {
-            try await terminalControl.stopPaired(keys: Set(records.flatMap { [$0.id, "build:\($0.url)"] }).union(running))
-        } catch { return reportRootError(error.localizedDescription) }
-        do {
-            let relocated: Relocated = try await api.request(Routes.WORKTREES_RELOCATION, method: "POST", body: ["move": true])
-            // Each session's saved file tabs follow its worktree, before any is restored.
-            for tree in relocated.moved {
-                for path in tree.stored {
-                    viewer.moveFiles(contextIDs: Set(tree.sessions.map { "task:\($0)" }), from: path, to: tree.to)
-                }
-            }
-            guard !relocated.skipped.isEmpty else { return }
-            let stayed = relocated.skipped.map { "\($0.path): \($0.reason)" }.joined(separator: "\n")
-            reportRootError(String(localized: "These worktrees stayed where they were:\n\(stayed)"))
-        } catch { reportRootError(error.localizedDescription) }
     }
 }

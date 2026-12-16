@@ -132,14 +132,12 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
 ## Conventions / gotchas
 
 - **One repo per project.** A project maps to one GitHub repo, optional Jira project key,
-  workspace path, color and merge transition.
+  workspace path and color; what happens when its PRs merge is an automation's.
 - **Schema is `CREATE TABLE IF NOT EXISTS`** in the three `schema_*.sql` files — no
   migration framework. `data.db` and `logs.db` are regenerable caches; **`cascade.db` is
   not** — it holds projects, tasks, links and the backend's config. Window state is the app's
   and never goes through the backend: preferences (theme, fonts, terminal, editor, board filters)
   in `UserDefaults`, each context's page tabs in `page-tabs.json` (`ViewerStore`).
-  `GET /api/settings` stays read-only for one release so what an earlier version left in the
-  backend is imported once.
 - **The backend tells the app what changed through `Event`** (`crates/cascade-backend/src/event.rs`),
   sent with `AppState::publish`; its variant and field names are what the app's `ServerEvent`
   decodes. A snapshot equal to the one stored is not an event. The one untyped broadcast left is
@@ -211,20 +209,15 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
 - **New worktrees go to Cascade's folder, `~/.cascade/worktrees/<project>-<8 hex>/<branch>`, on a
   clean install only.** The first start of this version settles `worktree_location` once
   (`worktrees.rs` `settle_location`): an install with projects or sessions keeps "Next to the
-  project", and nothing stored means that too, so no install is moved without being asked. The
-  folder itself is the one-time flag (`local/relocate.rs`): while it is missing and a session's
-  worktree is elsewhere, the app asks at start, before it reads any session, whether to move them.
-  Either answer makes the folder, and it never asks again. A move goes through `git worktree move`
-  and carries the session records (every spelling of the path), pane chats, saved file tabs,
-  Claude's transcripts and `~/.claude.json` entry, and Codex's session files. A session's worktree
+  project", and nothing stored means that too, so no install is moved. A session's worktree
   goes when the session is removed. Settings → Worktrees → Worktree cleanup lists the rest, the
   ones in the folder no session works in, with their sizes, and deletes each at once: only folders
   Cascade named (`worktrees::is_project_folder`, and for a leftover the exact name of its
   checkout), and never one a session claims, a stale path of it included (`local::worktree`
   `in_use`, checked by the backend and the app). Deleting a project removes its sessions first, worktrees and all, as Remove does, and stops if one fails; the project folder itself is never touched. A branch goes with its
   worktree only when Cascade made it (`branch.<name>.cascadeCreated`) and `git branch -d` agrees.
-  `CASCADE_WORKTREES_DIR` stands in for the folder; the scheme sets it, so ⌘R never uses up the
-  installed app's question.
+  `CASCADE_WORKTREES_DIR` stands in for the folder; the scheme sets it, so a ⌘R build keeps out
+  of the installed app's worktree folder.
 - **Child processes get their own process group** (`cli.rs`). The backend runs inside the
   app, so a child left in the app's group can take the app down with it, and a timeout
   kills the whole group rather than leaving a helper holding the output pipe.

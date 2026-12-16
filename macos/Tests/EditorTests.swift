@@ -142,8 +142,6 @@ actor FileFixture: FileDocumentService {
 }
 
 @MainActor @Test func fileAndWebTabsShareOrderHistoryAndRestoreActiveFiles() throws {
-    #expect(SavedTabContent(kind: "file", url: "file:///tmp/file%20name.swift").filePath == "/tmp/file name.swift")
-    #expect(SavedTabContent(kind: "file", url: "https://example.com/secret").filePath == nil)
     let root = WebPageRecord(url: "https://example.com", title: "Root"), two = WebPageRecord(url: "https://example.com/two", title: "Two")
     let one = FileDocumentRecord(path: "/tmp/one.swift"), three = FileDocumentRecord(path: "/tmp/three.swift")
     let snapshot = ContextSnapshot(pages: [root, two], activeID: three.id, history: [], pane: "term", documents: [one, three],

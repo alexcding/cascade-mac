@@ -148,34 +148,6 @@ import Testing
     #expect(relaunched.select(id: "task:one", url: "https://example.com/one", title: "One").pane == .off)
 }
 
-/// The page-tab snapshots an earlier version kept in the backend are adopted once, only on a Mac
-/// with no page-tabs.json of its own; the file is then written, so the next launch reads it.
-@MainActor @Test func legacyPageTabSnapshotsAreAdoptedOnceWhereNoFileExists() throws {
-    let cache = FileManager.default.temporaryDirectory.appendingPathComponent("cascade-tabs-\(UUID().uuidString).json")
-    defer { try? FileManager.default.removeItem(at: cache) }
-    var snapshot = ContextSnapshot()
-    snapshot.history = [.init(url: "https://example.com/carried", title: "Carried")]
-    snapshot.historyOrder = snapshot.history.map(\.id)
-    let json = String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self)
-    let viewer = ViewerStore(cacheURL: cache)
-    #expect(viewer.needsImport, "no file: the backend's snapshots are looked at once")
-    viewer.importLegacySnapshots(["native.context.task:two": json, "native.context.task:gone": json,
-                                  "theme": "dark", "native.context.bad": "{"]) { $0 != "task:gone" }
-    #expect(!viewer.needsImport)
-    let restored = viewer.select(id: "task:two", url: "session:two", title: "Two")
-    #expect(restored.history.map(\.url) == ["https://example.com/carried"])
-    #expect(viewer.select(id: "task:gone", url: "session:gone", title: "Gone").history.isEmpty, "a dead context's snapshot is left behind")
-    #expect(FileManager.default.fileExists(atPath: cache.path), "written for the next launch")
-    #expect(!ViewerStore(cacheURL: cache).needsImport, "a Mac with a file of its own adopts nothing")
-    #expect(!ViewerStore().needsImport, "no file location: nothing to adopt into")
-    // Nothing to adopt still ends the import: the file is written, and the next launch asks no more.
-    let empty = FileManager.default.temporaryDirectory.appendingPathComponent("cascade-tabs-\(UUID().uuidString).json")
-    defer { try? FileManager.default.removeItem(at: empty) }
-    let fresh = ViewerStore(cacheURL: empty)
-    fresh.importLegacySnapshots(["theme": "dark"])
-    #expect(FileManager.default.fileExists(atPath: empty.path) && !ViewerStore(cacheURL: empty).needsImport)
-}
-
 /// A page-tabs file this build cannot read is set aside before the first save writes the file, so
 /// the other contexts' page tabs are kept for a look instead of being replaced by one context's.
 @MainActor @Test func anUnreadablePageTabsFileIsSetAsideBeforeTheFirstSave() throws {
@@ -183,7 +155,6 @@ import Testing
     defer { try? FileManager.default.removeItem(at: cache); try? FileManager.default.removeItem(at: cache.appendingPathExtension("broken")) }
     try Data("not a cache".utf8).write(to: cache)
     let viewer = ViewerStore(cacheURL: cache)
-    #expect(!viewer.needsImport, "a file is here, so nothing is imported over it")
     #expect(viewer.takeRecoveryNotice() != nil && viewer.takeRecoveryNotice() == nil, "told once, to the app")
     #expect(viewer.lastError == nil)
     let live = viewer.select(id: "task:one", url: "session:one", title: "One")

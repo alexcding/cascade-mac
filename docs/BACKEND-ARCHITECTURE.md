@@ -189,8 +189,8 @@ sake of sharing it.
 
 | State | Was | Now |
 |---|---|---|
-| **Tabs** (URL, title, position, pinned, active, pane view, category) | `tabs` table behind `/api/tabs` with five methods and the position and dedupe rules in `db.rs`; every open, close, rename, pin and reorder a round trip | Gone. Sidebar tabs were removed: a PR or ticket click goes to the page's session, or to its project's Start with the link filled in, and a session's own browser keeps its page tabs (`page-tabs.json`). `GET /api/tabs` is removed; the `tabs` table stays in the schema, with no migrations, until it is dropped. The `tabs.json` an earlier build wrote is no longer read and stays out of the recovery checkpoint (`docs/DATA-RECOVERY.md`). |
-| **Preferences** (theme, fonts, terminal, editor, icon theme, sounds, memory limits, board filters) | `settings` table behind two routes, mirrored from `UserDefaults` on every change and adopted back on every connect | `UserDefaults` alone. The write route is gone; `GET /api/settings` stays read-only for one release so the boards' assignee filters, the one preference that lived only in the backend, are adopted once (`ShellStore.importLegacyPreferences`). Dropping the table is a follow-up. The backend reads its own knobs (`worktree_fetch`, poll intervals, Jira URL and token, `board_query_*`) from `config`, as it did. |
+| **Tabs** (URL, title, position, pinned, active, pane view, category) | `tabs` table behind `/api/tabs` with five methods and the position and dedupe rules in `db.rs`; every open, close, rename, pin and reorder a round trip | Gone. Sidebar tabs were removed: a PR or ticket click goes to the page's session, or to its project's Start with the link filled in, and a session's own browser keeps its page tabs (`page-tabs.json`). `GET /api/tabs` is removed, and the `tabs` table is no longer made; a database that has one keeps it, unread. The `tabs.json` an earlier build wrote is no longer read and stays out of the recovery checkpoint (`docs/DATA-RECOVERY.md`). |
+| **Preferences** (theme, fonts, terminal, editor, icon theme, sounds, memory limits, board filters) | `settings` table behind two routes, mirrored from `UserDefaults` on every change and adopted back on every connect | `UserDefaults` alone. Both routes are gone, along with the one-time import of what an earlier version kept there, and the `settings` table is no longer made; a database that has one keeps it, unread. The backend reads its own knobs (`worktree_fetch`, poll intervals, Jira URL and token, `board_query_*`) from `config`, as it did. |
 | **Page tabs per context** (`native.context.<id>`) | Written to the `settings` table and to `page-tabs.json`, restored from the backend on connect | `page-tabs.json` alone, read when `ViewerStore` is made. `recovery.rs` keeps hashing that file in its checkpoint: it is now the whole page state, not pending writes, so it earns its place there (`docs/DATA-RECOVERY.md`). |
 
 ### Was done in the app, though it is backend logic
@@ -249,8 +249,8 @@ moves under test. Status as of 2026-09-29:
    by the poller); and a REST hybrid that `merged_pr` builds for a webhook merge
    (`author.is_bot`, `labels[].name` only). One struct for the three, across 43 read sites, is
    its own change with its own review, and it should start by making `lean` the single
-   producer. `Tab` is not coming: tabs moved to the app on 2026-09-29 and the backend only
-   serves the one-time import.
+   producer. `Tab` is not coming: tabs moved to the app on 2026-09-29, and the backend keeps
+   none.
 6. **Done. `Sync` and the other actors.** The sync engine is the first: `poller.rs`
    `Engine` is one task owning what four std mutexes and a static semaphore held (running syncs,
    generations, `pr_states`, `seeded`, the GitHub lanes), and `Poller` is its `Clone` handle

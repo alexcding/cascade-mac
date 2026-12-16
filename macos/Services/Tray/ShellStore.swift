@@ -119,35 +119,7 @@ import Observation
         fileIcons?.select(fileIconTheme)
     }
 
-    /// Re-reads every preference-backed value, after the one-time import wrote what an earlier
-    /// version kept in the backend. The observers propagate what changed; an edited git client
-    /// command draft is kept.
-    private func reloadPreferences() {
-        let saved = SavedPreferences(preferences)
-        let draftClean = gitClientCommandDraft == gitClientCommand
-        appearance = saved.appearance
-        windowBackdrop = saved.windowBackdrop
-        usageAgent = saved.usageAgent
-        defaultAgent = saved.defaultAgent
-        activityNotify = saved.activityNotify
-        reviewSound = saved.reviewSound
-        gitClient = saved.gitClient
-        fileIconTheme = saved.fileIconTheme
-        gitClientCommand = saved.gitClientCommand
-        if draftClean { gitClientCommandDraft = saved.gitClientCommand }
-        terminalCodeFont = saved.terminalCodeFont; documentCodeFont = saved.documentCodeFont
-        terminalFontThicken = saved.terminalFontThicken
-        terminalFontThickenStrength = saved.terminalFontThickenStrength
-        terminalDarkTheme = saved.terminalDarkTheme
-        terminalLightTheme = saved.terminalLightTheme
-        terminalKeybinds = saved.terminalKeybinds
-        sessionMemoryLimit = saved.sessionMemoryLimit
-        pageMemoryLimit = saved.pageMemoryLimit
-        editorStyle = saved.editorStyle
-    }
-
-    /// Every preference-backed value, read from `UserDefaults` in one place: what `init` starts
-    /// from and what a one-time import re-reads.
+    /// Every preference-backed value, read from `UserDefaults` in one place: what `init` starts from.
     private struct SavedPreferences {
         let appearance: AppAppearance
         let windowBackdrop: WindowBackdrop
@@ -210,47 +182,6 @@ import Observation
     public var pendingReviewCount: Int { pendingReviews.count }
 
     public func applyAppearance() { onAction(.applyAppearance(appearance)) }
-
-    /// Whether the preferences an earlier version kept in the backend are still to be adopted.
-    var needsLegacyPreferenceImport: Bool { !preferences.bool(forKey: "native.legacyPreferencesImported") }
-
-    /// The preference keys the backend's settings table used to hold for the app, as `SavedPreferences`
-    /// reads them. The table also held page-tab snapshots and the backend's own settings, which
-    /// are not preferences and are left where they are.
-    private static let importedPreferenceKeys: Set<String> = [
-        "theme", "usageAgent", "defaultCli", "activityNotify", "reviewSound", "gitClient", "fileIconTheme",
-        "gitClientCmd", "term_font_family", "term_font_size", "diff_font_family", "diff_font_size",
-        "terminalThicken", "terminalThickenStrength", "terminalThemeDark", "terminalThemeLight", "terminalKeybinds",
-        "sessionMemoryLimit", "pageMemoryLimit", "editorThemeDark", "editorThemeLight",
-    ]
-
-    /// Adopts, once, what an earlier version kept in the backend: the boards' assignee filters,
-    /// which lived only there, and every other preference for which this Mac has no value of its
-    /// own. Those were mirrored here as they were set, so on the Mac they were set on nothing
-    /// changes; a data directory carried to a new Mac brings its theme, fonts and terminal
-    /// settings along, as it did when the backend was read on every connect.
-    func importLegacyPreferences(_ settings: [String: String?]) {
-        guard needsLegacyPreferenceImport else { return }
-        var adopted = false
-        for (key, value) in settings {
-            // An empty icon theme is a choice, "None"; an empty anything else is nothing to adopt.
-            guard let value, !value.isEmpty || key == "fileIconTheme" else { continue }
-            let local: String
-            if key.hasPrefix("board_filter_") {
-                local = "native.boardFilter.\(key.dropFirst("board_filter_".count))"
-            } else if Self.importedPreferenceKeys.contains(key) {
-                local = "native.\(key)"
-            } else {
-                continue
-            }
-            if preferences.string(forKey: local) == nil {
-                preferences.set(value, forKey: local)
-                adopted = true
-            }
-        }
-        preferences.set(true, forKey: "native.legacyPreferencesImported")
-        if adopted { reloadPreferences() }
-    }
 
     func connect(_ service: any ShellDataServing) {
         generation += 1

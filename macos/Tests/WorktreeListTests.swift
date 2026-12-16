@@ -51,24 +51,3 @@ import Testing
     await model.remove(mine)
     #expect(fixture.removed == [left.path], "a retired list deletes nothing")
 }
-
-/// A worktree moved into Cascade's folder: the file tabs and file visits saved for its session
-/// follow it, and nothing outside it or of another session changes.
-@MainActor @Test func savedFileTabsFollowAMovedWorktree() throws {
-    let cache = FileManager.default.temporaryDirectory.appendingPathComponent("page-tabs-\(UUID().uuidString).json")
-    defer { try? FileManager.default.removeItem(at: cache) }
-    struct Cache: Codable { let snapshots: [String: ContextSnapshot]; let pending: Set<String> }
-    var moved = ContextSnapshot()
-    moved.documents = [.init(id: "a", path: "/code/app.worktrees/fix/Sources/App.swift"), .init(id: "b", path: "/elsewhere/notes.md")]
-    moved.fileHistory = [.init(id: "c", path: "/code/app.worktrees/fix/README.md"), .init(id: "d", path: "/code/app.worktrees/fixed/x")]
-    var untouched = ContextSnapshot()
-    untouched.documents = [.init(id: "e", path: "/code/app.worktrees/fix/Other.swift")]
-    try JSONEncoder().encode(Cache(snapshots: ["task:one": moved, "task:two": untouched], pending: [])).write(to: cache)
-
-    ViewerStore(cacheURL: cache).moveFiles(contextIDs: ["task:one"], from: "/code/app.worktrees/fix/", to: "/w/app-1234abcd/fix")
-    let written = try JSONDecoder().decode(Cache.self, from: Data(contentsOf: cache))
-    #expect(written.snapshots["task:one"]?.documents?.map(\.path) == ["/w/app-1234abcd/fix/Sources/App.swift", "/elsewhere/notes.md"])
-    #expect(written.snapshots["task:one"]?.documents?.map(\.id) == ["a", "b"], "the tabs keep their identity")
-    #expect(written.snapshots["task:one"]?.fileHistory?.map(\.path) == ["/w/app-1234abcd/fix/README.md", "/code/app.worktrees/fixed/x"])
-    #expect(written.snapshots["task:two"]?.documents?.map(\.path) == ["/code/app.worktrees/fix/Other.swift"])
-}

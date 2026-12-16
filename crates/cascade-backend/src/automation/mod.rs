@@ -9,7 +9,6 @@ pub mod actions;
 pub mod catalog;
 pub mod context;
 pub mod filters;
-mod migrate;
 pub mod model;
 pub mod routes;
 pub mod runner;
@@ -33,9 +32,8 @@ use crate::Project;
 pub const PAUSED: &str = "automation_paused";
 pub const FORWARD_WEBHOOKS: &str = "automation_forward_webhooks";
 
-/// Once at startup, before the first sync: carry the old per-project merge settings over.
+/// Once at startup, before the first sync.
 pub async fn start(app: &AppState) {
-    migrate::run(app).await;
     // A scheduled run's launch waits in memory for the app; one the last session never settled won't be.
     let _ = store::settle_stale_launches(&app.db).await;
 }
@@ -198,6 +196,16 @@ pub fn forwarded(projects: &[Project]) -> HashSet<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn projects_turned_off_are_not_forwarded() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = crate::Database::open(directory.path()).unwrap();
+        db.add_project(json!({"name":"On","repo":"a/on"}).as_object().unwrap()).await.unwrap();
+        db.add_project(json!({"name":"Off","repo":"a/off","forwardWebhooks":false}).as_object().unwrap()).await.unwrap();
+        let app = crate::AppState::new(db, None);
+        assert_eq!(forward_repos(&app).await.into_iter().collect::<Vec<_>>(), vec!["a/on".to_owned()]);
+    }
 
     fn automation(types: &[&str], projects: &[&str]) -> Automation {
         Automation {

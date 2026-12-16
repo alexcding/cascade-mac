@@ -39,10 +39,8 @@ pub struct Automation {
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
-    /// A pipeline saved in the retired watch-only mode reads as off: it never acted, so it does
-    /// not start acting now. Dry runs are how a pipeline is tried before it is switched on.
+    /// Dry runs are how a pipeline is tried before it is switched on.
     #[default]
-    #[serde(alias = "shadow")]
     Off,
     Live,
 }
@@ -222,7 +220,7 @@ impl Step {
         }
     }
     /// Where a Fix Version step takes its version from: `next` (the project's next unreleased
-    /// version) or `template`. Steps from before the choice existed named a template.
+    /// version) or `template`. A step with no choice and a template names the template.
     pub fn version_source(&self) -> &str {
         match self.text("source") {
             "" if !self.text("template").is_empty() => "template",

@@ -85,11 +85,6 @@ pub async fn sounds() -> ApiResult<Value> {
     Ok(Json(Value::Array(result)))
 }
 
-/// Read only, for one release: the app adopts what an earlier version left here, once.
-pub async fn get_settings(State(state): State<AppState>) -> ApiResult<Value> {
-    Ok(Json(state.db.settings().await?))
-}
-
 pub async fn get_tasks(State(state): State<AppState>) -> ApiResult<Vec<Session>> {
     Ok(Json(state.db.tasks().await?))
 }

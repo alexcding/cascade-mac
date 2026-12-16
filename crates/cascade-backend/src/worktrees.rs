@@ -58,8 +58,7 @@ pub(crate) enum Location {
 pub(crate) const DEFAULT_ROOT: &str = "~/.cascade/worktrees";
 
 /// `DEFAULT_ROOT`, or the folder `CASCADE_WORKTREES_DIR` names in its place, as `CASCADE_DATA_DIR`
-/// does for the data folder: a test or a development build keeps out of the real one, and out of
-/// its one-time offer to move worktrees there (`local::relocate`).
+/// does for the data folder: a test or a development build keeps out of the installed app's.
 pub(crate) fn default_root() -> PathBuf {
     match std::env::var("CASCADE_WORKTREES_DIR") {
         Ok(dir) if !dir.trim().is_empty() => resolve_path(dir.trim()),

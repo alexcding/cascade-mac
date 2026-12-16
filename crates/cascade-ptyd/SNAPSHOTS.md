@@ -38,8 +38,8 @@ ignore the extra fields and resize events.
 
 Protocol 2 gains optional operations, available only in feature builds:
 
-1. `hello` returns `snapshotRevision`. To opt in, send `dataEncoding:"base64"`
-   and the exact expected `snapshotRevision`. A mismatch is rejected. Repeating
+1. `hello` returns `snapshotRevision`. To opt in, send the exact expected
+   `snapshotRevision`; output is always base64 `bytes`. A mismatch is rejected. Repeating
    `hello` clears any transfer and requires negotiating again.
 2. `snapshotBegin {term}` captures immutable binary state under the terminal lock.
    Its response contains `token`, `size`, `chunkBytes`, `seq`, `stateSeq`, `cols`,
@@ -62,7 +62,7 @@ Validation uses the real static Ghostty library and an isolated PTY: output beyo
 the 256 KiB tail, chunked snapshot transfer, alternate/primary screens, unfinished
 SGR, saved cursor, a resize followed by future output, and restoration from a new
 connection with the same shell PID. Tests also cover revision/token/offset errors,
-expiry, byte/text coexistence and contiguous legacy output across resizes.
+expiry and contiguous legacy output across resizes.
 
 ## State response ownership
 

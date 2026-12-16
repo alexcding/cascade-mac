@@ -111,7 +111,6 @@ Build pipelines in the **Automation** screen that watch every project:
 - **React right away.** Pipelines run on Cascade's regular sync. With **Forward GitHub
   webhooks** on in **Settings → Integrations**, they react as soon as GitHub sends an
   event.
-- Per-project merge settings from earlier versions become a pipeline automatically.
 
 ### Multi-step workflows
 

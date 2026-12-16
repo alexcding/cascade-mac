@@ -117,9 +117,8 @@ impl AppState {
 
 /// Starts the background services once the loopback listener is bound: the sync engine, and
 /// the webhook forwarders for the repos of the projects that forward. The wiring lives here so
-/// `integrations` need not know which module decides what is forwarded. The old per-project
-/// merge settings become pipelines first, before the first sync can act on them, and where new
-/// worktrees go is settled before the app can read Settings.
+/// `integrations` need not know which module decides what is forwarded. Where new worktrees go
+/// is settled before the app can read Settings.
 pub async fn start_background(state: &AppState, port: u16) {
     worktrees::settle_location(state).await;
     automation::start(state).await;
@@ -151,8 +150,6 @@ pub fn build_app(state: AppState) -> Router {
             get(routes::get_config).post(routes::set_config),
         )
         .route("/api/sounds", get(routes::sounds))
-        // Read only: the app keeps preferences itself now and imports these once.
-        .route("/api/settings", get(routes::get_settings))
         .route("/api/sessions", post(sessions::create_session))
         .route(
             "/api/tasks",
@@ -186,10 +183,6 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/worktrees", get(local::list_worktrees_route))
         .route("/api/worktrees/shared", get(local::shared_worktrees_route))
         .route("/api/worktrees/shared/sizes", post(local::shared_worktree_sizes))
-        .route(
-            "/api/worktrees/relocation",
-            get(local::worktree_relocation).post(local::relocate_worktrees),
-        )
         .route("/api/worktrees/leftover/remove", post(local::remove_leftover_worktree))
         .route("/api/worktree/remove", post(local::remove_worktree))
         .route("/api/worktree/holders", get(local::worktree_holders))

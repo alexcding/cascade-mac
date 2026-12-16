@@ -17,6 +17,8 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<Automation> {
     let mode: String = row.get("mode")?;
     let kind: String = row.get("kind")?;
     let schedule: String = row.get("schedule")?;
+    // A Fix Version step stored before it had a `source` says what it runs as, so the editor
+    // shows the template it uses rather than the catalog's default.
     let mut steps: Vec<Step> = serde_json::from_str(&steps).unwrap_or_default();
     for step in steps.iter_mut().filter(|s| s.node == "jira.fix_version" && !s.params.contains_key("source")) {
         let source = step.version_source().to_owned();
@@ -507,12 +509,6 @@ mod tests {
             trigger: Trigger { types: vec!["jira.entered".into()], projects: vec![], params },
             ..Default::default()
         }
-    }
-
-    #[test]
-    fn the_retired_watch_only_mode_reads_as_off() {
-        assert_eq!(Mode::parse("shadow"), Mode::Off);
-        assert_eq!(serde_json::from_value::<Mode>(json!("shadow")).unwrap(), Mode::Off);
     }
 
     #[tokio::test]

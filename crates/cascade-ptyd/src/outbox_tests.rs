@@ -85,9 +85,13 @@ fn read_until(peer: &mut BufReader<UnixStream>, matches: impl Fn(&Value) -> bool
   frames
 }
 
+fn bytes_of(value: &Value) -> Vec<u8> {
+  BASE64.decode(value.as_str().unwrap()).unwrap()
+}
+
 fn output_of(id: &str, text: &str) -> impl Fn(&Value) -> bool {
   let (id, text) = (id.to_string(), text.to_string());
-  move |frame| frame["ev"] == "data" && frame["id"] == id.as_str() && frame["chunk"] == text.as_str()
+  move |frame| frame["ev"] == "data" && frame["id"] == id.as_str() && bytes_of(&frame["bytes"]) == text.as_bytes()
 }
 
 fn negotiate(peer: &mut BufReader<UnixStream>, request: Value) -> Value {
@@ -100,7 +104,7 @@ fn read_ready(peer: &mut BufReader<UnixStream>, count: usize) {
   let mut ready = HashSet::new();
   while ready.len() < count {
     let frame = read(peer);
-    if frame["chunk"] == "READY" { ready.insert(frame["id"].as_str().unwrap().to_string()); }
+    if frame["ev"] == "data" && bytes_of(&frame["bytes"]) == b"READY" { ready.insert(frame["id"].as_str().unwrap().to_string()); }
   }
 }
 
@@ -112,7 +116,7 @@ fn idle_socket_starts_its_delivery_deadline_with_new_work() {
   // Hold the receiver without a writer: a fast socket must not conceal a
   // missing idle-clock reset by delivering the first frame between offers.
   fixture.daemon.clients.lock().unwrap().push(Client {
-    id: 1, byte_transport: false, hears_all: true, backpressure: true, terminals: HashSet::new(), tx, sock,
+    id: 1, hears_all: true, backpressure: true, terminals: HashSet::new(), tx, sock,
     owed: Arc::new(AtomicUsize::new(0)),
     progress: Arc::new(Mutex::new(Instant::now() - STALL_DROP - Duration::from_secs(1))),
   });
@@ -126,29 +130,36 @@ fn idle_socket_starts_its_delivery_deadline_with_new_work() {
 }
 
 #[test]
-fn unread_legacy_socket_expires_during_backlog_pause_and_original_pty_resumes() {
+fn unread_socket_expires_during_backlog_pause_and_original_pty_resumes() {
   unread_socket_expires(false);
 }
 
 #[test]
-fn unread_native_socket_expires_during_backlog_pause_and_original_pty_resumes() {
+fn unread_socket_that_asks_for_base64_expires_during_backlog_pause_and_original_pty_resumes() {
   unread_socket_expires(true);
 }
 
-fn unread_socket_expires(native: bool) {
+#[test]
+fn a_hello_asking_for_text_is_ignored_and_output_stays_base64() {
+  let mut fixture = Fixture::new();
+  let (_, mut peer) = fixture.connect();
+  assert_eq!(negotiate(&mut peer, json!({"id":1,"op":"hello","dataEncoding":"utf8"}))["dataEncoding"], "base64");
+  fixture.echo_terminal(None);
+  assert_eq!(bytes_of(&read(&mut peer)["bytes"]), b"READY");
+}
+
+// `asks` is a client that still sends hello's old `dataEncoding`, which the daemon ignores.
+fn unread_socket_expires(asks: bool) {
   let mut fixture = Fixture::new();
   let (_, mut healthy) = fixture.connect();
   let (slow_id, mut unread) = fixture.connect();
-  if native {
+  if asks {
     for peer in [&mut healthy, &mut unread] {
       writeln!(peer.get_mut(), "{}", json!({"id":1,"op":"hello","dataEncoding":"base64"})).unwrap();
       assert_eq!(read(peer)["ok"]["dataEncoding"], "base64");
     }
   }
-  let output = |event: &Value| -> Vec<u8> {
-    if native { BASE64.decode(event["bytes"].as_str().unwrap()).unwrap() }
-    else { event["chunk"].as_str().unwrap().as_bytes().to_vec() }
-  };
+  let output = |event: &Value| -> Vec<u8> { bytes_of(&event["bytes"]) };
   let terminal = fixture.echo_terminal(None);
   assert_eq!(output(&read(&mut healthy)), b"READY");
   let ring = fixture.daemon.terms.lock().unwrap()[&terminal.id].ring.clone();
@@ -161,7 +172,7 @@ fn unread_socket_expires(native: bool) {
   while fixture.daemon.backlog("fixture-flood") <= BACKLOG_HIGH {
     sequence += 1;
     assert!(sequence < 100, "unread socket must accumulate bounded delivery debt");
-    fixture.daemon.broadcast_output("fixture-flood", sequence, sequence, chunk.as_bytes(), &chunk);
+    fixture.daemon.broadcast_output("fixture-flood", sequence, sequence, chunk.as_bytes());
     let event = read(&mut healthy);
     assert_eq!(event["id"], "fixture-flood");
     assert_eq!(event["seq"], sequence);
@@ -224,7 +235,7 @@ fn a_scoped_client_hears_only_the_terminals_it_created_or_attached() {
   // Attaching adds a terminal, and its exit takes it away again.
   writeln!(scoped.get_mut(), "{}", json!({"id":2,"op":"attach","term":other.id})).unwrap();
   let attached = read_until(&mut scoped, |frame| frame["id"] == 2);
-  assert_eq!(attached.last().unwrap()["ok"]["buf"], "READY");
+  assert_eq!(bytes_of(&attached.last().unwrap()["ok"]["bytes"]), b"READY");
   fixture.daemon.write(&other.id, b"OTHER").unwrap();
   read_until(&mut scoped, output_of(&other.id, "OTHER"));
   assert!(fixture.daemon.kill(&other.id));
@@ -272,7 +283,7 @@ fn a_scoped_client_that_stops_reading_holds_up_only_what_it_hears() {
   while fixture.daemon.backlog(&held.id) <= BACKLOG_HIGH {
     sequence += 1;
     assert!(sequence < 100, "unread socket must accumulate bounded delivery debt");
-    fixture.daemon.broadcast_output(&held.id, sequence, sequence, chunk.as_bytes(), &chunk);
+    fixture.daemon.broadcast_output(&held.id, sequence, sequence, chunk.as_bytes());
     assert_eq!(read(&mut healthy)["seq"], sequence);
   }
   assert!(fixture.daemon.backlog(&free.id) < BACKLOG_LOW, "a client does not owe what it does not hear");
@@ -306,7 +317,7 @@ fn a_viewer_without_backpressure_never_holds_a_terminal_up() {
   while fixture.daemon.clients.lock().unwrap().iter().any(|c| c.id == viewer_id && c.owed.load(Ordering::Relaxed) <= BACKLOG_HIGH) {
     sequence += 1;
     assert!(sequence < 100, "unread socket must accumulate delivery debt");
-    fixture.daemon.broadcast_output(&terminal.id, sequence, sequence, chunk.as_bytes(), &chunk);
+    fixture.daemon.broadcast_output(&terminal.id, sequence, sequence, chunk.as_bytes());
     assert_eq!(read(&mut healthy)["seq"], sequence);
   }
   let owed = fixture.daemon.clients.lock().unwrap().iter().find(|c| c.id == viewer_id).map(|c| c.owed.load(Ordering::Relaxed));

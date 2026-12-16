@@ -6,8 +6,6 @@ import Foundation
 public enum Routes {
     public static let BACKEND_HEALTH = "/api/backend/health"
     public static let CONFIG = "/api/config"
-    /// Read only: the preferences an earlier version kept in the backend, adopted once.
-    public static let SETTINGS = "/api/settings"
     public static let SOUNDS = "/api/sounds"
     /// One request creates a session: worktree resolved, made or reused, main checkout freed if it
     /// held the branch, record written last.
@@ -53,7 +51,6 @@ public enum Routes {
     public static let WORKTREES = "/api/worktrees"
     public static let WORKTREES_SHARED = "/api/worktrees/shared"
     public static let WORKTREES_SHARED_SIZES = "/api/worktrees/shared/sizes"
-    public static let WORKTREES_RELOCATION = "/api/worktrees/relocation"
     public static let WORKTREE_LEFTOVER_REMOVE = "/api/worktrees/leftover/remove"
     public static let WORKTREE_REMOVE = "/api/worktree/remove"
     public static let WORKTREE_HOLDERS = "/api/worktree/holders"

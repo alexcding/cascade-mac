@@ -52,7 +52,7 @@ impl Peer {
 }
 
 #[test]
-fn native_bytes_and_legacy_text_coexist_on_the_same_terminal() {
+fn every_connection_gets_bytes_whatever_its_hello_asks() {
     let directory = std::path::PathBuf::from(format!("/tmp/cascade-ptyd-bytes-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
     let shell = directory.join("echo-shell");
@@ -69,13 +69,15 @@ fn native_bytes_and_legacy_text_coexist_on_the_same_terminal() {
         assert!(fixture.child.try_wait().unwrap().is_none());
         std::thread::sleep(Duration::from_millis(20));
     }
+    // An old client that asks for text, and one that never says, get bytes all the same.
     let mut legacy = Peer::connect(&socket);
-    assert_eq!(legacy.request(json!({"op":"hello"}))["ok"]["dataEncoding"], "utf8");
+    assert_eq!(legacy.request(json!({"op":"hello","dataEncoding":"utf8"}))["ok"]["dataEncoding"], "base64");
+    let mut silent = Peer::connect(&socket);
     let mut native = Peer::connect(&socket);
     assert_eq!(native.request(json!({"op":"hello","dataEncoding":"base64"}))["ok"]["dataEncoding"], "base64");
     // Identity probes must not reset an established byte connection.
     assert_eq!(native.request(json!({"op":"hello"}))["ok"]["dataEncoding"], "base64");
-    assert!(native.request(json!({"op":"hello","dataEncoding":"unsupported"}))["err"].is_string());
+    assert_eq!(native.request(json!({"op":"hello","dataEncoding":"unsupported"}))["ok"]["dataEncoding"], "base64");
     #[cfg(not(feature = "terminal-snapshots"))]
     {
         assert!(native.request(json!({"op":"hello"}))["ok"]["geometryResponseOwner"].is_null());
@@ -87,7 +89,8 @@ fn native_bytes_and_legacy_text_coexist_on_the_same_terminal() {
     let created = native.request(json!({"op":"create","opts":{"cwd":fixture.directory,"shell":shell}}));
     let id = created["ok"]["id"].as_str().unwrap();
     assert_eq!(native.data()["bytes"], BASE64.encode(b"READY"));
-    assert_eq!(legacy.data()["chunk"], "READY");
+    assert_eq!(legacy.data()["bytes"], BASE64.encode(b"READY"));
+    assert_eq!(silent.data()["bytes"], BASE64.encode(b"READY"));
     assert!(native.request(json!({"op":"resize","term":id,"cols":90,"rows":30}))["ok"].is_null());
     assert!(native.request(json!({"op":"resize","term":id,"cols":0,"rows":30}))["err"].is_string());
     assert!(native.request(json!({"op":"resize","term":id,"cols":90,"rows":30,
@@ -99,11 +102,12 @@ fn native_bytes_and_legacy_text_coexist_on_the_same_terminal() {
     assert!(native.request(json!({"op":"write","term":id,"bytes":BASE64.encode(first)}))["ok"].is_null());
     let native_first = native.data();
     let legacy_first = legacy.data();
+    assert_eq!(silent.data()["bytes"], BASE64.encode(first));
     assert_eq!(native_first["bytes"], BASE64.encode(first));
-    assert_eq!(legacy_first["chunk"], "A\u{fffd}");
+    assert_eq!(legacy_first["bytes"], BASE64.encode(first));
     assert_eq!(native_first["seq"], legacy_first["seq"]);
-    // Resize participates in state ordering without creating a gap in legacy
-    // output sequences. Its acknowledgement follows the kernel size change.
+    // Resize participates in state ordering without creating a gap in output
+    // sequences. Its acknowledgement follows the kernel size change.
     assert_eq!(native_first["seq"], 2);
     assert_eq!(native_first["stateSeq"], 3);
     let resized = native.events.iter().find(|event| event["ev"] == "resize").unwrap();
@@ -111,8 +115,7 @@ fn native_bytes_and_legacy_text_coexist_on_the_same_terminal() {
     assert_eq!(resized["rows"], 30);
     assert_eq!(resized["stateSeq"], 2);
     assert!(resized.get("geometry").is_none());
-    // The native attachment includes the incomplete UTF-8 suffix atomically;
-    // the legacy decoder holds that suffix until a later read completes it.
+    // The attachment includes the incomplete UTF-8 suffix atomically.
     let attached = native.request(json!({"op":"attach","term":id}));
     assert_eq!(attached["ok"]["bytes"], BASE64.encode(b"READYA\xff\xf0\x9f"));
     assert_eq!(attached["ok"]["seq"], native_first["seq"]);
@@ -121,13 +124,13 @@ fn native_bytes_and_legacy_text_coexist_on_the_same_terminal() {
     let native_second = native.data();
     let legacy_second = legacy.data();
     assert_eq!(native_second["bytes"], BASE64.encode(second));
-    assert_eq!(legacy_second["chunk"], "🦀Z");
+    assert_eq!(legacy_second["bytes"], BASE64.encode(second));
     assert_eq!(native_second["seq"], legacy_second["seq"]);
-    assert_eq!(legacy.request(json!({"op":"attach","term":id}))["ok"]["buf"], "READYA\u{fffd}🦀Z");
-    // Legacy string input remains supported on the same PTY.
+    assert_eq!(legacy.request(json!({"op":"attach","term":id}))["ok"]["bytes"], BASE64.encode(b"READYA\xff\xf0\x9f\xa6\x80Z"));
+    // String input remains supported on the same PTY.
     legacy.request(json!({"op":"write","term":id,"data":"LEGACY"}));
     assert_eq!(native.data()["bytes"], BASE64.encode(b"LEGACY"));
-    assert_eq!(legacy.data()["chunk"], "LEGACY");
+    assert_eq!(legacy.data()["bytes"], BASE64.encode(b"LEGACY"));
     assert_eq!(native.request(json!({"op":"kill","term":id}))["ok"], true);
     loop { if native.read()["ev"] == "exit" { break; } }
 }

@@ -105,11 +105,10 @@ impl Database {
         fs::create_dir_all(data_dir)?;
         let durable = open_db(&data_dir.join("cascade.db"))?;
         let cache = open_db(&data_dir.join("data.db"))?;
-        let mut logs = open_db(&data_dir.join("logs.db"))?;
+        let logs = open_db(&data_dir.join("logs.db"))?;
         initialize_durable(&durable)?;
         initialize_cache(&cache)?;
         initialize_logs(&logs)?;
-        migrate_events_to_logs(&durable, &mut logs)?;
         Ok(Self {
             durable: Store::spawn("durable", durable)?,
             cache: Store::spawn("cache", cache)?,
@@ -161,12 +160,6 @@ impl Database {
             .await
     }
 
-    /// The preferences an earlier version mirrored here. Read only, for the app to adopt once;
-    /// nothing writes this table any more.
-    pub async fn settings(&self) -> rusqlite::Result<Value> {
-        self.durable.call(|conn| key_values(conn, "settings")).await
-    }
-
     pub async fn project(&self, id: &str) -> rusqlite::Result<Option<Project>> {
         let id = id.to_owned();
         self.durable.call(move |conn| project_row(conn, &id)).await
@@ -184,12 +177,10 @@ impl Database {
                     .unwrap_or_else(now);
                 let get = |key: &str| patch.get(key).and_then(Value::as_str).unwrap_or("");
                 conn.execute(
-                    "INSERT INTO projects (id,name,repo,workspace,jira_project_key,merge_transition,forward_webhooks,fix_version_enabled,fix_version_prefix,fix_version_script,ide,ide_cmd,ide_target,run_scheme,run_sim,worktree_setup,worktree_include,issues_enabled,board_enabled,icon,created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)",
+                    "INSERT INTO projects (id,name,repo,workspace,jira_project_key,forward_webhooks,ide,ide_cmd,ide_target,run_scheme,run_sim,worktree_setup,worktree_include,issues_enabled,board_enabled,icon,created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
                     params![
                         id, get("name"), get("repo"), get("workspace"), get("jiraProjectKey"),
-                        get("mergeTransition"), bool_int(patch.get("forwardWebhooks"), true),
-                        bool_int(patch.get("fixVersionEnabled"), false), get("fixVersionPrefix"),
-                        get("fixVersionScript"), get("ide"), get("ideCmd"), get("ideTarget"),
+                        bool_int(patch.get("forwardWebhooks"), true), get("ide"), get("ideCmd"), get("ideTarget"),
                         get("runScheme"), get("runSim"), get("worktreeSetup"), get("worktreeInclude"),
                         bool_int(patch.get("issuesEnabled"), true),
                         bool_int(patch.get("boardEnabled"), false),
@@ -219,11 +210,7 @@ impl Database {
                     ("repo", "repo", FieldKind::String),
                     ("workspace", "workspace", FieldKind::String),
                     ("jiraProjectKey", "jira_project_key", FieldKind::String),
-                    ("mergeTransition", "merge_transition", FieldKind::String),
                     ("forwardWebhooks", "forward_webhooks", FieldKind::Bool),
-                    ("fixVersionEnabled", "fix_version_enabled", FieldKind::Bool),
-                    ("fixVersionPrefix", "fix_version_prefix", FieldKind::String),
-                    ("fixVersionScript", "fix_version_script", FieldKind::String),
                     ("ide", "ide", FieldKind::String),
                     ("ideCmd", "ide_cmd", FieldKind::String),
                     ("ideTarget", "ide_target", FieldKind::String),
@@ -352,23 +339,6 @@ impl Database {
             .call(move |conn| {
                 conn.execute("DELETE FROM tasks WHERE id=?1", [id])?;
                 Ok(())
-            })
-            .await
-    }
-
-    /// Points every session on a moved worktree, under any of the spellings `from` holds, to where
-    /// it went: all of them or none.
-    pub async fn move_worktree(&self, from: &[String], to: &str) -> rusqlite::Result<usize> {
-        let (from, to) = (from.to_vec(), to.to_owned());
-        self.durable
-            .call(move |conn| {
-                let tx = conn.transaction()?;
-                let mut moved = 0;
-                for path in &from {
-                    moved += tx.execute("UPDATE tasks SET worktree=?1 WHERE worktree=?2", params![to, path])?;
-                }
-                tx.commit()?;
-                Ok(moved)
             })
             .await
     }
@@ -886,47 +856,6 @@ fn snapshot_columns(snapshot: &Value, list: &str) -> (String, Option<String>, Op
     )
 }
 
-fn migrate_events_to_logs(durable: &Connection, logs: &mut Connection) -> rusqlite::Result<()> {
-    let migrated: Option<String> = durable
-        .query_row(
-            "SELECT value FROM config WHERE key='events_migrated_to_logs'",
-            [],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if migrated.as_deref() == Some("1") {
-        return Ok(());
-    }
-    let old = {
-        let mut statement = durable
-            .prepare("SELECT type,payload,created_at FROM events ORDER BY seq ASC LIMIT 500")?;
-        let result = statement
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, Option<String>>(0)?,
-                    r.get::<_, Option<String>>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        result
-    };
-    let tx = logs.transaction()?;
-    for (kind, payload, created) in old {
-        let level = if kind.as_deref().is_some_and(|k| {
-            k.to_ascii_lowercase().contains("fail") || k.to_ascii_lowercase().contains("error")
-        }) {
-            "error"
-        } else {
-            "info"
-        };
-        tx.execute("INSERT INTO logs(category,level,type,payload,created_at) VALUES ('event',?1,?2,?3,?4)", params![level,kind,payload,created])?;
-    }
-    tx.commit()?;
-    durable.execute("INSERT INTO config(key,value) VALUES ('events_migrated_to_logs','1') ON CONFLICT(key) DO UPDATE SET value='1'", [])?;
-    Ok(())
-}
-
 #[derive(Clone, Copy)]
 enum FieldKind {
     String,
@@ -941,61 +870,11 @@ fn open_db(path: &Path) -> Result<Connection> {
 }
 
 fn initialize_durable(conn: &Connection) -> rusqlite::Result<()> {
-    let old_tasks = conn
-        .prepare("PRAGMA table_info(tasks)")?
-        .query_map([], |r| r.get::<_, String>(1))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    if !old_tasks.is_empty() && !old_tasks.iter().any(|name| name == "id") {
-        conn.execute("DROP TABLE tasks", [])?;
-    }
-    conn.execute_batch(include_str!("schema_durable.sql"))?;
-    for migration in [
-        "ALTER TABLE projects ADD COLUMN forward_webhooks INTEGER NOT NULL DEFAULT 1",
-        "ALTER TABLE projects ADD COLUMN fix_version_enabled INTEGER NOT NULL DEFAULT 0",
-        "ALTER TABLE projects ADD COLUMN fix_version_prefix TEXT NOT NULL DEFAULT ''",
-        "ALTER TABLE projects ADD COLUMN fix_version_script TEXT NOT NULL DEFAULT ''",
-        "ALTER TABLE projects ADD COLUMN ide TEXT NOT NULL DEFAULT ''",
-        "ALTER TABLE projects ADD COLUMN ide_cmd TEXT NOT NULL DEFAULT ''",
-        "ALTER TABLE projects ADD COLUMN ide_target TEXT NOT NULL DEFAULT ''",
-        "ALTER TABLE projects ADD COLUMN worktree_setup TEXT NOT NULL DEFAULT ''",
-        "ALTER TABLE projects ADD COLUMN worktree_include TEXT NOT NULL DEFAULT ''",
-        "ALTER TABLE projects ADD COLUMN run_scheme TEXT NOT NULL DEFAULT ''",
-        "ALTER TABLE projects ADD COLUMN run_sim TEXT NOT NULL DEFAULT ''",
-        "ALTER TABLE tasks ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
-        "ALTER TABLE tasks ADD COLUMN run_scheme TEXT NOT NULL DEFAULT ''",
-        "ALTER TABLE tasks ADD COLUMN run_sim TEXT NOT NULL DEFAULT ''",
-        // A name the user gave the session; empty means it is shown by its worktree folder.
-        "ALTER TABLE tasks ADD COLUMN name TEXT NOT NULL DEFAULT ''",
-        // What a forked session's agent starts from, until its own conversation exists.
-        "ALTER TABLE tasks ADD COLUMN fork_from TEXT NOT NULL DEFAULT ''",
-        // The session a fork was made from, kept for good so the sidebar can mark it.
-        "ALTER TABLE tasks ADD COLUMN forked_from TEXT NOT NULL DEFAULT ''",
-        // The simulator made for the session, deleted with it.
-        "ALTER TABLE tasks ADD COLUMN made_sim TEXT NOT NULL DEFAULT ''",
-        "ALTER TABLE projects ADD COLUMN issues_enabled INTEGER NOT NULL DEFAULT 1",
-        // Whether the project page shows its Jira sprint board as a tab.
-        "ALTER TABLE projects ADD COLUMN board_enabled INTEGER NOT NULL DEFAULT 0",
-        // What starts an automation, an event or a schedule, and a scheduled one's settings.
-        "ALTER TABLE automations ADD COLUMN kind TEXT NOT NULL DEFAULT 'event'",
-        "ALTER TABLE automations ADD COLUMN schedule TEXT NOT NULL DEFAULT '{}'",
-        // The SF Symbol the sidebar draws the project with; empty is the folder.
-        "ALTER TABLE projects ADD COLUMN icon TEXT NOT NULL DEFAULT ''",
-    ] {
-        let _ = conn.execute(migration, []);
-    }
-    // The Fix Version prefix used to be its own field; it is now the start of the template.
-    let _ = conn.execute(
-        "UPDATE projects SET fix_version_script = fix_version_prefix || fix_version_script, fix_version_prefix = '' WHERE fix_version_prefix <> ''",
-        [],
-    );
-    Ok(())
+    conn.execute_batch(include_str!("schema_durable.sql"))
 }
 
 fn initialize_cache(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch(include_str!("schema_cache.sql"))?;
-    let _ = conn.execute("ALTER TABLE jira_snapshots ADD COLUMN meta TEXT", []);
-    let _ = conn.execute("ALTER TABLE xcode_answers ADD COLUMN at INTEGER NOT NULL DEFAULT 0", []);
-    Ok(())
+    conn.execute_batch(include_str!("schema_cache.sql"))
 }
 
 fn initialize_logs(conn: &Connection) -> rusqlite::Result<()> {
@@ -1022,11 +901,8 @@ fn project_from_row(row: &Row<'_>) -> rusqlite::Result<Project> {
         repo: row.get("repo")?,
         workspace: row.get("workspace")?,
         jira_project_key: row.get("jira_project_key")?,
-        merge_transition: row.get("merge_transition")?,
         forward_webhooks: row.get::<_, i64>("forward_webhooks")? != 0,
         created_at: row.get("created_at")?,
-        fix_version_enabled: row.get::<_, i64>("fix_version_enabled")? != 0,
-        fix_version_script: text(row, "fix_version_script")?,
         ide: text(row, "ide")?,
         ide_cmd: text(row, "ide_cmd")?,
         ide_target: text(row, "ide_target")?,

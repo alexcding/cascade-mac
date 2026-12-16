@@ -8,12 +8,11 @@
 // Wire protocol: newline-delimited JSON, both directions, on one connection.
 //   request  {"id":<n>, "op":"hello"|"create"|"write"|"resize"|"kill"|"killAll"|"list"|"attach"|"flow"|"foreground", ...}
 //   response {"id":<n>, "ok":<value>}  or  {"id":<n>, "err":"..."}
-//   event    {"ev":"data", "id":"pty..", "chunk":"..", "seq":<n>}   (fanned out to every client that hears "id")
+//   event    {"ev":"data", "id":"pty..", "bytes":"<base64>", "seq":<n>}   (fanned out to every client that hears "id")
 //            {"ev":"exit", "id":"pty..", "exitCode":<n>, "signal":<n>}
-// Protocol 2 extension: hello {dataEncoding:"base64"} opts one connection into
-// exact byte output/attachments via `bytes` (standard padded base64), replacing
-// `chunk`/`buf`. `write` accepts either `bytes` or legacy UTF-8 `data`, never both.
-// Output sequences are shared across encodings, including incomplete UTF-8 batches.
+// Output and attachments are exact bytes, `bytes` (standard padded base64), on every connection.
+// A hello's `dataEncoding` is ignored (the answer always says "base64"): older clients asked for it.
+// `write` accepts either `bytes` or UTF-8 `data`, never both.
 // Protocol 2 extension: hello {eventScope:"attached"} narrows one connection's events to the
 // terminals it has created, attached to or begun a snapshot of; "all", the default, hears every one.
 // Hello answers with the scope in force, and a daemon that predates it omits the field.
@@ -59,7 +58,6 @@ use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize}
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-mod utf8;
 mod shell_integration;
 mod geometry;
 mod appearance;
@@ -125,12 +123,10 @@ pub fn owned_socket(p: &Path) -> bool {
 
 struct OutputChunk {
   bytes: Vec<u8>,
-  text: String,
 }
 
 impl OutputChunk {
-  // Both representations together retain at most twice the ring's byte budget.
-  fn size(&self) -> usize { self.bytes.len().max(self.text.len()) }
+  fn size(&self) -> usize { self.bytes.len() }
 }
 
 struct Ring {
@@ -214,7 +210,7 @@ impl Ring {
     Ok(self.state_seq)
   }
 
-  fn push(&mut self, bytes: Vec<u8>, text: String) -> u64 {
+  fn push(&mut self, bytes: Vec<u8>) -> u64 {
     #[cfg(feature = "terminal-snapshots")]
     if let Ok(terminal) = &mut self.terminal {
       if self.state_response_owner {
@@ -233,7 +229,7 @@ impl Ring {
     }
     self.seq += 1;
     self.state_seq += 1;
-    let chunk = OutputChunk { bytes, text };
+    let chunk = OutputChunk { bytes };
     self.len += chunk.size();
     self.chunks.push_back(chunk);
     while self.len > RING_MAX {
@@ -251,27 +247,15 @@ mod ring_tests {
   #[test]
   fn truncation_is_reported_at_the_atomic_sequence_boundary() {
     let mut ring = Ring::new(None).unwrap();
-    assert_eq!(ring.push(vec![b'a'; RING_MAX / 2], "a".repeat(RING_MAX / 2)), 1);
-    assert_eq!(ring.push(vec![b'b'; RING_MAX / 2], "b".repeat(RING_MAX / 2)), 2);
+    assert_eq!(ring.push(vec![b'a'; RING_MAX / 2]), 1);
+    assert_eq!(ring.push(vec![b'b'; RING_MAX / 2]), 2);
     assert!(!ring.truncated); // exactly full still contains the entire history
-    assert_eq!(ring.push("日本語".as_bytes().to_vec(), "日本語".into()), 3);
+    assert_eq!(ring.push("日本語".as_bytes().to_vec()), 3);
     assert!(ring.truncated);
     assert_eq!(ring.len, RING_MAX / 2 + "日本語".len());
-    assert_eq!(ring.chunks.back().unwrap().text, "日本語");
-    ring.push(b"small later update".to_vec(), "small later update".into());
+    assert_eq!(ring.chunks.back().unwrap().bytes, "日本語".as_bytes());
+    ring.push(b"small later update".to_vec());
     assert!(ring.truncated); // a small subsequent batch cannot make a tail complete
-  }
-
-  #[test]
-  fn invalid_utf8_expansion_cannot_exceed_the_ring_budget() {
-    let mut ring = Ring::new(None).unwrap();
-    ring.push(vec![0xff; RING_MAX / 2], "\u{fffd}".repeat(RING_MAX / 2));
-    assert!(ring.truncated);
-    assert_eq!(ring.seq, 1);
-    assert!(ring.len <= RING_MAX);
-    ring.push(vec![b'a'], "a".into());
-    assert_eq!(ring.len, 1);
-    assert!(ring.truncated);
   }
 }
 
@@ -406,7 +390,6 @@ impl TerminalProfile {
 // `hears_all`. `backpressure` is whether it may hold a terminal up (flow pauses, backlog).
 struct Client {
   id: u64,
-  byte_transport: bool,
   hears_all: bool,
   backpressure: bool,
   terminals: HashSet<String>,
@@ -618,22 +601,15 @@ impl Daemon {
     cs.retain(|c| !c.hears(id) || self.offer(c, &line));
   }
 
-  // Encode at most once per representation, regardless of viewer count. Legacy
-  // Tauri clients keep their streaming UTF-8 text; native clients receive the
-  // exact bytes, with no replacement or incomplete-codepoint delay in the daemon.
-  fn broadcast_output(&self, id: &str, seq: u64, state_seq: u64, bytes: &[u8], text: &str) {
+  // Encoded at most once, regardless of viewer count: the exact bytes, with no replacement or
+  // incomplete-codepoint delay in the daemon.
+  fn broadcast_output(&self, id: &str, seq: u64, state_seq: u64, bytes: &[u8]) {
     let mut cs = self.clients.lock().unwrap();
-    let mut raw_line: Option<Arc<str>> = None;
-    let mut text_line: Option<Arc<str>> = None;
+    let mut shared: Option<Arc<str>> = None;
     cs.retain(|c| {
       if !c.hears(id) { return true; }
-      let line = if c.byte_transport {
-        raw_line.get_or_insert_with(|| Arc::from(format!("{}\n",
-          json!({ "ev": "data", "id": id, "bytes": BASE64.encode(bytes), "seq": seq, "stateSeq": state_seq }))))
-      } else {
-        text_line.get_or_insert_with(|| Arc::from(format!("{}\n",
-          json!({ "ev": "data", "id": id, "chunk": text, "seq": seq, "stateSeq": state_seq }))))
-      };
+      let line = shared.get_or_insert_with(|| Arc::from(format!("{}\n",
+        json!({ "ev": "data", "id": id, "bytes": BASE64.encode(bytes), "seq": seq, "stateSeq": state_seq }))));
       self.offer(c, line)
     });
   }
@@ -873,7 +849,6 @@ impl Daemon {
     std::thread::spawn(move || {
       let mut tmp = vec![0u8; READ_CHUNK];
       let mut pending: Vec<u8> = Vec::new(); // raw output batch
-      let mut text_pending: Vec<u8> = Vec::new(); // legacy decoder's incomplete codepoint only
       let mut backlog_paused = false;
       let hangup: bool;
       'io: loop {
@@ -1000,15 +975,13 @@ impl Daemon {
           }
           if got_any || eof {
             let bytes = std::mem::take(&mut pending);
-            text_pending.extend_from_slice(&bytes);
-            let s = utf8::take_text(&mut text_pending, eof);
-            if !bytes.is_empty() || !s.is_empty() {
+            if !bytes.is_empty() {
               let (seq, state_seq, responses) = {
                 let mut state = ring.lock().unwrap();
-                let seq = state.push(bytes.clone(), s.clone());
+                let seq = state.push(bytes.clone());
                 (seq, state.state_seq, std::mem::replace(&mut state.responses, Ok(Vec::new())))
               };
-              me.broadcast_output(&id, seq, state_seq, &bytes, &s);
+              me.broadcast_output(&id, seq, state_seq, &bytes);
               // Protocol replies share the ordered, bounded input queue but do
               // not mark a shell as having user context. Never retry a response
               // after a partial write or collection failure.
@@ -1185,7 +1158,6 @@ impl Daemon {
   fn attach(&self, cid: u64, id: &str) -> Value {
     match self.terms.lock().unwrap().get_mut(id) {
       Some(t) => {
-        let byte_transport = self.clients.lock().unwrap().iter().any(|c| c.id == cid && c.byte_transport);
         // Heard before the ring is read, so every later batch follows the replay; one sent before
         // it as well carries a seq the replay already covers.
         self.subscribe(cid, id);
@@ -1194,17 +1166,12 @@ impl Daemon {
           poke(t.wake_w);
         }
         let b = t.ring.lock().unwrap();
-        if byte_transport {
-          let bytes: Vec<u8> = b.chunks.iter().flat_map(|c| c.bytes.iter().copied()).collect();
-          json!({ "bytes": BASE64.encode(bytes), "seq": b.seq, "live": true, "truncated": b.truncated })
-        } else {
-          let text: String = b.chunks.iter().map(|c| c.text.as_str()).collect();
-          json!({ "buf": text, "seq": b.seq, "live": true, "truncated": b.truncated })
-        }
+        let bytes: Vec<u8> = b.chunks.iter().flat_map(|c| c.bytes.iter().copied()).collect();
+        json!({ "bytes": BASE64.encode(bytes), "seq": b.seq, "live": true, "truncated": b.truncated })
       }
       // Unknown id: the PTY exited (or never existed). Say so, so the renderer doesn't keep a view
       // for it — its exit broadcast may have predated the renderer's subscription.
-      None => json!({ "buf": "", "bytes": "", "seq": 0, "live": false, "truncated": false }),
+      None => json!({ "bytes": "", "seq": 0, "live": false, "truncated": false }),
     }
   }
 
@@ -1228,13 +1195,6 @@ impl Daemon {
       "hello" => {
         let mut clients = self.clients.lock().unwrap();
         let client = clients.iter_mut().find(|c| c.id == cid).ok_or("client disconnected")?;
-        if let Some(encoding) = req.get("dataEncoding") {
-          match encoding.as_str() {
-            Some("utf8") => client.byte_transport = false,
-            Some("base64") => client.byte_transport = true,
-            _ => return Err("unsupported terminal data encoding".into()),
-          }
-        }
         if let Some(scope) = req.get("eventScope") {
           match scope.as_str() {
             Some("all") => client.hears_all = true,
@@ -1243,15 +1203,14 @@ impl Daemon {
           }
         }
         // Read now, applied once nothing below can refuse the hello: a refused one leaves backpressure
-        // as it was (the encoding and scope above are set before those refusals, as they always were).
+        // as it was (the scope above is set before those refusals, as it always was).
         let backpressure = match req.get("backpressure") {
           Some(value) => value.as_bool().ok_or("backpressure must be a boolean")?,
           None => client.backpressure,
         };
-        let encoding = if client.byte_transport { "base64" } else { "utf8" };
         let scope = if client.hears_all { "all" } else { "attached" };
         #[allow(unused_mut)]
-        let mut hello = json!({ "protocol": PROTOCOL, "pid": std::process::id(), "version": env!("CARGO_PKG_VERSION"), "dataEncoding": encoding, "eventScope": scope, "acknowledgedInput": true, "startupCommand": true, "backpressure": backpressure });
+        let mut hello = json!({ "protocol": PROTOCOL, "pid": std::process::id(), "version": env!("CARGO_PKG_VERSION"), "dataEncoding": "base64", "eventScope": scope, "acknowledgedInput": true, "startupCommand": true, "backpressure": backpressure });
         #[cfg(feature = "terminal-snapshots")]
         {
           _session.snapshot_negotiated = false;
@@ -1263,8 +1222,8 @@ impl Daemon {
           hello["appearanceResponseOwner"] = json!(cascade_vt::APPEARANCE_RESPONSE_OWNER);
           hello["shellIntegration"] = json!(true);
           if let Some(revision) = req.get("snapshotRevision") {
-            if !client.byte_transport || revision.as_str() != Some(cascade_vt::GHOSTTY_REVISION) {
-              return Err("snapshots require base64 output and the exact Ghostty revision".into());
+            if revision.as_str() != Some(cascade_vt::GHOSTTY_REVISION) {
+              return Err("snapshots require the exact Ghostty revision".into());
             }
             _session.snapshot_negotiated = true;
           }
@@ -1357,7 +1316,7 @@ impl Daemon {
     let (tx, rx) = mpsc::channel::<Arc<str>>();
     let owed = Arc::new(AtomicUsize::new(0));
     let progress = Arc::new(Mutex::new(Instant::now()));
-    self.clients.lock().unwrap().push(Client { id: cid, byte_transport: false, hears_all: true, backpressure: true, terminals: HashSet::new(), tx, owed: owed.clone(), progress: progress.clone(), sock });
+    self.clients.lock().unwrap().push(Client { id: cid, hears_all: true, backpressure: true, terminals: HashSet::new(), tx, owed: owed.clone(), progress: progress.clone(), sock });
     *self.idle_since.lock().unwrap() = None;
     log(&format!("client {cid} connected"));
 

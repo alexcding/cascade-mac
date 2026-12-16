@@ -388,9 +388,24 @@ mod tests {
         db.add_project(json!({"name":"Plain","repo":"a/plain"}).as_object().unwrap()).await.unwrap();
         db.add_project(json!({"name":"Off","repo":"a/off","forwardWebhooks":false}).as_object().unwrap()).await.unwrap();
         db.add_project(json!({"name":"No repo"}).as_object().unwrap()).await.unwrap();
-        let legacy: crate::Project = serde_json::from_value(json!({"id":covered.id,"name":"p","mergeTransition":"Done"})).unwrap();
-        let mut pipeline = super::super::migrate::legacy_pipeline(&legacy).unwrap();
-        pipeline.mode = super::super::model::Mode::Live;
+        let pipeline = super::super::model::Automation {
+            id: "on-merge".into(),
+            name: "On merge".into(),
+            mode: super::super::model::Mode::Live,
+            trigger: super::super::model::Trigger {
+                types: vec!["pr.merged".into()],
+                projects: vec![covered.id.clone()],
+                params: Map::new(),
+            },
+            steps: vec![super::super::model::Step {
+                id: "s1".into(),
+                kind: super::super::model::StepKind::Filter,
+                node: "jira.has_key".into(),
+                params: Map::new(),
+                continue_on_error: false,
+            }],
+            ..Default::default()
+        };
         super::super::store::save(&db, pipeline).await.unwrap();
         let app = AppState::new(db, None);
         let Json(settings) = get_settings(State(app)).await.unwrap();

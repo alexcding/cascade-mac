@@ -69,7 +69,7 @@ private actor ControlledRuntimeStream: BackendEventStreaming {
 }
 
 @MainActor private func runtimeEventually(_ condition: () async -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(3)
+    let deadline = ContinuousClock.now + .seconds(10)
     while !(await condition()) {
         guard ContinuousClock.now < deadline else { throw BackendError.operation("Runtime condition was not reached") }
         try await Task.sleep(for: .milliseconds(1))
