@@ -46,6 +46,22 @@ protocol VoiceListening: Sendable {
     func stop() async
 }
 
+/// Whether what the Mac plays is taken out of what the microphone hears: dictation is offered only
+/// then, as without it a video's words would be written into the focused field.
+enum VoiceEcho {
+    static let cancelled = OSAllocatedUnfairLock(initialState: false)
+    /// Whether the phrase being heard may run long, as dictation (`VoiceDictation.mayRunLong`).
+    static let dictating = OSAllocatedUnfairLock(initialState: Dictating())
+
+    /// Whether the phrase being heard may run long. The app's answer is taken only for the phrase it
+    /// was asked for, and only while that phrase is still being heard: a late answer is no answer.
+    struct Dictating {
+        var phrase = 0
+        var open = false
+        var on = false
+    }
+}
+
 /// The listener for this system: Apple's on-device recognition where it exists.
 enum VoiceListeners {
     static func native() -> any VoiceListening {
@@ -73,7 +89,16 @@ struct VoiceGate {
     var hangover: Double = 0.3
     /// No phrase is a command past this; a voice running on is somebody dictating or in a call: it is
     /// dropped, and nothing more is heard until the next pause.
-    var longest: Double = 12
+    var longest: Double = VoiceGate.commandLongest
+    static let commandLongest: Double = 12
+    /// While the focus takes dictation, a voice is heard for as long as it runs on: past `longest` it
+    /// is cut into pieces at the next breath between words (`breath`), or at twice `longest` if none
+    /// comes, each sent as it ends, so text arrives as it is said and nothing is dropped.
+    var splits = false
+    /// A gap this short is a breath between words: where a long dictation is cut.
+    var breath: Double = 0.08
+    /// How long a dictated piece runs before it is cut at a breath.
+    static let dictatedPiece: Double = 30
 
     private var loud = 0.0, quiet = 0.0, length = 0.0
     /// A voice ran past `longest`: the rest of it, to the next pause, is not a phrase.
@@ -106,8 +131,14 @@ struct VoiceGate {
         }
         length += seconds
         if length >= longest, quiet < hangover {
-            speaking = false; overrun = true; loud = 0; length = 0
-            return .overran
+            guard splits else {
+                speaking = false; overrun = true; loud = 0; length = 0
+                return .overran
+            }
+            guard quiet >= breath || length >= longest * 2 else { return .speaking }
+            // The piece ends here; the voice that goes on begins the next, its onset kept in the lead.
+            speaking = false; loud = 0; quiet = 0; length = 0
+            return .ended
         }
         guard quiet >= hangover else { return .speaking }
         speaking = false; loud = 0; quiet = 0; length = 0
@@ -121,7 +152,7 @@ struct VoiceGate {
 /// Apple's voice detector, so a noise the loudness gate let through is not taken for words. While
 /// the system's recogniser fails, none is made for a minute, and it is said why.
 @available(macOS 26.0, *)
-final class SpeechVoiceListener: NSObject, VoiceListening, AVCaptureAudioDataOutputSampleBufferDelegate, @unchecked Sendable {
+final class SpeechVoiceListener: NSObject, VoiceListening, @unchecked Sendable {
     /// One language's recogniser, on one phrase.
     private final class Ear: @unchecked Sendable {
         let input: AsyncStream<AnalyzerInput>.Continuation
@@ -197,9 +228,9 @@ final class SpeechVoiceListener: NSObject, VoiceListening, AVCaptureAudioDataOut
         let format: AVAudioFormat
     }
 
-    /// Everything below is touched on this queue only, the capture's own.
+    /// Everything below is touched on this queue only; the microphone's audio is handed to it.
     private let queue = DispatchQueue(label: "app.cascade.voice")
-    private var session: AVCaptureSession?
+    private var engine: AVAudioEngine?
     private var voices: [Voice] = []
     private var events: (@Sendable (VoiceEvent) -> Void)?
     private var gate = VoiceGate()
@@ -255,51 +286,169 @@ final class SpeechVoiceListener: NSObject, VoiceListening, AVCaptureAudioDataOut
         voiceLog.notice("voice: \(recording ? "recording" : "languages \(voices.map(\.locale.identifier))", privacy: .public), microphone \(device.localizedName, privacy: .public)")
         guard recording || !voices.isEmpty else { throw VoiceUnavailable.noLanguage }
 
-        let session = AVCaptureSession()
-        let input = try AVCaptureDeviceInput(device: device)
-        let output = AVCaptureAudioDataOutput()
-        // Mono floats at speech's rate: what the gate measures and the recognisers convert from.
-        output.audioSettings = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16_000, AVNumberOfChannelsKey: 1,
-                                AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true, AVLinearPCMIsNonInterleaved: false]
-        guard session.canAddInput(input), session.canAddOutput(output) else { throw VoiceUnavailable.noMicrophone }
-        session.addInput(input)
-        session.addOutput(output)
-        output.setSampleBufferDelegate(self, queue: queue)
+        let engine = AVAudioEngine()
+        let node = engine.inputNode
+        // Echo cancellation: what this Mac plays itself — a video, a call, music, any app's sound —
+        // is taken out of what the microphone hears, as FaceTime does. Without it the speakers' speech
+        // passes the gate and the speech check, as it is speech, and every line of a video went to
+        // the model. Other apps' sound is turned down as little as it allows. Measured with another app speaking
+        // aloud: the raw microphone at 0.072, cancelled at 0.0001, under a quiet room's level.
+        do {
+            try node.setVoiceProcessingEnabled(true)
+            node.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
+        } catch {
+            voiceLog.error("voice: no echo cancellation, the raw microphone is listened to: \(error.localizedDescription, privacy: .public)")
+        }
+        VoiceEcho.cancelled.withLock { $0 = node.isVoiceProcessingEnabled }
         let voicesFound = voices
         queue.sync {
-            self.voices = voicesFound; self.events = events; self.session = session
+            self.voices = voicesFound; self.events = events; self.engine = engine
             self.recording = recording; self.samples = []
             self.reading = 0; self.restingUntil = .distantPast
             self.gate = VoiceGate(); self.lead = []
-            // A microphone unplugged or a capture that broke ends listening, said once.
-            let watched: [(Notification.Name, AnyObject)] = [(AVCaptureSession.runtimeErrorNotification, session),
-                                                             (AVCaptureDevice.wasDisconnectedNotification, device)]
-            self.observers = watched.map { name, object in
-                NotificationCenter.default.addObserver(forName: name, object: object, queue: nil) { [weak self] note in
-                    let message = (note.userInfo?[AVCaptureSessionErrorKey] as? NSError)?.localizedDescription
-                        ?? String(localized: "The microphone was disconnected.")
-                    guard let self else { return }
-                    queue.async { self.fail(message) }
+        }
+        do { try queue.sync { try listen(on: engine) }; try engine.start() } catch {
+            node.removeTap(onBus: 0)
+            engine.stop()
+            // Some pairs of microphone and output (a Bluetooth headset, an aggregate device) take voice
+            // processing and then fail to start with it: the raw microphone is listened to instead.
+            var failure = error
+            if node.isVoiceProcessingEnabled {
+                voiceLog.error("voice: the microphone did not start with echo cancellation, trying without: \(error.localizedDescription, privacy: .public)")
+                do {
+                    try node.setVoiceProcessingEnabled(false)
+                    try queue.sync { try listen(on: engine) }
+                    try engine.start()
+                    VoiceEcho.cancelled.withLock { $0 = false }
+                    failure = CancellationError()
+                } catch {
+                    node.removeTap(onBus: 0)
+                    engine.stop()
+                    failure = error
                 }
             }
+            if !(failure is CancellationError) {
+                queue.sync { if self.engine === engine { close() } }
+                throw VoiceUnavailable(reason: String(localized: "The microphone could not be started: \(failure.localizedDescription)"))
+            }
         }
-        session.startRunning()
-        // Stopped while it started: `stop` found this session not yet running, so it is stopped here,
+        // Stopped while it started: `stop` found this engine not yet running, so it is stopped here,
         // or the microphone would stay on with nothing to turn it off.
-        guard queue.sync(execute: { self.session === session }) else {
-            session.stopRunning()
+        guard queue.sync(execute: { self.engine === engine }) else {
+            engine.stop()
             return
         }
-        voiceLog.notice("voice: capture running \(session.isRunning, privacy: .public)")
+        // Another microphone chosen, or one unplugged, changes the engine's input under it: it is
+        // started again on the new one, and listening ends, said once, when it cannot be. Watched only
+        // once started, so the fallback's own change of configuration above starts nothing twice.
+        queue.sync {
+            guard self.engine === engine else { return }
+            self.observers = [NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
+                guard let self else { return }
+                queue.async { self.restart(engine) }
+            }]
+        }
+        // Without echo cancellation what the Mac plays is heard as phrases again, and nothing is
+        // dictated: said in the debug panel's log, not only the system's.
+        if !node.isVoiceProcessingEnabled {
+            events(.trace("No echo cancellation on this microphone: sound the Mac plays may be heard as phrases, and nothing is dictated"))
+        }
+        voiceLog.notice("voice: microphone running \(engine.isRunning, privacy: .public), echo cancellation \(node.isVoiceProcessingEnabled, privacy: .public), \(node.outputFormat(forBus: 0).description, privacy: .public)")
+    }
+
+    /// On the queue: taps the microphone in the form it has now: at start, and again after a change of microphone,
+    /// whose rate and channels differ (a headset's 16 kHz mono against the built-in's 48 kHz, six channels).
+    private func listen(on engine: AVAudioEngine) throws {
+        let node = engine.inputNode
+        node.removeTap(onBus: 0)
+        let format = node.outputFormat(forBus: 0)
+        tapped = format
+        // Mono floats at speech's rate: what the gate measures and the recognisers convert from.
+        // Echo cancellation hands six channels, the voice in the first (measured): that one is taken,
+        // as a mix of all six would thin the voice under the gate's level.
+        guard format.sampleRate > 0, format.channelCount > 0,
+              let first = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: format.sampleRate, channels: 1, interleaved: false),
+              let speech = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false),
+              let converter = AVAudioConverter(from: first, to: speech) else { throw VoiceUnavailable.noMicrophone }
+        // On the audio thread: converted there, then handed to the queue. Audio that cannot be read
+        // is logged now and then, so a deaf microphone says why.
+        // The tap takes the node's own format (nil): one named that the hardware has just left raises an
+        // exception no `try` catches. A buffer at another rate is unreadable until the restart re-taps.
+        node.installTap(onBus: 0, bufferSize: 1600 * AVAudioFrameCount(max(1, format.sampleRate / 16_000)), format: nil) { [weak self] buffer, _ in
+            guard let self else { return }
+            guard let mono = Self.firstChannel(buffer, as: first), let converted = Self.convert(mono, with: converter, to: speech) else {
+                queue.async { self.unreadable(buffer.format) }
+                return
+            }
+            queue.async { self.take(converted) }
+        }
+    }
+
+    /// On the queue: a stretch of audio that could not be read.
+    private func unreadable(_ format: AVAudioFormat) {
+        if buffers % 200 == 0 { voiceLog.error("voice: could not read audio \(format.description, privacy: .public)") }
+        buffers += 1
     }
 
     func stop() async {
-        let session: AVCaptureSession? = queue.sync {
-            let session = self.session
+        let engine: AVAudioEngine? = queue.sync {
+            let engine = self.engine
             close()
-            return session
+            return engine
         }
-        session?.stopRunning()
+        engine?.inputNode.removeTap(onBus: 0)
+        engine?.stop()
+    }
+
+    /// The format the microphone is tapped in, on the queue.
+    private var tapped: AVAudioFormat?
+
+    /// On the queue: the microphone changed; it goes on with the new one. The engine may have
+    /// stopped, or kept running with another format under the tap: either way it is tapped anew.
+    private func restart(_ engine: AVAudioEngine) {
+        guard self.engine === engine else { return }
+        guard !engine.isRunning || engine.inputNode.outputFormat(forBus: 0) != tapped else { return }
+        do {
+            try listen(on: engine)
+            if !engine.isRunning { try engine.start() }
+            VoiceEcho.cancelled.withLock { $0 = engine.inputNode.isVoiceProcessingEnabled }
+            voiceLog.notice("voice: microphone changed, now \(engine.inputNode.outputFormat(forBus: 0).description, privacy: .public)")
+        } catch {
+            let input = engine.inputNode.outputFormat(forBus: 0)
+            fail(input.channelCount == 0 ? String(localized: "The microphone was disconnected.")
+                 : String(localized: "The microphone could not be started: \(error.localizedDescription)"))
+        }
+    }
+
+    /// The first channel alone, as floats, whether the channels come apart or interleaved.
+    private static func firstChannel(_ buffer: AVAudioPCMBuffer, as format: AVAudioFormat) -> AVAudioPCMBuffer? {
+        if buffer.format == format { return buffer }
+        guard buffer.format.sampleRate == format.sampleRate, buffer.frameLength > 0, let source = buffer.floatChannelData,
+              let mono = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: buffer.frameLength),
+              let target = mono.floatChannelData else { return nil }
+        let count = Int(buffer.frameLength)
+        if buffer.format.isInterleaved, buffer.stride > 1 {
+            for index in 0..<count { target[0][index] = source[0][index * buffer.stride] }
+        } else {
+            target[0].update(from: source[0], count: count)
+        }
+        mono.frameLength = buffer.frameLength
+        return mono
+    }
+
+    /// The microphone's audio as mono floats at 16 kHz.
+    private static func convert(_ buffer: AVAudioPCMBuffer, with converter: AVAudioConverter, to format: AVAudioFormat) -> AVAudioPCMBuffer? {
+        let frames = AVAudioFrameCount(Double(buffer.frameLength) * format.sampleRate / buffer.format.sampleRate) + 32
+        guard buffer.frameLength > 0, let converted = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else { return nil }
+        var given = false
+        var error: NSError?
+        converter.convert(to: converted, error: &error) { _, status in
+            if given { status.pointee = .noDataNow; return nil }
+            given = true
+            status.pointee = .haveData
+            return buffer
+        }
+        return error == nil && converted.frameLength > 0 ? converted : nil
     }
 
     fileprivate static var options: SpeechAnalyzer.Options { .init(priority: .userInitiated, modelRetention: .processLifetime) }
@@ -308,27 +457,26 @@ final class SpeechVoiceListener: NSObject, VoiceListening, AVCaptureAudioDataOut
     private func close() {
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
-        session = nil; events = nil; lead = []; samples = []; live = nil
+        engine = nil; events = nil; lead = []; samples = []; live = nil
+        VoiceEcho.cancelled.withLock { $0 = false }
+        VoiceEcho.dictating.withLock { $0.open = false; $0.on = false }
         ears.forEach { $0.input.finish(); $0.words.cancel() }
         ears = []
     }
 
     private func fail(_ message: String) {
-        guard let events, let session else { return }
+        guard let events, let engine else { return }
         close()
-        session.stopRunning()
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
         events(.failed(message))
     }
 
     // MARK: Audio
 
-    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+    /// On the queue: the next stretch of the microphone, as mono floats at 16 kHz.
+    private func take(_ buffer: AVAudioPCMBuffer) {
         guard events != nil else { return }
-        guard let buffer = Self.pcm(sampleBuffer), buffer.frameLength > 0 else {
-            if buffers % 200 == 0 { voiceLog.error("voice: could not read audio \(String(describing: CMSampleBufferGetFormatDescription(sampleBuffer)), privacy: .public)") }
-            buffers += 1
-            return
-        }
         buffers += 1
         let level = Self.rms(buffer)
         peak = max(peak, level)
@@ -344,6 +492,9 @@ final class SpeechVoiceListener: NSObject, VoiceListening, AVCaptureAudioDataOut
             let decibels = 20 * log10(max(level, 1e-6))
             events?(.level(min(1, max(0, (decibels + 60) / 40))))
         }
+        let dictating = VoiceEcho.dictating.withLock { $0.on }
+        gate.splits = dictating
+        gate.longest = dictating ? VoiceGate.dictatedPiece : VoiceGate.commandLongest
         switch gate.step(rms: level, seconds: seconds) {
         case .idle:
             // About half a second kept: the onset the gate waited through, and the sound before it.
@@ -351,6 +502,15 @@ final class SpeechVoiceListener: NSObject, VoiceListening, AVCaptureAudioDataOut
             var kept = 0.0
             lead = lead.reversed().prefix { kept += Double($0.frameLength) / $0.format.sampleRate; return kept <= 0.5 }.reversed()
         case .began:
+            // Whether it may run long, asked of the app as it begins, read well before it could overrun.
+            let phrase = VoiceEcho.dictating.withLock { state in
+                state.phrase += 1; state.open = true; state.on = false
+                return state.phrase
+            }
+            Task { @MainActor in
+                let takes = await VoiceDictation.mayRunLong()
+                VoiceEcho.dictating.withLock { if $0.phrase == phrase && $0.open { $0.on = takes } }
+            }
             VoiceOnsets.began()
             begin()
             (lead + [buffer]).forEach(feed)
@@ -363,8 +523,11 @@ final class SpeechVoiceListener: NSObject, VoiceListening, AVCaptureAudioDataOut
         case .ended:
             feed(buffer)
             end()
+            // Asked again as the next phrase begins; until then, a phrase is a command's.
+            VoiceEcho.dictating.withLock { $0.open = false; $0.on = false }
         case .overran:
             drop()
+            VoiceEcho.dictating.withLock { $0.open = false; $0.on = false }
         }
     }
 
@@ -431,7 +594,7 @@ final class SpeechVoiceListener: NSObject, VoiceListening, AVCaptureAudioDataOut
                 // The system's recogniser failing: none made for a minute, so as not to add to it.
                 if !failed.isEmpty, heard.isEmpty { self.restingUntil = Date().addingTimeInterval(60) }
             }
-            voiceLog.notice("voice: heard \(heard, privacy: .public)")
+            voiceLog.notice("voice: heard \(heard, privacy: .private)")
             for failure in failed {
                 voiceLog.error("voice: recogniser failed \(failure, privacy: .public)")
                 events?(.trace("Recogniser failed: \(failure)"))
@@ -503,17 +666,6 @@ final class SpeechVoiceListener: NSObject, VoiceListening, AVCaptureAudioDataOut
         guard (try? analyzer.add(request, withObserver: best)) != nil else { return 1 }
         analyzer.analyze()
         return best.speech
-    }
-
-    private static func pcm(_ sample: CMSampleBuffer) -> AVAudioPCMBuffer? {
-        guard let description = CMSampleBufferGetFormatDescription(sample),
-              let stream = CMAudioFormatDescriptionGetStreamBasicDescription(description),
-              let format = AVAudioFormat(streamDescription: stream) else { return nil }
-        let frames = AVAudioFrameCount(CMSampleBufferGetNumSamples(sample))
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else { return nil }
-        buffer.frameLength = frames
-        let status = CMSampleBufferCopyPCMDataIntoAudioBufferList(sample, at: 0, frameCount: Int32(frames), into: buffer.mutableAudioBufferList)
-        return status == noErr ? buffer : nil
     }
 
     private static func rms(_ buffer: AVAudioPCMBuffer) -> Float {

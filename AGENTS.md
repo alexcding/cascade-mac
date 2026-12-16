@@ -511,7 +511,8 @@ phrase's recording goes to GPT-6.3 Astra through the Codex CLI, signed in as the
 - **A step no one has seen does not confirm** (`AppViewModel.refuseUnseen`): in a step after a phrase's first, a
   dialog's button that removes, deletes, merges or pushes is not pressed; the pointer says "Say “yes” …", and the
   person's next phrase presses it. A voice running past 12 seconds is dictation or a call and is dropped to the next
-  pause (`VoiceGate.overran`). What is typed into a terminal is text only: line breaks become spaces and control
+  pause (`VoiceGate.overran`); while the focus takes dictation it is never dropped but sent in pieces of about
+  30 seconds, each cut at a breath between words (`VoiceGate.splits`). What is typed into a terminal is text only: line breaks become spaces and control
   keys are dropped (`VoiceTerminals.plain`), Return being `submit`'s. A failed action is said under the pointer.
   Voice control's and `cascade-control`'s routes refuse any request a web page makes (`voice::from_a_page`: an
   `Origin` or `Sec-Fetch-*` header), one served from localhost included. Tasks and `cascade-control` never choose from one. SwiftUI builds that tree
@@ -531,7 +532,7 @@ phrase's recording goes to GPT-6.3 Astra through the Codex CLI, signed in as the
   (`AppControl.frame`); only another process is told it top down, and turning it over put the pointer on a
   sidebar row's mirror image. Each element is listed with its place in its window (`@ x 4 y 31`), and a label
   a page shows more than once with the words beside it. Typing into a field focuses it first, as a click would.
-- **Each sent phrase ticks** (`VoiceControl.cue`), so it is plain it was heard while Astra thinks, and the
+- **A sent phrase makes no sound** (a tick for each was a run of ticks through a long dictation), and the
   debug panel's headline is Skydive's measure, speech to first action: from the end of the voice to the
   first thing done. A conversation left unused ten minutes is replaced in the background with a fresh one
   (`voice/intent.rs` `replace_when_idle`): its cache has lapsed by then, and its old turns only slow the next.
@@ -563,6 +564,14 @@ phrase's recording goes to GPT-6.3 Astra through the Codex CLI, signed in as the
   task does: once mouse and keys have been left alone two seconds (it waits up to twelve), with an arrow of its
   own, stopping when the person takes them up; and only moving about and changing what is shown
   (`AppViewModel.unattendedCommands`), never a Run, a closed tab, a cleared conversation or a new session.
+- **Talk where the person types is dictation** (`Services/Voice/VoiceDictation.swift`): while Cascade is in front and
+  the keyboard focus is a text field, a text area, a terminal or a page's field (never a password), and echo cancellation is on, the turn says so
+  (`dictation`), and a phrase that is no request is answered `dictate`: written at the caret as said, never submitted, once,
+  only into the focus the turn offered and never into a terminal while an agent may be asking for permission. A
+  terminal cannot say a shell's own prompt is a secret's (`sudo`, ssh): dictation there is not refused. What was
+  dictated is logged by its length only (`VoiceCommand.logged`) and the turns after are told only that it was;
+  the voice log and debug panel, which `cascade-control log` prints, say only how many characters were dictated. A piece is written even if your hands were busy meanwhile.
+  The backend keeps it only for a spoken phrase's first step; a task or `cascade-control` is refused it.
 - **Talk is not a command.** The model also says whether a phrase was said to the app at all
   (`for_app`). Talk is left alone; for a request it could do nothing for, the AI's pointer says what
   was heard and what to say instead (`FakeCursor.say`), where it last was or at the real pointer. The
@@ -572,6 +581,8 @@ phrase's recording goes to GPT-6.3 Astra through the Codex CLI, signed in as the
 - **The model hears the voice itself** (`SpeechVoiceListener` with `recording`, `voice/intent.rs`). Voice control
   needs the Codex CLI signed in with ChatGPT and a Codex that offers GPT-6.3 Astra, the one model there
   that takes audio; the backend checks `model/list` when it opens the conversation and says so otherwise.
+  The microphone is heard with macOS's echo cancellation (voice processing on `AVAudioEngine`'s input, other
+  apps' sound turned down as little as it allows), so what the Mac plays itself, a video or a call, never reaches the gate as a voice.
   A phrase is found by loudness (`VoiceGate`): above the room's own level, ending 0.3 seconds after the
   voice does. It is written as 16 kHz mono AAC (`.m4a`, 32 kbit/s: a fifth of a WAV's size, billed the
   same by length, measured a few tenths of a second sooner through Codex), checked by macOS's own sound classifier (SoundAnalysis,

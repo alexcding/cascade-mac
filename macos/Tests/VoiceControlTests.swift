@@ -90,6 +90,39 @@ import Testing
         #expect(steps.allSatisfy { $0 == .idle || $0 == .ended })
         #expect(gate.step(rms: 0.3, seconds: 0.2) == .began)
     }
+
+    @Test func whileDictatingAVoiceThatRunsOnIsCutAtABreathNeverDropped() {
+        // Speech as the gate hears it: syllables with short gaps, and a breath every four seconds.
+        func speech(_ tick: Int, breathing: Bool) -> Float {
+            if breathing, tick % 80 >= 78 { return 0.001 }
+            return tick % 4 == 3 ? 0.003 : 0.1
+        }
+        // A minute and a half of talk: a command's gate drops it.
+        func talk(_ gate: inout VoiceGate) -> [VoiceGate.Step] {
+            var steps: [VoiceGate.Step] = []
+            for _ in 0..<100 { _ = gate.step(rms: 0.001, seconds: 0.05) }
+            for tick in 0..<(90 * 20) { steps.append(gate.step(rms: speech(tick, breathing: true), seconds: 0.05)) }
+            return steps
+        }
+        var command = VoiceGate()
+        #expect(talk(&command).contains(.overran))
+        var dictating = VoiceGate()
+        dictating.splits = true
+        dictating.longest = 30
+        let steps = talk(&dictating)
+        #expect(!steps.contains(.overran))
+        // Cut into pieces at breaths, each picked up again as the voice goes on.
+        #expect(steps.filter { $0 == .ended }.count == 2)
+        #expect(steps.filter { $0 == .began }.count == 3)
+        // With no breath at all, a piece still ends at twice its length.
+        var breathless = VoiceGate()
+        breathless.splits = true
+        breathless.longest = 30
+        for _ in 0..<100 { _ = breathless.step(rms: 0.001, seconds: 0.05) }
+        let unbroken = (0..<(70 * 20)).map { breathless.step(rms: speech($0, breathing: false), seconds: 0.05) }
+        #expect(unbroken.firstIndex(of: .ended).map { Double($0) * 0.05 } ?? 0 >= 59)
+        #expect(!unbroken.contains(.overran))
+    }
 }
 
 private final class ScriptedListener: VoiceListening, @unchecked Sendable {
@@ -121,7 +154,7 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
     var audios: [URL?] = []
     var answer: ([String]) throws -> VoiceIntent = { _ in VoiceIntent(forApp: false, commands: [], understood: "") }
     var opening: Error?
-    func voiceTargets() async -> VoiceTargets { targets }
+    func voiceTargets(phrase: Bool) async -> VoiceTargets { targets }
     var unattended: [Bool] = []
     var refuse: (VoiceCommand) -> String? = { _ in nil }
     var followUps: [Bool] = []
@@ -959,3 +992,29 @@ private enum VoiceRecordingFixture {
     }
 }
 
+
+@Suite struct VoiceDictationTests {
+    @Test func dictationIsReadOffTheReplyAndTheRequestSaysWhetherTheFocusTakesIt() throws {
+        let json = #"{"for_app":true,"more":false,"actions":[{"action":"dictate","target":"","text":"fix the login bug","submit":false},{"action":"dictate","target":"","text":"  ","submit":false}],"understood":""}"#
+        let intent = VoiceWire.intent(try JSONDecoder().decode(VoiceWire.Reply.self, from: Data(json.utf8)))
+        #expect(intent.commands == [.dictate("fix the login bug")])
+        var targets = VoiceTargets()
+        targets.dictation = true
+        let request = try JSONSerialization.jsonObject(with: JSONEncoder().encode(VoiceWire.request(cli: .codex, heard: [], targets: targets))) as! [String: Any]
+        #expect(request["dictation"] as? Bool == true)
+    }
+
+    @MainActor @Test func aPieceRunsOnWithASpaceOnlyWhereWordsWouldNeedOne() {
+        #expect(VoiceDictation.spaced("world", after: nil) == "world")
+        #expect(VoiceDictation.spaced("world", after: "o") == " world")
+        #expect(VoiceDictation.spaced("world", after: " ") == "world")
+        #expect(VoiceDictation.spaced(", then", after: "o") == ", then")
+        #expect(VoiceDictation.spaced("then", after: ".") == " then")
+        #expect(VoiceDictation.spaced("then", after: "(") == "then")
+        #expect(VoiceDictation.spaced("修复登录", after: "好") == "修复登录")
+        #expect(VoiceDictation.spaced("login", after: "的") == "login")
+        #expect(VoiceDictation.spaced("(maybe)", after: "o") == " (maybe)")
+        #expect(VoiceDictation.spaced("@alice", after: "g") == " @alice")
+        #expect(VoiceDictation.spaced("-v", after: "s") == " -v")
+    }
+}

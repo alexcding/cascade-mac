@@ -66,7 +66,7 @@ changed, restore it with `git checkout macos/Cascade.xcodeproj/project.pbxproj` 
 
 1. `VoiceListener` hears loudness above the room's level (`VoiceGate`); the phrase ends 0.3 s
    after the voice does. While it is said, `LiveSpeech` scores it as speech or not.
-2. Speech is written as 16 kHz mono AAC `.m4a` in `$TMPDIR/CascadeVoice` (noise is dropped). A tick
+2. Speech is written as 16 kHz mono AAC `.m4a` in `$TMPDIR/CascadeVoice` (noise is dropped). No sound
    plays.
 3. `VoiceControl.read` looks at the app (`voiceTargets`: sessions, tabs, tools, commands, up to
    300 elements, a screen summary, open tasks) and posts `/api/voice/intent` with the recording.

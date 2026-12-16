@@ -19,6 +19,16 @@ enum VoiceCommand: Equatable, Sendable {
     case menu(String, item: String)
     /// Shows it under the pointer; nothing is spoken.
     case say(String)
+    /// Writes what was said at the caret of what has the keyboard focus (`VoiceDictation`): a phrase
+    /// that is no request, said while the person types. Only a spoken phrase's.
+    case dictate(String)
+
+    /// As the logs and the model's account of what was done tell it: what was dictated is the
+    /// person's own text (a message, perhaps a secret said aloud), so only its length is told.
+    var logged: String {
+        if case .dictate(let text) = self { return "dictate(\(text.count) characters)" }
+        return String(describing: self)
+    }
 }
 
 /// The CLI that understands what is said: the person's own, signed in as they use it.
@@ -63,6 +73,8 @@ struct VoiceTargets: Equatable, Sendable {
     var recent: [String] = []
     /// The open tasks, as the model is told them.
     var tasks: [Named] = []
+    /// What has the keyboard focus takes dictation (`VoiceDictation.target`).
+    var dictation = false
 }
 
 /// What the model made of a phrase.
@@ -153,6 +165,8 @@ enum VoiceWire {
         var background = false
         /// What the phrase before was heard as, when it broke off mid-request.
         var continues: String? = nil
+        /// What has the keyboard focus takes dictation: the backend keeps a `dictate` only then.
+        var dictation = false
     }
     /// `POST /api/voice/start`'s body.
     struct Start: Encodable {
@@ -209,7 +223,7 @@ enum VoiceWire {
                 commands: targets.commands.map { .init(id: $0.rawValue, name: $0.title.replacingOccurrences(of: "…", with: "")) },
                 elements: targets.elements.map { .init(id: $0.id, name: describe($0)) }, menus: menus(targets.elements),
                 recent: targets.recent,
-                screen: targets.screen, tasks: targets.tasks, continues: targets.continues)
+                screen: targets.screen, tasks: targets.tasks, continues: targets.continues, dictation: targets.dictation)
     }
 
     /// `button — Settings`, `text field — Address = github.com`, `row — payments (selected) [Settings]`.
@@ -252,6 +266,7 @@ enum VoiceWire {
                     : .type(action.text ?? "", into: action.target.isEmpty ? nil : action.target, submit: action.submit ?? false)
             case "menu": action.target.isEmpty ? nil : .menu(action.target, item: action.text ?? "")
             case "say": (action.text ?? "").trimmingCharacters(in: .whitespaces).isEmpty ? nil : .say(action.text ?? "")
+            case "dictate": (action.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : .dictate(action.text ?? "")
             default: nil
             }
         }

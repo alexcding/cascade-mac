@@ -4,7 +4,8 @@ import Observation
 /// What voice control asks of the app: what can be done now, the model's reading of a phrase, and
 /// doing what it read.
 @MainActor protocol VoiceHosting: AnyObject {
-    func voiceTargets() async -> VoiceTargets
+    /// `phrase`: for a spoken phrase, which alone may be dictated; false for a woken task.
+    func voiceTargets(phrase: Bool) async -> VoiceTargets
     /// Does it; nil when done, or why it could not be. `unattended`: nobody asked for it just then
     /// (a woken task), so what only a person may do is refused. `followUp`: a step after a phrase's
     /// first, on what its own actions opened, so no one has seen it yet: a dialog's button that
@@ -325,6 +326,16 @@ import Observation
 
     /// The last few requests and what was done, sent with each phrase: what "the other one" means.
     @ObservationIgnored private var recent: [String] = []
+    /// What the log says was heard: the words, or only their length when they were dictated.
+    static func heardNote(_ heard: String, intent: VoiceIntent) -> String {
+        guard !heard.isEmpty else { return "" }
+        let dictated = intent.commands.contains { if case .dictate = $0 { true } else { false } }
+        return ": " + (dictated ? "(dictated \(heard.count) characters)" : heard)
+    }
+
+    /// A phrase as the turns that follow are told it: its start, when it ran long.
+    static func brief(_ heard: String) -> String { heard.count > 120 ? heard.prefix(120) + "…" : heard }
+
     private func remember(_ line: String) {
         recent.append(line)
         if recent.count > 4 { recent.removeFirst(recent.count - 4) }
@@ -334,10 +345,16 @@ import Observation
     /// written them: logged now, and put in front of what was done for the phrases that follow.
     func heardLate(_ heard: String, understood: String) {
         // A task's wake hears no one; a turn the app got whole after all logged its words already.
-        guard !heard.isEmpty, !(recent.last?.hasPrefix(heard + " → ") ?? false) else { return }
+        guard !heard.isEmpty, !(recent.last?.hasPrefix(Self.brief(heard) + " → ") ?? false) else { return }
+        // What was dictated is the person's text: the log, which `cascade-control log` hands any
+        // program, tells only that it was.
+        if let last = recent.last, last.hasPrefix("(dictated ") {
+            note("Heard by \(agent.title): \(last)")
+            return
+        }
         note("Heard by \(agent.title): \(heard)\(understood.isEmpty ? "" : " — \(understood)")")
         if let last = recent.indices.last, recent[last].hasPrefix(" → ") {
-            recent[last] = heard + recent[last]
+            recent[last] = Self.brief(heard) + recent[last]
         }
         if lastCommand?.isEmpty ?? true { lastCommand = understood.isEmpty ? heard : understood }
     }
@@ -378,25 +395,18 @@ import Observation
             status = .failed(message)
             level = 0
         case .heard(let heard):
-            note("Heard: \(heard.joined(separator: " | "))")
+            // Not yet known to be no dictation: its words are logged once the answer says so.
+            note("Heard \(heard.first?.count ?? 0) characters")
             tally.phrases += 1
             queue(heard, audio: nil, ended: Date(), run: run)
         case .recorded(let file, let ended):
             tally.phrases += 1
-            // A soft tick the moment a phrase is sent: it was heard, and is being worked on.
-            Self.cue()
+            // No sound: a tick for each phrase sent was a run of ticks through a long dictation.
             queue([], audio: file, ended: ended, run: run)
         case .noise(let speech):
             tally.noise += 1
             note(String(format: "Not a voice (speech %.2f): not sent", speech))
         }
-    }
-
-    /// The tick a sent phrase makes; none in tests.
-    static var cue: @MainActor () -> Void = {
-        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil, let sound = NSSound(named: "Tink") else { return }
-        sound.volume = 0.25
-        sound.play()
     }
 
     private func queue(_ heard: [String], audio: URL?, ended: Date, run: Int) {
@@ -426,7 +436,7 @@ import Observation
         for step in 1...Self.steps {
             guard run == self.run, !Task.isCancelled, let host else { return }
             let looking = Date()
-            var targets = await host.voiceTargets()
+            var targets = await host.voiceTargets(phrase: step == 1)
             targets.recent = recent
             targets.tasks = named(targets)
             // A phrase that broke off a moment ago is finished by this one.
@@ -459,11 +469,11 @@ import Observation
             let cost = count(intent)
             let label = step > 1 ? "Step \(step)" : audio != nil ? "Heard by \(agent.title)" : "Answered"
             note(String(format: "\(label) in %.2f s (looked in %.2f s, %d elements)\(cost)", seconds, looked, targets.elements.count)
-                 + (step == 1 && audio != nil && !intent.heard.isEmpty ? ": \(intent.heard)" : ""))
-            voiceLog.notice("voice: step \(step) \(intent.forApp ? "for the app" : "not for the app", privacy: .public), \(String(describing: intent.commands), privacy: .public): \(intent.understood, privacy: .public)")
+                 + Self.heardNote(step == 1 ? (audio != nil ? intent.heard : heard.joined(separator: " | ")) : "", intent: intent))
+            voiceLog.notice("voice: step \(step) \(intent.forApp ? "for the app" : "not for the app", privacy: .public), \(intent.commands.map(\.logged).joined(separator: ", "), privacy: .public): \(intent.understood, privacy: .public)")
             note(intent.commands.isEmpty
                  ? "\(agent.title): \(intent.forApp ? "nothing to do" : "not for the app")\(intent.understood.isEmpty ? "" : " — \(intent.understood)")"
-                 : "\(agent.title): \(intent.commands.map(String.init(describing:)).joined(separator: ", "))\(intent.understood.isEmpty ? "" : " — \(intent.understood)")\(intent.more ? " (more to do)" : "")")
+                 : "\(agent.title): \(intent.commands.map(\.logged).joined(separator: ", "))\(intent.understood.isEmpty ? "" : " — \(intent.understood)")\(intent.more ? " (more to do)" : "")")
             applyTasks(intent.tasks)
             guard !intent.commands.isEmpty else {
                 // A later step with nothing left to do is the request finished.
@@ -488,9 +498,13 @@ import Observation
             }
             if step == 1 {
                 tally.acted += 1
-                remember("\(heard.first ?? "") → \(intent.understood.isEmpty ? intent.commands.map(String.init(describing:)).joined(separator: ", ") : intent.understood)")
+                // What was dictated is the person's text, perhaps long: the turns that follow are told
+                // only that it was, as they are short and carry these lines each time.
+                let dictated = intent.commands.compactMap { if case .dictate(let text) = $0 { text.count } else { nil } }.reduce(0, +)
+                remember(dictated > 0 ? "(dictated \(dictated) characters where the person types)"
+                         : "\(Self.brief(heard.first ?? "")) → \(intent.understood.isEmpty ? intent.commands.map(\.logged).joined(separator: ", ") : intent.understood)")
                 miss = nil
-                lastCommand = intent.understood.isEmpty ? heard.first : intent.understood
+                lastCommand = dictated > 0 ? String(localized: "Dictated") : intent.understood.isEmpty ? heard.first : intent.understood
             }
             // Each in turn, against what the one before left on screen.
             let acting = Date()
@@ -500,22 +514,30 @@ import Observation
                 // A moment between actions, for what the one before opens (a tab, a field) to be there.
                 if index > 0 { try? await Task.sleep(for: .milliseconds(150)) }
                 guard run == self.run else { return }
-                await waitForQuiet()
+                // Dictation is written as it comes, your hands busy or not: typing on, or pressing Return
+                // to send the piece before, is no taking over. Where it goes is checked as it is written.
+                let dictating = if case .dictate = command { true } else { false }
+                if !dictating { await waitForQuiet() }
                 // You clicked or typed meanwhile, the wait included: the rest is yours.
-                guard !tookOver(since: began) else {
+                guard dictating || !tookOver(since: began) else {
                     note("Stopped: you took over")
                     finish(.nothing)
                     return
                 }
                 if let failure = await host.perform(voice: command, unattended: false, followUp: step > 1) {
-                    note("Could not \(String(describing: command)): \(failure)")
-                    done.append("\(String(describing: command)) failed: \(failure)")
+                    note("Could not \(command.logged): \(failure)")
+                    // Refused: the phrases that follow are told nothing was written.
+                    if case .dictate = command, let last = recent.indices.last, recent[last].hasPrefix("(dictated ") {
+                        recent[last] = "(dictation not written: \(failure))"
+                        lastCommand = nil
+                    }
+                    done.append("\(command.logged) failed: \(failure)")
                     failed = failure
                     // What follows was meant for the screen this one would have left: a next step
                     // plans again from what is there.
                     break
                 } else {
-                    note("Did \(String(describing: command))")
+                    note("Did \(command.logged)")
                     if done.isEmpty {
                         let seconds = Date().timeIntervalSince(ended)
                         tally.lastToAction = seconds
@@ -523,7 +545,7 @@ import Observation
                         tally.toActionCount += 1
                         note(String(format: "Speech to first action: %.1f s", seconds))
                     }
-                    done.append(String(describing: command))
+                    done.append(command.logged)
                 }
             }
             guard intent.more else {
@@ -643,7 +665,7 @@ import Observation
         var done: [String] = []
         for step in 1...Self.steps {
             guard run == self.run, !Task.isCancelled else { return }
-            var targets = await host.voiceTargets()
+            var targets = await host.voiceTargets(phrase: false)
             targets.tasks = named(targets)
             let started = Date()
             let intent: VoiceIntent
@@ -659,7 +681,7 @@ import Observation
             guard run == self.run else { return }
             let cost = count(intent)
             note(String(format: "Task step \(step) in %.2f s\(cost): ", Date().timeIntervalSince(started))
-                 + (intent.commands.isEmpty ? "nothing to do" : intent.commands.map(String.init(describing:)).joined(separator: ", "))
+                 + (intent.commands.isEmpty ? "nothing to do" : intent.commands.map(\.logged).joined(separator: ", "))
                  + (intent.understood.isEmpty ? "" : " — \(intent.understood)"))
             applyTasks(intent.tasks)
             guard !intent.commands.isEmpty else { return }
@@ -679,12 +701,12 @@ import Observation
                     return
                 }
                 if let failure = await host.perform(voice: command, unattended: true, followUp: false) {
-                    note("Task could not \(String(describing: command)): \(failure)")
-                    done.append("\(String(describing: command)) failed: \(failure)")
+                    note("Task could not \(command.logged): \(failure)")
+                    done.append("\(command.logged) failed: \(failure)")
                     break
                 } else {
-                    note("Task did \(String(describing: command))")
-                    done.append(String(describing: command))
+                    note("Task did \(command.logged)")
+                    done.append(command.logged)
                 }
             }
             guard intent.more else { return }

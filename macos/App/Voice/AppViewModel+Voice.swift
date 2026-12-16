@@ -16,17 +16,21 @@ extension AppViewModel: VoiceHosting {
         return (context, model)
     }
 
-    func voiceTargets() async -> VoiceTargets { await targets(on: AppControl.voice) }
+    func voiceTargets(phrase: Bool) async -> VoiceTargets { await targets(on: AppControl.voice, phrase: phrase) }
 
     /// What can be named now, with the elements as `control` sees them.
-    func targets(on control: AppControl) async -> VoiceTargets {
+    /// `phrase`: for a spoken phrase, the one thing that may be dictated.
+    func targets(on control: AppControl, phrase: Bool = false) async -> VoiceTargets {
         var targets = VoiceTargets()
         targets.sessions = sidebarSessions.compactMap { id in
             sessions.first { $0.id == id }.map { .init(id: id, name: $0.label) }
         }
         targets.commands = ShellCommand.allCases.filter { VoiceWire.offered($0) && canPerform($0) }
         targets.elements = await control.look()
-        targets.screen = screenSummary()
+        // Dictation is a spoken phrase's alone: never offered to a task or a program.
+        let dictation = phrase ? await VoiceDictation.offer() : nil
+        targets.dictation = dictation != nil
+        targets.screen = screenSummary(dictation: dictation)
         guard let (context, model) = voiceWorkspace else { return targets }
         if case .session(let id) = selection { targets.current = id }
         var tools: [WorkspaceTool] = []
@@ -44,7 +48,7 @@ extension AppViewModel: VoiceHosting {
             try await run(command, on: AppControl.voice, unattended: unattended)
             return nil
         } catch {
-            voiceLog.error("voice: \(String(describing: command), privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+            voiceLog.error("voice: \(command.logged, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
             return error.localizedDescription
         }
     }
@@ -66,6 +70,15 @@ extension AppViewModel: VoiceHosting {
         if case .say(let text) = command {
             await FakeCursor.shared.say(FakeCursor.shared.ownArrow ? String(localized: "Task: \(text)") : text)
             return
+        }
+        // Written where the person is typing, at once: no pointer goes anywhere, and nothing comes forward.
+        // Never into a terminal while an agent waits, or may wait, for a permission answer: a stray
+        // "yes" from the room would answer it.
+        if case .dictate(let text) = command {
+            return try await VoiceDictation.dictate(text) { [terminals] target in
+                guard case .terminal = target, terminals.values.contains(where: { $0.agentTurns.mayBeAsking }) else { return nil }
+                return String(localized: "An agent waits for a permission answer: nothing was dictated.")
+            }
         }
         // The AI's pointer goes first to what is about to be clicked or typed into.
         // This copy of the app comes forward first, so what it acts on is its own window, on top,
@@ -96,9 +109,11 @@ extension AppViewModel: VoiceHosting {
             model.selectTab(tab)
         case .command(let command): try shell(command)
         case .press(let id): try await control.press(id)
-        case .type(let text, let id, let submit): try await control.type(text, into: id, submit: submit)
+        case .type(let text, let id, let submit):
+            try await control.type(text, into: id, submit: submit)
+            VoiceDictation.forget()
         case .menu(let id, let item): try await control.choose(item, inMenuOf: id, pointer: FakeCursor.shared)
-        case .say: break
+        case .say, .dictate: break
         case .tool(let tool):
             guard let (context, model) = voiceWorkspace else { throw refuse(String(localized: "No session is on screen.")) }
             // Its tab when it has one; else opened as the blank tab's row for it would.
@@ -123,6 +138,8 @@ extension AppViewModel: VoiceHosting {
     /// Delete) is pressed only on their next phrase, so a request misheard from the room, or one the
     /// screen's text led on, stops at the question.
     func refuseUnseen(_ command: VoiceCommand, on control: AppControl) throws {
+        // Dictation is the phrase's first step's: a later one acts on what no one said to be written.
+        if case .dictate = command { throw BackendError.operation(String(localized: "Only a phrase's first step is dictated.")) }
         guard case .press(let id) = command, let element = control.element(id), control.inDialog(id),
               AppControl.needsPerson(element.label) else { return }
         throw BackendError.operation(String(localized: "Say “yes” to press “\(element.label)”."))
@@ -146,6 +163,8 @@ extension AppViewModel: VoiceHosting {
             if let id, control.inDialog(id) {
                 throw BackendError.operation(String(localized: "Only you can answer a dialog."))
             }
+        case .dictate:
+            throw BackendError.operation(String(localized: "Only a spoken phrase is dictated."))
         case .menu(_, let item):
             // A row's menu renames, removes, forks and reattaches: the person's, as Run and Close are.
             throw BackendError.operation(item.isEmpty ? String(localized: "Only you can open a right-click menu.")
@@ -182,7 +201,7 @@ extension AppViewModel: VoiceHosting {
     }
 
     /// What the person sees now, for the model to read "this", "here" and an unnamed field by.
-    private func screenSummary() -> String {
+    private func screenSummary(dictation: VoiceDictation.Target? = nil) -> String {
         var lines: [String] = []
         let front = NSApp.keyWindow ?? NSApp.mainWindow
         if let front, front != AppControl.windows().first { lines.append("Window in front: \(front.title.isEmpty ? "a panel" : front.title)") }
@@ -203,6 +222,7 @@ extension AppViewModel: VoiceHosting {
             else { lines.append("Its pane shows no tab") }
         }
         lines.append("Keyboard focus: \(Self.focusName(front?.firstResponder))")
+        if let dictation { lines.append("The keyboard focus takes dictation: \(dictation.name), at its caret") }
         // What is selected is often what "this" means (Skydive tells its model the same).
         if let editor = front?.firstResponder as? NSTextView, editor.selectedRange().length > 0,
            let selected = editor.attributedSubstring(forProposedRange: editor.selectedRange(), actualRange: nil)?.string {
@@ -254,10 +274,13 @@ extension AppViewModel: VoiceHosting {
         // The menu itself shows what is chosen.
         case .menu(let id, _): name(id).map { String(localized: "Right-click “\($0)”") } ?? String(localized: "Right-click")
         case .say(let text): text
+        case .dictate(let text): text
         }
     }
 
     func voiceConversation(_ agent: VoiceAgent?, model: String?) async throws {
+        // A phrase begun at a terminal whose dictation would be refused is a command's, held to its length.
+        VoiceDictation.refusesTerminal = { [weak self] in self?.terminals.values.contains { $0.agentTurns.mayBeAsking } ?? false }
         // Left on at launch, voice control starts before the backend does: it waits for it a while.
         if agent != nil {
             // The first phrase's look then finds everything SwiftUI shows.
