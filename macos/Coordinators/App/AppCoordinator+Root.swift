@@ -7,6 +7,10 @@ import Foundation
     func canPerform(_ command: ShellCommand) -> Bool
     func reconnect() async
     func togglePin(_ id: String)
+    /// Puts a project under Archived, or takes it back to Projects.
+    func toggleArchive(_ id: String)
+    /// Opens or closes the Archived heading.
+    func toggleArchivedShown()
     func openTerminal()
     func moveProject(_ id: String, before: String?)
     func moveSession(_ id: String, before: String?)
@@ -33,6 +37,8 @@ import Foundation
 
 extension RootCoordinating {
     func remoteTerminal(peer: String, session: String) -> RemoteTerminalModel? { nil }
+    func toggleArchive(_ id: String) {}
+    func toggleArchivedShown() {}
     func moveProject(_ id: String, before: String?) {}
     func moveSession(_ id: String, before: String?) {}
     func movePinned(_ id: String, before: String?) {}
@@ -77,6 +83,8 @@ extension AppCoordinator {
         case .select(let destination): discardQueuedDeepLink(); navigate(to: destination)
         case .command(let command): rootRuntime?.performRootCommand(command)
         case .togglePin(let id): rootRuntime?.togglePin(id)
+        case .toggleArchive(let id): rootRuntime?.toggleArchive(id)
+        case .toggleArchivedShown: rootRuntime?.toggleArchivedShown()
         case .moveProject(let id, let before): rootRuntime?.moveProject(id, before: before)
         case .moveSession(let id, let before): rootRuntime?.moveSession(id, before: before)
         case .movePinned(let id, let before): rootRuntime?.movePinned(id, before: before)

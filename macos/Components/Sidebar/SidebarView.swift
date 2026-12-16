@@ -30,6 +30,7 @@ struct SidebarView: View {
             CocoaSidebar(entries: Array(entries.dropFirst(top.count)), selection: viewModel.sidebarSelection,
                          pinnedIDs: viewModel.pinnedIDs, forkableIDs: viewModel.forkableIDs, sessionShortcuts: viewModel.sessionShortcuts,
                          onSelect: viewModel.select, onTogglePin: viewModel.togglePin,
+                         onToggleArchive: viewModel.toggleArchive, onToggleArchivedShown: viewModel.toggleArchivedShown,
                          onNewTask: viewModel.newTask(in:),
                          onNewRemoteTask: viewModel.newRemoteTask,
                          onMoveProject: viewModel.moveProject, onMoveSession: viewModel.moveSession, onMovePinned: viewModel.movePinned,

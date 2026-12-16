@@ -18,6 +18,10 @@ struct CocoaSidebar: NSViewRepresentable {
     var sessionShortcuts: [String: String] = [:]
     let onSelect: (SidebarDestination) -> Void
     let onTogglePin: (String) -> Void
+    /// A project's Archive or Unarchive.
+    var onToggleArchive: (String) -> Void = { _ in }
+    /// The Archived heading clicked: its projects shown or hidden.
+    var onToggleArchivedShown: () -> Void = {}
     /// A project row's hover New Task, at the trailing edge.
     var onNewTask: (String) -> Void = { _ in }
     var onNewRemoteTask: (String, RemoteNewTask) -> Void = { _, _ in }
@@ -263,7 +267,8 @@ struct CocoaSidebar: NSViewRepresentable {
         private enum Drag: Equatable { case project, session, pinned }
         private func drag(for node: Node) -> Drag? {
             switch node.entry.destination {
-            case .project(let id): return node.entry.id == "pin:\(id)" ? .pinned : .project
+            // An archived folder stays where Archived lists it; its sessions still move within it.
+            case .project(let id): return node.entry.archived ? nil : node.entry.id == "pin:\(id)" ? .pinned : .project
             case .session(let id):
                 // A pinned session moves within Pinned, a project's row within its project; an orphan stays put.
                 if node.entry.id == "pin:\(id)" { return .pinned }
@@ -400,6 +405,7 @@ struct CocoaSidebar: NSViewRepresentable {
             cell.onNewTask = { [weak self] id in self?.parent.onNewTask(id) }
             cell.onProjectSettings = { [weak self] id in self?.parent.onSelect(.project(id)) }
             cell.onToggleExpanded = { [weak self, weak node] in if let node { self?.reselected(node) } }
+            cell.onToggleDisclosure = { [weak self] in self?.parent.onToggleArchivedShown() }
             cell.configure(node.entry, nested: nested,
                            shortcut: holdingCommand ? node.entry.sessionID.flatMap { parent.sessionShortcuts[$0] } : nil)
             cell.setExpanded(node.children.isEmpty ? nil : outline.isItemExpanded(node))
@@ -432,6 +438,7 @@ struct CocoaSidebar: NSViewRepresentable {
         // A click on a folder collapses / expands its sessions — the web sidebar's projectClick;
         // there is no disclosure caret.
         func reselected(_ node: Node) {
+            if node.entry.disclosure != nil { parent.onToggleArchivedShown(); return }
             guard let outline, node.entry.projectID != nil, !node.children.isEmpty else { return }
             if outline.isItemExpanded(node) { outline.animator().collapseItem(node) }
             else { outline.animator().expandItem(node) }
@@ -487,7 +494,9 @@ struct CocoaSidebar: NSViewRepresentable {
             if case .project(let id) = destination {
                 add("Project Settings", action: #selector(projectSettings(_:)))
                 add("New Task", action: #selector(newTask(_:)))
-                add(parent.pinnedIDs.contains(id) ? "Unpin" : "Pin", action: #selector(togglePin(_:)))
+                // An archived project is put away: unarchived first, then it may be pinned.
+                if !node.entry.archived { add(parent.pinnedIDs.contains(id) ? "Unpin" : "Pin", action: #selector(togglePin(_:))) }
+                add(node.entry.archived ? "Unarchive" : "Archive", action: #selector(toggleArchive(_:)))
                 menu.addItem(.separator())
             }
             if node.entry.detail.hasPrefix("/") {
@@ -566,6 +575,10 @@ struct CocoaSidebar: NSViewRepresentable {
             else { answer(alert.runModal()) }
         }
 
+        @objc private func toggleArchive(_ sender: NSMenuItem) {
+            guard let node = sender.representedObject as? Node, let id = node.entry.projectID else { return }
+            parent.onToggleArchive(id)
+        }
         @objc private func togglePin(_ sender: NSMenuItem) {
             guard let node = sender.representedObject as? Node, let id = node.entry.pinKey else { return }
             parent.onTogglePin(id)
@@ -1019,6 +1032,8 @@ enum SidebarMetrics {
     var onProjectSettings: (String) -> Void = { _ in }
     /// Opens or closes the folder, as a click on it does.
     var onToggleExpanded: () -> Void = {}
+    /// Opens or closes a heading that shows rows under it (Archived), as a click on it does.
+    var onToggleDisclosure: () -> Void = {}
     var hovered = false { didSet { if oldValue != hovered { applyState() } } }
     /// Told by its row, and read off a row it is put into.
     var selected = false { didSet { if oldValue != selected { applyState() } } }
@@ -1129,6 +1144,15 @@ enum SidebarMetrics {
         switch entry.role {
         case .label:
             icon.isHidden = true
+            // Archived says how many projects it holds, and whether it is open, at its trailing edge.
+            if let open = entry.disclosure {
+                icon.isHidden = false
+                icon.image = NSImage(systemSymbolName: open ? "chevron.down" : "chevron.right", accessibilityDescription: nil)?
+                    .withSymbolConfiguration(.init(pointSize: 10, weight: .semibold))
+                // "Archived, 3": the count alone, which needs no plural.
+                setAccessibilityLabel("\(entry.title), \(entry.detail)")
+                toolTip = open ? String(localized: "Hide archived projects") : String(localized: "Show archived projects")
+            }
         case .chat(let status):
             // Its bubble stands where a project's folder does, at a folder's size, and gives way to
             // the dot while the agent works or waits on the person.
@@ -1191,7 +1215,8 @@ enum SidebarMetrics {
         // included, is the sidebar's icon grey (`SidebarPalette.icon`), and its title's colour when the row is selected.
         title.textColor = entry.isHeading ? SidebarPalette.accessory : stopped ? .tertiaryLabelColor : .labelColor
         let iconColor = selected ? title.textColor : SidebarPalette.icon
-        icon.contentTintColor = iconColor
+        // Archived's chevron is in its heading's grey.
+        icon.contentTintColor = entry.disclosure != nil ? SidebarPalette.accessory : iconColor
         forkMark.contentTintColor = iconColor
         switch entry.role {
         // A folder's Settings and New Task show under the pointer: this Mac's folders only, a paired
@@ -1211,9 +1236,10 @@ enum SidebarMetrics {
         default: accessory.isHidden = true; dot.isHidden = true
         }
         if case .project = entry.role {} else { settings.isHidden = true }
-        // A closed folder says how many sessions it holds, and gives way to its buttons under the pointer.
-        count.isHidden = expanded != false || !accessory.isHidden
-        count.stringValue = "\(entry.children.count)"
+        // A closed folder says how many sessions it holds, and gives way to its buttons under the pointer;
+        // the Archived heading always says how many projects it holds.
+        count.isHidden = entry.disclosure == nil ? expanded != false || !accessory.isHidden : false
+        count.stringValue = entry.disclosure == nil ? "\(entry.children.count)" : entry.detail
         // VoiceOver hears the count whenever the folder is closed, under the pointer or not.
         if case .project = entry.role {
             setAccessibilityLabel(expanded == false ? String(localized: "\(entry.title), \(entry.children.count) sessions") : entry.title)
@@ -1239,6 +1265,11 @@ enum SidebarMetrics {
         if isProject { icon.image = SidebarIcons.rowSymbol(expanded == true && entry.symbol == ProjectDraft.defaultIcon ? "folderOpen" : entry.symbol) }
         // The hover buttons are hidden from VoiceOver with the pointer elsewhere, so the row offers them itself.
         var actions: [NSAccessibilityCustomAction] = []
+        if let open = entry.disclosure {
+            actions.append(.init(name: open ? String(localized: "Collapse") : String(localized: "Expand")) { [weak self] in
+                self?.onToggleDisclosure(); return true
+            })
+        }
         if isProject {
             if let expanded {
                 actions.append(.init(name: expanded ? String(localized: "Collapse") : String(localized: "Expand")) { [weak self] in
@@ -1272,8 +1303,21 @@ enum SidebarMetrics {
         switch entry.role {
         case .label:
             title.sizeToFit()
-            let titleHeight = title.frame.height
-            title.frame = NSRect(x: 0, y: ((height - titleHeight) / 2).rounded(), width: max(0, right), height: titleHeight)
+            let titleHeight = title.frame.height, titleY = ((height - titleHeight) / 2).rounded()
+            guard entry.disclosure != nil else {
+                title.frame = NSRect(x: 0, y: titleY, width: max(0, right), height: titleHeight)
+                return
+            }
+            // Archived: its count at the trailing edge, and its chevron just after its name, as the
+            // system's own disclosure follows a section's title.
+            count.sizeToFit()
+            let countSize = count.frame.size
+            count.frame = NSRect(x: max(0, right - countSize.width), y: ((height - countSize.height) / 2).rounded(),
+                                 width: countSize.width, height: countSize.height)
+            let chevron: CGFloat = 12
+            let titleWidth = min(title.frame.width, max(0, count.frame.minX - SidebarMetrics.gap - chevron - 4))
+            title.frame = NSRect(x: 0, y: titleY, width: titleWidth, height: titleHeight)
+            icon.frame = NSRect(x: titleWidth + 4, y: ((height - chevron) / 2).rounded(), width: chevron, height: chevron)
             return
         case .nav, .project, .session, .chat:
             break
@@ -1469,7 +1513,7 @@ enum SidebarMetrics {
         let row = row(at: convert(event.locationInWindow, from: nil))
         let pressed = row >= 0 ? item(atRow: row) as? CocoaSidebar.Node : nil
         // A folder never takes the selection, so every click on one is a toggle.
-        let reselected = row == selectedRow || pressed?.entry.projectID != nil ? pressed : nil
+        let reselected = row == selectedRow || pressed?.entry.projectID != nil || pressed?.entry.disclosure != nil ? pressed : nil
         super.mouseDown(with: event)
         // `super` returns once the mouse is up, which may be the end of a drag: that is a
         // reorder (or an abandoned one), not a click, and must not collapse the folder.

@@ -36,13 +36,31 @@ struct SidebarOrder: Equatable {
     /// The projects pinned to the Pinned section. A session's pin is the backend's; a project's
     /// is how this window is arranged, like the order.
     var pinnedProjects: Set<String> = []
+    /// The projects put away under Archived, out of Projects and Pinned until unarchived. Like a
+    /// project's pin, it is how this window is arranged; the backend is not told.
+    var archivedProjects: Set<String> = []
+    /// Whether the Archived heading is open, listing its projects.
+    var showsArchived = false
 
     /// The Pinned order after `id` was pinned or unpinned, given the ids Pinned showed before. A
     /// project's pin is this order's too, so `project` also adds it to or takes it from `pinnedProjects`.
     func pinning(_ id: String, pinned isPinned: Bool, shown: [String], project: Bool = false) -> Self {
         var next = self
         next.pinned = shown.filter { $0 != id } + (isPinned ? [id] : [])
-        if project { if isPinned { next.pinnedProjects.insert(id) } else { next.pinnedProjects.remove(id) } }
+        if project { if isPinned { next.pinnedProjects.insert(id); next.archivedProjects.remove(id) } else { next.pinnedProjects.remove(id) } }
+        return next
+    }
+
+    /// After project `id` was archived or unarchived. Archiving unpins it, so it leaves Pinned too.
+    func archiving(_ id: String, archived: Bool) -> Self {
+        var next = self
+        if archived {
+            next.archivedProjects.insert(id)
+            next.pinnedProjects.remove(id)
+            next.pinned.removeAll { $0 == id }
+        } else {
+            next.archivedProjects.remove(id)
+        }
         return next
     }
 
@@ -50,6 +68,7 @@ struct SidebarOrder: Equatable {
     func removing(project id: String) -> Self {
         var next = self
         next.pinnedProjects.remove(id)
+        next.archivedProjects.remove(id)
         next.pinned.removeAll { $0 == id }
         next.projects.removeAll { $0 == id }
         return next
@@ -75,12 +94,16 @@ struct SidebarOrder: Equatable {
         .init(projects: preferences.stringArray(forKey: "sidebar.projectOrder") ?? [],
               sessions: preferences.stringArray(forKey: "sidebar.sessionOrder") ?? [],
               pinned: preferences.stringArray(forKey: "sidebar.pinnedOrder") ?? [],
-              pinnedProjects: Set(preferences.stringArray(forKey: "sidebar.pinnedProjects") ?? []))
+              pinnedProjects: Set(preferences.stringArray(forKey: "sidebar.pinnedProjects") ?? []),
+              archivedProjects: Set(preferences.stringArray(forKey: "sidebar.archivedProjects") ?? []),
+              showsArchived: preferences.bool(forKey: "sidebar.showsArchived"))
     }
     func save(_ order: SidebarOrder) {
         preferences.set(order.projects, forKey: "sidebar.projectOrder")
         preferences.set(order.sessions, forKey: "sidebar.sessionOrder")
         preferences.set(order.pinned, forKey: "sidebar.pinnedOrder")
         preferences.set(order.pinnedProjects.sorted(), forKey: "sidebar.pinnedProjects")
+        preferences.set(order.archivedProjects.sorted(), forKey: "sidebar.archivedProjects")
+        preferences.set(order.showsArchived, forKey: "sidebar.showsArchived")
     }
 }

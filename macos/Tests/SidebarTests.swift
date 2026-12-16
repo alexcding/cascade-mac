@@ -1122,3 +1122,82 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
     arrow(126, in: restOutline)
     #expect(window.firstResponder === fixedOutline && fixedOutline.selectedRow == 2, "up past the list's first row")
 }
+
+@Test func archivedProjectsWaitClosedUnderTheirHeadingLastOfAll() {
+    let projects = [sidebarProject, Project(id: "p2", name: "Second", repo: "o/s", color: nil, workspace: "/tmp")]
+    let sessions = [workspaceSession("a", created: "2026-01")]
+    let chat = ChatThreadShell(id: "c1", projectId: ChatProject.standalone, title: "Chat", workingDirectory: "/tmp")
+    let closed = SidebarEntry.make(projects: projects, sessions: sessions, order: .init(archivedProjects: ["p1"]), chats: [chat])
+    // Out of Projects, after the chats, closed: the heading alone, saying how many it holds.
+    #expect(closed.map(\.id) == ["new-session", "overview", "automation", "label:projects", "project:p2",
+                                 SidebarEntry.chatsID, "chat:c1", SidebarEntry.archivedID])
+    let heading = closed.last
+    #expect(heading?.disclosure == false && heading?.detail == "1" && heading?.isHeading == true)
+    // Open, each folder follows with its sessions.
+    let open = SidebarEntry.make(projects: projects, sessions: sessions, order: .init(archivedProjects: ["p1"], showsArchived: true))
+    #expect(open.suffix(2).map(\.id) == [SidebarEntry.archivedID, "archived:p1"])
+    #expect(open.last?.children.map(\.id) == ["session:a"] && open.last?.archived == true)
+    // With nothing archived there is no heading; an archived pin is no pin.
+    #expect(!SidebarEntry.make(projects: projects, sessions: []).map(\.id).contains(SidebarEntry.archivedID))
+    let both = SidebarEntry.make(projects: projects, sessions: [], order: .init(pinnedProjects: ["p1"], archivedProjects: ["p1"]))
+    #expect(!both.map(\.id).contains("pin:p1"))
+}
+
+@Test func archivingUnpinsAndPinningOrDeletingUnarchives() {
+    let pinned = SidebarOrder(projects: ["p1"]).pinning("p1", pinned: true, shown: [], project: true)
+    let archived = pinned.archiving("p1", archived: true)
+    #expect(archived.archivedProjects == ["p1"] && archived.pinnedProjects.isEmpty && archived.pinned.isEmpty)
+    #expect(archived.archiving("p1", archived: false).archivedProjects.isEmpty)
+    #expect(archived.pinning("p1", pinned: true, shown: [], project: true).archivedProjects.isEmpty)
+    #expect(archived.removing(project: "p1").archivedProjects.isEmpty)
+}
+
+@MainActor @Test func anArchivedFolderOffersUnarchiveNotPinAndStaysPut() throws {
+    _ = NSApplication.shared
+    let suite = "cascade-sidebar-test-\(UUID().uuidString)"
+    let preferences = try #require(UserDefaults(suiteName: suite))
+    defer { preferences.removePersistentDomain(forName: suite) }
+    let projects = [sidebarProject, Project(id: "p2", name: "Second", repo: "o/s", color: nil, workspace: "/tmp")]
+    var archives: [String] = [], shown = 0
+    var value = CocoaSidebar(entries: SidebarEntry.make(projects: projects, sessions: [],
+                                                        order: .init(archivedProjects: ["p1"], showsArchived: true)),
+                             selection: .overview, pinnedIDs: [], onSelect: { _ in }, onTogglePin: { _ in })
+    value.onToggleArchive = { archives.append($0) }
+    value.onToggleArchivedShown = { shown += 1 }
+    let coordinator = CocoaSidebar.Coordinator(parent: value, preferences: preferences)
+    let outline = NSOutlineView(frame: NSRect(x: 0, y: 0, width: 260, height: 600))
+    let column = NSTableColumn(identifier: .init("name"))
+    outline.addTableColumn(column); outline.outlineTableColumn = column
+    outline.dataSource = coordinator; outline.delegate = coordinator
+    coordinator.outline = outline
+    coordinator.update(value)
+    func node(_ id: String) throws -> CocoaSidebar.Node {
+        try #require((0..<outline.numberOfRows).compactMap { outline.item(atRow: $0) as? CocoaSidebar.Node }.first { $0.entry.id == id })
+    }
+    func press(_ title: String, on id: String) throws {
+        let menu = try #require(coordinator.menu(for: try node(id)))
+        let item = try #require(menu.items.first { $0.title == title })
+        _ = (item.target as AnyObject?)?.perform(item.action, with: item)
+    }
+    let titles = try #require(coordinator.menu(for: try node("archived:p1"))).items.map(\.title)
+    #expect(titles.contains("Unarchive") && !titles.contains("Pin") && !titles.contains("Archive"))
+    try press("Unarchive", on: "archived:p1")
+    try press("Archive", on: "project:p2")
+    #expect(archives == ["p1", "p2"])
+    let archived = try node("archived:p1"), kept = try node("project:p2")
+    #expect(!coordinator.canDrag(archived) && coordinator.canDrag(kept))
+    coordinator.reselected(try node(SidebarEntry.archivedID))
+    #expect(shown == 1)
+}
+
+@MainActor @Test func aSelectionInAClosedArchivedProjectStillCountsAsListed() {
+    let projects = [sidebarProject]
+    let sessions = [workspaceSession("a", created: "2026-01")]
+    // Archived and closed, neither row is drawn, but both are still there to show.
+    #expect(AppViewModel.inventoryLists(.project("p1"), projects: projects, sessions: sessions))
+    #expect(AppViewModel.inventoryLists(.session("a"), projects: projects, sessions: sessions))
+    #expect(!AppViewModel.inventoryLists(.session("gone"), projects: projects, sessions: sessions))
+    #expect(!AppViewModel.inventoryLists(.project("gone"), projects: projects, sessions: sessions))
+    #expect(AppViewModel.inventoryLists(.automation, projects: [], sessions: []))
+    #expect(SidebarEntry.make(projects: projects, sessions: sessions, order: .init(archivedProjects: ["p1"])).last?.hoverable == true)
+}

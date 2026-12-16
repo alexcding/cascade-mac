@@ -94,8 +94,8 @@ struct SidebarEntry: Equatable {
     var isHeading: Bool {
         switch role { case .label: true; default: false }
     }
-    /// A row with a destination: headings don't react to the pointer.
-    var hoverable: Bool { destination != nil }
+    /// A row with a destination, or a heading that opens (Archived): other headings don't react to the pointer.
+    var hoverable: Bool { destination != nil || disclosure != nil }
     enum Role: Equatable {
         case nav                                  // Dashboard
         case label                                // "Pinned" and "Projects" headings
@@ -116,6 +116,9 @@ struct SidebarEntry: Equatable {
     var forked = false
     /// Secondary text after the title: a chat's project, or its folder when it has none.
     var subtitle = ""
+    /// A heading that opens and closes what is under it (Archived): whether it is open. Nil for
+    /// every other row.
+    var disclosure: Bool?
 
     /// Every destination this entry can take the selection to: a row is its own destination.
     var destinations: [SidebarDestination] { destination.map { [$0] } ?? [] }
@@ -129,10 +132,13 @@ struct SidebarEntry: Equatable {
     /// What Pin and Unpin name the row by: this Mac's session or project, or a paired Mac's row.
     var pinKey: String? { sessionID ?? projectID ?? remoteKey }
     var chatID: String? { if case .chat(let id) = destination { id } else { nil } }
+    /// An archived project's folder, listed under Archived.
+    var archived: Bool { id.hasPrefix("archived:") }
 
     /// Dashboard, Pinned sessions and projects, then the Projects heading with each folder's unpinned sessions
-    /// nested under it, then unpinned sessions whose project is gone (unlabeled). Headings are
-    /// flat rows, not collapsible groups — only a project folder collapses.
+    /// nested under it, then unpinned sessions whose project is gone. Headings are flat rows, not
+    /// collapsible groups: a project folder collapses, and the Archived heading, last of all, shows
+    /// or hides the archived folders after it.
     ///
     /// The chats close this Mac's part under a Chats heading, every one of them, a project's or not,
     /// newest first (as `chats` comes), each by its title alone. The heading is there only while
@@ -188,8 +194,9 @@ struct SidebarEntry: Equatable {
                 }
             }
         }
-        // With every project pinned, Projects has nothing under it and its heading goes too.
-        let unpinned = projects.filter { !order.pinnedProjects.contains($0.id) }
+        // With every project pinned or archived, Projects has nothing under it and its heading goes too.
+        let archived = projects.filter { order.archivedProjects.contains($0.id) }
+        let unpinned = projects.filter { !order.pinnedProjects.contains($0.id) && !order.archivedProjects.contains($0.id) }
         if !unpinned.isEmpty || projects.isEmpty { result.append(label("label:projects", String(localized: "Projects"))) }
         result += unpinned.map { folder($0, id: "project:\($0.id)") }
         // Sessions whose project was deleted stay, under a heading of their own: listed bare after the
@@ -204,6 +211,16 @@ struct SidebarEntry: Equatable {
             result += chats.map(chatRow)
         }
         for section in remote { result += remoteSection(section) }
+        // Archived projects are put away for later, last of all, after the paired Macs: under a
+        // heading that opens and closes them, closed until opened. Their sessions stay theirs,
+        // listed in the folder while it shows.
+        if !archived.isEmpty {
+            var heading = label(archivedID, String(localized: "Archived"))
+            heading.disclosure = order.showsArchived
+            heading.detail = "\(archived.count)"
+            result.append(heading)
+            if order.showsArchived { result += archived.map { folder($0, id: "archived:\($0.id)") } }
+        }
         return result
     }
 
@@ -268,7 +285,8 @@ struct SidebarEntry: Equatable {
     /// come, then pinned projects as Projects lists them.
     static func pins(projects: [Project], sessions: [WorkspaceSession], order: SidebarOrder) -> [Pin] {
         let pins = displayOrder(sessions.filter(\.pinned), dragged: order.pinned).map(Pin.session)
-            + displayOrder(projects, dragged: order.projects).filter { order.pinnedProjects.contains($0.id) }.map(Pin.project)
+            + displayOrder(projects, dragged: order.projects)
+                .filter { order.pinnedProjects.contains($0.id) && !order.archivedProjects.contains($0.id) }.map(Pin.project)
         let rank = Dictionary(order.pinned.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
         return pins.enumerated().sorted { lhs, rhs in
             let l = rank[lhs.element.id] ?? Int.max, r = rank[rhs.element.id] ?? Int.max
@@ -278,6 +296,8 @@ struct SidebarEntry: Equatable {
 
     /// The Chats heading's id.
     static let chatsID = "label:chats"
+    /// The Archived heading's id.
+    static let archivedID = "label:archived"
 
     /// Projects as the sidebar lists them: dragged order first, then the backend's.
     static func displayOrder(_ projects: [Project], dragged: [String]) -> [Project] {

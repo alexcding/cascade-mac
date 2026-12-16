@@ -46,6 +46,8 @@ struct SessionNameUnavailable: LocalizedError {
 @MainActor @Observable final class RootViewModel {
     enum Action: Equatable {
         case select(SidebarDestination), command(ShellCommand), togglePin(String)
+        /// A project's Archive or Unarchive, and the Archived heading opened or closed.
+        case toggleArchive(String), toggleArchivedShown
         case moveProject(String, before: String?), moveSession(String, before: String?), movePinned(String, before: String?)
         case reconnect, openTerminal, removeSession(String), openGitClient(String)
         case renameSession(String, name: String), forkSession(String), focusSession(String)
@@ -111,6 +113,8 @@ struct SessionNameUnavailable: LocalizedError {
     func session(_ id: String) -> WorkspaceSession? { state.sessions.first { $0.id == id } }
     func select(_ destination: SidebarDestination) { onAction(.select(destination)) }
     func togglePin(_ id: String) { onAction(.togglePin(id)) }
+    func toggleArchive(_ id: String) { onAction(.toggleArchive(id)) }
+    func toggleArchivedShown() { onAction(.toggleArchivedShown) }
     /// A session row's right-click Remove Session: the confirmation sheet is the coordinator's.
     func removeSession(_ id: String) { onAction(.removeSession(id)) }
     /// A session row's right-click Rename Session, with the name typed into the prompt.

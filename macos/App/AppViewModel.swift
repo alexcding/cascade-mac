@@ -812,6 +812,16 @@ public final class AppViewModel {
         else { terminals["task:\(id)"]?.surface.requestFocus() }
     }
 
+    /// Whether `destination` is still there to show: a project or session the inventory lists, or
+    /// anything that is not sidebar-backed.
+    static func inventoryLists(_ destination: SidebarDestination, projects: [Project], sessions: [WorkspaceSession]) -> Bool {
+        switch destination {
+        case .project(let id): projects.contains { $0.id == id }
+        case .session(let id): sessions.contains { $0.id == id }
+        default: !destination.isSidebarBacked
+        }
+    }
+
     /// The sessions in sidebar order, which is what ⌘1–9, ⌘0 and ⌘[ ] count.
     var sidebarSessions: [String] { root?.entries.flatMap(\.descendants).compactMap(\.sessionID) ?? [] }
 
@@ -1844,6 +1854,16 @@ public final class AppViewModel {
         }
     }
 
+    /// Puts a project under the sidebar's Archived heading, out of Projects and Pinned, or takes it
+    /// back. The sidebar's own arrangement, kept by the app; the backend is not told.
+    func toggleArchive(_ id: String) {
+        guard projects.contains(where: { $0.id == id }) else { return }
+        sidebarOrder = sidebarOrder.archiving(id, archived: !sidebarOrder.archivedProjects.contains(id))
+    }
+
+    /// Opens or closes the Archived heading.
+    func toggleArchivedShown() { sidebarOrder.showsArchived.toggle() }
+
     /// Sidebar right-click Rename Session. Only the display name changes, so the worktree,
     /// branch, agent and build settings are untouched; an empty name shows the folder again.
     /// The row updates at once and goes back if the backend refuses.
@@ -2244,8 +2264,9 @@ public final class AppViewModel {
                     // Only sidebar-backed destinations can go stale: a project or session that
                     // the inventory no longer lists. Settings, Activity and Terminal are reached from
                     // the menu and have no sidebar row, so they must never be bounced to Dashboard.
-                    if selection.isSidebarBacked,
-                       !sidebarEntries.flatMap(\.descendants).contains(where: { $0.destinations.contains(selection) }) { select(.overview) }
+                    // Checked against the inventory, not the rows drawn: an archived project and its
+                    // sessions are still there while the Archived heading is closed.
+                    if !Self.inventoryLists(selection, projects: projects, sessions: sessions) { select(.overview) }
                     lastUpdate = Date()
                     // The pass is clean; what is left to say is the page tabs' store's notice, told
                     // once, after the pass so nothing here clears it: it has no screen of its own.
