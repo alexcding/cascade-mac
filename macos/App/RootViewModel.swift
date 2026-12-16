@@ -60,6 +60,8 @@ struct SessionNameUnavailable: LocalizedError {
     }
     let shell: ShellStore
     let viewer: ViewerStore
+    /// Voice control, for the footer's button; nil where there is none to switch.
+    var voice: VoiceControl?
     @ObservationIgnored private weak var service: (any RootServing)?
     @ObservationIgnored var onAction: (Action) -> Void = { _ in }
 

@@ -88,6 +88,7 @@ struct SettingsView: View {
             }
             LoginItemView(model: model.loginItem)
             MicrophoneAccessView(model: model.microphone)
+            VoiceSettingsSection()
             Section("Default agent") {
                 SettingsRow(title: String(localized: "New session agent")) {
                     Picker("Default session agent", selection: Binding(get: { shell.defaultAgent }, set: shell.setDefaultAgent)) {

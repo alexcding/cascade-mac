@@ -23,6 +23,12 @@ pub enum Event {
     JiraSync { id: String },
     /// The session records changed.
     Tasks,
+    /// A local program asks the app to look at or work its interface (`voice/control.rs`); the app
+    /// answers through `POST /api/control/result` with `key`. `op` is `look` or `do`, `args` the
+    /// actions of a `do`.
+    Control { key: String, op: String, args: Value },
+    /// Voice control's task changes from a turn whose actions were answered early (`voice/intent.rs`).
+    VoiceTasks { args: Value },
     /// A paired Mac asks this Mac's app to do something with a session (`remote::commands`); the
     /// app answers through `POST /api/remote/command-result` with `key`.
     RemoteCommand {

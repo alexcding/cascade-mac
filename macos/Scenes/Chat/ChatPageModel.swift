@@ -221,6 +221,7 @@ enum ChatPageOutput: Equatable {
         requests[id] = Task { [weak self] in
             let reply: JSONValue
             do {
+                try VoiceGuard.check(method, params)
                 let result = try await backend.call(method, params: params)
                 reply = ["ok": true, "result": result]
             } catch let error as ChatRPCError {

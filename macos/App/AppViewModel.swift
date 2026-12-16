@@ -9,6 +9,8 @@ public final class AppViewModel {
     @ObservationIgnored private let shellFactory: any ShellFeatureFactory
     @ObservationIgnored private let shellCoordinator: ShellCoordinator
     let viewer: ViewerStore
+    /// Voice control, switched by the button beside Settings.
+    let voice = VoiceControl()
     let coordinator: AppCoordinator
     private(set) var root: RootViewModel!
     @ObservationIgnored private let creationFactory: any CreationFlowFactory
@@ -138,7 +140,7 @@ public final class AppViewModel {
     private var removalLocks: [UUID: Set<String>] = [:]
     @ObservationIgnored private let backendRuntime: any BackendRuntimeServing
     @ObservationIgnored private let backendFactory: any BackendFeatureFactory
-    @ObservationIgnored private var api: APIClient?
+    @ObservationIgnored private(set) var api: APIClient?
     @ObservationIgnored private var shutdownTask: Task<Void, Never>?
     @ObservationIgnored private var relaunching: Task<Void, Never>?
     @ObservationIgnored private var startGeneration = UUID()
@@ -266,6 +268,8 @@ public final class AppViewModel {
         coordinator.chatRuntime = self
         chats.onLoad = { [weak self] in self?.chatsLoaded() }
         root = coordinator.makeRoot(factory: rootFactory, runtime: self, shell: shell, viewer: viewer)
+        voice.host = self
+        root.voice = voice
         coordinator.installNotifications(shell.notifications, runtime: self)
         scheduleSidebarLoad()
         followDashboardSessions()
@@ -757,7 +761,7 @@ public final class AppViewModel {
     }
 
     /// A session reached by its shortcut takes the keyboard to its agent, as one clicked in the sidebar does.
-    private func showSession(_ id: String) {
+    func showSession(_ id: String) {
         select(.session(id))
         focusSession(id)
     }
@@ -773,7 +777,7 @@ public final class AppViewModel {
     }
 
     /// The sessions in sidebar order, which is what ⌘1–9, ⌘0 and ⌘[ ] count.
-    private var sidebarSessions: [String] { root?.entries.flatMap(\.descendants).compactMap(\.sessionID) ?? [] }
+    var sidebarSessions: [String] { root?.entries.flatMap(\.descendants).compactMap(\.sessionID) ?? [] }
 
     public func perform(_ command: ShellCommand) {
         if [.overview, .terminal].contains(command) { coordinator.discardQueuedDeepLink() }
@@ -2396,6 +2400,7 @@ public final class AppViewModel {
         receiveChat(event)
         receiveRemote(event)
         receiveRemoteCommand(event)
+        receiveControl(event)
         if event.type == "automations" { automation?.receive(scope: event.scope) }
         if event.type == "automation-launch", let taskID = event.taskId, let prompt = event.prompt,
            let automationID = event.automationId, let key = event.key {

@@ -1,0 +1,108 @@
+#!/bin/bash
+# cascade-control — work Cascade's interface from a program or an agent, as a person does with the
+# mouse and keys. Installed by the app to ~/.cascade/bin; Cascade's terminals have it on their PATH.
+#
+#   cascade-control look                  what is on screen: sessions, tabs, tools, commands, and
+#                                         every element to click or type into (ids e1, e2, …)
+#   cascade-control look --json           the same, as JSON
+#   cascade-control press <element>       click a button, tab, checkbox or link; select a row
+#   cascade-control type <element|-> <text> [--enter]
+#                                         type into a field (- for whatever has the focus),
+#                                         replacing what it held; --enter presses Return after
+#   cascade-control session <id>          show a session            next-session, previous-session
+#   cascade-control tab <id>              show an open pane tab     next-tab, previous-tab
+#   cascade-control tool <name>           changes, simulator, files, live, terminal, chat
+#   cascade-control command <id>          a menu command that moves about or changes what is shown,
+#                                         e.g. newTab, nextSession, overview (never Run, Close, Clear)
+#   cascade-control open <url>            open a web page in the pane of the session on screen
+#   cascade-control log                   voice control's log, as its debug panel shows it
+#   cascade-control tree                  every node of the accessibility tree, to find what is missing
+#   cascade-control do '<json>'           several actions at once:
+#                                         [{"action":"press","target":"e3"},{"action":"type","text":"hi","submit":true}]
+#
+# Element ids hold until the next look: look again after anything that changes the screen.
+# Actions wait until the person has left mouse and keys alone two seconds, draw an arrow of their
+# own, and stop if the person takes over; nothing that approves, deletes, merges or pushes is pressed.
+set -euo pipefail
+
+port_file="${CASCADE_PORT_FILE:-${CASCADE_DATA_DIR:-$HOME/Library/Application Support/Cascade}/.server-port}"
+if [[ ! -r "$port_file" ]]; then
+  echo "cascade-control: Cascade is not running (no $port_file)" >&2
+  exit 2
+fi
+port="$(tr -dc '0-9' < "$port_file")"
+# This launch's key, beside the port: only a program of the person's can read it.
+token_file="$(dirname "$port_file")/.control-token"
+if [[ ! -r "$token_file" ]]; then
+  echo "cascade-control: no key from Cascade ($token_file): update Cascade or restart it" >&2
+  exit 2
+fi
+token="$(tr -dc '0-9a-f' < "$token_file")"
+
+# JSON is built and read with JavaScript for Automation, which every Mac has.
+action() { # action target text submit
+  osascript -l JavaScript -e 'function run(a) { return JSON.stringify([{action: a[0], target: a[1], text: a[2], submit: a[3] === "true"}]) }' -- "$1" "${2:-}" "${3:-}" "${4:-false}"
+}
+
+ask() { # op [actions-json]
+  local body
+  if [[ "$1" == look || "$1" == tree || "$1" == log ]]; then body="{\"op\":\"$1\"}"; else body="{\"op\":\"do\",\"actions\":$2}"; fi
+  local response status
+  # The key goes in through a config read from a pipe, never on the command line others can list.
+  response="$(curl -sS -m 120 -w $'\n%{http_code}' -K <(printf 'header = "X-Cascade-Control: %s"\n' "$token") \
+    -H 'Content-Type: application/json' --data-binary "$body" "http://127.0.0.1:$port/api/control")" || {
+    echo "cascade-control: Cascade did not answer on port $port" >&2; exit 2; }
+  status="${response##*$'\n'}"
+  response="${response%$'\n'*}"
+  if [[ "$status" != 2* ]]; then echo "cascade-control: $response" >&2; exit 1; fi
+  printf '%s\n' "$response"
+}
+
+done_or_fail() {
+  local answer="$1"
+  osascript -l JavaScript -e 'function run(a) { const r = JSON.parse(a[0]); return r.ok ? "ok" : "failed: " + (r.error || "unknown") }' -- "$answer" | {
+    read -r line; echo "$line"; [[ "$line" == ok ]]; }
+}
+
+readable() {
+  osascript -l JavaScript -e '
+function run(a) {
+  const r = JSON.parse(a[0]); const out = [];
+  const list = (title, items, f) => { out.push(title + ":"); if (!items.length) out.push("  (none)"); items.forEach(i => out.push("  " + f(i))); };
+  out.push("Session on screen: " + (r.current || "none"));
+  list("Sessions", r.sessions, s => s.id + "  " + s.name);
+  list("Tabs", r.tabs, t => t.id + "  " + t.name);
+  out.push("Tools: " + (r.tools.join(", ") || "(none)"));
+  list("Commands", r.commands, c => c.id + "  " + c.name);
+  list("Elements", r.elements, e => e.id + "  " + e.kind + " — " + (e.label || "(unnamed)") + (e.value ? " = " + e.value : "") + (e.near ? " (by \u201c" + e.near + "\u201d)" : "") + (e.window ? "  [" + e.window + "]" : "") + (e.at ? "  @ " + e.at : "") + (e.menu ? "\n      right-click: " + e.menu.join(" | ") : ""));
+  return out.join("\n");
+}' -- "$1"
+}
+
+command="${1:-}"; shift || true
+case "$command" in
+  look)
+    answer="$(ask look)"
+    if [[ "${1:-}" == --json ]]; then printf '%s\n' "$answer"; else readable "$answer"; fi ;;
+  log)
+    osascript -l JavaScript -e 'function run(a) { return JSON.parse(a[0]).log }' -- "$(ask log)" ;;
+  tree)
+    osascript -l JavaScript -e 'function run(a) { return JSON.parse(a[0]).tree }' -- "$(ask tree)" ;;
+  press) [[ $# -ge 1 ]] || { echo "usage: cascade-control press <element>" >&2; exit 64; }
+    done_or_fail "$(ask do "$(action press "$1")")" ;;
+  type) [[ $# -ge 2 ]] || { echo "usage: cascade-control type <element|-> <text> [--enter]" >&2; exit 64; }
+    target="$1"; [[ "$target" == - ]] && target=""
+    submit=false; [[ "${3:-}" == --enter ]] && submit=true
+    done_or_fail "$(ask do "$(action type "$target" "$2" "$submit")")" ;;
+  session|tab|tool|command) [[ $# -ge 1 ]] || { echo "usage: cascade-control $command <id>" >&2; exit 64; }
+    done_or_fail "$(ask do "$(action "$command" "$1")")" ;;
+  next-session|previous-session|next-tab|previous-tab)
+    done_or_fail "$(ask do "$(action "${command//-/_}")")" ;;
+  open) [[ $# -ge 1 ]] || { echo "usage: cascade-control open <url>" >&2; exit 64; }
+    actions="$(osascript -l JavaScript -e 'function run(a) { return JSON.stringify([{action: "command", target: "newTab"}, {action: "type", target: "", text: a[0], submit: true}]) }' -- "$1")"
+    done_or_fail "$(ask do "$actions")" ;;
+  do) [[ $# -ge 1 ]] || { echo "usage: cascade-control do '<json actions>'" >&2; exit 64; }
+    done_or_fail "$(ask do "$1")" ;;
+  ""|-h|--help|help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0" ;;
+  *) echo "cascade-control: unknown command '$command' (see cascade-control help)" >&2; exit 64 ;;
+esac

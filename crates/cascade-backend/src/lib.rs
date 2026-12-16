@@ -26,6 +26,7 @@ mod sessions;
 mod settings_file;
 mod tickets;
 mod usage;
+mod voice;
 mod warmup;
 mod worktrees;
 mod xcode;
@@ -68,6 +69,8 @@ pub struct AppState {
     pub device: Arc<device::service::Devices>,
     /// The subagents each terminal's agent has running, and the Stop held for them.
     pub subagents: Arc<integrations::Subagents>,
+    /// Voice control and `cascade-control` (`voice/`).
+    pub voice: Arc<voice::Voice>,
 }
 
 /// How many events the broadcast keeps for a subscriber that has not read them yet. A chat thread
@@ -80,6 +83,7 @@ impl AppState {
     pub fn new(db: Database, instance_id: Option<String>) -> Self {
         let (events, _) = broadcast::channel(EVENTS_CAPACITY);
         Self {
+            voice: Arc::new(voice::Voice::new(&db.data_dir)),
             db: Arc::new(db),
             events,
             instance_id,
@@ -298,6 +302,7 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/hooks/open-url", post(integrations::open_url))
         .route("/api/hooks/relaunch", post(integrations::relaunch))
         .route("/webhook/github", post(integrations::github_webhook))
+        .merge(voice::routes())
         .layer(no_store)
         .layer(DefaultBodyLimit::max(15 * 1024 * 1024))
         .layer(TraceLayer::new_for_http())

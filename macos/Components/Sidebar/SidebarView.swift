@@ -1,7 +1,8 @@
 import AppKit
 import SwiftUI
 
-// The chrome around the outline: a footer, below a divider, that is the Settings button. The activity capsule is in
+// The chrome around the outline: a footer, below a divider, that is the Settings button, with voice control's
+// switch at its end. The activity capsule is in
 // the toolbar after the sidebar's toggle, in its capsule, as a bell (`ActivityBell`). New Project is File → New Project
 // and New Task's project picker. The outline starts at the top of the column: New Task, Projects and
 // Automation in a list of their own that stays put, and everything after them in one that scrolls.
@@ -43,16 +44,18 @@ struct SidebarView: View {
                          onScrolled: { scrolled = $0 })
 
             Divider()
-            SettingsFooterButton(action: viewModel.openSettings)
+            HStack(spacing: 0) {
+                SettingsFooterButton(action: viewModel.openSettings)
+                if let voice = viewModel.voice { VoiceFooterButton(voice: voice) }
+            }
         }
     }
 }
 
-/// The footer, below its divider: the whole area is Settings, its gear and its name, lit under the
-/// pointer in the outline's hover colour.
+/// The footer, below its divider: the whole area is Settings, its gear and its name. No hover or
+/// focus effect, as the microphone beside it has none.
 private struct SettingsFooterButton: View {
     let action: () -> Void
-    @State private var hovered = false
 
     var body: some View {
         Button(action: action) {
@@ -63,14 +66,13 @@ private struct SettingsFooterButton: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 10)
                 .frame(height: 30)
-                // The whole area below the divider takes the click and lights, edge to edge and down
-                // to the window's foot.
+                // The whole area below the divider takes the click, edge to edge.
                 .padding(.horizontal, 10).padding(.vertical, 6)
                 .contentShape(Rectangle())
-                .background(hovered ? Color(nsColor: SidebarPalette.hover) : .clear, ignoresSafeAreaEdges: .bottom)
         }
         .buttonStyle(.plain)
-        .onHover { hovered = $0 }
+        .focusable(false)
+        .focusEffectDisabled()
         .help("Settings")
     }
 }

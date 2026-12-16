@@ -1,0 +1,261 @@
+import Foundation
+
+/// What a spoken phrase asks the app to do, as the model chose it from what was on offer.
+enum VoiceCommand: Equatable, Sendable {
+    case session(String), nextSession, previousSession
+    /// An open tab of the shown session's pane, by its id.
+    case tab(String)
+    /// A tool the pane can show, open or not.
+    case tool(WorkspaceTool)
+    case nextTab, previousTab
+    /// One of the app's own commands, the menus' and shortcuts'.
+    case command(ShellCommand)
+    /// Clicks an element of the last look (`AppControl`).
+    case press(String)
+    /// Types into an element of the last look, or into the focus when nil; Return after when `submit`.
+    case type(String, into: String?, submit: Bool)
+    /// Right-clicks an element and chooses an item of its menu (a session row's Rename…, Pin,
+    /// Remove…); with no item, opens the menu for the person.
+    case menu(String, item: String)
+    /// Shows it under the pointer; nothing is spoken.
+    case say(String)
+}
+
+/// The CLI that understands what is said: the person's own, signed in as they use it.
+enum VoiceAgent: String, CaseIterable, Identifiable, Sendable {
+    case claude, codex
+    var id: String { rawValue }
+    var title: String { self == .claude ? "Claude" : "Codex" }
+    /// The models offered by name, each with what it is for; any other can be typed. Empty is the
+    /// default: Claude's fastest, Codex's own configured one.
+    var models: [(id: String, title: String)] {
+        switch self {
+        case .claude: [("", String(localized: "Haiku (fastest, cheapest)")), ("sonnet", "Sonnet"), ("opus", "Opus")]
+        case .codex: [("", String(localized: "Codex's default")), ("gpt-6-luna", String(localized: "GPT-6 Luna (fast)"))]
+        }
+    }
+}
+
+/// What the app can be asked to do at the moment a phrase is heard.
+struct VoiceTargets: Equatable, Sendable {
+    struct Named: Equatable, Sendable, Encodable {
+        let id: String
+        let name: String
+    }
+    /// What the phrase before was heard as, when it broke off mid-request: this one finishes it.
+    var continues: String?
+    /// The sidebar's sessions, in its order.
+    var sessions: [Named] = []
+    /// The session on screen, if one is.
+    var current: String?
+    /// The shown pane's open pages and files; its tools are in `tools`.
+    var tabs: [Named] = []
+    /// The tools the shown pane can show.
+    var tools: [WorkspaceTool] = []
+    /// The app's commands that can run now.
+    var commands: [ShellCommand] = []
+    /// Everything on screen to click or type into.
+    var elements: [UIElement] = []
+    /// What the person sees now, in a few lines: the window in front, what the main window
+    /// shows, the pane's tab and what has the keyboard focus.
+    var screen: String = ""
+    /// The last few requests and what was done, oldest first.
+    var recent: [String] = []
+    /// The open tasks, as the model is told them.
+    var tasks: [Named] = []
+}
+
+/// What the model made of a phrase.
+struct VoiceIntent: Equatable, Sendable {
+    /// Said to the app, whether or not anything could be done.
+    var forApp: Bool
+    var commands: [VoiceCommand]
+    /// What the model took it to mean, or what was closest when nothing matched.
+    var understood: String
+    /// The words the model heard, when it was sent the recording.
+    var heard: String = ""
+    /// What the phrase cost; none when its actions were answered before the turn ended.
+    var usage: VoiceUsage?
+    /// The request needs another step on what these actions bring up.
+    var more = false
+    /// Tokens of turns that ended after their answer went out (an earlier phrase answered early, a
+    /// warm-up), told now so the count is whole.
+    var earlierUsage: VoiceUsage?
+    /// Tasks it opened, noted or closed.
+    var tasks: [VoiceTaskChange] = []
+    /// The phrase broke off mid-request: nothing is done, and the next phrase finishes it.
+    var unfinished = false
+    /// The plan's allowance as the last turn was told it.
+    var limits: VoiceLimits?
+}
+
+/// How much of the ChatGPT plan's allowance is used, as Codex tells it with each turn: the share of
+/// its window (a week) and when it starts again. Every use of Codex on the account counts, not only
+/// voice control's.
+struct VoiceLimits: Decodable, Equatable, Sendable {
+    /// Percent of the window's allowance used.
+    let used: Double
+    /// When it starts again, in Unix seconds.
+    var resets: Double?
+    /// The window's length, in minutes.
+    var window: Double?
+    var plan: String?
+
+    var resetDate: Date? { resets.map { Date(timeIntervalSince1970: $0) } }
+}
+
+/// A phrase's tokens, as the CLI reported them: all it read (the cached part included) and wrote.
+struct VoiceUsage: Codable, Equatable, Sendable {
+    var input = 0
+    var cached = 0
+    var output = 0
+}
+
+/// A phrase said to the app that nothing could be done for: what was heard, and what the model
+/// suggests instead.
+struct VoiceMiss: Equatable, Sendable {
+    let heard: String
+    let suggestion: String
+
+    /// What the pointer says: what was heard, then what to say instead.
+    var caption: String {
+        let heard = heard.isEmpty ? "" : "“\(heard)”"
+        return [heard, suggestion].filter { !$0.isEmpty }.joined(separator: " — ")
+    }
+}
+
+/// The voice routes' wire shapes, read and written here so the rest never sees them.
+enum VoiceWire {
+    struct Request: Encodable {
+        let cli: String
+        let model: String?
+        let heard: [String]
+        /// The phrase's recording, when it is sent instead of the words.
+        let audio: String?
+        /// A step after the first: what the steps before did.
+        var step: String? = nil
+        /// Codex's fast service tier (`VoiceControl.fast`).
+        var fast = false
+        let sessions: [VoiceTargets.Named]
+        let tabs: [VoiceTargets.Named]
+        let tools: [String]
+        let current: String?
+        let commands: [VoiceTargets.Named]
+        let elements: [VoiceTargets.Named]
+        /// The elements' right-click menus: ids that share one ("e3 e4"), and its items ("Rename… | Pin").
+        let menus: [VoiceTargets.Named]
+        let recent: [String]
+        var screen = ""
+        let tasks: [VoiceTargets.Named]
+        /// What woke the open tasks, when no one spoke.
+        var wake: String? = nil
+        /// Asked in the tasks' own conversation (`wake`'s turns).
+        var background = false
+        /// What the phrase before was heard as, when it broke off mid-request.
+        var continues: String? = nil
+    }
+    /// `POST /api/voice/start`'s body.
+    struct Start: Encodable {
+        let cli: String
+        let model: String
+        let fast: Bool
+        /// The tasks' own conversation, opened when the first task is.
+        var background = false
+    }
+    struct Reply: Decodable {
+        struct Action: Codable {
+            let action: String
+            /// Missing is empty: `cascade-control` need not send it for next_tab and the like.
+            var target: String = ""
+            enum CodingKeys: String, CodingKey { case action, target, text, submit }
+            init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                action = try container.decode(String.self, forKey: .action)
+                target = try container.decodeIfPresent(String.self, forKey: .target) ?? ""
+                text = try container.decodeIfPresent(String.self, forKey: .text)
+                submit = try container.decodeIfPresent(Bool.self, forKey: .submit)
+            }
+            let text: String?
+            let submit: Bool?
+        }
+        var heard: String? = nil
+        var usage: VoiceUsage? = nil
+        var earlier_usage: VoiceUsage? = nil
+        var more: Bool? = nil
+        var tasks: [VoiceTaskChange]? = nil
+        var unfinished: Bool? = nil
+        var limits: VoiceLimits? = nil
+        let for_app: Bool?
+        let actions: [Action]
+        let understood: String
+    }
+
+    /// The commands a phrase may run: all but the ones a voice should not reach for, or that the
+    /// session and tab actions already cover.
+    static func offered(_ command: ShellCommand) -> Bool {
+        switch command {
+        case .checkForUpdates, .tray, .session1, .session2, .session3, .session4, .session5, .session6, .session7,
+             .session8, .session9, .session10, .nextSession, .previousSession, .nextPage, .previousPage:
+            false
+        default: true
+        }
+    }
+
+    static func request(cli: VoiceAgent, model: String? = nil, heard: [String], audio: URL? = nil, targets: VoiceTargets) -> Request {
+        Request(cli: cli.rawValue, model: model, heard: heard, audio: audio?.path, sessions: targets.sessions, tabs: targets.tabs,
+                tools: targets.tools.map(\.rawValue), current: targets.current,
+                commands: targets.commands.map { .init(id: $0.rawValue, name: $0.title.replacingOccurrences(of: "…", with: "")) },
+                elements: targets.elements.map { .init(id: $0.id, name: describe($0)) }, menus: menus(targets.elements),
+                recent: targets.recent,
+                screen: targets.screen, tasks: targets.tasks, continues: targets.continues)
+    }
+
+    /// `button — Settings`, `text field — Address = github.com`, `row — payments (selected) [Settings]`.
+    static func describe(_ element: UIElement) -> String {
+        var text = "\(element.kind) — \(element.label.isEmpty ? "(unnamed)" : element.label)"
+        if let value = element.value { text += element.kind == "row" ? " (\(value))" : " = \(value)" }
+        if let near = element.near { text += " (by “\(near)”)" }
+        if let window = element.window { text += " [\(window)]" }
+        if let at = element.at { text += " @ \(at)" }
+        return text
+    }
+
+    /// The right-click menus, one line for the rows that share one: a list of sessions is one line.
+    static func menus(_ elements: [UIElement]) -> [VoiceTargets.Named] {
+        var groups: [(items: [String], ids: [String])] = []
+        for element in elements {
+            guard let items = element.menu, !items.isEmpty else { continue }
+            if let index = groups.firstIndex(where: { $0.items == items }) { groups[index].ids.append(element.id) }
+            else { groups.append((items, [element.id])) }
+        }
+        return groups.map { .init(id: $0.ids.joined(separator: " "), name: $0.items.joined(separator: " | ")) }
+    }
+
+    /// The reply as commands; an action that names nothing the app has is dropped.
+    static func intent(_ reply: Reply) -> VoiceIntent {
+        let commands: [VoiceCommand] = reply.actions.compactMap { action in
+            switch action.action {
+            case "session": .session(action.target)
+            case "next_session": .nextSession
+            case "previous_session": .previousSession
+            case "tab": .tab(action.target)
+            case "tool": WorkspaceTool(rawValue: action.target).map(VoiceCommand.tool)
+            case "next_tab": .nextTab
+            case "previous_tab": .previousTab
+            case "command": ShellCommand(rawValue: action.target).map(VoiceCommand.command)
+            case "press": action.target.isEmpty ? nil : .press(action.target)
+            case "type":
+                // No text is Return alone, which only `submit` makes an action.
+                (action.text ?? "").isEmpty && action.submit != true ? nil
+                    : .type(action.text ?? "", into: action.target.isEmpty ? nil : action.target, submit: action.submit ?? false)
+            case "menu": action.target.isEmpty ? nil : .menu(action.target, item: action.text ?? "")
+            case "say": (action.text ?? "").trimmingCharacters(in: .whitespaces).isEmpty ? nil : .say(action.text ?? "")
+            default: nil
+            }
+        }
+        return VoiceIntent(forApp: reply.for_app ?? !commands.isEmpty, commands: commands, understood: reply.understood,
+                           heard: reply.heard ?? "", usage: reply.usage, more: reply.more ?? false,
+                           earlierUsage: reply.earlier_usage, tasks: reply.tasks ?? [],
+                           unfinished: (reply.unfinished ?? false) && commands.isEmpty, limits: reply.limits)
+    }
+}

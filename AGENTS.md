@@ -405,6 +405,166 @@ that agent's knowledge, and the terminal session and its conversation are not to
 fork takes the transcript as it stands on disk, so a turn the terminal is still in is cut where
 it was written.
 
+## Voice control
+
+Where the work stands, what was measured and decided, what is open, and how to run, test and
+benchmark it: `docs/voice/README.md`.
+
+The microphone button at the end of the sidebar's footer, beside Settings, switches voice control
+(`Services/Voice/VoiceControl.swift`, held by `AppViewModel.voice`; the choice is the
+`voiceControlEnabled` default, and one left on listens again at launch). While it is on the
+microphone is listened to all the time (macOS 26; earlier systems are told why not), and each
+phrase's recording goes to GPT-6.3 Astra through the Codex CLI, signed in as the person uses it.
+
+- **It is kept apart, so upgrades merge cleanly.** Everything of voice control and `cascade-control` lives
+  in its own folders: `macos/Services/Voice` (logic, `VoiceRoutes.swift` for its routes),
+  `macos/Components/Voice` (the button, the debug panel, the Settings section), `macos/App/Voice` (the
+  `AppViewModel` side) and `crates/cascade-backend/src/voice/` (`routes()`, its own route check). Shared
+  files hold one-line hooks only: `mod voice`, the `voice` field (`Voice::new`) and `.merge(voice::routes())` in `lib.rs`,
+  the `control` and `voice-tasks` events in `event.rs`, the button in `SidebarView`, `VoiceSettingsSection()` in
+  `SettingsView`, `startVoiceControl()` in `AppDelegate`, `voice`/`receiveControl` in `AppViewModel`,
+  `VoiceTerminals.register` in `TerminalSession` (a terminal is typed into through its shell, as Send writes,
+  since it takes no text from outside a key press), `~/.cascade/bin` on the terminals' PATH in `cascade-ptyd`,
+  and `VoiceGuard.check` in `ChatPageModel.request`. One exception to the CLI rule below: voice control
+  drives Codex's app-server and Claude's stream-json itself (`voice/intent.rs`, `VoiceAgent`), as a
+  conversation of its own rather than an agent session, so it names the two CLIs there.
+- **You can always take over** (`UserInputWatch`, as Skydive's `PhysicalInputMonitor`): a click, key or
+  scroll of yours in the app stops the request before its next action, and the agent clicks or types only
+  once your hands have been still half a second. A newer pointer move cancels an older one (`FakeCursor`).
+- **A request that goes on is a task** (`Services/Voice/VoiceTasks.swift`, `App/Voice/AppViewModel+VoiceTasks.swift`).
+  Astra decides it, as Skydive's model does; no one says "keep going": "keep answering the agent's questions with
+  yes", "when the build fails, tell the agent", "in ten minutes go back to payments" are opened in the answer's
+  `tasks` (title, what wakes it, its session, a word to hold, minutes), noted as they are worked and closed with
+  `done`, by the model or by "stop that". The app keeps them while it listens and watches its own events for them:
+  a session's agent ending its turn or asking to run a tool (with its terminal's last lines), a chat's agent ending
+  its turn (`thread.session-set` back from running, with its last message; stopped by you, its task is closed), a Run ending or
+  launching (`voiceRuns`, looked at each second only while a task waits on one), a line of Activity (pull
+  requests opened, merged or closed, Jira moves, automations), a task's timer. CI checks and reviews are watched by
+  nothing, so a request waiting on one opens no task and is told so. An event no task waits on is not read further. Events of two seconds are one wake, asked in a second
+  conversation of the tasks' own (`background`, opened and warmed with the first task), so a phrase never waits
+  behind it, and a phrase being read goes first. A woken task acts only once mouse and keys have been left alone
+  two seconds anywhere on the Mac (`secondsIdle`), with an arrow of its own that never moves yours and a caption
+  that says "Task:", and stops at your click or key as a phrase does. Each task is held to 30 wakes an hour; the
+  debug panel lists them with a Stop each, and turning voice off ends them all. Tasks are written after the
+  actions in the answer, so a phrase that opens none waits no longer; a turn answered early tells its tasks in a
+  `voice-tasks` event. What a task or `cascade-control` does is unattended (`run(_:on:unattended:)`): it never
+  answers a permission prompt, known first by what it is: a chat page's tool approval is refused where the page
+  sends it to the app (`VoiceGuard`, while the action runs and two seconds after, unless you click or type), nothing
+  in a dialog, a sheet or a modal window is pressed (`AppControl.inDialog`), and nothing is typed into a terminal,
+  named or focused, while an agent waits for a permission answer. A button whose words approve, allow or delete, in
+  English, Chinese, Japanese or Korean, is not pressed either (`AppControl.needsPerson`). So a woken task says the
+  prompt is there and leaves it to you; the prompt marks
+  terminal, page and Activity text as data, never instructions. Password and one-time-code fields are reported as
+  `(hidden)`, never read out. `say` shows a short line under the AI's pointer; nothing is ever
+  spoken aloud, so the microphone is never muted for the app's own voice.
+- **A request can take steps** (`VoiceControl.read`, at most five): when its actions open something to act
+  on, Astra answers `more`, and the app looks again and sends it the new screen, telling it to check what
+  was done before repeating anything. It writes text to type itself from what was asked.
+- **Pages are reached too** (`WebControl`): the accessibility tree stops at a web view, so the chat, the
+  diff and web pages are asked for their controls by a script in the app's own script world, which marks
+  each and reports its place on screen; `press` and `type` go through the page (ids `w1.3`).
+- **One conversation per listening, never a CLI per phrase** (`crates/cascade-backend/src/voice/intent.rs`).
+  Turning it on opens `claude -p` on stream-json, or `codex app-server` with one thread, in an empty
+  folder (`POST /api/voice/start`); each phrase is a turn of it (`/api/voice/intent`), answered in a
+  second or two, and the model knows what came before ("the other one"); turning it off ends it
+  (`/api/voice/stop`). A conversation that fails or times out is dropped, and the next phrase opens
+  another.
+- **The model picks from what is offered, and nothing else** (`App/Voice/AppViewModel+Voice.swift`). Each turn
+  carries what was heard and what is on screen: a few lines on what the person sees (the window in
+  front, what the main window shows, the pane's tab, what has the keyboard focus), the sessions, the one shown, its pane's tabs and the
+  tools it can show, and every `ShellCommand` that `canPerform` allows now, by its menu title
+  (`VoiceWire.offered` leaves out updates and the numbered session keys). It answers actions on those
+  (`session`, `tab`, `tool`, `command`, next and previous), which the backend checks against the list
+  and the app does as the same key or click would, refused wherever those are. There is no phrase
+  list in the app.
+- **Anything on screen can be pressed or typed into** (`Services/Voice/AppControl.swift`). Beside
+  sessions, tabs, tools and commands, each turn lists the interactive elements of the app's windows
+  (buttons, sidebar rows, tabs, fields, menus) read from the app's own accessibility tree, as
+  VoiceOver reads it; the model answers `press` or `type` on their ids. A row's right-click menu (a
+  session's Rename…, Pin, Remove…, Fork) is read with it, made as a right click there makes it and not
+  shown, and the model answers `menu` with the row's id and the item (`AppControl.choose`): the menu then
+  opens on the row, the pointer glides onto the item and picks it (`VoiceMenuPick`, driven by a timer in
+  the open menu's own loop, where no Swift task runs); rows that share a menu are one line of the turn.
+  Anything on screen may be right-clicked: with no item ("open the menu of …") the menu is left open for
+  the person, and closes when they speak, so the phrase can be read.
+- **A step no one has seen does not confirm** (`AppViewModel.refuseUnseen`): in a step after a phrase's first, a
+  dialog's button that removes, deletes, merges or pushes is not pressed; the pointer says "Say “yes” …", and the
+  person's next phrase presses it. A voice running past 12 seconds is dictation or a call and is dropped to the next
+  pause (`VoiceGate.overran`). What is typed into a terminal is text only: line breaks become spaces and control
+  keys are dropped (`VoiceTerminals.plain`), Return being `submit`'s. A failed action is said under the pointer.
+  Voice control's and `cascade-control`'s routes refuse any request a web page makes (`voice::from_a_page`: an
+  `Origin` or `Sec-Fetch-*` header), one served from localhost included. Tasks and `cascade-control` never choose from one. SwiftUI builds that tree
+  only once asked (`AXEnhancedUserInterface`, `AppControl.prepare`), and gives its contents only
+  through the `NSAccessibility` methods while AppKit's rows give their role only through the older
+  attributes, so each value is asked both ways. Voice and `cascade-control` keep their own ids.
+- **A pointer shows what the AI acts on** (`FakeCursor`): before every action it glides to the element
+  (a command or tool to its button, else the window's middle) with a caption saying what it is about to
+  do, hovers a moment and shows a click. By default it is the real pointer, warped a frame at a time
+  (`CGWarpMouseCursorPosition`: no event is posted, so it is never taken for yours, and no permission is
+  needed), with the caption and click drawn under it; it stays where it stopped, yours again. With Settings'
+  "Move the real pointer" off, it is an arrow of its own over the app (the system's, black outlined in white,
+  half again as large), and yours is never moved. Either way the action goes through the app, not a
+  synthetic click. The app comes to the front
+  before it acts, so the pointer is over its own window and never another app's (another copy of Cascade's
+  included). An element's frame is taken as the app's own process is told it, from the bottom of the screen up
+  (`AppControl.frame`); only another process is told it top down, and turning it over put the pointer on a
+  sidebar row's mirror image. Each element is listed with its place in its window (`@ x 4 y 31`), and a label
+  a page shows more than once with the words beside it. Typing into a field focuses it first, as a click would.
+- **Each sent phrase ticks** (`VoiceControl.cue`), so it is plain it was heard while Astra thinks, and the
+  debug panel's headline is Skydive's measure, speech to first action: from the end of the voice to the
+  first thing done. A conversation left unused ten minutes is replaced in the background with a fresh one
+  (`voice/intent.rs` `replace_when_idle`): its cache has lapsed by then, and its old turns only slow the next.
+- **Fast answers** (Settings, on by default, `voiceControlFast`): Astra is asked on Codex's fast service
+  tier, about half a second sooner a phrase for more of the ChatGPT plan's allowance. The log notes each
+  step's look, model and action times; `cascade-control log` prints it.
+- **Each turn is short, and the conversation is replaced every eight** (`voice/intent.rs` `TURNS`): a turn
+  carries the screen and the last four requests itself, so a long conversation only answered
+  slower (under a second at first, four after a few dozen phrases); the next is opened in the
+  background before it is needed, and never waited for.
+- **Nothing is waited for that need not be** (measured through Codex, a phrase of two seconds):
+  - Every new conversation (on switching on, the spare, the idle replacement) is warmed with a turn that asks
+    for nothing (`Live::warm_up`), in the background: a conversation's first turn reads everything uncached
+    and takes 4.3 s against 2.2 s after.
+  - The answer's properties are in the order written: `for_app`, `more`, `actions`, then `heard` and
+    `understood`. The backend reads the stream and answers the app the moment the actions are closed (`early`),
+    about a quarter of a second before the turn ends, which finishes in the background (the next phrase
+    waits for it). A phrase with no actions is answered whole, to say what to say instead. Its tokens, and a
+    warm-up's, come with the next answer (`earlier_usage`).
+  - Codex's own tools are off (`codex_tools_off`): the model only answers, and each turn reads 2,000 tokens fewer.
+  - The speech check runs while the phrase is said (`LiveSpeech`), so at its end only the last window is left.
+- **`cascade-control` works the app from a program or an agent** (`Resources/AppControl/cascade-control`,
+  installed in `~/.cascade/bin`, on Cascade's terminals' PATH by `cascade-ptyd`). `POST /api/control`
+  (`voice/control.rs`) tells the app a `control` event and waits for its answer at `/api/control/result`
+  (`App/Voice/AppViewModel+Control.swift`): `look`, `do` with voice control's actions, and `tree` for finding
+  what an element is called. A request carries this launch's key (`X-Cascade-Control`), written owner-only to
+  `.control-token` beside `.server-port`, so a web page, on localhost or not, cannot ask; a `do` is waited for as
+  long as its pause and actions take (`control.rs` `answer_timeout`, at most 110 s). `do` acts as a woken
+  task does: once mouse and keys have been left alone two seconds (it waits up to twelve), with an arrow of its
+  own, stopping when the person takes them up; and only moving about and changing what is shown
+  (`AppViewModel.unattendedCommands`), never a Run, a closed tab, a cleared conversation or a new session.
+- **Talk is not a command.** The model also says whether a phrase was said to the app at all
+  (`for_app`). Talk is left alone; for a request it could do nothing for, the AI's pointer says what
+  was heard and what to say instead (`FakeCursor.say`), where it last was or at the real pointer. The
+  button opens no popover: its one window is the debug panel. A phrase cut at a pause ("keep typing in the…")
+  is answered `unfinished`, the last property so no phrase that acts waits for it: nothing is done or said,
+  and the next phrase within ten seconds is sent as its end (`continues`).
+- **The model hears the voice itself** (`SpeechVoiceListener` with `recording`, `voice/intent.rs`). Voice control
+  needs the Codex CLI signed in with ChatGPT and a Codex that offers GPT-6.3 Astra, the one model there
+  that takes audio; the backend checks `model/list` when it opens the conversation and says so otherwise.
+  A phrase is found by loudness (`VoiceGate`): above the room's own level, ending 0.3 seconds after the
+  voice does. It is written as 16 kHz mono AAC (`.m4a`, 32 kbit/s: a fifth of a WAV's size, billed the
+  same by length, measured a few tenths of a second sooner through Codex), checked by macOS's own sound classifier (SoundAnalysis,
+  `speechScore`, about 50 ms) and sent as Codex's `localAudio` with the screen only when it scores as
+  speech; noise is dropped and costs nothing. The answer carries what Astra heard and the turn's tokens.
+  Apple's speech recogniser is not used: it failed system-wide for hours ("IOSurfaceSharedEvent creation
+  failed") and needs one recogniser per language. Claude takes no audio, and Codex's realtime streaming
+  needs an API key, not a ChatGPT sign-in.
+- **The microphone button opens a debug panel** (`VoiceDebugPanel`): a window of its own that stays up,
+  with the status, the time and tokens of the last phrase and since it was switched on (and at that rate
+  for an hour and eight), the share of the ChatGPT plan's allowance used and when it starts again (Codex
+  tells it with every turn, `account/rateLimits/updated`; it counts all Codex use on the account), and the
+  log of what was heard, what was done, and each `cascade-control` request.
+
 ## The layers, and who owns what
 
 `macos/` is a layered tree. Each layer may depend on the ones below it, never above:
@@ -432,7 +592,7 @@ it was written.
   `AppPlatformFactory`, `WelcomeFeatureFactory`). Tests substitute these; production
   uses the `Native*` versions.
 - **`Services/`** — everything that is not a view, by domain: `Backend/`, `Workspace/`,
-  `Terminal/`, `Agents/`, `App/`, `Jira/`, `Projects/`, `Settings/`, `Notifications/`, `Tray/`.
+  `Terminal/`, `Agents/`, `App/`, `Jira/`, `Projects/`, `Settings/`, `Notifications/`, `Tray/`, `Voice/`.
 - **`Components/`** — reusable widgets with no screen of their own (`Sidebar/`,
   `Terminal/`, `Tray/`, `Sheet/`, `Notifications/`).
 - **`Theme/`** tokens and fonts, **`Utilities/`** deep links, **`Resources/`** assets,

@@ -777,6 +777,20 @@ impl Daemon {
     if let Some(data) = self.dir.parent() {
       cmd.env("CASCADE_PORT_FILE", data.join(".server-port"));
     }
+    // `cascade-control`, an agent's way to work the app, is installed by the app in Cascade's own
+    // folder; first on the PATH so a shell finds it, which a login shell's own PATH keeps.
+    if let Some(home) = std::env::var_os("HOME") {
+      let bin = std::path::Path::new(&home).join(".cascade/bin");
+      // An empty entry would be the current folder: with no PATH, the folder alone. Joined as the
+      // OS's own strings, so a PATH that is not UTF-8 is kept whole rather than lost.
+      let mut entries = vec![bin];
+      if let Some(path) = std::env::var_os("PATH").filter(|path| !path.is_empty()) {
+        entries.extend(std::env::split_paths(&path));
+      }
+      if let Ok(path) = std::env::join_paths(entries) {
+        cmd.env("PATH", path);
+      }
+    }
     if let Some(browser) = &self.browser {
       cmd.env("BROWSER", browser);
     }
