@@ -246,7 +246,10 @@ struct CodexDriver: AgentDriver {
     let installationGuide = URL(string: "https://github.com/openai/codex")!
     /// It names its own sessions, and `resume` takes the one it reports.
     let namesConversationAtLaunch = false
+    /// It has no status line command: its footer is its own, and the app only picks what it shows.
     let takesStatusLine = false
+    /// The text of the person's `config.toml`, read at each launch; tests give their own.
+    var userConfig: @Sendable () -> String? = CodexDriver.readUserConfig
     var hooksChangedNotice: String { String(localized: "Codex may ask you to review the change before it uses them.") }
     let compactCommand = "/compact"
     let clearCommand = "/clear"
@@ -257,13 +260,94 @@ struct CodexDriver: AgentDriver {
         if let id = sessionID, !id.isEmpty { parts += ["resume", AgentDrivers.quote(id)] }
         if let selection { parts += ["-m", AgentDrivers.quote(selection.alias)] }
         if let effort { parts += ["-c", AgentDrivers.quote("model_reasoning_effort=\"\(effort)\"")] }
+        parts += footerArguments(statusLine)
         return parts.joined(separator: " ")
     }
 
     /// `codex fork` takes the source's id and names the new conversation itself; its hooks report it.
     /// Without `-C` it offers to go back to the directory the source ran in, and that is its default.
     func forkCommand(from source: String, in directory: String, sessionID: String?, statusLine: AgentStatusLine?) -> String {
-        ["codex", "fork", "-C", AgentDrivers.quote(directory), AgentDrivers.quote(source)].joined(separator: " ")
+        (["codex", "fork", "-C", AgentDrivers.quote(directory), AgentDrivers.quote(source)] + footerArguments(statusLine))
+            .joined(separator: " ")
+    }
+
+    /// What Codex's footer shows in the sessions the app launches. Its default is the model and the
+    /// folder, and no context; these are its own items (`tui.status_line`), the context's as Claude's
+    /// status line shows it, the branch in place of a worktree's long path.
+    static let footerItems = ["model-with-reasoning", "context-used", "git-branch"]
+
+    /// The footer for this launch only, `config.toml` never written; a footer the person chose in
+    /// it is theirs, and kept.
+    private func footerArguments(_ statusLine: AgentStatusLine?) -> [String] {
+        guard statusLine != nil, !Self.choosesFooter(userConfig() ?? "") else { return [] }
+        let items = Self.footerItems.map { "\"\($0)\"" }.joined(separator: ",")
+        return ["-c", AgentDrivers.quote("tui.status_line=[\(items)]")]
+    }
+
+    /// Whether a `config.toml` sets `tui.status_line`: under `[tui]`, as a dotted key, in an inline
+    /// `tui` table, or in the profile its `profile` key selects. Read line by line, which is how
+    /// people write it: a value that runs over several lines is skipped whole, so a line of it is
+    /// never taken for a table or a key.
+    static func choosesFooter(_ toml: String) -> Bool {
+        var table = ""
+        var paths: [(path: String, value: Substring)] = []
+        var open = 0
+        for raw in toml.split(whereSeparator: \.isNewline) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if open > 0 { open += depth(line); continue }
+            if line.hasPrefix("#") || line.isEmpty { continue }
+            if line.hasPrefix("[") {
+                // `[tui]`, `[ tui ] # a comment`; `[[x]]`, an array of tables, holds no footer.
+                let header = line.prefix { $0 != "#" }.trimmingCharacters(in: .whitespaces)
+                table = header.hasPrefix("[[") ? "[[]]"
+                    : header.trimmingCharacters(in: CharacterSet(charactersIn: "[] ")).replacingOccurrences(of: " ", with: "")
+                    .replacingOccurrences(of: "\"", with: "")
+                continue
+            }
+            guard let equals = line.firstIndex(of: "=") else { continue }
+            let key = line[..<equals].replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "\"", with: "")
+            let value = line[line.index(after: equals)...]
+            open = depth(value)
+            paths.append((table.isEmpty ? key : table + "." + key, value))
+        }
+        let profile = paths.first { $0.path == "profile" }.map {
+            $0.value.trimmingCharacters(in: CharacterSet(charactersIn: " \"'")).split(separator: "#").first
+                .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " \"'")) } ?? ""
+        }
+        let prefixes = [""] + (profile.map { ["profiles.\($0)."] } ?? [])
+        return paths.contains { entry in
+            prefixes.contains { prefix in
+                entry.path == prefix + "tui.status_line" || (entry.path == prefix + "tui" && entry.value.contains("status_line"))
+            }
+        }
+    }
+
+    /// How many more brackets a line opens than it closes, outside its strings and its comment.
+    private static func depth(_ line: some StringProtocol) -> Int {
+        var count = 0
+        var quote: Character?
+        var escaped = false
+        for c in line {
+            if let q = quote {
+                if escaped { escaped = false } else if c == "\\" && q == "\"" { escaped = true } else if c == q { quote = nil }
+                continue
+            }
+            switch c {
+            case "\"", "'": quote = c
+            case "[", "{": count += 1
+            case "]", "}": count -= 1
+            case "#": return count
+            default: break
+            }
+        }
+        return count
+    }
+
+    /// `$CODEX_HOME/config.toml`, else `~/.codex/config.toml`, as Codex finds it.
+    static func readUserConfig() -> String? {
+        let home = ProcessInfo.processInfo.environment["CODEX_HOME"].flatMap { $0.isEmpty ? nil : $0 }
+            ?? (NSHomeDirectory() as NSString).appendingPathComponent(".codex")
+        return try? String(contentsOfFile: (home as NSString).appendingPathComponent("config.toml"), encoding: .utf8)
     }
     func forkedConversation(_ source: String) -> String { source }
 

@@ -83,6 +83,41 @@ import Testing
         #expect(value["statusLine"]?["refreshInterval"] as? Int == AgentStatusLine.refreshInterval)
     }
 
+    /// Codex's own footer shows no context by default: a launch the app makes asks it for one, for
+    /// that launch alone, unless the person's `config.toml` chose a footer of its own.
+    @Test func codexLaunchShowsContextInItsFooterUnlessThePersonChoseOne() throws {
+        let line = AgentStatusLine(script: "/Apps/Cascade.app/s.sh", taskID: "task-1")
+        let footer = #"tui.status_line=["model-with-reasoning","context-used","git-branch"]"#
+        var codex = CodexDriver()
+        codex.userConfig = { "model = \"gpt\"\n[tui]\nsidebar_width_percent = 24\n" }
+        let launch = try Self.shellWords(codex.launchCommand(sessionID: "019a", fresh: false, selection: nil, effort: nil, statusLine: line))
+        #expect(Array(launch.prefix(3)) == ["codex", "resume", "019a"])
+        #expect(Array(launch.suffix(2)) == ["-c", footer])
+        let fork = try Self.shellWords(codex.forkCommand(from: "019a-old", in: "/r/b", sessionID: nil, statusLine: line))
+        #expect(fork == ["codex", "fork", "-C", "/r/b", "019a-old", "-c", footer])
+        // No config file, or one that cannot be read, chose nothing.
+        var bare = CodexDriver(); bare.userConfig = { nil }
+        #expect(try Self.shellWords(bare.launchCommand(sessionID: nil, fresh: true, selection: nil, effort: nil, statusLine: line))
+                == ["codex", "-c", footer])
+        // Only when the app asks, as it does for every session it launches.
+        #expect(!codex.launchCommand(sessionID: nil, fresh: true, selection: nil, effort: nil, statusLine: nil).contains("status_line"))
+
+        for chosen in ["[tui]\nstatus_line = [\"git-branch\"]", "tui.status_line = []",
+                       "tui = { status_line = [\"context-remaining\"] }", "[ tui ]\n\"status_line\" = []",
+                       // A comment after the header, a value over several lines before it, the profile chosen.
+                       "[tui] # mine\nstatus_line = [\"git-branch\"]",
+                       "notify = [\n  \"a\",\n  [\"b\"],\n]\n[tui]\nstatus_line = [\n  \"git-branch\",\n]",
+                       "profile = \"fast\" # quick\n[profiles.fast.tui]\nstatus_line = []"] {
+            codex.userConfig = { chosen }
+            #expect(!codex.launchCommand(sessionID: nil, fresh: true, selection: nil, effort: nil, statusLine: line).contains("status_line"),
+                    "\(chosen)")
+        }
+        for notChosen in ["[profiles.fast.tui]\nstatus_line = []", "# tui.status_line = []", "[tui.model_availability_nux]\nx = 1",
+                          "[tui]\nnotify = [\n  \"[x] status_line = 1\",\n]", "[[tui]]\nstatus_line = []", ""] {
+            #expect(!CodexDriver.choosesFooter(notChosen), "\(notChosen)")
+        }
+    }
+
     /// A fork's first launch copies the source's conversation under the fork's own id, and still
     /// takes the composer's prompt; without a source it is an ordinary launch.
     @Test func aForkLaunchCopiesTheSourceConversationUnderItsOwnID() {

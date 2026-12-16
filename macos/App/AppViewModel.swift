@@ -1371,7 +1371,7 @@ public final class AppViewModel {
             firstLaunch = true
         }
         // Claude Code reports its real context window only to its status line, so the app's
-        // wrapper rides along on the sessions it launches.
+        // wrapper rides along on the sessions it launches; Codex is given a footer that shows it.
         let script = Bundle.main.url(forResource: "cascade-statusline", withExtension: "sh")
             ?? Bundle.main.url(forResource: "cascade-statusline", withExtension: "sh", subdirectory: "AgentStatusLine")
         let statusLine = script.map { AgentStatusLine(script: $0.path, taskID: latest.id) }
