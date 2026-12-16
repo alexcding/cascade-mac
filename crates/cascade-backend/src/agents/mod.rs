@@ -74,6 +74,12 @@ pub trait AgentProbe {
     fn hook_reply(_payload: &Value, prompt: &prompt::Prompt, reply: &prompt::Reply) -> Option<Value> {
         prompt::plain_reply(prompt, reply)
     }
+    /// Its terminal shows its own prompt while the hook waits, so the hook may go on waiting with
+    /// nothing in the app showing it. A CLI whose terminal waits on the hook to ask keeps false,
+    /// and its prompt goes back to the terminal when nothing shows it.
+    fn asks_beside_hook() -> bool {
+        false
+    }
     /// Its Stop hook's payload says the turn ended with work it set going in the background still
     /// running: the agent is not done, and takes up what that work reports in a turn of its own.
     fn works_on(_stop: &Value) -> bool {
@@ -247,6 +253,13 @@ impl Agent {
         match self {
             Agent::Claude => claude::Claude::prompt(payload),
             Agent::Codex => codex::Codex::prompt(payload),
+        }
+    }
+
+    pub fn asks_beside_hook(self) -> bool {
+        match self {
+            Agent::Claude => claude::Claude::asks_beside_hook(),
+            Agent::Codex => codex::Codex::asks_beside_hook(),
         }
     }
 

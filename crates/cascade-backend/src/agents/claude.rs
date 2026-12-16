@@ -132,12 +132,21 @@ impl AgentProbe for Claude {
             _ => {
                 let mut prompt = prompt::approval();
                 if let Some(detail) = remembered(&payload["permission_suggestions"]) {
-                    let always = Choice { detail: Some(detail), ..Choice::allow("allow-always") };
+                    let session_only = payload["permission_suggestions"].as_array().is_some_and(|suggestions| {
+                        suggestions.iter().all(|suggestion| suggestion["destination"] == "session")
+                    });
+                    let always = Choice { detail: Some(detail), session_only, ..Choice::allow("allow-always") };
                     prompt.choices.insert(1, always);
                 }
                 prompt
             }
         }
+    }
+
+    /// Measured: Claude draws its own prompt as soon as it asks, beside the hook, and takes an
+    /// answer there while the hook still waits.
+    fn asks_beside_hook() -> bool {
+        true
     }
 
     fn hook_reply(payload: &Value, prompt: &Prompt, reply: &Reply) -> Option<Value> {

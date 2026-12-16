@@ -48,14 +48,16 @@ import AppKit
         }
     }
 
-    /// A chat page's request, refused when it answers a tool approval while voice control acts on
-    /// its own.
+    /// A chat page's request, refused when it answers a tool approval or the agent's questions
+    /// while voice control acts on its own: a terminal agent's questions are answered through its
+    /// permission hook, and both are the person's to answer.
     static func check(_ method: String, _ params: JSONValue) throws {
         guard actingUnattended, clock().timeIntervalSince(personAt) > yours, isApproval(method, params) else { return }
         throw ChatRPCError(message: String(localized: "Only you can answer a permission prompt; voice control did not."))
     }
 
     static func isApproval(_ method: String, _ params: JSONValue) -> Bool {
-        method == "orchestration.dispatchCommand" && params["command"]?["type"]?.string == "thread.approval.respond"
+        method == "orchestration.dispatchCommand"
+            && ["thread.approval.respond", "thread.user-input.respond"].contains(params["command"]?["type"]?.string ?? "")
     }
 }

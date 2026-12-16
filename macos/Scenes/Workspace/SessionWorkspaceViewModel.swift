@@ -688,6 +688,10 @@ extension WorkspaceServing {
                     answer: { [weak self] id, decision in
                         guard let service = self?.service else { throw BackendError.operation(String(localized: "The workspace is closed.")) }
                         try await service.answerPermission(id, decision: decision)
+                    },
+                    reply: { [weak self] id, reply in
+                        guard let service = self?.service else { throw BackendError.operation(String(localized: "The workspace is closed.")) }
+                        try await service.answerPermission(id, reply: reply)
                     }),
                 thread: .init(
                     context: ChatPageContext(threadId: "transcript-\(session.id)", projectId: session.projectId, cwd: worktree,

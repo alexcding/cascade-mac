@@ -27,6 +27,23 @@ pub struct Prompt {
     pub plan: Option<String>,
 }
 
+/// What a page that has only Synara's approval actions answers for its "Always allow"
+/// (`acceptForSession`): the prompt's own allow that keeps something for this session alone
+/// (`Prompt::lasting`), whatever the CLI calls it.
+pub const LASTING: &str = "allow-lasting";
+
+impl Prompt {
+    /// The approval's allow that keeps something past this one call, for this session alone
+    /// (`Choice::session_only`): what Synara's "Always allow" says it does. None when it offers
+    /// none, and for a question or a plan, which that page cannot show whole.
+    pub fn lasting(&self) -> Option<&'static str> {
+        if self.kind != "approval" {
+            return None;
+        }
+        self.choices.iter().find(|choice| choice.role == "allow" && choice.session_only).map(|choice| choice.id)
+    }
+}
+
 /// One answer the card offers. The app names it by its `id`, which every CLI shares: `allow`,
 /// `allow-always`, `allow-edits`, `answer` and `deny`.
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -42,15 +59,19 @@ pub struct Choice {
     /// It takes a note for the agent, which the card offers to write.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub takes_text: bool,
+    /// What it keeps past this call is kept for this session alone: no rule written to a settings
+    /// file. Only such a choice answers a page's "Always allow", which names no other place.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub session_only: bool,
 }
 
 impl Choice {
     pub fn allow(id: &'static str) -> Self {
-        Self { id, role: "allow", detail: None, takes_text: false }
+        Self { id, role: "allow", detail: None, takes_text: false, session_only: false }
     }
     /// A refusal that may tell the agent what to do instead.
     pub fn deny() -> Self {
-        Self { id: "deny", role: "deny", detail: None, takes_text: true }
+        Self { id: "deny", role: "deny", detail: None, takes_text: true, session_only: false }
     }
 }
 

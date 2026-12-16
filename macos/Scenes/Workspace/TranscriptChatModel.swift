@@ -111,6 +111,8 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         let watch: (_ runID: String, _ watcher: PermissionWatcher) -> Void
         let unwatch: (_ runID: String) -> Void
         let answer: (_ id: String, _ decision: String) async throws -> Void
+        /// Answers the agent's questions.
+        var reply: (_ id: String, _ reply: AgentPromptReply) async throws -> Void = { _, _ in throw TranscriptPageBackend.unavailable }
     }
 
     private(set) var turns: [TranscriptTurn] = []
@@ -335,6 +337,10 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
                     guard let self else { throw TranscriptPageBackend.unavailable }
                     return try await self.respond(to: id, decision: decision)
                 },
+                answer: { [weak self] id, answers in
+                    guard let self else { throw TranscriptPageBackend.unavailable }
+                    return try await self.answer(id, answers: answers)
+                },
                 worktree: thread.context.cwd,
                 files: thread.files)
             let page = makePage(thread.context, backend)
@@ -417,11 +423,37 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         }
     }
 
+    /// The page's answers to the questions it asks, from its own panel; none is its Cancel, which
+    /// declines them as Esc does in the terminal.
+    private func answer(_ id: String, answers: [String: [String]]) async throws -> JSONValue {
+        guard !retired else { throw TranscriptPageBackend.unavailable }
+        // Answers for what is not a question would go back to the terminal unseen.
+        if permission?.id == id, permission?.prompt.kind != "question" {
+            throw ChatRPCError(message: String(localized: "The answer was not understood."), code: "invalid")
+        }
+        // Some answered, some not, would reach the agent as no answer: the panel stays to finish.
+        if !answers.isEmpty, permission?.id == id, let questions = permission?.prompt.questions,
+           questions.contains(where: { answers[$0.id] == nil }) {
+            throw ChatRPCError(message: String(localized: "Answer every question."), code: "invalid")
+        }
+        if permission?.id == id { permission = nil }
+        let reply = answers.isEmpty ? AgentPromptReply(choice: "deny") : AgentPromptReply(choice: "answer", answers: answers)
+        try await permissions.reply(id, reply)
+        guard !retired else { throw TranscriptPageBackend.unavailable }
+        threadStale = true
+        await refreshThread()
+        return ["sequence": .number(max(shownSequence, 0))]
+    }
+
     /// The page's answer to the approval it shows: `allow` or `deny` for its accept or decline,
     /// and to the terminal for one the app knows is too long to have been shown whole.
     private func respond(to id: String, decision: String) async throws -> JSONValue {
         guard !retired, var answer = TranscriptPageBackend.decision(decision) else { throw TranscriptPageBackend.unavailable }
-        if answer == "allow", permission?.id == id, permission?.truncated == true { answer = "pass" }
+        // Allowed only what the page showed whole: a request cut short, or a plan (the page shows a
+        // request on one line), is approved in the terminal, which shows it all.
+        if answer.hasPrefix("allow"), permission?.id == id, permission?.truncated == true || permission?.prompt.kind == "plan" {
+            answer = "pass"
+        }
         if permission?.id == id { permission = nil }
         try await permissions.answer(id, answer)
         guard !retired else { throw TranscriptPageBackend.unavailable }

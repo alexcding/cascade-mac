@@ -255,6 +255,7 @@ fn describe(payload: &Value, agent: Option<Agent>) -> Value {
     // A question or a plan goes to the card whole, in the prompt: only a tool's detail is cut.
     request["truncated"] = json!(truncated && prompt.kind == "approval");
     request["prompt"] = serde_json::to_value(prompt).unwrap_or_default();
+    request["terminalAsks"] = json!(agent.is_some_and(Agent::asks_beside_hook));
     request
 }
 
@@ -263,6 +264,13 @@ fn describe(payload: &Value, agent: Option<Agent>) -> Value {
 fn hook_output(payload: &Value, agent: Option<Agent>, truncated: bool, answer: &Answer) -> Option<Value> {
     let Answer::Reply(reply) = answer else { return None };
     let prompt = agent.map_or_else(prompt::approval, |agent| agent.prompt(payload));
+    let lasting;
+    let reply = if reply.choice == prompt::LASTING {
+        lasting = Reply { choice: prompt.lasting()?.to_owned(), ..reply.clone() };
+        &lasting
+    } else {
+        reply
+    };
     let choice = prompt.choices.iter().find(|choice| choice.id == reply.choice)?;
     if truncated && choice.role == "allow" {
         return None;
@@ -360,8 +368,8 @@ pub async fn request(
 #[derive(Deserialize)]
 pub struct AnswerBody {
     id: String,
-    /// `allow`, `deny`, or `pass` to hand the prompt back to the terminal: the chat view's answer,
-    /// for a card that offers only those.
+    /// `allow`, `deny`, `allow-lasting` (`prompt::LASTING`), or `pass` to hand the prompt back to
+    /// the terminal: the chat view's answer, for a card that offers only those.
     #[serde(default)]
     decision: Option<String>,
     /// A choice the prompt offered, by its id, with what goes with it (`prompt::Reply`).
@@ -381,7 +389,7 @@ pub async fn answer(
     let answer = match (body.reply, body.decision.as_deref()) {
         (Some(reply), _) => Answer::Reply(reply),
         (None, Some("pass")) => Answer::Pass,
-        (None, Some(decision @ ("allow" | "deny"))) => Answer::Reply(Reply::choice(decision)),
+        (None, Some(decision @ ("allow" | "deny" | prompt::LASTING))) => Answer::Reply(Reply::choice(decision)),
         _ => return StatusCode::BAD_REQUEST,
     };
     if app.permissions.answer(&body.id, answer).await {
@@ -401,7 +409,7 @@ mod tests {
         let mut bash = describe(&json!({"tool_name":"Bash","tool_input":{"command":"gh repo view","description":"Check the branch"}}), claude);
         assert_eq!(bash["prompt"]["kind"], "approval");
         bash.as_object_mut().unwrap().remove("prompt");
-        assert_eq!(bash, json!({"tool":"Bash","kind":"run","detail":"gh repo view","reason":"Check the branch","truncated":false}));
+        assert_eq!(bash, json!({"tool":"Bash","kind":"run","detail":"gh repo view","reason":"Check the branch","truncated":false,"terminalAsks":true}));
         let edit = describe(&json!({"tool_name":"Edit","tool_input":{"file_path":"/a/b.rs","old_string":"x","new_string":"y"}}), claude);
         assert_eq!((edit["detail"].as_str(), edit["old"].as_str(), edit["new"].as_str()), (Some("/a/b.rs"), Some("x"), Some("y")));
         let multi = describe(&json!({"tool_name":"MultiEdit","tool_input":{"file_path":"/a","edits":[{"old_string":"a","new_string":"b"},{"old_string":"c","new_string":"d"}]}}), claude);
@@ -412,6 +420,7 @@ mod tests {
         assert_eq!(argv["detail"], "git push");
         assert!(argv.get("old").is_none());
         assert_eq!(argv["kind"], "run", "another CLI's name for the same kind of tool");
+        assert_eq!(argv["terminalAsks"], false, "Codex's terminal waits on the hook to ask");
         let unknown = describe(&json!({"tool_name":"Edit","tool_input":{"file_path":"/a"}}), None);
         assert_eq!((unknown["kind"].as_str(), unknown.get("old")), (Some("other"), None), "a CLI the app does not know");
         assert_eq!(unknown["prompt"]["kind"], "approval", "asked as yes or no");
@@ -499,6 +508,27 @@ mod tests {
             assert!(hook_output(&bash, agent, true, &reply("allow")).is_none(), "never allowed unseen");
             assert!(hook_output(&bash, agent, true, &reply("deny")).is_some(), "a refusal needs nothing shown");
         }
+    }
+
+    /// A page with only Synara's approval actions answers "Always allow" as `allow-lasting`: the
+    /// approval's allow that keeps something for this session alone, or nothing where it has none.
+    #[test]
+    fn always_allow_is_the_prompts_own_lasting_allow() {
+        let lasting = Answer::Reply(Reply::choice(prompt::LASTING));
+        let kept = json!({"tool_name":"Bash","tool_input":{"command":"npm test"},
+            "permission_suggestions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"npm test:*"}],
+                                       "behavior":"allow","destination":"session"}]});
+        let claude = hook_output(&kept, Some(Agent::Claude), false, &lasting).unwrap();
+        assert_eq!(claude["hookSpecificOutput"]["decision"]["updatedPermissions"], kept["permission_suggestions"]);
+        let mut everywhere = kept.clone();
+        everywhere["permission_suggestions"][0]["destination"] = json!("userSettings");
+        assert!(hook_output(&everywhere, Some(Agent::Claude), false, &lasting).is_none(), "a rule for every project is not this session's");
+        let plan = json!({"tool_name":"ExitPlanMode","tool_input":{"plan":"1. Do it"}});
+        assert!(hook_output(&plan, Some(Agent::Claude), false, &lasting).is_none(), "a plan the page cannot show whole");
+        let bash = json!({"tool_name":"Bash","tool_input":{"command":"ls"}});
+        assert!(hook_output(&bash, Some(Agent::Claude), false, &lasting).is_none(), "nothing to keep: the terminal asks");
+        assert!(hook_output(&bash, Some(Agent::Codex), false, &lasting).is_none());
+        assert!(hook_output(&kept, Some(Agent::Claude), true, &lasting).is_none(), "never allowed unseen");
     }
 
     #[tokio::test]

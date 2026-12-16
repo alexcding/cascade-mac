@@ -11,6 +11,7 @@ import Testing
     var watched: [String] = []
     var unwatched: [String] = []
     var answers: [(String, String)] = []
+    var replies: [(String, AgentPromptReply)] = []
     var terminalShown = 0
     var watcher: PermissionWatcher?
     /// What the CLI and the worktree offer the suggestion list.
@@ -65,7 +66,8 @@ import Testing
                 runID: { self.runID },
                 watch: { run, watcher in self.watched.append(run); self.watcher = watcher },
                 unwatch: { run in self.unwatched.append(run) },
-                answer: { id, decision in self.answers.append((id, decision)) }),
+                answer: { id, decision in self.answers.append((id, decision)) },
+                reply: { id, reply in self.replies.append((id, reply)) }),
             thread: .init(context: ChatPageContext(threadId: "transcript-s1", projectId: "p1", cwd: cwd, projectName: "Work"),
                           read: { since in self.threadSinces.append(since); return self.threadReply },
                           files: { @MainActor method, params in
@@ -626,8 +628,51 @@ private let pageReady: JSONValue = ["kind": "event", "name": "ready", "payload":
     chat.retire()
 }
 
+/// The agent's questions, asked in the page's own panel, are answered by each question's id, and
+/// the panel's Cancel declines them as Esc does in the terminal.
+@MainActor @Test func theTranscriptPageAnswersQuestionsAndItsCancelDeclines() async throws {
+    let fixture = ChatFixture(), chat = fixture.model()
+    chat.appear()
+    defer { chat.retire() }
+    let page = try #require(chat.page)
+    page.receive(message: pageReady)
+    try await eventually { fixture.watcher != nil && !fixture.threadPushes.isEmpty }
+    func respond(_ id: String, _ answers: JSONValue) -> JSONValue {
+        ["kind": "request", "id": .string("req-\(id)"), "method": "orchestration.dispatchCommand",
+         "params": ["command": ["type": "thread.user-input.respond", "threadId": "transcript-s1", "requestId": .string(id),
+                                "answers": answers]]]
+    }
+    page.receive(message: respond("q1", ["q-0": "Trigger word"]))
+    try await eventually { fixture.replies.count == 1 }
+    page.receive(message: respond("q2", [:]))
+    try await eventually { fixture.replies.count == 2 }
+    #expect(fixture.replies[0].0 == "q1" && fixture.replies[0].1 == AgentPromptReply(choice: "answer", answers: ["q-0": ["Trigger word"]]))
+    #expect(fixture.replies[1].0 == "q2" && fixture.replies[1].1 == AgentPromptReply(choice: "deny"))
+    #expect(fixture.answers.isEmpty, "a question is not an approval")
+
+    // Some questions answered and some not: refused, so the panel stays to finish.
+    let two = AgentPrompt(kind: "question", choices: [.init(id: "answer", role: "allow"), .init(id: "deny", role: "deny")],
+                          questions: [.init(id: "q-0", header: "A", question: "A?", options: [], multiSelect: false),
+                                      .init(id: "q-1", header: "B", question: "B?", options: [], multiSelect: false)])
+    fixture.watcher?.show(AgentPermissionPrompt(id: "q3", details: .init(tool: "AskUserQuestion", detail: "", reason: "", prompt: two)))
+    page.receive(message: respond("q3", ["q-0": "Yes"]))
+    try await eventually {
+        fixture.outputs.contains { if case .reply(let id, let value) = $0 { id == "req-q3" && value["ok"] == false } else { false } }
+    }
+    #expect(fixture.replies.count == 2)
+
+    // Answers for an approval would go back to the terminal unseen: refused.
+    fixture.watcher?.show(AgentPermissionPrompt(id: "p9", details: .init(tool: "Bash", detail: "ls", reason: "")))
+    page.receive(message: respond("p9", ["q-0": "Yes"]))
+    func refused() -> Bool {
+        fixture.outputs.contains { if case .reply(let id, let value) = $0 { id == "req-p9" && value["ok"] == false } else { false } }
+    }
+    try await eventually { refused() }
+    #expect(fixture.replies.count == 2)
+}
+
 /// The approval the page shows is answered through the permission route: accept allows, decline
-/// and cancel deny, and one too long to have been shown whole goes to the terminal instead.
+/// and cancel deny, and one too long to have been shown whole, or a plan, goes to the terminal instead.
 @MainActor @Test func theTranscriptPageAnswersApprovalsThroughThePermissionRoute() async throws {
     let fixture = ChatFixture(), chat = fixture.model()
     chat.appear()
@@ -641,7 +686,7 @@ private let pageReady: JSONValue = ["kind": "event", "name": "ready", "payload":
     page.receive(message: answer("p3", "cancel"))
     page.receive(message: answer("p4", "acceptForSession"))
     try await eventually { fixture.answers.count == 4 }
-    #expect(Set(fixture.answers.map { "\($0.0)=\($0.1)" }) == ["p1=allow", "p2=deny", "p3=deny", "p4=allow"])
+    #expect(Set(fixture.answers.map { "\($0.0)=\($0.1)" }) == ["p1=allow", "p2=deny", "p3=deny", "p4=allow-lasting"])
     func replies() -> [JSONValue] { fixture.outputs.compactMap { if case .reply(_, let value) = $0 { value } else { nil } } }
     try await eventually { replies().count == 4 }
     #expect(replies().allSatisfy { $0["ok"] == true && $0["result"]?["sequence"] != nil })
@@ -651,6 +696,13 @@ private let pageReady: JSONValue = ["kind": "event", "name": "ready", "payload":
     page.receive(message: answer("p5", "accept"))
     try await eventually { fixture.answers.count == 5 }
     #expect(fixture.answers.last! == ("p5", "pass") && fixture.terminalShown == 1 && chat.permission == nil)
+
+    let plan = AgentPrompt(kind: "plan", choices: [.init(id: "allow-edits", role: "allow"), .init(id: "allow", role: "allow"),
+                                                   .init(id: "deny", role: "deny")], plan: "1. Do it")
+    fixture.watcher?.show(AgentPermissionPrompt(id: "p6", details: .init(tool: "ExitPlanMode", detail: "", reason: "", prompt: plan)))
+    page.receive(message: answer("p6", "acceptForSession"))
+    try await eventually { fixture.answers.count == 6 }
+    #expect(fixture.answers.last! == ("p6", "pass") && fixture.terminalShown == 2)
 }
 
 /// The page cannot continue a terminal's conversation: anything but an approval is refused.

@@ -694,6 +694,69 @@ test("a read-only context still draws a pending approval, without the editor, an
   await waitFor(() => document.querySelector("[data-chat-composer-form]"), "the composer to return");
 });
 
+test("a read-only context asks the terminal agent's questions where an approval goes, not as an approval", async () => {
+  const atApproval = fixture.atApproval.thread;
+  const approval = atApproval.activities.find((activity) => activity.kind === "approval.requested");
+  const asked = {
+    ...approval,
+    id: "activity-read-only-question",
+    kind: "user-input.requested",
+    summary: "User input requested",
+    payload: {
+      requestId: "read-only-question",
+      questions: [
+        {
+          id: "q-0",
+          header: "Dictation",
+          question: "Which guard do you want?",
+          options: [
+            { label: "Sound guard", description: "Only while nothing plays" },
+            { label: "Trigger word", description: "Say type first" },
+          ],
+        },
+      ],
+    },
+  };
+  const waiting = {
+    ...atApproval,
+    updatedAt: new Date(Date.now() + 2000).toISOString(),
+    hasPendingApprovals: false,
+    hasPendingUserInput: true,
+    activities: [...atApproval.activities.filter((activity) => activity !== approval), asked],
+  };
+  page.push("context", { ...context, readOnly: true });
+  page.push("thread", { kind: "snapshot", snapshot: { snapshotSequence: applied + 10, thread: waiting } });
+  applied += 10;
+  const corner = await waitFor(
+    () => document.querySelector("[data-chat-pending-only]")?.textContent?.includes("Which guard") && document.querySelector("[data-chat-pending-only]"),
+    "the question in the approval's place",
+  );
+  assert.ok(!corner.textContent.includes("Approve"), "a question, not an approval");
+  assert.equal(corner.querySelector("[contenteditable]"), null, "no editor");
+  const option = await waitFor(
+    () => [...corner.querySelectorAll("button")].find((button) => /Trigger word/.test(button.textContent ?? "")),
+    "the Trigger word option",
+  );
+  option.click();
+  const request = await waitFor(
+    () =>
+      page.requests.find(
+        (message) =>
+          message.method === "orchestration.dispatchCommand" &&
+          message.params?.command?.type === "thread.user-input.respond" &&
+          message.params.command.requestId === "read-only-question",
+      ),
+    "the answer",
+  );
+  assert.deepEqual(request.params.command.answers, { "q-0": "Trigger word" });
+  const done = { ...fixture.done.thread, updatedAt: new Date(Date.now() + 3000).toISOString() };
+  page.push("thread", { kind: "snapshot", snapshot: { snapshotSequence: applied + 10, thread: done } });
+  applied += 10;
+  await waitFor(() => !document.querySelector("[data-chat-pending-only]"), "the panel to go");
+  page.push("context", context);
+  await waitFor(() => document.querySelector("[data-chat-composer-form]"), "the composer to return");
+});
+
 test("switching threads shows the new thread, even with a read of the old one in flight", async () => {
   page.hold(SNAPSHOT_READ);
   try {

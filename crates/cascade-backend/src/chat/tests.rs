@@ -504,6 +504,52 @@ async fn a_terminal_transcript_reads_as_a_thread_of_messages_and_tool_activities
 }
 
 #[tokio::test]
+async fn a_question_the_terminal_waits_on_is_asked_in_the_pages_own_panel() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let app = AppState::new(crate::Database::open(dir.path()).unwrap(), None);
+    let router = build_app(app.clone());
+    let _app_listening = app.events.subscribe();
+    let input = json!({ "questions": [{ "question": "Which guard?", "header": "Dictation", "multiSelect": false,
+        "options": [{ "label": "Sound guard", "description": "Only when nothing plays" },
+                    { "label": "Trigger word", "description": "Say type first" }] }] });
+    let hook = tokio::spawn({
+        let (router, input) = (router.clone(), input.clone());
+        async move { post(&router, "/api/hooks/permission?cli=claude&runId=pty7", json!({ "tool_name": "AskUserQuestion", "tool_input": input })).await }
+    });
+    timeout(WAIT, async {
+        while app.permissions.waiting("pty7").await.0.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the hook's request was offered");
+
+    let (agent, query, found) = read_fixture(home.path(), Some("pty7"));
+    let read = thread_of_transcript(&app, agent, &query, found.clone()).await;
+    let thread: OrchestrationThread = serde_json::from_value(read["snapshot"]["thread"].clone()).unwrap();
+    assert!(!read.to_string().contains("approval.requested"), "a question is not an approval");
+    let asked = thread.activities.iter().find(|a| a.kind == "user-input.requested").expect("a question asked");
+    let offer = asked.payload["requestId"].as_str().unwrap().to_owned();
+    assert_eq!(offer, app.permissions.waiting("pty7").await.0[0].id);
+    let question = &asked.payload["questions"][0];
+    assert_eq!((question["id"].as_str(), question["header"].as_str()), (Some("q-0"), Some("Dictation")));
+    assert_eq!(question["options"][1]["label"], "Trigger word");
+    assert_eq!(thread.has_pending_user_input, Some(true));
+
+    // The page's answer, keyed by the question's id, reaches Claude keyed by the question's text.
+    let reply = json!({ "id": offer, "reply": { "choice": "answer", "answers": { "q-0": ["Trigger word"] } } });
+    let (status, _) = post(&router, "/api/agent/permission", reply).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, decision) = timeout(WAIT, hook).await.unwrap().unwrap();
+    let decision = &decision["hookSpecificOutput"]["decision"];
+    assert_eq!(decision["behavior"], "allow");
+    assert_eq!(decision["updatedInput"]["answers"]["Which guard?"], "Trigger word");
+    let after = thread_of_transcript(&app, agent, &query, found).await;
+    assert!(!after.to_string().contains("user-input.requested"), "answered, it is gone");
+}
+
+#[tokio::test]
 async fn an_approval_the_terminal_waits_on_is_a_pending_request_its_offer_answers() {
     let home = tempfile::tempdir().unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -539,6 +585,7 @@ async fn an_approval_the_terminal_waits_on_is_a_pending_request_its_offer_answer
     assert_eq!(offer, app.permissions.waiting("pty7").await.0[0].id);
     assert_eq!(approval.payload["requestKind"], "command");
     assert_eq!(approval.payload["detail"], "Bash: rm -rf build");
+    assert_eq!(approval.payload["sessionApprovalAvailable"], false, "Claude suggested nothing to keep");
     assert_eq!(thread.has_pending_approvals, Some(true));
 
     // Another terminal's read shows none of it.

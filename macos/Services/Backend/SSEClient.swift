@@ -92,6 +92,9 @@ public struct AgentPermissionPrompt: Encodable, Equatable, Sendable {
         /// What is asked and the answers offered, as the CLI's adapter reads its hook; a yes or no
         /// when a backend says nothing of it.
         public var prompt: AgentPrompt? = nil
+        /// The CLI's terminal shows its own prompt while the hook waits (Claude's does), so the
+        /// request may wait with nothing in the app showing it.
+        public var terminalAsks: Bool? = nil
     }
     public let id: String
     public let tool: String
@@ -102,11 +105,13 @@ public struct AgentPermissionPrompt: Encodable, Equatable, Sendable {
     public let new: String?
     public let truncated: Bool
     public let prompt: AgentPrompt
+    public let terminalAsks: Bool
 
     init(id: String, details: Details) {
         self.id = id; tool = details.tool; kind = details.kind; detail = details.detail; reason = details.reason
         old = details.old; new = details.new; truncated = details.truncated ?? false
         prompt = details.prompt ?? .approval
+        terminalAsks = details.terminalAsks ?? false
     }
 }
 

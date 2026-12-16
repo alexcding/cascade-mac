@@ -4,7 +4,8 @@
 //! chat engine would have made of it, by handing the engine's own projection
 //! (`project_provider_runtime_activities`) the runtime events a live session would have sent. A
 //! tool approval the terminal's agent waits on (`agents::permission`) is an `approval.requested`
-//! activity whose `requestId` is the offer's id, which `POST /api/agent/permission` answers.
+//! activity whose `requestId` is the offer's id, which `POST /api/agent/permission` answers; the
+//! agent's questions are a `user-input.requested` instead, so the page asks them in its own panel.
 //!
 //! Every id comes from the transcript (a line's id, a tool call's id, an offer's id) and every
 //! time from its lines, so reading an unchanged transcript gives the same thread.
@@ -298,28 +299,55 @@ pub(super) fn build(source: &Source) -> Result<OrchestrationThread, serde_json::
 
     let at_prompt = !source.at_prompt.is_null();
     let current = turn_id.clone().unwrap_or_default();
-    let mut pending = false;
+    let (mut pending, mut asking) = (false, false);
     for waiting in source.waiting {
         let kind = source.agent.tool_kind(&waiting.tool);
         let at = clock.next(&json!(waiting.at.to_rfc3339_opts(SecondsFormat::Millis, true)));
-        let mut event = runtime_event(
-            format!("approval:{}", waiting.id),
-            "request.opened",
-            &current,
-            &at,
-            None,
-            json!({
-                "requestType": request_type(kind),
-                "detail": summarize(&waiting.tool, &waiting.input),
-                "args": { "toolName": waiting.tool, "input": waiting.input },
-            }),
-        );
+        let prompt = &waiting.request["prompt"];
+        let mut event = if prompt["kind"] == "question" {
+            asking = true;
+            runtime_event(
+                format!("question:{}", waiting.id),
+                "user-input.requested",
+                &current,
+                &at,
+                None,
+                json!({ "questions": prompt["questions"] }),
+            )
+        } else {
+            pending = true;
+            runtime_event(
+                format!("approval:{}", waiting.id),
+                "request.opened",
+                &current,
+                &at,
+                None,
+                json!({
+                    "requestType": request_type(kind),
+                    // A plan reads as its text, not the tool's input as JSON.
+                    "detail": match prompt["plan"].as_str() {
+                        Some(plan) if prompt["kind"] == "plan" => summarize(&waiting.tool, &json!({ "command": plan })),
+                        _ => summarize(&waiting.tool, &waiting.input),
+                    },
+                    // "Always allow" is offered only for what keeps something for this session alone
+                    // (`Prompt::lasting`), since the page names no other place, and is answered with
+                    // that (`prompt::LASTING`).
+                    "args": {
+                        "toolName": waiting.tool,
+                        "input": waiting.input,
+                        "sessionApprovalAvailable": prompt["kind"] == "approval"
+                            && prompt["choices"].as_array().is_some_and(|choices| {
+                                choices.iter().any(|choice| choice["role"] == "allow" && choice["sessionOnly"] == true)
+                            }),
+                    },
+                }),
+            )
+        };
         event["requestId"] = json!(waiting.id);
         if current.is_empty() {
             event.as_object_mut().expect("an object").remove("turnId");
         }
         project(event, &mut activities)?;
-        pending = true;
     }
 
     let latest_turn = latest.map(|mut latest| {
@@ -365,6 +393,9 @@ pub(super) fn build(source: &Source) -> Result<OrchestrationThread, serde_json::
     }
     if pending {
         thread["hasPendingApprovals"] = json!(true);
+    }
+    if asking {
+        thread["hasPendingUserInput"] = json!(true);
     }
     serde_json::from_value(thread)
 }

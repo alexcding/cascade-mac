@@ -460,17 +460,27 @@ public final class AppViewModel {
     /// The watcher left the screen. The chat and the terminal's card take over from each other as
     /// one covers the other, in no set order, so a watcher that has already been replaced changes
     /// nothing, and the requests wait a moment for the next. With none by then they go back to the
-    /// terminal, which would otherwise show nothing while their hooks wait.
+    /// terminal, which would otherwise show nothing while their hooks wait — all but those whose
+    /// terminal shows its own prompt meanwhile (Claude's): they stay, for the next view to show,
+    /// until the terminal is answered or the hook gives up.
     func unwatchPermissions(runID: String, watcher: UUID) {
         guard permissionWatchers[runID]?.id == watcher else { return }
         permissionWatchers[runID] = nil
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: Self.permissionHandover)
             guard let self, permissionWatchers[runID] == nil else { return }
-            for prompt in offeredPermissions.removeValue(forKey: runID) ?? [] { pass(prompt.id) }
+            let (kept, passed) = Self.unshown(offeredPermissions[runID] ?? [])
+            offeredPermissions[runID] = kept.isEmpty ? nil : kept
+            for prompt in passed { pass(prompt.id) }
         }
     }
     static let permissionHandover: Duration = .milliseconds(500)
+
+    /// Requests no view shows: those kept for the next view (their terminal shows its own prompt
+    /// meanwhile), and those to go back to the terminal, which shows nothing while their hook waits.
+    nonisolated static func unshown(_ prompts: [AgentPermissionPrompt]) -> (kept: [AgentPermissionPrompt], passed: [AgentPermissionPrompt]) {
+        (prompts.filter(\.terminalAsks), prompts.filter { !$0.terminalAsks })
+    }
 
     func answerPermission(_ id: String, decision: String) async throws {
         guard let api else { throw BackendError.operation(String(localized: "Connect to the backend to answer the agent.")) }
@@ -508,8 +518,16 @@ public final class AppViewModel {
             if withdrawPermission(id), event.outcome == "terminal" { permissionWatchers[runID]?.movedToTerminal() }
             return
         }
-        guard let details = event.request, let watcher = permissionWatchers[runID] else { pass(id); return }
-        offeredPermissions[runID, default: []].append(AgentPermissionPrompt(id: id, details: details))
+        guard let details = event.request else { pass(id); return }
+        let prompt = AgentPermissionPrompt(id: id, details: details)
+        // Nothing shows it now: the terminal asks, and a request it shows beside the hook waits
+        // for a view that will.
+        guard let watcher = permissionWatchers[runID] else {
+            if Self.unshown([prompt]).kept.isEmpty { pass(id) }
+            else if offeredPermissions[runID]?.contains(where: { $0.id == id }) != true { offeredPermissions[runID, default: []].append(prompt) }
+            return
+        }
+        offeredPermissions[runID, default: []].append(prompt)
         watcher.show(offeredPermissions[runID]?.first)
     }
 

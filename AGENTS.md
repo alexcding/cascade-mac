@@ -275,10 +275,16 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
   agent's questions, its plan) and writes the person's `prompt::Reply` back in the CLI's own hook
   schema (`AgentProbe::hook_reply`). The app draws it without knowing the CLI: the chat view over
   the terminal, or the card over the terminal itself (`TerminalPromptCard`), whichever is on
-  screen. Every way out but an answer — a pass, nothing watching, a reply the adapter cannot
-  give, a timeout — answers nothing, and the CLI asks in its terminal. A prompt the terminal
-  moved past (the call ran, or a turn started or ended) is withdrawn, since Claude shows its own
-  prompt beside the hook's and an answer there leaves the hook waiting.
+  screen. In the chat an approval is Synara's approval panel and the agent's questions its own
+  question panel (`user-input.requested`, answered by `thread.user-input.respond`; its Cancel
+  declines). Its "Always allow" is offered only where Claude's "don't ask again" keeps its rules
+  for this session alone (`Choice::session_only`, answered as `prompt::LASTING`), since the page
+  names no other place; a plan, which the page shows on one line, is approved in the terminal. Every way out but an answer — a pass, a reply the adapter cannot give, a timeout —
+  answers nothing, and the CLI asks in its terminal. With nothing on screen to show it a prompt
+  goes back to the terminal, unless the CLI shows its own beside the hook
+  (`AgentProbe::asks_beside_hook`, Claude): that one waits for the next view. A prompt the
+  terminal moved past (the call ran, or a turn started or ended) is withdrawn, since an answer in
+  Claude's own prompt leaves the hook waiting.
 - **Views present what the API returns.** No view computes `gh`/`acli`-shaped logic or
   reaches for a CLI; that belongs in the backend.
 - **Theme tokens only** (`Theme/`). The dark theme is a palette swap, never per-widget

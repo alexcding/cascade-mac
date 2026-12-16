@@ -694,8 +694,10 @@ private enum VoiceRecordingFixture {
         let send: JSONValue = ["command": ["type": "thread.turn.start"]]
         // Yours: never refused.
         #expect(throws: Never.self) { try VoiceGuard.check("orchestration.dispatchCommand", approve) }
+        let answer: JSONValue = ["command": ["type": "thread.user-input.respond", "answers": ["q-0": "Yes"]]]
         try await VoiceGuard.unattended {
             #expect(throws: ChatRPCError.self) { try VoiceGuard.check("orchestration.dispatchCommand", approve) }
+            #expect(throws: ChatRPCError.self) { try VoiceGuard.check("orchestration.dispatchCommand", answer) }
             #expect(throws: Never.self) { try VoiceGuard.check("orchestration.dispatchCommand", send) }
         }
         // A moment after, the page's late answer still is; once you click, yours is not.
