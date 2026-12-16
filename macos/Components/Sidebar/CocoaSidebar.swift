@@ -717,8 +717,9 @@ enum SidebarPalette {
     /// A session whose turn finished unseen: emerald in Display P3, one colour in both appearances. An
     /// sRGB green reads dull on a dot this small, as the wide-gamut one does not.
     static let done = NSColor(displayP3Red: 0.267, green: 0.727, blue: 0.508, alpha: 1)
-    /// A session waiting on a person: yellow in Display P3, well clear of Claude's terracotta beside it.
-    static let waiting = NSColor(displayP3Red: 0.904, green: 0.703, blue: 0.075, alpha: 1)
+    /// A session waiting on a person: a strong yellow, which no one takes for Claude's orange beside
+    /// it; a shade deeper on a light sidebar, where full yellow fades into the white.
+    static let waiting = dynamic(0xf5c000, 0xffd60a)
     static let danger = dynamic(0xdc2626, 0xf87171)
 }
 

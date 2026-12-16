@@ -68,6 +68,13 @@ pub trait AgentProbe {
     fn works_on(_stop: &Value) -> bool {
         false
     }
+    /// What its Stop hook's payload says of subagents left at work: Some(false) when it lists the
+    /// work still running and none of it can be an agent, so no subagent can still run; Some(true)
+    /// when some of it may be one; None when the payload lists nothing. Its subagent hooks say which
+    /// run (`integrations::Subagents`); this clears one whose stop was never heard.
+    fn may_run_agents(_stop: &Value) -> Option<bool> {
+        None
+    }
     /// The last 30 days of its use (`agents::usage::daily`), or None when it cannot be read.
     async fn usage() -> Option<Value> {
         None
@@ -229,6 +236,13 @@ impl Agent {
         match self {
             Agent::Claude => claude::Claude::works_on(stop),
             Agent::Codex => codex::Codex::works_on(stop),
+        }
+    }
+
+    pub fn may_run_agents(self, stop: &Value) -> Option<bool> {
+        match self {
+            Agent::Claude => claude::Claude::may_run_agents(stop),
+            Agent::Codex => codex::Codex::may_run_agents(stop),
         }
     }
 

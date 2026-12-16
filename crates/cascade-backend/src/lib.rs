@@ -66,6 +66,8 @@ pub struct AppState {
     pub gateway: Arc<gateway::Gateway>,
     /// The iOS Simulator device manager, once `start_devices` has started it.
     pub device: Arc<device::service::Devices>,
+    /// The subagents each terminal's agent has running, and the Stop held for them.
+    pub subagents: Arc<integrations::Subagents>,
 }
 
 /// How many events the broadcast keeps for a subscriber that has not read them yet. A chat thread
@@ -93,6 +95,7 @@ impl AppState {
             remote: Arc::new(remote::Remote::default()),
             gateway: Arc::new(gateway::Gateway::default()),
             device: Arc::new(device::service::Devices::default()),
+            subagents: Arc::new(integrations::Subagents::default()),
         }
     }
 

@@ -772,9 +772,29 @@ pub async fn tool_event(
     Query(query): Query<HookQuery>,
     Json(body): Json<Value>,
 ) -> StatusCode {
-    if let Some(event) = tool_event_of(query, &body) {
-        app.publish(event);
+    let Some(event) = tool_event_of(query, &body) else {
+        return StatusCode::NO_CONTENT;
+    };
+    if let crate::event::Event::AgentTool { run_id, phase, agent_id, .. } = &event {
+        match (*phase, agent_id) {
+            ("subagent-start", Some(id)) => app.subagents.started(run_id, id),
+            ("subagent-done", Some(id)) => {
+                if let Some(generation) = app.subagents.stopped(run_id, id) {
+                    let (app, run) = (app.clone(), run_id.clone());
+                    tokio::spawn(async move {
+                        tokio::time::sleep(SUBAGENT_GRACE).await;
+                        if let Some((cli, body)) = app.subagents.release(&run, generation) {
+                            end_turn(app, HookQuery { cli, run_id: Some(run) }, body).await;
+                        }
+                    });
+                }
+            }
+            // A call of the agent's own, not of a subagent: it is at work.
+            ("start" | "done" | "failed", None) => app.subagents.working(run_id),
+            _ => {}
+        }
     }
+    app.publish(event);
     StatusCode::NO_CONTENT
 }
 
@@ -904,6 +924,15 @@ pub async fn turn_start(
     Query(query): Query<HookQuery>,
     Json(body): Json<Value>,
 ) -> StatusCode {
+    // A subagent's own prompt (Codex names its `agent_id` there) is its turn, not the session's:
+    // told as one, it would take the session's conversation over.
+    if is_subagents(&body) {
+        return StatusCode::NO_CONTENT;
+    }
+    // A turn of its own begins: a Stop held for the subagents is not the one that ends it.
+    if let Some(run) = query.run_id.as_deref().filter(|run| is_run_id(run)) {
+        app.subagents.turn_started(run);
+    }
     // The device layer leases the simulators a terminal agent uses to its turn, and releases
     // them at the `Stop` after it.
     if let Some(run) = query.run_id.as_deref().filter(|run| is_run_id(run)) {
@@ -920,6 +949,8 @@ pub async fn session_start(
     let compacted = body.get("source").and_then(Value::as_str) == Some("compact");
     if let Some(run) = query.run_id.as_deref().filter(|run| is_run_id(run) && !compacted) {
         crate::device::service::terminal_session_changed(&app, run);
+        // A new conversation, or the agent started again: no subagent of the old one is heard from.
+        app.subagents.forget(run);
     }
     relay(app, query, body, "agent-session").await
 }
@@ -928,17 +959,173 @@ pub async fn turn_done(
     Query(query): Query<HookQuery>,
     Json(body): Json<Value>,
 ) -> StatusCode {
-    // A turn that ended with an agent of its own still working in the background is not the agent
-    // done: it stays at work until the Stop after that agent reports, and nothing is told or kept.
-    if query.cli.as_deref().and_then(Agent::of).is_some_and(|agent| agent.works_on(&body)) {
+    // A subagent's own end is told as `SubagentStop`; one told as a Stop is still not the session's.
+    if is_subagents(&body) {
         return StatusCode::NO_CONTENT;
     }
+    // A turn that ended with an agent of its own still working is not the agent done: it stays at
+    // work, and nothing is told or kept. Its subagents are known two ways: Claude's Stop lists the
+    // work it left running, and both CLIs' subagent hooks say which started and have not stopped
+    // (`Subagents`). The Stop is held for the hooks' word: when the last one stops it is told after
+    // all, unless a turn of its own (Claude taking up the report) begins first.
+    let agent = query.cli.as_deref().and_then(Agent::of);
+    let works_on = agent.is_some_and(|agent| agent.works_on(&body));
+    if let Some(run) = query.run_id.as_deref().filter(|run| is_run_id(run)) {
+        if agent.and_then(|agent| agent.may_run_agents(&body)) == Some(false) {
+            app.subagents.forget(run);
+        }
+        if app.subagents.hold(run, query.cli.as_deref(), &body) || works_on {
+            return StatusCode::NO_CONTENT;
+        }
+    } else if works_on {
+        return StatusCode::NO_CONTENT;
+    }
+    end_turn(app, query, body).await
+}
+
+async fn end_turn(app: AppState, query: HookQuery, body: Value) -> StatusCode {
     if let Some(run) = query.run_id.as_deref().filter(|run| is_run_id(run)) {
         crate::device::service::terminal_turn_ended(&app, run);
     }
     relay(app, query, body, "agent-turn-done").await
 }
 
+/// A hook a subagent fired about its own work, not the session agent's: it names its `agent_id`.
+fn is_subagents(body: &Value) -> bool {
+    body["agent_id"].as_str().is_some_and(|id| !id.is_empty())
+}
+
+/// How long a Stop held for subagents waits once the last has stopped, for the turn that takes up
+/// their reports: Claude starts one at once, and its Stop then ends the session's work.
+const SUBAGENT_GRACE: Duration = Duration::from_secs(5);
+
+/// The subagents each terminal's agent has running, as its `SubagentStart` and `SubagentStop`
+/// hooks tell them, and the Stop a turn ended with while any did. Neither CLI's Stop can be trusted
+/// to say a subagent still runs (Codex's says nothing, and Claude's names it in a list whose spelling
+/// it has changed), so the hooks decide. One whose stop is never heard (interrupted, the CLI gone) is
+/// cleared by a Stop whose list rules any agent out (`Agent::may_run_agents`), by a new
+/// conversation, and in any case once it has been running for `SUBAGENT_LIMIT`. A value behind a
+/// short lock, never held across an await.
+#[derive(Default)]
+pub struct Subagents(std::sync::Mutex<Runs>);
+
+#[derive(Default)]
+struct Runs {
+    runs: HashMap<String, Running>,
+    /// Bumped by every change to any run and never reset, so a release waited out is dropped when
+    /// anything happened meanwhile, even to a run that was forgotten and heard of again.
+    generation: u64,
+}
+
+#[derive(Default)]
+struct Running {
+    /// The subagents running, and when each was heard to start.
+    ids: HashMap<String, Instant>,
+    /// The subagents heard to stop in the last `OUT_OF_ORDER`. The hooks run in the background and
+    /// may arrive out of order: a start heard just after its own stop is not a subagent at work. A
+    /// later one is the same subagent resumed.
+    stopped: HashMap<String, Instant>,
+    /// The Stop held while they ran: the CLI that sent it and its payload.
+    held: Option<(Option<String>, Value)>,
+    generation: u64,
+}
+
+/// How far apart a subagent's start and stop hooks may arrive the wrong way round.
+const OUT_OF_ORDER: Duration = Duration::from_secs(3);
+/// How long a subagent whose stop is never heard keeps its agent at work.
+const SUBAGENT_LIMIT: Duration = Duration::from_secs(30 * 60);
+
+impl Subagents {
+    fn with<T>(&self, run: &str, change: impl FnOnce(&mut Running) -> T) -> T {
+        let mut all = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        all.generation = all.generation.wrapping_add(1);
+        let generation = all.generation;
+        let running = all.runs.entry(run.to_owned()).or_default();
+        running.generation = generation;
+        running.stopped.retain(|_, at| at.elapsed() < OUT_OF_ORDER);
+        running.ids.retain(|_, at| at.elapsed() < SUBAGENT_LIMIT);
+        let out = change(running);
+        if running.ids.is_empty() && running.held.is_none() && running.stopped.is_empty() {
+            all.runs.remove(run);
+        }
+        out
+    }
+
+    fn started(&self, run: &str, id: &str) {
+        self.with(run, |running| {
+            if running.stopped.remove(id).is_none() {
+                running.ids.insert(id.to_owned(), Instant::now());
+            }
+        });
+    }
+
+    /// A subagent stopped. When it was the last and a Stop is held, the generation a release must
+    /// still find.
+    fn stopped(&self, run: &str, id: &str) -> Option<u64> {
+        self.with(run, |running| {
+            if running.ids.remove(id).is_none() {
+                running.stopped.insert(id.to_owned(), Instant::now());
+            }
+            (running.ids.is_empty() && running.held.is_some()).then_some(running.generation)
+        })
+    }
+
+    /// A Stop came: held when any subagent still runs.
+    fn hold(&self, run: &str, cli: Option<&str>, body: &Value) -> bool {
+        self.with(run, |running| {
+            let holds = !running.ids.is_empty();
+            if holds {
+                running.held = Some((cli.map(str::to_owned), body.clone()));
+            }
+            holds
+        })
+    }
+
+    /// A turn began: a held Stop belongs to the turn before it.
+    fn turn_started(&self, run: &str) {
+        self.with(run, |running| running.held = None);
+    }
+
+    /// The agent itself is at work again (a call of its own) while its Stop waits on a release,
+    /// its subagents all stopped: that Stop was not its last, and the next one is told instead.
+    /// While a subagent still runs, a call heard late is the turn's own, from before its Stop.
+    fn working(&self, run: &str) {
+        let pending = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).runs.get(run)
+            .is_some_and(|running| running.held.is_some() && running.ids.is_empty());
+        if pending {
+            self.with(run, |running| running.held = None);
+        }
+    }
+
+    /// None of them can still run: the conversation changed, or the agent's Stop ruled them out.
+    fn forget(&self, run: &str) {
+        self.with(run, |running| {
+            running.ids.clear();
+            running.held = None;
+        });
+    }
+
+    /// The held Stop, if nothing has changed since `generation`.
+    fn release(&self, run: &str, generation: u64) -> Option<(Option<String>, Value)> {
+        let mut all = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let running = all.runs.get_mut(run).filter(|running| running.generation == generation && running.ids.is_empty())?;
+        running.held.take()
+    }
+
+    /// Whether any subagent of `run` is running.
+    #[cfg(test)]
+    fn running(&self, run: &str) -> bool {
+        self.0.lock().unwrap().runs.get(run).is_some_and(|running| !running.ids.is_empty())
+    }
+
+    /// Makes `id` of `run` look started `ago`.
+    #[cfg(test)]
+    fn age(&self, run: &str, id: &str, ago: Duration) {
+        if let Some(at) = self.0.lock().unwrap().runs.get_mut(run).and_then(|running| running.ids.get_mut(id)) {
+            *at = Instant::now() - ago;
+        }
+    }
+}
 
 /// A hook delete that failed because the hook no longer exists.
 pub(crate) fn is_already_gone(error: &str) -> bool {
@@ -975,6 +1162,95 @@ pub async fn github_webhook(
     }
     app.poller.changed(&app, project).await;
     StatusCode::OK
+}
+
+#[cfg(test)]
+mod subagent_tests {
+    use super::*;
+
+    #[test]
+    fn a_stop_is_held_while_a_subagent_runs_and_released_by_the_last_to_stop() {
+        let subagents = Subagents::default();
+        let stop = json!({"hook_event_name":"Stop","session_id":"s1"});
+        // Nothing running: the Stop is the turn's end.
+        assert!(!subagents.hold("r", Some("codex"), &stop));
+
+        subagents.started("r", "a1");
+        subagents.started("r", "a2");
+        assert!(subagents.hold("r", Some("codex"), &stop));
+        assert_eq!(subagents.stopped("r", "a1"), None);
+        let generation = subagents.stopped("r", "a2").expect("the last one releases the held Stop");
+        assert_eq!(subagents.release("r", generation), Some((Some("codex".into()), stop.clone())));
+        assert!(!subagents.running("r"));
+
+        // A turn that takes up the reports supersedes the held Stop: its own Stop ends it.
+        subagents.started("r", "a3");
+        assert!(subagents.hold("r", Some("claude"), &stop));
+        let generation = subagents.stopped("r", "a3").unwrap();
+        subagents.turn_started("r");
+        assert_eq!(subagents.release("r", generation), None);
+
+        // Another subagent started meanwhile: the release waits for it.
+        subagents.started("r", "a4");
+        assert!(subagents.hold("r", Some("claude"), &stop));
+        let generation = subagents.stopped("r", "a4").unwrap();
+        subagents.started("r", "a5");
+        assert_eq!(subagents.release("r", generation), None);
+        assert!(subagents.running("r"));
+
+        // The agent's own call: its held Stop was not its last.
+        subagents.stopped("r", "a5");
+        subagents.started("r", "a6");
+        assert!(subagents.hold("r", Some("claude"), &stop));
+        let generation = subagents.stopped("r", "a6").unwrap();
+        subagents.working("r");
+        assert_eq!(subagents.release("r", generation), None);
+
+        // A start heard just after its own stop is not at work; the same one started again is.
+        subagents.stopped("r", "late");
+        subagents.started("r", "late");
+        assert!(!subagents.running("r"));
+        subagents.started("r", "late");
+        assert!(subagents.running("r"));
+        subagents.stopped("r", "late");
+
+        // A call heard late while a subagent runs does not drop the held Stop.
+        subagents.started("r", "a7");
+        assert!(subagents.hold("r", Some("claude"), &stop));
+        subagents.working("r");
+        let generation = subagents.stopped("r", "a7").expect("still held");
+        assert!(subagents.release("r", generation).is_some());
+
+        // A turn the person starts keeps them; one whose stop is never heard runs out.
+        subagents.started("r", "a9");
+        subagents.turn_started("r");
+        assert!(subagents.running("r"));
+        subagents.age("r", "a9", SUBAGENT_LIMIT);
+        assert!(!subagents.hold("r", Some("codex"), &stop));
+
+        // A new conversation forgets the old one's.
+        subagents.started("r", "a8");
+        subagents.forget("r");
+        assert!(!subagents.running("r"));
+        assert!(!subagents.hold("r", Some("claude"), &stop));
+    }
+
+    #[test]
+    fn a_subagents_own_turn_hooks_are_not_the_sessions() {
+        assert!(is_subagents(&json!({"hook_event_name":"UserPromptSubmit","agent_id":"a1"})));
+        assert!(!is_subagents(&json!({"hook_event_name":"UserPromptSubmit","agent_id":""})));
+        assert!(!is_subagents(&json!({"hook_event_name":"Stop"})));
+    }
+
+    #[test]
+    fn codex_reports_its_subagents() {
+        assert!(events(Agent::Codex).contains(&("SubagentStart", TOOL)));
+        assert!(events(Agent::Codex).contains(&("SubagentStop", TOOL)));
+        let body = json!({"hook_event_name":"SubagentStart","agent_id":"019a","agent_type":"default","session_id":"s1"});
+        let query = HookQuery { cli: Some("codex".into()), run_id: Some("pty1-1".into()) };
+        let event = Value::from(tool_event_of(query, &body).unwrap());
+        assert_eq!((event["phase"].as_str(), event["agentId"].as_str()), (Some("subagent-start"), Some("019a")));
+    }
 }
 
 #[cfg(test)]
@@ -1080,7 +1356,8 @@ mod forwarder_tests {
         let older = json!({"hooks":[{"type":"command","command":command.replace("|| exit 0;", "|| echo 3000);").replace("2>/dev/null)", "2>/dev/null")}]});
         assert!(is_current(&older, Agent::Claude) && !is_current_for(&older, Agent::Claude, "PreToolUse"), "one with the old default is installed again");
         assert!(entry["hooks"][0].get("timeout").is_none() && is_current_for(&entry, Agent::Claude, "PreToolUse"));
-        assert!(!events(Agent::Codex).iter().any(|(_, endpoint)| *endpoint == TOOL), "Codex would wait on them");
+        assert!(!events(Agent::Codex).iter().any(|(event, endpoint)| *endpoint == TOOL && !event.starts_with("Subagent")),
+                "Codex would wait on one per call; a subagent's two cost nothing");
         assert!(hook_entry(Agent::Claude, "/api/hooks/turn-start", &port)["hooks"][0].get("async").is_none());
     }
 

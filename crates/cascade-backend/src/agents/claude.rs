@@ -118,6 +118,15 @@ impl AgentProbe for Claude {
         })
     }
 
+    /// A turn's own subagents end with it, so only `background_tasks` can hold one at a Stop. A
+    /// shell, a monitor or Claude's upkeep cannot be an agent; any other kind may be, whatever this
+    /// version spells it.
+    fn may_run_agents(stop: &Value) -> Option<bool> {
+        const NOT_AGENTS: [&str; 7] = ["shell", "local_bash", "monitor", "monitor_mcp", "mcp_task", "dream", "memory"];
+        let tasks = stop["background_tasks"].as_array()?;
+        Some(tasks.iter().any(|task| !task["type"].as_str().is_some_and(|kind| NOT_AGENTS.contains(&kind))))
+    }
+
     async fn catalog(_home: &Path) -> Value {
         let models = initialize().await.map(|reply| models(&reply["models"])).unwrap_or_default();
         json!({ "models": models })
@@ -396,6 +405,12 @@ mod tests {
         // A Claude Code from before the field reads as done, as it always did.
         assert!(!Claude::works_on(&json!({"hook_event_name":"Stop"})));
         assert!(!Agent::Codex.works_on(&stop(json!([agent]))));
+        // Whatever a later version calls an agent, only a list of shells and upkeep rules one out.
+        assert_eq!(Claude::may_run_agents(&stop(json!([shell]))), Some(false));
+        assert_eq!(Claude::may_run_agents(&stop(json!([]))), Some(false));
+        assert_eq!(Claude::may_run_agents(&stop(json!([{"type":"local_agent","status":"running"}]))), Some(true));
+        assert_eq!(Claude::may_run_agents(&json!({"hook_event_name":"Stop"})), None);
+        assert_eq!(Agent::Codex.may_run_agents(&stop(json!([]))), None);
     }
 
     fn scratch(name: &str) -> std::path::PathBuf {

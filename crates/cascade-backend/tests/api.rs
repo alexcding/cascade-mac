@@ -259,3 +259,53 @@ async fn a_stop_with_a_background_agent_running_keeps_the_turn_going() {
     assert_eq!(post_hook(&app, &hook("turn-done"), done).await, StatusCode::NO_CONTENT);
     assert_eq!(last_hook_type(&app, "pty1-1", "agent-turn-done").await, "agent-turn-done");
 }
+
+#[tokio::test]
+async fn a_codex_turn_ending_with_a_subagent_at_work_ends_when_the_subagent_stops() {
+    let (app, _directory) = app();
+    let hook = |kind: &str| format!("/api/hooks/{kind}?cli=codex&runId=pty1-2");
+    let subagent = |event: &str| json!({"hook_event_name":event,"session_id":"s1","agent_id":"019a","agent_type":"default"});
+
+    post_hook(&app, &hook("turn-start"), json!({"session_id":"s1","hook_event_name":"UserPromptSubmit"})).await;
+    assert_eq!(last_hook_type(&app, "pty1-2", "agent-turn-start").await, "agent-turn-start");
+    post_hook(&app, &hook("tool"), subagent("SubagentStart")).await;
+    // The subagent's own prompt is its turn, not the session's.
+    post_hook(&app, &hook("turn-start"), json!({"session_id":"child","agent_id":"019a","hook_event_name":"UserPromptSubmit"})).await;
+
+    // The parent's turn ends while the subagent works on: the session stays at work.
+    post_hook(&app, &hook("turn-done"), json!({"session_id":"s1","hook_event_name":"Stop"})).await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(last_hook_type(&app, "pty1-2", "agent-turn-start").await, "agent-turn-start");
+
+    // It stops, and with no turn after it the held Stop is told.
+    post_hook(&app, &hook("tool"), subagent("SubagentStop")).await;
+    let mut kept = Value::Null;
+    for _ in 0..40 {
+        kept = last_hook_type(&app, "pty1-2", "agent-turn-done").await;
+        if kept == "agent-turn-done" {
+            break;
+        }
+    }
+    assert_eq!(kept, "agent-turn-done");
+}
+
+#[tokio::test]
+async fn a_claude_stop_is_held_by_a_running_subagent_whatever_its_task_list_says() {
+    let (app, _directory) = app();
+    let hook = |kind: &str| format!("/api/hooks/{kind}?cli=claude&runId=pty1-3");
+    let subagent = |event: &str| json!({"hook_event_name":event,"session_id":"s1","agent_id":"a1","agent_type":"general-purpose"});
+
+    post_hook(&app, &hook("turn-start"), json!({"session_id":"s1"})).await;
+    post_hook(&app, &hook("tool"), subagent("SubagentStart")).await;
+    // A task list that does not name the agent in a way this app knows.
+    let stop = json!({"session_id":"s1","hook_event_name":"Stop","background_tasks":[{"id":"a1","type":"local_agent","status":"running"}]});
+    post_hook(&app, &hook("turn-done"), stop).await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(last_hook_type(&app, "pty1-3", "agent-turn-start").await, "agent-turn-start");
+
+    // It reports, and Claude takes the report up in a turn of its own, whose Stop ends the work.
+    post_hook(&app, &hook("tool"), subagent("SubagentStop")).await;
+    post_hook(&app, &hook("turn-start"), json!({"session_id":"s1"})).await;
+    post_hook(&app, &hook("turn-done"), json!({"session_id":"s1","hook_event_name":"Stop","background_tasks":[]})).await;
+    assert_eq!(last_hook_type(&app, "pty1-3", "agent-turn-done").await, "agent-turn-done");
+}

@@ -26,10 +26,13 @@ impl AgentProbe for Codex {
         reports_sessions: false,
         foreground_only: false,
         matches_tools: false,
-        // None: Codex 0.156.1 takes `async` but runs the hook in the foreground anyway ("running
-        // async … hook synchronously"), so two per call would hold up every one. Its Live tab
-        // reads the transcript alone.
-        tool_events: &[],
+        // Only a subagent's start and stop: Codex 0.156.1 takes `async` but runs the hook in the
+        // foreground anyway ("running async … hook synchronously"), so two per tool call would hold
+        // up every one, and its Live tab reads the calls from the transcript. Two per subagent cost
+        // nothing, and they are how a turn that ends with one still at work is told from the agent
+        // done (`integrations::Subagents`). Checked against Codex 0.177.4, whose hooks carry
+        // `agent_id` and `agent_type`.
+        tool_events: &["SubagentStart", "SubagentStop"],
     };
 
     async fn usage() -> Option<Value> {
