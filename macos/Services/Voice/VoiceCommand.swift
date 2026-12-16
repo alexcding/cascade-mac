@@ -195,7 +195,9 @@ enum VoiceWire {
     static func offered(_ command: ShellCommand) -> Bool {
         switch command {
         case .checkForUpdates, .tray, .session1, .session2, .session3, .session4, .session5, .session6, .session7,
-             .session8, .session9, .session10, .nextSession, .previousSession, .nextPage, .previousPage:
+             .session8, .session9, .session10, .nextSession, .previousSession, .nextPage, .previousPage,
+             // Turned off by voice, it could not be turned on again by voice.
+             .voiceControl:
             false
         default: true
         }

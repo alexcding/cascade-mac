@@ -31,7 +31,7 @@ struct ShortcutsSettingsView: View {
                             ShortcutRecorder(shortcut: Binding(get: { registry.shortcut(for: command) },
                                                                set: { registry.assign($0, to: command) }),
                                              placeholder: String(localized: "None"),
-                                             conflict: { registry.conflict($0, for: command) ?? presetConflict($0) },
+                                             conflict: { registry.conflict($0, for: command) ?? Self.presetConflict($0, catalogs: catalogs) },
                                              rejected: { rejection = $0 })
                         }
                     }
@@ -45,8 +45,9 @@ struct ShortcutsSettingsView: View {
         }
     }
 
-    /// A command and a model preset on one key: only one of them would ever run.
-    private func presetConflict(_ shortcut: KeyShortcut) -> String? {
+    /// A command and a model preset on one key: only one of them would ever run. Model names come
+    /// from `catalogs` where read, else the model's ID.
+    static func presetConflict(_ shortcut: KeyShortcut, catalogs: [SessionAgent: AgentCatalog] = [:]) -> String? {
         let store = AgentPresetStore()
         for agent in SessionAgent.allCases {
             guard let driver = agent.driver,

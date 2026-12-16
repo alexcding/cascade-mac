@@ -45,6 +45,7 @@ struct SettingsView: View {
             case .terminal: TerminalSettingsView(fonts: model.fonts, shell: shell)
             case .editor: EditorSettingsView(fonts: model.fonts, icons: model.fileIcons, shell: shell)
             case .worktrees: WorktreeSettingsView(model: model) { saveRow }
+            case .voice: VoiceSettingsSection()
             case .shortcuts: ShortcutsSettingsView(registry: .shared, catalogs: model.agentCatalogs)
             case .remote: RemoteSettingsView(model: model.remote)
             case .clis: clis
@@ -88,7 +89,6 @@ struct SettingsView: View {
             }
             LoginItemView(model: model.loginItem)
             MicrophoneAccessView(model: model.microphone)
-            VoiceSettingsSection()
             Section("Default agent") {
                 SettingsRow(title: String(localized: "New session agent")) {
                     Picker("Default session agent", selection: Binding(get: { shell.defaultAgent }, set: shell.setDefaultAgent)) {

@@ -762,6 +762,46 @@ private enum VoiceRecordingFixture {
         #expect(host.conversations.count == after)
     }
 
+    @Test func settingsSwitchListeningOnAndOffAndOtherDefaultsDoNot() async {
+        let name = "voice-tests-\(UUID().uuidString)"
+        let listener = ScriptedListener(), host = Host(), store = UserDefaults(suiteName: name)!
+        defer { store.removePersistentDomain(forName: name) }
+        let voice = VoiceControl(listener: listener, defaults: store)
+        voice.host = host
+        // Until `restore` arms it, as the app does at launch, the switch is not followed.
+        store.set(true, forKey: VoiceControl.enabledKey)
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(!voice.enabled)
+        store.set(false, forKey: VoiceControl.enabledKey)
+        voice.restore()
+        store.set(true, forKey: VoiceControl.enabledKey)
+        await settle { voice.status == VoiceControl.Status.listening }
+        #expect(voice.enabled)
+        // The button's own switch writes the same default: nothing starts twice.
+        let opened = host.conversations.count
+        store.set("x", forKey: "somethingElse")
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(host.conversations.count == opened)
+        store.set(false, forKey: VoiceControl.enabledKey)
+        await settle { voice.status == VoiceControl.Status.off }
+        #expect(!voice.enabled)
+        voice.toggle()
+        await settle { voice.status == VoiceControl.Status.listening }
+        #expect(store.bool(forKey: VoiceControl.enabledKey))
+        voice.toggle()
+    }
+
+    @Test func voiceControlIsAKeyOfItsOwnThatVoiceAndTasksNeverPress() {
+        #expect(ShellCommand.voiceControl.defaultShortcut == KeyShortcut(key: "v", command: true, option: true))
+        // Set in Settings → Voice, not listed under Shortcuts.
+        #expect(ShellCommand.voiceControl.group == nil)
+        #expect(ShellCommand.voiceControl.claimedAheadOfResponders)
+        #expect(!VoiceWire.offered(.voiceControl))
+        #expect(!AppViewModel.unattendedCommands.contains(.voiceControl))
+        // No other command's default is the same key.
+        #expect(ShellCommand.allCases.filter { $0.defaultShortcut == ShellCommand.voiceControl.defaultShortcut } == [.voiceControl])
+    }
+
     @Test func aTerminalIsKnownByItsViewOrOneAroundIt() {
         final class GhosttySurfaceView: NSView {}
         let terminal = GhosttySurfaceView()

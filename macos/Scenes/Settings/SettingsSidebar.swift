@@ -125,6 +125,7 @@ extension SettingsSection {
         case .terminal: "terminal"
         case .editor: "doc.plaintext"
         case .worktrees: "arrow.triangle.branch"
+        case .voice: "mic"
         case .shortcuts: "keyboard"
         case .remote: "desktopcomputer"
         case .clis: "puzzlepiece.extension"

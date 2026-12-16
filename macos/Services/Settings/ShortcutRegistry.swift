@@ -24,7 +24,9 @@ final class ShortcutRegistry {
         return stored.key.isEmpty ? nil : stored
     }
     func isCustom(_ command: ShellCommand) -> Bool { overrides[command.rawValue] != nil }
-    var hasCustom: Bool { !overrides.isEmpty }
+    /// Whether a command Settings → Shortcuts lists has a key of its own; one set elsewhere (voice
+    /// control's, in Settings → Voice) is not counted, and `resetAll` keeps it.
+    var hasCustom: Bool { overrides.keys.contains { ShellCommand(rawValue: $0)?.group != nil } }
 
     func command(for shortcut: KeyShortcut) -> ShellCommand? {
         ShellCommand.allCases.first { self.shortcut(for: $0) == shortcut }
@@ -55,7 +57,7 @@ final class ShortcutRegistry {
         save()
         return nil
     }
-    func resetAll() { overrides = [:]; save() }
+    func resetAll() { overrides = overrides.filter { ShellCommand(rawValue: $0.key)?.group == nil }; save() }
 
     private func save() {
         if overrides.isEmpty { defaults.removeObject(forKey: Self.storageKey) }
@@ -100,6 +102,7 @@ extension ShellCommand {
         case .zoomOut: String(localized: "Zoom Page Out")
         case .resetZoom: String(localized: "Reset Page Zoom")
         case .reloadPage: String(localized: "Reload Page")
+        case .voiceControl: String(localized: "Toggle Voice Control")
         case .nextModel: String(localized: "Next Model")
         case .previousModel: String(localized: "Previous Model")
         case .toggleChat: String(localized: "Switch Terminal / Chat")
@@ -118,7 +121,8 @@ extension ShellCommand {
     /// is too rare to spend one on.
     var group: ShortcutGroup? {
         switch self {
-        case .settings, .checkForUpdates: nil
+        // Voice control's key is set in Settings → Voice, beside the rest of it.
+        case .settings, .checkForUpdates, .voiceControl: nil
         case .newProject, .newSession, .openFile, .saveFile, .closePage: .file
         case .newTab, .nextPage, .previousPage: .tabs
         case .back, .forward, .reloadPage, .findPage, .zoomIn, .zoomOut, .resetZoom: .browser
@@ -152,6 +156,8 @@ extension ShellCommand {
         case .nextSession: KeyShortcut(key: "]", command: true)
         case .previousSession: KeyShortcut(key: "[", command: true)
         case .reloadPage: KeyShortcut(key: "r", command: true, option: true)
+        // V for voice, kept off Paste (⌘V) and Paste and Match Style (⌥⇧⌘V).
+        case .voiceControl: KeyShortcut(key: "v", command: true, option: true)
         case .runProject: KeyShortcut(key: "r", command: true)
         // Two keys, left hand: switching models is done mid-thought, without looking. It wraps,
         // so Previous Model needs no key of its own until someone gives it one.
@@ -165,5 +171,5 @@ extension ShellCommand {
 
     /// The terminal surface binds these itself and would consume them before the menu, so the
     /// app claims them ahead of the responder chain.
-    var claimedAheadOfResponders: Bool { sessionIndex != nil || [.nextSession, .previousSession, .newTab, .nextPage, .previousPage, .nextModel, .previousModel, .toggleChat, .compactConversation, .clearConversation].contains(self) }
+    var claimedAheadOfResponders: Bool { sessionIndex != nil || [.nextSession, .previousSession, .newTab, .nextPage, .previousPage, .nextModel, .previousModel, .toggleChat, .compactConversation, .clearConversation, .voiceControl].contains(self) }
 }

@@ -145,6 +145,10 @@ import Observation
                 if claude != self.claudeModel { self.claudeModel = claude }
                 let codex = self.defaults.string(forKey: Self.modelKey(.codex)) ?? ""
                 if codex != self.codexModel { self.codexModel = codex }
+                // Switched in Settings: listening follows, once `restore` has armed it (the app's
+                // own voice control, never a copy a test or another model made).
+                let on = self.defaults.bool(forKey: Self.enabledKey)
+                if self.followsSwitch, on != self.enabledChosen { self.setEnabled(on) }
                 // A conversation is opened on one tier: the next is opened, and warmed, in the
                 // background now, rather than cold under the next phrase.
                 let fast = self.defaults.object(forKey: Self.fastKey) as? Bool ?? true
@@ -155,9 +159,18 @@ import Observation
             }
         }
         fastChosen = defaults.object(forKey: Self.fastKey) as? Bool ?? true
+        // As it was left: at launch `restore` starts it, so a change of another default never does.
+        enabledChosen = defaults.bool(forKey: Self.enabledKey)
     }
     @ObservationIgnored private var observer: NSObjectProtocol?
     @ObservationIgnored private var fastChosen = true
+    /// The last on or off chosen, by the button, the shortcut or Settings: noted before the default is
+    /// written, so the write's own notice changes nothing.
+    @ObservationIgnored private var enabledChosen = false
+    /// Whether Settings' switch starts and stops listening: set by `restore`, at the app's launch.
+    @ObservationIgnored private var followsSwitch = false
+    /// Whether the microphone button shows while voice control is off (Settings). On, it always shows.
+    static let buttonKey = "voiceControlButton"
 
     private func modelChanged(_ owner: VoiceAgent, _ value: String, _ old: String) {
         guard value != old else { return }
@@ -170,11 +183,22 @@ import Observation
     var enabled: Bool { status != .off }
 
     /// Listens again when it was left on, at launch.
-    func restore() { if defaults.bool(forKey: Self.enabledKey) { setEnabled(true) } }
+    /// From then on, Settings' switch starts and stops it too.
+    func restore() {
+        followsSwitch = true
+        if defaults.bool(forKey: Self.enabledKey) { setEnabled(true) }
+    }
+
+    /// The microphone button's and the shortcut's switch: switched on, the debug panel comes up and stays.
+    func toggle(showing panel: (VoiceControl) -> Void) {
+        toggle()
+        if enabled { panel(self) }
+    }
 
     func toggle() { setEnabled(!enabled) }
 
     func setEnabled(_ value: Bool) {
+        enabledChosen = value
         defaults.set(value, forKey: Self.enabledKey)
         // Already listening, or about to: there is nothing to start again.
         if value, status != .off, !isFailed { return }

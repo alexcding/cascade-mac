@@ -421,11 +421,16 @@ phrase's recording goes to GPT-6.3 Astra through the Codex CLI, signed in as the
   `macos/Components/Voice` (the button, the debug panel, the Settings section), `macos/App/Voice` (the
   `AppViewModel` side) and `crates/cascade-backend/src/voice/` (`routes()`, its own route check). Shared
   files hold one-line hooks only: `mod voice`, the `voice` field (`Voice::new`) and `.merge(voice::routes())` in `lib.rs`,
-  the `control` and `voice-tasks` events in `event.rs`, the button in `SidebarView`, `VoiceSettingsSection()` in
-  `SettingsView`, `startVoiceControl()` in `AppDelegate`, `voice`/`receiveControl` in `AppViewModel`,
+  the `control` and `voice-tasks` events in `event.rs`, the button in `SidebarView`, `startVoiceControl()` in `AppDelegate`, `voice`/`receiveControl` in `AppViewModel`,
   `VoiceTerminals.register` in `TerminalSession` (a terminal is typed into through its shell, as Send writes,
   since it takes no text from outside a key press), `~/.cascade/bin` on the terminals' PATH in `cascade-ptyd`,
-  and `VoiceGuard.check` in `ChatPageModel.request`. One exception to the CLI rule below: voice control
+  `VoiceGuard.check` in `ChatPageModel.request`, and the `voiceControl` command (Toggle Voice Control, ⌥⌘V,
+  in the View menu; its key is set in Settings → Voice, not Shortcuts): its case in `ShellCommand`, its title,
+  `nil` group and key in `ShortcutRegistry`, its `canPerform`/`perform` lines in `AppViewModel` and its line in
+  `CascadeCommands`, and the Voice tab of Settings: `voice` in `SettingsSection`, its symbol in `SettingsSidebar`
+  and `VoiceSettingsSection()` in `SettingsView`; `ShortcutsSettingsView.presetConflict` is static so the
+  Voice tab's recorder refuses a model preset's key too, and Shortcuts' Restore Defaults leaves voice's key
+  (`ShortcutRegistry.hasCustom`/`resetAll` skip commands with no group). One exception to the CLI rule below: voice control
   drives Codex's app-server and Claude's stream-json itself (`voice/intent.rs`, `VoiceAgent`), as a
   conversation of its own rather than an agent session, so it names the two CLIs there.
 - **You can always take over** (`UserInputWatch`, as Skydive's `PhysicalInputMonitor`): a click, key or

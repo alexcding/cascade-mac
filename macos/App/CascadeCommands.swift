@@ -34,6 +34,7 @@ struct CascadeCommands: Commands {
             command(.refresh)
             command(.reloadPage)
             command(.tray)
+            command(.voiceControl)
             Divider()
             // One set of zoom keys: the page when a web page has focus, the code font otherwise.
             command(.biggerFont)

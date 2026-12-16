@@ -25,11 +25,16 @@ struct VoiceFooterButton: View {
         }
     }
 
+    @AppStorage(VoiceControl.buttonKey) private var showsButton = true
+
     var body: some View {
+        // Hidden in Settings, it still shows while voice control is on: listening is never unseen.
+        if showsButton || voice.enabled { button }
+    }
+
+    private var button: some View {
         Button {
-            voice.toggle()
-            // Switched on, the debug panel comes up and stays.
-            if voice.enabled { VoiceDebugPanel.shared.show(voice) }
+            voice.toggle(showing: VoiceDebugPanel.shared.show)
         } label: {
             VoiceGlyph(voice: voice)
                 .frame(width: 30, height: 30)

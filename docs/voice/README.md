@@ -142,6 +142,14 @@ needs an API key.
   is waited for as long as it takes (`answer_timeout`, curl `-m 120`); a failed action is said, never
   shown as done; voice and control routes refuse any page (`from_a_page`); `cascade-control` is made
   runnable at every launch; a terminal's PATH is joined as OS strings.
+- **Settings → Voice, a tab of its own:** the on/off switch, the shortcut's recorder, the microphone
+  button's visibility, Fast answers and the pointer (microphone access stays in General). Toggle Voice Control (⌥⌘V, View
+  menu) has no row under Shortcuts (`group` nil); its key is recorded in the Voice tab. `VoiceControl`
+  follows the switch through the `voiceControlEnabled` default; "Show the microphone button" hides the
+  button while voice control is off. The button and the shortcut open the debug panel when they switch
+  it on; Settings' switch does not. Settings' switch is followed only once `restore` has run (the app's
+  launch), so a `VoiceControl` a test makes never starts listening because another wrote the default. Voice never offers the
+  command, as turned off by voice it could not be turned on again.
 - **Real pointer by default** (`CGWarpMouseCursorPosition`: no event, no permission), switchable
   in Settings.
 

@@ -18,7 +18,7 @@ import Testing
         #expect(shortcut.command, "\(command.title) could take \(shortcut.title) from the CLI in the terminal")
         seen[shortcut] = command
     }
-    #expect(ShellCommand.allCases.filter { $0.group == nil } == [.settings, .checkForUpdates])
+    #expect(ShellCommand.allCases.filter { $0.group == nil } == [.settings, .checkForUpdates, .voiceControl])
 }
 
 @MainActor @Test func assigningATakenShortcutIsRefused() {
@@ -48,9 +48,13 @@ import Testing
     #expect(reloaded.command(for: custom) == .runProject)
     // ⌘R is free once Run moved off it.
     #expect(reloaded.assign(KeyShortcut(key: "r", command: true), to: .reloadPage) == nil)
+    // Voice control's key is set in Settings → Voice: Shortcuts' Restore Defaults leaves it.
+    let voiceKey = KeyShortcut(key: "m", command: true, option: true)
+    #expect(reloaded.assign(voiceKey, to: .voiceControl) == nil)
     reloaded.resetAll()
     #expect(!reloaded.hasCustom)
     #expect(reloaded.shortcut(for: .stopBuild) == ShellCommand.stopBuild.defaultShortcut)
+    #expect(reloaded.shortcut(for: .voiceControl) == voiceKey)
 }
 
 @MainActor @Test func restoringADefaultAnotherCommandTookIsRefused() {

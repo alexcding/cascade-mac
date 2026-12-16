@@ -1,20 +1,57 @@
 import SwiftUI
 
-/// Voice control's part of Settings → General: what it needs, and how it works.
+/// Settings → Voice: switching voice control, its key, and how it works. Microphone access stays in General.
+/// Sections for the Settings window's grouped form.
 struct VoiceSettingsSection: View {
+    var registry: ShortcutRegistry = .shared
+    /// Listening, as the microphone button and Toggle Voice Control switch it: `VoiceControl` follows.
+    @AppStorage(VoiceControl.enabledKey) private var enabled = false
+    @AppStorage(VoiceControl.buttonKey) private var showsButton = true
     @AppStorage(VoiceControl.fastKey) private var fast = true
     @AppStorage(FakeCursor.realPointerKey) private var realPointer = true
+    @State private var rejection: String?
+
+    private let command = ShellCommand.voiceControl
 
     var body: some View {
         Section("Voice control") {
+            SettingsRow(title: String(localized: "Voice control"),
+                        caption: String(localized: "While on, the microphone is listened to all the time, and each phrase you say is sent to GPT-6.3 Astra with what is on screen.")) {
+                Toggle("", isOn: $enabled).labelsHidden().toggleStyle(.switch)
+                    .accessibilityIdentifier("settings-voice-control")
+            }
+            SettingsRow(title: String(localized: "Keyboard shortcut"),
+                        caption: rejection ?? String(localized: "Turns voice control on or off from anywhere in the app. Click it, then press the new combination; Delete clears it.")) {
+                HStack(spacing: 6) {
+                    if registry.isCustom(command) {
+                        Button("Restore Default", systemImage: "arrow.uturn.backward") { rejection = registry.reset(command) }
+                            .labelStyle(.iconOnly).buttonStyle(.borderless)
+                            .help(command.defaultShortcut.map { String(localized: "Restore \($0.title)") } ?? String(localized: "Remove shortcut"))
+                    }
+                    ShortcutRecorder(shortcut: Binding(get: { registry.shortcut(for: command) },
+                                                       set: { registry.assign($0, to: command) }),
+                                     placeholder: String(localized: "None"),
+                                     conflict: { registry.conflict($0, for: command) ?? ShortcutsSettingsView.presetConflict($0) },
+                                     rejected: { rejection = $0 })
+                        .accessibilityIdentifier("settings-voice-shortcut")
+                }
+            }
+            SettingsRow(title: String(localized: "Show the microphone button"),
+                        caption: String(localized: "Beside Settings at the foot of the sidebar; clicking it also opens the debug panel. Hidden, it still shows while voice control is on, so you always see when the app listens.")) {
+                Toggle("", isOn: $showsButton).labelsHidden().toggleStyle(.switch)
+            }
+        }
+        Section("Model") {
             SettingsRow(title: String(localized: "Heard by GPT-6.3 Astra, through Codex"),
-                        caption: String(localized: "Voice control needs the Codex CLI, signed in with ChatGPT, and a Codex that offers GPT-6.3 Astra. While the microphone button beside Settings is on, each phrase you say is recorded, checked by macOS to be a voice, and sent to Astra with what is on screen; one conversation stays open while it listens. Clicking the button also opens its debug panel.")) {
+                        caption: String(localized: "Voice control needs the Codex CLI, signed in with ChatGPT, and a Codex that offers GPT-6.3 Astra. Each phrase is recorded, checked by macOS to be a voice, and only then sent; one conversation stays open while it listens.")) {
                 EmptyView()
             }
             SettingsRow(title: String(localized: "Fast answers"),
                         caption: String(localized: "Asks Astra on Codex's fast tier: about half a second sooner each phrase, and it uses more of your ChatGPT plan's allowance.")) {
                 Toggle("", isOn: $fast).labelsHidden().toggleStyle(.switch)
             }
+        }
+        Section("Pointer") {
             SettingsRow(title: String(localized: "Move the real pointer"),
                         caption: String(localized: "Before each action your pointer glides to what is about to be clicked or typed into, with a caption under it, and is yours again where it stops. Off, the AI draws a pointer of its own and yours stays put.")) {
                 Toggle("", isOn: $realPointer).labelsHidden().toggleStyle(.switch)

@@ -730,6 +730,7 @@ public final class AppViewModel {
         case .nextPage, .previousPage: (viewer.active?.tabs.count ?? 0) > 1
         case .biggerFont, .smallerFont, .resetFont: fontTarget != nil || canPerform(.zoomIn) || chatToZoom != nil
         case .reloadPage: canPerform(.zoomIn)
+        case .voiceControl: true
         case .nextModel, .previousModel: coordinator.canPresent && coordinator.activeWorkspaceModel?.canCycleAgentPreset == true
         case .toggleChat: coordinator.canPresent && coordinator.activeWorkspaceModel?.canShowChat == true
         case .compactConversation, .clearConversation:
@@ -803,6 +804,7 @@ public final class AppViewModel {
         case .compactConversation: if canPerform(command) { coordinator.activeWorkspaceModel?.compactAgent() }
         case .clearConversation: if canPerform(command), let model = coordinator.activeWorkspaceModel { confirmClear(model) }
         case .reloadPage: if canPerform(.reloadPage) { viewer.active?.activePage?.controls.reload() }
+        case .voiceControl: voice.toggle(showing: VoiceDebugPanel.shared.show)
         case .newProject: presentNewProject { [weak self] in self?.savedProject($0) }
         case .newSession: newSession(agent: nil)
         case .newTab: if canPerform(.newTab) { newBrowserTab() }
