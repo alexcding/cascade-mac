@@ -94,8 +94,9 @@ struct SidebarEntry: Equatable {
     var isHeading: Bool {
         switch role { case .label: true; default: false }
     }
-    /// A row with a destination, or a heading that opens (Archived): other headings don't react to the pointer.
-    var hoverable: Bool { destination != nil || disclosure != nil }
+    /// A row with a destination. Headings don't react to the pointer, Archived included: it opens on a
+    /// click all the same.
+    var hoverable: Bool { destination != nil }
     enum Role: Equatable {
         case nav                                  // Dashboard
         case label                                // "Pinned" and "Projects" headings

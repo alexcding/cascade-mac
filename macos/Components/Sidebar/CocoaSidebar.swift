@@ -971,7 +971,7 @@ enum SidebarMetrics {
 
 /// The system draws the selection. The row only tracks the pointer, for the cell's hover accessory.
 @MainActor final class SidebarRowView: NSTableRowView {
-    /// Rows that react to the pointer: anything selectable, and headings with a hover accessory.
+    /// Rows that react to the pointer: anything selectable. Headings never light up, Archived included.
     var hoverable = true
     private(set) var hovered = false {
         didSet {

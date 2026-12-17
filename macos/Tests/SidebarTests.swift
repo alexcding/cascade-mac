@@ -1199,5 +1199,6 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
     #expect(!AppViewModel.inventoryLists(.session("gone"), projects: projects, sessions: sessions))
     #expect(!AppViewModel.inventoryLists(.project("gone"), projects: projects, sessions: sessions))
     #expect(AppViewModel.inventoryLists(.automation, projects: [], sessions: []))
-    #expect(SidebarEntry.make(projects: projects, sessions: sessions, order: .init(archivedProjects: ["p1"])).last?.hoverable == true)
+    #expect(SidebarEntry.make(projects: projects, sessions: sessions, order: .init(archivedProjects: ["p1"])).last?.hoverable == false,
+            "the Archived heading opens on a click but shows no hover plate")
 }
