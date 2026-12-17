@@ -53,9 +53,8 @@ public final class AppViewModel {
     /// The chat screen's page, kept across the chats it shows (`ChatFeatureFactory.chatPage`):
     /// made for the first chat, or ahead of it (`loadChatPage`).
     @ObservationIgnored var chatPage: ChatPageHost?
-    /// What shows each terminal's prompts while it is on screen, by the terminal: the chat view
-    /// over it, or the card over the terminal itself. A prompt with nothing watching goes straight
-    /// back to the terminal.
+    /// What shows each terminal's prompts, by the terminal: the chat view over it. Over the
+    /// terminal itself nothing watches, and the CLI asks in its own prompt there.
     @ObservationIgnored private var permissionWatchers: [String: PermissionWatcher] = [:]
     /// The requests each watched terminal is waiting on, oldest first: an agent can ask again
     /// before the first is answered, and each must be shown in turn, not dropped.
@@ -457,9 +456,9 @@ public final class AppViewModel {
         watcher.show(offeredPermissions[runID]?.first)
     }
 
-    /// The watcher left the screen. The chat and the terminal's card take over from each other as
-    /// one covers the other, in no set order, so a watcher that has already been replaced changes
-    /// nothing, and the requests wait a moment for the next. With none by then they go back to the
+    /// The watcher left the screen. A chat view can hand over to another as one replaces the
+    /// other, in no set order, so a watcher that has already been replaced changes nothing, and the
+    /// requests wait a moment for the next. With none by then they go back to the
     /// terminal, which would otherwise show nothing while their hooks wait — all but those whose
     /// terminal shows its own prompt meanwhile (Claude's): they stay, for the next view to show,
     /// until the terminal is answered or the hook gives up.

@@ -1,5 +1,5 @@
 //! What an agent asks before it acts, in the one shape every surface of the app draws: the bridge
-//! between a CLI's `PermissionRequest` hook and the app's cards (`agents::permission`).
+//! between a CLI's `PermissionRequest` hook and the app's chat view (`agents::permission`).
 //!
 //! A CLI's hook says what it is about to ask in its own words, and takes its answer in its own
 //! schema. Its adapter (`AgentProbe::prompt`, `AgentProbe::hook_reply`) reads the one into a

@@ -39,7 +39,7 @@ enum WorkspaceOperation: Equatable {
     case changes, openTerminal, prepareChanges
 }
 
-/// Where a terminal's prompts go while something shows them: its chat, or the card over it.
+/// Where a terminal's prompts go while something shows them: the chat over it.
 struct PermissionWatcher {
     /// Which watcher this is, so one that has been replaced cannot take the prompts back.
     var id = UUID()
@@ -724,39 +724,17 @@ extension WorkspaceServing {
     }
 
     /// The workspace owns its chat, so its chat goes with it.
-    isolated deinit { chat?.retire(); live?.retire(); paneChats.values.forEach { $0.retire() }; terminalPromptModel?.retire() }
+    isolated deinit { chat?.retire(); live?.retire(); paneChats.values.forEach { $0.retire() } }
 
     // MARK: The terminal's prompts
 
+    // Over the terminal the agent asks in its own prompt, as its CLI draws it: nothing watches its
+    // prompts there, so a Codex request goes straight back to the terminal and a Claude one is left
+    // to the prompt Claude draws beside the hook (`AppViewModel.unshown`). Only the chat view, which
+    // covers the terminal, answers them in a panel of its own.
+
     /// The watcher the chat view last gave its prompts to, which its leaving names.
     @ObservationIgnored private var chatWatcher: UUID?
-    @ObservationIgnored private var terminalPromptModel: TerminalPromptModel?
-    /// The card over the terminal that answers what its agent asks; made when first drawn.
-    var terminalAsks: TerminalPromptModel {
-        if let terminalPromptModel { return terminalPromptModel }
-        let model = TerminalPromptModel(service: .init(
-            watch: { [weak self] runID, watcher in self?.service?.watchPermissions(runID: runID, watcher) },
-            unwatch: { [weak self] runID, watcher in self?.service?.unwatchPermissions(runID: runID, watcher: watcher) },
-            answer: { [weak self] id, reply in
-                guard let service = self?.service else { throw BackendError.operation(String(localized: "The workspace is closed.")) }
-                try await service.answerPermission(id, reply: reply)
-            },
-            pass: { [weak self] id in
-                guard let service = self?.service else { throw BackendError.operation(String(localized: "The workspace is closed.")) }
-                try await service.answerPermission(id, decision: "pass")
-            }))
-        terminalPromptModel = model
-        return model
-    }
-
-    /// The card over the terminal is what shows its agent's prompts: the workspace on screen, an
-    /// agent in its terminal, and no chat over it. The card is drawn, and watches, by this one rule:
-    /// a watch with no card drawn would hold a prompt nobody sees.
-    var showsTerminalAsks: Bool { active && !showsChat && session?.agent.driver != nil }
-
-    func watchTerminalPrompts(runID: String?) {
-        terminalAsks.watch(runID: showsTerminalAsks ? runID : nil)
-    }
 
     // MARK: Chat tabs
 

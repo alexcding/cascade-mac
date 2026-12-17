@@ -64,7 +64,7 @@ pub trait AgentProbe {
     fn tool_change(_name: &str, _input: &Value) -> Option<(String, String, String)> {
         None
     }
-    /// What its `PermissionRequest` hook asks, from the hook's payload, as the app's cards draw it
+    /// What its `PermissionRequest` hook asks, from the hook's payload, as the app's chat view draws it
     /// (`prompt::Prompt`). A CLI that asks only yes or no keeps the default.
     fn prompt(_payload: &Value) -> prompt::Prompt {
         prompt::approval()

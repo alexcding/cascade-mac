@@ -4,11 +4,11 @@
 //!
 //! This is the bridge: the hook posts here and waits. The CLI's adapter reads what it asks into a
 //! `prompt::Prompt` (`AgentProbe::prompt`), offered to the app as an `agent-permission` event; the
-//! app answers it from a card over the terminal or in the chat view, or passes when neither is on
-//! screen, and the adapter writes the answer in the CLI's schema (`AgentProbe::hook_reply`).
+//! app answers it in the chat view, or passes when no chat is on screen (over the terminal the
+//! CLI's own prompt is shown), and the adapter writes the answer in the CLI's schema (`AgentProbe::hook_reply`).
 //! Nothing listening, a pass, an answer the adapter cannot give, or no answer in time all fall
 //! back to the terminal. A prompt the terminal has moved past (`Permissions::withdraw`) is no
-//! longer offered. However the request ends, an `agent-permission-done` event says how, so no card
+//! longer offered. However the request ends, an `agent-permission-done` event says how, so no panel
 //! outlives it.
 
 use std::{collections::HashMap, time::Duration};

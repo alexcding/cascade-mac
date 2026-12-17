@@ -273,15 +273,15 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
   a `PermissionRequest` hook before their own prompt; the hook waits on the backend, and each
   CLI's adapter reads its payload into one `prompt::Prompt` (`AgentProbe::prompt`: an approval, the
   agent's questions, its plan) and writes the person's `prompt::Reply` back in the CLI's own hook
-  schema (`AgentProbe::hook_reply`). The app draws it without knowing the CLI: the chat view over
-  the terminal, or the card over the terminal itself (`TerminalPromptCard`), whichever is on
-  screen. In the chat an approval is Synara's approval panel and the agent's questions its own
+  schema (`AgentProbe::hook_reply`). The app draws it without knowing the CLI, in the chat view over
+  the terminal; over the terminal itself nothing is drawn, and the CLI's own prompt shows, as
+  without Cascade. In the chat an approval is Synara's approval panel and the agent's questions its own
   question panel (`user-input.requested`, answered by `thread.user-input.respond`; its Cancel
   declines). Its "Always allow" is offered only where Claude's "don't ask again" keeps its rules
   for this session alone (`Choice::session_only`, answered as `prompt::LASTING`), since the page
   names no other place; a plan, which the page shows on one line, is approved in the terminal. Every way out but an answer — a pass, a reply the adapter cannot give, a timeout —
-  answers nothing, and the CLI asks in its terminal. With nothing on screen to show it a prompt
-  goes back to the terminal, unless the CLI shows its own beside the hook
+  answers nothing, and the CLI asks in its terminal. With no chat on screen to show it a prompt
+  goes back to the terminal at once, unless the CLI shows its own beside the hook
   (`AgentProbe::asks_beside_hook`, Claude): that one waits for the next view. A prompt the
   terminal moved past (the call ran, or a turn started or ended) is withdrawn, since an answer in
   Claude's own prompt leaves the hook waiting.
