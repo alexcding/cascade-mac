@@ -232,7 +232,7 @@ async fn last_hook_type(app: &axum::Router, run: &str, expected: &str) -> Value 
 }
 
 #[tokio::test]
-async fn a_stop_with_a_background_agent_running_keeps_the_turn_going() {
+async fn a_stop_with_background_work_running_keeps_the_turn_going() {
     let directory = tempfile::tempdir().unwrap();
     let state = AppState::new(Database::open(directory.path()).unwrap(), None);
     let mut events = state.events.subscribe();
@@ -254,10 +254,26 @@ async fn a_stop_with_a_background_agent_running_keeps_the_turn_going() {
     }
     assert_eq!(told, ["agent-turn-start", "agent-session"]);
 
-    // The agent has reported back; the dev server running on does not hold the turn open.
-    let done = json!({"session_id":"s1","hook_event_name":"Stop","background_tasks":[shell]});
+    // The agent has reported back, but the shell it set going still runs: still at work.
+    let shell_only = json!({"session_id":"s1","hook_event_name":"Stop","background_tasks":[shell]});
+    assert_eq!(post_hook(&app, &hook("turn-done"), shell_only).await, StatusCode::NO_CONTENT);
+    // Hooks are told in the order they came, as above: nothing is told before the next one.
+    assert_eq!(post_hook(&app, &hook("session-start"), json!({"session_id":"s1","source":"compact"})).await, StatusCode::NO_CONTENT);
+    let mut told = Vec::new();
+    while told.last().map(String::as_str) != Some("agent-session") {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv()).await.unwrap().unwrap();
+        told.extend(event["type"].as_str().filter(|kind| kind.starts_with("agent-")).map(str::to_owned));
+    }
+    assert_eq!(told, ["agent-session"], "the Stop with the shell still running was not told");
+    // Claude's upkeep is not work of the agent's, and nothing else left running ends the turn.
+    let done = json!({"session_id":"s1","hook_event_name":"Stop","background_tasks":[{"id":"d1","type":"dream","status":"running"}]});
     assert_eq!(post_hook(&app, &hook("turn-done"), done).await, StatusCode::NO_CONTENT);
-    assert_eq!(last_hook_type(&app, "pty1-1", "agent-turn-done").await, "agent-turn-done");
+    let mut told = Vec::new();
+    while told.last().map(String::as_str) != Some("agent-turn-done") {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv()).await.unwrap().unwrap();
+        told.extend(event["type"].as_str().filter(|kind| kind.starts_with("agent-")).map(str::to_owned));
+    }
+    assert_eq!(told, ["agent-turn-done"]);
 }
 
 #[tokio::test]

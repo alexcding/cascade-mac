@@ -970,9 +970,9 @@ pub async fn turn_done(
     if is_subagents(&body) {
         return StatusCode::NO_CONTENT;
     }
-    // A turn that ended with an agent of its own still working is not the agent done: it stays at
-    // work, and nothing is told or kept. Its subagents are known two ways: Claude's Stop lists the
-    // work it left running, and both CLIs' subagent hooks say which started and have not stopped
+    // A turn that ended with work of its own still running (an agent, or for Claude a shell it set
+    // going) is not the agent done: it stays at work, and nothing is told or kept. Its subagents are
+    // known two ways: Claude's Stop lists the work it left running, and both CLIs' subagent hooks say which started and have not stopped
     // (`Subagents`). The Stop is held for the hooks' word: when the last one stops it is told after
     // all, unless a turn of its own (Claude taking up the report) begins first.
     let agent = query.cli.as_deref().and_then(Agent::of);
@@ -981,7 +981,9 @@ pub async fn turn_done(
         if agent.and_then(|agent| agent.may_run_agents(&body)) == Some(false) {
             app.subagents.forget(run);
         }
-        if app.subagents.hold(run, query.cli.as_deref(), &body) || works_on {
+        // Work it lists keeps it at work whatever its subagents do, so that Stop is not kept to be
+        // told when they stop: the turn that takes up the work's end ends it.
+        if works_on || app.subagents.hold(run, query.cli.as_deref(), &body) {
             return StatusCode::NO_CONTENT;
         }
     } else if works_on {

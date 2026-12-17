@@ -16,6 +16,9 @@ pub struct Claude;
 /// Where the app's status line wrapper leaves what Claude Code told it, one file per task.
 const STATUS_DIR: &str = "Library/Application Support/Cascade/statusline";
 
+/// The kinds of `background_tasks` that are Claude's own upkeep, never the agent at work.
+const UPKEEP: [&str; 2] = ["dream", "memory"];
+
 impl AgentProbe for Claude {
     /// Claude Code keeps what is typed while it works (`queue-operation` in its transcript) and
     /// takes it in mid-turn, as a `queued_command` attachment, or when the turn ends.
@@ -176,16 +179,20 @@ impl AgentProbe for Claude {
         Some(prompt::decision(decision))
     }
 
-    /// `background_tasks` lists the work still in flight, each with its `type`. An agent there ends
-    /// and Claude takes up its report in a turn that fires UserPromptSubmit and Stop again. A
-    /// shell or a monitor may never end, a dev server among them, so it holds nothing back: when
-    /// it does end, that turn reports itself the same way. Claude's own upkeep (`dream`, …) is
-    /// not the agent at work. Checked against Claude Code 2.1.286, which names
-    /// `local_agent` "subagent" and so on there.
+    /// `background_tasks` lists the work still in flight, each with its `type`. Any of it is the
+    /// agent still at work: a subagent, or a shell or monitor it set going, whose end Claude takes
+    /// up in a turn that fires UserPromptSubmit and Stop again, and that turn's Stop, with nothing
+    /// left running, ends it. A shell that never ends, a dev server among them, keeps the agent at
+    /// work until it is stopped or the agent quits: chosen, so a shell the agent waits on shows as
+    /// work. Claude's own upkeep (`dream`, `memory`) is not the agent at work. Checked against
+    /// Claude Code 2.1.286, which names `local_agent` "subagent" and so on there.
+    /// A task listed with a status other than `running` is not counted; one with none is.
     fn works_on(stop: &Value) -> bool {
-        const AGENTS: [&str; 4] = ["subagent", "workflow", "teammate", "cloud session"];
         stop["background_tasks"].as_array().is_some_and(|tasks| {
-            tasks.iter().any(|task| task["type"].as_str().is_some_and(|kind| AGENTS.contains(&kind)))
+            tasks.iter().any(|task| {
+                let running = task["status"].as_str().is_none_or(|status| status == "running");
+                running && !task["type"].as_str().is_some_and(|kind| UPKEEP.contains(&kind))
+            })
         })
     }
 
@@ -193,9 +200,11 @@ impl AgentProbe for Claude {
     /// shell, a monitor or Claude's upkeep cannot be an agent; any other kind may be, whatever this
     /// version spells it.
     fn may_run_agents(stop: &Value) -> Option<bool> {
-        const NOT_AGENTS: [&str; 7] = ["shell", "local_bash", "monitor", "monitor_mcp", "mcp_task", "dream", "memory"];
+        const NOT_AGENTS: [&str; 5] = ["shell", "local_bash", "monitor", "monitor_mcp", "mcp_task"];
         let tasks = stop["background_tasks"].as_array()?;
-        Some(tasks.iter().any(|task| !task["type"].as_str().is_some_and(|kind| NOT_AGENTS.contains(&kind))))
+        Some(tasks.iter().any(|task| {
+            !task["type"].as_str().is_some_and(|kind| NOT_AGENTS.contains(&kind) || UPKEEP.contains(&kind))
+        }))
     }
 
     async fn catalog(_home: &Path) -> Value {
@@ -642,16 +651,17 @@ mod tests {
     }
 
     #[test]
-    fn a_stop_waits_only_on_a_background_agent() {
+    fn a_stop_waits_on_the_work_it_left_running() {
         // As Claude Code 2.1.286 sent them: a background agent with a dev server beside it, then
         // the dev server alone once the agent had reported back.
         let shell = json!({"id":"b6d0ni7b3","type":"shell","status":"running","description":"Sleep in background","command":"sleep 600"});
         let agent = json!({"id":"ab9cf5d81df9f9297","type":"subagent","status":"running","description":"Sleep then report","agent_type":"general-purpose"});
         let stop = |tasks: Value| json!({"hook_event_name":"Stop","stop_hook_active":false,"background_tasks":tasks});
-        assert!(Claude::works_on(&stop(json!([shell, agent]))));
-        assert!(!Claude::works_on(&stop(json!([shell]))));
+        assert!(Claude::works_on(&stop(json!([shell.clone(), agent]))));
+        assert!(Claude::works_on(&stop(json!([shell.clone()]))), "a shell it set going is work too");
         assert!(!Claude::works_on(&stop(json!([]))));
         assert!(!Claude::works_on(&stop(json!([{"type":"dream","status":"running"}]))));
+        assert!(!Claude::works_on(&stop(json!([{"type":"shell","status":"completed"}]))), "only work still running");
         // A Claude Code from before the field reads as done, as it always did.
         assert!(!Claude::works_on(&json!({"hook_event_name":"Stop"})));
         assert!(!Agent::Codex.works_on(&stop(json!([agent]))));
