@@ -218,8 +218,8 @@ private let homeProject = Project(id: "home", name: "Home", repo: "o/r", color: 
     #expect(lines == (plain ?? "") + #" $'Fix it\'s\n\tbroken \\ now'"#)
     #expect(lines?.contains("\n") == false)
     #expect(SessionAgent.promptLine("a\nb") == "a b")
-    #expect(SessionAgent.codex.command(sessionID: nil, prompt: "--help me") == "codex ' --help me'")
-    #expect(SessionAgent.codex.command(sessionID: nil, prompt: "  \n ") == "codex")
+    #expect(SessionAgent.codex.command(sessionID: nil, prompt: "--help me") == "codex\(CodexDriver.readsYolo() ? " --yolo" : "") ' --help me'")
+    #expect(SessionAgent.codex.command(sessionID: nil, prompt: "  \n ") == "codex\(CodexDriver.readsYolo() ? " --yolo" : "")")
     #expect(SessionAgent.shell.command(sessionID: nil, prompt: "anything") == nil)
 }
 

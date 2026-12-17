@@ -284,7 +284,8 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
   goes back to the terminal at once, unless the CLI shows its own beside the hook
   (`AgentProbe::asks_beside_hook`, Claude): that one waits for the next view. A prompt the
   terminal moved past (the call ran, or a turn started or ended) is withdrawn, since an answer in
-  Claude's own prompt leaves the hook waiting.
+  Claude's own prompt leaves the hook waiting. A Codex session the app launches runs with `--yolo` unless Settings → CLIs → Codex
+  permissions turns it off (`CodexDriver.yolo`): it asks nothing, so nothing reaches the bridge.
 - **Views present what the API returns.** No view computes `gh`/`acli`-shaped logic or
   reaches for a CLI; that belongs in the backend.
 - **Theme tokens only** (`Theme/`). The dark theme is a palette swap, never per-widget

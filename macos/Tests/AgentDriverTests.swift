@@ -83,12 +83,33 @@ import Testing
         #expect(value["statusLine"]?["refreshInterval"] as? Int == AgentStatusLine.refreshInterval)
     }
 
+    /// Settings' switch, on by default: a Codex session the app launches, resumes or forks asks no
+    /// permission, so no prompt stops it; turned off, Codex asks as its own config says.
+    @Test func codexRunsWithYoloUnlessSettingsTurnsItOff() throws {
+        var codex = CodexDriver(); codex.userConfig = { nil }; codex.yolo = { true }
+        #expect(try Self.shellWords(codex.launchCommand(sessionID: nil, fresh: true, selection: nil, effort: nil, statusLine: nil))
+                == ["codex", "--yolo"])
+        #expect(try Self.shellWords(codex.launchCommand(sessionID: "019a", fresh: false, selection: nil, effort: nil, statusLine: nil))
+                == ["codex", "resume", "019a", "--yolo"])
+        #expect(try Self.shellWords(codex.forkCommand(from: "019a", in: "/r/b", sessionID: nil, statusLine: nil))
+                == ["codex", "fork", "-C", "/r/b", "019a", "--yolo"])
+        codex.yolo = { false }
+        #expect(!codex.launchCommand(sessionID: "019a", fresh: false, selection: nil, effort: nil, statusLine: nil).contains("--yolo"))
+        #expect(!codex.forkCommand(from: "019a", in: "/r/b", sessionID: nil, statusLine: nil).contains("--yolo"))
+        // Nothing stored is on. A store of its own: other tests read the app's while this runs.
+        let suite = "codex-yolo-\(UUID().uuidString)", defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        #expect(CodexDriver.readsYolo(defaults))
+        defaults.set(false, forKey: CodexDriver.yoloKey)
+        #expect(!CodexDriver.readsYolo(defaults))
+    }
+
     /// Codex's own footer shows no context by default: a launch the app makes asks it for one, for
     /// that launch alone, unless the person's `config.toml` chose a footer of its own.
     @Test func codexLaunchShowsContextInItsFooterUnlessThePersonChoseOne() throws {
         let line = AgentStatusLine(script: "/Apps/Cascade.app/s.sh", taskID: "task-1")
         let footer = #"tui.status_line=["model-with-reasoning","context-used","git-branch"]"#
-        var codex = CodexDriver()
+        var codex = CodexDriver(); codex.yolo = { false }
         codex.userConfig = { "model = \"gpt\"\n[tui]\nsidebar_width_percent = 24\n" }
         let launch = try Self.shellWords(codex.launchCommand(sessionID: "019a", fresh: false, selection: nil, effort: nil, statusLine: line))
         #expect(Array(launch.prefix(3)) == ["codex", "resume", "019a"])
@@ -96,7 +117,7 @@ import Testing
         let fork = try Self.shellWords(codex.forkCommand(from: "019a-old", in: "/r/b", sessionID: nil, statusLine: line))
         #expect(fork == ["codex", "fork", "-C", "/r/b", "019a-old", "-c", footer])
         // No config file, or one that cannot be read, chose nothing.
-        var bare = CodexDriver(); bare.userConfig = { nil }
+        var bare = CodexDriver(); bare.userConfig = { nil }; bare.yolo = { false }
         #expect(try Self.shellWords(bare.launchCommand(sessionID: nil, fresh: true, selection: nil, effort: nil, statusLine: line))
                 == ["codex", "-c", footer])
         // Only when the app asks, as it does for every session it launches.
@@ -126,7 +147,7 @@ import Testing
         #expect(claude == "claude --session-id 'new' --fork-session --resume '/h/.claude/projects/-r-a/old'\"'\"'s.jsonl'")
         // Codex would otherwise offer the source's directory, and default to it.
         #expect(SessionAgent.codex.command(sessionID: nil, fresh: true, prompt: "go on", forking: ("019a-old", "/r/b 2"))
-                == "codex fork -C '/r/b 2' '019a-old' 'go on'")
+                == "codex fork -C '/r/b 2' '019a-old'\(CodexDriver.readsYolo() ? " --yolo" : "") 'go on'")
         #expect(SessionAgent.claude.command(sessionID: "new", fresh: true, forking: nil) == "claude --session-id 'new'")
         #expect(SessionAgent.shell.command(sessionID: nil, forking: ("old", "/r/b")) == nil)
         // Whether the source is still there is asked of the conversation it names.

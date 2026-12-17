@@ -250,6 +250,13 @@ struct CodexDriver: AgentDriver {
     let takesStatusLine = false
     /// The text of the person's `config.toml`, read at each launch; tests give their own.
     var userConfig: @Sendable () -> String? = CodexDriver.readUserConfig
+    /// Whether a session the app launches runs with `--yolo`, asking nothing and unsandboxed: Settings'
+    /// choice, on unless turned off. A worktree's git data, the network and a build's DerivedData are
+    /// all outside Codex's workspace sandbox, so its never-ask mode with the sandbox kept fails at them.
+    var yolo: @Sendable () -> Bool = { CodexDriver.readsYolo() }
+    /// The `UserDefaults` key Settings' switch writes.
+    static let yoloKey = "codexYolo"
+    static func readsYolo(_ defaults: UserDefaults = .standard) -> Bool { defaults.object(forKey: yoloKey) as? Bool ?? true }
     var hooksChangedNotice: String { String(localized: "Codex may ask you to review the change before it uses them.") }
     let compactCommand = "/compact"
     let clearCommand = "/clear"
@@ -258,6 +265,7 @@ struct CodexDriver: AgentDriver {
                        statusLine: AgentStatusLine?) -> String {
         var parts = ["codex"]
         if let id = sessionID, !id.isEmpty { parts += ["resume", AgentDrivers.quote(id)] }
+        if yolo() { parts.append("--yolo") }
         if let selection { parts += ["-m", AgentDrivers.quote(selection.alias)] }
         if let effort { parts += ["-c", AgentDrivers.quote("model_reasoning_effort=\"\(effort)\"")] }
         parts += footerArguments(statusLine)
@@ -267,8 +275,8 @@ struct CodexDriver: AgentDriver {
     /// `codex fork` takes the source's id and names the new conversation itself; its hooks report it.
     /// Without `-C` it offers to go back to the directory the source ran in, and that is its default.
     func forkCommand(from source: String, in directory: String, sessionID: String?, statusLine: AgentStatusLine?) -> String {
-        (["codex", "fork", "-C", AgentDrivers.quote(directory), AgentDrivers.quote(source)] + footerArguments(statusLine))
-            .joined(separator: " ")
+        (["codex", "fork", "-C", AgentDrivers.quote(directory), AgentDrivers.quote(source)] + (yolo() ? ["--yolo"] : [])
+            + footerArguments(statusLine)).joined(separator: " ")
     }
 
     /// What Codex's footer shows in the sessions the app launches. Its default is the model and the

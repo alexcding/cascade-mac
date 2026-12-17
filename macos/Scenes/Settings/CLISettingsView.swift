@@ -154,3 +154,17 @@ struct AgentStatusLineSection: View {
         }
     }
 }
+
+/// Codex's approvals in the sessions the app launches: `--yolo` (on by default) asks nothing and runs
+/// unsandboxed, so no permission prompt stops a session. Off, Codex asks as its own config says.
+struct CodexPermissionsSection: View {
+    @AppStorage(CodexDriver.yoloKey) private var yolo = true
+    var body: some View {
+        Section("Codex permissions") {
+            Toggle("Never ask for permission (--yolo)", isOn: $yolo)
+                .accessibilityIdentifier("settings-codex-yolo")
+            Text("Codex terminal sessions started here run commands without asking and without its sandbox, whatever your config.toml sets. Turn off to have Codex ask as config.toml says. Applies to sessions started or resumed after the change; chats still ask.")
+                .font(.caption).foregroundStyle(Theme.textSecondary)
+        }
+    }
+}
