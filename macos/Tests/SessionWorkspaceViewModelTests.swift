@@ -254,8 +254,9 @@ import Testing
     #expect(session.pages.count == 1 && !model.offersClose(blank))
 }
 
-// The context pane's last tab, blank or not, closes, and the pane stays open on its empty state.
-@MainActor @Test func theContextPanesLastTabClosesAndThePaneStays() throws {
+// As Raycast Agents' panel: closing the pane's last tab leaves a New Tab, and closing a last New Tab
+// shuts the pane.
+@MainActor @Test func theContextPanesLastNewTabShutsThePane() throws {
     let service = WorkspaceFixture()
     let scratch = WorkspaceContext(id: "scratch", sourceURL: "", title: "Terminal")
     scratch.configureWorkspace(factory: NativeWorkspaceFeatureFactory(), service: service)
@@ -267,23 +268,22 @@ import Testing
     let blank = scratch.openBlankPage()
     #expect(model.showsInspector && scratch.stripTabs.count == 1 && model.offersClose(blank))
     model.closeTab(.page(blank))
-    #expect(scratch.stripTabs.isEmpty && model.showsInspector)
+    #expect(!model.showsInspector, "the pane shuts")
+    #expect(scratch.stripTabs.count == 1, "the New Tab is left, not closed")
 }
 
-// The blank page the pane opens for itself is its empty state, not a tab in its strip, until New Tab
-// takes it; cycling the tabs never lands on it.
-@MainActor @Test func thePanesOwnBlankPageIsNoTabInItsStrip() throws {
+// The blank page the pane opens for itself is a New Tab in its strip, as Raycast's is; New Tab takes
+// it rather than opening a second.
+@MainActor @Test func thePanesOwnBlankPageIsItsNewTab() throws {
     let scratch = WorkspaceContext(id: "scratch", sourceURL: "", title: "Terminal")
     scratch.configureWorkspace(factory: NativeWorkspaceFeatureFactory(), service: WorkspaceFixture())
     scratch.workspaceViewModel?.setContextPresented(true)
     let filler = scratch.openBlankPage()
     scratch.fillerPageID = filler.id
-    #expect(scratch.tabs.count == 1 && scratch.stripTabs.isEmpty)
+    #expect(scratch.stripTabs.map(\.id) == [filler.id])
     let files = WorkspaceToolTab(.files, number: 1)
     scratch.openTool(.files)
-    #expect(scratch.stripTabs.map(\.id) == [files.id])
-    scratch.cycle(1)
-    #expect(scratch.activeID == files.id)
+    #expect(scratch.stripTabs.map(\.id).contains(files.id))
     #expect(scratch.openBlankPage() === filler && scratch.fillerPageID == nil && scratch.stripTabs.count == 2)
 }
 
@@ -326,3 +326,29 @@ import Testing
     #expect(context.tabEdits > edits && context.activeID == file.id && context.pages.isEmpty)
 }
 
+
+
+// The "+" menu and the New Tab list in a fixed order: Diff, Files, Web Page, Terminal, Chat,
+// Simulator, Live Monitor last; an open Diff offered again goes as Diff.
+@MainActor @Test func newTabChoicesComeInAFixedOrderWithLiveMonitorLast() {
+    let items = ["files", "terminal", "live", "changes", "chat", "simulator", "page"].map { CompactTabNewItem(id: $0, title: $0, symbol: "circle") {} }
+    #expect(SessionWorkspaceViewModel.newTabOrder(items).map(\.id) == ["changes", "files", "page", "terminal", "chat", "simulator", "live"])
+}
+
+// Maximize Panel lasts only while the pane is open: shut by any route, the pane comes back at its
+// own width.
+@MainActor @Test func aShutPaneComesBackUnmaximizedWhateverShutIt() throws {
+    let scratch = WorkspaceContext(id: "scratch", sourceURL: "", title: "Terminal")
+    let service = WorkspaceFixture()
+    service.state.canPresent = true
+    scratch.configureWorkspace(factory: NativeWorkspaceFeatureFactory(), service: service)
+    let model = try #require(scratch.workspaceViewModel)
+    model.setActive(true)
+    model.setContextPresented(true)
+    model.toggleMaximizedPane()
+    #expect(model.paneMaximized)
+    scratch.setPane(.off)
+    #expect(!model.paneMaximized)
+    model.setContextPresented(true)
+    #expect(model.showsInspector && !model.paneMaximized)
+}

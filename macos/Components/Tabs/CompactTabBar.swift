@@ -9,8 +9,19 @@ enum CompactTabMetrics {
     static let maxTabWidth: CGFloat = 400
     /// A web tab's cap, a fifth narrower: an address needs less room than a file's name and search.
     static let maxWebTabWidth: CGFloat = 320
-    /// The widest a tab of a flat strip — the pane's, in its title-bar zone — grows: about ChatGPT's.
-    static let maxStripTabWidth: CGFloat = 180
+    /// The pane's strip, in its title-bar zone, as Raycast Agents' side panel draws it: a 36pt
+    /// track, inset 4pt, holding 28pt capsule tabs that share its whole width, and its "+" after them.
+    static let maxStripTabWidth: CGFloat = .infinity
+    static let trackHeight: CGFloat = 36
+    static let trackInset: CGFloat = 4
+    static let trackTabHeight: CGFloat = 28
+    /// A track tab's title stays centred clear of Close, which sits 4pt in from its leading edge.
+    static let trackTitleInset: CGFloat = 26
+    static let trackCloseSize: CGFloat = 20
+    /// How far in from a track tab's leading edge a click is a click on Close.
+    static let trackCloseHit: CGFloat = 32
+    /// How far in a scrolling track's ends fade its tabs.
+    static let trackFade: CGFloat = 24
     /// Safari's compact bar: a 36pt field inside a 40pt pill, 15pt text.
     static let pillHeight: CGFloat = 40
     static let tabHeight: CGFloat = 36
@@ -21,7 +32,7 @@ enum CompactTabMetrics {
     static let minToolbarBarWidth: CGFloat = 200
     static let maxToolbarBarWidth: CGFloat = 4000
     static let tabFont = Font.system(size: 15)
-    /// A flat strip's titles: the system's standard size and weight, as ChatGPT's tabs are.
+    /// A track's titles: the system's standard size and weight.
     static let stripTabFont = Font.system(size: 13)
     /// The same size as the text. AppKit draws a field's prompt in the field's own font whatever
     /// the prompt asks for, so a smaller placeholder on the resting label sat on a different line
@@ -30,9 +41,9 @@ enum CompactTabMetrics {
     /// The least a tab can be and still show its title, and the least the selected tab can be and
     /// still be typed into. An icon-only tab is exactly its icon slot.
     static let minTitledTabWidth: CGFloat = 120
-    /// A flat strip's tab keeps its title down to this: its title fades rather than being cut, so a
-    /// few letters still name the tab.
-    static let minFlatTitledTabWidth: CGFloat = 72
+    /// A track's tab keeps its title down to this, as Raycast's do; past it, every unselected tab
+    /// goes to its icon.
+    static let minTrackTitledTabWidth: CGFloat = 120
     static let minActiveTabWidth: CGFloat = 180
     static let iconTabWidth: CGFloat = 36
     static let tabSpacing: CGFloat = 2
@@ -72,10 +83,10 @@ struct CompactTabLayout<ID: Hashable>: Equatable {
 /// How a bar's tabs are drawn: Safari's — one capsule holding them, the selected tab raised glass,
 /// Close leading; the same shapes with no glass (`outlined`, the address row at the top of the pane):
 /// the pill tinted with a one-pixel outline, the buttons beside it on the pane's own colour with
-/// only the outline; or ChatGPT's flat strip, for tabs alone: no outer shape,
-/// the selected tab a plain rounded rectangle in the page's colour, each title from the leading
-/// edge and Close at the trailing end.
-enum CompactTabStyle { case capsule, outlined, flat }
+/// only the outline; or Raycast Agents' track, for tabs alone: one grey capsule the width of the
+/// row, its tabs capsules sharing it equally, the selected one raised in the window's colour, each
+/// icon and title centred with Close at the leading edge under the pointer, and "+" ending the track.
+enum CompactTabStyle { case capsule, outlined, track }
 
 extension EnvironmentValues {
     @Entry var compactTabStyle = CompactTabStyle.capsule
@@ -99,6 +110,8 @@ struct CompactTabBar<Leading: View, Pill: View, Trailing: View, Suggestions: Vie
     let newTabTitle: String
     let newTabHelp: String
     let newTab: () -> Void
+    /// What a track's "+" offers, as a menu; empty makes it New Tab itself.
+    var newTabItems: [CompactTabNewItem] = []
     /// False for the pane's address row, whose tabs are in the strip above with New Tab beside them.
     var showsNewTab = true
     var placement: CompactTabBarPlacement = .row
@@ -109,10 +122,8 @@ struct CompactTabBar<Leading: View, Pill: View, Trailing: View, Suggestions: Vie
     @ViewBuilder let trailing: Trailing
     @ViewBuilder let suggestions: Suggestions
     @Environment(\.compactTabStyle) private var tabStyle
-    /// A flat strip's tabs start at the leading edge with New Tab right after the last of them, the
-    /// rest of the width empty, as ChatGPT's pane is; otherwise the pill is centred and New Tab
-    /// ends the row.
-    private var hugsLeading: Bool { tabStyle == .flat }
+    /// A track holds its tabs and "+" inside itself; otherwise the pill is centred and New Tab ends the row.
+    private var isTrack: Bool { tabStyle == .track }
 
     var body: some View {
         switch placement {
@@ -137,39 +148,222 @@ struct CompactTabBar<Leading: View, Pill: View, Trailing: View, Suggestions: Vie
             // The pill is centred in whatever the row has left, and told how much that is: tabs that
             // would overrun it fall back to icons rather than pushing the trailing actions out of the pane.
             GeometryReader { proxy in
-                if hugsLeading {
-                    // New Tab inside the measured width, so it follows the pill however wide that is.
-                    let button = showsNewTab ? Theme.Size.largeControl + 8 : 0
-                    HStack(spacing: 8) {
-                        pill(max(0, proxy.size.width - button))
+                if isTrack {
+                    // The tabs share what the track has inside, less "+" after them.
+                    let inner = proxy.size.width - 2 * CompactTabMetrics.trackInset
+                    let button = showsNewTab ? CompactTabMetrics.trackTabHeight + CompactTabMetrics.tabSpacing : 0
+                    HStack(spacing: CompactTabMetrics.tabSpacing) {
+                        // The whole width even with no tab, so "+" always ends the track.
+                        pill(max(0, inner - button)).frame(width: max(0, inner - button), alignment: .leading)
                         // Gone with the last tab, not faded out after it.
-                        if showsNewTab { newTabButton.transition(.identity) }
+                        if showsNewTab { TrackNewTabButton(title: newTabTitle, help: newTabHelp, items: newTabItems, action: newTab).transition(.identity) }
                     }
-                    .frame(width: proxy.size.width, height: proxy.size.height, alignment: .leading)
+                    .padding(CompactTabMetrics.trackInset)
+                    .frame(width: proxy.size.width, height: CompactTabMetrics.trackHeight, alignment: .leading)
+                    // Only while it holds tabs: the pane's empty state has no strip.
+                    .background { if showsNewTab { BackdropFill(color: Theme.surfaceHover, shape: Capsule()).pixelOutline(Capsule()) } }
+                    .frame(width: proxy.size.width, height: proxy.size.height)
                 } else {
                     pill(proxy.size.width).frame(width: proxy.size.width, height: proxy.size.height)
                 }
             }
             trailing
-            if showsNewTab, !hugsLeading { newTabButton }
+            if showsNewTab, !isTrack { newTabButton }
         }
     }
 
     /// The 32pt square is the label, not a frame around the button, so the whole capsule takes the
-    /// click rather than the 14pt glyph alone. A flat strip's is the bare symbol, no glass.
-    @ViewBuilder private var newTabButton: some View {
-        let button = Button(action: newTab) {
+    /// click rather than the 14pt glyph alone.
+    private var newTabButton: some View {
+        Button(action: newTab) {
             Label(newTabTitle, systemImage: "plus")
                 .labelStyle(SquareIconLabelStyle())
                 .frame(width: Theme.Size.largeControl, height: Theme.Size.largeControl)
                 .contentShape(Rectangle())
         }
         .help(newTabHelp)
-        if tabStyle == .flat {
-            button.buttonStyle(.plain).font(.system(size: 14)).foregroundStyle(Theme.textTertiary)
-        } else {
-            button.barGlass()
+        .barGlass()
+    }
+}
+
+/// Something a track's "+" opens.
+struct CompactTabNewItem: Identifiable {
+    let id: String
+    let title: String
+    let symbol: String
+    let action: () -> Void
+}
+
+/// A track's "+": a 28pt circle at its end, grey under the pointer and while its list is open. It
+/// opens Raycast Agents' dropdown (`DropdownMenu`): the list a new tab shows, hung under the "+" and
+/// lined up with its trailing edge, 204 points wide; with nothing listed it is New Tab itself.
+private struct TrackNewTabButton: View {
+    let title: String
+    let help: String
+    let items: [CompactTabNewItem]
+    let action: () -> Void
+    @State private var hovering = false
+    @State private var open = false
+
+    var body: some View {
+        let side = CompactTabMetrics.trackTabHeight
+        Button { if items.isEmpty { action() } else { open.toggle() } } label: {
+            Image(systemName: "plus").font(.system(size: 14, weight: .regular)).foregroundStyle(Theme.textSecondary)
+                .frame(width: side, height: side)
+                .background(hovering || open ? Theme.border.opacity(0.5) : .clear, in: Circle())
+                .contentShape(Circle())
         }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        // Raycast drops the tooltip while its list is open.
+        .help(open ? "" : help)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(open ? .isSelected : [])
+        .overlay(alignment: .topTrailing) {
+            if open {
+                CompactTabChoiceMenu(choices: items, close: { open = false })
+                    .offset(y: side + 6)
+            }
+        }
+    }
+}
+
+/// What a track's "+" and a new tab both offer, as Raycast's dropdown and new tab list them: a symbol
+/// and a name per row, grey under the pointer or the keyboard's highlight.
+struct CompactTabChoiceRow: View {
+    let choice: CompactTabNewItem
+    var highlighted = false
+    /// The "+" menu's rows: larger, in the label colour, on glass. The new tab's list is Raycast's
+    /// quieter chooser.
+    var menu = false
+    @State private var hovering = false
+
+    var body: some View {
+        let lit = hovering || highlighted, shape = RoundedRectangle(cornerRadius: menu ? 12 : 6, style: .continuous)
+        Button(action: choice.action) {
+            HStack(spacing: menu ? 12 : 8) {
+                Image(systemName: choice.symbol).font(.system(size: menu ? 15 : 13, weight: menu ? .medium : .regular)).frame(width: menu ? 20 : 16)
+                Text(choice.title).font(.system(size: menu ? 14 : 13)).lineLimit(1).truncationMode(.tail)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(menu || lit ? Color.primary : Theme.textSecondary)
+            .padding(.horizontal, menu ? 12 : 8).frame(minHeight: menu ? 36 : 32)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(lit ? Theme.surfaceHover : .clear, in: shape)
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityIdentifier("start-tool-\(choice.id)")
+    }
+}
+
+@MainActor private final class DrawnTabs<ID: Hashable, Tab> {
+    var views: [ID: Tab] = [:]
+    /// The strip's ids as of its latest change.
+    var ids: Set<ID> = []
+    /// How many times each tab has begun to fold, so a fold's end knows whether it is still the latest.
+    var folds: [ID: Int] = [:]
+}
+
+/// A tab closing: the part of it shown shrinks into its leading edge, so it reads as the tab
+/// narrowing rather than squeezing its title. The mask overhangs the tab, so it leaves the rule
+/// before the tab alone; a whole tab, dragged or not, it does not cut at all.
+private nonisolated struct TabReveal: ViewModifier, Animatable {
+    var fraction: CGFloat
+    var animatableData: CGFloat {
+        get { fraction }
+        set { fraction = newValue }
+    }
+    func body(content: Content) -> some View {
+        content.mask(alignment: .leading) {
+            Rectangle().padding(fraction < 1 ? -4 : -TabExpand.unclipped).scaleEffect(x: max(fraction, 0.001), anchor: .leading)
+        }
+    }
+}
+
+/// A tab opening: its slot grows from nothing to its whole width, so the tabs after it and New Tab
+/// move with its trailing edge, and the tab is drawn at full width, cut at that edge, so its title
+/// is uncovered rather than squeezed. The cut overhangs the tab above, below and before it, for the
+/// rule before the tab.
+private nonisolated struct TabExpand: ViewModifier, Animatable {
+    var fraction: CGFloat
+    /// An opening tab's cut is rounded; a closing tab's fold stays square.
+    var rounded = false
+    var animatableData: CGFloat {
+        get { fraction }
+        set { fraction = newValue }
+    }
+    func body(content: Content) -> some View {
+        WidthFraction(fraction: fraction) { content }
+            .mask(alignment: .leading) {
+                // A whole tab is not cut at all: the mask stays on it while it is shown, and a tab
+                // dragged along the strip is drawn away from its slot.
+                // Rounded at its trailing edge, the selected tab's capsule grows out as a capsule
+                // rather than cut square.
+                if fraction < 1, rounded {
+                    UnevenRoundedRectangle(bottomTrailingRadius: Self.edge, topTrailingRadius: Self.edge, style: .continuous)
+                        .padding(.vertical, -4).padding(.leading, -4)
+                } else if fraction < 1 { Rectangle().padding(.vertical, -4).padding(.leading, -4) }
+                else { Rectangle().padding(-Self.unclipped) }
+            }
+    }
+    /// The cut's trailing radius: a track tab's capsule end, reaching the mask's overhang.
+    static let edge = CompactTabMetrics.trackTabHeight / 2 + 4
+    /// How far past a whole tab its mask reaches: further than a drag carries it.
+    static let unclipped: CGFloat = 10_000
+
+    private struct WidthFraction: Layout {
+        var fraction: CGFloat
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            guard let tab = subviews.first else { return .zero }
+            let size = tab.sizeThatFits(proposal)
+            return CGSize(width: size.width * fraction, height: size.height)
+        }
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            guard let tab = subviews.first else { return }
+            let size = tab.sizeThatFits(proposal)
+            tab.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(size))
+        }
+    }
+}
+
+/// The "+"'s list, open: Raycast's dropdown. Nothing is highlighted until an arrow key moves; Return
+/// picks the highlighted row, Escape or a click anywhere else closes it, and a pick closes it too.
+private struct CompactTabChoiceMenu: View {
+    let choices: [CompactTabNewItem]
+    let close: () -> Void
+    @State private var highlighted: Int?
+    @FocusState private var focused: Bool
+    static let width: CGFloat = 204
+
+    var body: some View {
+        VStack(spacing: 2) {
+            ForEach(Array(choices.enumerated()), id: \.element.id) { index, choice in
+                CompactTabChoiceRow(choice: CompactTabNewItem(id: choice.id, title: choice.title, symbol: choice.symbol) {
+                    close(); choice.action()
+                }, highlighted: highlighted == index, menu: true)
+            }
+        }
+        .padding(8)
+        .frame(width: Self.width)
+        .modifier(ChoiceMenuGlass())
+        // A click anywhere else closes it: a layer the size of the window behind the list.
+        .background {
+            Color.clear.contentShape(Rectangle()).frame(width: 8000, height: 8000).onTapGesture(perform: close)
+        }
+        .focusable().focused($focused).focusEffectDisabled()
+        .onAppear { focused = true }
+        .onKeyPress(.downArrow) { highlighted = min((highlighted ?? -1) + 1, choices.count - 1); return .handled }
+        .onKeyPress(.upArrow) { highlighted = max((highlighted ?? choices.count) - 1, 0); return .handled }
+        .onKeyPress(.return) {
+            guard let highlighted, choices.indices.contains(highlighted) else { return .ignored }
+            close(); choices[highlighted].action(); return .handled
+        }
+        .onKeyPress(.escape) { close(); return .handled }
+        .onChange(of: focused) { _, now in if !now { close() } }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(String(localized: "New Tab"))
     }
 }
 
@@ -190,15 +384,19 @@ struct CompactTabPill<ID: Hashable, Tab: View>: View {
     @ViewBuilder let tab: (ID, Bool) -> Tab
     /// Where each tab is laid out in the pill, which is what a drag is measured against.
     @State private var frames: [ID: CGRect] = [:]
-    /// How wide each flat tab's trailing buttons are — a speaker beside Close — which a drag
-    /// must not start on (`CompactTabTrailingWidth`).
-    @State private var trailingWidths: [ID: CGFloat] = [:]
     @State private var drag: TabDrag?
     private let pillSpace = "compact-tab-pill"
+    /// The tab under the pointer: a track draws no rule beside it, as none beside the selected one.
+    @State private var hovered: ID?
     /// Whose tabs these are. A tab is folded away only when it closes among the same ones: another
     /// session's tabs replacing these are not closes.
     let scope: AnyHashable
-    /// A flat strip's closed tabs, still drawn while their slots fold shut. SwiftUI takes a removed
+    /// The owner's count of tabs opened and closed (`WorkspaceContext.tabEdits`). A close that does
+    /// not move it is a swap in place — a New Tab replaced by what was picked in it — and folds
+    /// nothing: the new tab simply stands where the old one was.
+    let edits: Int
+    @State private var seenEdits: Int?
+    /// A track's closed tabs, still drawn while their slots fold shut. SwiftUI takes a removed
     /// view's slot at once, so its neighbours slid over it while it folded; kept in the row, its slot
     /// narrows as an opening tab's widens, and the tabs after it follow its edge.
     @State private var leaving: [ID: Leaving] = [:]
@@ -210,28 +408,52 @@ struct CompactTabPill<ID: Hashable, Tab: View>: View {
     /// with it: the slot vanished at once and the tabs after it jumped into it. It folds as it was.
     @State private var lastDrawn = DrawnTabs<ID, Tab>()
     private struct Leaving { let after: ID?; let index: Int; let width: CGFloat?; var folded = false }
-
+    /// A track's tabs opening, held at the width they open to while their slots widen: as a closing
+    /// tab keeps the width it had, so the opening's title is uncovered rather than slid along.
+    @State private var arriving: Set<ID> = []
     /// The unselected tab a gesture has asked to select, so that it asks once and not per event.
     @State private var picked: ID?
     @Environment(\.compactTabStyle) private var style
 
-    /// A flat strip's rule before a tab: between two tabs neither of which is the selected one.
+    /// A track's rule before a tab: between two tabs neither of which is the selected one.
     private func ruled(_ id: ID, after previous: ID?) -> Bool {
-        guard style == .flat, let previous else { return false }
-        return id != activeID && previous != activeID
+        guard style == .track, let previous else { return false }
+        return ![activeID, hovered].contains(id) && ![activeID, hovered].contains(previous)
     }
 
     /// A tab slides in from the trailing side and out to it, inside the pill whose round ends clip
-    /// it. A flat strip has no ends to clip a slide, which then crossed New Tab and the toggle: its
-    /// tab opens out from its leading edge, its slot widening so the tabs after it and New Tab move
-    /// with its edge, and folds back into it on close. No fade either way.
-    /// The pane's address row is the selected page alone, not tabs: a page change swaps it in place.
+    /// it. A track's tab opens out from its leading edge, its slot widening so the tabs after it move
+    /// with its edge while the others give up their share, and folds back into it on close. The
+    /// pane's address row is the selected page alone, not tabs: a page change swaps it in place.
     private var transition: AnyTransition {
-        if style == .outlined { return .identity }
-        guard style == .flat else { return AnyTransition.move(edge: .trailing).combined(with: .opacity) }
+        switch style {
+        case .capsule: AnyTransition.move(edge: .trailing).combined(with: .opacity)
         // A tab being removed has already given up its slot, so it folds by its mask alone.
-        return .asymmetric(insertion: .modifier(active: TabExpand(fraction: 0), identity: TabExpand(fraction: 1)),
-                           removal: .modifier(active: TabReveal(fraction: 0), identity: TabReveal(fraction: 1)))
+        case .track: .asymmetric(insertion: .modifier(active: TabExpand(fraction: 0, rounded: true), identity: TabExpand(fraction: 1, rounded: true)),
+                                 removal: .modifier(active: TabReveal(fraction: 0), identity: TabReveal(fraction: 1)))
+        case .outlined: .identity
+        }
+    }
+
+    /// A track's tab's share of the row once all its tabs are open: the row less its gaps, over them.
+    private var trackShare: CGFloat? {
+        guard style == .track, !allIDs.isEmpty, available > 0 else { return nil }
+        return (available - CompactTabMetrics.tabSpacing * CGFloat(allIDs.count - 1)) / CGFloat(allIDs.count)
+    }
+
+    /// A tab opening among the same tabs, before `fold` has recorded it too.
+    private func opening(_ id: ID) -> Bool {
+        guard style == .track, seenScope == scope else { return false }
+        return arriving.contains(id) || (edits != seenEdits && !seen.contains(id) && allIDs.contains(id))
+    }
+
+    /// A track's tabs: each an equal share of the row, down to `minTrackTitledTabWidth`; past that
+    /// they keep it and the row scrolls. Nil when they fit.
+    private func trackScrollWidth(_ count: Int) -> CGFloat? {
+        guard style == .track, count > 0, available > 0 else { return nil }
+        let spacing = CompactTabMetrics.tabSpacing * CGFloat(count - 1)
+        let share = (available - spacing) / CGFloat(count)
+        return share < CompactTabMetrics.minTrackTitledTabWidth ? CompactTabMetrics.minTrackTitledTabWidth : nil
     }
 
     /// A drag in progress: the tab, where the pointer was when it took hold, how far the tab's slot
@@ -240,69 +462,101 @@ struct CompactTabPill<ID: Hashable, Tab: View>: View {
 
     init(ids: [ID], activeID: ID?, available: CGFloat, maxTabWidth: CGFloat = CompactTabMetrics.maxTabWidth,
          select: @escaping (ID) -> Void, move: @escaping (ID, ID?) -> Void,
-         canMove: @escaping (ID) -> Bool = { _ in true }, scope: AnyHashable = 0, @ViewBuilder tab: @escaping (ID, Bool) -> Tab) {
-        allIDs = ids; self.activeID = activeID; self.available = available; self.maxTabWidth = maxTabWidth; self.scope = scope
+         canMove: @escaping (ID) -> Bool = { _ in true }, scope: AnyHashable = 0, edits: Int = 0, @ViewBuilder tab: @escaping (ID, Bool) -> Tab) {
+        allIDs = ids; self.activeID = activeID; self.available = available; self.maxTabWidth = maxTabWidth; self.scope = scope; self.edits = edits
         self.select = select; self.move = move; self.canMove = canMove; self.tab = tab
     }
 
     var body: some View {
-        let layout = CompactTabLayout(ids: allIDs, activeID: activeID, available: available,
-                                      minTitled: style == .flat ? CompactTabMetrics.minFlatTitledTabWidth : CompactTabMetrics.minTitledTabWidth)
+        // A track never drops a tab or draws one as its icon: past its least width it scrolls.
+        let layout = style == .track ? CompactTabLayout(ids: allIDs, activeID: activeID, available: 0)
+            : CompactTabLayout(ids: allIDs, activeID: activeID, available: available)
         let ids = drawn(layout.visible)
-        // A flat strip keeps its row when it has no tabs, so its last tab folds away as any other
-        // closes; replacing the row with a placeholder faded the tab out with it.
-        if ids.isEmpty, style != .flat {
+        if ids.isEmpty, style != .track {
             // Momentarily empty while the blank tab is created; holds the row's shape.
             BackdropFill(color: Theme.surfaceHover, shape: Capsule())
                 .pixelOutline(Capsule())
                 .frame(maxWidth: maxTabWidth).frame(height: CompactTabMetrics.pillHeight)
-        } else {
-            HStack(spacing: CompactTabMetrics.tabSpacing) {
-                ForEach(ids, id: \.self) { id in
-                    let iconOnly = layout.iconOnly && id != activeID
-                    let previous = ids.firstIndex(of: id).flatMap { $0 > 0 ? ids[$0 - 1] : nil }
-                    let gone = closed(id)
-                    drawnTab(id, iconOnly: iconOnly, gone: gone)
-                        .allowsHitTesting(!gone)
-                        .onPreferenceChange(CompactTabTrailingWidth.self) { trailingWidths[id] = $0 }
-                        .frame(maxWidth: iconOnly ? CompactTabMetrics.iconTabWidth : maxTabWidth)
-                        // A closing tab keeps the width it had, so its title is cut as its slot
-                        // narrows rather than squeezed into an ellipsis.
-                        .frame(width: gone ? departing(id)?.width : nil)
-                        // Behind its own tab, inside the transition, so a tab that slides in or out
-                        // carries its capsule with it. One capsule gliding between slots arrives
-                        // after the tab does, and the field's text shows outside it on the way.
-                        .background { if id == activeID { if style == .flat { FlatActiveTab().transition(.identity) } else { ActiveTabCapsule() } } }
-                        // In the gap before the tab, so it moves with it. It goes at once: faded out, it
-                        // stayed where it stood while the tab slid on without it.
-                        .overlay(alignment: .leading) {
-                            if ruled(id, after: previous) {
-                                Rectangle().fill(Theme.border).frame(width: 1, height: 16)
-                                    .offset(x: -(CompactTabMetrics.tabSpacing + 1) / 2)
-                                    .transition(.identity)
-                            }
-                        }
-                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(pillSpace)) } action: { frames[id] = $0 }
-                        // The dragged tab stays under the pointer: its slot changes as it passes its
-                        // neighbours, and the offset makes up the difference. It takes each new slot
-                        // at once, so that only the tabs making way are seen to slide.
-                        .offset(x: drag.flatMap { $0.id == id ? $0.pointer - $0.origin - $0.shift : nil } ?? 0)
-                        .transaction { if drag?.id == id { $0.animation = nil } }
-                        .simultaneousGesture(reorder(id, titled: !iconOnly, among: ids), including: canMove(id) && !gone ? .all : .subviews)
-                        // Always applied, so a tab closing keeps its identity and only its fraction moves.
-                        .modifier(TabExpand(fraction: leaving[id]?.folded == true ? 0 : 1))
-                        // After the modifiers above: set before them, it never reached the ForEach,
-                        // and every tab came and went by the default fade.
-                        .transition(transition)
-                        // Outside the transition's wrapper, so the stack sees it and the dragged tab
-                        // draws over its neighbours.
-                        .zIndex(drag?.id == id ? 1 : 0)
-                }
+        } else if let width = trackScrollWidth(ids.count) {
+            ScrollViewReader { scroller in
+                ScrollView(.horizontal) { row(ids, layout: layout, width: width) }
+                    .scrollIndicators(.never)
+                    .mask(EdgeFade())
+                    .onChange(of: activeID, initial: true) { _, active in
+                        guard let active else { return }
+                        // The selected tab is always in view, as a new one is.
+                        withAnimation(.snappy(duration: 0.2)) { scroller.scrollTo(active) }
+                    }
             }
-            .coordinateSpace(.named(pillSpace))
-            .onChange(of: ids) { _, ids in frames = frames.filter { ids.contains($0.key) } }
-            .onChange(of: allIDs, initial: true) { _, _ in fold(layout.visible) }
+            .frame(width: available)
             .modifier(PillShape(style: style))
+            .onChange(of: allIDs, initial: true) { _, _ in fold(layout.visible) }
+        } else {
+            row(ids, layout: layout, width: nil).modifier(PillShape(style: style))
+                .onChange(of: allIDs, initial: true) { _, _ in fold(layout.visible) }
+        }
+    }
+
+    private func row(_ ids: [ID], layout: CompactTabLayout<ID>, width: CGFloat?) -> some View {
+        HStack(spacing: CompactTabMetrics.tabSpacing) {
+            ForEach(ids, id: \.self) { id in
+                let iconOnly = layout.iconOnly && id != activeID
+                let previous = ids.firstIndex(of: id).flatMap { $0 > 0 ? ids[$0 - 1] : nil }
+                let gone = closed(id)
+                drawnTab(id, iconOnly: iconOnly, gone: gone)
+                    .allowsHitTesting(!gone)
+                    .frame(maxWidth: iconOnly ? CompactTabMetrics.iconTabWidth : maxTabWidth)
+                    // A closing tab keeps the width it had, so its title is cut as its slot
+                    // narrows rather than squeezed into an ellipsis.
+                    .frame(width: gone ? departing(id)?.width ?? width : opening(id) ? width ?? trackShare : width)
+                    // Behind its own tab, inside the transition, so a tab that slides in or out
+                    // carries its capsule with it. One capsule gliding between slots arrives
+                    // after the tab does, and the field's text shows outside it on the way.
+                    .background { if id == activeID { if style == .track { TrackActiveTab().transition(.identity) } else { ActiveTabCapsule() } } }
+                    // In the gap before the tab, so it moves with it. It goes at once: faded out, it
+                    // stayed where it stood while the tab slid on without it.
+                    .overlay(alignment: .leading) {
+                        if ruled(id, after: previous) {
+                            Rectangle().fill(Theme.border).frame(width: 1, height: 16)
+                                .offset(x: -(CompactTabMetrics.tabSpacing + 1) / 2)
+                                .transition(.identity)
+                        }
+                    }
+                    .onHover { inside in
+                        if inside { hovered = id } else if hovered == id { hovered = nil }
+                    }
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(pillSpace)) } action: { frames[id] = $0 }
+                    // The dragged tab stays under the pointer: its slot changes as it passes its
+                    // neighbours, and the offset makes up the difference. It takes each new slot
+                    // at once, so that only the tabs making way are seen to slide.
+                    .offset(x: drag.flatMap { $0.id == id ? $0.pointer - $0.origin - $0.shift : nil } ?? 0)
+                    .transaction { if drag?.id == id { $0.animation = nil } }
+                    .simultaneousGesture(reorder(id, titled: !iconOnly, among: ids), including: canMove(id) && !gone ? .all : .subviews)
+                    // Always applied, so a tab closing keeps its identity and only its fraction moves.
+                    .modifier(TabExpand(fraction: leaving[id]?.folded == true ? 0 : 1))
+                    // After the modifiers above: set before them, it never reached the ForEach,
+                    // and every tab came and went by the default fade.
+                    .transition(transition)
+                    // Outside the transition's wrapper, so the stack sees it and the dragged tab
+                    // draws over its neighbours.
+                    .zIndex(drag?.id == id ? 1 : 0)
+                    .id(id)
+            }
+        }
+        .padding(.horizontal, width == nil ? 0 : CompactTabMetrics.trackFade)
+        .coordinateSpace(.named(pillSpace))
+        .onChange(of: ids) { _, ids in frames = frames.filter { ids.contains($0.key) } }
+    }
+}
+
+/// A scrolling track's ends fade its tabs out, as Raycast's do, so a cut tab reads as more beyond.
+private struct EdgeFade: View {
+    var body: some View {
+        let fade = CompactTabMetrics.trackFade
+        HStack(spacing: 0) {
+            LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing).frame(width: fade)
+            Rectangle()
+            LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing).frame(width: fade)
         }
     }
 }
@@ -313,13 +567,13 @@ extension CompactTabPill {
 
     /// A shown tab, kept as drawn; a closed one, as it was last drawn. Kept outside SwiftUI's
     /// observation: what it holds is only ever read back for a tab that is no longer shown. Only a
-    /// flat strip folds its closed tabs, so only it keeps them: the others would hold every page
+    /// track folds its closed tabs, so only it keeps them: the others would hold every page
     /// they ever showed.
     /// One path either way: two branches would make the closing tab a new view mid-fold, faded in
     /// over its own copy.
     @ViewBuilder private func drawnTab(_ id: ID, iconOnly: Bool, gone: Bool) -> some View {
         let view: Tab? = gone ? lastDrawn.views[id] : tab(id, iconOnly)
-        let _ = { if style == .flat, !gone, let view { lastDrawn.views[id] = view } }()
+        let _ = { if style == .track, !gone, let view { lastDrawn.views[id] = view } }()
         if let view { view }
     }
 
@@ -333,9 +587,9 @@ extension CompactTabPill {
     /// The tabs to draw: those shown, and each closed one still folding, where it stood. Asked before
     /// `fold` hears of a close too, so a closed tab never leaves its slot for a frame first.
     private func drawn(_ visible: [ID]) -> [ID] {
-        guard style == .flat, seenScope == scope else { return visible }
+        guard style == .track, seenScope == scope else { return visible }
         var gone = leaving
-        for (index, id) in seen.enumerated() where !allIDs.contains(id) && gone[id] == nil {
+        for (index, id) in seen.enumerated() where edits != seenEdits && !allIDs.contains(id) && gone[id] == nil {
             gone[id] = Leaving(after: index > 0 ? seen[index - 1] : nil, index: index, width: frames[id]?.width)
         }
         var ids = visible
@@ -348,23 +602,35 @@ extension CompactTabPill {
 
     /// Folds the tabs that just closed, and forgets them once folded. Another scope's tabs fold nothing.
     private func fold(_ visible: [ID]) {
-        guard style == .flat else { return }
+        guard style == .track else { return }
         // The ids now, for a fold's completion: the copy of `allIDs` it captured is from its start.
         lastDrawn.ids = Set(allIDs)
         guard seenScope == scope else {
-            leaving = [:]; seen = visible; seenScope = scope
+            leaving = [:]; seen = visible; seenScope = scope; seenEdits = edits
             lastDrawn.views = lastDrawn.views.filter { allIDs.contains($0.key) }
             return
         }
         // A closed tab opened again before it folded is a tab again.
         leaving = leaving.filter { !allIDs.contains($0.key) }
+        // A swap in place folds nothing.
+        guard edits != seenEdits else {
+            seen = visible
+            lastDrawn.views = lastDrawn.views.filter { allIDs.contains($0.key) || leaving[$0.key] != nil }
+            return
+        }
         let shown = drawn(visible)
         let closing = shown.filter { !allIDs.contains($0) && leaving[$0] == nil }
         for id in closing {
             let index = seen.firstIndex(of: id) ?? 0
             leaving[id] = Leaving(after: index > 0 ? seen[index - 1] : nil, index: index, width: frames[id]?.width)
         }
-        seen = visible
+        // Tabs just opened are held at their width until they have opened out.
+        let opened = visible.filter { !seen.contains($0) }
+        if !opened.isEmpty {
+            arriving.formUnion(opened)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { arriving.subtract(opened) }
+        }
+        seen = visible; seenEdits = edits
         // A tab gone without folding (closed while out of view) keeps no view.
         lastDrawn.views = lastDrawn.views.filter { allIDs.contains($0.key) || leaving[$0.key] != nil }
         guard !closing.isEmpty else { return }
@@ -392,10 +658,10 @@ extension CompactTabPill {
                 // not turn into a drag that selects the tab it was meant to close.
                 // Asked only before the drag takes hold: once the tab moves, so does its frame.
                 if drag == nil, titled, let frame = frames[id] {
-                    // A flat tab's Close is trailing, after any speaker: the whole run of its buttons.
-                    let closeEnd = CompactTabMetrics.tabPadding + CompactTabMetrics.closeSlotWidth
-                    let trailingEnd = CompactTabMetrics.tabPadding + max(trailingWidths[id] ?? 0, CompactTabMetrics.closeSlotWidth)
-                    if style == .flat ? frame.maxX - value.startLocation.x < trailingEnd : value.startLocation.x - frame.minX < closeEnd { return }
+                    // Close leads every tab: Safari's in its slot, a track's 4pt in.
+                    let closeEnd = style == .track ? CompactTabMetrics.trackCloseHit
+                        : CompactTabMetrics.tabPadding + CompactTabMetrics.closeSlotWidth
+                    if value.startLocation.x - frame.minX < closeEnd { return }
                 }
                 // A dragged tab is the selected tab, as in Safari. Selecting can change widths, so
                 // the drag takes hold only once this tab is the selected one, and asks just once.
@@ -471,89 +737,78 @@ struct CompactTabShell<Icon: View, Accessories: View>: View {
     @Environment(\.compactTabStyle) private var style
 
     var body: some View {
-        if iconOnly && !active { iconTab } else if style == .flat { flatTab } else { titledTab }
+        if iconOnly && !active { iconTab } else if style == .track { trackTab } else { titledTab }
     }
 
-    /// ChatGPT's tab: icon and title from the leading edge, the tab's buttons, then Close at the
-    /// trailing end, shown on the selected tab and under the pointer. Never a field. A title too
-    /// long for the tab is never cut with an ellipsis: it runs on and fades out before Close.
-    private var flatTab: some View {
-        ZStack(alignment: .trailing) {
-            Button(action: select) {
-                HStack(spacing: 6) {
-                    icon
-                    // Laid over a box the tab sizes, so the full title runs on under the fade without
-                    // asking the tab for its width.
-                    Color.clear.frame(height: CompactTabMetrics.tabHeight).overlay(alignment: .leading) {
-                        Text(label.isEmpty ? placeholder : label)
-                            .font(CompactTabMetrics.stripTabFont)
-                            .fixedSize()
-                            // An unselected tab's title is lighter still, so the selected one leads.
-                            .foregroundStyle(active ? .primary : Theme.textTertiary)
-                            // Selection changes with a tab opened or closed, inside the strip's
-                            // animation: the titles switch rather than crossfade.
-                            .transaction(value: active) { $0.animation = nil }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .mask {
-                    HStack(spacing: 0) {
-                        Rectangle()
-                        // Short, and ending at the cross itself rather than its slot: the title stays
-                        // solid until just before Close.
-                        LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black.opacity(0.5), location: 0.5),
-                                               .init(color: .clear, location: 1)],
-                                       startPoint: .leading, endPoint: .trailing).frame(width: 14)
-                        // Ending a few points short of the cross's left edge (7.5 into its 24-point
-                        // slot), so no letter is ever drawn under it.
-                        Color.clear.frame(width: max(0, flatTrailingWidth - 4))
-                    }
-                    // Past the leading edge too, so what the icon draws beside itself — a file's
-                    // unsaved mark — is not masked away.
-                    .padding(.leading, -16)
-                }
-                .contentShape(Rectangle())
+    /// Raycast's tab: a capsule sharing the track, its icon and title centred, Close at the leading
+    /// edge under the pointer only, and its title as a tooltip. Never a field. Option-click closes it.
+    private var trackTab: some View {
+        ZStack(alignment: .leading) {
+            Button {
+                if closable, NSEvent.modifierFlags.contains(.option) { close() } else { select() }
+            } label: {
+                trackRow(accessoriesOnly: false)
+                    .contentShape(Capsule())
             }
             .buttonStyle(.plain)
-            .help(help)
+            .help(label.isEmpty ? placeholder : label)
             .accessibilityLabel(label.isEmpty ? placeholder : label)
             .accessibilityHint(active ? "" : "Select tab")
-            HStack(spacing: 0) {
-                accessories(hovering)
-                if closable { flatClose }
-            }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { accessoriesWidth = $0 }
+            // The accessories (a page's mute) are their own buttons beside the tab's, at the place
+            // the row above keeps for them: inside the tab's button its click selected the tab.
+            trackRow(accessoriesOnly: true)
+                .accessibilityElement(children: .contain)
+            if closable { trackClose }
         }
-        .preference(key: CompactTabTrailingWidth.self, value: accessoriesWidth)
-        .padding(.leading, 12).padding(.trailing, 6)
-        .frame(height: CompactTabMetrics.tabHeight)
-        .background(hovering && !active ? FlatActiveTab.fill : .clear, in: RoundedRectangle(cornerRadius: FlatActiveTab.radius))
+        .frame(height: CompactTabMetrics.trackTabHeight)
+        // Close and the hover's grey come and go at once, as Raycast's do.
+        .background(hovering && !active ? Theme.border.opacity(0.5) : .clear, in: Capsule())
         .onHover { hovering = $0 }
         .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityAction(named: closeTitle, close)
-        .animation(.easeOut(duration: 0.12), value: hovering)
     }
 
-    /// What the trailing buttons take, which the title fades out before; at least Close's slot, so
-    /// it fades the same with Close hidden.
-    private var flatTrailingWidth: CGFloat { max(accessoriesWidth, closable ? CompactTabMetrics.closeSlotWidth : 0) }
+    /// The track tab's icon, title and accessories, centred. Drawn twice: as the tab's button, its
+    /// accessories held as empty room, and over it with only the accessories shown and clickable.
+    private func trackRow(accessoriesOnly: Bool) -> some View {
+        HStack(spacing: 6) {
+            icon.opacity(accessoriesOnly ? 0 : 1).accessibilityHidden(accessoriesOnly)
+            Text(label.isEmpty ? placeholder : label)
+                .font(CompactTabMetrics.stripTabFont)
+                .lineLimit(1)
+                .foregroundStyle(active ? .primary : Theme.textSecondary)
+                // Its colour switches with the selection, but it moves with its icon: a
+                // crossfaded title drifted apart from it, and one held still was left behind.
+                .contentTransition(.identity)
+                .opacity(accessoriesOnly ? 0 : 1).accessibilityHidden(accessoriesOnly)
+            accessories(hovering).opacity(accessoriesOnly ? 1 : 0).accessibilityHidden(!accessoriesOnly)
+        }
+        // A part drawn clear takes no clicks and is not read out: each is drawn once.
+        .padding(.horizontal, closable ? CompactTabMetrics.trackTitleInset : 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
 
-    @ViewBuilder private var flatClose: some View {
-        let shown = active || hovering
-        // A bare cross, as ChatGPT's: the filled circle is Safari's.
-        Button(closeTitle, systemImage: "xmark", action: close)
-            .labelStyle(.iconOnly).buttonStyle(.plain)
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(hoveringClose ? Theme.textSecondary : Theme.textTertiary)
-            .frame(width: CompactTabMetrics.closeSlotWidth, height: CompactTabMetrics.closeSlotWidth)
-            .contentShape(Rectangle())
+    @ViewBuilder private var trackClose: some View {
+        let side = CompactTabMetrics.trackCloseSize, hit = CompactTabMetrics.trackCloseHit
+        // Drawn as a 20pt circle, clicked anywhere in the tab's height from its leading edge: the
+        // circle alone was a small target to hit.
+        Button(action: close) {
+            Image(systemName: "xmark")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(hoveringClose ? .primary : Theme.textSecondary)
+                .frame(width: side, height: side)
+                .background(hoveringClose ? Theme.border : .clear, in: Circle())
+                .padding(.leading, CompactTabMetrics.trackInset)
+                .frame(width: hit, height: CompactTabMetrics.trackTabHeight, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+            .buttonStyle(.plain)
+            .accessibilityLabel(closeTitle)
             .onHover { hoveringClose = $0 }
-            .help("Close tab")
-            .opacity(shown ? 1 : 0)
-            // Shown by selection at once; only the pointer fades it.
-            .transaction(value: active) { $0.animation = nil }
-            .allowsHitTesting(shown)
-            .accessibilityHidden(!shown)
+            .help("Close Tab")
+            .opacity(hovering ? 1 : 0)
+            .allowsHitTesting(hovering)
+            .accessibilityHidden(!hovering)
     }
 
     private var iconTab: some View {
@@ -563,9 +818,9 @@ struct CompactTabShell<Icon: View, Accessories: View>: View {
         .buttonStyle(.plain)
         .accessibilityLabel(label.isEmpty ? placeholder : label)
         .accessibilityHint("Select tab")
-        .frame(width: CompactTabMetrics.iconTabWidth, height: CompactTabMetrics.tabHeight)
+        .frame(width: CompactTabMetrics.iconTabWidth, height: style == .track ? CompactTabMetrics.trackTabHeight : CompactTabMetrics.tabHeight)
         .background(hovering ? Theme.border.opacity(0.5) : .clear,
-                    in: RoundedRectangle(cornerRadius: style == .flat ? FlatActiveTab.radius : CompactTabMetrics.tabHeight / 2))
+                    in: Capsule())
         .onHover { hovering = $0 }
         .help(label.isEmpty ? help : label)
         .accessibilityAction(named: closeTitle, close)
@@ -819,6 +1074,20 @@ private extension View {
     func suggestionGlass() -> some View { modifier(SuggestionGlass()) }
 }
 
+/// The "+" menu's panel: Liquid Glass with wide corners where the system has it, else a window-coloured card.
+private struct ChoiceMenuGlass: ViewModifier {
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        if #available(macOS 26.0, *) {
+            content.glassEffect(.regular, in: shape)
+        } else {
+            content.background(Color(nsColor: .windowBackgroundColor), in: shape)
+                .overlay(shape.strokeBorder(Theme.border, lineWidth: Theme.Size.hairline))
+                .shadow(color: .black.opacity(0.16), radius: 12, y: 4)
+        }
+    }
+}
+
 private struct SuggestionGlass: ViewModifier {
     @Environment(\.compactTabStyle) private var style
     func body(content: Content) -> some View {
@@ -867,15 +1136,6 @@ private struct BarGlass: ViewModifier {
     }
 }
 
-/// The tab views a strip last drew, by id (`CompactTabPill.lastDrawn`).
-@MainActor private final class DrawnTabs<ID: Hashable, Tab> {
-    var views: [ID: Tab] = [:]
-    /// The strip's ids as of its latest change.
-    var ids: Set<ID> = []
-    /// How many times each tab has begun to fold, so a fold's end knows whether it is still the latest.
-    var folds: [ID: Int] = [:]
-}
-
 /// The outline of the bar's shapes drawn without glass — the pill, its buttons' capsules, the
 /// pane's address and file rows: one display pixel, lighter than the theme's one-point hairline.
 private struct PixelOutline<S: InsettableShape>: ViewModifier {
@@ -890,59 +1150,6 @@ extension View {
     func pixelOutline<S: InsettableShape>(_ shape: S) -> some View { modifier(PixelOutline(shape: shape)) }
 }
 
-/// A tab closing: the part of it shown shrinks into its leading edge, so it reads as the tab
-/// narrowing rather than squeezing its title. The mask overhangs the tab, so it leaves the rule
-/// before the tab alone; a whole tab, dragged or not, it does not cut at all.
-private nonisolated struct TabReveal: ViewModifier, Animatable {
-    var fraction: CGFloat
-    var animatableData: CGFloat {
-        get { fraction }
-        set { fraction = newValue }
-    }
-    func body(content: Content) -> some View {
-        content.mask(alignment: .leading) {
-            Rectangle().padding(fraction < 1 ? -4 : -TabExpand.unclipped).scaleEffect(x: max(fraction, 0.001), anchor: .leading)
-        }
-    }
-}
-
-/// A tab opening: its slot grows from nothing to its whole width, so the tabs after it and New Tab
-/// move with its trailing edge, and the tab is drawn at full width, cut at that edge, so its title
-/// is uncovered rather than squeezed. The cut overhangs the tab above, below and before it, for the
-/// rule before the tab.
-private nonisolated struct TabExpand: ViewModifier, Animatable {
-    var fraction: CGFloat
-    var animatableData: CGFloat {
-        get { fraction }
-        set { fraction = newValue }
-    }
-    func body(content: Content) -> some View {
-        WidthFraction(fraction: fraction) { content }
-            .mask(alignment: .leading) {
-                // A whole tab is not cut at all: the mask stays on it while it is shown, and a tab
-                // dragged along the strip is drawn away from its slot.
-                if fraction < 1 { Rectangle().padding(.vertical, -4).padding(.leading, -4) }
-                else { Rectangle().padding(-Self.unclipped) }
-            }
-    }
-    /// How far past a whole tab its mask reaches: further than a drag carries it.
-    static let unclipped: CGFloat = 10_000
-
-    private struct WidthFraction: Layout {
-        var fraction: CGFloat
-        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-            guard let tab = subviews.first else { return .zero }
-            let size = tab.sizeThatFits(proposal)
-            return CGSize(width: size.width * fraction, height: size.height)
-        }
-        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-            guard let tab = subviews.first else { return }
-            let size = tab.sizeThatFits(proposal)
-            tab.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(size))
-        }
-    }
-}
-
 /// The pill's clip for tabs sliding in and out. Tabs only ever travel sideways, so the pill's round
 /// ends are what has to cut them. Between the ends it is open above and below, for what the
 /// selected tab draws past its own edge: the capsule's shadow and the focus ring.
@@ -953,22 +1160,21 @@ private struct PillSlideClip: Shape {
     }
 }
 
-/// The selected tab of a flat strip: the same grey a tab takes under the pointer, flat, with no
-/// shadow or glass.
-struct FlatActiveTab: View {
-    static let radius: CGFloat = 8
-    static var fill: Color { Theme.border.opacity(0.5) }
+/// The selected tab of a track: a capsule in the window's own colour, raised a little off the grey.
+struct TrackActiveTab: View {
     var body: some View {
-        RoundedRectangle(cornerRadius: Self.radius).fill(Self.fill)
+        BackdropFill(color: Color(nsColor: .controlBackgroundColor), shape: Capsule())
+            .shadow(color: .black.opacity(0.08), radius: 1.5, y: 0.5)
+            .pixelOutline(Capsule())
     }
 }
 
-/// The outer pill around Safari's tabs; a flat strip has none.
+/// The outer pill around Safari's tabs; a track's is drawn by the bar around its "+" too.
 private struct PillShape: ViewModifier {
     let style: CompactTabStyle
     func body(content: Content) -> some View {
-        if style == .flat {
-            content.frame(height: CompactTabMetrics.pillHeight)
+        if style == .track {
+            content.frame(height: CompactTabMetrics.trackTabHeight)
         } else {
             content
                 .padding(CompactTabMetrics.pillInset)
@@ -1004,10 +1210,4 @@ private struct AnyLabelStyle: LabelStyle {
     private let make: (Configuration) -> AnyView
     init<S: LabelStyle>(_ style: S) { make = { AnyView(style.makeBody(configuration: $0)) } }
     func makeBody(configuration: Configuration) -> some View { make(configuration) }
-}
-
-/// The width of a flat tab's trailing buttons, reported to the strip so a drag never starts on one.
-struct CompactTabTrailingWidth: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }

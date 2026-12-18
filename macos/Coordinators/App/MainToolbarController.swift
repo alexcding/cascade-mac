@@ -141,7 +141,7 @@ import SwiftUI
     private static func identifiers(for toolbar: WindowToolbar) -> [NSToolbarItem.Identifier] {
         func run(_ items: [WindowToolbarItem]) -> [NSToolbarItem.Identifier] {
             items.enumerated().flatMap { index, item in
-                (index > 0 && item.glass && items[index - 1].glass ? [.space] : []) + [NSToolbarItem.Identifier(item.id)]
+                (index > 0 && item.glass && items[index - 1].glass && !item.joinsPrevious ? [.space] : []) + [NSToolbarItem.Identifier(item.id)]
             }
         }
         // The sidebar's section holds its toggle after the traffic lights and its own items at its
@@ -161,10 +161,8 @@ import SwiftUI
         if let pane = toolbar.pane {
             identifiers.append(.inspectorTrackingSeparator)
             if !pane.contains(where: \.fills) { identifiers.append(.flexibleSpace) }
-            // The pane's items, then the system's toggle for the inspector column at the window's
-            // edge, mirroring the sidebar's: its action reaches the split view, whose collapse the
-            // workspace hears of (`MainSplitViewController`).
-            identifiers += run(pane) + [.toggleInspector]
+            // The pane's items, its own toggle among them at the window's edge (`SessionWorkspaceToolbar`).
+            identifiers += run(pane)
         }
         return identifiers
     }

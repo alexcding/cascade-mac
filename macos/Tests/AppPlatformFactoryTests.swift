@@ -175,3 +175,28 @@ private actor RecordingTerminalControl: TerminalRuntimeControlling {
     #expect(platform.requests.count == requests + 1 && model.workspaceShell(second, in: context) != nil)
     await model.stop()
 }
+
+/// As Raycast Agents' panel does: closing the selected tab selects the strip's last tab, not the
+/// tab beside it; closing another leaves the selection where it was.
+@MainActor @Test func closingTheSelectedPaneTabSelectsTheLastTab() async throws {
+    _ = NSApplication.shared
+    let suite = "platform-pane-close-\(UUID().uuidString)"
+    let preferences = try #require(UserDefaults(suiteName: suite))
+    defer { preferences.removePersistentDomain(forName: suite) }
+    let model = AppViewModel(creationFactory: NativeCreationFlowFactory(chooseFolder: { nil }),
+                            shellFactory: NativeShellFeatureFactory(preferences: preferences, fileIcons: nil), platformFactory: RecordingAppPlatform(),
+                            selectionStore: TransientSidebarSelectionStore(.overview), orderStore: TransientSidebarOrderStore())
+    let record = WorkspaceSession(id: "close-session", projectId: "project", workspace: "/tmp",
+        worktree: "/tmp/cascade-close-worktree", title: "Close session", branch: "", url: "", createdAt: nil, pinned: false)
+    model.createdSession(record)
+    let context = try #require(model.viewer.contexts["task:\(record.id)"])
+    for _ in 0..<4 { context.openTool(.terminal, another: true) }
+    let tabs = context.stripTabs.map(\.id)
+    let first = WorkspaceTab.tool(.terminal), second = WorkspaceTab.tool(WorkspaceToolTab(.terminal, number: 2))
+    context.select(first)
+    context.close(second)
+    #expect(context.activeID == first.id, "closing a tab not selected keeps the selection")
+    context.close(first)
+    #expect(context.activeID == tabs.last, "the last tab, \(tabs.last ?? "none"), is selected, not \(context.activeID ?? "none")")
+    await model.stop()
+}

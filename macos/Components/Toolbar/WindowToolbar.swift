@@ -58,6 +58,9 @@ struct WindowToolbarItem: Identifiable {
     var priority: NSToolbarItem.VisibilityPriority = .standard
     /// A native button's: dimmed and inert while false, as its menu command is.
     var enabled = true
+    /// Drawn in one glass capsule with the item before it, as a group of two buttons, rather than
+    /// a capsule of its own.
+    var joinsPrevious = false
 
     init<Content: View>(_ id: String, style: Style = .glass, priority: NSToolbarItem.VisibilityPriority = .standard,
                         @ViewBuilder content: () -> Content) {

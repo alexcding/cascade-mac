@@ -21,6 +21,7 @@ import SwiftUI
     private var shownWorkspace: ObjectIdentifier?
     private var collapseObservation: NSKeyValueObservation?
     private var sidebarObservation: NSKeyValueObservation?
+    private var contentObservation: NSKeyValueObservation?
     /// No widths saved yet: the first time the window shows, the sidebar opens at its ideal width.
     private var needsInitialWidths = false
     private static let autosaveName = "CascadeMainColumns"
@@ -53,6 +54,8 @@ import SwiftUI
         // proportion, as it was between the terminal and the pane before.
         paneItem.holdingPriority = contentItem.holdingPriority
         paneItem.isCollapsed = true
+        // Folded while the pane is maximized, so the pane takes the screen's column too.
+        contentItem.canCollapse = true
         super.init(nibName: nil, bundle: nil)
         splitView = MainSplitView()
     }
@@ -75,6 +78,19 @@ import SwiftUI
             }
         }
         // The toolbar shows the sidebar's toggle alone while the sidebar is collapsed.
+        // The screen's column folds only for a maximized pane; dragged shut by the divider, it
+        // comes back, as the workspace was not maximized.
+        contentObservation = contentItem.observe(\.isCollapsed) { [weak self] _, _ in
+            MainActor.assumeIsolated {
+                guard let self, self.contentItem.isCollapsed,
+                      self.coordinator.inspectorWorkspace?.model.paneMaximized != true else { return }
+                // On the next turn: not from inside AppKit's own change of the property.
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.coordinator.inspectorWorkspace?.model.paneMaximized != true else { return }
+                    self.contentItem.isCollapsed = false
+                }
+            }
+        }
         sidebarObservation = sidebarItem.observe(\.isCollapsed, options: [.initial]) { [weak self] _, _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -100,6 +116,7 @@ import SwiftUI
     private func observePane() {
         let target = withObservationTracking {
             _ = coordinator.shownDeckWorkspace?.model.showsTerminal
+            _ = coordinator.inspectorWorkspace?.model.paneMaximized
             return coordinator.inspectorWorkspace
         } onChange: { [weak self] in
             Task { @MainActor in self?.observePane() }
@@ -112,6 +129,12 @@ import SwiftUI
         shownWorkspace = shown
         let collapsed = target == nil
         expectedCollapsed = collapsed
+        // The screen's column folds for a maximized pane and comes back with it restored or shut.
+        let folded = target?.model.paneMaximized == true
+        if contentItem.isCollapsed != folded {
+            if animated && paneItem.isCollapsed == collapsed { contentItem.animator().isCollapsed = folded }
+            else { contentItem.isCollapsed = folded }
+        }
         guard paneItem.isCollapsed != collapsed else { return }
         if animated {
             paneItem.animator().isCollapsed = collapsed

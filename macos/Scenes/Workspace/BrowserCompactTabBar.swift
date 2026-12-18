@@ -38,8 +38,11 @@ struct BrowserCompactTabBar: View {
         CompactTabBar(newTabTitle: String(localized: "New Tab"),
                       newTabHelp: String(localized: "Open a new web tab"),
                       newTab: model.newTab,
-                      // On the strip once it has a tab: with none, there is nothing to add one beside.
-                      showsNewTab: part != .address && !shownTabs.isEmpty,
+                      // The strip's "+" lists what it can open, as Raycast's does.
+                      newTabItems: part == .tabs ? model.newTabItems() : [],
+                      // The strip's track and its "+" stay with no tab open, as Raycast's do: the empty
+                      // pane is still a place to add one. Elsewhere, only once there is a tab to add beside.
+                      showsNewTab: part == .tabs || (part != .address && !shownTabs.isEmpty),
                       placement: placement) {
             if part != .tabs { NavigationCluster(controls: active?.controls) }
         } pill: { available in
@@ -52,22 +55,21 @@ struct BrowserCompactTabBar: View {
         } suggestions: {
             if part != .tabs { BrowserAddressSuggestionList(context: context, model: model) }
         }
-        // The tabs alone are ChatGPT's flat strip; the pane's address row, the pill's shapes with no
+        // The tabs alone are Raycast Agents' track; the pane's address row, the pill's shapes with no
         // glass; with the address among the tabs, Safari's glass pill.
-        .environment(\.compactTabStyle, part == .tabs ? .flat : part == .address ? .outlined : .capsule)
+        .environment(\.compactTabStyle, part == .tabs ? .track : part == .address ? .outlined : .capsule)
         .onChange(of: suggestions.map(\.id)) { _, _ in highlighted = nil }
         // Fetching is driven from here, once per keystroke, never from the body.
         .onChange(of: active?.controls.address) { _, text in
             guard part != .tabs, editingAddress, let text else { return }
-            // Every change, cleared text included, so no earlier query's files sit under new text.
-            context.fileSearch.query = active?.controls.addressEdited == true ? text : ""
-            context.fileSearch.search(in: root)
             if active?.controls.addressEdited == true, webAddress(text) == nil { SearchSuggestionStore.shared.prefetch(text) }
         }
         // On the whole row, so the pill's re-centring animates with its contents: opening a tab
         // moves the existing tabs left as the new one slides in from the right. Keyed on tabs
         // opened and closed only: selecting a tab or restoring the saved ones does not glide.
-        // Another session's tabs arriving is not an edit. Inside the animation, so it wins.
+        // Another session's tabs arriving is not an edit. Inside the animation, so it wins. The
+        // strip's track too: a tab opens out from its leading edge and folds back into it, the
+        // others moving to their new shares beside it; a New Tab swapped in place does neither.
         .transaction(value: context.id) { $0.animation = nil }
         .animation(.snappy(duration: 0.3), value: context.tabEdits)
         // A browser panel always has a page to type into: a blank tab showing this panel's history
@@ -81,10 +83,8 @@ struct BrowserCompactTabBar: View {
             transaction.disablesAnimations = true
             withTransaction(transaction) { model.newTab(); context.fillerPageID = context.activePage?.id }
         }
-        // Typed in, the pane's own blank page becomes a tab of its strip: it opens out as a new tab does.
-        .onChange(of: fillerIsBlank) { _, blank in
-            if !blank { withAnimation(.snappy(duration: 0.3)) { context.fillerPageID = nil } }
-        }
+        // Typed in, the pane's own blank page is a page like any other: New Tab no longer takes it.
+        .onChange(of: fillerIsBlank) { _, blank in if !blank { context.fillerPageID = nil } }
         // The tabs alone have no field: the address row's editing state is not theirs to change.
         .onAppear { synchronizeEditing() }
         .onChange(of: context.activeID) { _, _ in synchronizeEditing() }
@@ -104,6 +104,9 @@ struct BrowserCompactTabBar: View {
         // A hidden workspace stays mounted, and opacity does not drop first responder: release the
         // field when this workspace leaves the screen, or the terminal shown instead loses keystrokes.
         .onChange(of: model.isActive) { _, visible in if !visible, part != .tabs { editingAddress = false } }
+        // The address row appears for a new tab made a web page, already asked to edit: the field
+        // takes the keyboard as it comes, since the change it follows happened before it was drawn.
+        .onAppear { if part == .address, model.isActive, active?.controls.editingAddress == true { editingAddress = true } }
         .onDisappear { if part != .tabs { active?.controls.setEditingAddress(false); context.fileSearch.reset() } }
     }
 
@@ -116,10 +119,31 @@ struct BrowserCompactTabBar: View {
                        select: { id in context.tab(id).map(model.selectTab) }, move: model.moveTab,
                        // A drag in the address field selects its text: the tab being edited stays put.
                        canMove: { part != .address && !(editingAddress && $0 == context.activeID) },
-                       scope: context.id) { id, iconOnly in
+                       scope: context.id, edits: context.tabEdits) { id, iconOnly in
+            tab(id, iconOnly: iconOnly)
+                .contextMenu { if part == .tabs { closeMenu(id, among: ids) } }
+        }
+    }
+
+    /// Raycast's tab menu: this tab, the others, or those either side of it.
+    @ViewBuilder private func closeMenu(_ id: String, among ids: [String]) -> some View {
+        let index = ids.firstIndex(of: id) ?? 0
+        Button(String(localized: "Close Tab")) { close([id]) }
+        if ids.count > 1 {
+            Button(String(localized: "Close Other Tabs")) { close(ids.filter { $0 != id }) }
+            Button(String(localized: "Close Tabs to the Left")) { close(Array(ids[..<index])) }.disabled(index == 0)
+            Button(String(localized: "Close Tabs to the Right")) { close(Array(ids[(index + 1)...])) }.disabled(index == ids.count - 1)
+        }
+    }
+
+    private func close(_ ids: [String]) {
+        for id in ids { if let tab = context.tab(id) { model.closeTab(tab) } }
+    }
+
+    @ViewBuilder private func tab(_ id: String, iconOnly: Bool) -> some View {
             if let page = pages.first(where: { $0.id == id }) {
                 CompactTab(page: page, bookmarks: context.bookmarks, active: page.id == context.activeID,
-                           searchesFiles: root != nil,
+                           searchesFiles: false,
                            moveHighlight: moveHighlight, submitHighlighted: { submitHighlighted(page.controls) },
                            submitTyped: { submitTyped(page.controls) },
                            closable: part != .address && model.offersClose(page), iconOnly: iconOnly,
@@ -156,7 +180,6 @@ struct BrowserCompactTabBar: View {
                                active: id == context.activeID, iconOnly: iconOnly, editing: $editingAddress,
                                select: { model.selectTab(.tool(.live)) }, close: { model.closeTab(.tool(.live)) })
             }
-        }
     }
 
     /// Down/Up move the highlight; Enter on a highlight opens it. Returns whether the key was used.
@@ -171,15 +194,10 @@ struct BrowserCompactTabBar: View {
         if BrowserAddressSuggestions.open(items[index], in: controls, context: context) { editingAddress = false }
         return true
     }
-    /// Enter with nothing highlighted: the absolute path of a file that exists opens it; anything
-    /// else, `/r/swift` included, is an address or a search.
+    /// Enter with nothing highlighted: an address or a search, `/r/swift` included. A web tab opens
+    /// no files.
     func submitTyped(_ controls: BrowserControlsViewModel) -> Bool {
-        let text = controls.address.trimmingCharacters(in: .whitespacesAndNewlines)
-        var directory: ObjCBool = false
-        if root != nil, text.hasPrefix("/"), FileManager.default.fileExists(atPath: text, isDirectory: &directory), !directory.boolValue {
-            return context.openFile(text) != nil
-        }
-        return controls.submitAddress()
+        controls.submitAddress()
     }
 
     /// Only while the browser panel is on screen. This bar stays mounted behind a hidden panel, and
@@ -189,15 +207,13 @@ struct BrowserCompactTabBar: View {
     /// file is open selects nothing, and the tools' tabs stay.
     private var needsBlankTab: Bool { context.activeID == nil && model.showsBrowser && model.canOpenTab }
 
-    /// Leaving a tab drops any address focus so it does not carry over. A blank tab's keyboard goes
-    /// to the address field: its start page has no field of its own.
+    /// Leaving a tab drops any address focus so it does not carry over. A new tab takes no keyboard:
+    /// it shows what it can become, and its address row comes only once Web Page is picked.
     private func synchronizeEditing() {
         guard part != .tabs else { return }
-        if active?.controls.isBlank != true { editingAddress = false }
-        // A new tab's keyboard goes to the address, never the filler's, which must not take it. Only
-        // while the pane is shown: a shut pane stays mounted, and its field would take the
-        // keyboard from the terminal.
-        else if model.isActive, model.showsPage, active?.id != context.fillerPageID { editingAddress = true }
+        // The tab's own state, never the one left before it: editing carried onto a New Tab would
+        // ask for its address row, which only Web Page does.
+        editingAddress = active?.controls.editingAddress ?? false
     }
 }
 
@@ -229,7 +245,7 @@ struct BrowserAddressSuggestionList: View {
 
 /// What the address field offers for the active tab's typed text. One list: a suggested site, the
 /// session's worktree files that match, the typed text and Google's phrase completions as
-/// searches, then the bookmarks and the pages visited in any panel that match the text.
+/// searches, then the bookmarks and the pages this session visited that match the text.
 @MainActor struct BrowserAddressSuggestions {
     let context: WorkspaceContext
 
@@ -239,25 +255,28 @@ struct BrowserAddressSuggestionList: View {
         guard let typed = controls?.addressEdited == true ? controls?.address : nil else { return [] }
         let text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return [] }
-        let files = context.fileSearch.results.prefix(Self.fileLimit).map { result in
-            AddressSuggestion(id: "file:" + result.path, title: result.name, detail: result.folder, url: result.path, kind: .file)
-        }
-        // Under the suggested site, which leads the list with no heading of its own.
-        var items = web(text)
-        items.insert(contentsOf: files, at: items.first?.kind == .site ? 1 : 0)
-        return items
+        // The web only: a web tab searches no files, the Files tab does.
+        return web(text)
     }
     static let fileLimit = 5
 
     private func web(_ text: String) -> [AddressSuggestion] {
         let searching = webAddress(text) == nil
         var history: [AddressSuggestion] = []
-        // Bookmarks lead the section, then the one history shared by every panel. A bookmarked page
+        // Bookmarks lead the section, then this session's own history. A bookmarked page
         // is excluded from the visits before they are capped, so it never costs a history row.
         let marks = context.bookmarks?.matching(text, limit: 3) ?? []
         history += marks.map { .init(id: $0.url, title: $0.displayTitle, detail: $0.host, url: $0.url, kind: .history) }
-        for entry in context.globalHistory?.matching(text, excluding: Set(marks.map(\.url)), limit: 4) ?? [] {
-            history.append(.init(id: entry.url, title: entry.displayTitle, detail: entry.host, url: entry.url, kind: .history))
+        // This session's own pages, newest first: one session's browsing is not offered in another's.
+        let marked = Set(marks.map(\.url))
+        let needle = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let visited = context.history.reversed().filter { page in
+            !marked.contains(page.url)
+                && (page.url.localizedCaseInsensitiveContains(needle) || page.title.localizedCaseInsensitiveContains(needle))
+        }
+        for page in visited.prefix(4) {
+            let host = URL(string: page.url)?.host ?? page.url
+            history.append(.init(id: page.url, title: page.title.isEmpty ? host : page.title, detail: host, url: page.url, kind: .history))
         }
         guard searching else { return history }
         // Safari's order: one suggested site, then four searches led by the typed text, then history.
@@ -396,6 +415,8 @@ private struct CompactTab: View {
                         submit: { submitHighlighted() || submitTyped() }, select: select, close: close,
                         searching: controls.isBlank || FaviconStore.host(of: page.url) == nil) {
             if FaviconStore.host(of: page.url) != nil { FaviconImage(url: page.url, size: 16) }
+            // The strip's New Tab carries a plus, as Raycast's does.
+            else if controls.isBlank && !editable { Image(systemName: "plus").font(.system(size: 13)).foregroundStyle(Theme.textTertiary) }
             // An icon-only tab must still be something to click.
             else if iconOnly { Image(systemName: "globe").font(.system(size: 14)).foregroundStyle(Theme.textTertiary) }
         } accessories: { hovering in

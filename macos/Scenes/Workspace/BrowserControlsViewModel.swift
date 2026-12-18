@@ -46,8 +46,16 @@ extension BrowserControlling {
         didSet { if oldValue != active && !active { editingAddress = false } }
     }
     private(set) var editingAddress = false {
-        didSet { if oldValue != editingAddress && !editingAddress { synchronizeAddress() } }
+        didSet {
+            if editingAddress { asksForAddress = true }
+            if oldValue != editingAddress && !editingAddress { synchronizeAddress() }
+        }
     }
+    /// Whether this tab has been made a web page: a blank tab is a new tab, which shows the choice of
+    /// what to open and no address row until its address is asked for.
+    private(set) var asksForAddress = false
+    /// Whether the pane shows this tab's navigation and address row.
+    var showsAddressRow: Bool { !isBlank || asksForAddress }
     private(set) var actionError: ActionError?
     // The page owns its controls. Controls must not keep a closed page alive.
     @ObservationIgnored private weak var page: (any BrowserControlling)?

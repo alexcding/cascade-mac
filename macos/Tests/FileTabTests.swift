@@ -71,7 +71,7 @@ private struct FileSearchFixture: FileSearchService {
     let cut = CompactTabLayout(ids: ids, activeID: "a", available: 260)
     #expect(cut.iconOnly && cut.visible == ["a", "d", "e"])
     #expect(CompactTabLayout(ids: ids, activeID: "a", available: 50).visible == ["a"])
-    // A flat strip's titles fade rather than cut, so they hold on far longer: 180 + 4 * 74 + 4 = 480.
-    #expect(!CompactTabLayout(ids: ids, activeID: "c", available: 500, minTitled: CompactTabMetrics.minFlatTitledTabWidth).iconOnly)
-    #expect(CompactTabLayout(ids: ids, activeID: "c", available: 470, minTitled: CompactTabMetrics.minFlatTitledTabWidth).iconOnly)
+    // A track's tabs keep their titles down to 120, as Raycast's do: 180 + 4 * 122 + 4 = 672.
+    #expect(!CompactTabLayout(ids: ids, activeID: "c", available: 680, minTitled: CompactTabMetrics.minTrackTitledTabWidth).iconOnly)
+    #expect(CompactTabLayout(ids: ids, activeID: "c", available: 660, minTitled: CompactTabMetrics.minTrackTitledTabWidth).iconOnly)
 }

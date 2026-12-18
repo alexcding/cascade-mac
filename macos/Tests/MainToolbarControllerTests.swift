@@ -278,14 +278,13 @@ import Testing
 
         pane.open = true
         try await settle { ids().contains("pane-bar") }
-        #expect(ids().suffix(3) == ["pane-bar", "pane-toggle", NSToolbarItem.Identifier.toggleInspector.rawValue],
-                "the system's inspector toggle at the window's edge")
+        #expect(ids().suffix(2) == ["pane-bar", "pane-toggle"], "the pane's own items, its toggle among them, at the window's edge")
         #expect(window.toolbar === toolbar)
         #expect(Self.view("title", in: window) === title)
 
         pane.open = false
         try await settle { !ids().contains("pane-bar") }
-        #expect(ids().suffix(2) == ["pane-toggle", NSToolbarItem.Identifier.toggleInspector.rawValue])
+        #expect(ids().suffix(1) == ["pane-toggle"])
         #expect(window.toolbar === toolbar)
         #expect(Self.view("title", in: window) === title)
     }

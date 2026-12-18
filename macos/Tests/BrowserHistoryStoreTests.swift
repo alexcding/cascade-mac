@@ -164,3 +164,17 @@ import Testing
     let written = try JSONDecoder().decode(Cache.self, from: Data(contentsOf: cache))
     #expect(written.snapshots.keys.contains("task:one"))
 }
+
+/// Each session's address field offers only the pages that session visited: one session's browsing
+/// is never suggested in another's.
+@MainActor @Test func addressSuggestionsOfferOnlyThisSessionsOwnHistory() throws {
+    let viewer = ViewerStore()
+    let one = viewer.select(id: "task:one", url: "session:one", title: "One")
+    let two = viewer.select(id: "task:two", url: "session:two", title: "Two")
+    _ = try #require(one.open("https://example.com/one-page", title: "Example One"))
+    _ = try #require(two.open("https://example.com/two-page", title: "Example Two"))
+    let blank = two.openBlankPage()
+    blank.controls.address = "example"
+    let offered = BrowserAddressSuggestions(context: two).items.filter { $0.kind == .history }.map(\.url)
+    #expect(offered == ["https://example.com/two-page"], "only this session's page: \(offered)")
+}

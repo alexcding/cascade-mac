@@ -221,6 +221,13 @@ extension WorkspaceServing {
     /// Beside a terminal the context pane is the window's inspector column, with its own section of
     /// the toolbar tracking the divider (`MainSplitViewController`).
     var showsInspector: Bool { showsTerminal && showsPage }
+    /// Raycast Agents' Maximize Panel: the pane takes the screen's column too, the terminal folded
+    /// away beside it, until it is restored or shut. Only while the pane is open.
+    var paneMaximized: Bool { context?.maximizeAsked == true && showsInspector }
+    func toggleMaximizedPane() {
+        guard active, state.canPresent, showsInspector else { return }
+        context?.maximizeAsked = !paneMaximized
+    }
     /// Keyboard highlight in the address suggestions; nil means Enter submits the typed text. Here
     /// rather than in the bar, which the list it highlights is drawn apart from.
     var addressHighlight: Int?
@@ -299,14 +306,22 @@ extension WorkspaceServing {
         if case .tool(.changes) = tab, !showsChanges, canShowChanges { toggleChanges(); return }
         onAction(.selectTab(tab.id))
     }
-    func closeTab(_ tab: WorkspaceTab) { onAction(.closeTab(tab.id)) }
+    /// As Raycast Agents' panel closes a tab: the pane's last tab, a New Tab, shuts the pane; any
+    /// other last tab gives way to a New Tab, which the strip opens in its place.
+    func closeTab(_ tab: WorkspaceTab) {
+        if showsInspector, let context, context.tabs.count == 1, case .page(let page) = tab, page.controls.isBlank {
+            setContextPresented(false)
+            return
+        }
+        onAction(.closeTab(tab.id))
+    }
     func moveTab(_ id: String, before target: String?) { onAction(.moveTab(id, before: target)) }
     /// Only the workspace on screen may open tabs.
     var canOpenTab: Bool { active && state.canPresent }
     /// Whether a page's tab shows its close button, which lets the page and its web view go. Closing
     /// a panel's last tab leaves its empty state, a blank page. A lone blank page is that empty
-    /// state: closing it would only make another. The context pane's can close: its empty state, its
-    /// own blank page, is no tab in its strip.
+    /// state: closing it would only make another. The context pane's can close: closing its last
+    /// New Tab shuts the pane, as Raycast's does.
     func offersClose(_ page: BrowserPage) -> Bool {
         guard let context else { return false }
         return context.tabs.count > 1 || !page.controls.isBlank || showsInspector
@@ -386,11 +401,16 @@ extension WorkspaceServing {
     /// What a session's blank tab offers to open: its worktree's Files explorer, a shell in its
     /// worktree, its changes, its agent's Live diagram, and the Simulator for an Xcode project or a
     /// session whose agent attached one. A web page is the blank tab itself.
-    func startPageTools() -> [StartPageTool] {
+    /// With `includingOpen`, as the strip's "+" lists them, a tool with one tab already open is still
+    /// offered, and picking it selects that tab.
+    func startPageTools(includingOpen: Bool = false) -> [StartPageTool] {
         guard let context, listsWorktree else { return [] }
         // One tab of each tool: one already open is in the strip, not offered again. But for Files,
         // offered every time: each pick opens another tab of it, as a web page gets another.
         let open = Set(context.tools)
+        func reselect(_ tool: WorkspaceToolTab) -> StartPageTool {
+            .init(id: tool.tool.rawValue, title: tool.tool.title, symbol: tool.tool.symbol) { [weak self] in self?.selectTab(.tool(tool)) }
+        }
         var tools: [StartPageTool] = []
         tools.append(.init(id: "files", title: String(localized: "Files"), symbol: "folder") { [weak context] in
             context?.openTool(.files, replacingBlank: true, another: true)
@@ -399,6 +419,7 @@ extension WorkspaceServing {
         tools.append(.init(id: "terminal", title: WorkspaceTool.terminal.title, symbol: WorkspaceTool.terminal.symbol) { [weak context] in
             context?.openTool(.terminal, replacingBlank: true, another: true)
         })
+        if canShowChanges, open.contains(.changes), includingOpen { tools.append(reselect(.changes)) }
         if canShowChanges, !open.contains(.changes) {
             tools.append(.init(id: "diff", title: WorkspaceTool.changes.title, symbol: WorkspaceTool.changes.symbol) { [weak self, weak context] in
                 // As the other tools do, Diff takes the blank tab's place once it opens.
@@ -410,6 +431,7 @@ extension WorkspaceServing {
                 }
             })
         }
+        if canShowLive, open.contains(.live), includingOpen { tools.append(reselect(.live)) }
         if canShowLive, !open.contains(.live) {
             tools.append(.init(id: "live", title: WorkspaceTool.live.title, symbol: WorkspaceTool.live.symbol) { [weak context] in
                 context?.openTool(.live, replacingBlank: true)
@@ -420,12 +442,42 @@ extension WorkspaceServing {
             context?.openChat(replacingBlank: true)
         })
         if let simulator, state.project?.ide == "xcode" || simulator.attachedDeviceUdid != nil,
+           open.contains(.simulator), includingOpen { tools.append(reselect(.simulator)) }
+        else if let simulator, state.project?.ide == "xcode" || simulator.attachedDeviceUdid != nil,
            !open.contains(.simulator) {
             tools.append(.init(id: "simulator", title: WorkspaceTool.simulator.title, symbol: WorkspaceTool.simulator.symbol) { [weak context] in
                 context?.openTool(.simulator, replacingBlank: true)
             })
         }
         return tools
+    }
+    /// What the strip's "+" opens, as Raycast's plus menu lists it: each tool, then a web page.
+    func newTabItems() -> [CompactTabNewItem] { newTabChoices { [weak self] in self?.openWebPage() } }
+
+    /// Web Page from the "+": the new tab shown becomes one, else a new tab is opened as one, its
+    /// address field ready to type in.
+    func openWebPage() {
+        guard canOpenTab, let context else { return }
+        if let blank = context.replaceableBlank { blank.controls.setEditingAddress(true); return }
+        newTab()
+        context.replaceableBlank?.controls.setEditingAddress(true)
+    }
+
+    /// The tools, a tool with one tab already open selecting that tab, then a web page, made by `webPage`:
+    /// what both the "+" and a new tab offer.
+    func newTabChoices(webPage: @escaping () -> Void) -> [CompactTabNewItem] {
+        Self.newTabOrder(startPageTools(includingOpen: true).map {
+            CompactTabNewItem(id: $0.id, title: $0.title, symbol: $0.symbol, action: $0.perform)
+        } + [CompactTabNewItem(id: "page", title: String(localized: "Web Page"), symbol: "globe", action: webPage)])
+    }
+    /// The "+" menu's and a New Tab's order, fixed: Diff, Files, a web page, Terminal, Chat, the
+    /// Simulator, and Live Monitor last. An open tool picked again ("changes") goes as Diff.
+    static let newTabRank = ["diff", "files", "page", "terminal", "chat", "simulator", "live"]
+    static func newTabOrder(_ choices: [CompactTabNewItem]) -> [CompactTabNewItem] {
+        func rank(_ item: CompactTabNewItem) -> Int {
+            newTabRank.firstIndex(of: item.id == WorkspaceTool.changes.rawValue ? "diff" : item.id) ?? newTabRank.count
+        }
+        return choices.enumerated().sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }.map(\.element)
     }
     /// Whether there is a worktree for the Files picker to list. The scratch Terminal has none, but
     /// can still open files, from the terminal's links.
@@ -876,6 +928,7 @@ extension WorkspaceServing {
     }
     func setContextPresented(_ presented: Bool) {
         guard canToggleContext, let context else { return }
+        // A pane shut is restored: opened again, it comes back at its own width.
         guard presented else { context.setPane(.off); return }
         let shown = presentable(context.lastPane)
         if shown == .term { context.showPages() } else { context.setPane(shown) }
@@ -892,3 +945,4 @@ extension WorkspaceServing {
         onAction(.operation(operation))
     }
 }
+

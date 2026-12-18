@@ -200,11 +200,13 @@ struct BrowserPane: View {
             ZStack {
                 BrowserSurfaceStack(webViews: context.pages.compactMap(\.webView), active: model.isBlank ? nil : page.webView)
                     .accessibilityHidden(page.dialogs.request != nil)
-                if model.isBlank {
-                    // Safari's start page: a blank tab shows where this panel has been.
-                    // Per tab: what one blank tab expanded or searched is not the next one's.
-                    BrowserStartPage(context: context, controls: model, worktree: workspace.session?.worktree,
-                                     reopenFile: { workspace.reopen(.file($0)) }, tools: workspace.startPageTools()).id(page.id)
+                if model.isBlank && model.showsAddressRow {
+                    // Made a web page: its favorites and this session's history, until it loads one.
+                    BrowserWebStart(context: context, controls: model).id(page.id)
+                } else if model.isBlank {
+                    // Raycast Agents' new tab: what this tab can become. Web Page makes it one, its
+                    // address row appearing with the field ready to type in.
+                    BrowserStartPage(choices: workspace.newTabChoices { model.setEditingAddress(true) }).id(page.id)
                 } else if page.webView == nil {
                     ContentUnavailableView(String(localized: "Page suspended"), systemImage: "globe", description: Text(String(localized: "Select this tab to reload it.")))
                 }

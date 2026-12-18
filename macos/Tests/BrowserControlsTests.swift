@@ -180,3 +180,19 @@ import Testing
         #expect(webAddress(input)?.absoluteString == expected, "\(input)")
     }
 }
+
+/// A new tab is Raycast Agents' new tab: no address row, until Web Page asks for its address; a
+/// page with an address always has the row.
+@MainActor @Test func aNewTabShowsItsAddressRowOnlyOnceItsAddressIsAskedFor() {
+    let page = ControlledBrowser()
+    page.url = "about:blank"
+    let model = BrowserControlsViewModel(page: page)
+    #expect(model.isBlank && !model.showsAddressRow)
+    model.setEditingAddress(true)
+    #expect(model.showsAddressRow)
+    // Left without typing, it stays a web page: the row stays.
+    model.setEditingAddress(false)
+    #expect(model.showsAddressRow)
+    let loaded = ControlledBrowser()
+    #expect(BrowserControlsViewModel(page: loaded).showsAddressRow)
+}

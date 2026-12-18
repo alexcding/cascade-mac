@@ -118,10 +118,13 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
     private(set) var history: [WebPageRecord] = []
     private(set) var pane: WorkspacePane = .term {
         didSet {
-            if pane != .off { lastPane = pane }
+            if pane != .off { lastPane = pane } else { maximizeAsked = false }
             if oldValue != pane { workspaceViewModel?.reviewStateChanged() }
         }
     }
+    /// Maximize Panel asked for: kept only while the pane is open, so a pane shut by any route
+    /// comes back at its own width rather than maximized.
+    var maximizeAsked = false
     /// The pane last shown, never `off`: what toggling the context back brings in.
     private(set) var lastPane: WorkspacePane = .term
     private(set) var reviewSection: ReviewSection = .changes {
@@ -250,12 +253,11 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
     /// The empty-state page the bar opened itself: unlike Cmd-T it must not take the keyboard.
     var fillerPageID: String?
     /// The tabs the strip shows and cycling walks: every tab — pages, files and tools — in their
-    /// order. A blank page is a New Tab there until what is typed or picked in it takes its place;
-    /// the context pane's strip leaves out the pane's own (`stripTabs`).
+    /// order. A blank page is a New Tab there until what is typed or picked in it takes its place.
     var tabs: [WorkspaceTab] { tabOrder.compactMap(tab) }
-    /// The tabs the context pane's strip shows: all but the pane's own blank page, which is its
-    /// empty state rather than a tab until something is typed in it or New Tab takes it.
-    var stripTabs: [WorkspaceTab] { tabs.filter { $0.id != fillerPageID } }
+    /// The tabs the context pane's strip shows: all of them. As in Raycast Agents' panel, a pane with
+    /// no tab shows a New Tab, the blank page it opened for itself, never an empty strip.
+    var stripTabs: [WorkspaceTab] { tabs }
     /// The tool last in the order other than Diff — the explorer, the Simulator or Live — which
     /// leaving Diff goes back to when there is no page or file.
     private var lastToolBesidesDiff: WorkspaceTab? {
@@ -389,9 +391,7 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
         case .tool(let toolTab): activeID = toolTab.id; pane = toolTab.tool.pane; changed() }
     }
     func cycle(_ direction: Int) {
-        // The tabs on screen: the context pane's strip leaves out its own blank page, which cycling
-        // must not land on; a panel's row shows it.
-        let order = (workspaceViewModel?.showsInspector == true ? stripTabs : tabs).map(\.id)
+        let order = tabs.map(\.id)
         guard !order.isEmpty else { return }
         // From no tab at all, the first tab is next and the last previous, as from just before
         // the strip.
@@ -462,16 +462,12 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
         guard documents.contains(where: { $0 === file }) else { return }
         noteHistory(file.record); file.dispose(); documents.removeAll { $0 === file }; removeTab(file.id)
     }
-    /// A tab closed while shown gives way to its nearest neighbour. The last one gone leaves the
-    /// tabs' pane, where the bar opens a blank page.
+    /// A tab closed while shown gives way to the strip's last tab, as Raycast Agents' panel does. The
+    /// last one gone leaves the tabs' pane, where the bar opens a blank page.
     private func removeTab(_ id: String) {
-        let index = tabOrder.firstIndex(of: id) ?? 0
         tabOrder.removeAll { $0 == id }; tabEdits += 1
         if activeID == id {
-            let candidates = Array(tabOrder.enumerated())
-            // The tab that took the closed one's place, else the one before it.
-            let next = candidates.first { $0.offset >= index } ?? candidates.last
-            activeID = next?.element
+            activeID = tabOrder.last
             if let activeID, let tab = tab(activeID) { select(tab) }
             else if pane != .off { pane = .term }
         }
