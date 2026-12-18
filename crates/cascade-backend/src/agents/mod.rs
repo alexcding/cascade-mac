@@ -411,6 +411,22 @@ pub fn transcript(query: &TranscriptQuery) -> Option<(Agent, Value)> {
     transcript_in(&home()?, query, None)
 }
 
+/// The transcript of the session's agent conversation in `worktree`, for the sidebar's Search.
+/// Looks through the CLI's files: call it off the runtime.
+pub(crate) fn transcript_path(home: &Path, cli: &str, worktree: &str, conversation: Option<&str>) -> Option<(Agent, PathBuf)> {
+    if !worktree.starts_with('/') {
+        return None;
+    }
+    let agent = Agent::of(cli)?;
+    let conversation = conversation.filter(|id| !id.is_empty() && is_name(id));
+    Some((agent, transcript::path(home, agent, worktree, conversation)?))
+}
+
+/// The messages in whole transcript lines (`transcript::messages`).
+pub(crate) fn transcript_messages(agent: Agent, worktree: &str, lines: &str) -> Vec<String> {
+    transcript::messages(agent, worktree, lines)
+}
+
 /// `transcript` under `home`. With `format=thread`, `changed` is when the terminal's waiting
 /// approvals last changed: a `since` naming it and the transcript's current revision answers
 /// `{"revision"}` alone, as an unchanged plain read does.

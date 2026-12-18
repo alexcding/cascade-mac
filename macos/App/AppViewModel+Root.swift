@@ -12,6 +12,26 @@ extension AppViewModel: RootCoordinating, ProjectCoordinating, NewSessionCoordin
     }
     func performRootCommand(_ command: ShellCommand) { perform(command) }
 
+    /// The search panel's content search: the backend reads the chats' messages and each session's
+    /// agent transcript. A failure finds nothing; titles still match in the panel.
+    func searchContent(_ query: String) async -> [ThreadSearchHit] {
+        guard let api else { return [] }
+        let refs = sessions.compactMap { session -> ContentSearchSession? in
+            guard let cli = session.cli, !cli.isEmpty, !session.worktree.isEmpty else { return nil }
+            return ContentSearchSession(id: session.id, cli: cli, worktree: session.worktree, conversation: session.sessionId)
+        }
+        // The chats the panel lists (`RootViewModel.searchItems`): no subagent's, no session pane's.
+        let listed = chats.visible().map(\.id)
+        guard let found = try? await api.searchContent(query, sessions: refs, chats: listed) else { return [] }
+        return found.hits.compactMap { hit in
+            switch hit.kind {
+            case "chat": ThreadSearchHit(destination: .chat(hit.id), snippet: hit.snippet)
+            case "session": ThreadSearchHit(destination: .session(hit.id), snippet: hit.snippet)
+            default: nil
+            }
+        }
+    }
+
     /// Sidebar right-click Remove Session. Same sheet the workspace toolbar opens, so a session
     /// can be removed without first opening it.
     func makeSessionRemoval(_ id: String) -> SessionRemovalViewModel? {

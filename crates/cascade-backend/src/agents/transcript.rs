@@ -87,6 +87,34 @@ pub fn read_with(
     read_file(&path, agent, worktree, since, detailed)
 }
 
+/// The worktree's transcript, as the chat view finds it.
+pub fn path(home: &Path, agent: Agent, worktree: &str, conversation: Option<&str>) -> Option<PathBuf> {
+    locate(home, agent, worktree, conversation)
+}
+
+/// The text of each message in whole transcript lines, oldest first: what the person asked and
+/// what the agent answered, without thinking or tools. For the sidebar's Search index, which
+/// reads a transcript a piece at a time as it grows.
+pub fn messages(agent: Agent, worktree: &str, lines: &str) -> Vec<String> {
+    let mut builder = Builder::new(worktree);
+    for line in lines.lines() {
+        if let Ok(value) = serde_json::from_str::<Value>(line) {
+            match agent {
+                Agent::Claude => builder.claude(&value, line_id(line)),
+                Agent::Codex => builder.codex(&value, line_id(line)),
+            }
+        }
+    }
+    builder
+        .turns
+        .iter()
+        .flat_map(|turn| turn["blocks"].as_array().cloned().unwrap_or_default())
+        .filter(|block| block["type"] == "text")
+        .filter_map(|block| block["text"].as_str().map(str::to_string))
+        .filter(|text| !text.is_empty())
+        .collect()
+}
+
 /// [`read_with`] of the transcript at `path`, found by the caller.
 pub fn read_file(path: &Path, agent: Agent, worktree: &str, since: Option<&str>, detailed: bool) -> Value {
     let path = path.to_path_buf();
@@ -506,6 +534,20 @@ mod tests {
         let unwritten = read(Some("reserved"));
         assert_eq!(unwritten["turns"], json!([]), "a conversation with no message yet has no turns");
         assert_eq!(unwritten["revision"], "");
+    }
+
+    // Search's index takes each message's text, the person's and the agent's, from whole lines.
+    #[test]
+    fn search_messages_are_the_texts_of_whole_lines() {
+        let lines = [
+            json!({"type": "user", "uuid": "a", "message": {"role": "user", "content": "fix the sync engine"}}),
+            json!({"type": "assistant", "uuid": "b", "message": {"role": "assistant", "content": [
+                {"type": "thinking", "thinking": "hidden"}, {"type": "text", "text": "Done: the engine syncs once"}]}}),
+        ]
+        .iter()
+        .map(|line| line.to_string() + "\n")
+        .collect::<String>();
+        assert_eq!(messages(Agent::Claude, "/w", &lines), ["fix the sync engine", "Done: the engine syncs once"]);
     }
 
     fn summary(turns: &[Value]) -> Vec<String> {

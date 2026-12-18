@@ -17,10 +17,18 @@ struct ThreadSearchItem: Identifiable, Equatable {
     var id: SidebarDestination { destination }
 }
 
+/// A thread whose conversation says the words typed, with them in context.
+struct ThreadSearchHit: Equatable, Sendable {
+    let destination: SidebarDestination
+    let snippet: String
+}
+
 /// The sidebar's Search: every session and chat, as Raycast Agents' Search Threads lists them. With
 /// nothing typed, the pinned ones first, then the rest by when they last changed (Today, Yesterday,
 /// This Week, Last Week, this month, last month, Older); with text typed, one list of what matches,
-/// the best match first. Picking one goes to it.
+/// the best match first: titles at once, then, 150 ms after typing stops, those whose
+/// conversations say the words (`contentSearch`), each with its words in context. Picking one goes
+/// to it.
 @MainActor @Observable final class ThreadSearchViewModel {
     enum Action: Equatable { case open(SidebarDestination), cancel }
     struct Section: Identifiable, Equatable {
@@ -33,38 +41,67 @@ struct ThreadSearchItem: Identifiable, Equatable {
     enum Scope: CaseIterable { case all, sessions, chats }
 
     let items: [ThreadSearchItem]
-    var query = "" { didSet { if query != oldValue { highlighted = rows.first?.id } } }
+    var query = "" {
+        didSet {
+            guard query != oldValue else { return }
+            highlighted = rows.first?.id
+            searchContent()
+        }
+    }
     var scope = Scope.all { didSet { if scope != oldValue { highlighted = rows.first?.id } } }
     /// The row Return opens, moved by the arrow keys and the pointer.
     var highlighted: SidebarDestination?
     @ObservationIgnored var onAction: (Action) -> Void = { _ in }
+    /// The conversations' words in context, for the query they were found for.
+    /// Best first, as the backend ranked them.
+    private(set) var hits: [ThreadSearchHit] = [] {
+        didSet { snippets = Dictionary(hits.map { ($0.destination, $0.snippet) }, uniquingKeysWith: { first, _ in first }) }
+    }
+    @ObservationIgnored private var snippets: [SidebarDestination: String] = [:]
+    private let itemsByID: [SidebarDestination: ThreadSearchItem]
+    private var snippetsQuery = ""
+    /// Whether the conversations are being searched for the query shown.
+    private(set) var searchingContent = false
+    private let contentSearch: ((String) async -> [ThreadSearchHit])?
+    @ObservationIgnored private var contentTask: Task<Void, Never>?
+    /// How long typing must pause before the conversations are searched.
+    private let pause: Duration
     private let now: () -> Date
     private let calendar: Calendar
     private var retired = false
 
-    init(items: [ThreadSearchItem], now: @escaping () -> Date = Date.init, calendar: Calendar = .current) {
-        self.items = items; self.now = now; self.calendar = calendar
+    init(items: [ThreadSearchItem], contentSearch: ((String) async -> [ThreadSearchHit])? = nil,
+         pause: Duration = .milliseconds(150), now: @escaping () -> Date = Date.init, calendar: Calendar = .current) {
+        self.items = items; self.contentSearch = contentSearch
+        itemsByID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        self.pause = pause; self.now = now; self.calendar = calendar
         highlighted = nil
         highlighted = rows.first?.id
     }
 
     var sections: [Section] {
-        let items = items.filter { item in
-            switch scope {
-            case .all: true
-            case .sessions: item.kind == .session
-            case .chats: item.kind == .chat
-            }
-        }
+        let items = items.filter(inScope)
         let typed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if !typed.isEmpty {
-            let found = Self.matches(items, typed)
+            let titled = Self.matches(items, typed)
+            // Then what only the conversation matched, best first.
+            let said = snippetsQuery == typed
+                ? hits.compactMap { itemsByID[$0.destination] }.filter { item in inScope(item) && !titled.contains { $0.id == item.id } }
+                : []
+            let found = titled + said
             return found.isEmpty ? [] : [Section(id: "results", title: nil, items: found)]
         }
         let pinned = items.filter(\.pinned)
         let rest = items.filter { !$0.pinned }.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
         return (pinned.isEmpty ? [] : [Section(id: "pinned", title: String(localized: "Pinned"), items: pinned)])
             + groups(rest)
+    }
+    private func inScope(_ item: ThreadSearchItem) -> Bool {
+        switch scope {
+        case .all: true
+        case .sessions: item.kind == .session
+        case .chats: item.kind == .chat
+        }
     }
     /// The rows in the order shown, for the arrow keys.
     var rows: [ThreadSearchItem] { sections.flatMap(\.items) }
@@ -88,7 +125,39 @@ struct ThreadSearchItem: Identifiable, Equatable {
         guard !retired else { return }
         onAction(.cancel)
     }
-    func retire() { retired = true }
+    func retire() {
+        retired = true
+        contentTask?.cancel()
+    }
+
+    /// What the conversation said, for a row of the query shown; nil when it was matched by title
+    /// alone or not searched yet.
+    func snippet(for item: ThreadSearchItem) -> String? {
+        snippetsQuery == query.trimmingCharacters(in: .whitespacesAndNewlines) ? snippets[item.id] : nil
+    }
+
+    private func searchContent() {
+        contentTask?.cancel()
+        let typed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let contentSearch, !retired, !typed.isEmpty else {
+            searchingContent = false
+            return
+        }
+        searchingContent = true
+        let pause = pause
+        contentTask = Task { [weak self] in
+            try? await Task.sleep(for: pause)
+            guard !Task.isCancelled else { return }
+            let found = await contentSearch(typed)
+            guard !Task.isCancelled, let self, !self.retired else { return }
+            let first = self.rows.first?.id
+            self.hits = found
+            self.snippetsQuery = typed
+            self.searchingContent = false
+            // Keep the highlight where it was, unless it was on the first row and new rows came.
+            if self.highlighted == nil || self.highlighted == first { self.highlighted = self.rows.first?.id }
+        }
+    }
 
     // MARK: Matching
 

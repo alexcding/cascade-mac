@@ -33,10 +33,13 @@ import Observation
     func rootState() -> RootState
     /// A name for the session from what it is about now, written by its agent's CLI; not saved.
     func suggestSessionName(_ id: String) async throws -> String
+    /// The sessions and chats whose conversations hold every word, each with its words in context.
+    func searchContent(_ query: String) async -> [ThreadSearchHit]
 }
 
 extension RootServing {
     func suggestSessionName(_ id: String) async throws -> String { throw SessionNameUnavailable() }
+    func searchContent(_ query: String) async -> [ThreadSearchHit] { [] }
 }
 
 /// No name can be generated here: a paired Mac's session, or a service that cannot ask.
@@ -157,6 +160,10 @@ struct SessionNameUnavailable: LocalizedError {
     func deleteChat(_ id: String) { onAction(.deleteChat(id)) }
     func openTerminal() { onAction(.openTerminal) }
     func searchThreads() { onAction(.searchThreads) }
+    /// The search panel's content search (`RootServing.searchContent`).
+    func searchContent(_ query: String) async -> [ThreadSearchHit] {
+        await service?.searchContent(query) ?? []
+    }
 
     /// What the search sheet lists: every session and every chat this Mac holds, a chat a session's
     /// pane keeps included, each with its project's name.

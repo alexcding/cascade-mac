@@ -27,6 +27,8 @@ const SCHEMA: &str = include_str!("schema.sql");
 
 type Job = Box<dyn FnOnce(&mut Connection) + Send>;
 
+/// A handle on the store's thread: clones share it.
+#[derive(Clone)]
 pub struct ChatStore {
     jobs: mpsc::Sender<Job>,
 }
@@ -56,6 +58,18 @@ impl ChatStore {
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
         connection.execute_batch(SCHEMA)?;
+        // Cascade's search index has a row for every message, kept so by its triggers. One that
+        // does not (new, or left unfinished by a start that died) is filled again, whole.
+        let behind: bool = connection.query_row(
+            "SELECT (SELECT count(*) FROM messages) != (SELECT count(*) FROM message_search)", [], |row| row.get(0))?;
+        if behind {
+            connection.execute_batch(
+                "BEGIN;
+                 DELETE FROM message_search;
+                 INSERT INTO message_search (rowid, text) SELECT rowid, CASE WHEN json_valid(json) THEN coalesce(json_extract(json, '$.text'), '') ELSE '' END FROM messages;
+                 COMMIT;",
+            )?;
+        }
         let (jobs, inbox) = mpsc::channel::<Job>();
         let mut connection = connection;
         std::thread::Builder::new()
@@ -113,6 +127,42 @@ impl ChatStore {
                 }
             }
             Ok(shells)
+        })
+        .await
+    }
+
+    /// Cascade's own (Synara searches on its server): which of `threads` (not deleted) have a
+    /// message matching the full-text `fts` query (FTS5 syntax; empty for none) and holding every
+    /// `likes` pattern, best first, at most `limit`, each once with its best message's text and
+    /// that message's BM25 score (lower is better; 0 without `fts`, newest thread first).
+    pub async fn search_messages(&self, fts: String, likes: Vec<String>, threads: Vec<String>, limit: usize) -> Result<Vec<(String, String, f64)>> {
+        if (fts.is_empty() && likes.is_empty()) || threads.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        self.call(move |connection| {
+            let mut params = vec![serde_json::to_string(&threads)?];
+            let score = if fts.is_empty() { "0" } else { "bm25(message_search)" };
+            let mut filters = String::new();
+            if !fts.is_empty() {
+                params.push(fts);
+                filters += &format!(" AND message_search MATCH ?{}", params.len());
+            }
+            for like in likes {
+                params.push(like);
+                filters += &format!(" AND message_search.text LIKE ?{} ESCAPE '\\'", params.len());
+            }
+            // Materialized: `bm25` cannot be read by the grouping query itself.
+            let mut statement = connection.prepare(&format!(
+                "WITH hits AS MATERIALIZED (
+                   SELECT m.thread_id AS thread, message_search.text AS text, {score} AS score, t.updated_at AS updated
+                   FROM message_search JOIN messages m ON m.rowid = message_search.rowid JOIN threads t ON t.id = m.thread_id
+                   WHERE t.deleted = 0 AND t.id IN (SELECT value FROM json_each(?1)){filters})
+                 SELECT thread, text, min(score) AS best FROM hits GROUP BY thread ORDER BY best, max(updated) DESC LIMIT {limit}"
+            ))?;
+            let rows = statement.query_map(rusqlite::params_from_iter(params.iter()), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, f64>(2)?))
+            })?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })
         .await
     }
@@ -583,6 +633,56 @@ mod tests {
 
         // Nothing changed, nothing written.
         assert_eq!(save(&mut connection, Some(&reordered), &reordered), 0);
+    }
+
+    // Cascade's search: the index follows every write, finds any part of a word (Chinese too)
+    // with accents folded, ranks the best message first, gives each thread once, and answers only
+    // for the threads asked about that are not deleted.
+    #[tokio::test]
+    async fn a_search_finds_threads_whose_messages_hold_every_word() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("chat.db");
+        let store = ChatStore::open(&path).unwrap();
+        let write = |sql: &'static str| store.call(move |connection| Ok(connection.execute_batch(sql)?));
+        write(
+            r#"INSERT INTO threads (id, project_id, deleted, updated_at, json) VALUES
+                 ('old', '', 0, '2026-10-01', '{}'), ('new', '', 0, '2026-10-05', '{}'),
+                 ('gone', '', 1, '2026-10-06', '{}'), ('hidden', '', 0, '2026-10-06', '{}');
+               INSERT INTO messages (thread_id, id, ordinal, json) VALUES
+                 ('old', 'm1', 1, '{"text": "The sync engine: one sync engine task per sync, the engine owns it"}'),
+                 ('new', 'm1', 1, '{"text": "how does the Sync engine work in this long message about many other things?"}'),
+                 ('new', 'm2', 2, '{"text": "engine again"}'),
+                 ('new', 'm3', 3, '{"text": "你好世界"}'),
+                 ('gone', 'm1', 1, '{"text": "sync engine"}'),
+                 ('hidden', 'm1', 1, '{"text": "sync engine"}'),
+                 ('old', 'm2', 2, '{"text": "Überprüfung im Café"}');"#,
+        )
+        .await
+        .unwrap();
+        let threads = || vec!["old".to_string(), "new".into(), "gone".into()];
+        let search = |fts: &str, likes: &[&str]| {
+            let (store, fts, likes) = (&store, fts.to_string(), likes.iter().map(|l| l.to_string()).collect());
+            async move { store.search_messages(fts, likes, threads(), 10).await.unwrap().into_iter().map(|(id, _, _)| id).collect::<Vec<_>>() }
+        };
+        assert_eq!(search(r#""sync" "engine""#, &[]).await, ["old", "new"], "the denser match first, each thread once");
+        let mut inside = search(r#""ngine""#, &[]).await;
+        inside.sort();
+        assert_eq!(inside, ["new", "old"], "inside a word");
+        assert_eq!(search("", &["%好%"]).await, ["new"], "a short word, Chinese");
+        assert_eq!(search(r#""uberprufung" "cafe""#, &[]).await, ["old"], "accents folded");
+        assert_eq!(store.search_messages(r#""sync""#.into(), vec![], threads(), 1).await.unwrap().len(), 1, "limit");
+
+        // An edit and a removal reach the index.
+        write(r#"UPDATE messages SET json = '{"text": "renamed"}' WHERE thread_id = 'old' AND id = 'm1'"#).await.unwrap();
+        assert_eq!(search(r#""sync" "engine""#, &[]).await, ["new"]);
+        write("DELETE FROM messages WHERE thread_id = 'new'").await.unwrap();
+        assert!(search(r#""sync""#, &[]).await.is_empty());
+
+        // An index that fell behind the messages is filled again when the store opens.
+        write("DELETE FROM message_search").await.unwrap();
+        drop(store);
+        let store = ChatStore::open(&path).unwrap();
+        assert_eq!(store.search_messages(r#""renamed""#.into(), vec![], threads(), 10).await.unwrap().len(), 1);
     }
 
     #[test]

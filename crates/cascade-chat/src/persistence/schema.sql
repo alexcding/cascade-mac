@@ -73,3 +73,19 @@ CREATE TABLE IF NOT EXISTS thread_sequences (
   thread_id  TEXT PRIMARY KEY,
   sequence   INTEGER NOT NULL
 );
+
+-- Cascade's own: the messages' text, indexed for the sidebar's Search (FTS5 trigrams, so any part
+-- of a word matches, Chinese and Japanese included; case and accents folded).
+-- Its rowid is the message row's; the triggers keep it in step with every write, and never fail
+-- one: a row that is not JSON is indexed as empty.
+CREATE VIRTUAL TABLE IF NOT EXISTS message_search USING fts5 (text, tokenize = 'trigram remove_diacritics 1');
+CREATE TRIGGER IF NOT EXISTS message_search_insert AFTER INSERT ON messages BEGIN
+  INSERT INTO message_search (rowid, text) VALUES (new.rowid, CASE WHEN json_valid(new.json) THEN coalesce(json_extract(new.json, '$.text'), '') ELSE '' END);
+END;
+CREATE TRIGGER IF NOT EXISTS message_search_update AFTER UPDATE OF json ON messages BEGIN
+  DELETE FROM message_search WHERE rowid = old.rowid;
+  INSERT INTO message_search (rowid, text) VALUES (new.rowid, CASE WHEN json_valid(new.json) THEN coalesce(json_extract(new.json, '$.text'), '') ELSE '' END);
+END;
+CREATE TRIGGER IF NOT EXISTS message_search_delete AFTER DELETE ON messages BEGIN
+  DELETE FROM message_search WHERE rowid = old.rowid;
+END;

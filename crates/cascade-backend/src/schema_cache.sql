@@ -23,3 +23,9 @@ CREATE TABLE IF NOT EXISTS automation_jira_state (
   automation_id TEXT NOT NULL, key TEXT NOT NULL, status TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (automation_id, key)
 );
+-- The sidebar's Search over the sessions' agent conversations: each transcript's messages, read
+-- a piece at a time as the file grows (`indexed`: the bytes read so far), in an FTS5 trigram
+-- index, so any part of a word matches; case and accents folded. Regenerable, as the rest of this
+-- file is.
+CREATE TABLE IF NOT EXISTS transcript_files (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, indexed INTEGER NOT NULL);
+CREATE VIRTUAL TABLE IF NOT EXISTS transcript_search USING fts5 (text, file UNINDEXED, tokenize = 'trigram remove_diacritics 1');

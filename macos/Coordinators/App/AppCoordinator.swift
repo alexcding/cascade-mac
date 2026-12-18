@@ -297,7 +297,9 @@ import Observation
     func presentSearch(_ items: [ThreadSearchItem]) {
         if let search { search.retire(); self.search = nil; return }
         guard canPresent, sheet == nil else { return }
-        let model = ThreadSearchViewModel(items: items)
+        let model = ThreadSearchViewModel(items: items, contentSearch: { [weak rootModel] query in
+            await rootModel?.searchContent(query) ?? []
+        })
         model.onAction = { [weak self, weak model] action in
             guard let self, let model, search === model else { return }
             model.retire()

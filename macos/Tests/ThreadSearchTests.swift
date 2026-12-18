@@ -78,3 +78,35 @@ private func item(_ id: String, _ title: String, project: String = "Cascade", da
     model.query = "toolbar"
     #expect(model.rows.map(\.title) == ["Fix toolbar"])
 }
+
+// Typed, the conversations are searched once typing pauses: what only a conversation says comes
+// after the title matches, in the backend's ranking, with its words in context; a title match the conversation also has
+// keeps its place and shows the words too.
+@MainActor @Test func searchAddsWhatTheConversationsSayAfterTheTitles() async throws {
+    var asked: [String] = []
+    let model = ThreadSearchViewModel(items: [
+        item("a", "Sync engine notes", days: 2),
+        item("b", "Fix login", days: 0),
+        item("c", "Release", days: 1, kind: .chat),
+    ], contentSearch: { query in
+        asked.append(query)
+        return [ThreadSearchHit(destination: .chat("c"), snippet: "sync engine in 0.3.16"),
+                ThreadSearchHit(destination: .session("a"), snippet: "a sync engine"),
+                ThreadSearchHit(destination: .session("b"), snippet: "…the sync engine retries…")]
+    }, pause: .milliseconds(10), now: { now }, calendar: gregorian)
+    model.query = "sync"
+    model.query = "sync engine"
+    #expect(model.rows.map(\.title) == ["Sync engine notes"], "titles at once")
+    // Waits for the answer, however busy the machine is.
+    for _ in 0..<500 where model.searchingContent { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(asked == ["sync engine"], "only the query typing paused on is searched")
+    #expect(model.rows.map(\.title) == ["Sync engine notes", "Release", "Fix login"])
+    let login = try #require(model.rows.first { $0.title == "Fix login" })
+    #expect(model.snippet(for: login) == "…the sync engine retries…")
+    let notes = try #require(model.rows.first { $0.title == "Sync engine notes" })
+    #expect(model.snippet(for: notes) == "a sync engine")
+    model.query = "sync engine n"
+    #expect(model.rows.map(\.title) == ["Sync engine notes"])
+    #expect(model.snippet(for: notes) == nil, "words found for another query are not shown")
+    model.retire()
+}

@@ -21,6 +21,7 @@ mod poller;
 pub mod recovery;
 mod remote;
 mod routes;
+mod search;
 mod session_names;
 mod sessions;
 mod settings_file;
@@ -259,6 +260,7 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/agent/status", get(agents::status))
         .route("/api/agent/conversation", get(agents::conversation))
         .route("/api/agent/transcript", get(routes::agent_transcript))
+        .route("/api/search", post(search::search))
         // Its own limit, past the router's: an attachment comes as base64 (`chat::RPC_BODY_LIMIT`).
         .route("/api/chat/rpc", post(chat::rpc).layer(DefaultBodyLimit::max(chat::RPC_BODY_LIMIT)))
         .route("/api/device/rpc", post(device::rpc::rpc))

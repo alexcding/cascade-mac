@@ -165,6 +165,12 @@ public actor APIClient {
         return try JSONDecoder().decode(T.self, from: data)
     }
 
+    /// The chats and sessions whose conversations hold every word of `query`, each with the words
+    /// in context: the sidebar's Search by content (`search.rs`).
+    func searchContent(_ query: String, sessions: [ContentSearchSession], chats: [String]) async throws -> ContentSearchResult {
+        try await request(Routes.SEARCH, method: "POST", body: ContentSearchRequest(q: query, sessions: sessions, chats: chats), timeout: 20)
+    }
+
     /// A JSON body posted as it is, answered with the body and status as they came: for a route
     /// whose failures carry a body of their own (`/api/chat/rpc`'s `{error:{message, code}}`).
     func post(_ path: String, json body: Data, timeout: TimeInterval = 120) async throws -> (Data, Int) {

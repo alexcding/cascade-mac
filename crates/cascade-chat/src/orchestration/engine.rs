@@ -188,6 +188,8 @@ enum Request {
 #[derive(Clone)]
 pub struct ChatEngine {
     requests: mpsc::UnboundedSender<Request>,
+    /// The engine's store, for reads that change nothing: Cascade's search.
+    store: ChatStore,
     checkpoints: Arc<CheckpointStore>,
     adapters: Arc<Vec<Arc<dyn ProviderAdapter>>>,
     attachments_dir: PathBuf,
@@ -219,7 +221,7 @@ impl ChatEngine {
         let (internal, internal_inbox) = mpsc::unbounded_channel();
         let (requests, inbox) = mpsc::unbounded_channel();
         let mut actor = Actor {
-            store,
+            store: store.clone(),
             publish: config.publish,
             spawner: config.spawner,
             adapters: adapters.iter().map(|a| (a.provider(), a.clone())).collect(),
@@ -235,7 +237,12 @@ impl ChatEngine {
         };
         actor.settle_after_restart().await.context("settle the sessions of the last run")?;
         tokio::spawn(actor.run(inbox, internal_inbox, runtime));
-        Ok(ChatEngine { requests, checkpoints, adapters: Arc::new(adapters), attachments_dir })
+        Ok(ChatEngine { requests, store, checkpoints, adapters: Arc::new(adapters), attachments_dir })
+    }
+
+    /// Cascade's search of the chats' messages (`ChatStore::search_messages`).
+    pub async fn search_messages(&self, fts: String, likes: Vec<String>, threads: Vec<String>, limit: usize) -> Result<Vec<(String, String, f64)>> {
+        self.store.search_messages(fts, likes, threads, limit).await
     }
 
     async fn ask<T>(&self, request: impl FnOnce(oneshot::Sender<T>) -> Request) -> Result<T> {

@@ -66,7 +66,7 @@ struct ThreadSearchPanel: View {
     @ViewBuilder private var results: some View {
         let sections = model.sections
         if sections.isEmpty {
-            Text(model.query.isEmpty ? "No sessions or chats yet" : "No results")
+            Text(model.query.isEmpty ? "No sessions or chats yet" : model.searchingContent ? "Searching…" : "No results")
                 .font(.system(size: 13))
                 .foregroundStyle(Theme.textSecondary)
                 .padding(.horizontal, 16)
@@ -88,7 +88,7 @@ struct ThreadSearchPanel: View {
                                     .padding(.bottom, 6)
                             }
                             ForEach(section.items) { item in
-                                ThreadSearchRow(item: item, highlighted: model.highlighted == item.id)
+                                ThreadSearchRow(item: item, snippet: model.snippet(for: item), highlighted: model.highlighted == item.id)
                                     .id(item.id)
                                     .onHover { if $0 { model.highlighted = item.id } }
                                     .onTapGesture { model.open(item.destination) }
@@ -110,6 +110,8 @@ struct ThreadSearchPanel: View {
 
 private struct ThreadSearchRow: View {
     let item: ThreadSearchItem
+    /// What its conversation said, with the words typed, when that is what matched.
+    let snippet: String?
     let highlighted: Bool
 
     var body: some View {
@@ -117,9 +119,18 @@ private struct ThreadSearchRow: View {
             Image(systemName: item.kind == .chat ? "bubble.left" : "terminal")
                 .font(.system(size: 13))
                 .frame(width: 18)
-            Text(item.title)
-                .font(.system(size: 13))
-                .lineLimit(1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.title)
+                    .font(.system(size: 13))
+                    .lineLimit(1)
+                if let snippet {
+                    Text(snippet)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
             Spacer(minLength: 12)
             if !item.project.isEmpty {
                 Text(item.project)
@@ -129,7 +140,7 @@ private struct ThreadSearchRow: View {
             }
         }
         .padding(.horizontal, 8)
-        .frame(height: 36)
+        .frame(height: snippet == nil ? 36 : 50)
         .background(highlighted ? Color.primary.opacity(0.08) : .clear,
                     in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .contentShape(Rectangle())

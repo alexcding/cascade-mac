@@ -4,6 +4,7 @@
 //! regenerable caches.
 
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     sync::mpsc,
@@ -16,6 +17,14 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use crate::{PrSnapshot, Project, Session};
+
+/// What was read of a transcript for the Search index: its messages in bytes `from..to`.
+pub struct TranscriptPiece {
+    pub path: String,
+    pub from: u64,
+    pub to: u64,
+    pub messages: Vec<String>,
+}
 use crate::domain::now;
 
 type Job = Box<dyn FnOnce(&mut Connection) + Send>;
@@ -526,6 +535,99 @@ impl Database {
                     params![key, stamp, value, Utc::now().timestamp()],
                 )?;
                 Ok(())
+            })
+            .await
+    }
+
+    /// How many bytes of each transcript the Search index has read.
+    pub async fn transcript_offsets(&self, paths: Vec<String>) -> rusqlite::Result<HashMap<String, u64>> {
+        self.cache
+            .call(move |conn| {
+                let mut statement = conn.prepare_cached("SELECT indexed FROM transcript_files WHERE path = ?1")?;
+                let mut found = HashMap::new();
+                for path in paths {
+                    if let Some(indexed) = statement.query_row([&path], |row| row.get::<_, i64>(0)).optional()? {
+                        found.insert(path, indexed.max(0) as u64);
+                    }
+                }
+                Ok(found)
+            })
+            .await
+    }
+
+    /// Adds what was read of each transcript to the Search index, each only if the index still
+    /// stood where the read began (`from`), so two searches never index a piece twice. A read from
+    /// the start replaces what the file had.
+    pub async fn index_transcripts(&self, pieces: Vec<TranscriptPiece>) -> rusqlite::Result<()> {
+        if pieces.is_empty() {
+            return Ok(());
+        }
+        self.cache
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                for piece in pieces {
+                    let known: Option<(i64, i64)> = tx
+                        .query_row("SELECT id, indexed FROM transcript_files WHERE path = ?1", [&piece.path], |row| Ok((row.get(0)?, row.get(1)?)))
+                        .optional()?;
+                    let file = match known {
+                        Some((id, indexed)) if piece.from == 0 => {
+                            if indexed != 0 {
+                                tx.execute("DELETE FROM transcript_search WHERE file = ?1", [id])?;
+                            }
+                            id
+                        }
+                        Some((id, indexed)) if indexed as u64 == piece.from => id,
+                        Some(_) => continue,
+                        None if piece.from == 0 => {
+                            tx.execute("INSERT INTO transcript_files (path, indexed) VALUES (?1, 0)", [&piece.path])?;
+                            tx.last_insert_rowid()
+                        }
+                        None => continue,
+                    };
+                    let mut insert = tx.prepare_cached("INSERT INTO transcript_search (text, file) VALUES (?1, ?2)")?;
+                    for text in &piece.messages {
+                        insert.execute(params![text, file])?;
+                    }
+                    tx.execute("UPDATE transcript_files SET indexed = ?1 WHERE id = ?2", params![piece.to as i64, file])?;
+                }
+                tx.commit()
+            })
+            .await
+    }
+
+    /// Which of the transcripts at `paths` have a message matching the full-text `fts` query
+    /// (FTS5 syntax; empty for none) and holding every `likes` pattern, best first, at most
+    /// `limit`, each once with its best message's text and that message's BM25 score (lower is
+    /// better; 0 without `fts`).
+    pub async fn search_transcripts(&self, fts: String, likes: Vec<String>, paths: Vec<String>, limit: usize) -> rusqlite::Result<Vec<(String, String, f64)>> {
+        if (fts.is_empty() && likes.is_empty()) || paths.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        self.cache
+            .call(move |conn| {
+                let mut values = vec![json!(paths).to_string()];
+                let score = if fts.is_empty() { "0" } else { "bm25(transcript_search)" };
+                let mut filters = String::new();
+                if !fts.is_empty() {
+                    values.push(fts);
+                    filters += &format!(" AND transcript_search MATCH ?{}", values.len());
+                }
+                for like in likes {
+                    values.push(like);
+                    filters += &format!(" AND transcript_search.text LIKE ?{} ESCAPE '\\'", values.len());
+                }
+                // Materialized: `bm25` cannot be read by the grouping query itself.
+                let mut statement = conn.prepare(&format!(
+                    "WITH hits AS MATERIALIZED (
+                       SELECT f.path AS path, transcript_search.text AS text, {score} AS score
+                       FROM transcript_search JOIN transcript_files f ON f.id = transcript_search.file
+                       WHERE f.path IN (SELECT value FROM json_each(?1)){filters})
+                     SELECT path, text, min(score) AS best FROM hits GROUP BY path ORDER BY best LIMIT {limit}"
+                ))?;
+                let rows = statement.query_map(params_from_iter(values.iter()), |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, f64>(2)?))
+                })?;
+                rows.collect()
             })
             .await
     }
