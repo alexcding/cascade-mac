@@ -41,6 +41,9 @@ struct SidebarOrder: Equatable {
     var archivedProjects: Set<String> = []
     /// Whether the Archived heading is open, listing its projects.
     var showsArchived = false
+    /// The headings closed with a click (Pinned, Projects, Chats, a paired Mac's), by heading id:
+    /// each hides its rows until opened again. Archived is `showsArchived`, closed until opened.
+    var hiddenSections: Set<String> = []
 
     /// The Pinned order after `id` was pinned or unpinned, given the ids Pinned showed before. A
     /// project's pin is this order's too, so `project` also adds it to or takes it from `pinnedProjects`.
@@ -96,7 +99,8 @@ struct SidebarOrder: Equatable {
               pinned: preferences.stringArray(forKey: "sidebar.pinnedOrder") ?? [],
               pinnedProjects: Set(preferences.stringArray(forKey: "sidebar.pinnedProjects") ?? []),
               archivedProjects: Set(preferences.stringArray(forKey: "sidebar.archivedProjects") ?? []),
-              showsArchived: preferences.bool(forKey: "sidebar.showsArchived"))
+              showsArchived: preferences.bool(forKey: "sidebar.showsArchived"),
+              hiddenSections: Set(preferences.stringArray(forKey: "sidebar.hiddenSections") ?? []))
     }
     func save(_ order: SidebarOrder) {
         preferences.set(order.projects, forKey: "sidebar.projectOrder")
@@ -105,5 +109,6 @@ struct SidebarOrder: Equatable {
         preferences.set(order.pinnedProjects.sorted(), forKey: "sidebar.pinnedProjects")
         preferences.set(order.archivedProjects.sorted(), forKey: "sidebar.archivedProjects")
         preferences.set(order.showsArchived, forKey: "sidebar.showsArchived")
+        preferences.set(order.hiddenSections.sorted(), forKey: "sidebar.hiddenSections")
     }
 }

@@ -12,10 +12,9 @@ import Observation
     private(set) var error: String?
     private(set) var requesting = false
     private(set) var recent: [NativeNotice] = []
-    private(set) var toast: NativeNotice?
-    /// Whether the sidebar's activity capsule is on screen in the focused main window, where an
-    /// activity is shown instead of as a banner.
-    @ObservationIgnored public var isActivityCapsuleSeen: () -> Bool = { false }
+    /// Whether the main window is in front, key, where Activity needs no banner: the person is
+    /// already in the app, and Settings → Activity keeps the line.
+    @ObservationIgnored public var isMainWindowInFront: () -> Bool = { false }
     @ObservationIgnored private var delivery: (any NotificationDelivery)?
     @ObservationIgnored private var reviewTracker = ReviewAnnouncementTracker()
     @ObservationIgnored private var activityKeys: [Data] = []
@@ -100,9 +99,8 @@ import Observation
         if recent.count > 20 { recent.removeLast(recent.count - 20) }
         // A quiet line is history, one of several caught up on at once: the line that counts
         // them is the notice.
-        guard enabled, event.payload?.quiet != true else { return }
-        if isActivityCapsuleSeen() { showToast(notice) }
-        else { deliver([notice]) }
+        guard enabled, event.payload?.quiet != true, !isMainWindowInFront() else { return }
+        deliver([notice])
     }
 
     private func deliver(_ notices: [NativeNotice], reviewSound: String? = nil) {
@@ -130,25 +128,15 @@ import Observation
         }
     }
 
-    // Recheck focus if it changed between SSE receipt and the OS callback.
+    // Rechecked when the system asks, since the window may have come to the front since.
     func shouldPresentBanner(for notice: NativeNotice) -> Bool {
-        guard !retired else { return false }
-        if notice.kind == .activity, isActivityCapsuleSeen() { showToast(notice); return false }
-        return true
+        !retired && !(notice.kind == .activity && isMainWindowInFront())
     }
 
-    /// The latest activity, shown until it is opened or closed; a newer one takes its place.
-    func showToast(_ notice: NativeNotice) {
-        guard !retired else { return }
-        toast = notice
-    }
-
-    func dismissToast() { toast = nil }
     func openDelivered(_ notice: NativeNotice) { if !retired { onAction(.openDelivered(notice)) } }
     func didOpen(_ notice: NativeNotice, success: Bool) {
         guard !retired else { return }
         actionError = success ? nil : String(localized: "Could not open the notification link.")
-        if success, toast?.id == notice.id { dismissToast() }
     }
 
     private func enqueue(_ action: @escaping @MainActor () async -> Void) {
@@ -171,12 +159,11 @@ import Observation
     }
 
     func retire() {
-        retired = true; onAction = { _ in }; isActivityCapsuleSeen = { false }
-        dismissToast(); _ = cancelOperations(); delivery = nil
+        retired = true; onAction = { _ in }; isMainWindowInFront = { false }
+        _ = cancelOperations(); delivery = nil
     }
 
     func stop() async {
-        dismissToast()
         let pending = cancelOperations()
         for task in pending { await task.value }
         // New work may start while old tasks drain; never clear its bookkeeping.

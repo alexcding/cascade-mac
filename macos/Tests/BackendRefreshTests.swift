@@ -122,10 +122,11 @@ private actor RefreshTransport: BackendTransport {
             print("First sidebar layout: \(path.path)")
         }
     }
-    #expect(initial.map(\.id) == ["new-session", "overview", "automation", "label:projects"])
+    // With nothing yet, Projects and Chats stand as headings alone.
+    #expect(initial.map(\.id) == ["overview", "automation", "label:projects", SidebarEntry.chatsID])
     #expect(model.root.entries == initial)
-    #expect(list.numberOfRows == 3 && rest.numberOfRows == 1)
-    #expect((list.item(atRow: 0) as? CocoaSidebar.Node)?.entry.id == "new-session")
+    #expect(list.numberOfRows == 2 && rest.numberOfRows == 2)
+    #expect((list.item(atRow: 0) as? CocoaSidebar.Node)?.entry.id == "overview")
     #expect((rest.item(atRow: 0) as? CocoaSidebar.Node)?.entry.id == "label:projects")
 }
 

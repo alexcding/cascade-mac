@@ -5,8 +5,8 @@ import AppKit
 // vector art: GitHub's is a template tinted by the row, Jira's keeps its colours.
 @MainActor enum SidebarIcons {
     private static let symbols: [String: [String]] = [
-        // The Overview: pull requests first, with reviews and tickets beside them.
-        "pullRequests": ["list.bullet"],
+        // The Dashboard's tiles, as a grid.
+        "dashboard": ["square.grid.2x2"],
         "automation": ["timer"],
         "close": [Theme.Symbol.close],
         "plus": ["plus"],

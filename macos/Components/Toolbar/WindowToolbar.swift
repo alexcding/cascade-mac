@@ -5,7 +5,7 @@ import SwiftUI
 /// context pane's while one is open, each tracking its divider. A screen names its items from its
 /// models, so an item's content stays live without the description being rebuilt.
 struct WindowToolbar {
-    /// The sidebar's section after its toggle, in the toggle's capsule, the same over every screen while the sidebar is open: the activity bell.
+    /// The sidebar's section at its trailing edge, against the divider, the same over every screen while the sidebar is open: New Task.
     var sidebar: [WindowToolbarItem] = []
     /// The leading edge of the screen's section: its title, or what stands in for one.
     var leading: [WindowToolbarItem] = []
@@ -56,6 +56,8 @@ struct WindowToolbarItem: Identifiable {
     let content: AnyView
     /// Kept when the toolbar is short of room; a title outlasts the controls beside it.
     var priority: NSToolbarItem.VisibilityPriority = .standard
+    /// A native button's: dimmed and inert while false, as its menu command is.
+    var enabled = true
 
     init<Content: View>(_ id: String, style: Style = .glass, priority: NSToolbarItem.VisibilityPriority = .standard,
                         @ViewBuilder content: () -> Content) {

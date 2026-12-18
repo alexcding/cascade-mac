@@ -77,8 +77,8 @@ func notificationPermissionAndPreviewRequireCoordinatorOwnershipAndCoalesce() as
     #expect(!model.requesting && model.permission == .authorized)
     let callback = model.onAction
     child.retire(); callback(.enable); callback(.previewSound("system"))
-    model.configure(delivery); model.showToast(NativeNotice(kind: .activity, title: "retired", body: ""))
-    #expect(delivery.requests == 1 && delivery.sounds.count == 1 && model.toast == nil && !model.accepts(delivery))
+    model.configure(delivery)
+    #expect(delivery.requests == 1 && delivery.sounds.count == 1 && !model.accepts(delivery))
 }
 
 @MainActor @Test(.timeLimit(.minutes(1)))
@@ -88,15 +88,14 @@ func notificationClicksOpenPagesInTabsAndAcknowledgeOnlySuccessfulReviewOpens() 
     var activities = 0, windows = 0
     child.openActivity = { activities += 1 }; child.showWindow = { windows += 1 }
     let first = NativeNotice(id: "one", kind: .review, title: "Review", body: "", url: "https://github.com/a/b/pull/1", repo: "a/b", number: 1)
-    model.showToast(first)
     runtime.pageSucceeds = false
     model.openDelivered(first); await child.waitForOpen()
     #expect(runtime.pages.map(\.url) == [first.url!] && runtime.acknowledged.isEmpty && windows == 1)
     #expect(runtime.pages.first?.kind == "github" && runtime.pages.first?.repo == "a/b" && runtime.pages.first?.title == "Review")
-    #expect(model.toast == first && model.actionError != nil)
+    #expect(model.actionError != nil)
     runtime.pageSucceeds = true
     model.openDelivered(first); await child.waitForOpen()
-    #expect(runtime.acknowledged == ["a/b#1"] && model.toast == nil && model.actionError == nil && windows == 2)
+    #expect(runtime.acknowledged == ["a/b#1"] && model.actionError == nil && windows == 2)
     var unsafe = first; unsafe.url = "file:///tmp/private"
     model.openDelivered(unsafe); await child.waitForOpen()
     #expect(model.actionError != nil && runtime.pages.count == 2 && activities == 0)
@@ -109,11 +108,10 @@ func notificationClicksOpenPagesInTabsAndAcknowledgeOnlySuccessfulReviewOpens() 
     #expect(runtime.pages.last?.kind == "github" && model.actionError == nil && windows == 3)
     runtime.pageInApp = true
     let newer = NativeNotice(kind: .activity, title: "New", body: "")
-    model.showToast(newer)
     model.openDelivered(first); await child.waitForOpen() // OS clicks remain valid after bounded history eviction.
-    #expect(runtime.acknowledged.count == 2 && model.toast == newer)
+    #expect(runtime.acknowledged.count == 2)
     model.openDelivered(newer)
-    #expect(activities == 1 && windows == 5 && model.toast == nil)
+    #expect(activities == 1 && windows == 5)
     child.retire()
 }
 
@@ -231,13 +229,17 @@ func notificationLatePermissionReadCannotOverwriteNewDeliveryState() async {
     child.retire(); root.settingsCoordinator?.retire()
 }
 
-@MainActor @Test func notificationForegroundPolicyRechecksFocusAndRetirement() {
+@MainActor @Test func notificationForegroundPolicyHoldsActivityWhileTheWindowIsInFront() {
     let model = NotificationStore()
     let activity = NativeNotice(kind: .activity, title: "Activity", body: "")
-    #expect(model.shouldPresentBanner(for: activity) && model.toast == nil)
-    model.isActivityCapsuleSeen = { true }
-    #expect(!model.shouldPresentBanner(for: activity) && model.toast == activity)
-    #expect(model.shouldPresentBanner(for: NativeNotice(kind: .review, title: "Review", body: "")))
+    let review = NativeNotice(kind: .review, title: "Review", body: "")
+    #expect(model.shouldPresentBanner(for: activity))
+    var inFront = true
+    model.isMainWindowInFront = { inFront }
+    // In front, activity shows no banner; a review still does.
+    #expect(!model.shouldPresentBanner(for: activity) && model.shouldPresentBanner(for: review))
+    inFront = false
+    #expect(model.shouldPresentBanner(for: activity))
     model.retire()
-    #expect(!model.shouldPresentBanner(for: activity) && model.toast == nil)
+    #expect(!model.shouldPresentBanner(for: activity))
 }

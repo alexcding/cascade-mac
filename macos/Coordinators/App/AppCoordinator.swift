@@ -79,8 +79,6 @@ import Observation
     @ObservationIgnored var projectRuntimes: [String: WeakProjectRuntime] = [:]
     /// The sidebar and root placeholders bind to this; `makeRoot` installs it.
     var rootModel: RootViewModel?
-    /// The toolbar's activity bell and its Today menu (`activityBell`).
-    @ObservationIgnored var activityBellStorage: ActivityBell?
     var appearance = AppAppearance.system {
         didSet {
             guard oldValue != appearance else { return }
@@ -195,7 +193,7 @@ import Observation
         case .newSession:
             return newSession.map(Destination.newSession) ?? .unavailable(title: String(localized: "New Task"), message: String(localized: "Connect to start sessions."))
         case .overview:
-            return projectsHomeCoordinator.map(Destination.projectsHomeCoordinator) ?? .unavailable(title: String(localized: "Projects"), message: String(localized: "Connect to load the dashboard."))
+            return projectsHomeCoordinator.map(Destination.projectsHomeCoordinator) ?? .unavailable(title: String(localized: "Dashboard"), message: String(localized: "Connect to load the dashboard."))
         case .automation:
             return automationCoordinator.map(Destination.automationCoordinator) ?? .unavailable(title: String(localized: "Automation"), message: String(localized: "Connect to load automations."))
         case .project(let id):

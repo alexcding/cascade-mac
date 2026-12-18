@@ -614,7 +614,7 @@ phrase's recording goes to GPT-6.3 Astra through the Codex CLI, signed in as the
   it is its own SwiftUI `Settings` scene window (`SettingsWindowView`), and its coordinator
   follows `AppCoordinator.settingsPresented` instead of `selection`. `Activity` lives inside
   it as a section: `LogsCoordinator` follows `AppCoordinator.activityVisible`, and
-  `presentActivity()` is how the sidebar's Today menu and notification clicks get there.
+  `presentActivity()` is how the Activity command and notification clicks get there.
 - **`Coordinators/`** — presentation identity and model lifetime. A coordinator decides
   which model is current for a screen, whether it may present, and when it retires.
   `Coordinators/App/AppCoordinator.swift` is the root; routing and deep links live in
@@ -662,7 +662,7 @@ user collapses from the divider is told back to the workspace.
 - **The toolbar is described, not declared.** Screens do not use SwiftUI `.toolbar` in the
   main window. Each destination returns a `WindowToolbar` (`Destination.windowToolbar`,
   `SessionWorkspaceToolbar`) of items built from its models — leading, centre, trailing, and
-  the pane's section; the sidebar's section is its toggle and then the activity bell, in one capsule after the traffic lights (the toggle alone while the sidebar is collapsed) (`WindowToolbar.sidebar`), on every screen — and `MainToolbarController` draws it as `NSToolbarItem`s hosting the
+  the pane's section; the sidebar's section is its toggle after the traffic lights and New Task's compose button at its trailing edge, against the divider (the toggle alone while the sidebar is collapsed) (`WindowToolbar.sidebar`), on every screen — and `MainToolbarController` draws it as `NSToolbarItem`s hosting the
   SwiftUI content, split by the sidebar and inspector tracking separators. It reads the
   description under observation, so what it reads redraws the toolbar.
 - **The pane draws its own bar, under the toolbar.** The pane column runs the window's full height,

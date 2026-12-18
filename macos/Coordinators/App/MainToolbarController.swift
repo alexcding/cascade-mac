@@ -144,10 +144,9 @@ import SwiftUI
                 (index > 0 && item.glass && items[index - 1].glass ? [.space] : []) + [NSToolbarItem.Identifier(item.id)]
             }
         }
-        // The sidebar's section holds its toggle and then its own items, after the traffic lights,
-        // the same over every screen, in one capsule: the toggle is ours, as the system's sits in a
-        // capsule of its own, and nothing parts it from the items after it.
-        var identifiers: [NSToolbarItem.Identifier] = [.sidebarToggle] + run(toolbar.sidebar) + [.flexibleSpace, .sidebarTrackingSeparator]
+        // The sidebar's section holds its toggle after the traffic lights and its own items at its
+        // trailing edge, against the divider, the same over every screen.
+        var identifiers: [NSToolbarItem.Identifier] = [.sidebarToggle, .flexibleSpace] + run(toolbar.sidebar) + [.sidebarTrackingSeparator]
         identifiers += run(toolbar.leading)
         // Beside a bar that fills there is no slack to centre the middle in.
         let balanced = !toolbar.center.isEmpty && !toolbar.leading.contains(where: \.fills)
@@ -201,6 +200,7 @@ import SwiftUI
         case .button(let label, let symbol, let help, let press):
             guard let button = buttons[item.id] else { break }
             Self.configure(button.item, label: label, symbol: button.symbol == symbol ? nil : symbol, help: help)
+            if button.item.isEnabled != item.enabled { button.item.isEnabled = item.enabled }
             buttons[item.id] = (button.item, symbol, press)
         case .glass, .plain, .fill:
             hosts[item.id]?.rootView = AnyView(item.content.environment(room))
@@ -281,6 +281,9 @@ import SwiftUI
             item.isBordered = true
             item.target = self
             item.action = #selector(buttonPressed(_:))
+            // Enabled as the description says, not by AppKit's validation of the action.
+            item.autovalidates = false
+            item.isEnabled = spec.enabled
             buttons[spec.id] = (item, symbol, press)
         case .glass, .plain, .fill:
             item = NSToolbarItem(itemIdentifier: identifier)

@@ -65,8 +65,6 @@ public final class AppViewModel {
     @ObservationIgnored var showMainWindow: (() -> Void)?
     /// Seconds between reads of a screen someone keeps looking at: the backend's poll interval.
     @ObservationIgnored public private(set) var refreshInterval: TimeInterval = 60
-    /// The sidebar bell's "Today" popover.
-    let todayActivity = TodayActivityViewModel()
     @ObservationIgnored let platformFactory: any AppPlatformFactory
     @ObservationIgnored private let terminalControl: any TerminalRuntimeControlling
     @ObservationIgnored private let processes: any ProcessSampling
@@ -156,6 +154,13 @@ public final class AppViewModel {
     // Keep navigation visible on the first frame, before the async inventory load.
     private(set) var sidebarEntries = SidebarEntry.make(projects: [], sessions: [])
     private(set) var sidebarPinnedIDs: Set<String> = []
+    /// Every session in sidebar order, folded sections' included: what ⌘1–9, ⌘0 and ⌘[ ] count,
+    /// so folding a section never renumbers the rest. A folded project's sessions were always counted.
+    private(set) var sidebarSessions: [String] = []
+    /// The selection whose row `revealSelection` has last made sure of.
+    @ObservationIgnored private var revealedSelection: SidebarDestination?
+    /// The last load's rows with no section folded, which `revealSelection` looks a row up in.
+    @ObservationIgnored private var unfoldedEntries: [SidebarEntry] = []
     @ObservationIgnored private var sidebarLoadTask: Task<Void, Never>?
     @ObservationIgnored private var sidebarLoadPending = false
     @ObservationIgnored private var sidebarNeedsLoad = true
@@ -274,6 +279,7 @@ public final class AppViewModel {
         scheduleSidebarLoad()
         followDashboardSessions()
         followDashboardChats()
+        followSelectionForReveal()
     }
 
     private func scheduleSidebarLoad() {
@@ -311,6 +317,13 @@ public final class AppViewModel {
         // The Pinned section's rows, read off the entries rather than sorted out again.
         let pinnedIDs = Set(entries.filter { $0.id.hasPrefix("pin:") }.compactMap { $0.sessionID ?? $0.projectID })
         if sidebarEntries != entries { sidebarEntries = entries }
+        var unfolded = sidebarOrder
+        unfolded.hiddenSections = []
+        let order = sidebarOrder.hiddenSections.isEmpty ? entries : makeSidebarEntries(order: unfolded)
+        let sessionOrder = order.flatMap(\.descendants).compactMap(\.sessionID)
+        if sidebarSessions != sessionOrder { sidebarSessions = sessionOrder }
+        unfoldedEntries = order
+        revealSelection()
         let allPinned = pinnedIDs.union(remotePins)
         if sidebarPinnedIDs != allPinned { sidebarPinnedIDs = allPinned }
         reportSessionStates()
@@ -327,6 +340,17 @@ public final class AppViewModel {
     }
 
     /// Projects' chat rows follow the chat list, in a loop of their own as the sessions' is.
+    /// A selection changes without the sidebar loading again, so its folded section is opened from here,
+    /// and from each load for a row that was not listed yet.
+    private func followSelectionForReveal() {
+        withObservationTracking { _ = sidebarSelection } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.revealSelection()
+                self?.followSelectionForReveal()
+            }
+        }
+    }
+
     private func followDashboardChats() {
         let chats = withObservationTracking { makeDashboardChats() } onChange: { [weak self] in
             Task { @MainActor [weak self] in self?.followDashboardChats() }
@@ -362,7 +386,25 @@ public final class AppViewModel {
         }
     }
 
-    private func makeSidebarEntries() -> [SidebarEntry] {
+    /// Opens the folded section a newly selected row is in (a session just made, a deep link), so the
+    /// selection is never out of sight. Only once per selection: folding the section the selected
+    /// row is in keeps it folded.
+    private func revealSelection() {
+        let selected = sidebarSelection
+        guard selected != revealedSelection else { return }
+        var heading: String?
+        for entry in unfoldedEntries {
+            if entry.isHeading { heading = entry.disclosure == nil ? nil : entry.id; continue }
+            guard entry.descendants.contains(where: { $0.destination == selected }) else { continue }
+            // Wait for the row: a session just made is listed a load later.
+            revealedSelection = selected
+            if let heading, sidebarOrder.hiddenSections.contains(heading) { sidebarOrder.hiddenSections.remove(heading) }
+            return
+        }
+    }
+
+    /// The sidebar's rows; with `order`, as that order would show them.
+    private func makeSidebarEntries(order: SidebarOrder? = nil) -> [SidebarEntry] {
         // Per-session agent state for the row's dot: live while its terminal is attached, busy
         // between the CLI's turn hooks, done once a turn ends until the session is shown
         // (`acknowledgeShownSession`).
@@ -383,7 +425,7 @@ public final class AppViewModel {
                 runID: terminal?.termID)
         }
         sidebarStates = states
-        return SidebarEntry.make(projects: projects, sessions: sessions, status: status, order: sidebarOrder,
+        return SidebarEntry.make(projects: projects, sessions: sessions, status: status, order: order ?? sidebarOrder,
                                  chats: chats.visible(excludingWorktrees: sessionChatWorktrees),
                                  remote: remoteSections())
     }
@@ -664,6 +706,13 @@ public final class AppViewModel {
         if openStart(in: projectID) { composingFromProject = true }
     }
 
+    /// The sidebar's New Chat: New Task, switched to its Chat side.
+    func newChat() {
+        guard coordinator.canPresent else { return }
+        select(.newSession)
+        coordinator.newSession?.setMode(.chat)
+    }
+
     /// The row the sidebar shows selected: the selection itself, except New Task opened from a
     /// project's row, which shows the project its form is on while that project is listed.
     var sidebarSelection: SidebarDestination {
@@ -821,8 +870,6 @@ public final class AppViewModel {
         }
     }
 
-    /// The sessions in sidebar order, which is what ⌘1–9, ⌘0 and ⌘[ ] count.
-    var sidebarSessions: [String] { root?.entries.flatMap(\.descendants).compactMap(\.sessionID) ?? [] }
 
     public func perform(_ command: ShellCommand) {
         if [.overview, .terminal].contains(command) { coordinator.discardQueuedDeepLink() }
@@ -1860,8 +1907,11 @@ public final class AppViewModel {
         sidebarOrder = sidebarOrder.archiving(id, archived: !sidebarOrder.archivedProjects.contains(id))
     }
 
-    /// Opens or closes the Archived heading.
-    func toggleArchivedShown() { sidebarOrder.showsArchived.toggle() }
+    /// A sidebar heading clicked: Archived opens or closes, any other section hides or shows.
+    func toggleSection(_ id: String) {
+        if id == SidebarEntry.archivedID { sidebarOrder.showsArchived.toggle(); return }
+        if sidebarOrder.hiddenSections.contains(id) { sidebarOrder.hiddenSections.remove(id) } else { sidebarOrder.hiddenSections.insert(id) }
+    }
 
     /// Sidebar right-click Rename Session. Only the display name changes, so the worktree,
     /// branch, agent and build settings are untouched; an empty name shows the folder again.
@@ -2159,7 +2209,7 @@ public final class AppViewModel {
             if let api { for model in projectModels.values { model.connect(backendFactory.projects(api: api), sessions: backendFactory.sessions(api: api)) } }
             if api != nil, selection == .newSession { coordinator.newSession?.update(projects: projects) }
             if let api { automation?.connect(backendFactory.automation(api: api)) }
-            if let api { logs?.connect(backendFactory.logs(api: api)); todayActivity.connect(backendFactory.logs(api: api)) }
+            if let api { logs?.connect(backendFactory.logs(api: api)) }
             if let api { for model in historyModels.values { model.connect(baseURL: api.baseURL, service: backendFactory.history(api: api)) } }
             if let api { for model in diffModels.values { model.connect(baseURL: api.baseURL, service: backendFactory.diff(api: api)); model.actions?.connect(backendFactory.changes(api: api)) } }
             if let api {
@@ -2450,7 +2500,6 @@ public final class AppViewModel {
         if event.type == "activity", let activity = event.event {
             shell.notifications.receiveActivity(activity, enabled: shell.activityNotify)
             if coordinator.activityVisible { logs?.refresh() }
-            todayActivity.activityReceived()
         }
         ideWarmup.receive(event)
         receiveDevice(event)

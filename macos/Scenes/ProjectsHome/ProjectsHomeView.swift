@@ -150,10 +150,15 @@ struct ProjectsHomeView: View {
         let all = model.projectSummaries
         let projects = model.project.map { id in all.filter { $0.id == id } } ?? all
         if all.isEmpty {
-            noProjects
+            // Usage is the agents', not a project's: it shows before there is a project too.
+            VStack(alignment: .leading, spacing: 24) {
+                DashboardUsageSection(shell: shell)
+                noProjects
+            }
         } else {
             VStack(alignment: .leading, spacing: 24) {
                 totals(projects)
+                DashboardUsageSection(shell: shell)
                 DashboardSessionsSection(model: model, wide: width >= Self.splitWidth)
             }
         }

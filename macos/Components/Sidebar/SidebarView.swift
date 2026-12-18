@@ -2,17 +2,17 @@ import AppKit
 import SwiftUI
 
 // The chrome around the outline: a footer, below a divider, that is the Settings button, with voice control's
-// switch at its end. The activity capsule is in
-// the toolbar after the sidebar's toggle, in its capsule, as a bell (`ActivityBell`). New Project is File → New Project
-// and New Task's project picker. The outline starts at the top of the column: New Task, Projects and
-// Automation in a list of their own that stays put, and everything after them in one that scrolls.
+// switch at its end. New Task is a button in the toolbar at the sidebar's trailing edge
+// (`AppCoordinator.windowToolbar`). New Project is File → New Project and New Task's project picker.
+// The outline starts at the top of the column: Dashboard and Automation in a list of their own that
+// stays put, and everything after them in one that scrolls.
 struct SidebarView: View {
     let viewModel: RootViewModel
     /// The list under the fixed rows is scrolled away from its top: a divider then sets them apart.
     @State private var scrolled = false
 
     /// The rows that stay at the top while the rest scrolls.
-    static let fixedIDs: Set<String> = ["new-session", "overview", "automation"]
+    static let fixedIDs: Set<String> = ["overview", "automation"]
 
     var body: some View {
         let entries = viewModel.entries
@@ -30,7 +30,7 @@ struct SidebarView: View {
             CocoaSidebar(entries: Array(entries.dropFirst(top.count)), selection: viewModel.sidebarSelection,
                          pinnedIDs: viewModel.pinnedIDs, forkableIDs: viewModel.forkableIDs, sessionShortcuts: viewModel.sessionShortcuts,
                          onSelect: viewModel.select, onTogglePin: viewModel.togglePin,
-                         onToggleArchive: viewModel.toggleArchive, onToggleArchivedShown: viewModel.toggleArchivedShown,
+                         onToggleArchive: viewModel.toggleArchive, onToggleSection: viewModel.toggleSection, onNewProject: viewModel.newProject, onNewChat: viewModel.newChat,
                          onNewTask: viewModel.newTask(in:),
                          onNewRemoteTask: viewModel.newRemoteTask,
                          onMoveProject: viewModel.moveProject, onMoveSession: viewModel.moveSession, onMovePinned: viewModel.movePinned,
@@ -44,7 +44,6 @@ struct SidebarView: View {
                          onDeleteChat: viewModel.deleteChat(_:),
                          onScrolled: { scrolled = $0 })
 
-            Divider()
             HStack(spacing: 0) {
                 SettingsFooterButton(action: viewModel.openSettings)
                 if let voice = viewModel.voice { VoiceFooterButton(voice: voice) }
@@ -53,7 +52,7 @@ struct SidebarView: View {
     }
 }
 
-/// The footer, below its divider: the whole area is Settings, its gear and its name. No hover or
+/// The footer, under the list with no rule between: the whole area is Settings, its gear and its name. No hover or
 /// focus effect, as the microphone beside it has none.
 private struct SettingsFooterButton: View {
     let action: () -> Void
@@ -67,7 +66,7 @@ private struct SettingsFooterButton: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 10)
                 .frame(height: 30)
-                // The whole area below the divider takes the click, edge to edge.
+                // The whole footer takes the click, edge to edge.
                 .padding(.horizontal, 10).padding(.vertical, 6)
                 .contentShape(Rectangle())
         }

@@ -115,7 +115,7 @@ private struct InertRemovalService: SessionRemoving {
     #expect(workspace(second) && viewer.contexts.count == 2)
     // Away from every workspace: the selection's own destination, and nothing is dropped.
     model.select(.overview)
-    #expect(coordinator.root == .unavailable(title: "Projects", message: "Connect to load the dashboard."))
+    #expect(coordinator.root == .unavailable(title: "Dashboard", message: "Connect to load the dashboard."))
     #expect(viewer.contexts["task:first"] === first && first.activeDocument === document && viewer.contexts["task:second"] === second)
     // Back: the same coordinator, not a new one.
     let retained = coordinator.workspaceCoordinator(for: first)

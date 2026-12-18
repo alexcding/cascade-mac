@@ -7,13 +7,14 @@ import Observation
     /// it opened is on screen.
     var sidebarSelection: SidebarDestination = .overview
     var entries: [SidebarEntry] = []
+    /// Every session in sidebar order, folded sections' included: what the number keys count.
+    var sessionOrder: [String] = []
     var pinnedIDs: Set<String> = []
     var projects: [Project] = []
     var sessions: [WorkspaceSession] = []
     var projectModels: [String: ProjectPageViewModel] = [:]
     var dashboard: ProjectsHomeViewModel?
     var logs: LogsViewModel?
-    var todayActivity: TodayActivityViewModel?
     var settings: SettingsViewModel?
     var error: String?
     var canCreateProject = false
@@ -47,7 +48,9 @@ struct SessionNameUnavailable: LocalizedError {
     enum Action: Equatable {
         case select(SidebarDestination), command(ShellCommand), togglePin(String)
         /// A project's Archive or Unarchive, and the Archived heading opened or closed.
-        case toggleArchive(String), toggleArchivedShown
+        case toggleArchive(String), toggleSection(String)
+        /// The Chats heading's "+": New Task, on its Chat side.
+        case newChat
         case moveProject(String, before: String?), moveSession(String, before: String?), movePinned(String, before: String?)
         case reconnect, openTerminal, removeSession(String), openGitClient(String)
         case renameSession(String, name: String), forkSession(String), focusSession(String)
@@ -58,7 +61,6 @@ struct SessionNameUnavailable: LocalizedError {
         case newRemoteTask(String, RemoteNewTask)
         case renameChat(String, name: String)
         case deleteChat(String)
-        case openActivityLink(OpenPageRequest)
     }
     let shell: ShellStore
     let viewer: ViewerStore
@@ -80,8 +82,7 @@ struct SessionNameUnavailable: LocalizedError {
     /// The key that selects each of the first ten sessions, by session id, in the sidebar's order:
     /// what it shows beside them while ⌘ is held.
     var sessionShortcuts: [String: String] {
-        let ids = entries.flatMap(\.descendants).compactMap(\.sessionID)
-        return Dictionary(zip(ids, ShellCommand.sessions).compactMap { id, command in
+        Dictionary(zip(state.sessionOrder, ShellCommand.sessions).compactMap { id, command in
             ShortcutRegistry.shared.shortcut(for: command).map { (id, $0.title) }
         }, uniquingKeysWith: { first, _ in first })
     }
@@ -93,14 +94,13 @@ struct SessionNameUnavailable: LocalizedError {
         default: return nil
         }
     }
-    var todayActivity: TodayActivityViewModel? { state.todayActivity }
     var canCreateSession: Bool { state.canCreateSession }
     var canRefresh: Bool { state.canRefresh }
     var title: String {
         let state = self.state
         switch state.selection {
         case .newSession: return String(localized: "New Task")
-        case .overview: return String(localized: "Projects")
+        case .overview: return String(localized: "Dashboard")
         case .automation: return String(localized: "Automation")
         case .terminal: return String(localized: "Terminal")
         case .project(let id): return state.projects.first { $0.id == id }?.name ?? String(localized: "Project")
@@ -114,7 +114,7 @@ struct SessionNameUnavailable: LocalizedError {
     func select(_ destination: SidebarDestination) { onAction(.select(destination)) }
     func togglePin(_ id: String) { onAction(.togglePin(id)) }
     func toggleArchive(_ id: String) { onAction(.toggleArchive(id)) }
-    func toggleArchivedShown() { onAction(.toggleArchivedShown) }
+    func toggleSection(_ id: String) { onAction(.toggleSection(id)) }
     /// A session row's right-click Remove Session: the confirmation sheet is the coordinator's.
     func removeSession(_ id: String) { onAction(.removeSession(id)) }
     /// A session row's right-click Rename Session, with the name typed into the prompt.
@@ -140,9 +140,11 @@ struct SessionNameUnavailable: LocalizedError {
     /// Drops a pinned session or project before `before` in the Pinned section, or at its end when nil.
     func movePinned(_ id: String, before: String?) { onAction(.movePinned(id, before: before)) }
     func reconnect() { onAction(.reconnect) }
-    func openActivity() { onAction(.command(.activity)) }
     func openSettings() { onAction(.command(.settings)) }
     func newSession() { if canCreateSession { onAction(.command(.newSession)) } }
+    func newChat() { if canCreateSession { onAction(.newChat) } }
+    /// The Projects heading's hover "+".
+    func newProject() { if state.canCreateProject { onAction(.command(.newProject)) } }
     /// A project row's hover pencil: New Task on that project, wherever the window is.
     func newTask(in projectID: String) { onAction(.newTask(projectID)) }
     func newRemoteTask(_ key: String, _ task: RemoteNewTask) { onAction(.newRemoteTask(key, task)) }
@@ -151,6 +153,5 @@ struct SessionNameUnavailable: LocalizedError {
     func renameChat(_ id: String, to name: String) { onAction(.renameChat(id, name: name)) }
     /// A chat row's Delete…, once its confirmation was answered.
     func deleteChat(_ id: String) { onAction(.deleteChat(id)) }
-    func openActivityLink(_ request: OpenPageRequest) { onAction(.openActivityLink(request)) }
     func openTerminal() { onAction(.openTerminal) }
 }

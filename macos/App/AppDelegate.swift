@@ -87,11 +87,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if !chosen { NSSound.beep() }
             return nil
         }
-        // Activity badges the toolbar's bell only while the window is in front with its sidebar open,
-        // which is when the bell shows; otherwise it goes out as a banner.
-        model.configureNativeNotifications(isActivityCapsuleSeen: { [weak self] in
-            guard let window = self?.window, window.isKeyWindow else { return false }
-            return (window.contentViewController as? NSSplitViewController)?.splitViewItems.first?.isCollapsed != true
+        // Activity goes out as a banner only while the main window is not in front.
+        model.configureNativeNotifications(isMainWindowInFront: { [weak self] in
+            NSApp.isActive && self?.window?.isKeyWindow == true
         },
             showWindow: { [weak self] in self?.showWindow() })
         // Variable, not square: the share left sits beside the glyph. Unscaled, so the gap between

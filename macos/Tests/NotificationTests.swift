@@ -82,7 +82,7 @@ private func activity(_ stamp: String, type: String = "pr_merged", url: String =
 }
 
 /// One of several changes caught up on after a gap is history: it joins the recent list and
-/// raises no toast and no notification, focused or not.
+/// raises no notification.
 @MainActor @Test func aQuietActivityLineIsRecordedWithoutANotice() async throws {
     let recorder = RecordingNotifications()
     let store = NotificationStore()
@@ -90,12 +90,9 @@ private func activity(_ stamp: String, type: String = "pr_merged", url: String =
     let data = try JSONSerialization.data(withJSONObject: ["type": "pr_opened", "created_at": "quiet",
         "payload": ["repo": "owner/repo", "pr": ["number": 1, "title": "A change"], "quiet": true]])
     let quiet = try JSONDecoder().decode(ActivityEvent.self, from: data)
-    for focused in [true, false] {
-        store.isActivityCapsuleSeen = { focused }
-        store.receiveActivity(quiet, enabled: true)
-        await store.waitForDelivery()
-    }
-    #expect(store.toast == nil && recorder.notices.isEmpty && store.recent.count == 1)
+    store.receiveActivity(quiet, enabled: true)
+    await store.waitForDelivery()
+    #expect(recorder.notices.isEmpty && store.recent.count == 1)
     await store.stop()
 }
 
@@ -103,28 +100,29 @@ private func activity(_ stamp: String, type: String = "pr_merged", url: String =
     let recorder = RecordingNotifications()
     let store = NotificationStore()
     store.configure(recorder)
-    store.isActivityCapsuleSeen = { true }
     let first = try activity("first")
     store.receiveActivity(first, enabled: true)
     await store.waitForDelivery()
-    #expect(store.toast?.title == "Pull request merged in repo")
-    #expect(recorder.notices.isEmpty)
-    store.isActivityCapsuleSeen = { false }
+    #expect(recorder.notices.map(\.title) == ["Pull request merged in repo"])
     store.receiveActivity(first, enabled: true)
     await store.waitForDelivery()
-    #expect(recorder.notices.isEmpty && store.recent.count == 1)
+    #expect(recorder.notices.count == 1 && store.recent.count == 1)
     store.receiveActivity(try activity("second"), enabled: true)
     await store.waitForDelivery()
-    #expect(recorder.notices.count == 1 && recorder.sounds.isEmpty)
+    #expect(recorder.notices.count == 2 && recorder.sounds.isEmpty)
     for i in 0..<30 { store.receiveActivity(try activity("disabled-\(i)"), enabled: false) }
     await store.waitForDelivery()
-    #expect(store.recent.count == 20 && recorder.notices.count == 1)
+    #expect(store.recent.count == 20 && recorder.notices.count == 2)
+    // With the main window in front, a line is kept in the recent list and raises no banner.
+    store.isMainWindowInFront = { true }
+    store.receiveActivity(try activity("in-front"), enabled: true)
+    await store.waitForDelivery()
+    #expect(recorder.notices.count == 2 && store.recent.first?.title == "Pull request merged in repo")
+    store.isMainWindowInFront = { false }
     var opened: NativeNotice?
     store.onAction = { action in if case .openDelivered(let notice) = action { opened = notice } }
     store.openDelivered(recorder.notices[0])
     #expect(opened?.url == "https://example.com/pr/1")
-    // Emitting an action alone cannot dismiss a toast before navigation succeeds.
-    #expect(store.toast != nil)
     await store.stop()
 }
 

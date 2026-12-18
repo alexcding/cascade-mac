@@ -63,34 +63,4 @@ private actor ReviewSnapshotService: ShellDataServing {
     #expect(weekLong.paceRemaining(duration: 5 * 3600, now: now) == nil)
 }
 
-private actor TodayLogService: LogService {
-    let body: String
-    init(_ body: String) { self.body = body }
-    func entries(category: String, errorsOnly: Bool) throws -> [LogEntry] {
-        #expect(category == "event" && !errorsOnly)
-        return try JSONDecoder().decode([LogEntry].self, from: Data(body.utf8))
-    }
-    func categories() -> [String] { [] }
-    func clear(category: String) {}
-}
 
-@MainActor @Test(.timeLimit(.minutes(1))) func todayActivityShowsOnlyTodaysEventsAndLoadsWhenOpened() async throws {
-    // Local noon, so "today" and "yesterday" are the same days in every time zone.
-    let now = try #require(Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: Date(timeIntervalSince1970: 1_789_000_000)))
-    let stamp = ISO8601DateFormatter()
-    let today = stamp.string(from: now.addingTimeInterval(-600))
-    let yesterday = stamp.string(from: now.addingTimeInterval(-86400))
-    let service = TodayLogService(#"[{"seq":2,"category":"event","level":"info","type":"pr_merged","payload":"{\"pr\":{\"number\":4,\"url\":\"https://github.com/o/r/pull/4\"}}","created_at":"\#(today)"},{"seq":3,"category":"event","level":"error","type":"sync_failed","payload":"{}","created_at":"\#(today)"},{"seq":1,"category":"event","level":"info","type":"pr_opened","payload":"{}","created_at":"\#(yesterday)"}]"#)
-    let model = TodayActivityViewModel(now: { now })
-    model.connect(service)
-    #expect(!model.loaded && !model.loading) // nothing is fetched until the bell opens it
-    model.setVisible(true)
-    while !model.loaded { try await Task.sleep(for: .milliseconds(5)) }
-    #expect(model.entries.map(\.seq) == [2, 3])
-
-    model.setVisible(false)
-    model.setVisible(true) // reopening starts from "Loading…", never the previous rows
-    #expect(model.entries.isEmpty && !model.loaded && model.error == nil)
-    while !model.loaded { try await Task.sleep(for: .milliseconds(5)) }
-    model.setVisible(false)
-}

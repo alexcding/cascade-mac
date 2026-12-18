@@ -20,8 +20,12 @@ struct CocoaSidebar: NSViewRepresentable {
     let onTogglePin: (String) -> Void
     /// A project's Archive or Unarchive.
     var onToggleArchive: (String) -> Void = { _ in }
-    /// The Archived heading clicked: its projects shown or hidden.
-    var onToggleArchivedShown: () -> Void = {}
+    /// A heading clicked: its section shown or hidden, by the heading's id.
+    var onToggleSection: (String) -> Void = { _ in }
+    /// The Projects heading's hover "+".
+    var onNewProject: () -> Void = {}
+    /// The Chats heading's hover "+".
+    var onNewChat: () -> Void = {}
     /// A project row's hover New Task, at the trailing edge.
     var onNewTask: (String) -> Void = { _ in }
     var onNewRemoteTask: (String, RemoteNewTask) -> Void = { _, _ in }
@@ -200,6 +204,8 @@ struct CocoaSidebar: NSViewRepresentable {
                     }
                     value.entries.forEach(apply)
                     snapshot = value.entries
+                } else if animateRun(to: value.entries) {
+                    // One run of rows came or went (a section opened or closed): slid in or out.
                 } else {
                     let scrollPosition = outline.enclosingScrollView?.contentView.bounds.origin
                     var retained: [String: Node] = [:]
@@ -244,6 +250,66 @@ struct CocoaSidebar: NSViewRepresentable {
         }
 
         private struct Shape: Equatable { let id: String; let children: [Shape] }
+        /// Inserts or removes, animated, the one run of top-level rows that differs, when that is all
+        /// that changed: a section heading opened or closed. Every other row keeps its node and is
+        /// configured again in place. False, and nothing done, for any other change.
+        private func animateRun(to entries: [SidebarEntry]) -> Bool {
+            guard let outline else { return false }
+            let old = snapshot, new = entries
+            guard old.count != new.count else { return false }
+            let removing = old.count > new.count
+            var prefix = 0
+            while prefix < min(old.count, new.count), old[prefix].id == new[prefix].id { prefix += 1 }
+            var suffix = 0
+            while suffix < min(old.count, new.count) - prefix,
+                  old[old.count - 1 - suffix].id == new[new.count - 1 - suffix].id { suffix += 1 }
+            guard prefix + suffix == min(old.count, new.count) else { return false }
+            // Only the rows right under a heading that was just opened or closed: rows that come or
+            // go for any other reason (a project added, the first chat) are placed at once.
+            guard prefix > 0, let was = old[prefix - 1].disclosure, let now = new[prefix - 1].disclosure,
+                  was != now, now == !removing else { return false }
+            let kept = Array(new.prefix(prefix)) + Array(new.suffix(suffix))
+            let keptBefore = Array(old.prefix(prefix)) + Array(old.suffix(suffix))
+            guard Self.shape(kept) == Self.shape(keptBefore) else { return false }
+            let run = removing ? prefix..<(old.count - suffix) : prefix..<(new.count - suffix)
+            func forget(_ node: Node) { nodes[node.entry.id] = nil; node.children.forEach(forget) }
+            func make(_ entry: SidebarEntry) -> Node {
+                let node = Node(entry)
+                node.children = entry.children.map(make)
+                nodes[entry.id] = node
+                return node
+            }
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.2
+                if removing {
+                    roots[run].forEach(forget)
+                    roots.removeSubrange(run)
+                    outline.removeItems(at: IndexSet(integersIn: run), inParent: nil, withAnimation: [.effectFade, .slideUp])
+                } else {
+                    roots.insert(contentsOf: new[run].map(make), at: run.lowerBound)
+                    outline.insertItems(at: IndexSet(integersIn: run), inParent: nil, withAnimation: [.effectFade, .slideDown])
+                    for node in roots[run] where !node.children.isEmpty && !collapsed.contains(Self.collapseKey(node.entry)) {
+                        outline.expandItem(node)
+                    }
+                }
+            }
+            snapshot = new
+            homes = Dictionary(roots.flatMap { folder in folder.children.map { (ObjectIdentifier($0), folder) } },
+                               uniquingKeysWith: { first, _ in first })
+            // The rows that stayed take their new state: the heading's chevron turns.
+            func apply(_ entry: SidebarEntry) {
+                if let node = nodes[entry.id], node.entry != entry {
+                    node.entry = entry
+                    let row = outline.row(forItem: node)
+                    if row >= 0 { configureCell(atRow: row, node: node) }
+                }
+                entry.children.forEach(apply)
+            }
+            kept.forEach(apply)
+            (outline.enclosingScrollView as? SidebarFixedScrollView)?.rowsChanged()
+            return true
+        }
+
         private static func shape(_ entries: [SidebarEntry]) -> [Shape] {
             entries.map { Shape(id: $0.id, children: shape($0.children)) }
         }
@@ -377,6 +443,7 @@ struct CocoaSidebar: NSViewRepresentable {
         func outlineView(_ outlineView: NSOutlineView, didAdd rowView: NSTableRowView, forRow row: Int) {
             guard let outline = outlineView as? SidebarOutlineView, let rowView = rowView as? SidebarRowView else { return }
             rowView.setPointed(row == outline.pointedRow)
+            (rowView.numberOfColumns > 0 ? rowView.view(atColumn: 0) as? SidebarCellView : nil)?.pointed = rowView.pointed
         }
         func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
             guard let node = item as? Node else { return nil }
@@ -405,7 +472,9 @@ struct CocoaSidebar: NSViewRepresentable {
             cell.onNewTask = { [weak self] id in self?.parent.onNewTask(id) }
             cell.onProjectSettings = { [weak self] id in self?.parent.onSelect(.project(id)) }
             cell.onToggleExpanded = { [weak self, weak node] in if let node { self?.reselected(node) } }
-            cell.onToggleDisclosure = { [weak self] in self?.parent.onToggleArchivedShown() }
+            cell.onToggleDisclosure = { [weak self, id = node.entry.id] in self?.parent.onToggleSection(id) }
+            cell.onNewProject = { [weak self] in self?.parent.onNewProject() }
+            cell.onNewChat = { [weak self] in self?.parent.onNewChat() }
             cell.configure(node.entry, nested: nested,
                            shortcut: holdingCommand ? node.entry.sessionID.flatMap { parent.sessionShortcuts[$0] } : nil)
             cell.setExpanded(node.children.isEmpty ? nil : outline.isItemExpanded(node))
@@ -413,6 +482,10 @@ struct CocoaSidebar: NSViewRepresentable {
                 rowView.hoverable = node.entry.hoverable
                 cell.hovered = rowView.hovered
             }
+            // From where the pointer is, not the row view, which a fresh cell may not have yet: a
+            // heading re-made under a still pointer shows its "+" at once.
+            // Asked only of a heading with a "+": where the pointer is costs a window-server call.
+            cell.pointed = node.entry.offersAdd && row >= 0 && (outline as? SidebarOutlineView)?.pointedRow == row
         }
 
         private func refreshVisibleCells() {
@@ -438,7 +511,7 @@ struct CocoaSidebar: NSViewRepresentable {
         // A click on a folder collapses / expands its sessions — the web sidebar's projectClick;
         // there is no disclosure caret.
         func reselected(_ node: Node) {
-            if node.entry.disclosure != nil { parent.onToggleArchivedShown(); return }
+            if node.entry.disclosure != nil { parent.onToggleSection(node.entry.id); return }
             guard let outline, node.entry.projectID != nil, !node.children.isEmpty else { return }
             if outline.isItemExpanded(node) { outline.animator().collapseItem(node) }
             else { outline.animator().expandItem(node) }
@@ -716,8 +789,8 @@ enum SidebarPalette {
     static let text = dynamic(0x16181d, 0xe8e8e8)      // --text
     static let text2 = dynamic(0x565d68, 0xa2a2a2)     // --text-2
     static let text3 = dynamic(0x9298a3, 0x6e6e6e)     // --text-3
-    /// A hover "+" at rest; the section headings and project folders share it.
-    static let accessory = text3.withAlphaComponent(0.8)
+    /// A section heading's title, its chevron and its "+" at rest: the hint grey, whole.
+    static let heading = text3
     /// A row's symbol, menu rows and project folders alike: in light mode rgb(122, 128, 139), a step
     /// darker than `text3`; in dark rgb(180, 184, 191). No one system colour is both: secondary label
     /// resolves well dimmer than Finder in dark.
@@ -829,10 +902,13 @@ final class SidebarFixedClipView: NSClipView {
 /// A medium source list's own measures, and the few the cell adds inside it.
 enum SidebarMetrics {
     static let rowHeight: CGFloat = 32       // what `.medium` rows measure
-    static let labelHeight: CGFloat = 23     // a section header, at `headingFont`; the list adds the air above it
-    // A section header: a point above the system's small size, semibold, in the "+"'s grey.
+    static let labelHeight: CGFloat = 34     // a section header, at `headingFont`, with Finder's air above it
+    /// The toolbar's New Task button's centre from the sidebar's trailing edge, where a heading's "+" stands.
+    static let composeCenterInset: CGFloat = 25
+    static let headingBottom: CGFloat = 3    // a header's title above its row's bottom edge, near the rows it heads
+    // A section header: a point above the system's small size, medium, in the heading grey.
     static let headingSize: CGFloat = NSFont.smallSystemFontSize + 1
-    nonisolated(unsafe) static let headingFont = NSFont.systemFont(ofSize: headingSize, weight: .semibold)
+    nonisolated(unsafe) static let headingFont = NSFont.systemFont(ofSize: headingSize, weight: .medium)
     static let iconSlot: CGFloat = 24        // a row's leading icon
     static let symbolSize: CGFloat = 17      // a row symbol's point size: a glyph a little under what the list drew at 14
     static let glyphSide: CGFloat = 15.5     // a row glyph covers this square's area: the grid glyph the list was tuned on, at `symbolSize`
@@ -1020,9 +1096,16 @@ enum SidebarMetrics {
 
     /// Lights the row or puts it out. Which row is under the pointer is the list's to say
     /// (`SidebarOutlineView.syncHover`), so no two rows show the hover plate at once.
-    func setPointed(_ pointed: Bool) { hovered = pointed && hoverable }
+    func setPointed(_ pointed: Bool) {
+        hovered = pointed && hoverable
+        self.pointed = pointed
+    }
+    /// Under the pointer, plate or not: a heading lights no plate but shows its "+".
+    private(set) var pointed = false {
+        didSet { if oldValue != pointed { (numberOfColumns > 0 ? view(atColumn: 0) as? SidebarCellView : nil)?.pointed = pointed } }
+    }
 
-    override func prepareForReuse() { super.prepareForReuse(); hovered = false }
+    override func prepareForReuse() { super.prepareForReuse(); hovered = false; pointed = false }
 }
 
 @MainActor final class SidebarCellView: NSTableCellView {
@@ -1032,9 +1115,17 @@ enum SidebarMetrics {
     var onProjectSettings: (String) -> Void = { _ in }
     /// Opens or closes the folder, as a click on it does.
     var onToggleExpanded: () -> Void = {}
-    /// Opens or closes a heading that shows rows under it (Archived), as a click on it does.
+    /// Opens or closes a heading's section, as a click on it does.
     var onToggleDisclosure: () -> Void = {}
+    /// The Projects heading's "+".
+    var onNewProject: () -> Void = {}
+    /// The Chats heading's "+".
+    var onNewChat: () -> Void = {}
     var hovered = false { didSet { if oldValue != hovered { applyState() } } }
+    /// Under the pointer, whether or not the row lights: what shows a heading's "+".
+    var pointed = false { didSet { if oldValue != pointed { applyState() } } }
+    /// A heading's disclosure chevron, turned rather than swapped as its section opens and closes.
+    private let chevron = SidebarChevron()
     /// Told by its row, and read off a row it is put into.
     var selected = false { didSet { if oldValue != selected { applyState() } } }
 
@@ -1087,7 +1178,7 @@ enum SidebarMetrics {
         subtitle.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         subtitle.textColor = .secondaryLabelColor
         subtitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        [icon, dot, title, subtitle, forkMark, accessory, settings, shortcut, count].forEach(addSubview)
+        [icon, dot, title, subtitle, forkMark, accessory, settings, shortcut, count, chevron].forEach(addSubview)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
@@ -1119,7 +1210,12 @@ enum SidebarMetrics {
     }
 
     func configure(_ entry: SidebarEntry, nested: Bool, shortcut hint: String? = nil) {
+        // The same heading opened or closed turns its chevron; a cell given another row sets it.
+        let turned = entry.id == self.entry.id && entry.disclosure != nil && self.entry.disclosure != nil
+            && entry.disclosure != self.entry.disclosure
         self.entry = entry
+        chevron.isHidden = entry.disclosure == nil
+        if let open = entry.disclosure { chevron.set(open: open, animated: turned) }
         expanded = nil
         shortcut.stringValue = hint ?? ""
         shortcut.isHidden = hint == nil
@@ -1144,14 +1240,21 @@ enum SidebarMetrics {
         switch entry.role {
         case .label:
             icon.isHidden = true
-            // Archived says how many projects it holds, and whether it is open, at its trailing edge.
+            // A heading says whether its section is open; Archived also how many projects it holds, at its trailing edge.
+            if entry.offersAdd {
+                accessory.image = SidebarIcons.projectActionSymbol("plus")
+                accessory.toolTip = entry.id == SidebarEntry.chatsID ? String(localized: "New Chat") : String(localized: "New Project")
+                accessory.setAccessibilityLabel(accessory.toolTip)
+            }
             if let open = entry.disclosure {
-                icon.isHidden = false
-                icon.image = NSImage(systemSymbolName: open ? "chevron.down" : "chevron.right", accessibilityDescription: nil)?
-                    .withSymbolConfiguration(.init(pointSize: 10, weight: .semibold))
-                // "Archived, 3": the count alone, which needs no plural.
-                setAccessibilityLabel("\(entry.title), \(entry.detail)")
-                toolTip = open ? String(localized: "Hide archived projects") : String(localized: "Show archived projects")
+                if entry.id == SidebarEntry.archivedID {
+                    // "Archived, 3": the count alone, which needs no plural.
+                    setAccessibilityLabel("\(entry.title), \(entry.detail)")
+                    toolTip = open ? String(localized: "Hide archived projects") : String(localized: "Show archived projects")
+                } else {
+                    setAccessibilityLabel(entry.title)
+                    toolTip = open ? String(localized: "Hide \(entry.title)") : String(localized: "Show \(entry.title)")
+                }
             }
         case .chat(let status):
             // Its bubble stands where a project's folder does, at a folder's size, and gives way to
@@ -1210,13 +1313,14 @@ enum SidebarMetrics {
     }
 
     private func applyState() {
-        // A heading is in the "+"'s resting grey. Any other title is a system label colour, which
+        // A heading is in the heading grey, as its chevron and "+" are. Any other title is a system label colour, which
         // follows the appearance and the selection by itself. Every icon in the row, a session's fork
         // included, is the sidebar's icon grey (`SidebarPalette.icon`), and its title's colour when the row is selected.
-        title.textColor = entry.isHeading ? SidebarPalette.accessory : stopped ? .tertiaryLabelColor : .labelColor
+        title.textColor = entry.isHeading ? SidebarPalette.heading : stopped ? .tertiaryLabelColor : .labelColor
         let iconColor = selected ? title.textColor : SidebarPalette.icon
-        // Archived's chevron is in its heading's grey.
-        icon.contentTintColor = entry.disclosure != nil ? SidebarPalette.accessory : iconColor
+        icon.contentTintColor = iconColor
+        chevron.tint = SidebarPalette.heading
+        accessory.restTint = entry.isHeading ? SidebarPalette.heading : SidebarPalette.icon
         forkMark.contentTintColor = iconColor
         switch entry.role {
         // A folder's Settings and New Task show under the pointer: this Mac's folders only, a paired
@@ -1233,12 +1337,15 @@ enum SidebarMetrics {
         case .chat:
             accessory.isHidden = true
             dot.isHidden = !chatActive; icon.isHidden = chatActive
+        // Projects and Chats offer New Project and New Chat under the pointer, at their trailing edge.
+        case .label:
+            accessory.isHidden = !pointed || !entry.offersAdd; dot.isHidden = true
         default: accessory.isHidden = true; dot.isHidden = true
         }
         if case .project = entry.role {} else { settings.isHidden = true }
         // A closed folder says how many sessions it holds, and gives way to its buttons under the pointer;
         // the Archived heading always says how many projects it holds.
-        count.isHidden = entry.disclosure == nil ? expanded != false || !accessory.isHidden : false
+        count.isHidden = entry.disclosure == nil ? expanded != false || !accessory.isHidden : entry.detail.isEmpty
         count.stringValue = entry.disclosure == nil ? "\(entry.children.count)" : entry.detail
         // VoiceOver hears the count whenever the folder is closed, under the pointer or not.
         if case .project = entry.role {
@@ -1248,6 +1355,8 @@ enum SidebarMetrics {
     }
 
     @objc private func accessoryPressed() {
+        if entry.id == SidebarEntry.projectsID { onNewProject(); return }
+        if entry.id == SidebarEntry.chatsID { onNewChat(); return }
         if let id = entry.projectID { onNewTask(id) }
         else if case .session = entry.role, let id = entry.pinKey { onTogglePin(id) }
     }
@@ -1303,21 +1412,35 @@ enum SidebarMetrics {
         switch entry.role {
         case .label:
             title.sizeToFit()
-            let titleHeight = title.frame.height, titleY = ((height - titleHeight) / 2).rounded()
+            // Low in its row, as Finder sets "Favorites": the air above parts it from the section before,
+            // and it sits close to the rows it heads.
+            let titleHeight = title.frame.height, titleY = (height - titleHeight - SidebarMetrics.headingBottom).rounded()
+            let mid = titleY + titleHeight / 2
+            // Its name starts where the rows' icons do, as Finder's section names line up with them.
+            let glyph = SidebarIcons.rowSymbol("folderClosed")?.size.width ?? slot
+            let titleX = (left + (slot - glyph) / 2).rounded()
             guard entry.disclosure != nil else {
-                title.frame = NSRect(x: 0, y: titleY, width: max(0, right), height: titleHeight)
+                title.frame = NSRect(x: titleX, y: titleY, width: max(0, right - titleX), height: titleHeight)
                 return
             }
-            // Archived: its count at the trailing edge, and its chevron just after its name, as the
+            // Its chevron just after its name, and Archived's count at the trailing edge, as the
             // system's own disclosure follows a section's title.
             count.sizeToFit()
             let countSize = count.frame.size
-            count.frame = NSRect(x: max(0, right - countSize.width), y: ((height - countSize.height) / 2).rounded(),
+            count.frame = NSRect(x: max(0, right - countSize.width), y: (mid - countSize.height / 2).rounded(),
                                  width: countSize.width, height: countSize.height)
-            let chevron: CGFloat = 12
-            let titleWidth = min(title.frame.width, max(0, count.frame.minX - SidebarMetrics.gap - chevron - 4))
-            title.frame = NSRect(x: 0, y: titleY, width: titleWidth, height: titleHeight)
-            icon.frame = NSRect(x: titleWidth + 4, y: ((height - chevron) / 2).rounded(), width: chevron, height: chevron)
+            // A heading's "+" stands under the toolbar's New Task button, centred on it: as far from the
+            // sidebar's edge, measured on the row rather than the cell the list insets.
+            let plusSlot: CGFloat = 18
+            let rowWidth = superview?.bounds.width ?? bounds.width
+            let plusCenter = min(bounds.width - plusSlot / 2, rowWidth - SidebarMetrics.composeCenterInset - frame.minX)
+            accessory.frame = NSRect(x: (plusCenter - plusSlot / 2).rounded(), y: (mid - plusSlot / 2).rounded(),
+                                     width: plusSlot, height: plusSlot)
+            let end = accessory.isHidden ? count.frame.minX : accessory.frame.minX
+            let size: CGFloat = 12
+            let titleWidth = min(title.frame.width, max(0, end - SidebarMetrics.gap - size - 4 - titleX))
+            title.frame = NSRect(x: titleX, y: titleY, width: titleWidth, height: titleHeight)
+            chevron.frame = NSRect(x: titleX + titleWidth + 4, y: (mid - size / 2).rounded(), width: size, height: size)
             return
         case .nav, .project, .session, .chat:
             break
@@ -1431,7 +1554,9 @@ enum SidebarMetrics {
 /// that darkens under the pointer — no plate of its own inside the row's highlight.
 @MainActor final class SidebarAccessoryButton: NSButton {
     private var tracking: NSTrackingArea?
-    private var pointed = false { didSet { contentTintColor = pointed ? SidebarPalette.text : SidebarPalette.icon } }
+    private var pointed = false { didSet { contentTintColor = pointed ? SidebarPalette.text : restTint } }
+    /// Its colour away from the pointer: a row's icon grey, or a heading's own grey beside its title.
+    var restTint = SidebarPalette.icon { didSet { if !pointed { contentTintColor = restTint } } }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1643,5 +1768,40 @@ enum SidebarMetrics {
             NotificationCenter.default.post(name: loaded, object: nil)
         }
         return nil
+    }
+}
+
+/// A section heading's chevron: pointing right while the section is closed, turned down while it is
+/// open, and turning between the two as a click opens or closes it, as Finder's sidebar does.
+@MainActor final class SidebarChevron: NSView {
+    /// Degrees turned clockwise from pointing right: 90 is open.
+    @objc dynamic var angle: CGFloat = 0 { didSet { needsDisplay = true } }
+    var tint: NSColor = .secondaryLabelColor { didSet { if oldValue != tint { needsDisplay = true } } }
+    override class func defaultAnimation(forKey key: NSAnimatablePropertyKey) -> Any? {
+        key == "angle" ? CABasicAnimation() : super.defaultAnimation(forKey: key)
+    }
+
+    func set(open: Bool, animated: Bool) {
+        let target: CGFloat = open ? 90 : 0
+        guard animated else { angle = target; return }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.2
+            context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            animator().angle = target
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let configuration = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
+            .applying(.init(paletteColors: [tint]))
+        guard let image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
+            .withSymbolConfiguration(configuration), let context = NSGraphicsContext.current?.cgContext else { return }
+        context.saveGState()
+        context.translateBy(x: bounds.midX, y: bounds.midY)
+        // Clockwise on screen, whichever way the view is flipped.
+        context.rotate(by: (isFlipped ? 1 : -1) * angle * .pi / 180)
+        let size = image.size
+        image.draw(in: NSRect(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height))
+        context.restoreGState()
     }
 }

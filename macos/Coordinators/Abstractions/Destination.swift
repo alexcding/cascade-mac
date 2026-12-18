@@ -98,7 +98,7 @@ extension Destination {
         case .projectsHomeCoordinator(let coordinator):
             // The page's name leads: its lists and their filters are all on the page itself.
             return WindowToolbar(
-                leading: [.title(String(localized: "Projects"))],
+                leading: [.title(String(localized: "Dashboard"))],
                 // In the toolbar's own glass, as Run is: a plain button, in regular text.
                 trailing: [.init("dashboard-new-project", priority: .high) {
                     Button { coordinator.newProject() } label: {

@@ -377,6 +377,32 @@ private struct RefusedStops: TerminalRuntimeControlling {
     pool.model.select(.overview)
     pool.model.perform(.previousSession)
     #expect(pool.model.selection == .session(order[2]))
+
+    // Folding the sessions' section keeps their keys; going to one opens its section again, once.
+    var heading: String?, found: String?
+    for entry in pool.model.root.entries where found == nil {
+        if entry.isHeading { heading = entry.id }
+        if entry.descendants.contains(where: { $0.sessionID == order[0] }) { found = heading }
+    }
+    let section = try #require(found)
+    func listed() -> Bool { pool.model.root.entries.flatMap(\.descendants).contains { $0.sessionID == order[0] } }
+    func wait(_ step: Comment, _ condition: @escaping () -> Bool) async throws {
+        do { try await sessionEventually { condition() } } catch { Issue.record(step); throw error }
+    }
+    pool.model.select(.overview)
+    pool.model.toggleSection(section)
+    try await wait("folding hides its sessions") { !listed() }
+    #expect(pool.model.root.sessionShortcuts == [order[0]: "⌘1", order[1]: "⌘2", order[2]: "⌘3"])
+    #expect(pool.model.canPerform(.session3))
+    pool.model.perform(.session1)
+    #expect(pool.model.selection == .session(order[0]))
+    try await wait("going to a folded session opens its section") { listed() }
+    // Folding it again with that session still shown keeps it folded.
+    pool.model.toggleSection(section)
+    try await wait("folding again hides it") { !listed() }
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(!listed())
+    pool.model.toggleSection(section)
     try await pool.finish()
 }
 

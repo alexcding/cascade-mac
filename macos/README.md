@@ -121,7 +121,13 @@ pointer the folder shows a gear for its Settings and New Task, which its context
 menu also offers. Nothing in the sidebar is selected while a project's Settings
 page is open.
 
-**New Task** (**⌘N**) is the sidebar's first row. Pick the project, the branch, and
+Pinned, Projects, Sessions, Chats and each paired Mac's section fold from their heading,
+and stay folded across launches (`SidebarOrder.hiddenSections`). Chats is always listed,
+above Archived. Under the pointer, the Projects and Chats headings show a "+" for New
+Project and New Chat. A row selected in a folded section, such as a session just made,
+opens its section once; folding a section keeps its sessions on **⌘1**–**⌘9**.
+
+**New Task** (**⌘N**) is the compose button at the sidebar's trailing edge in the toolbar. Pick the project, the branch, and
 whether the session forks a new branch from it or works on it; enter a task, branch
 name, PR URL, or Jira ticket URL; and pick Claude, Codex, or Shell only, with the
 agent's model and effort. Creation resolves the context, creates or reuses a worktree, saves the
@@ -154,7 +160,8 @@ unexpected app exit can leave the detached shells alive for reattachment.
 
 ## Projects and Jira
 
-Projects (the sidebar row; the `ProjectsHome` scene) groups your pull requests separately from the ones in your review
+Dashboard (the sidebar row; the `ProjectsHome` scene) shows each agent's usage left and
+spend, and groups your pull requests separately from the ones in your review
 queue, with search, project/status filters, and CI information. Review grouping
 uses `awaitingMyReview`, including PRs you have already reviewed; menu-bar alerts
 use the narrower active-review-request classification. Failed refreshes preserve
@@ -260,9 +267,8 @@ The menu-bar popover shows pending review requests and available Claude/Codex us
 Its icon is the menu bar's own black or white.
 The first successful review snapshot seeds notifications silently; later review
 requests can trigger alerts and the configured sound. Notification permission is
-requested through the user's explicit action. The activity bell, in the toolbar
-after the sidebar's toggle and in its capsule, is badged with the latest activity (in its tooltip) until it is clicked,
-and a click drops today's activity from it, with access to the full Activity section.
+requested through the user's explicit action. Activity goes out as a notification while
+the main window is not in front, and the full list is Settings → Activity.
 
 Common shortcuts are **⌘R** / **⌘.** to run and stop, **⌘1**–**⌘9** and **⌘0** for the first ten sessions in sidebar order, **⌘[** / **⌘]** for the previous and next session, **⌘D** for the
 next model preset, **⇧⌘H** for Overview, **⌃⌘T** for the terminal, **⇧⌘U** for Reviews &

@@ -97,6 +97,8 @@ struct SidebarEntry: Equatable {
     /// A row with a destination. Headings don't react to the pointer, Archived included: it opens on a
     /// click all the same.
     var hoverable: Bool { destination != nil }
+    /// A heading with a "+" under the pointer: Projects and Chats.
+    var offersAdd: Bool { id == Self.projectsID || id == Self.chatsID }
     enum Role: Equatable {
         case nav                                  // Dashboard
         case label                                // "Pinned" and "Projects" headings
@@ -117,8 +119,7 @@ struct SidebarEntry: Equatable {
     var forked = false
     /// Secondary text after the title: a chat's project, or its folder when it has none.
     var subtitle = ""
-    /// A heading that opens and closes what is under it (Archived): whether it is open. Nil for
-    /// every other row.
+    /// A heading that opens and closes what is under it: whether it is open. Nil for every other row.
     var disclosure: Bool?
 
     /// Every destination this entry can take the selection to: a row is its own destination.
@@ -138,12 +139,13 @@ struct SidebarEntry: Equatable {
 
     /// Dashboard, Pinned sessions and projects, then the Projects heading with each folder's unpinned sessions
     /// nested under it, then unpinned sessions whose project is gone. Headings are flat rows, not
-    /// collapsible groups: a project folder collapses, and the Archived heading, last of all, shows
-    /// or hides the archived folders after it.
+    /// groups, but each shows or hides the rows after it up to the next heading: a click closes
+    /// Pinned, Projects, Sessions, Chats or a paired Mac's section (`order.hiddenSections`), and
+    /// opens Archived, last of all, closed until opened (`order.showsArchived`).
     ///
     /// The chats close this Mac's part under a Chats heading, every one of them, a project's or not,
-    /// newest first (as `chats` comes), each by its title alone. The heading is there only while
-    /// there is a chat; a chat is started from New Task or a project's New Chat.
+    /// newest first (as `chats` comes), each by its title alone. The heading is always there, with
+    /// no chat too; its "+" starts one, as does New Task or a project's New Chat.
     ///
     /// Each paired Mac follows in a section of its own, headed by its name and whether it answers:
     /// its sessions, which run there and are listed only, then its chats, which open read-only.
@@ -162,7 +164,12 @@ struct SidebarEntry: Equatable {
             entry.forked = session.forkedFrom?.isEmpty == false
             return entry
         }
-        func label(_ id: String, _ title: String) -> Self { Self(id: id, title: title, symbol: "", role: .label) }
+        func label(_ id: String, _ title: String) -> Self {
+            var heading = Self(id: id, title: title, symbol: "", role: .label)
+            heading.disclosure = !order.hiddenSections.contains(id)
+            return heading
+        }
+        let open = { (id: String) in !order.hiddenSections.contains(id) }
         func chatRow(_ chat: ChatThreadShell) -> Self {
             let state = SidebarChatStatus(working: chat.working, needsInput: chat.needsInput, cli: chat.cli)
             // The Chats section is not a project's: a row is its title alone.
@@ -178,8 +185,7 @@ struct SidebarEntry: Equatable {
         }
         let projectIDs = Set(projects.map(\.id))
         var result: [Self] = [
-            .init(id: "new-session", title: String(localized: "New Task"), symbol: "newSession", destination: .newSession),
-            .init(id: "overview", title: String(localized: "Projects"), symbol: "pullRequests", destination: .overview),
+            .init(id: "overview", title: String(localized: "Dashboard"), symbol: "dashboard", destination: .overview),
             .init(id: "automation", title: String(localized: "Automation"), symbol: "automation", destination: .automation)
         ]
         // Pinned lists across projects and has an order of its own: a drag inside one project
@@ -188,30 +194,37 @@ struct SidebarEntry: Equatable {
         let pinned = pins(projects: projects, sessions: sessions, order: order)
         if !pinned.isEmpty {
             result.append(label("label:pinned", String(localized: "Pinned")))
-            result += pinned.map { pin in
+            if open("label:pinned") { result += pinned.map { pin in
                 switch pin {
                 case .project(let project): folder(project, id: "pin:\(project.id)")
                 case .session(let session): row(session, pinned: true)
                 }
-            }
+            } }
         }
         // With every project pinned or archived, Projects has nothing under it and its heading goes too.
         let archived = projects.filter { order.archivedProjects.contains($0.id) }
         let unpinned = projects.filter { !order.pinnedProjects.contains($0.id) && !order.archivedProjects.contains($0.id) }
         if !unpinned.isEmpty || projects.isEmpty { result.append(label("label:projects", String(localized: "Projects"))) }
-        result += unpinned.map { folder($0, id: "project:\($0.id)") }
+        if open("label:projects") { result += unpinned.map { folder($0, id: "project:\($0.id)") } }
         // Sessions whose project was deleted stay, under a heading of their own: listed bare after the
         // projects they read as the last project's.
         let orphans = ordered.filter { !projectIDs.contains($0.projectId) }
         if !orphans.isEmpty {
             result.append(label("label:sessions", String(localized: "Sessions")))
-            result += orphans.map { row($0) }
+            if open("label:sessions") { result += orphans.map { row($0) } }
         }
-        if !chats.isEmpty {
-            result.append(label(chatsID, String(localized: "Chats")))
-            result += chats.map(chatRow)
+        // Chats is always there, empty or not, before the paired Macs and Archived.
+        result.append(label(chatsID, String(localized: "Chats")))
+        if open(chatsID) { result += chats.map(chatRow) }
+        for section in remote {
+            var rows = remoteSection(section)
+            if var heading = rows.first {
+                heading.disclosure = open(heading.id)
+                rows[0] = heading
+                if !open(heading.id) { rows = [heading] }
+            }
+            result += rows
         }
-        for section in remote { result += remoteSection(section) }
         // Archived projects are put away for later, last of all, after the paired Macs: under a
         // heading that opens and closes them, closed until opened. Their sessions stay theirs,
         // listed in the folder while it shows.
@@ -297,6 +310,8 @@ struct SidebarEntry: Equatable {
 
     /// The Chats heading's id.
     static let chatsID = "label:chats"
+    /// The Projects heading's id: it offers New Project under the pointer.
+    static let projectsID = "label:projects"
     /// The Archived heading's id.
     static let archivedID = "label:archived"
 

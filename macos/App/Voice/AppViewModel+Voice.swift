@@ -207,7 +207,7 @@ extension AppViewModel: VoiceHosting {
         if let front, front != AppControl.windows().first { lines.append("Window in front: \(front.title.isEmpty ? "a panel" : front.title)") }
         let shown: String = switch selection {
         case .newSession: "New Task (starting a session)"
-        case .overview: "Projects"
+        case .overview: "Dashboard"
         case .automation: "Automation"
         case .terminal: "Terminal"
         case .project(let id): "the project \(projects.first { $0.id == id }?.name ?? id)"

@@ -2,8 +2,8 @@ import Foundation
 
 extension AppViewModel: RootCoordinating, ProjectCoordinating, NewSessionCoordinating {
     func rootState() -> RootState {
-        RootState(selection: selection, sidebarSelection: sidebarSelection, entries: sidebarEntries, pinnedIDs: sidebarPinnedIDs, projects: projects, sessions: sessions,
-                  projectModels: projectModels, dashboard: dashboard, logs: logs, todayActivity: todayActivity, settings: settings, error: coordinator.routingError ?? error,
+        RootState(selection: selection, sidebarSelection: sidebarSelection, entries: sidebarEntries, sessionOrder: sidebarSessions, pinnedIDs: sidebarPinnedIDs, projects: projects, sessions: sessions,
+                  projectModels: projectModels, dashboard: dashboard, logs: logs, settings: settings, error: coordinator.routingError ?? error,
                   canCreateProject: canPerform(.newProject),
                   canCreateSession: canPerform(.newSession), canRefresh: canPerform(.refresh),
                   gitClientLabel: workspaceLaunch.gitClientLabel(shell.gitClient),
@@ -18,12 +18,6 @@ extension AppViewModel: RootCoordinating, ProjectCoordinating, NewSessionCoordin
         if let (peer, session) = Self.remoteSession(id) { return remoteRemoval(peer: peer, session: session) }
         guard let session = sessions.first(where: { $0.id == id }), !changingSessions.contains(id) else { return nil }
         return removalModel(for: session)
-    }
-
-    /// A Today row's link with no session on screen: its page's session or its project's Start, as
-    /// a notice's click opens it, with a failure reported where the app reports errors.
-    func openActivityLink(_ request: OpenPageRequest) {
-        Task { _ = try? await openNotificationPage(request) }
     }
 
     /// Sidebar right-click "Open in <git client>": opens the session's worktree without opening it.

@@ -10,7 +10,7 @@ import Foundation
     /// Puts a project under Archived, or takes it back to Projects.
     func toggleArchive(_ id: String)
     /// Opens or closes the Archived heading.
-    func toggleArchivedShown()
+    func toggleSection(_ id: String)
     func openTerminal()
     func moveProject(_ id: String, before: String?)
     func moveSession(_ id: String, before: String?)
@@ -24,6 +24,7 @@ import Foundation
     func reattachSession(_ id: String)
     func focusSession(_ id: String)
     func newTask(in projectID: String)
+    func newChat()
     /// New Task on a paired Mac's project folder (`remote-project:<peer>:<project>`).
     func newRemoteTask(_ key: String, _ task: RemoteNewTask)
     func openProjectSettings(_ projectID: String)
@@ -31,14 +32,12 @@ import Foundation
     func openSession(_ id: String)
     func renameChat(_ id: String, to name: String)
     func deleteChat(_ id: String)
-    /// A link with no session on screen to show it, from the Today menu: opened as a notice's is.
-    func openActivityLink(_ request: OpenPageRequest)
 }
 
 extension RootCoordinating {
     func remoteTerminal(peer: String, session: String) -> RemoteTerminalModel? { nil }
     func toggleArchive(_ id: String) {}
-    func toggleArchivedShown() {}
+    func toggleSection(_ id: String) {}
     func moveProject(_ id: String, before: String?) {}
     func moveSession(_ id: String, before: String?) {}
     func movePinned(_ id: String, before: String?) {}
@@ -49,12 +48,12 @@ extension RootCoordinating {
     func reattachSession(_ id: String) {}
     func focusSession(_ id: String) {}
     func newTask(in projectID: String) {}
+    func newChat() {}
     func newRemoteTask(_ key: String, _ task: RemoteNewTask) {}
     func openProjectSettings(_ projectID: String) {}
     func openSession(_ id: String) {}
     func renameChat(_ id: String, to name: String) {}
     func deleteChat(_ id: String) {}
-    func openActivityLink(_ request: OpenPageRequest) {}
     func canPerform(_ command: ShellCommand) -> Bool { command == .newProject && rootState().canCreateProject }
 }
 
@@ -84,7 +83,7 @@ extension AppCoordinator {
         case .command(let command): rootRuntime?.performRootCommand(command)
         case .togglePin(let id): rootRuntime?.togglePin(id)
         case .toggleArchive(let id): rootRuntime?.toggleArchive(id)
-        case .toggleArchivedShown: rootRuntime?.toggleArchivedShown()
+        case .toggleSection(let id): rootRuntime?.toggleSection(id)
         case .moveProject(let id, let before): rootRuntime?.moveProject(id, before: before)
         case .moveSession(let id, let before): rootRuntime?.moveSession(id, before: before)
         case .movePinned(let id, let before): rootRuntime?.movePinned(id, before: before)
@@ -97,10 +96,10 @@ extension AppCoordinator {
         case .reattachSession(let id): rootRuntime?.reattachSession(id)
         case .focusSession(let id): rootRuntime?.focusSession(id)
         case .newTask(let id): rootRuntime?.newTask(in: id)
+        case .newChat: rootRuntime?.newChat()
         case .newRemoteTask(let key, let task): rootRuntime?.newRemoteTask(key, task)
         case .renameChat(let id, let name): rootRuntime?.renameChat(id, to: name)
         case .deleteChat(let id): rootRuntime?.deleteChat(id)
-        case .openActivityLink(let request): rootRuntime?.openActivityLink(request)
         }
     }
 }
