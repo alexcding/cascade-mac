@@ -34,6 +34,8 @@ import Observation
     }
 
     private(set) var sheet: Sheet?
+    /// The search panel's model while it is up.
+    private(set) var search: ThreadSearchViewModel?
     struct RestartConfirmation: Identifiable {
         let id = UUID()
         let perform: () -> Void
@@ -288,6 +290,25 @@ import Observation
     }
     var welcomeModel: WelcomeViewModel? {
         if case .welcome(let model) = sheet?.destination { model } else { nil }
+    }
+
+    /// The sidebar's Search, floating over the main window (`ThreadSearchPanelController`): a
+    /// session or chat picked goes as its sidebar row would. Asked again while it is up, it closes.
+    func presentSearch(_ items: [ThreadSearchItem]) {
+        if let search { search.retire(); self.search = nil; return }
+        guard canPresent, sheet == nil else { return }
+        let model = ThreadSearchViewModel(items: items)
+        model.onAction = { [weak self, weak model] action in
+            guard let self, let model, search === model else { return }
+            model.retire()
+            search = nil
+            if case .open(let destination) = action {
+                discardQueuedDeepLink()
+                navigate(to: destination)
+                if case .session(let session) = destination { rootRuntime?.focusSession(session) }
+            }
+        }
+        search = model
     }
 
     func dismissSheet(id: UUID) {

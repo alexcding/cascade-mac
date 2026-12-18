@@ -662,7 +662,7 @@ user collapses from the divider is told back to the workspace.
 - **The toolbar is described, not declared.** Screens do not use SwiftUI `.toolbar` in the
   main window. Each destination returns a `WindowToolbar` (`Destination.windowToolbar`,
   `SessionWorkspaceToolbar`) of items built from its models — leading, centre, trailing, and
-  the pane's section; the sidebar's section is its toggle after the traffic lights and New Task's compose button at its trailing edge, against the divider (the toggle alone while the sidebar is collapsed) (`WindowToolbar.sidebar`), on every screen — and `MainToolbarController` draws it as `NSToolbarItem`s hosting the
+  the pane's section; the sidebar's section is its toggle after the traffic lights and, at its trailing edge against the divider, Search and New Task's compose button in one capsule (the toggle alone while the sidebar is collapsed) (`WindowToolbar.sidebar`), on every screen. Search floats a glass panel over the window (`ThreadSearchPanel`, a child `NSPanel` kept by `ThreadSearchPanelController` while the coordinator holds its model; it closes when it loses the keyboard) of every session and chat, with All, Sessions and Chats chips, as Raycast Agents' Search Threads lists them: pinned first, then by date, or one ranked list of what matches the words typed; picking one goes to it as its sidebar row does — and `MainToolbarController` draws it as `NSToolbarItem`s hosting the
   SwiftUI content, split by the sidebar and inspector tracking separators. It reads the
   description under observation, so what it reads redraws the toolbar.
 - **The pane draws its own bar, under the toolbar.** The pane column runs the window's full height,

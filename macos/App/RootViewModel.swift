@@ -61,6 +61,8 @@ struct SessionNameUnavailable: LocalizedError {
         case newRemoteTask(String, RemoteNewTask)
         case renameChat(String, name: String)
         case deleteChat(String)
+        /// The sidebar's Search button: the search sheet is the coordinator's.
+        case searchThreads
     }
     let shell: ShellStore
     let viewer: ViewerStore
@@ -154,4 +156,24 @@ struct SessionNameUnavailable: LocalizedError {
     /// A chat row's Delete…, once its confirmation was answered.
     func deleteChat(_ id: String) { onAction(.deleteChat(id)) }
     func openTerminal() { onAction(.openTerminal) }
+    func searchThreads() { onAction(.searchThreads) }
+
+    /// What the search sheet lists: every session and every chat this Mac holds, a chat a session's
+    /// pane keeps included, each with its project's name.
+    var searchItems: [ThreadSearchItem] {
+        let state = self.state
+        let projects = Dictionary(state.projects.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        let sessions = state.sessions.map { session in
+            ThreadSearchItem(destination: .session(session.id), kind: .session, title: session.label,
+                             project: projects[session.projectId] ?? "", branch: session.branch,
+                             date: session.createdAt.flatMap(backendTimestamp),
+                             pinned: state.pinnedIDs.contains(session.id))
+        }
+        let chats = state.chats.filter { !$0.subagent }.map { chat in
+            ThreadSearchItem(destination: .chat(chat.id), kind: .chat, title: chat.label,
+                             project: projects[chat.projectId] ?? "",
+                             date: (chat.updatedAt ?? chat.createdAt).flatMap(backendTimestamp))
+        }
+        return sessions + chats
+    }
 }

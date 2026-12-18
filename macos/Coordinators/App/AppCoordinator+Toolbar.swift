@@ -14,7 +14,13 @@ extension AppCoordinator {
                 model?.newSession()
             }
             newTask.enabled = model.canCreateSession
-            toolbar.sidebar = [newTask]
+            // Search before it, in one capsule, as Raycast Agents' Search Threads and New Thread are.
+            let search = WindowToolbarItem.button("search-threads", label: String(localized: "Search"), symbol: "magnifyingglass",
+                                                   help: String(localized: "Search Sessions and Chats"), priority: .high) { [weak model] _ in
+                model?.searchThreads()
+            }
+            newTask.joinsPrevious = true
+            toolbar.sidebar = [search, newTask]
         }
         return toolbar
     }

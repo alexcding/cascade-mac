@@ -97,6 +97,7 @@ extension AppCoordinator {
         case .focusSession(let id): rootRuntime?.focusSession(id)
         case .newTask(let id): rootRuntime?.newTask(in: id)
         case .newChat: rootRuntime?.newChat()
+        case .searchThreads: if let rootModel { presentSearch(rootModel.searchItems) }
         case .newRemoteTask(let key, let task): rootRuntime?.newRemoteTask(key, task)
         case .renameChat(let id, let name): rootRuntime?.renameChat(id, to: name)
         case .deleteChat(let id): rootRuntime?.deleteChat(id)

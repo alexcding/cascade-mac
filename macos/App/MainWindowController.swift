@@ -6,6 +6,7 @@ import AppKit
 /// until Quit. Its frame persists across launches.
 @MainActor final class MainWindowController: NSWindowController, NSWindowDelegate {
     private let toolbarController: MainToolbarController
+    private let searchPanel: ThreadSearchPanelController
     private static let frameName = "CascadeNativeMain"
 
     init(model: AppViewModel) {
@@ -23,7 +24,9 @@ import AppKit
         window.contentViewController = MainSplitViewController(model: model)
         toolbarController.window = window
         window.contentMinSize = NSSize(width: 760, height: 480)
+        searchPanel = ThreadSearchPanelController(coordinator: coordinator)
         super.init(window: window)
+        searchPanel.parent = window
         window.delegate = self
         Self.restoreFrame(of: window)
     }
