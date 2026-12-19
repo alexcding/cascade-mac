@@ -231,19 +231,18 @@ func anOpenedPaneTabOpensOutAndTheOthersMakeRoom(at index: Int) async throws {
     expectEqualShares(recording.after, label: label)
 }
 
-/// Past 120 points a tab, the track's tabs keep 120 and the row scrolls, to the selected tab.
+/// Past 120 points a tab, the track's others go to their icons, all in view; it never scrolls.
 @MainActor @Test(.timeLimit(.minutes(1)))
-func aFullTrackScrollsToItsSelectedTab() async throws {
+func aFullTrackShowsTheOthersAsIconsAndNeverScrolls() async throws {
     let names = ["A", "B", "C", "D", "E", "F", "G", "H", "I"]
     let recording = try await record(active: "H", ids: names) { $0.active = "I" }
     let label = "nine tabs"
-    // Nine at 120 and 2 apart are 1096 points, wider than the track: the last ones are out of view.
-    #expect(!recording.before.isEmpty && recording.before.last?.name != "I", "\(label): \(describe(recording.before))")
-    // Away from the faded ends, each tab is 120 wide.
-    let middle = recording.after.filter { $0.start > 30 && $0.end < 970 }
-    #expect(!middle.isEmpty && middle.allSatisfy { abs($0.width - 120) <= 2 }, "\(label): \(describe(recording.after))")
-    // The selected tab, the last, is scrolled into view.
-    #expect(recording.after.last?.name == "I", "\(label): \(describe(recording.after))")
+    // Nine at 120 and 2 apart are wider than the track: all of them stay in view, in order, the
+    // selected one titled and the others their icons alone.
+    #expect(recording.after.map(\.name) == names, "\(label): \(describe(recording.after))")
+    let others = recording.after.filter { $0.name != "I" }
+    #expect(others.allSatisfy { abs($0.width - Int(CompactTabMetrics.iconTabWidth)) <= 2 }, "\(label): \(describe(recording.after))")
+    #expect((recording.after.last?.width ?? 0) >= Int(CompactTabMetrics.minTrackTitledTabWidth), "\(label): \(describe(recording.after))")
 }
 
 /// The pane's strip as Raycast Agents draws its side panel's: a grey track, capsule tabs sharing it,

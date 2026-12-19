@@ -144,8 +144,8 @@ struct SidebarEntry: Equatable {
     /// opens Archived, last of all, closed until opened (`order.showsArchived`).
     ///
     /// The chats close this Mac's part under a Chats heading, every one of them, a project's or not,
-    /// newest first (as `chats` comes), each by its title alone. The heading is always there, with
-    /// no chat too; its "+" starts one, as does New Task or a project's New Chat.
+    /// newest first (as `chats` comes), each by its title alone. The heading is there only once
+    /// there is a chat; its "+" starts another, as does New Task or a project's New Chat.
     ///
     /// Each paired Mac follows in a section of its own, headed by its name and whether it answers:
     /// its sessions, which run there and are listed only, then its chats, which open read-only.
@@ -213,9 +213,12 @@ struct SidebarEntry: Equatable {
             result.append(label("label:sessions", String(localized: "Sessions")))
             if open("label:sessions") { result += orphans.map { row($0) } }
         }
-        // Chats is always there, empty or not, before the paired Macs and Archived.
-        result.append(label(chatsID, String(localized: "Chats")))
-        if open(chatsID) { result += chats.map(chatRow) }
+        // Chats, before the paired Macs and Archived, only once there is a chat: with none it has
+        // nothing to list, and New Task starts one.
+        if !chats.isEmpty {
+            result.append(label(chatsID, String(localized: "Chats")))
+            if open(chatsID) { result += chats.map(chatRow) }
+        }
         for section in remote {
             var rows = remoteSection(section)
             if var heading = rows.first {

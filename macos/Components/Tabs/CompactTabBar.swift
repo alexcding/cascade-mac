@@ -23,8 +23,6 @@ enum CompactTabMetrics {
     static let trackTitleInset: CGFloat = trackCloseInset + trackCloseSize + 2
     /// How far in from a track tab's leading edge a click is a click on Close.
     static let trackCloseHit: CGFloat = 32
-    /// How far in a scrolling track's ends fade its tabs.
-    static let trackFade: CGFloat = 24
     /// Safari's compact bar: a 36pt field inside a 40pt pill, 15pt text.
     static let pillHeight: CGFloat = 40
     static let tabHeight: CGFloat = 36
@@ -441,25 +439,17 @@ struct CompactTabPill<ID: Hashable, Tab: View>: View {
         }
     }
 
-    /// A track's tab's share of the row once all its tabs are open: the row less its gaps, over them.
-    private var trackShare: CGFloat? {
-        guard style == .track, !allIDs.isEmpty, available > 0 else { return nil }
-        return (available - CompactTabMetrics.tabSpacing * CGFloat(allIDs.count - 1)) / CGFloat(allIDs.count)
+    /// A track's tab's share of the row once its tabs are open: the row less its gaps, over the tabs
+    /// the layout draws, which leaves out any that do not fit.
+    private func trackShare(_ count: Int) -> CGFloat? {
+        guard style == .track, count > 0, available > 0 else { return nil }
+        return (available - CompactTabMetrics.tabSpacing * CGFloat(count - 1)) / CGFloat(count)
     }
 
     /// A tab opening among the same tabs, before `fold` has recorded it too.
     private func opening(_ id: ID) -> Bool {
         guard style == .track, seenScope == scope else { return false }
         return arriving.contains(id) || (edits != seenEdits && !seen.contains(id) && allIDs.contains(id))
-    }
-
-    /// A track's tabs: each an equal share of the row, down to `minTrackTitledTabWidth`; past that
-    /// they keep it and the row scrolls. Nil when they fit.
-    private func trackScrollWidth(_ count: Int) -> CGFloat? {
-        guard style == .track, count > 0, available > 0 else { return nil }
-        let spacing = CompactTabMetrics.tabSpacing * CGFloat(count - 1)
-        let share = (available - spacing) / CGFloat(count)
-        return share < CompactTabMetrics.minTrackTitledTabWidth ? CompactTabMetrics.minTrackTitledTabWidth : nil
     }
 
     /// A drag in progress: the tab, where the pointer was when it took hold, how far the tab's slot
@@ -474,36 +464,25 @@ struct CompactTabPill<ID: Hashable, Tab: View>: View {
     }
 
     var body: some View {
-        // A track never drops a tab or draws one as its icon: past its least width it scrolls.
-        let layout = style == .track ? CompactTabLayout(ids: allIDs, activeID: activeID, available: 0)
-            : CompactTabLayout(ids: allIDs, activeID: activeID, available: available)
+        // A track's tabs share its row down to `minTrackTitledTabWidth`; past it the others go to
+        // their icons, as the pill's do. It never scrolls: a scroll view there swapped in at that
+        // width, bounced the selected tab's glass, kept an offset when widened and drew a scroll bar.
+        let layout = CompactTabLayout(ids: allIDs, activeID: activeID, available: available,
+                                      minTitled: style == .track ? CompactTabMetrics.minTrackTitledTabWidth
+                                          : CompactTabMetrics.minTitledTabWidth)
         let ids = drawn(layout.visible)
         if ids.isEmpty, style != .track {
             // Momentarily empty while the blank tab is created; holds the row's shape.
             BackdropFill(color: Theme.surfaceHover, shape: Capsule())
                 .pixelOutline(Capsule())
                 .frame(maxWidth: maxTabWidth).frame(height: CompactTabMetrics.pillHeight)
-        } else if let width = trackScrollWidth(ids.count) {
-            ScrollViewReader { scroller in
-                ScrollView(.horizontal) { row(ids, layout: layout, width: width) }
-                    .scrollIndicators(.never)
-                    .mask(EdgeFade())
-                    .onChange(of: activeID, initial: true) { _, active in
-                        guard let active else { return }
-                        // The selected tab is always in view, as a new one is.
-                        withAnimation(.snappy(duration: 0.2)) { scroller.scrollTo(active) }
-                    }
-            }
-            .frame(width: available)
-            .modifier(PillShape(style: style))
-            .onChange(of: allIDs, initial: true) { _, _ in fold(layout.visible) }
         } else {
-            row(ids, layout: layout, width: nil).modifier(PillShape(style: style))
+            row(ids, layout: layout).modifier(PillShape(style: style))
                 .onChange(of: allIDs, initial: true) { _, _ in fold(layout.visible) }
         }
     }
 
-    private func row(_ ids: [ID], layout: CompactTabLayout<ID>, width: CGFloat?) -> some View {
+    private func row(_ ids: [ID], layout: CompactTabLayout<ID>) -> some View {
         HStack(spacing: CompactTabMetrics.tabSpacing) {
             ForEach(ids, id: \.self) { id in
                 let iconOnly = layout.iconOnly && id != activeID
@@ -514,7 +493,7 @@ struct CompactTabPill<ID: Hashable, Tab: View>: View {
                     .frame(maxWidth: iconOnly ? CompactTabMetrics.iconTabWidth : maxTabWidth)
                     // A closing tab keeps the width it had, so its title is cut as its slot
                     // narrows rather than squeezed into an ellipsis.
-                    .frame(width: gone ? departing(id)?.width ?? width : opening(id) ? width ?? trackShare : width)
+                    .frame(width: gone ? departing(id)?.width : opening(id) && !iconOnly ? trackShare(layout.visible.count) : nil)
                     // Behind its own tab, inside the transition, so a tab that slides in or out
                     // carries its capsule with it. One capsule gliding between slots arrives
                     // after the tab does, and the field's text shows outside it on the way.
@@ -549,21 +528,8 @@ struct CompactTabPill<ID: Hashable, Tab: View>: View {
                     .id(id)
             }
         }
-        .padding(.horizontal, width == nil ? 0 : CompactTabMetrics.trackFade)
         .coordinateSpace(.named(pillSpace))
         .onChange(of: ids) { _, ids in frames = frames.filter { ids.contains($0.key) } }
-    }
-}
-
-/// A scrolling track's ends fade its tabs out, as Raycast's do, so a cut tab reads as more beyond.
-private struct EdgeFade: View {
-    var body: some View {
-        let fade = CompactTabMetrics.trackFade
-        HStack(spacing: 0) {
-            LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing).frame(width: fade)
-            Rectangle()
-            LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing).frame(width: fade)
-        }
     }
 }
 
@@ -1106,18 +1072,6 @@ private struct SuggestionGlass: ViewModifier {
 /// glass (`outlined`) they sit on the pane's own colour with a one-pixel outline.
 extension View {
     func barGlass(iconOnly: Bool = true) -> some View { modifier(BarGlass(iconOnly: iconOnly)) }
-    /// A round button's label beside the pane's strip: as tall as the track, all of it clickable.
-    func paneRoundLabel() -> some View {
-        frame(width: CompactTabMetrics.trackHeight, height: CompactTabMetrics.trackHeight).contentShape(Circle())
-    }
-    /// The round button's glass beside the pane's strip, each its own, as the toolbar's are.
-    func paneRoundGlass() -> some View { modifier(PaneRoundGlass()) }
-}
-
-private struct PaneRoundGlass: ViewModifier {
-    func body(content: Content) -> some View {
-        content.glassEffect(.regular.interactive(), in: Circle())
-    }
 }
 
 private struct BarGlass: ViewModifier {

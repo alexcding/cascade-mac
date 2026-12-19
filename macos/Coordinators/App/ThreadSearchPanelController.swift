@@ -10,7 +10,11 @@ import SwiftUI
     private let coordinator: AppCoordinator
     private var panel: ThreadSearchPanelWindow?
     private var shown: ThreadSearchViewModel?
-    private static let topInset: CGFloat = 72
+    private static let topInset: CGFloat = 104
+    /// The highest the card's top goes in a short window: just under the toolbar.
+    private static let toolbarHeight: CGFloat = 56
+    /// The room kept under the card when the window is short.
+    private static let bottomMargin: CGFloat = 12
 
     init(coordinator: AppCoordinator) {
         self.coordinator = coordinator
@@ -52,13 +56,16 @@ import SwiftUI
     }
 
     /// The card centred over the window, its top a little under the toolbar; the panel is larger
-    /// by the room for the card's shadow.
+    /// by the room for the card's shadow. In a window too short for the card at that height it
+    /// rises, never above the toolbar; in one shorter still, its bottom runs past the window's.
     private func place() {
         guard let panel, let parent else { return }
         let size = panel.frame.size
         let frame = parent.frame
+        let card = size.height - 2 * ThreadSearchPanel.shadowInset
+        let inset = min(Self.topInset, max(Self.toolbarHeight, frame.height - card - Self.bottomMargin))
         panel.setFrameTopLeftPoint(NSPoint(x: (frame.midX - size.width / 2).rounded(),
-                                           y: frame.maxY - Self.topInset + ThreadSearchPanel.shadowInset))
+                                           y: frame.maxY - inset + ThreadSearchPanel.shadowInset))
     }
 
     private func close() {

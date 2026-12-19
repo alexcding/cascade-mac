@@ -122,8 +122,8 @@ menu also offers. Nothing in the sidebar is selected while a project's Settings
 page is open.
 
 Pinned, Projects, Sessions, Chats and each paired Mac's section fold from their heading,
-and stay folded across launches (`SidebarOrder.hiddenSections`). Chats is always listed,
-above Archived. Under the pointer, the Projects and Chats headings show a "+" for New
+and stay folded across launches (`SidebarOrder.hiddenSections`). Chats is listed once there is
+a chat, above Archived. Under the pointer, the Projects and Chats headings show a "+" for New
 Project and New Chat. A row selected in a folded section, such as a session just made,
 opens its section once; folding a section keeps its sessions on **⌘1**–**⌘9**.
 

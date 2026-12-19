@@ -136,19 +136,19 @@ import SwiftUI
 
     /// The sidebar's section, then the screen's — its leading items, a flexible space, its middle
     /// items and another flexible space, its trailing items — then the pane's. Two glass items side
-    /// by side get a space between them, or AppKit would draw them in one capsule; anything else
-    /// sits at the toolbar's own spacing. A fill item takes its section's slack itself.
+    /// by side get a space between them, or AppKit would draw them in one capsule, unless the second
+    /// `joinsPrevious`; the sidebar's toggle and its first leading item (Search) always share one.
+    /// Anything else sits at the toolbar's own spacing. A fill item takes its section's slack itself.
     private static func identifiers(for toolbar: WindowToolbar) -> [NSToolbarItem.Identifier] {
         func run(_ items: [WindowToolbarItem]) -> [NSToolbarItem.Identifier] {
             items.enumerated().flatMap { index, item in
                 (index > 0 && item.glass && items[index - 1].glass && !item.joinsPrevious ? [.space] : []) + [NSToolbarItem.Identifier(item.id)]
             }
         }
-        // The sidebar's section holds its toggle after the traffic lights, its leading items after
-        // the toggle in a capsule of their own, and its other items at its trailing edge, against the
-        // divider, the same over every screen.
-        var identifiers: [NSToolbarItem.Identifier] = [.sidebarToggle]
-        if !toolbar.sidebarLeading.isEmpty { identifiers += [.space] + run(toolbar.sidebarLeading) }
+        // The sidebar's section holds its toggle after the traffic lights, its leading items beside the
+        // toggle in the one capsule (two bordered items side by side share one), and its other items
+        // at its trailing edge, against the divider, the same over every screen.
+        var identifiers: [NSToolbarItem.Identifier] = [.sidebarToggle] + run(toolbar.sidebarLeading)
         identifiers += [.flexibleSpace] + run(toolbar.sidebar) + [.sidebarTrackingSeparator]
         identifiers += run(toolbar.leading)
         // Beside a bar that fills there is no slack to centre the middle in.

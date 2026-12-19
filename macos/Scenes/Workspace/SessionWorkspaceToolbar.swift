@@ -3,8 +3,8 @@ import SwiftUI
 /// The toolbar of a workspace, a session's or the scratch terminal's: the IDE icon and title, or
 /// Run with the run destination and the build title, flat at the leading edge; Terminal / Chat at the trailing edge, and
 /// nothing in the middle: the agent shows its model and context itself. Beside a terminal the
-/// pane's own section is New Tab and the pane's toggle in one capsule, at the window's edge; the pane
-/// draws its tabs itself, with Maximize Panel before them, under the toolbar (`SessionWorkspacePane`). Maximized, the screen's
+/// pane's own section is New Tab, Maximize Panel and the pane's toggle in one capsule, at the window's
+/// edge; the pane draws its tabs itself, under the toolbar (`SessionWorkspacePane`). Maximized, the screen's
 /// items go with its folded column.
 @MainActor struct SessionWorkspaceToolbar {
     let context: WorkspaceContext
@@ -18,8 +18,8 @@ import SwiftUI
         }
         if model.showsTerminal {
             // The pane draws its tabs in its own title-bar zone (`SessionWorkspacePane`), so the
-            // toolbar's items keep pace with the divider as it slides; Maximize Panel is the pane's
-            // own, before its strip. New Tab and the pane's toggle share one capsule at the window's edge.
+            // toolbar's items keep pace with the divider as it slides. New Tab, Maximize Panel and the
+            // pane's toggle share one capsule at the window's edge.
             let shown = model.showsInspector
             var toggle = WindowToolbarItem.button(
                 "pane-visibility", label: shown ? String(localized: "Hide Context Pane") : String(localized: "Show Context Pane"),
@@ -38,8 +38,16 @@ import SwiftUI
                         if choices.isEmpty || !ToolbarMenu.drop(choices, from: item) { model.newTab() }
                     }
                 newTab.enabled = model.canOpenTab
+                // Folds the screen's column so the pane takes its room, and gives it back.
+                let maximized = model.paneMaximized
+                let title = maximized ? String(localized: "Restore Panel Size") : String(localized: "Maximize Panel")
+                var maximize = WindowToolbarItem.button(
+                    "pane-maximize", label: title,
+                    symbol: maximized ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                    help: title) { _ in model.toggleMaximizedPane() }
+                maximize.joinsPrevious = true
                 toggle.joinsPrevious = true
-                toolbar.pane = [newTab, toggle]
+                toolbar.pane = [newTab, maximize, toggle]
             } else {
                 toolbar.pane = [toggle]
             }

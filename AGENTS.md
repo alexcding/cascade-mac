@@ -662,7 +662,7 @@ user collapses from the divider is told back to the workspace.
 - **The toolbar is described, not declared.** Screens do not use SwiftUI `.toolbar` in the
   main window. Each destination returns a `WindowToolbar` (`Destination.windowToolbar`,
   `SessionWorkspaceToolbar`) of items built from its models — leading, centre, trailing, and
-  the pane's section; the sidebar's section is its toggle after the traffic lights, Search beside it (`WindowToolbar.sidebarLeading`) and, alone at its trailing edge against the divider, New Task's compose button (`WindowToolbar.sidebar`); the toggle alone while the sidebar is collapsed, on every screen. Short of room, Search goes to the toolbar's overflow before New Task. Search floats a glass panel over the window (`ThreadSearchPanel`, a child `NSPanel` kept by `ThreadSearchPanelController` while the coordinator holds its model; it closes when it loses the keyboard) of every session and chat, with All, Sessions and Chats chips, as Raycast Agents' Search Threads lists them: pinned first, then by date, or one ranked list of what matches the words typed; picking one goes to it as its sidebar row does — and `MainToolbarController` draws it as `NSToolbarItem`s hosting the
+  the pane's section; the sidebar's section is its toggle after the traffic lights, Search in one capsule with it (`WindowToolbar.sidebarLeading`) and, alone at its trailing edge against the divider, New Task's compose button (`WindowToolbar.sidebar`); the toggle alone while the sidebar is collapsed, on every screen. Short of room, Search goes to the toolbar's overflow before New Task. Search floats a glass panel over the window (`ThreadSearchPanel`, a child `NSPanel` kept by `ThreadSearchPanelController` while the coordinator holds its model; it closes when it loses the keyboard) of every session and chat, with All, Sessions and Chats chips, as Raycast Agents' Search Threads lists them: pinned first, then by date, or one ranked list of what matches the words typed; picking one goes to it as its sidebar row does — and `MainToolbarController` draws it as `NSToolbarItem`s hosting the
   SwiftUI content, split by the sidebar and inspector tracking separators. It reads the
   description under observation, so what it reads redraws the toolbar.
 - **The pane draws its own bar, under the toolbar.** The pane column runs the window's full height,
@@ -687,14 +687,14 @@ user collapses from the divider is told back to the workspace.
   edge, which the strip keeps clear of (`SessionWorkspacePane.toggleInset`); New Tab is there only
   while the pane is open, and drops the same list as a native menu (`ToolbarMenu`). The toggle is our
   own button, since the system's inspector toggle never shares a capsule; it shows and hides the pane
-  through the workspace, which the column follows. Maximize Panel is a round glass button of the
-  strip's own, before its tabs (`PaneMaximizeButton`). Maximized, the screen's column is folded and its
+  through the workspace, which the column follows. Maximize Panel is in that capsule too, after
+  New Tab. Maximized, the screen's column is folded and its
   toolbar items go with it.
   Every tab is in the one strip and the one order (`WorkspaceContext.tabs`): web pages, open
   files, and the tools (`WorkspaceTool`) — Diff, the Simulator, Files (which browses the worktree
   as a tree), Live Monitor (the agent drawn live, `LivePanelView`), Terminal (a shell of its own in the
   worktree) and Chat (a headless chat of its own in the session's worktree, `PaneChatView`; see "Chat sessions"). The active tab decides what
-  the pane shows; closing the selected tab selects the strip's last, as Raycast Agents' panel does. The strip is that panel's track: tabs share its width equally; a tab opens out from its leading edge and folds back into it on close, the others moving with its edge, scroll past 120 points each, and the toolbar's "+" lists what can be opened (a tool already open is selected). Diff's tab goes through the app, which loads the changes first, and over it
+  the pane shows; closing the selected tab selects the strip's last, as Raycast Agents' panel does. The strip is that panel's track: tabs share its width equally; a tab opens out from its leading edge and folds back into it on close, the others moving with its edge; past 120 points each the others go to their icons, never scrolling; and the toolbar's "+" lists what can be opened (a tool already open is selected). Diff's tab goes through the app, which loads the changes first, and over it
   the pane's next row is its review controls (`ReviewBar`: Changes/History, Commit and Push, the
   changed files' toggle); over a web page that row is its navigation and address (`.address`),
   whose suggestions hang under it. The Simulator has no such row: Synara's panel draws its own header; a simulator Run, or an agent's
@@ -705,8 +705,8 @@ user collapses from the divider is told back to the workspace.
   Files explorer is a Files tab that stays
   open, and each file picked there opens in a tab of its own. Files, Terminal and Chat are the tools
   with as many tabs as are opened, as pages are (`WorkspaceToolTab`); the others have one each. Closing
-  the strip's last tab leaves a New Tab; closing a last New Tab shuts the pane. Maximize Panel, before
-  the strip's tabs, folds the screen's column so the pane takes it (`SessionWorkspaceViewModel.paneMaximized`). When a screen's items do change,
+  the strip's last tab leaves a New Tab; closing a last New Tab shuts the pane. Maximize Panel, after
+  the toolbar's "+", folds the screen's column so the pane takes it (`SessionWorkspaceViewModel.paneMaximized`). When a screen's items do change,
   `MainToolbarController` edits the toolbar in place, taking out and putting in only the items
   that changed, rather than making a new toolbar, which re-laid out every item and jolted the
   whole bar.

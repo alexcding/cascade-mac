@@ -11,11 +11,11 @@ struct SessionWorkspacePane: View {
     let context: WorkspaceContext
     let model: SessionWorkspaceViewModel
 
-    /// What the toolbar's pane section takes of the zone's trailing end — New Tab and the pane's
-    /// toggle — and a gap before it, so the track's end stays in sight. Neither item has a view to
-    /// measure: the two end 6pt from the window's edge, the first's leading edge 90pt
-    /// in (measured from a capture of the window, with Maximize where New Tab is).
-    private static let toggleInset: CGFloat = 90 + 8
+    /// What the toolbar's pane section takes of the zone's trailing end — New Tab, Maximize Panel
+    /// and the pane's toggle — and a gap before it, so the track's end stays in sight. No item has a
+    /// view to measure: the three end 6pt from the window's edge, the first's leading edge 122pt in
+    /// (measured from a capture of the window).
+    private static let toggleInset: CGFloat = 122 + 8
 
     var body: some View {
         GeometryReader { proxy in

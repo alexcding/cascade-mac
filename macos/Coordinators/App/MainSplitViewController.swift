@@ -155,6 +155,21 @@ import SwiftUI
         view.window?.titlebarAppearsTransparent = coordinator.shownDeckWorkspace?.model.showsTerminal == true
     }
 
+    /// The pane's divider stops where the screen's column reaches its minimum. Past that point AppKit
+    /// carries the drag on into the sidebar, shrinking it to its own minimum, and then collapses the
+    /// screen's column (it may collapse, for Maximize Panel), which `contentObservation` opens again:
+    /// dragged further, the columns jumped between the two. Measured in a spike of these columns:
+    /// without the stop the sidebar went 250 → 170 and stayed there; with it, untouched. The
+    /// controller has no implementation of its own to call; AppKit asks this during a drag.
+    override func splitView(_ splitView: NSSplitView, constrainSplitPosition proposed: CGFloat,
+                            ofSubviewAt index: Int) -> CGFloat {
+        guard index == 1, !contentItem.isCollapsed else { return proposed }
+        let sidebar = sidebarItem.viewController.view
+        let start = sidebarItem.isCollapsed ? 0
+            : sidebar.convert(sidebar.bounds, to: splitView).maxX + splitView.dividerThickness
+        return max(proposed, start + contentItem.minimumThickness)
+    }
+
     /// A collapse the column was not asked for came from the divider or a menu: the workspace hears
     /// of it, and its model then asks for the state the column is already in.
     private func paneCollapsedChanged(_ collapsed: Bool) {

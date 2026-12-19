@@ -7,7 +7,7 @@ import SwiftUI
 struct WindowToolbar {
     /// The sidebar's section at its trailing edge, against the divider, the same over every screen while the sidebar is open: New Task.
     var sidebar: [WindowToolbarItem] = []
-    /// The sidebar's section after its toggle, at the leading edge, while the sidebar is open: Search.
+    /// The sidebar's section after its toggle, in one capsule with it, while the sidebar is open: Search.
     var sidebarLeading: [WindowToolbarItem] = []
     /// The leading edge of the screen's section: its title, or what stands in for one.
     var leading: [WindowToolbarItem] = []

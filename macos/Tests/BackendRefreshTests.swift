@@ -122,10 +122,10 @@ private actor RefreshTransport: BackendTransport {
             print("First sidebar layout: \(path.path)")
         }
     }
-    // With nothing yet, Projects and Chats stand as headings alone.
-    #expect(initial.map(\.id) == ["overview", "automation", "label:projects", SidebarEntry.chatsID])
+    // With nothing yet, Projects stands as a heading alone; Chats waits for a chat.
+    #expect(initial.map(\.id) == ["overview", "automation", "label:projects"])
     #expect(model.root.entries == initial)
-    #expect(list.numberOfRows == 2 && rest.numberOfRows == 2)
+    #expect(list.numberOfRows == 2 && rest.numberOfRows == 1)
     #expect((list.item(atRow: 0) as? CocoaSidebar.Node)?.entry.id == "overview")
     #expect((rest.item(atRow: 0) as? CocoaSidebar.Node)?.entry.id == "label:projects")
 }
@@ -529,4 +529,28 @@ private actor RefreshTransport: BackendTransport {
     model.newTask(in: "missing")
     #expect(model.root.sidebarSelection == .newSession)
     await model.stop()
+}
+
+/// The pane's divider stops where the screen's column reaches its minimum. Past it AppKit pushed
+/// the drag on into the sidebar and then collapsed the screen's column, and the columns jumped
+/// between the two as the drag went on. AppKit asks the controller this during a drag.
+@MainActor @Test func thePanesDividerStopsAtTheScreensMinimumAndLeavesTheSidebar() async throws {
+    let suite = "split-stop-\(UUID().uuidString)"
+    let preferences = try #require(UserDefaults(suiteName: suite))
+    defer { preferences.removePersistentDomain(forName: suite) }
+    let model = refreshApp(RefreshRuntime(), preferences: preferences)
+    let window = MainWindowController(model: model)
+    window.window?.orderBack(nil)
+    defer { window.window?.orderOut(nil) }
+    let split = try #require(window.window?.contentViewController as? MainSplitViewController)
+    // The widths AppKit saved for the real window may have the sidebar shut: open it here.
+    split.splitViewItems[0].isCollapsed = false
+    split.view.layoutSubtreeIfNeeded()
+    let view = split.splitView, sidebar = split.splitViewItems[0].viewController.view
+    let screenStart = sidebar.convert(sidebar.bounds, to: view).maxX + view.dividerThickness
+    // Dragged far left, past the sidebar: held at the screen's minimum.
+    #expect(split.splitView(view, constrainSplitPosition: 40, ofSubviewAt: 1) == screenStart + MainWindowMetrics.contentMin)
+    // Anywhere the screen keeps its minimum, and the sidebar's own divider, as asked.
+    #expect(split.splitView(view, constrainSplitPosition: screenStart + 600, ofSubviewAt: 1) == screenStart + 600)
+    #expect(split.splitView(view, constrainSplitPosition: 200, ofSubviewAt: 0) == 200)
 }

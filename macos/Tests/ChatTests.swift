@@ -571,9 +571,9 @@ private actor CommandLog {
 
 @MainActor @Test func sidebarListsEveryChatUnderChatsNewestFirstByTitle() {
     let project = Project(id: "p", name: "Project", repo: "o/r", color: nil, workspace: "/tmp")
-    // No chat: the Chats heading stays, alone, and the project holds no chat rows.
+    // No chat: no Chats heading, and the project holds no chat rows.
     let none = SidebarEntry.make(projects: [project], sessions: [workspaceSessionForChats("s")])
-    #expect(none.last?.id == SidebarEntry.chatsID)
+    #expect(!none.map(\.id).contains(SidebarEntry.chatsID))
     #expect(none.first { $0.id == "project:p" }?.children.map(\.id) == ["session:s"])
 
     // The first chat brings the heading and its row.

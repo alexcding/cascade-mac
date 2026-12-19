@@ -14,9 +14,9 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
                     workspaceSession("orphan", created: "2026-01", project: "deleted"),
                     workspaceSession("pinned-orphan", created: "2026-03", pinned: true, project: "deleted")]
     let entries = SidebarEntry.make(projects: [sidebarProject], sessions: sessions)
-    // Sidebar order: Dashboard, Pinned, Projects (sessions nested), Sessions (orphans), then Chats, empty.
+    // Sidebar order: Dashboard, Pinned, Projects (sessions nested), Sessions (orphans); no chat, no Chats.
     #expect(entries.map(\.id) == ["overview", "automation", "label:pinned", "pin:new", "pin:pinned-orphan", "label:projects", "project:p1",
-                                   "label:sessions", "session:orphan", SidebarEntry.chatsID])
+                                   "label:sessions", "session:orphan"])
     let project = entries.first { $0.id == "project:p1" }
     #expect(project?.children.map(\.id) == ["session:old"])
     for session in sessions {
@@ -847,7 +847,7 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     let pinned = SidebarEntry.make(projects: projects, sessions: sessions, order: .init(pinnedProjects: ["p1"]))
     // Pinned sessions first, then pinned projects, until dragged; the project leaves Projects.
     #expect(pinned.map(\.id) == ["overview", "automation", "label:pinned", "pin:pa", "pin:p1",
-                                 "label:projects", "project:p2", SidebarEntry.chatsID])
+                                 "label:projects", "project:p2"])
     let folder = pinned.first { $0.id == "pin:p1" }
     #expect(folder?.destination == .project("p1") && folder?.role == .project)
     #expect(folder?.children.map(\.id) == ["session:a"])
@@ -1252,10 +1252,14 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
 }
 
 @MainActor @Test func projectsAndChatsOfferAddUnderThePointer() {
+    // With nothing yet, Projects stands alone with its "+"; Chats waits for a chat.
     let entries = SidebarEntry.make(projects: [], sessions: [])
-    // With nothing yet, both headings stand alone; each has its "+".
-    #expect(entries.map(\.id) == ["overview", "automation", SidebarEntry.projectsID, SidebarEntry.chatsID])
-    #expect(entries.filter(\.offersAdd).map(\.id) == [SidebarEntry.projectsID, SidebarEntry.chatsID])
+    #expect(entries.map(\.id) == ["overview", "automation", SidebarEntry.projectsID])
+    #expect(entries.filter(\.offersAdd).map(\.id) == [SidebarEntry.projectsID])
+    // A chat brings Chats, with its "+" too.
+    let chat = ChatThreadShell(id: "c1", projectId: ChatProject.standalone, title: "Chat", workingDirectory: "/tmp")
+    let withChat = SidebarEntry.make(projects: [], sessions: [], chats: [chat])
+    #expect(withChat.filter(\.offersAdd).map(\.id) == [SidebarEntry.projectsID, SidebarEntry.chatsID])
 }
 
 @MainActor @Test func aSelectionInAClosedArchivedProjectStillCountsAsListed() {
