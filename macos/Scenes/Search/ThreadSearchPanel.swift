@@ -10,6 +10,9 @@ struct ThreadSearchPanel: View {
 
     static let width: CGFloat = 500
     static let radius: CGFloat = 26
+    /// Room around the card for its shadow, which the card draws: a window's own shadow is taken
+    /// from what it shows when it opens, before the glass is drawn, and came out a rectangle.
+    static let shadowInset: CGFloat = 32
     private static let maxListHeight: CGFloat = 380
 
     var body: some View {
@@ -32,7 +35,18 @@ struct ThreadSearchPanel: View {
         }
         .frame(width: Self.width)
         .modifier(ThreadSearchGlass(radius: Self.radius))
+        // The card takes its own clicks, gaps included; the margin's close the panel.
+        .contentShape(RoundedRectangle(cornerRadius: Self.radius, style: .continuous))
+        .onTapGesture {}
+        .compositingGroup()
+        .shadow(color: .black.opacity(0.22), radius: 20, y: 10)
+        .padding(Self.shadowInset)
+        .background(Color.clear.contentShape(Rectangle()).onTapGesture(perform: model.cancel))
+        .defaultFocus($focused, true)
         .onAppear { focused = true }
+        // Asked again by the panel once it has the keyboard and has laid the field out: asked only
+        // as it appears, before its window is key, the field never took the cursor.
+        .onChange(of: model.focusRequests) { focused = true }
     }
 
     private var chips: some View {

@@ -850,6 +850,26 @@ public final class AppViewModel {
         focusSession(id)
     }
 
+    /// Search's pick of a session by what its agent said: its conversation is shown, in Chat. A screen
+    /// already made switches now; one not made yet opens in Chat.
+    func showSessionInChat(_ id: String) {
+        SessionWorkspaceViewModel.openInChat(sessionID: id)
+        // The session's screen may become the active one only after this navigation settles, and
+        // one already made reads the mode only when its terminal changes: it is switched once it
+        // is the one shown, for up to two seconds.
+        Task { @MainActor [weak self] in
+            for _ in 0..<40 {
+                guard let self, case .session(id) = selection else { return }
+                if let workspace = coordinator.activeWorkspaceModel, workspace.session?.id == id, workspace.canShowChat {
+                    workspace.setChatShown(true)
+                    workspace.focusAgent()
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+    }
+
     /// The keyboard goes to the shown session's agent — the terminal, or the chat's message field
     /// when it is in Chat — so typing goes straight to it. One reached with the sidebar's arrow keys
     /// is not focused, so the arrows keep moving through the sidebar.

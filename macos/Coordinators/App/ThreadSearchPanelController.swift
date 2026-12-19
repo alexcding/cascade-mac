@@ -8,7 +8,7 @@ import SwiftUI
 @MainActor final class ThreadSearchPanelController: NSObject, NSWindowDelegate {
     weak var parent: NSWindow?
     private let coordinator: AppCoordinator
-    private var panel: SearchPanel?
+    private var panel: ThreadSearchPanelWindow?
     private var shown: ThreadSearchViewModel?
     private static let topInset: CGFloat = 72
 
@@ -32,12 +32,13 @@ import SwiftUI
         guard let parent else { return }
         let host = NSHostingController(rootView: ThreadSearchPanel(model: model))
         host.sizingOptions = .preferredContentSize
-        let panel = SearchPanel(contentRect: .zero, styleMask: [.borderless, .fullSizeContentView],
+        let panel = ThreadSearchPanelWindow(contentRect: .zero, styleMask: [.borderless, .fullSizeContentView],
                                 backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = true
+        // The card draws its own shadow (`ThreadSearchPanel.shadowInset`).
+        panel.hasShadow = false
         panel.contentViewController = host
         host.view.wantsLayer = true
         host.view.layer?.backgroundColor = .clear
@@ -45,16 +46,19 @@ import SwiftUI
         self.panel = panel
         parent.addChildWindow(panel, ordered: .above)
         place()
-        panel.makeKey()
+        panel.makeKeyAndOrderFront(nil)
+        // The field takes the cursor once the panel is key and laid out.
+        DispatchQueue.main.async { [weak model] in model?.requestFocus() }
     }
 
-    /// Centred over the window, its top a little under the toolbar.
+    /// The card centred over the window, its top a little under the toolbar; the panel is larger
+    /// by the room for the card's shadow.
     private func place() {
         guard let panel, let parent else { return }
         let size = panel.frame.size
         let frame = parent.frame
         panel.setFrameTopLeftPoint(NSPoint(x: (frame.midX - size.width / 2).rounded(),
-                                           y: frame.maxY - Self.topInset))
+                                           y: frame.maxY - Self.topInset + ThreadSearchPanel.shadowInset))
     }
 
     private func close() {
@@ -77,7 +81,7 @@ import SwiftUI
 }
 
 /// A borderless panel that takes the keyboard, for the field.
-private final class SearchPanel: NSPanel {
+private final class ThreadSearchPanelWindow: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 }

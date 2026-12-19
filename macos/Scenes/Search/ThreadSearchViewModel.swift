@@ -30,7 +30,8 @@ struct ThreadSearchHit: Equatable, Sendable {
 /// conversations say the words (`contentSearch`), each with its words in context. Picking one goes
 /// to it.
 @MainActor @Observable final class ThreadSearchViewModel {
-    enum Action: Equatable { case open(SidebarDestination), cancel }
+    /// `inConversation`: picked by what its conversation said, so it opens on that, a session in Chat.
+    enum Action: Equatable { case open(SidebarDestination, inConversation: Bool), cancel }
     struct Section: Identifiable, Equatable {
         let id: String
         let title: String?
@@ -60,6 +61,12 @@ struct ThreadSearchHit: Equatable, Sendable {
     @ObservationIgnored private var snippets: [SidebarDestination: String] = [:]
     private let itemsByID: [SidebarDestination: ThreadSearchItem]
     private var snippetsQuery = ""
+    /// Bumped by whoever shows the panel once it can take the keyboard: the field takes the cursor.
+    private(set) var focusRequests = 0
+    func requestFocus() {
+        guard !retired else { return }
+        focusRequests += 1
+    }
     /// Whether the conversations are being searched for the query shown.
     private(set) var searchingContent = false
     private let contentSearch: ((String) async -> [ThreadSearchHit])?
@@ -119,7 +126,11 @@ struct ThreadSearchHit: Equatable, Sendable {
     }
     func open(_ destination: SidebarDestination) {
         guard !retired else { return }
-        onAction(.open(destination))
+        // Found by what its conversation said, not by its title: it opens on its conversation.
+        let typed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let inConversation = rows.first { $0.id == destination }.flatMap(snippet(for:)) != nil
+            && !Self.matches(items, typed).contains { $0.id == destination }
+        onAction(.open(destination, inConversation: inConversation))
     }
     func cancel() {
         guard !retired else { return }

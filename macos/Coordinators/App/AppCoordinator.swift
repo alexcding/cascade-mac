@@ -304,10 +304,13 @@ import Observation
             guard let self, let model, search === model else { return }
             model.retire()
             search = nil
-            if case .open(let destination) = action {
+            if case .open(let destination, let inConversation) = action {
                 discardQueuedDeepLink()
                 navigate(to: destination)
-                if case .session(let session) = destination { rootRuntime?.focusSession(session) }
+                if case .session(let session) = destination {
+                    if inConversation { rootRuntime?.showSessionInChat(session) }
+                    rootRuntime?.focusSession(session)
+                }
             }
         }
         search = model

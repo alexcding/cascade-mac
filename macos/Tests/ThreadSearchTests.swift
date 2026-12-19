@@ -59,7 +59,7 @@ private func item(_ id: String, _ title: String, project: String = "Cascade", da
     model.move(1)
     model.move(1)
     model.openHighlighted()
-    #expect(opened == [.open(.chat("b"))])
+    #expect(opened == [.open(.chat("b"), inConversation: false)])
     model.move(-5)
     #expect(model.highlighted == .session("a"))
     model.retire()
@@ -103,6 +103,14 @@ private func item(_ id: String, _ title: String, project: String = "Cascade", da
     #expect(model.rows.map(\.title) == ["Sync engine notes", "Release", "Fix login"])
     let login = try #require(model.rows.first { $0.title == "Fix login" })
     #expect(model.snippet(for: login) == "…the sync engine retries…")
+    // Picked by what its conversation said, it opens on that (a session in Chat).
+    var opened: [ThreadSearchViewModel.Action] = []
+    model.onAction = { opened.append($0) }
+    model.open(login.id)
+    #expect(opened == [.open(.session("b"), inConversation: true)])
+    // One its title matched opens as it was left, though its conversation matched too.
+    model.open(.session("a"))
+    #expect(opened.last == .open(.session("a"), inConversation: false))
     let notes = try #require(model.rows.first { $0.title == "Sync engine notes" })
     #expect(model.snippet(for: notes) == "a sync engine")
     model.query = "sync engine n"

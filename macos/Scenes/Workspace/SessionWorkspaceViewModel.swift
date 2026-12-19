@@ -688,6 +688,9 @@ extension WorkspaceServing {
     private static func chatModeKey(_ sessionID: String) -> String { "workspace.chatMode.\(sessionID)" }
     /// Whether the session opens in Chat, for whoever hands it the keyboard.
     static func opensInChat(sessionID: String) -> Bool { UserDefaults.standard.bool(forKey: chatModeKey(sessionID)) }
+    /// Leaves the session in Chat, for a screen not made yet: Search opening a session by what its
+    /// agent said.
+    static func openInChat(sessionID: String) { UserDefaults.standard.set(true, forKey: chatModeKey(sessionID)) }
 
     /// Called when the terminal appears, so a session left in Chat opens in Chat.
     func restoreChatMode() {

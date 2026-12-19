@@ -23,6 +23,8 @@ import Foundation
     func forkSession(_ id: String)
     func reattachSession(_ id: String)
     func focusSession(_ id: String)
+    /// Shows the session in Chat, its conversation, rather than its terminal.
+    func showSessionInChat(_ id: String)
     func newTask(in projectID: String)
     func newChat()
     /// New Task on a paired Mac's project folder (`remote-project:<peer>:<project>`).
@@ -47,6 +49,7 @@ extension RootCoordinating {
     func forkSession(_ id: String) {}
     func reattachSession(_ id: String) {}
     func focusSession(_ id: String) {}
+    func showSessionInChat(_ id: String) {}
     func newTask(in projectID: String) {}
     func newChat() {}
     func newRemoteTask(_ key: String, _ task: RemoteNewTask) {}
