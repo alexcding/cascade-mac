@@ -17,11 +17,9 @@ extension View {
 
 extension View {
     /// Icon-only toolbar buttons at the large control size, each glyph in the same square so every
-    /// button is the same size: round Liquid Glass on macOS 26 and later, the system's default
-    /// button look before that.
-    @ViewBuilder func glassIconButtons() -> some View {
-        let sized = labelStyle(SquareIconLabelStyle()).controlSize(.large)
-        if #available(macOS 26.0, *) { sized.buttonStyle(.glass).buttonBorderShape(.circle) } else { sized }
+    /// button is the same size, in round Liquid Glass.
+    func glassIconButtons() -> some View {
+        labelStyle(SquareIconLabelStyle()).controlSize(.large).buttonStyle(.glass).buttonBorderShape(.circle)
     }
 
     /// A plain text field in a tinted capsule with a hairline border, as tall as the large round

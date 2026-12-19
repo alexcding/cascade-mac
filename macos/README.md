@@ -7,8 +7,8 @@ All commands below run from the repository root unless stated otherwise.
 
 ## Build and run
 
-The app targets macOS 14+ on Apple Silicon. Building the current source requires
-Xcode 26+ for the macOS 26 SDK, on a Mac that supports that Xcode version. The Rust
+The app targets macOS 26+ on Apple Silicon. Building the current source requires
+Xcode 26+, on a Mac that supports that Xcode version. The Rust
 backend requires Rust 1.88+.
 
 ```bash

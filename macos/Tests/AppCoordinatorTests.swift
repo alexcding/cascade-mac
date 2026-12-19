@@ -94,6 +94,33 @@ import Testing
     #expect(context.pages.count == 1 && context.activeID == second.id)
 }
 
+// The last tab closed gives way to a New Tab in its place: swapped, not an edit the strip animates,
+// and the pane's own, which New Tab takes rather than opening a second.
+@MainActor @Test func closingTheLastTabSwapsANewTabInItsPlace() throws {
+    let context = WorkspaceContext(id: "tabs", sourceURL: "", title: "Tabs")
+    let runtime = WorkspaceCoordinatorFixture(), model = SessionWorkspaceViewModel(context: context, service: runtime)
+    let coordinator = AppCoordinator(factory: NativeCreationFlowFactory(chooseFolder: { nil }))
+    coordinator.bindWorkspace(model, context: context, runtime: runtime)
+    let only = try #require(context.open("https://example.test/only"))
+    let edits = context.tabEdits
+    model.closeTab(.page(only))
+    let blank = try #require(context.activePage)
+    #expect(context.tabs.count == 1 && blank.id != only.id && blank.controls.isBlank)
+    #expect(context.tabEdits == edits && context.fillerPageID == blank.id)
+}
+
+// Cmd-W goes the same way, and a tool swaps too.
+@MainActor @Test func closingTheLastToolByKeySwapsANewTabInItsPlace() throws {
+    let context = WorkspaceContext(id: "tools", sourceURL: "", title: "Tools")
+    context.openTool(.files)
+    #expect(context.tabs.count == 1)
+    let edits = context.tabEdits
+    context.closeByHand(try #require(context.tabs.first))
+    let blank = try #require(context.activePage)
+    #expect(context.tabs.count == 1 && context.tools.isEmpty && blank.controls.isBlank)
+    #expect(context.tabEdits == edits && context.fillerPageID == blank.id)
+}
+
 @MainActor @Test func workspaceTabMovesBeforeItsTargetOrToTheEndAndRespectsOwnership() throws {
     let context = WorkspaceContext(id: "tabs", sourceURL: "", title: "Tabs")
     let runtime = WorkspaceCoordinatorFixture(), model = SessionWorkspaceViewModel(context: context, service: runtime)

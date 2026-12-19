@@ -144,9 +144,12 @@ import SwiftUI
                 (index > 0 && item.glass && items[index - 1].glass && !item.joinsPrevious ? [.space] : []) + [NSToolbarItem.Identifier(item.id)]
             }
         }
-        // The sidebar's section holds its toggle after the traffic lights and its own items at its
-        // trailing edge, against the divider, the same over every screen.
-        var identifiers: [NSToolbarItem.Identifier] = [.sidebarToggle, .flexibleSpace] + run(toolbar.sidebar) + [.sidebarTrackingSeparator]
+        // The sidebar's section holds its toggle after the traffic lights, its leading items after
+        // the toggle in a capsule of their own, and its other items at its trailing edge, against the
+        // divider, the same over every screen.
+        var identifiers: [NSToolbarItem.Identifier] = [.sidebarToggle]
+        if !toolbar.sidebarLeading.isEmpty { identifiers += [.space] + run(toolbar.sidebarLeading) }
+        identifiers += [.flexibleSpace] + run(toolbar.sidebar) + [.sidebarTrackingSeparator]
         identifiers += run(toolbar.leading)
         // Beside a bar that fills there is no slack to centre the middle in.
         let balanced = !toolbar.center.isEmpty && !toolbar.leading.contains(where: \.fills)
@@ -168,7 +171,7 @@ import SwiftUI
     }
 
     private func allItems(_ toolbar: WindowToolbar) -> [WindowToolbarItem] {
-        toolbar.sidebar + toolbar.leading + toolbar.center + toolbar.trailing + (toolbar.pane ?? [])
+        toolbar.sidebarLeading + toolbar.sidebar + toolbar.leading + toolbar.center + toolbar.trailing + (toolbar.pane ?? [])
     }
 
     /// A picker whose choices are no longer the ones its group was made with; which are enabled

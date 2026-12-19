@@ -11,11 +11,10 @@ struct SessionWorkspacePane: View {
     let context: WorkspaceContext
     let model: SessionWorkspaceViewModel
 
-    /// What the toolbar's pane section takes of the zone's trailing end — Maximize Panel and the
-    /// system's pane toggle — and a gap before it, so the track's end and its "+" stay in sight.
-    /// Neither item has a view to measure: on macOS 26 the two capsules, 39pt each and 6pt apart,
-    /// end 6pt from the window's edge, which puts Maximize's leading edge 90pt in (measured from a
-    /// capture of the window).
+    /// What the toolbar's pane section takes of the zone's trailing end — New Tab and the pane's
+    /// toggle — and a gap before it, so the track's end stays in sight. Neither item has a view to
+    /// measure: the two end 6pt from the window's edge, the first's leading edge 90pt
+    /// in (measured from a capture of the window, with Maximize where New Tab is).
     private static let toggleInset: CGFloat = 90 + 8
 
     var body: some View {
@@ -23,8 +22,9 @@ struct SessionWorkspacePane: View {
             VStack(spacing: 0) {
                 BrowserCompactTabBar(context: context, model: model,
                                      placement: .titleBar(height: proxy.safeAreaInsets.top, trailingInset: Self.toggleInset), part: .tabs)
-                    // Over the rows under it: the "+"'s list hangs from the strip over the pane.
-                    .zIndex(1)
+                    // Over the rows under it: the "+"'s list hangs from the strip over the pane. Above
+                    // the address row too, which raises itself (1) over the page for its suggestions.
+                    .zIndex(2)
                 if model.showsChanges {
                     ReviewBar(context: context, diff: model.diff)
                     Divider()

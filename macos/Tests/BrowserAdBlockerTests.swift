@@ -91,7 +91,7 @@ private let installedApp = URL(fileURLWithPath: "/Applications/uBlock Origin Lit
     #expect(host.loads == 2)
 }
 
-@MainActor @Test func adBlockerUnsupportedOSNeverLoads() async throws {
+@MainActor @Test func adBlockerWithNoHostNeverLoads() async throws {
     let host = BrowserExtensionHostFixture()
     host.supported = false
     let blocker = BrowserAdBlocker(host: host, locate: { installedApp }, defaults: adBlockDefaults())

@@ -297,9 +297,10 @@ private struct TrackStripHost: View {
         let scale = CGFloat(bitmap.pixelsWide) / 560
         let y = bitmap.pixelsHigh / 2
         let background = bitmap.colorAt(x: 2, y: 2)!.usingColorSpace(.sRGB)!.brightnessComponent
-        let start = bitmap.colorAt(x: Int(16 * scale), y: y)!.usingColorSpace(.sRGB)!.brightnessComponent
+        // In the track's own edge, between the row's 12pt margin and the selected tab.
+        let start = bitmap.colorAt(x: Int((12 + CompactTabMetrics.trackInset / 2) * scale), y: y)!.usingColorSpace(.sRGB)!.brightnessComponent
         let end = bitmap.colorAt(x: Int(560 - 12 - 6) * Int(scale), y: y)!.usingColorSpace(.sRGB)!.brightnessComponent
-        #expect(abs(start - background) > 0.01, "dark=\(dark): the selected tab stands off the pane at the track's start")
+        #expect(abs(start - background) > 0.01, "dark=\(dark): the track starts at the row's start")
         #expect(abs(end - background) > 0.005, "dark=\(dark): the track reaches the row's end")
     }
 }

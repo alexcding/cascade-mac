@@ -1,10 +1,10 @@
-// swift-tools-version: 6.1
+// swift-tools-version: 6.2
 import Foundation
 import PackageDescription
 
 let package = Package(
     name: "GhosttySnapshotTests",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v26)],
     dependencies: [.package(name: "GhosttyKit", path:
         ProcessInfo.processInfo.environment["CASCADE_GHOSTTY_PACKAGE"] ?? "../.build/ghostty-native/package")],
     targets: [.testTarget(name: "GhosttySnapshotTests", dependencies: [

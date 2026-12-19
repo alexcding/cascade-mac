@@ -174,16 +174,11 @@ extension ThreadSearchViewModel.Scope {
     }
 }
 
-/// Liquid Glass on macOS 26, the card the panel floats as; a material card before it.
+/// Liquid Glass, the card the panel floats as.
 private struct ThreadSearchGlass: ViewModifier {
     let radius: CGFloat
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        if #available(macOS 26, *) {
-            content.clipShape(shape).glassEffect(.regular, in: shape)
-        } else {
-            content.background(.regularMaterial, in: shape).clipShape(shape)
-                .overlay(shape.strokeBorder(Theme.border, lineWidth: 0.5))
-        }
+        content.clipShape(shape).glassEffect(.regular, in: shape)
     }
 }

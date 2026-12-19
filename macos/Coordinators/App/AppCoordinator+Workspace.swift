@@ -64,7 +64,7 @@ extension AppCoordinator {
             context.openBlankPage()
         case .closeTab(let id):
             guard canPresent, let tab = context.tab(id) else { return }
-            context.close(tab)
+            context.closeByHand(tab)
         case .moveTab(let id, let target):
             guard canPresent else { return }
             context.moveTab(id, before: target)

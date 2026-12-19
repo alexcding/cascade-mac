@@ -22,7 +22,7 @@ import Observation
     var statusText: String {
         switch state {
         case .unknown: String(localized: "Checking for uBlock Origin Lite…")
-        case .unsupported: String(localized: "Ad blocking needs macOS 15.4 or later.")
+        case .unsupported: String(localized: "Ad blocking is not available.")
         case .notInstalled: String(localized: "Not installed. Install it from the App Store, then come back here.")
         case .available: String(localized: "Installed. Off.")
         case .loading: String(localized: "Loading…")

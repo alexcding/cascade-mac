@@ -69,8 +69,8 @@ If the UI needs fresher data, sync on its read or fix the sync. Do not make endp
 
 **Open `macos/Cascade.xcodeproj` and press ⌘R. That is the whole workflow.**
 
-The app targets macOS 14+ on Apple Silicon. Building the current source requires
-Xcode 26+ for its macOS 26 SDK APIs. The Rust backend requires Rust 1.88+.
+The app targets macOS 26+ on Apple Silicon. Building the current source requires
+Xcode 26+. The Rust backend requires Rust 1.88+.
 
 The shared scheme's build pre-action runs `macos/scripts/bootstrap.sh`, which is
 idempotent and does everything else: installs rustup into `~/.cargo` if missing,
@@ -430,7 +430,7 @@ benchmark it: `docs/voice/README.md`.
 The microphone button at the end of the sidebar's footer, beside Settings, switches voice control
 (`Services/Voice/VoiceControl.swift`, held by `AppViewModel.voice`; the choice is the
 `voiceControlEnabled` default, and one left on listens again at launch). While it is on the
-microphone is listened to all the time (macOS 26; earlier systems are told why not), and each
+microphone is listened to all the time, and each
 phrase's recording goes to GPT-6.3 Astra through the Codex CLI, signed in as the person uses it.
 
 - **It is kept apart, so upgrades merge cleanly.** Everything of voice control and `cascade-control` lives
@@ -662,7 +662,7 @@ user collapses from the divider is told back to the workspace.
 - **The toolbar is described, not declared.** Screens do not use SwiftUI `.toolbar` in the
   main window. Each destination returns a `WindowToolbar` (`Destination.windowToolbar`,
   `SessionWorkspaceToolbar`) of items built from its models — leading, centre, trailing, and
-  the pane's section; the sidebar's section is its toggle after the traffic lights and, at its trailing edge against the divider, Search and New Task's compose button in one capsule (the toggle alone while the sidebar is collapsed) (`WindowToolbar.sidebar`), on every screen. Search floats a glass panel over the window (`ThreadSearchPanel`, a child `NSPanel` kept by `ThreadSearchPanelController` while the coordinator holds its model; it closes when it loses the keyboard) of every session and chat, with All, Sessions and Chats chips, as Raycast Agents' Search Threads lists them: pinned first, then by date, or one ranked list of what matches the words typed; picking one goes to it as its sidebar row does — and `MainToolbarController` draws it as `NSToolbarItem`s hosting the
+  the pane's section; the sidebar's section is its toggle after the traffic lights, Search beside it (`WindowToolbar.sidebarLeading`) and, alone at its trailing edge against the divider, New Task's compose button (`WindowToolbar.sidebar`); the toggle alone while the sidebar is collapsed, on every screen. Short of room, Search goes to the toolbar's overflow before New Task. Search floats a glass panel over the window (`ThreadSearchPanel`, a child `NSPanel` kept by `ThreadSearchPanelController` while the coordinator holds its model; it closes when it loses the keyboard) of every session and chat, with All, Sessions and Chats chips, as Raycast Agents' Search Threads lists them: pinned first, then by date, or one ranked list of what matches the words typed; picking one goes to it as its sidebar row does — and `MainToolbarController` draws it as `NSToolbarItem`s hosting the
   SwiftUI content, split by the sidebar and inspector tracking separators. It reads the
   description under observation, so what it reads redraws the toolbar.
 - **The pane draws its own bar, under the toolbar.** The pane column runs the window's full height,
@@ -680,29 +680,33 @@ user collapses from the divider is told back to the workspace.
   in the composer in Chat; Compact and Clear are in the Product menu. Next Model (⌘D) and a preset's own key go
   through the app's key monitor ahead of the terminal; over the terminal they move a pick in the
   switcher at its foot (`AgentSwitchNoticeView`), which switches when the modifiers are let go, as
-  ⌘Tab does, and in Chat they switch at once. The presets are edited in Settings → Shortcuts. The pane section is Maximize Panel and the pane's own toggle (the `sidebar.right` symbol)
-  in one glass capsule (`WindowToolbarItem.joinsPrevious`), as Raycast Agents' are, at the window's
-  edge, which the strip keeps clear of (`SessionWorkspacePane.toggleInset`). The toggle is our own
-  button, since the system's inspector toggle never shares a capsule; it shows and hides the pane
-  through the workspace, which the column follows. Maximize is there only while the pane is open. Maximized, the screen's column is folded and its
+  ⌘Tab does, and in Chat they switch at once. The presets are edited in Settings → Shortcuts. The session toolbar's trailing item is the Terminal / Chat switch
+  (`WindowToolbarItem.agentMode`): the review bar's own switch (`SegmentedPicker`), icons only, its
+  chosen side Liquid Glass. The pane section is New Tab's "+" and the pane's own toggle (the
+  `sidebar.right` symbol) in one glass capsule (`WindowToolbarItem.joinsPrevious`), at the window's
+  edge, which the strip keeps clear of (`SessionWorkspacePane.toggleInset`); New Tab is there only
+  while the pane is open, and drops the same list as a native menu (`ToolbarMenu`). The toggle is our
+  own button, since the system's inspector toggle never shares a capsule; it shows and hides the pane
+  through the workspace, which the column follows. Maximize Panel is a round glass button of the
+  strip's own, before its tabs (`PaneMaximizeButton`). Maximized, the screen's column is folded and its
   toolbar items go with it.
   Every tab is in the one strip and the one order (`WorkspaceContext.tabs`): web pages, open
   files, and the tools (`WorkspaceTool`) — Diff, the Simulator, Files (which browses the worktree
   as a tree), Live Monitor (the agent drawn live, `LivePanelView`), Terminal (a shell of its own in the
   worktree) and Chat (a headless chat of its own in the session's worktree, `PaneChatView`; see "Chat sessions"). The active tab decides what
-  the pane shows; closing the selected tab selects the strip's last, as Raycast Agents' panel does. The strip is that panel's track: tabs share its width equally; a tab opens out from its leading edge and folds back into it on close, the others moving with its edge, scroll past 120 points each, and its "+" lists what can be opened (a tool already open is selected). Diff's tab goes through the app, which loads the changes first, and over it
+  the pane shows; closing the selected tab selects the strip's last, as Raycast Agents' panel does. The strip is that panel's track: tabs share its width equally; a tab opens out from its leading edge and folds back into it on close, the others moving with its edge, scroll past 120 points each, and the toolbar's "+" lists what can be opened (a tool already open is selected). Diff's tab goes through the app, which loads the changes first, and over it
   the pane's next row is its review controls (`ReviewBar`: Changes/History, Commit and Push, the
   changed files' toggle); over a web page that row is its navigation and address (`.address`),
   whose suggestions hang under it. The Simulator has no such row: Synara's panel draws its own header; a simulator Run, or an agent's
   `device-open-pane`, opens the Simulator's tab (see "The Simulator pane"). A blank page is a New Tab in the strip, as Raycast Agents' panel has: no address row, only
-  a centred list of what it can become (`BrowserStartPage`), the same list the strip's "+" drops down;
+  a centred list of what it can become (`BrowserStartPage`), the same list the toolbar's "+" drops down;
   a tool picked replaces it, and Web Page brings its address row. A pane with no tab opens a New Tab
   for itself, so the strip is never empty, and New Tab takes that one rather than opening a second. The
   Files explorer is a Files tab that stays
   open, and each file picked there opens in a tab of its own. Files, Terminal and Chat are the tools
   with as many tabs as are opened, as pages are (`WorkspaceToolTab`); the others have one each. Closing
-  the strip's last tab leaves a New Tab; closing a last New Tab shuts the pane. Maximize Panel, beside
-  the pane toggle, folds the screen's column so the pane takes it (`SessionWorkspaceViewModel.paneMaximized`). When a screen's items do change,
+  the strip's last tab leaves a New Tab; closing a last New Tab shuts the pane. Maximize Panel, before
+  the strip's tabs, folds the screen's column so the pane takes it (`SessionWorkspaceViewModel.paneMaximized`). When a screen's items do change,
   `MainToolbarController` edits the toolbar in place, taking out and putting in only the items
   that changed, rather than making a new toolbar, which re-laid out every item and jolted the
   whole bar.

@@ -923,7 +923,7 @@ public final class AppViewModel {
         case .stopBuild: if canPerform(.stopBuild), let model = coordinator.activeWorkspaceModel { Task { await model.stopBuild() } }
         case .openFile: if canPerform(.openFile), let context = viewer.active { performWorkspaceOperation(.openFile, in: context) }
         case .saveFile: if let document = viewer.active?.activeDocument { Task { await document.save() } }
-        case .closePage: if let context = viewer.active, let id = context.activeID, let tab = context.tab(id) { context.close(tab) }
+        case .closePage: if let context = viewer.active, let id = context.activeID, let tab = context.tab(id) { context.closeByHand(tab) }
         case .findPage:
             if let history = activeHistory { history.find() }
             else if let document = viewer.active?.activeDocument { document.find() }

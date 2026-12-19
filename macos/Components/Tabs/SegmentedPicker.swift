@@ -1,13 +1,15 @@
 import AppKit
 import SwiftUI
 
-/// A segmented switch with no glass: the options share one grey pill, and the chosen one is a
-/// `RaisedCapsule`, a shade lighter with an outline round it. As tall as the toolbar's own controls
+/// A segmented switch: the options share one grey pill, and the chosen one is the pane strip's
+/// selected tab (`TrackActiveTab`), in Liquid Glass. As tall as the toolbar's own controls
 /// (`Theme.Size.toolbarControl`), so it lines up with the toolbar's controls.
 struct SegmentedPicker<Option: Hashable & Identifiable>: View {
     let title: String
     let options: [Option]
     let label: (Option) -> String
+    /// Each option's symbol, drawn in place of its name; the name is then its tooltip.
+    var symbol: ((Option) -> String)? = nil
     @Binding var selection: Option
 
     var body: some View {
@@ -16,15 +18,23 @@ struct SegmentedPicker<Option: Hashable & Identifiable>: View {
                 let selected = option == selection
                 // The padded capsule is the label, so all of it takes the click.
                 Button { selection = option } label: {
-                    Text(label(option))
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(selected ? AnyShapeStyle(.primary) : AnyShapeStyle(Theme.textSecondary))
-                        .padding(.horizontal, 12)
-                        .frame(maxHeight: .infinity)
-                        .contentShape(Capsule())
+                    Group {
+                        // A symbol at the toolbar's own size and weight, as the native segmented
+                        // control drew it: each segment 43pt, as that control's were.
+                        if let symbol {
+                            Image(systemName: symbol(option)).font(.system(size: 16)).frame(width: 23)
+                        } else {
+                            Text(label(option)).font(.system(size: 13, weight: .medium))
+                        }
+                    }
+                    .foregroundStyle(selected ? AnyShapeStyle(.primary) : AnyShapeStyle(Theme.textSecondary))
+                    .padding(.horizontal, symbol == nil ? 12 : 10)
+                    .frame(maxHeight: .infinity)
+                    .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .background { if selected { RaisedCapsule() } }
+                .help(symbol == nil ? "" : label(option))
+                .background { if selected { TrackActiveTab() } }
             }
         }
         .modifier(SegmentPill())
@@ -127,16 +137,3 @@ private struct SegmentPill: ViewModifier {
     }
 }
 
-/// The chosen option inside a segment pill: a shade lighter than the pill with an outline round it
-/// and no shadow, as the selected tab's glass reads when flattened.
-struct RaisedCapsule: View {
-    /// White over the pill: most of it in light, a touch in dark, where the pill is already grey.
-    private static let lift = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            ? NSColor.white.withAlphaComponent(0.08) : NSColor.white.withAlphaComponent(0.7)
-    })
-
-    var body: some View {
-        Capsule().fill(Self.lift).pixelOutline(Capsule())
-    }
-}

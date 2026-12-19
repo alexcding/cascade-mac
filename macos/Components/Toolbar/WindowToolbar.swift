@@ -7,6 +7,8 @@ import SwiftUI
 struct WindowToolbar {
     /// The sidebar's section at its trailing edge, against the divider, the same over every screen while the sidebar is open: New Task.
     var sidebar: [WindowToolbarItem] = []
+    /// The sidebar's section after its toggle, at the leading edge, while the sidebar is open: Search.
+    var sidebarLeading: [WindowToolbarItem] = []
     /// The leading edge of the screen's section: its title, or what stands in for one.
     var leading: [WindowToolbarItem] = []
     /// The middle of the screen's section, centred in it however wide its leading and trailing
@@ -70,6 +72,16 @@ struct WindowToolbarItem: Identifiable {
         self.content = AnyView(content())
     }
 
+    /// Terminal / Chat: the same switch as the review bar's Changes / History, its chosen side glass.
+    static func agentMode(showsChat: Bool, select: @escaping (Bool) -> Void) -> Self {
+        Self("agent-mode", style: .plain) {
+            SegmentedPicker(title: String(localized: "Terminal / Chat"), options: AgentView.allCases, label: \.title, symbol: \.symbol,
+                            selection: Binding(get: { showsChat ? .chat : .terminal }, set: { select($0 == .chat) }))
+                // As far from the divider as the native control stood: 7.5pt, measured, to the item's 4.
+                .padding(.trailing, 3.5)
+        }
+    }
+
     /// A choice of one that collapses to a pop-up button when short of room. A different set of
     /// choices rebuilds the toolbar itself, so the id can stay the same.
     static func picker(_ id: String, label: String, choices: [Choice], selected: Int, toggles: Bool = false,
@@ -88,4 +100,12 @@ struct WindowToolbarItem: Identifiable {
     static func title(_ title: String, font: Font = .windowTitle) -> Self {
         Self("title", style: .plain, priority: .high) { PageTitle(title: title, font: font) }
     }
+}
+
+/// What a session's main column shows: its terminal, or its conversation as a chat.
+enum AgentView: Hashable, Identifiable, CaseIterable {
+    case terminal, chat
+    var id: Self { self }
+    var title: String { self == .terminal ? String(localized: "Terminal") : String(localized: "Chat") }
+    var symbol: String { self == .terminal ? "terminal" : "bubble.left.and.bubble.right" }
 }

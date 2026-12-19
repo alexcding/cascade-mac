@@ -547,7 +547,7 @@
 					"$(inherited)",
 					"$(PROJECT_DIR)/../crates/cascade-backend/target/release",
 				);
-				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lcascade_backend",
@@ -579,7 +579,7 @@
 					"$(inherited)",
 					"$(PROJECT_DIR)/../crates/cascade-backend/target/release",
 				);
-				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lcascade_backend",
@@ -610,7 +610,7 @@
 					"$(inherited)",
 					"$(PROJECT_DIR)/../crates/cascade-backend/target/release",
 				);
-				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lcascade_backend",
@@ -716,7 +716,7 @@
 					"$(inherited)",
 					"$(PROJECT_DIR)/../crates/cascade-backend/target/release",
 				);
-				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lcascade_backend",

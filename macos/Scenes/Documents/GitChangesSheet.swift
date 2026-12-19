@@ -98,10 +98,8 @@ struct GitChangesSheet: View {
 }
 
 private extension View {
-    /// Glass on macOS 26 and bordered before it, never tinted with the accent: the default action
-    /// is marked by its weight and ⌘↩ instead.
-    @ViewBuilder func commitStyle(prominent: Bool = false) -> some View {
-        let label = fontWeight(prominent ? .semibold : .regular)
-        if #available(macOS 26.0, *) { label.buttonStyle(.glass) } else { label.buttonStyle(.bordered) }
+    /// Glass, never tinted with the accent: the default action is marked by its weight and ⌘↩ instead.
+    func commitStyle(prominent: Bool = false) -> some View {
+        fontWeight(prominent ? .semibold : .regular).buttonStyle(.glass)
     }
 }

@@ -134,7 +134,7 @@ the agent hooks from **Settings → Integrations**.
 
 Download the latest `Cascade-X.Y.Z.dmg` from
 [Releases](https://github.com/alexcding/cascade-mac/releases/latest), open it, and drag
-Cascade to Applications. It needs an **Apple Silicon Mac** with **macOS 14 or later**.
+Cascade to Applications. It needs an **Apple Silicon Mac** with **macOS 26 or later**.
 The app is signed and notarized, and installs its own updates.
 
 ### Connect your tools
@@ -160,7 +160,7 @@ backups and restores.
 ## Build from source
 
 1. Use an **Apple Silicon Mac**. Building the current source needs **Xcode 26 or
-   later** for the macOS 26 SDK; the app itself runs on macOS 14 or later.
+   later** for the macOS 26 SDK; the app itself runs on macOS 26 or later.
 2. Clone the repository and open the Xcode project:
 
    ```bash

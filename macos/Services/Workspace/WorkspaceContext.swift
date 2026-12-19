@@ -435,6 +435,22 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
         pages.sort { tabOrder.firstIndex(of: $0.id)! < tabOrder.firstIndex(of: $1.id)! }
         changed()
     }
+    /// Closes a tab as its Close or Cmd-W does: the last one, a page or a tool, gives way to a New Tab
+    /// in its place, swapped rather than folded away and another opened out, and the pane's own, so
+    /// it does not take the keyboard. A file closes later, once it may, and goes as any tab does.
+    func closeByHand(_ tab: WorkspaceTab) {
+        let swaps = switch tab {
+        case .page(let page): !page.controls.isBlank
+        case .tool: true
+        case .file: false
+        }
+        guard tabs.count == 1, swaps else { close(tab); return }
+        inPlace {
+            let blank = openBlankPage()
+            close(tab)
+            fillerPageID = blank.id
+        }
+    }
     func close(_ tab: WorkspaceTab) {
         switch tab { case .page(let page): close(page)
         case .file(let file):

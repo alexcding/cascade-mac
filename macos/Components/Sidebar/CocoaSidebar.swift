@@ -325,8 +325,10 @@ struct CocoaSidebar: NSViewRepresentable {
             guard let entry = (item as? Node)?.entry else { return false }
             return entry.destination != nil && entry.projectID == nil
         }
-        /// Headings are the source list's own section headers, so they take its typography.
-        func outlineView(_ outlineView: NSOutlineView, isGroupItem item: Any) -> Bool { (item as? Node)?.entry.isHeading == true }
+        /// Headings are plain rows that draw themselves as section headers, not the source list's
+        /// group rows: it puts 12pt more above a group row unless it is the list's first, so Chats
+        /// stood further off the row above it than Pinned or Projects did from Automation.
+        func outlineView(_ outlineView: NSOutlineView, isGroupItem item: Any) -> Bool { false }
 
         // Drag to reorder, always among siblings: a project within Projects, a session within its
         // own project, a pinned session or project within Pinned. The pasteboard carries the row's placement id.

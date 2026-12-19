@@ -10,14 +10,17 @@ enum CompactTabMetrics {
     /// A web tab's cap, a fifth narrower: an address needs less room than a file's name and search.
     static let maxWebTabWidth: CGFloat = 320
     /// The pane's strip, in its title-bar zone, as Raycast Agents' side panel draws it: a 36pt
-    /// track, inset 4pt, holding 28pt capsule tabs that share its whole width, and its "+" after them.
+    /// track holding capsule tabs that share its whole width, and its "+" after them. Inset as the
+    /// review bar's segment pill is (`pillInset`), so the two rows' gaps match.
     static let maxStripTabWidth: CGFloat = .infinity
     static let trackHeight: CGFloat = 36
-    static let trackInset: CGFloat = 4
-    static let trackTabHeight: CGFloat = 28
-    /// A track tab's title stays centred clear of Close, which sits 4pt in from its leading edge.
-    static let trackTitleInset: CGFloat = 26
+    static let trackInset: CGFloat = pillInset
+    static let trackTabHeight: CGFloat = trackHeight - 2 * trackInset
     static let trackCloseSize: CGFloat = 20
+    /// Close sits as far in from a track tab's leading edge as from its top, a circle in its end.
+    static let trackCloseInset: CGFloat = (trackTabHeight - trackCloseSize) / 2
+    /// A track tab's title stays centred clear of Close.
+    static let trackTitleInset: CGFloat = trackCloseInset + trackCloseSize + 2
     /// How far in from a track tab's leading edge a click is a click on Close.
     static let trackCloseHit: CGFloat = 32
     /// How far in a scrolling track's ends fade its tabs.
@@ -114,6 +117,8 @@ struct CompactTabBar<Leading: View, Pill: View, Trailing: View, Suggestions: Vie
     var newTabItems: [CompactTabNewItem] = []
     /// False for the pane's address row, whose tabs are in the strip above with New Tab beside them.
     var showsNewTab = true
+    /// A track with no "+" of its own: the toolbar has it.
+    var newTabInToolbar = false
     var placement: CompactTabBarPlacement = .row
     @ViewBuilder let leading: Leading
     /// Given the width left between the leading control and the trailing actions.
@@ -151,12 +156,13 @@ struct CompactTabBar<Leading: View, Pill: View, Trailing: View, Suggestions: Vie
                 if isTrack {
                     // The tabs share what the track has inside, less "+" after them.
                     let inner = proxy.size.width - 2 * CompactTabMetrics.trackInset
-                    let button = showsNewTab ? CompactTabMetrics.trackTabHeight + CompactTabMetrics.tabSpacing : 0
+                    let inside = showsNewTab && !newTabInToolbar
+                    let button = inside ? CompactTabMetrics.trackTabHeight + CompactTabMetrics.tabSpacing : 0
                     HStack(spacing: CompactTabMetrics.tabSpacing) {
                         // The whole width even with no tab, so "+" always ends the track.
                         pill(max(0, inner - button)).frame(width: max(0, inner - button), alignment: .leading)
                         // Gone with the last tab, not faded out after it.
-                        if showsNewTab { TrackNewTabButton(title: newTabTitle, help: newTabHelp, items: newTabItems, action: newTab).transition(.identity) }
+                        if inside { TrackNewTabButton(title: newTabTitle, help: newTabHelp, items: newTabItems, action: newTab).transition(.identity) }
                     }
                     .padding(CompactTabMetrics.trackInset)
                     .frame(width: proxy.size.width, height: CompactTabMetrics.trackHeight, alignment: .leading)
@@ -194,7 +200,7 @@ struct CompactTabNewItem: Identifiable {
     let action: () -> Void
 }
 
-/// A track's "+": a 28pt circle at its end, grey under the pointer and while its list is open. It
+/// A track's "+": a circle as tall as a tab at its end, grey under the pointer and while its list is open. It
 /// opens Raycast Agents' dropdown (`DropdownMenu`): the list a new tab shows, hung under the "+" and
 /// lined up with its trailing edge, 204 points wide; with nothing listed it is New Tab itself.
 private struct TrackNewTabButton: View {
@@ -303,13 +309,13 @@ private nonisolated struct TabExpand: ViewModifier, Animatable {
                 // rather than cut square.
                 if fraction < 1, rounded {
                     UnevenRoundedRectangle(bottomTrailingRadius: Self.edge, topTrailingRadius: Self.edge, style: .continuous)
-                        .padding(.vertical, -4).padding(.leading, -4)
-                } else if fraction < 1 { Rectangle().padding(.vertical, -4).padding(.leading, -4) }
+                        .padding(.vertical, -CompactTabMetrics.trackInset).padding(.leading, -CompactTabMetrics.trackInset)
+                } else if fraction < 1 { Rectangle().padding(.vertical, -CompactTabMetrics.trackInset).padding(.leading, -CompactTabMetrics.trackInset) }
                 else { Rectangle().padding(-Self.unclipped) }
             }
     }
     /// The cut's trailing radius: a track tab's capsule end, reaching the mask's overhang.
-    static let edge = CompactTabMetrics.trackTabHeight / 2 + 4
+    static let edge = CompactTabMetrics.trackTabHeight / 2 + CompactTabMetrics.trackInset
     /// How far past a whole tab its mask reaches: further than a drag carries it.
     static let unclipped: CGFloat = 10_000
 
@@ -658,7 +664,7 @@ extension CompactTabPill {
                 // not turn into a drag that selects the tab it was meant to close.
                 // Asked only before the drag takes hold: once the tab moves, so does its frame.
                 if drag == nil, titled, let frame = frames[id] {
-                    // Close leads every tab: Safari's in its slot, a track's 4pt in.
+                    // Close leads every tab: Safari's in its slot, a track's `trackCloseInset` in.
                     let closeEnd = style == .track ? CompactTabMetrics.trackCloseHit
                         : CompactTabMetrics.tabPadding + CompactTabMetrics.closeSlotWidth
                     if value.startLocation.x - frame.minX < closeEnd { return }
@@ -798,7 +804,7 @@ struct CompactTabShell<Icon: View, Accessories: View>: View {
                 .foregroundStyle(hoveringClose ? .primary : Theme.textSecondary)
                 .frame(width: side, height: side)
                 .background(hoveringClose ? Theme.border : .clear, in: Circle())
-                .padding(.leading, CompactTabMetrics.trackInset)
+                .padding(.leading, CompactTabMetrics.trackCloseInset)
                 .frame(width: hit, height: CompactTabMetrics.trackTabHeight, alignment: .leading)
                 .contentShape(Rectangle())
         }
@@ -1068,23 +1074,16 @@ func compactHighlight(_ highlighted: Int?, moving delta: Int, count: Int) -> Int
     return next == -1 ? nil : next
 }
 
-/// The suggestion list's panel: Liquid Glass on macOS 26 in a glass bar, the window surface with a
+/// The suggestion list's panel: Liquid Glass in a glass bar, the window surface with a
 /// hairline otherwise.
 private extension View {
     func suggestionGlass() -> some View { modifier(SuggestionGlass()) }
 }
 
-/// The "+" menu's panel: Liquid Glass with wide corners where the system has it, else a window-coloured card.
+/// The "+" menu's panel: Liquid Glass with wide corners.
 private struct ChoiceMenuGlass: ViewModifier {
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
-        if #available(macOS 26.0, *) {
-            content.glassEffect(.regular, in: shape)
-        } else {
-            content.background(Color(nsColor: .windowBackgroundColor), in: shape)
-                .overlay(shape.strokeBorder(Theme.border, lineWidth: Theme.Size.hairline))
-                .shadow(color: .black.opacity(0.16), radius: 12, y: 4)
-        }
+        content.glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 }
 
@@ -1092,7 +1091,7 @@ private struct SuggestionGlass: ViewModifier {
     @Environment(\.compactTabStyle) private var style
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-        if #available(macOS 26.0, *), style == .capsule {
+        if style == .capsule {
             content.glassEffect(.regular, in: shape)
         } else {
             content.background(Color(nsColor: .windowBackgroundColor), in: shape)
@@ -1103,10 +1102,22 @@ private struct SuggestionGlass: ViewModifier {
 }
 
 /// The bar's chrome buttons share one look: 32pt tall, icon-only at 20pt, plain buttons over a
-/// Liquid Glass capsule on macOS 26 and a tinted bordered capsule before it. In a bar drawn without
+/// Liquid Glass capsule. In a bar drawn without
 /// glass (`outlined`) they sit on the pane's own colour with a one-pixel outline.
 extension View {
     func barGlass(iconOnly: Bool = true) -> some View { modifier(BarGlass(iconOnly: iconOnly)) }
+    /// A round button's label beside the pane's strip: as tall as the track, all of it clickable.
+    func paneRoundLabel() -> some View {
+        frame(width: CompactTabMetrics.trackHeight, height: CompactTabMetrics.trackHeight).contentShape(Circle())
+    }
+    /// The round button's glass beside the pane's strip, each its own, as the toolbar's are.
+    func paneRoundGlass() -> some View { modifier(PaneRoundGlass()) }
+}
+
+private struct PaneRoundGlass: ViewModifier {
+    func body(content: Content) -> some View {
+        content.glassEffect(.regular.interactive(), in: Circle())
+    }
 }
 
 private struct BarGlass: ViewModifier {
@@ -1118,7 +1129,7 @@ private struct BarGlass: ViewModifier {
             .font(.system(size: 14, weight: .medium))
             .foregroundStyle(Theme.textSecondary)
             .frame(height: Theme.Size.largeControl)
-        if #available(macOS 26.0, *), style == .capsule {
+        if style == .capsule {
             base.glassEffect(.regular.interactive(), in: Capsule())
         } else if style == .outlined {
             // Beside the address's pill, as tall as it: the 32pt buttons sit inside, as the
@@ -1160,12 +1171,10 @@ private struct PillSlideClip: Shape {
     }
 }
 
-/// The selected tab of a track: a capsule in the window's own colour, raised a little off the grey.
+/// The selected tab of a track: Liquid Glass, as the toolbar's buttons are.
 struct TrackActiveTab: View {
     var body: some View {
-        BackdropFill(color: Color(nsColor: .controlBackgroundColor), shape: Capsule())
-            .shadow(color: .black.opacity(0.08), radius: 1.5, y: 0.5)
-            .pixelOutline(Capsule())
+        Color.clear.glassEffect(.regular.interactive(), in: Capsule())
     }
 }
 
@@ -1189,11 +1198,11 @@ private struct PillShape: ViewModifier {
     }
 }
 
-/// The raised background of the selected tab: Liquid Glass on macOS 26, a lifted capsule before.
+/// The raised background of the selected tab: Liquid Glass in a capsule bar, a lifted capsule otherwise.
 struct ActiveTabCapsule: View {
     @Environment(\.compactTabStyle) private var style
     var body: some View {
-        if #available(macOS 26.0, *), style == .capsule {
+        if style == .capsule {
             Color.clear.glassEffect(.regular.interactive(), in: Capsule())
         } else if style == .outlined {
             // Nothing raised: the outlined pill is the field, its outline the only edge.

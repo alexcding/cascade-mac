@@ -43,8 +43,10 @@ struct BrowserCompactTabBar: View {
                       // The strip's track and its "+" stay with no tab open, as Raycast's do: the empty
                       // pane is still a place to add one. Elsewhere, only once there is a tab to add beside.
                       showsNewTab: part == .tabs || (part != .address && !shownTabs.isEmpty),
+                      // The strip's "+" is the toolbar's, beside the pane's toggle.
+                      newTabInToolbar: part == .tabs,
                       placement: placement) {
-            if part != .tabs { NavigationCluster(controls: active?.controls) }
+            if part == .tabs { PaneMaximizeButton(model: model) } else { NavigationCluster(controls: active?.controls) }
         } pill: { available in
             tabPill(available)
         } trailing: {
@@ -522,5 +524,27 @@ struct AddressSuggestion: Identifiable, Equatable {
         case .typed, .google: String(localized: "Google suggestions")
         case .history: String(localized: "Bookmarks and history")
         }
+    }
+}
+
+/// Folds the session's main column so the pane takes its room, and gives it back: at the pane's
+/// leading edge, beside the column it folds, a round glass button before the tabs.
+struct PaneMaximizeButton: View {
+    let model: SessionWorkspaceViewModel
+
+    var body: some View {
+        let maximized = model.paneMaximized
+        let title = maximized ? String(localized: "Restore Panel Size") : String(localized: "Maximize Panel")
+        Button(action: model.toggleMaximizedPane) {
+            Image(systemName: maximized ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Theme.textSecondary)
+                .paneRoundLabel()
+        }
+        .buttonStyle(.plain)
+        .paneRoundGlass()
+        .help(title)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("maximize-pane")
     }
 }

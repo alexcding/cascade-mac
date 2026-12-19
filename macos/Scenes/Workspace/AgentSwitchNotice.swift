@@ -148,13 +148,5 @@ private struct AgentSwitchKeys: NSViewRepresentable {
 }
 
 private extension View {
-    @ViewBuilder func noticeGlass() -> some View {
-        if #available(macOS 26.0, *) {
-            glassEffect(.regular, in: Capsule())
-        } else {
-            background(.regularMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(Theme.border, lineWidth: Theme.Size.hairline))
-                .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
-        }
-    }
+    func noticeGlass() -> some View { glassEffect(.regular, in: Capsule()) }
 }

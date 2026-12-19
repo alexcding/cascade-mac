@@ -11,7 +11,6 @@ struct VoiceUnavailable: LocalizedError, Equatable {
     let reason: String
     var errorDescription: String? { reason }
 
-    static let system = VoiceUnavailable(reason: String(localized: "Voice control needs macOS 26 or later."))
     static let microphone = VoiceUnavailable(reason: String(localized: "Cascade may not use the microphone. Allow it in System Settings › Privacy & Security › Microphone."))
     static let noMicrophone = VoiceUnavailable(reason: String(localized: "No microphone was found."))
     static let noLanguage = VoiceUnavailable(reason: String(localized: "Speech recognition is not available for this Mac's languages."))
@@ -65,13 +64,8 @@ enum VoiceEcho {
 /// The listener for this system: Apple's on-device recognition where it exists.
 enum VoiceListeners {
     static func native() -> any VoiceListening {
-        if #available(macOS 26.0, *) { SpeechVoiceListener() } else { UnavailableVoiceListener() }
+        SpeechVoiceListener()
     }
-}
-
-struct UnavailableVoiceListener: VoiceListening {
-    func start(recording: Bool, _ events: @escaping @Sendable (VoiceEvent) -> Void) async throws { throw VoiceUnavailable.system }
-    func stop() async {}
 }
 
 /// Where a phrase starts and ends, from how loud the microphone is. The recognisers are only run
@@ -151,7 +145,6 @@ struct VoiceGate {
 /// Chinese, and a new one costs a hundredth of a second once its model is loaded. Each carries
 /// Apple's voice detector, so a noise the loudness gate let through is not taken for words. While
 /// the system's recogniser fails, none is made for a minute, and it is said why.
-@available(macOS 26.0, *)
 final class SpeechVoiceListener: NSObject, VoiceListening, @unchecked Sendable {
     /// One language's recogniser, on one phrase.
     private final class Ear: @unchecked Sendable {

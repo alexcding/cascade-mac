@@ -6,7 +6,7 @@ import WebKit
 enum BrowserAdBlockState: Equatable, Sendable {
     /// Not looked yet: nothing has asked for the state.
     case unknown
-    /// `WKWebExtension` needs macOS 15.4.
+    /// No extension host: the inert blocker a settings model gets when none is handed to it.
     case unsupported
     case notInstalled
     /// Installed and switched off.
@@ -35,18 +35,16 @@ enum BrowserAdBlockState: Equatable, Sendable {
         case extensionMissing
         var errorDescription: String? { String(localized: "uBlock Origin Lite is installed but its Safari extension could not be found.") }
     }
-    // Stored untyped: the WebKit types are macOS 15.4+, the deployment target is not.
-    private var controller: AnyObject?
-    private var context: AnyObject?
+    private var controller: WKWebExtensionController?
+    private var context: WKWebExtensionContext?
 
-    var supported: Bool { if #available(macOS 15.4, *) { true } else { false } }
+    let supported = true
 
     func attach(to configuration: WKWebViewConfiguration) {
-        guard #available(macOS 15.4, *) else { return }
         configuration.webExtensionController = sharedController()
     }
     func load(app: URL) async throws {
-        guard #available(macOS 15.4, *), context == nil else { return }
+        guard context == nil else { return }
         let plugIns = app.appendingPathComponent("Contents/PlugIns")
         let bundles = (try? FileManager.default.contentsOfDirectory(at: plugIns, includingPropertiesForKeys: nil)) ?? []
         // The app may ship more than one extension; only the Safari web extension loads here.
@@ -65,7 +63,7 @@ enum BrowserAdBlockState: Equatable, Sendable {
         context = loaded
     }
     @discardableResult func unload() -> Bool {
-        guard #available(macOS 15.4, *), let loaded = context as? WKWebExtensionContext else { return true }
+        guard let loaded = context else { return true }
         // A context WebKit refused to unload is still loaded: keep it, so the next load reuses it
         // rather than failing on a second context for the same extension.
         do { try sharedController().unload(loaded); context = nil; return true } catch { return false }
@@ -74,8 +72,8 @@ enum BrowserAdBlockState: Equatable, Sendable {
         let point = (bundle.infoDictionary?["NSExtension"] as? [String: Any])?["NSExtensionPointIdentifier"] as? String
         return point == "com.apple.Safari.web-extension"
     }
-    @available(macOS 15.4, *) private func sharedController() -> WKWebExtensionController {
-        if let controller = controller as? WKWebExtensionController { return controller }
+    private func sharedController() -> WKWebExtensionController {
+        if let controller { return controller }
         let created = WKWebExtensionController()
         controller = created
         return created

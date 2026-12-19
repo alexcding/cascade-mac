@@ -3,8 +3,8 @@ import SwiftUI
 /// The toolbar of a workspace, a session's or the scratch terminal's: the IDE icon and title, or
 /// Run with the run destination and the build title, flat at the leading edge; Terminal / Chat at the trailing edge, and
 /// nothing in the middle: the agent shows its model and context itself. Beside a terminal the
-/// pane's own section is Maximize Panel and the pane's toggle in one capsule, at the window's edge;
-/// the pane draws its tabs itself, under the toolbar (`SessionWorkspacePane`). Maximized, the screen's
+/// pane's own section is New Tab and the pane's toggle in one capsule, at the window's edge; the pane
+/// draws its tabs itself, with Maximize Panel before them, under the toolbar (`SessionWorkspacePane`). Maximized, the screen's
 /// items go with its folded column.
 @MainActor struct SessionWorkspaceToolbar {
     let context: WorkspaceContext
@@ -14,22 +14,12 @@ import SwiftUI
         var toolbar = WindowToolbar(leading: leading)
         // Only a session that runs an agent has a conversation to show; a shell has none.
         if model.canShowChat, model.agentDriver != nil {
-            toolbar.trailing = [.picker("agent-mode", label: String(localized: "Terminal / Chat"), choices: [
-                .init(title: String(localized: "Terminal"), symbol: "terminal"),
-                .init(title: String(localized: "Chat"), symbol: "bubble.left.and.bubble.right"),
-            ], selected: model.showsChat ? 1 : 0) { model.setChatShown($0 == 1) }]
+            toolbar.trailing = [.agentMode(showsChat: model.showsChat) { model.setChatShown($0) }]
         }
         if model.showsTerminal {
             // The pane draws its tabs in its own title-bar zone (`SessionWorkspacePane`), so the
-            // toolbar's items keep pace with the divider as it slides. Maximize Panel, as Raycast Agents' panel has.
-            let maximized = model.paneMaximized
-            var maximize = WindowToolbarItem.button(
-                "maximize-pane", label: maximized ? String(localized: "Restore Panel Size") : String(localized: "Maximize Panel"),
-                symbol: maximized ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                help: maximized ? String(localized: "Restore Panel Size") : String(localized: "Maximize Panel")) { _ in model.toggleMaximizedPane() }
-            maximize.enabled = model.showsInspector
-            // The pane's toggle, in one capsule with Maximize as Raycast's two are: our own button, since
-            // the system's inspector toggle never shares a capsule.
+            // toolbar's items keep pace with the divider as it slides; Maximize Panel is the pane's
+            // own, before its strip. New Tab and the pane's toggle share one capsule at the window's edge.
             let shown = model.showsInspector
             var toggle = WindowToolbarItem.button(
                 "pane-visibility", label: shown ? String(localized: "Hide Context Pane") : String(localized: "Show Context Pane"),
@@ -38,9 +28,21 @@ import SwiftUI
                     model.setContextPresented(!model.showsInspector)
                 }
             toggle.enabled = model.canToggleContext
-            toggle.joinsPrevious = true
-            // Maximize only with a pane to maximize: shut, the toggle stands alone.
-            toolbar.pane = shown ? [maximize, toggle] : [toggle]
+            if shown {
+                // What the strip can open, dropped from the "+"; with nothing listed, or no click to
+                // drop it under, it is New Tab itself.
+                var newTab = WindowToolbarItem.button(
+                    "pane-new-tab", label: String(localized: "New Tab"), symbol: "plus",
+                    help: String(localized: "Open a tab in this panel")) { item in
+                        let choices = model.newTabItems()
+                        if choices.isEmpty || !ToolbarMenu.drop(choices, from: item) { model.newTab() }
+                    }
+                newTab.enabled = model.canOpenTab
+                toggle.joinsPrevious = true
+                toolbar.pane = [newTab, toggle]
+            } else {
+                toolbar.pane = [toggle]
+            }
             // Maximized, the screen's column is folded away, and its items with it.
             if model.paneMaximized { toolbar.leading = []; toolbar.trailing = [] }
         }

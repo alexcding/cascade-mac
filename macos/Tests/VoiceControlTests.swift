@@ -471,7 +471,7 @@ private enum VoiceRecordingFixture {
 
 /// A recorded phrase is kept only if macOS's classifier hears a voice in it.
 @Suite struct VoiceRecordingTests {
-    @Test @available(macOS 26.0, *) func silenceIsWrittenAndIsNotSpeech() throws {
+    @Test func silenceIsWrittenAndIsNotSpeech() throws {
         let file = try SpeechVoiceListener.write([Float](repeating: 0, count: 16_000), rate: 16_000)
         defer { try? FileManager.default.removeItem(at: file) }
         #expect(FileManager.default.fileExists(atPath: file.path))
@@ -483,7 +483,7 @@ private enum VoiceRecordingFixture {
     }
 
     /// The check made while a phrase is said gives what the file's would.
-    @Test @available(macOS 26.0, *) func silenceFedLiveIsNotSpeech() throws {
+    @Test func silenceFedLiveIsNotSpeech() throws {
         let format = try #require(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false))
         let live = try #require(LiveSpeech(format: format))
         for _ in 0..<10 {
