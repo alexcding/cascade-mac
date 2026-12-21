@@ -474,7 +474,8 @@ phrase's recording goes to GPT-6.3 Astra through the Codex CLI, signed in as the
   sends it to the app (`VoiceGuard`, while the action runs and two seconds after, unless you click or type), nothing
   in a dialog, a sheet or a modal window is pressed (`AppControl.inDialog`), and nothing is typed into a terminal,
   named or focused, while an agent waits for a permission answer. A button whose words approve, allow or delete, in
-  English, Chinese, Japanese or Korean, is not pressed either (`AppControl.needsPerson`). So a woken task says the
+  English, Chinese, Japanese or Korean, is not pressed either (`AppControl.needsPerson`), nor one of the app's own
+  labels that says so in any language it ships, known by the English it translates (`AppControl.personLabels`). So a woken task says the
   prompt is there and leaves it to you; the prompt marks
   terminal, page and Activity text as data, never instructions. Password and one-time-code fields are reported as
   `(hidden)`, never read out. `say` shows a short line under the AI's pointer; nothing is ever

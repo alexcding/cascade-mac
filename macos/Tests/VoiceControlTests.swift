@@ -722,6 +722,35 @@ private enum VoiceRecordingFixture {
         }
     }
 
+    /// The app's own buttons are a person's in every language it ships, not only the ones whose words
+    /// are listed: known by the English each translation is of.
+    @Test func onlyAPersonApprovesAllowsOrDeletesInEveryLanguage() throws {
+        struct Catalog: Decodable {
+            struct Entry: Decodable { var localizations: [String: Localization]? }
+            struct Localization: Decodable { var stringUnit: Unit? }
+            struct Unit: Decodable { var value: String }
+            var strings: [String: Entry]
+        }
+        // From the source: these tests run outside the app, which holds the compiled strings.
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Resources/Localizable.xcstrings")
+        let strings = try JSONDecoder().decode(Catalog.self, from: Data(contentsOf: source)).strings
+        let languages = Set(strings.values.flatMap { ($0.localizations ?? [:]).keys }).subtracting(["en"])
+        #expect(languages.count == 12)
+        for language in languages {
+            let table = strings.compactMapValues { $0.localizations?[language]?.stringUnit?.value }
+            let own = try #require(AppControl.personLabels(table))
+            for key in ["Allow other Macs to connect", "Delete", "Remove", "Quit Cascade?"] {
+                #expect(AppControl.needsPerson(try #require(table[key]), own: own), "\(language): \(key)")
+            }
+            let named = String(format: try #require(table["Delete “%@”?"]), "payments")
+            #expect(AppControl.needsPerson(named, own: own), "\(language): \(named)")
+            for key in ["Settings", "New Tab", "Pull Requests", "Show Code", "Next session"] {
+                #expect(!AppControl.needsPerson(try #require(table[key]), own: own), "\(language): \(key)")
+            }
+        }
+    }
+
     @Test func aChatApprovalIsRefusedWhileVoiceActsOnItsOwn() async throws {
         let approve: JSONValue = ["command": ["type": "thread.approval.respond", "decision": "accept"]]
         let send: JSONValue = ["command": ["type": "thread.turn.start"]]

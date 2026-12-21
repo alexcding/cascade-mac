@@ -202,79 +202,79 @@
         "bn" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ব্রাউজার প্যানেল ও টার্মিনাল সেশন থেকে ডেভ সার্ভার ও ডিভাইসে পৌঁছাতে Cascade-এর লোকাল নেটওয়ার্ক প্রয়োজন।"
+            "value" : "Cascade চলছে এমন আপনার অন্য Mac খুঁজে সেগুলোতে সংযোগ করতে, এবং ব্রাউজার প্যানেল ও টার্মিনাল সেশন থেকে ডেভ সার্ভার ও ডিভাইসে পৌঁছাতে Cascade-এর লোকাল নেটওয়ার্ক প্রয়োজন।"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cascade needs the local network to reach dev servers and devices from the browser panel and terminal sessions."
+            "value" : "Cascade needs the local network to find and connect to your other Macs running Cascade, and to reach dev servers and devices from the browser panel and terminal sessions."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cascade necesita la red local para acceder a servidores de desarrollo y dispositivos desde el panel del navegador y las sesiones de terminal."
+            "value" : "Cascade necesita la red local para encontrar tus otros Mac con Cascade y conectarse a ellos, y para acceder a servidores de desarrollo y dispositivos desde el panel del navegador y las sesiones de terminal."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cascade a besoin du réseau local pour joindre les serveurs de développement et les appareils depuis le panneau du navigateur et les sessions de terminal."
+            "value" : "Cascade a besoin du réseau local pour trouver vos autres Mac exécutant Cascade et s’y connecter, et pour joindre les serveurs de développement et les appareils depuis le panneau du navigateur et les sessions de terminal."
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ब्राउज़र पैनल और टर्मिनल सेशन से डेव सर्वर और डिवाइस तक पहुँचने के लिए Cascade को लोकल नेटवर्क की ज़रूरत है।"
+            "value" : "Cascade चला रहे आपके दूसरे Mac ढूँढने और उनसे कनेक्ट करने के लिए, और ब्राउज़र पैनल और टर्मिनल सेशन से डेव सर्वर और डिवाइस तक पहुँचने के लिए Cascade को लोकल नेटवर्क की ज़रूरत है।"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cascade ha bisogno della rete locale per raggiungere server di sviluppo e dispositivi dal pannello del browser e dalle sessioni di terminale."
+            "value" : "Cascade ha bisogno della rete locale per trovare gli altri tuoi Mac con Cascade e connettersi a essi, e per raggiungere server di sviluppo e dispositivi dal pannello del browser e dalle sessioni di terminale."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ブラウザパネルやターミナルセッションから開発サーバやデバイスに接続するため、Cascade はローカルネットワークへのアクセスを必要とします。"
+            "value" : "Cascadeを実行しているほかのMacを見つけて接続するため、またブラウザパネルやターミナルセッションから開発サーバやデバイスに接続するため、Cascade はローカルネットワークへのアクセスを必要とします。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "브라우저 패널과 터미널 세션에서 개발 서버와 기기에 연결하려면 Cascade에 로컬 네트워크 접근 권한이 필요합니다."
+            "value" : "Cascade를 실행 중인 다른 Mac을 찾아 연결하고, 브라우저 패널과 터미널 세션에서 개발 서버와 기기에 연결하려면 Cascade에 로컬 네트워크 접근 권한이 필요합니다."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "O Cascade precisa da rede local para acessar servidores de desenvolvimento e dispositivos pelo painel do navegador e pelas sessões de terminal."
+            "value" : "O Cascade precisa da rede local para encontrar seus outros Macs com o Cascade e se conectar a eles, e para acessar servidores de desenvolvimento e dispositivos pelo painel do navegador e pelas sessões de terminal."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cascade нужна локальная сеть, чтобы обращаться к серверам разработки и устройствам из панели браузера и сеансов терминала."
+            "value" : "Cascade нужна локальная сеть, чтобы находить другие ваши компьютеры Mac с Cascade и подключаться к ним, а также обращаться к серверам разработки и устройствам из панели браузера и сеансов терминала."
           }
         },
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cascade behöver det lokala nätverket för att nå utvecklingsservrar och enheter från webbläsarpanelen och terminalsessioner."
+            "value" : "Cascade behöver det lokala nätverket för att hitta och ansluta till dina andra Mac-datorer med Cascade och för att nå utvecklingsservrar och enheter från webbläsarpanelen och terminalsessioner."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cascade 需要访问本地网络，以便从浏览器面板和终端会话连接开发服务器和设备。"
+            "value" : "Cascade 需要访问本地网络，以便查找并连接你其他运行 Cascade 的 Mac，以及从浏览器面板和终端会话连接开发服务器和设备。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cascade 需要存取區域網路，以便從瀏覽器面板和終端機工作階段連接開發伺服器和裝置。"
+            "value" : "Cascade 需要存取區域網路，以便尋找並連接你其他執行 Cascade 的 Mac，以及從瀏覽器面板和終端機工作階段連接開發伺服器和裝置。"
           }
         }
       }

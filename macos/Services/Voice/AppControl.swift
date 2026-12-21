@@ -71,7 +71,35 @@ struct UIElement: Equatable, Sendable, Encodable {
     /// approving, allowing, deleting, discarding. Text on screen may be written to trick the model.
     /// The words are a second line only: a prompt is known first by what it is (`inDialog`,
     /// `VoiceGuard`), since a "Yes" may approve and a label may be in another language.
-    static func needsPerson(_ label: String) -> Bool {
+    /// The app's own labels are known in every language it speaks (`personLabels`).
+    static func needsPerson(_ label: String, own: NSRegularExpression? = ownPersonLabels) -> Bool {
+        let label = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        return hasPersonWord(label)
+            || own?.firstMatch(in: label, range: NSRange(label.startIndex..., in: label)) != nil
+    }
+
+    /// Those of the language the app runs in.
+    static let ownPersonLabels = Bundle.main.url(forResource: "Localizable", withExtension: "strings")
+        .flatMap { NSDictionary(contentsOf: $0) as? [String: String] }.flatMap { personLabels($0) }
+
+    /// The app's labels that only a person presses, as one language's strings say them: the English of
+    /// each is its key, so its translation is known by the English words and no language needs a list
+    /// of its own. A label matches whole, with anything where a name or a number goes.
+    static func personLabels(_ table: [String: String]) -> NSRegularExpression? {
+        let labels = table.compactMap { key, value -> String? in
+            // Longer ones are explanations, which nothing presses.
+            guard key.count <= 60, hasPersonWord(key) else { return nil }
+            let pieces = value.replacing(/%(?:\d+\$)?(?:lld|ld|d|f|@)/, with: "\u{0}").components(separatedBy: "\u{0}")
+            guard pieces.contains(where: { $0.contains(where: \.isLetter) }) else { return nil }
+            return pieces.map { NSRegularExpression.escapedPattern(for: $0.replacingOccurrences(of: "%%", with: "%")) }
+                .joined(separator: ".*")
+        }
+        guard !labels.isEmpty else { return nil }
+        return try? NSRegularExpression(pattern: "^(?:" + labels.sorted().joined(separator: "|") + ")$",
+                                        options: [.caseInsensitive, .dotMatchesLineSeparators])
+    }
+
+    private static func hasPersonWord(_ label: String) -> Bool {
         let words = #"\b(allow|approve|accept|confirm|grant|trust|delete|remove|discard|trash|revoke|uninstall|install|erase|"#
             + #"force|reset|always|yes|ok|okay|continue|proceed|agree|overwrite|replace|don'?t ask|"#
             + #"merge|push|commit|publish|revert|rebase|quit|sign out|log out)\b"#
