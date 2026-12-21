@@ -905,6 +905,41 @@ fn fake_daemon(path: &std::path::Path) -> tokio::sync::mpsc::UnboundedReceiver<V
     hears
 }
 
+/// TLS keeps what the socket would not take until it is flushed or written to again. A snapshot
+/// chunk is larger than a socket's buffer, and the paired Mac asks for the next only once it has
+/// the whole of this one: left unflushed over a quiet terminal, both ends waited for ever.
+#[tokio::test]
+async fn a_terminal_answer_reaches_the_paired_mac_with_nothing_sent_after_it() {
+    use tokio::io::{AsyncBufReadExt, BufReader, BufWriter};
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::new(crate::Database::open(dir.path()).unwrap(), Some("test-host".into()));
+    let (ours, theirs) = tokio::io::duplex(1 << 20);
+    let (daemon, relayed) = tokio::net::UnixStream::pair().unwrap();
+    // Holds what it is given until it is flushed, as TLS does past a full socket.
+    let held = BufWriter::with_capacity(1 << 20, theirs);
+    tokio::spawn(super::terminal::relay(state, held, relayed, std::future::pending()));
+
+    let chunk = "A".repeat(174_764);
+    let answer = chunk.clone();
+    tokio::spawn(async move {
+        let (read, mut write) = daemon.into_split();
+        let mut lines = BufReader::new(read).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let request: Value = serde_json::from_str(&line).unwrap();
+            if request["op"] == "snapshotRead" {
+                let out = json!({ "id": request["id"], "ok": { "bytes": answer } });
+                write.write_all(format!("{out}\n").as_bytes()).await.unwrap();
+            }
+        }
+    });
+
+    let (read, mut write) = tokio::io::split(ours);
+    write.write_all(b"{\"id\":1,\"op\":\"snapshotRead\",\"token\":1,\"offset\":0}\n").await.unwrap();
+    let mut lines = BufReader::new(read).lines();
+    let line = tokio::time::timeout(Duration::from_secs(5), lines.next_line()).await.expect("the answer was held back").unwrap().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["ok"]["bytes"], chunk);
+}
+
 #[tokio::test]
 async fn the_app_types_into_a_peers_session_terminal_through_its_own_socket() {
     use tokio::io::{AsyncBufReadExt, BufReader};

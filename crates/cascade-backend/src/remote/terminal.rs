@@ -267,7 +267,9 @@ where
 
     let writer = async move {
         while let Some(bytes) = outbox.recv().await {
-            if peer_write.write_all(&bytes).await.is_err() {
+            // Flushed each time: TLS keeps what the socket would not take until the next write, and
+            // over a quiet terminal there is none, as the paired Mac waits for the rest of this.
+            if peer_write.write_all(&bytes).await.is_err() || peer_write.flush().await.is_err() {
                 return;
             }
         }
