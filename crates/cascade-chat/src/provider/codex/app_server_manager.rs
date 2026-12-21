@@ -63,6 +63,9 @@ const CODEX_PENDING_SETTLE_DEADLINE_MS: u64 = 2_000;
 const CODEX_TEARDOWN_EXIT_DEADLINE_MS: u64 = 5_000;
 /// How long an exited session keeps reading what the process wrote before it left.
 const CODEX_EXIT_DRAIN_DEADLINE_MS: u64 = 1_000;
+/// Synara b20c5fffd: how long a Stop waits for Codex to start a turn it has only acknowledged.
+/// Within `PROVIDER_COMMAND_INTERRUPT_TIMEOUT`, which bounds the whole Stop.
+const CODEX_INTERRUPT_START_WAIT_MS: u64 = 5_000;
 /// Synara `CODEX_COLLAB_RECEIVER_MAX_ENTRIES` (codexAppServerManager.ts:1106): child (sub-agent)
 /// conversations outlive the parent turn that spawned them, so their routing is kept until the
 /// child closes; capped for sessions whose children never report a close.
@@ -955,6 +958,9 @@ pub struct CodexAppServerManager {
     collab_receiver_parents: RecentCache<String>,
     /// Synara `reviewTurnIds`: the turns of a native review run (`review/start`).
     review_turn_ids: HashSet<TurnId>,
+    /// Synara `pendingNativeTurnStart` (b20c5fffd): the turn Codex acknowledged and has not yet
+    /// said it started. Until then it answers an interrupt as if it were idle.
+    pending_native_start: Option<TurnId>,
     /// Cascade: the text of the review that just exited, and the agent messages that only repeat
     /// it (see [`Self::is_review_echo`]).
     review_echo: Option<String>,
@@ -1015,6 +1021,7 @@ impl CodexAppServerManager {
             collab_receiver_turns: RecentCache::default(),
             collab_receiver_parents: RecentCache::default(),
             review_turn_ids: HashSet::new(),
+            pending_native_start: None,
             review_echo: None,
             reported_multi_agent_deprecation: false,
             reported_mcp_subscription_errors: HashSet::new(),
@@ -1278,6 +1285,7 @@ impl CodexAppServerManager {
             self.service_tier = service_tier;
         }
         let interaction_mode = self.active_interaction_mode;
+        self.pending_native_start = Some(turn_id.clone());
         self.update_session(|session| {
             session.status = ProviderSessionStatus::Running;
             session.active_turn_id = Some(turn_id.clone());
@@ -1324,6 +1332,9 @@ impl CodexAppServerManager {
             .await?;
         let turn_id = to_turn_id(read_string(Some(&response), "turnId"))
             .ok_or_else(|| anyhow!("turn/steer response did not include a turn id."))?;
+        if turn_id != active_turn_id {
+            self.pending_native_start = Some(turn_id.clone());
+        }
         self.update_session(|session| {
             session.status = ProviderSessionStatus::Running;
             session.active_turn_id = Some(turn_id.clone());
@@ -1354,6 +1365,7 @@ impl CodexAppServerManager {
         let turn_id = to_turn_id(read_string(read_object(Some(&response), "turn"), "id"))
             .ok_or_else(|| anyhow!("review/start response did not include a turn id."))?;
         self.review_turn_ids.insert(turn_id.clone());
+        self.pending_native_start = Some(turn_id.clone());
         tracing::info!(thread_id = %self.session.thread_id, turn_id = %turn_id, "[codex-review] review/start acknowledged");
         self.update_session(|session| {
             session.status = ProviderSessionStatus::Running;
@@ -1447,6 +1459,10 @@ impl CodexAppServerManager {
     }
 
     /// Synara `interruptTurn` (codexAppServerManager.ts:1917), without the review recovery.
+    ///
+    /// Codex answers `turn/start` before the turn runs, and until `turn/started` it answers an
+    /// interrupt as if it were idle. Taken at its word, the thread would show a stopped turn that
+    /// then runs all the same, so the Stop waits for the start and is sent again (b20c5fffd).
     pub async fn interrupt_turn(
         &mut self,
         turn_id: Option<TurnId>,
@@ -1460,30 +1476,78 @@ impl CodexAppServerManager {
         let owner = provider_thread_id_override.clone().map(|provider_thread_id| (provider_thread_id, effective_turn_id.clone()));
         self.settle_pending_human_requests("turn interrupted", owner).await;
 
+        let own_conversation =
+            provider_thread_id_override.is_none() || provider_thread_id_override == self.provider_thread_id();
         let provider_thread_id = provider_thread_id_override.or_else(|| self.provider_thread_id());
         let (Some(effective_turn_id), Some(provider_thread_id)) = (effective_turn_id, provider_thread_id) else {
             tracing::info!(thread_id = %self.session.thread_id, "codex turn/interrupt skipped: no active turn");
             return Ok(());
         };
-        match self
-            .send_request("turn/interrupt", json!({ "threadId": provider_thread_id, "turnId": effective_turn_id }))
-            .await
-        {
-            Ok(_) => Ok(()),
-            Err(error) if is_turn_already_idle_error(&error.to_string()) => {
-                self.handle_server_notification(
-                    "turn/aborted",
-                    Some(json!({
-                        "threadId": provider_thread_id,
-                        "turn": { "id": effective_turn_id },
-                        "reason": "provider-already-idle",
-                    })),
-                )
-                .await;
-                Ok(())
-            }
-            Err(error) => Err(error),
+        let params = json!({ "threadId": provider_thread_id, "turnId": effective_turn_id });
+        let error = match self.send_request("turn/interrupt", params.clone()).await {
+            Ok(_) => return Ok(()),
+            Err(error) => error,
+        };
+        if !is_turn_already_idle_error(&error.to_string()) {
+            return Err(error);
         }
+        if own_conversation {
+            // What Codex said before it answered is still queued: the turn's start, or its end.
+            let was_active = self.session.active_turn_id.as_ref() == Some(&effective_turn_id);
+            let was_pending = self.pending_native_start.as_ref() == Some(&effective_turn_id);
+            self.handle_queued_incoming().await;
+            if was_pending && !self.await_native_start(&effective_turn_id).await {
+                // Never seen to start: the turn may still run, so it is not reported as stopped.
+                return Err(error);
+            }
+            if was_active && self.session.active_turn_id.as_ref() != Some(&effective_turn_id) {
+                // It ended by itself, and has been told as it ended.
+                return Ok(());
+            }
+            if was_pending {
+                match self.send_request("turn/interrupt", params).await {
+                    Ok(_) => return Ok(()),
+                    Err(error) if !is_turn_already_idle_error(&error.to_string()) => return Err(error),
+                    Err(_) => {}
+                }
+                self.handle_queued_incoming().await;
+                if self.session.active_turn_id.as_ref() != Some(&effective_turn_id) {
+                    return Ok(());
+                }
+            }
+        }
+        self.handle_server_notification(
+            "turn/aborted",
+            Some(json!({
+                "threadId": provider_thread_id,
+                "turn": { "id": effective_turn_id },
+                "reason": "provider-already-idle",
+            })),
+        )
+        .await;
+        Ok(())
+    }
+
+    /// Handles what the process has already said, without waiting for more.
+    async fn handle_queued_incoming(&mut self) {
+        while let Some(incoming) = self.incoming.as_mut().and_then(|incoming| incoming.try_recv().ok()) {
+            if !self.handle_incoming(incoming).await {
+                return;
+            }
+        }
+    }
+
+    /// Waits for Codex to say that `turn_id` started (or ended), handling what it says meanwhile.
+    /// False when it has not within [`CODEX_INTERRUPT_START_WAIT_MS`], or the session ended.
+    async fn await_native_start(&mut self, turn_id: &TurnId) -> bool {
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(CODEX_INTERRUPT_START_WAIT_MS);
+        while !self.is_finished() && self.pending_native_start.as_ref() == Some(turn_id) {
+            let Ok(incoming) = tokio::time::timeout_at(deadline, self.next_incoming()).await else { return false };
+            if !self.handle_incoming(incoming).await {
+                return false;
+            }
+        }
+        !self.is_finished()
     }
 
     /// Synara `resolveApprovalRequest` (codexAppServerManager.ts:2729). A settle (`best_effort`)
@@ -2002,6 +2066,13 @@ impl CodexAppServerManager {
             && !terminal_error_message.as_deref().is_some_and(is_non_fatal_codex_error_message);
         let is_terminal_parent_turn =
             !route.is_child_conversation && (method == "turn/completed" || method == "turn/aborted" || is_terminal_error);
+        if !route.is_child_conversation
+            && raw_route.turn_id.is_some()
+            && raw_route.turn_id == self.pending_native_start
+            && (method == "turn/started" || is_terminal_parent_turn)
+        {
+            self.pending_native_start = None;
+        }
         let applies_to_active_turn = match (&self.session.active_turn_id, &raw_route.turn_id) {
             (Some(active), Some(event)) => active == event,
             _ => true,

@@ -45,7 +45,8 @@ use crate::contracts::{
     model::ClaudeCodeEffort,
     orchestration::{
         ChatAttachment, ChatImageAttachment, ClaudeModelSelection, ModelSelection, ProviderApprovalDecision,
-        ProviderInteractionMode, ProviderKind, ProviderUserInputAnswer, ProviderUserInputAnswers, RuntimeMode,
+        ProviderInteractionMode, ProviderKind, ProviderStartOptions, ProviderUserInputAnswer, ProviderUserInputAnswers,
+        RuntimeMode,
     },
     provider::{
         ProviderSendTurnInput, ProviderSession, ProviderSessionStartInput, ProviderSessionStatus,
@@ -91,14 +92,42 @@ struct ClaudeResumeState {
     processed_token_total: Option<u64>,
 }
 
-/// Synara `ClaudeTurnState.edgeBlockRetry`
+/// Synara `ClaudeTurnState.retriedLegs`
 #[derive(Clone)]
-struct EdgeBlockRetry {
-    attempts: usize,
+struct RetriedLegs {
     /// The retried legs' processed tokens, past the result baseline.
     processed_tokens: u64,
-    /// The latest blocked result; a Stop during the wait settles the turn with it.
+    /// The latest failed result; a Stop during the wait settles the turn with it.
     last_result: Value,
+}
+
+/// Synara `pendingTurnRetry` (4034392b6): a retry waiting to prompt the idle CLI again. The turn
+/// stays open meanwhile; whoever takes it first owns (or cancels) it.
+struct PendingTurnRetry {
+    turn_id: TurnId,
+    wait: RetryWait,
+    continuation_prompt: &'static str,
+}
+
+enum RetryWait {
+    /// An edge block's backoff.
+    Until(Instant),
+    /// An expired login being refreshed. A steer sent meanwhile waits for it too, since the CLI
+    /// would read it with the token that just failed, and then resumes the turn in place of the
+    /// continuation prompt.
+    LoginRefresh { refreshed: oneshot::Receiver<()>, deadline: Instant, steers: Vec<Value> },
+}
+
+impl RetryWait {
+    /// Cancel-safe: it is polled again from the session loop until it is over.
+    async fn over(&mut self) {
+        match self {
+            Self::Until(at) => tokio::time::sleep_until(*at).await,
+            Self::LoginRefresh { refreshed, deadline, .. } => {
+                let _ = tokio::time::timeout_at(*deadline, refreshed).await;
+            }
+        }
+    }
 }
 
 /// Synara `ClaudeTurnState` (ClaudeAdapter.ts:225)
@@ -117,10 +146,15 @@ struct ClaudeTurnState {
     saw_file_change: bool,
     /// Synara `synaraPlanTasks` (e94b5c4cb): the last plan the gateway accepted this turn.
     plan_tasks: Option<Vec<RuntimeTaskListItem>>,
-    /// Synara `edgeBlockRetry` (b39fd22cc): the result legs this turn already retried after an
-    /// edge block. Their usage was not settled, so completion folds it into the turn.
-    edge_block_retry: Option<EdgeBlockRetry>,
+    /// Synara `retriedLegs` (b39fd22cc, 4034392b6): the result legs this turn already retried in
+    /// place. Their usage was not settled, so completion folds it into the turn.
+    retried_legs: Option<RetriedLegs>,
+    edge_block_retry_attempts: usize,
+    /// An expired login is refreshed and retried once a turn.
+    auth_refresh_retried: bool,
     assistant_error: Option<(String, String)>,
+    /// `assistant_error` is an expired login (HTTP 401) this turn may still retry.
+    login_expired: bool,
     next_synthetic_assistant_block_index: i64,
     assistant_message_block_base: usize,
 }
@@ -138,8 +172,11 @@ impl ClaudeTurnState {
             captured_proposed_plan_keys: HashSet::new(),
             saw_file_change: false,
             plan_tasks: None,
-            edge_block_retry: None,
+            retried_legs: None,
+            edge_block_retry_attempts: 0,
+            auth_refresh_retried: false,
             assistant_error: None,
+            login_expired: false,
             next_synthetic_assistant_block_index: -1,
             assistant_message_block_base: 0,
         }
@@ -557,7 +594,7 @@ fn is_claude_compaction_command(text: Option<&str>) -> bool {
 }
 
 /// Synara `isClaudeNativeSlashCommand` (ClaudeAdapter.ts:1443): `/name` then whitespace or end.
-fn is_claude_native_slash_command(text: Option<&str>, native_command_names: Option<&HashSet<String>>) -> bool {
+pub(crate) fn is_claude_native_slash_command(text: Option<&str>, native_command_names: Option<&HashSet<String>>) -> bool {
     let text = text.unwrap_or_default().trim();
     let Some(rest) = text.strip_prefix('/') else {
         return false;
@@ -780,6 +817,114 @@ fn claude_edge_blocked_message(retries: usize) -> String {
         n => format!(", still blocked after {n} automatic retries"),
     };
     format!("Anthropic's Cloudflare edge temporarily blocked the request (HTTP 403){retried}. Your Claude login is fine; send a message to continue.")
+}
+
+/// Synara `CLAUDE_AUTH_REFRESH_TIMEOUT_MS` (claudeAuthRefreshRetry.ts, 4034392b6): how long a turn
+/// waits for its login to be refreshed before it is prompted again all the same.
+const CLAUDE_AUTH_REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a refresh may run before it is taken for hung and ended, so it does not hold the next
+/// one back for good.
+const CLAUDE_AUTH_REFRESH_LIMIT: Duration = Duration::from_secs(300);
+
+/// Synara `CLAUDE_AUTH_REFRESH_CONTINUATION_PROMPT`, a synthetic prompt as the edge block's.
+const CLAUDE_AUTH_REFRESH_CONTINUATION_PROMPT: &str =
+    "Your previous request failed because the Claude login token had expired before a response arrived. The login has been refreshed. Continue the task from where you left off.";
+
+/// Synara `CLAUDE_DIRECT_CREDENTIAL_ENV_KEYS` (claudeProcessEnv.ts)
+const CLAUDE_DIRECT_CREDENTIAL_ENV_KEYS: [&str; 3] = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"];
+
+/// Synara `isClaudeExpiredLoginError`, with the status read from the message's own
+/// `api_error_status` (Claude Code 2.1.354) and, as Synara's `claudeApiErrorStatus`, from its
+/// "API Error: 401" text.
+fn is_claude_expired_login_error(error: &str, message: &Value, message_text: &str) -> bool {
+    let status = message.get("api_error_status").and_then(Value::as_u64).or_else(|| {
+        let digits = message_text.split_once("API Error: ")?.1.get(..3)?;
+        digits.parse().ok()
+    });
+    error == "authentication_failed" && status == Some(401)
+}
+
+/// A variable as the CLI sees it: the session's own, else the one it inherits. None when empty.
+fn cli_variable<'a>(own: impl DoubleEndedIterator<Item = (&'a String, &'a String)>, key: &str) -> Option<String> {
+    let own = own.rev().find(|(name, _)| *name == key).map(|(_, value)| value.clone());
+    own.or_else(|| std::env::var(key).ok()).filter(|value| !value.trim().is_empty())
+}
+
+/// Synara `claudeLoginIsRefreshable`: a direct credential takes precedence over the stored login
+/// and cannot be refreshed, so a retry would fail the same way.
+fn claude_login_is_refreshable(spec: &SpawnSpec) -> bool {
+    CLAUDE_DIRECT_CREDENTIAL_ENV_KEYS.iter().all(|key| cli_variable(spec.env.iter().map(|(name, value)| (name, value)), key).is_none())
+}
+
+/// Synara `hasClaudeResumeTranscript` (claudeSessionStore.ts, d131c6ca6): by file name alone.
+fn has_claude_transcript(config_dir: &Path, session_id: &str) -> std::io::Result<bool> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    let projects = match std::fs::read_dir(config_dir.join("projects")) {
+        Err(error) if error.kind() == NotFound => return Ok(false),
+        projects => projects?,
+    };
+    let name = format!("{session_id}.jsonl");
+    for project in projects {
+        match std::fs::metadata(project?.path().join(&name)) {
+            Ok(_) => return Ok(true),
+            Err(error) if matches!(error.kind(), NotFound | NotADirectory) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(false)
+}
+
+/// Refreshes the stored Claude login of a session (Synara `nudgeClaudeTokenRefresh`).
+struct ClaudeLoginRefresh {
+    spawner: Arc<dyn Spawner>,
+    /// `claude auth status` in the session's own environment: the CLI validates its login and
+    /// refreshes it when it has expired.
+    spec: SpawnSpec,
+    /// One refresh at a time across the adapter's sessions: the refresh token is single-use.
+    lock: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl ClaudeLoginRefresh {
+    /// None when the session runs on a credential that cannot be refreshed.
+    fn of(session: &SpawnSpec, spawner: Arc<dyn Spawner>, lock: Arc<tokio::sync::Mutex<()>>) -> Option<Self> {
+        claude_login_is_refreshable(session).then(|| Self {
+            spawner,
+            spec: SpawnSpec { args: vec!["auth".into(), "status".into()], ..session.clone() },
+            lock,
+        })
+    }
+
+    /// Starts a refresh; the receiver hears when it is over, however it went (another process may
+    /// have refreshed the token meanwhile, so the turn is retried either way).
+    ///
+    /// It runs in a task of its own that outlives a wait given up on or cancelled: stopped after
+    /// Anthropic issued the new token and before the CLI stored it, it would leave the saved login
+    /// dead (Synara f2ff2df89).
+    fn start(&self) -> oneshot::Receiver<()> {
+        let (done, refreshed) = oneshot::channel();
+        let (spawner, spec, lock) = (self.spawner.clone(), self.spec.clone(), self.lock.clone());
+        tokio::spawn(async move {
+            let _one_at_a_time = lock.lock().await;
+            if done.is_closed() {
+                return;
+            }
+            match spawner.spawn(&spec) {
+                Ok(ChildProcess { stdin, stdout, stderr, exited, terminate }) => {
+                    drop(stdin);
+                    match tokio::time::timeout(CLAUDE_AUTH_REFRESH_LIMIT, exited).await {
+                        Ok(Some(0)) => {}
+                        Ok(code) => tracing::warn!(?code, "claude: `auth status` could not refresh the login"),
+                        Err(_) => tracing::warn!("claude: `auth status` did not finish"),
+                    }
+                    drop((stdout, stderr, terminate));
+                }
+                Err(error) => tracing::warn!("claude: `auth status` could not be run: {error}"),
+            }
+            let _ = done.send(());
+        });
+        refreshed
+    }
 }
 
 /// Synara `claudeAssistantErrorMessage` (ClaudeAdapter.ts:1686)
@@ -1302,6 +1447,10 @@ pub struct ClaudeAdapter {
     models: Arc<Mutex<Vec<ProviderModel>>>,
     /// The waits before each automatic retry of an edge-blocked turn. Tests shrink them.
     edge_block_retry_delays: Vec<Duration>,
+    /// Held by the one login refresh that runs (Synara's shared auth-status lock).
+    login_refresh: Arc<tokio::sync::Mutex<()>>,
+    /// Where Claude keeps its transcripts, when not where the session's environment says.
+    config_dir: Option<PathBuf>,
 }
 
 impl ClaudeAdapter {
@@ -1311,12 +1460,20 @@ impl ClaudeAdapter {
             binary: "claude".into(),
             models: Arc::new(Mutex::new(default_claude_models())),
             edge_block_retry_delays: CLAUDE_EDGE_BLOCK_RETRY_DELAYS.to_vec(),
+            login_refresh: Arc::default(),
+            config_dir: None,
         }
     }
 
     /// Synara's `edgeBlockRetryDelaysMs` option.
     pub fn with_edge_block_retry_delays(mut self, delays: Vec<Duration>) -> Self {
         self.edge_block_retry_delays = delays;
+        self
+    }
+
+    /// For tests, whose conversations are not in the person's own Claude folder.
+    pub fn with_config_dir(mut self, config_dir: impl Into<PathBuf>) -> Self {
+        self.config_dir = Some(config_dir.into());
         self
     }
 
@@ -1347,6 +1504,18 @@ impl ProviderAdapter for ClaudeAdapter {
         self.models.lock().unwrap().clone()
     }
 
+    fn has_conversation(&self, cursor: &Value, options: Option<&ProviderStartOptions>) -> bool {
+        let Some(session_id) = read_claude_resume_state(Some(cursor)).and_then(|state| state.resume) else { return true };
+        let environment = options.and_then(|o| o.claude_agent.as_ref()).and_then(|o| o.environment.as_ref());
+        let variable = |key| cli_variable(environment.into_iter().flatten(), key).map(PathBuf::from);
+        let config_dir = self
+            .config_dir
+            .clone()
+            .or_else(|| variable("CLAUDE_CONFIG_DIR"))
+            .or_else(|| variable("HOME").map(|home| home.join(".claude")));
+        config_dir.is_none_or(|config_dir| has_claude_transcript(&config_dir, &session_id).unwrap_or(true))
+    }
+
     fn start_session(
         &self,
         input: ProviderSessionStartInput,
@@ -1359,8 +1528,9 @@ impl ProviderAdapter for ClaudeAdapter {
         let binary = self.binary.clone();
         let models = self.models.clone();
         let edge_block_retry_delays = self.edge_block_retry_delays.clone();
+        let login_refresh = self.login_refresh.clone();
         tokio::spawn(async move {
-            run_session(input, events, spawner, inbox, attachments_dir, binary, models, edge_block_retry_delays).await;
+            run_session(input, events, spawner, inbox, attachments_dir, binary, models, edge_block_retry_delays, login_refresh).await;
         });
         handle
     }
@@ -1656,9 +1826,8 @@ struct ClaudeSessionContext {
     /// on its child thread that would never end.
     settled_subagent_tool_use_ids: HashMap<String, &'static str>,
     edge_block_retry_delays: Vec<Duration>,
-    /// Synara `pendingEdgeBlockRetry`: a retry waiting to re-prompt the idle CLI, for this turn,
-    /// at this time. The turn stays open meanwhile; whoever takes it first owns (or cancels) it.
-    pending_edge_block_retry: Option<(TurnId, Instant)>,
+    pending_turn_retry: Option<PendingTurnRetry>,
+    login_refresh: Option<ClaudeLoginRefresh>,
 }
 
 /// The session task: spawn, then serve the CLI and the handle until one of them ends.
@@ -1671,6 +1840,7 @@ async fn run_session(
     binary: String,
     models: Arc<Mutex<Vec<ProviderModel>>>,
     edge_block_retry_delays: Vec<Duration>,
+    login_refresh: Arc<tokio::sync::Mutex<()>>,
 ) {
     let plan = plan_claude_start(&input, &binary);
     let started_at = now_iso();
@@ -1766,7 +1936,8 @@ async fn run_session(
         pending_subagent_stops: HashSet::new(),
         settled_subagent_tool_use_ids: HashMap::new(),
         edge_block_retry_delays,
-        pending_edge_block_retry: None,
+        pending_turn_retry: None,
+        login_refresh: ClaudeLoginRefresh::of(&plan.spec, spawner, login_refresh),
     };
     context.update_resume_cursor(None);
     context.start(&input, &plan).await;
@@ -2187,7 +2358,6 @@ impl ClaudeSessionContext {
                     _ => None,
                 })
                 .min();
-            let retry_at = self.pending_edge_block_retry.as_ref().map(|(_, at)| *at);
             tokio::select! {
                 command = inbox.recv() => match command {
                     Some(command) => {
@@ -2225,8 +2395,13 @@ impl ClaudeSessionContext {
                 _ = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
                     self.expire_controls();
                 }
-                _ = tokio::time::sleep_until(retry_at.unwrap_or_else(Instant::now)), if retry_at.is_some() => {
-                    self.fire_edge_block_retry().await;
+                Some(()) = async {
+                    match self.pending_turn_retry.as_mut() {
+                        Some(retry) => Some(retry.wait.over().await),
+                        None => None,
+                    }
+                } => {
+                    self.fire_turn_retry().await;
                 }
             }
         }
@@ -2722,9 +2897,9 @@ impl ClaudeSessionContext {
     async fn complete_turn(&mut self, status: RuntimeTurnState, error_message: Option<String>, result: Option<&Value>) {
         if let Some(turn_id) = self.current_turn_id() {
             self.settle_pending_human_interactions(Some(&turn_id)).await;
-            // A turn that ends otherwise owes its waiting edge-block retry nothing.
+            // A turn that ends otherwise owes its waiting retry nothing.
             if self.subagent_refs.is_none() {
-                self.cancel_pending_edge_block_retry(Some(&turn_id));
+                self.cancel_pending_turn_retry(Some(&turn_id));
             }
         }
 
@@ -2753,9 +2928,9 @@ impl ClaudeSessionContext {
             .as_ref()
             .map(|a| a.total_processed_tokens.unwrap_or(a.used_tokens))
             .or(reported_zero_usage.then_some(0));
-        // Legs retried after an edge block left their results unsettled; the retained blocked
-        // result (a Stop during the wait) is already in their carry (b39fd22cc).
-        let retried = self.turn_state.as_ref().and_then(|turn| turn.edge_block_retry.clone());
+        // Legs retried in place left their results unsettled; the retained failed result (a Stop
+        // during the wait) is already in their carry (b39fd22cc).
+        let retried = self.turn_state.as_ref().and_then(|turn| turn.retried_legs.clone());
         let result_carried = result.is_some_and(|result| retried.as_ref().is_some_and(|retry| &retry.last_result == result));
         if let Some(processed) = result_processed_tokens.filter(|_| !result_carried) {
             let reconciled = self.processed_token_result_baseline + retried.as_ref().map_or(0, |retry| retry.processed_tokens) + processed;
@@ -3335,11 +3510,18 @@ impl ClaudeSessionContext {
         let edge_blocked = message.get("error").and_then(Value::as_str).is_some_and(|error| {
             is_claude_edge_blocked_error(error, &message.pointer("/message/content").map(extract_text_content).unwrap_or_default())
         });
+        let mut login_expired = false;
         if let Some(error) = message.get("error").and_then(Value::as_str) {
             // b39fd22cc: a Cloudflare 403 is not an expired login, so it neither asks for one nor
             // retires the process (`edge_blocked` is not a restart code).
             let error_text = message.pointer("/message/content").map(extract_text_content).unwrap_or_default();
-            let retries = self.turn_state.as_ref().and_then(|turn| turn.edge_block_retry.as_ref()).map_or(0, |retry| retry.attempts);
+            let retries = self.turn_state.as_ref().map_or(0, |turn| turn.edge_block_retry_attempts);
+            // Synara `canRetryExpiredLogin`: main sessions only; a subagent never retries.
+            login_expired = !edge_blocked
+                && self.subagent_refs.is_none()
+                && self.login_refresh.is_some()
+                && self.turn_state.as_ref().is_some_and(|turn| !turn.auth_refresh_retried)
+                && is_claude_expired_login_error(error, message, &error_text);
             let assistant_error = if is_claude_edge_blocked_error(error, &error_text) {
                 (CLAUDE_EDGE_BLOCKED_ERROR_CODE.to_owned(), claude_edge_blocked_message(retries))
             } else {
@@ -3347,6 +3529,7 @@ impl ClaudeSessionContext {
             };
             if let Some(turn) = self.turn_state.as_mut() {
                 turn.assistant_error = Some(assistant_error);
+                turn.login_expired = login_expired;
             }
         }
         let content = message.pointer("/message/content").and_then(Value::as_array).cloned();
@@ -3438,9 +3621,10 @@ impl ClaudeSessionContext {
                     self.emit_reasoning(index as i64, thinking, true, Some(key)).await;
                 }
             }
-            // The CLI's "Failed to authenticate" text for an edge block is not Claude's reply; the
-            // retry warning or the turn's error reports it instead (b39fd22cc).
-            if !edge_blocked {
+            // The CLI's "Failed to authenticate" text for an edge block, or for an expired login about
+            // to be refreshed and retried, is not Claude's reply; the retry or the turn's error
+            // reports it instead (b39fd22cc, 4034392b6).
+            if !edge_blocked && !login_expired {
                 self.backfill_assistant_text_blocks_from_snapshot(message).await;
             }
         }
@@ -3483,62 +3667,115 @@ impl ClaudeSessionContext {
         self.interrupt_requested_turn_id.is_some() && self.interrupt_requested_turn_id == self.current_turn_id()
     }
 
-    /// Synara `retryEdgeBlockedTurn` (b39fd22cc): an edge block leaves the CLI idle with a
-    /// healthy login. The turn stays open and the CLI is prompted again after a wait; false once
-    /// the retries are spent, or when the turn is being stopped.
-    async fn retry_edge_blocked_turn(&mut self, result: &Value) -> bool {
-        let Some(turn) = self.turn_state.as_ref() else { return false };
-        let attempt = turn.edge_block_retry.as_ref().map_or(0, |retry| retry.attempts) + 1;
-        let Some(delay) = self.edge_block_retry_delays.get(attempt - 1).copied() else { return false };
+    /// Synara `retryTurnInPlace` (b39fd22cc, 4034392b6): keeps a failed turn open while the idle
+    /// CLI waits to be prompted again, and names it. None when the turn is being stopped.
+    fn hold_turn_for_retry(&mut self, result: &Value) -> Option<TurnId> {
+        let turn = self.turn_state.as_ref()?;
         if self.stopped || self.has_pending_user_interrupt() {
-            return false;
+            return None;
         }
         let turn_id = turn.turn_id.clone();
         // Settle the failed leg as a failed turn would, but carry it in the turn instead of moving
         // the result baseline past it.
-        let carried = turn.edge_block_retry.as_ref().map_or(0, |retry| retry.processed_tokens);
+        let carried = turn.retried_legs.as_ref().map_or(0, |legs| legs.processed_tokens);
         let leg = self.result_leg_processed_tokens(Some(result)).unwrap_or(0);
         self.processed_token_total = self.processed_token_total.max(self.processed_token_result_baseline + carried + leg);
         let processed_tokens = self.processed_token_total - self.processed_token_result_baseline;
         if let Some(turn) = self.turn_state.as_mut() {
             turn.assistant_error = None;
-            turn.edge_block_retry = Some(EdgeBlockRetry { attempts: attempt, processed_tokens, last_result: result.clone() });
+            turn.login_expired = false;
+            turn.retried_legs = Some(RetriedLegs { processed_tokens, last_result: result.clone() });
         }
-        self.pending_edge_block_retry = Some((turn_id, Instant::now() + delay));
+        Some(turn_id)
+    }
+
+    /// Synara `retryEdgeBlockedTurn` (b39fd22cc): an edge block leaves the CLI idle with a
+    /// healthy login. The turn stays open and the CLI is prompted again after a wait; false once
+    /// the retries are spent, or when the turn is being stopped.
+    async fn retry_edge_blocked_turn(&mut self, result: &Value) -> bool {
+        let attempt = self.turn_state.as_ref().map_or(0, |turn| turn.edge_block_retry_attempts) + 1;
+        let Some(delay) = self.edge_block_retry_delays.get(attempt - 1).copied() else { return false };
+        let Some(turn_id) = self.hold_turn_for_retry(result) else { return false };
+        if let Some(turn) = self.turn_state.as_mut() {
+            turn.edge_block_retry_attempts = attempt;
+        }
+        self.pending_turn_retry = Some(PendingTurnRetry {
+            turn_id,
+            wait: RetryWait::Until(Instant::now() + delay),
+            continuation_prompt: CLAUDE_EDGE_BLOCK_CONTINUATION_PROMPT,
+        });
         let warning = claude_edge_block_retry_warning(attempt, self.edge_block_retry_delays.len(), delay);
         self.emit_runtime_warning(&warning, Some(json!({ "errorCode": CLAUDE_EDGE_BLOCKED_ERROR_CODE, "attempt": attempt }))).await;
         true
     }
 
+    /// Synara `retryExpiredLoginTurn` (4034392b6): the access token lasts a few hours and its
+    /// refresh token is single-use, so of several Claude processes on one account one can lose the
+    /// refresh and send its next request with the expired token. The login is refreshed and the
+    /// CLI, which reads the stored token again after a 401, is prompted to continue. Once a turn:
+    /// a second 401 fails it and retires the process, as any login failure does.
+    fn retry_expired_login_turn(&mut self, result: &Value) -> bool {
+        if self.login_refresh.is_none() {
+            return false;
+        }
+        let Some(turn_id) = self.hold_turn_for_retry(result) else { return false };
+        let Some(refreshed) = self.login_refresh.as_ref().map(ClaudeLoginRefresh::start) else { return false };
+        if let Some(turn) = self.turn_state.as_mut() {
+            turn.auth_refresh_retried = true;
+        }
+        tracing::info!(thread = %self.session.thread_id, "claude: the login had expired; refreshing it and retrying the turn");
+        self.pending_turn_retry = Some(PendingTurnRetry {
+            turn_id,
+            wait: RetryWait::LoginRefresh { refreshed, deadline: Instant::now() + CLAUDE_AUTH_REFRESH_TIMEOUT, steers: Vec::new() },
+            continuation_prompt: CLAUDE_AUTH_REFRESH_CONTINUATION_PROMPT,
+        });
+        true
+    }
+
     /// The waited-for retry: the idle CLI is prompted to continue, if its turn is still the one
     /// running.
-    async fn fire_edge_block_retry(&mut self) {
-        let Some((turn_id, _)) = self.pending_edge_block_retry.take() else { return };
+    async fn fire_turn_retry(&mut self) {
+        let Some(PendingTurnRetry { turn_id, wait, continuation_prompt }) = self.pending_turn_retry.take() else { return };
         if self.stopped || self.current_turn_id().as_ref() != Some(&turn_id) {
             return;
         }
-        let mut message = protocol::user_message(vec![json!({ "type": "text", "text": CLAUDE_EDGE_BLOCK_CONTINUATION_PROMPT })]);
-        message["isSynthetic"] = json!(true);
-        if let Err(error) = self.write(&message).await {
+        // What the person said meanwhile resumes the turn in place of the synthetic prompt.
+        let (login, steers) = match wait {
+            RetryWait::Until(_) => (false, Vec::new()),
+            RetryWait::LoginRefresh { steers, .. } => (true, steers),
+        };
+        let messages = if steers.is_empty() {
+            let mut message = protocol::user_message(vec![json!({ "type": "text", "text": continuation_prompt })]);
+            message["isSynthetic"] = json!(true);
+            vec![message]
+        } else {
+            steers
+        };
+        for message in &messages {
+            let Err(error) = self.write(message).await else { continue };
             // The idle CLI owes this turn no result, so a retry that never reached it would leave
-            // the turn running for good: it fails as a spent retry would, with the blocked result
+            // the turn running for good: it fails as a spent retry would, with the failed result
             // it kept.
-            tracing::warn!(thread = %self.session.thread_id, "claude: the edge-block retry could not be sent: {error}");
-            let retry = self.turn_state.as_ref().and_then(|turn| turn.edge_block_retry.clone());
-            let attempts = retry.as_ref().map_or(0, |retry| retry.attempts);
-            let last_result = retry.map(|retry| retry.last_result);
-            let message = claude_edge_blocked_message(attempts);
+            tracing::warn!(thread = %self.session.thread_id, "claude: the turn's retry could not be sent: {error}");
+            let turn = self.turn_state.as_ref();
+            let message = if login {
+                claude_assistant_error_message("authentication_failed").to_owned()
+            } else {
+                claude_edge_blocked_message(turn.map_or(0, |turn| turn.edge_block_retry_attempts))
+            };
+            let last_result = turn.and_then(|turn| turn.retried_legs.as_ref()).map(|legs| legs.last_result.clone());
             self.emit_runtime_error(&message, None).await;
             self.complete_turn(RuntimeTurnState::Failed, Some(message), last_result.as_ref()).await;
+            return;
         }
     }
 
-    /// Synara `cancelPendingEdgeBlockRetry`: drops a waiting retry, of `turn_id` only when one is
+    /// Synara `cancelPendingTurnRetry`: drops a waiting retry, of `turn_id` only when one is
     /// named. True when one was waiting: the idle CLI then owes that turn no result.
-    fn cancel_pending_edge_block_retry(&mut self, turn_id: Option<&TurnId>) -> bool {
-        match &self.pending_edge_block_retry {
-            Some((pending, _)) if turn_id.is_none_or(|turn_id| turn_id == pending) => {
-                self.pending_edge_block_retry = None;
+    fn cancel_pending_turn_retry(&mut self, turn_id: Option<&TurnId>) -> bool {
+        match &self.pending_turn_retry {
+            Some(retry) if turn_id.is_none_or(|turn_id| *turn_id == retry.turn_id) => {
+                self.pending_turn_retry = None;
                 true
             }
             _ => false,
@@ -3579,6 +3816,10 @@ impl ClaudeSessionContext {
                 turn.assistant_error = None;
             }
         } else if edge_blocked && self.retry_edge_blocked_turn(message).await {
+            return;
+        }
+        let login_expired = self.turn_state.as_ref().is_some_and(|turn| turn.login_expired);
+        if login_expired && failed && self.retry_expired_login_turn(message) {
             return;
         }
 
@@ -4396,7 +4637,7 @@ impl ClaudeSessionContext {
         if self.stopped {
             return;
         }
-        self.cancel_pending_edge_block_retry(None);
+        self.cancel_pending_turn_retry(None);
         self.settle_pending_human_interactions(None).await;
         // The stopped completions below are published after the runs are cleared. Keep each live
         // task's launching tool call, as its own task_notification would carry, or the parent's
@@ -4632,9 +4873,16 @@ impl ClaudeSessionContext {
                 turn.interaction_mode = effective;
             }
         }
-        // The steer itself resumes a CLI idle between edge-block retries.
-        self.cancel_pending_edge_block_retry(Some(&turn_id));
-        self.write(&message).await.map_err(|error| anyhow!("turn/steer failed: {error}"))?;
+        match &mut self.pending_turn_retry {
+            Some(PendingTurnRetry { turn_id: retrying, wait: RetryWait::LoginRefresh { steers, .. }, .. }) if *retrying == turn_id => {
+                steers.push(message);
+            }
+            _ => {
+                // The steer itself resumes a CLI idle between edge-block retries.
+                self.cancel_pending_turn_retry(Some(&turn_id));
+                self.write(&message).await.map_err(|error| anyhow!("turn/steer failed: {error}"))?;
+            }
+        }
         self.pending_steers.insert(command_uuid, turn_id.clone());
         // Foreground work already running would hold the steer until it returns.
         if !self.foreground_tasks.is_empty() {
@@ -4710,7 +4958,7 @@ impl ClaudeSessionContext {
         if let Some(active) = &active {
             self.interrupt_requested_turn_id = Some(active.clone());
         }
-        let cancelled_edge_block_retry = active.as_ref().is_some_and(|active| self.cancel_pending_edge_block_retry(Some(active)));
+        let cancelled_retry = active.as_ref().is_some_and(|active| self.cancel_pending_turn_retry(Some(active)));
         let request_id = new_id();
         match self.write(&protocol::control_request(&request_id, &ControlRequest::Interrupt)).await {
             Ok(()) => {
@@ -4721,10 +4969,10 @@ impl ClaudeSessionContext {
                 let _ = reply.send(Err(anyhow!("turn/interrupt failed: {error}")));
             }
         }
-        // Between edge-block retries the CLI is idle and sends no result for this Stop, so the
-        // turn is settled here, with the blocked result it kept (b39fd22cc).
-        if cancelled_edge_block_retry && self.current_turn_id() == active {
-            let last_result = self.turn_state.as_ref().and_then(|turn| turn.edge_block_retry.as_ref()).map(|retry| retry.last_result.clone());
+        // Before an in-place retry the CLI is idle and sends no result for this Stop, so the turn
+        // is settled here, with the failed result it kept (b39fd22cc).
+        if cancelled_retry && self.current_turn_id() == active {
+            let last_result = self.turn_state.as_ref().and_then(|turn| turn.retried_legs.as_ref()).map(|legs| legs.last_result.clone());
             self.complete_turn(RuntimeTurnState::Interrupted, None, last_result.as_ref()).await;
         }
     }
@@ -5621,6 +5869,177 @@ mod tests {
         // Nothing is written to the CLI once the wait would have ended.
         assert!(tokio::time::timeout(Duration::from_millis(100), cli.stdin.next_line()).await.is_err(), "no continuation follows a Stop");
         let _ = cli.handle.stop().await;
+    }
+
+    /// A CLI whose login has expired: its request is answered 401.
+    struct ExpiredLoginCli {
+        cli: EdgeBlockedCli,
+        spawner: ScriptedSpawner,
+    }
+
+    impl ExpiredLoginCli {
+        async fn start(environment: &[(&str, &str)]) -> Self {
+            let spawner = ScriptedSpawner::new();
+            let (sink, events) = mpsc::channel(256);
+            let mut input = start_input(RuntimeMode::FullAccess);
+            // Named empty, so a credential of the shell running the tests is not the session's.
+            let mut own: std::collections::BTreeMap<String, String> =
+                CLAUDE_DIRECT_CREDENTIAL_ENV_KEYS.iter().map(|key| ((*key).to_owned(), String::new())).collect();
+            own.extend(environment.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())));
+            input.provider_options = Some(ProviderStartOptions {
+                claude_agent: Some(crate::contracts::orchestration::ClaudeProviderStartOptions { environment: Some(own), ..Default::default() }),
+                ..Default::default()
+            });
+            let handle = ClaudeAdapter::new("/tmp").start_session(input, sink, Arc::new(spawner.clone()));
+            let child = spawner.next().await;
+            let mut stdin = BufReader::new(child.stdin).lines();
+            let _initialize = read_json_line(&mut stdin).await;
+            let turn = handle.send_turn(turn_input("Keep going")).await.unwrap();
+            let _user = read_json_line(&mut stdin).await;
+            let cli = EdgeBlockedCli { handle, events, stdin, stdout: child.stdout, _exit: child.exit, turn_id: turn.turn_id, seen: Vec::new(), legs: 0 };
+            Self { cli, spawner }
+        }
+
+        /// The refusal as Claude Code 2.1.354 writes it, with the status on both lines.
+        async fn refuse(&mut self, status: u64) {
+            let text = format!("Failed to authenticate. API Error: {status} OAuth token has expired.");
+            let assistant = json!({
+                "type": "assistant", "session_id": SESSION, "uuid": new_id(), "parent_tool_use_id": null,
+                "error": "authentication_failed", "api_error_status": status,
+                "message": { "id": new_id(), "content": [{ "type": "text", "text": text }] },
+            });
+            let result = json!({
+                "type": "result", "subtype": "success", "is_error": true, "api_error_status": status, "session_id": SESSION,
+                "uuid": new_id(), "usage": { "input_tokens": 100, "output_tokens": 0 }, "result": text,
+            });
+            self.cli.stdout.write_all(format!("{assistant}\n{result}\n").as_bytes()).await.unwrap();
+        }
+
+        /// The `claude auth status` the adapter runs to refresh the login.
+        async fn refresh(&mut self) -> crate::provider::process::ScriptedChild {
+            let child = tokio::time::timeout(Duration::from_secs(5), self.spawner.next()).await.expect("the login was not refreshed");
+            assert_eq!(child.spec.args, ["auth", "status"]);
+            child
+        }
+
+        async fn failed_turn(&mut self) {
+            let completed = self.cli.next("turn.completed").await;
+            let ProviderRuntimeEventBody::TurnCompleted(done) = &completed.body else { unreachable!() };
+            assert_eq!(done.state, RuntimeTurnState::Failed);
+        }
+    }
+
+    /// 4034392b6: an expired login is refreshed and the turn goes on, once: a second 401 fails it.
+    /// The refresh's own outcome does not matter, since another process may have refreshed it.
+    #[tokio::test]
+    async fn an_expired_login_is_refreshed_and_its_turn_goes_on_once() {
+        for refresh_exit in [0, 1] {
+            let mut run = ExpiredLoginCli::start(&[]).await;
+            run.refuse(401).await;
+            let refresh = run.refresh().await;
+            assert!(tokio::time::timeout(Duration::from_millis(100), run.cli.stdin.next_line()).await.is_err(), "nothing is sent on the old login");
+            let _ = refresh.exit.send(Some(refresh_exit));
+            let line = run.cli.continuation().await;
+            assert_eq!(line["message"]["content"][0]["text"], CLAUDE_AUTH_REFRESH_CONTINUATION_PROMPT);
+            run.refuse(401).await;
+            run.failed_turn().await;
+            assert_eq!(of_kind(&run.cli.seen, "turn.completed").count(), 1, "the refused leg did not end the turn");
+            let _ = run.cli.handle.stop().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_turn_whose_login_was_refreshed_completes_as_any_other() {
+        let mut run = ExpiredLoginCli::start(&[]).await;
+        run.refuse(401).await;
+        let _ = run.refresh().await.exit.send(Some(0));
+        run.cli.continuation().await;
+        let reply = json!({
+            "type": "assistant", "session_id": SESSION, "uuid": new_id(), "parent_tool_use_id": null,
+            "message": { "id": new_id(), "content": [{ "type": "text", "text": "Back on it." }] },
+        });
+        run.cli.stdout.write_all(format!("{reply}\n{}\n", success()).as_bytes()).await.unwrap();
+        let completed = run.cli.next("turn.completed").await;
+        assert_eq!(completed.turn_id.as_ref(), Some(&run.cli.turn_id));
+        let ProviderRuntimeEventBody::TurnCompleted(done) = &completed.body else { unreachable!() };
+        assert_eq!((done.state, done.error_message.as_deref()), (RuntimeTurnState::Completed, None));
+        let said: String = of_kind(&run.cli.seen, "content.delta").filter_map(|e| payload(e)["delta"].as_str().map(str::to_owned)).collect();
+        assert_eq!(said, "Back on it.", "the refusal is not Claude's reply");
+        assert_eq!(of_kind(&run.cli.seen, "runtime.error").count(), 0);
+        let _ = run.cli.handle.stop().await;
+    }
+
+    /// What the person says while the login is refreshed waits for it, and resumes the turn.
+    #[tokio::test]
+    async fn a_steer_during_the_refresh_waits_for_it_and_resumes_the_turn() {
+        let mut run = ExpiredLoginCli::start(&[]).await;
+        run.refuse(401).await;
+        let refresh = run.refresh().await;
+        run.cli.handle.steer_turn(turn_input("Use the other file")).await.unwrap();
+        // The steer's permission mode is set at once; its message is held until the login is good.
+        let mode = read_json_line(&mut run.cli.stdin).await;
+        assert_eq!(mode["request"]["subtype"], "set_permission_mode");
+        assert!(tokio::time::timeout(Duration::from_millis(100), run.cli.stdin.next_line()).await.is_err(), "the message is held");
+        let _ = refresh.exit.send(Some(0));
+        let line = read_json_line(&mut run.cli.stdin).await;
+        assert!(line.to_string().contains("Use the other file"), "{line}");
+        assert_ne!(line["isSynthetic"], true);
+        assert!(tokio::time::timeout(Duration::from_millis(100), run.cli.stdin.next_line()).await.is_err(), "in place of the continuation");
+        let _ = run.cli.handle.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_stop_during_the_refresh_ends_the_turn() {
+        let mut run = ExpiredLoginCli::start(&[]).await;
+        run.refuse(401).await;
+        let refresh = run.refresh().await;
+        let handle = run.cli.handle.clone();
+        let interrupting = tokio::spawn(async move { handle.interrupt_turn(None).await });
+        let interrupt = read_json_line(&mut run.cli.stdin).await;
+        let completed = run.cli.next("turn.completed").await;
+        let ProviderRuntimeEventBody::TurnCompleted(done) = &completed.body else { unreachable!() };
+        assert_eq!(done.state, RuntimeTurnState::Interrupted);
+        let ack = json!({
+            "type": "control_response",
+            "response": { "subtype": "success", "request_id": interrupt["request_id"], "response": {} },
+        });
+        run.cli.stdout.write_all(format!("{ack}\n").as_bytes()).await.unwrap();
+        interrupting.await.unwrap().unwrap();
+        let _ = refresh.exit.send(Some(0));
+        assert!(tokio::time::timeout(Duration::from_millis(100), run.cli.stdin.next_line()).await.is_err(), "no continuation follows a Stop");
+        let _ = run.cli.handle.stop().await;
+    }
+
+    /// Only an expired stored login is refreshed: not one refused for another reason, and not a
+    /// credential given directly, which has nothing to refresh.
+    #[tokio::test]
+    async fn a_login_that_cannot_be_refreshed_fails_its_turn() {
+        for (environment, status) in [(&[][..], 403), (&[("ANTHROPIC_API_KEY", "key")][..], 401)] {
+            let mut run = ExpiredLoginCli::start(environment).await;
+            run.refuse(status).await;
+            run.failed_turn().await;
+            assert!(tokio::time::timeout(Duration::from_millis(100), run.spawner.next()).await.is_err(), "no refresh was started");
+            let _ = run.cli.handle.stop().await;
+        }
+    }
+
+    /// d131c6ca6: a transcript is found in any project's folder. One that cannot be looked for is
+    /// taken to be there, and so is a cursor that names none.
+    #[test]
+    fn a_conversation_is_there_while_its_transcript_is() {
+        let home = tempfile::tempdir().unwrap();
+        let adapter = ClaudeAdapter::new("/tmp").with_config_dir(home.path());
+        let cursor = json!({ "resume": SESSION });
+        assert!(!adapter.has_conversation(&cursor, None), "no projects folder: no conversations");
+        std::fs::create_dir_all(home.path().join("projects/-a")).unwrap();
+        std::fs::create_dir_all(home.path().join("projects/-b")).unwrap();
+        std::fs::write(home.path().join("projects/a-file"), "").unwrap();
+        assert!(!adapter.has_conversation(&cursor, None));
+        std::fs::write(home.path().join(format!("projects/-b/{SESSION}.jsonl")), "").unwrap();
+        assert!(adapter.has_conversation(&cursor, None));
+        assert!(adapter.has_conversation(&json!({}), None));
+        let unreadable = ClaudeAdapter::new("/tmp").with_config_dir(home.path().join("projects/a-file"));
+        assert!(unreadable.has_conversation(&cursor, None));
     }
 
     /// 908ba5065 (ClaudeAdapter.test.ts "vendor result is_error boundary"): a `success` result

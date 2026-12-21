@@ -404,6 +404,104 @@ async fn a_model_switch_away_from_ultrafast_returns_to_the_default_speed() {
     assert_eq!(turn_starts[3].get("serviceTier"), None, "the default stands without being sent again");
 }
 
+/// A session with a turn Codex has acknowledged but not said it started, and a Stop on its way.
+struct AcknowledgedTurn {
+    cli: ScriptedCli,
+    events: mpsc::Receiver<ProviderRuntimeEvent>,
+    stopping: tokio::task::JoinHandle<anyhow::Result<()>>,
+    handle: cascade_chat::provider::adapter::ProviderSessionHandle,
+    _exit: tokio::sync::oneshot::Sender<Option<i32>>,
+}
+
+impl AcknowledgedTurn {
+    async fn stopped() -> (Self, Value) {
+        let spawner = ScriptedSpawner::new();
+        let thread_id = ThreadId::new("thread-codex-stop");
+        let (sink, mut events) = mpsc::channel(4096);
+        let handle = CodexAdapter::new().start_session(start_input(&thread_id, "/tmp/probe", RuntimeMode::FullAccess), sink, Arc::new(spawner.clone()));
+        let (mut cli, exit) = ScriptedCli::new(timeout(WAIT, spawner.next()).await.unwrap());
+        let request = cli.expect_request("initialize").await;
+        cli.write(&json!({ "id": request["id"], "result": {} })).await;
+        let request = cli.expect_request("thread/start").await;
+        cli.write(&json!({ "id": request["id"], "result": { "thread": { "id": "codex-thread" }, "model": "gpt-6-astra" } })).await;
+        events_until(&mut events, "session.started", WAIT).await;
+        let sending = tokio::spawn({
+            let handle = handle.clone();
+            async move { handle.send_turn(turn_input(&thread_id)).await }
+        });
+        let request = cli.expect_request("turn/start").await;
+        cli.write(&json!({ "id": request["id"], "result": { "turn": turn("inProgress") } })).await;
+        sending.await.unwrap().unwrap();
+        let stopping = tokio::spawn({
+            let handle = handle.clone();
+            async move { handle.interrupt_turn(None).await }
+        });
+        let interrupt = cli.expect_request("turn/interrupt").await;
+        (Self { cli, events, stopping, handle, _exit: exit }, interrupt)
+    }
+
+    async fn refuse_as_idle(&mut self, interrupt: &Value) {
+        self.cli.write(&json!({ "id": interrupt["id"], "error": { "code": -32600, "message": "no active turn to interrupt" } })).await;
+    }
+
+    async fn tell(&mut self, method: &str, status: &str) {
+        self.cli.write(&json!({ "method": method, "params": { "threadId": "codex-thread", "turn": turn(status) } })).await;
+    }
+
+    /// Every event told until nothing more comes.
+    async fn told(&mut self) -> Vec<String> {
+        let mut told = Vec::new();
+        while let Ok(Some(event)) = timeout(Duration::from_millis(200), self.events.recv()).await {
+            told.push(event_type(&event));
+        }
+        told
+    }
+}
+
+fn turn(status: &str) -> Value {
+    json!({ "id": "codex-turn", "items": [], "status": status, "error": null })
+}
+
+/// Synara b20c5fffd: until `turn/started` Codex answers a Stop as if it were idle. The Stop waits
+/// for the start and is sent again, so the turn is stopped rather than only shown as stopped.
+#[tokio::test]
+async fn a_stop_before_the_turn_started_waits_for_it_and_is_sent_again() {
+    let (mut run, interrupt) = AcknowledgedTurn::stopped().await;
+    run.refuse_as_idle(&interrupt).await;
+    run.tell("turn/started", "inProgress").await;
+    let again = run.cli.expect_request("turn/interrupt").await;
+    assert_eq!(again["params"], interrupt["params"]);
+    run.cli.write(&json!({ "id": again["id"], "result": {} })).await;
+    timeout(WAIT, &mut run.stopping).await.unwrap().unwrap().unwrap();
+    assert!(!run.told().await.iter().any(|kind| kind == "turn.aborted" || kind == "turn.completed"), "Codex tells the end itself");
+    let _ = run.handle.stop().await;
+}
+
+/// A turn that ended by itself while the Stop was on its way ended as it did.
+#[tokio::test]
+async fn a_stop_that_finds_the_turn_completed_leaves_it_completed() {
+    let (mut run, interrupt) = AcknowledgedTurn::stopped().await;
+    run.tell("turn/started", "inProgress").await;
+    run.tell("turn/completed", "completed").await;
+    run.refuse_as_idle(&interrupt).await;
+    timeout(WAIT, &mut run.stopping).await.unwrap().unwrap().unwrap();
+    let told = run.told().await;
+    assert_eq!(told.iter().filter(|kind| *kind == "turn.completed").count(), 1, "{told:?}");
+    assert!(!told.iter().any(|kind| kind == "turn.aborted"), "{told:?}");
+    let _ = run.handle.stop().await;
+}
+
+/// A turn that never says it started may still run: the Stop fails rather than claim it.
+#[tokio::test]
+async fn a_stop_of_a_turn_that_never_starts_is_refused() {
+    let (mut run, interrupt) = AcknowledgedTurn::stopped().await;
+    run.refuse_as_idle(&interrupt).await;
+    let refused = timeout(WAIT, &mut run.stopping).await.unwrap().unwrap().unwrap_err();
+    assert!(refused.to_string().contains("no active turn to interrupt"), "{refused:#}");
+    assert!(!run.told().await.iter().any(|kind| kind == "turn.aborted"));
+    let _ = run.handle.stop().await;
+}
+
 /// Synara c1da0c1e8: Codex tells the multi-agent deprecation on stderr, as `configWarning` and as
 /// a thread `warning`, and it is shown once. A failed MCP startup is told with its server's name,
 /// and the worker's anonymous subscription refusal on stderr once per startup attempt, until the

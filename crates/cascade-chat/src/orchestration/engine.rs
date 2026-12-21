@@ -59,6 +59,7 @@ use crate::{
 use super::{
     decider::{command_thread_id, decide, decide_fork_create, DecideError},
     fork_thread_title::ForkLineageThread,
+    handoff::TranscriptBootstrap,
     ingestion::{
         ensure_subagent_thread_command, local_subagent_thread_id, native_child_budget_key, native_child_overflow_command,
         subagent_routing, IngestionEnvironment, ProviderRuntimeIngestion, SubagentIdentity,
@@ -441,6 +442,8 @@ pub(super) enum Internal {
         payload: ThreadTurnStartRequestedPayload,
         native_steer: bool,
         retried: bool,
+        /// The recap the turn carried, for a conversation that lacked the chat's history.
+        recap: Option<TranscriptBootstrap>,
         result: Result<ProviderTurnStartResult, String>,
     },
     /// `generation` is the session the interrupt went to and `latest_turn` the thread's latest
@@ -560,6 +563,8 @@ pub(super) struct Entry {
     /// Synara's queued turn promotions, in order.
     pub queue: VecDeque<ThreadTurnQueuedPayload>,
     pub reservation: Option<Reservation>,
+    /// The message the last turn was started from (Synara `pendingMessageId`).
+    pub turn_message: Option<(TurnId, MessageId)>,
     /// Terminal turn ids seen while the reservation was not yet bound to its turn.
     pub terminal_before_bind: HashSet<TurnId>,
     /// Serializes a thread's turn starts and checkpoint captures (Synara's thread lease).
@@ -584,6 +589,31 @@ pub(super) struct LiveSession {
     pub runtime_mode: RuntimeMode,
     pub model_selection: ModelSelection,
     pub provider_options: Option<ProviderStartOptions>,
+    /// The CLI started a conversation that knows nothing of the chat so far, and why, until a turn
+    /// has told it. Its cursor is not recorded meanwhile, so a session that ends first is followed
+    /// by one that starts anew and is told, not by one that resumes the empty conversation.
+    pub lacks_history: Option<HistoryLoss>,
+}
+
+/// Synara `ProviderContextLifecycleReason`, those Cascade can tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HistoryLoss {
+    /// A revert, an edit or a rollback took back what the provider's conversation still held.
+    ConversationRebuilt,
+    /// The conversation is not there to resume.
+    NativeResumeFailed,
+    /// The chat never had one of its own: a fork whose source could not be forked.
+    FreshSession,
+}
+
+impl HistoryLoss {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ConversationRebuilt => "conversation-rebuilt",
+            Self::NativeResumeFailed => "native-resume-failed",
+            Self::FreshSession => "fresh-session",
+        }
+    }
 }
 
 /// What one unit of work did to one thread, to save and publish when it ends.
@@ -971,6 +1001,7 @@ impl Actor {
                 knowledge_applied,
                 queue: VecDeque::new(),
                 reservation: None,
+                turn_message: None,
                 terminal_before_bind: HashSet::new(),
                 lease: Arc::new(tokio::sync::Mutex::new(())),
                 last_used: Instant::now(),

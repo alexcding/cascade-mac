@@ -9,9 +9,8 @@
 //! [`Internal`] messages. Not ported: goals, sidechats, handoffs (but for the handoff-context
 //! bootstrap a chat started with a session's knowledge sends), the Claude cache, computer
 //! control, messaging a running subagent (`steerSubagent`), the conversation-context title
-//! regeneration (`regenerateThreadTitle`), the context-bootstrap recap after a lost history,
-//! worktree branch renames, background-task stop and backgrounding (no adapter supports them
-//! yet), and one-turn file undo.
+//! regeneration (`regenerateThreadTitle`), worktree branch renames, background-task stop and
+//! backgrounding (no adapter supports them yet), and one-turn file undo.
 
 use std::{path::PathBuf, time::Duration};
 
@@ -30,7 +29,7 @@ use crate::{
         provider_runtime::{ProviderRuntimeEvent, ProviderRuntimeEventBody, RuntimeTurnState},
     },
     persistence::store::ProviderSessionRecord,
-    provider::adapter::ProviderSessionHandle,
+    provider::{adapter::ProviderSessionHandle, claude::adapter::is_claude_native_slash_command},
     text_generation::{
         is_generic_chat_thread_title, is_usable_generated_thread_title,
         sanitize_generated_thread_title, title_words, truncate_chat_thread_title, ThreadTitleGenerationInput,
@@ -44,28 +43,62 @@ use super::{
     decider::{collect_tail_turn_ids, model_selection_provider, CHECKPOINT_REVERT_FAILED_ACTIVITY_KIND},
     engine::{
         is_inside_git_work_tree, resolve_cwd, send_turn_input, server_command_id, Actor, CallOutcome,
-        CapturedCheckpoint, Ctx, EditRestore, Internal, InterruptFailure, LiveSession, PendingEdit, Reservation, RevertOutcome, TurnTakeBack,
+        CapturedCheckpoint, Ctx, EditRestore, HistoryLoss, Internal, InterruptFailure, LiveSession, PendingEdit, Reservation, RevertOutcome, TurnTakeBack,
     },
+    handoff::{build_prior_transcript_bootstrap, has_prior_transcript, TranscriptBootstrap},
     ingestion::parse_checkpoint_files_from_unified_diff,
 };
 
 /// Synara `PROVIDER_HANDOFF_ACTIVITY_KIND` (PCR:393): the divider a handoff shows.
 const PROVIDER_HANDOFF_ACTIVITY_KIND: &str = "provider.handoff";
 
-/// Synara `wrapProviderContext` (PCR:630) for `handoff_context`, which wraps the latest user
-/// message, with the context cut to what fits `PROVIDER_SEND_TURN_MAX_INPUT_CHARS`
-/// (`availableProviderContextChars`); the message alone when nothing fits.
+/// Synara `PROVIDER_CONTEXT_LIFECYCLE_ACTIVITY_KIND`: the row that says the agent's conversation
+/// was lost and what it was told instead.
+const PROVIDER_CONTEXT_LIFECYCLE_ACTIVITY_KIND: &str = "provider.context.changed";
+const HANDOFF_CONTEXT: &str = "handoff_context";
+const THREAD_CONTEXT: &str = "thread_context";
+
+/// Synara `wrapProviderContext` (PCR:630), wrapping the latest user message.
+fn wrap_provider_context(tag: &str, context: &str, message: &str) -> String {
+    format!("<{tag}>\n{context}\n</{tag}>\n\n<latest_user_message>\n{message}\n</latest_user_message>")
+}
+
+/// Synara `availableProviderContextChars`: what `PROVIDER_SEND_TURN_MAX_INPUT_CHARS` leaves a
+/// context sent with `message`.
+fn available_provider_context_chars(tag: &str, message: &str) -> usize {
+    PROVIDER_SEND_TURN_MAX_INPUT_CHARS.saturating_sub(wrap_provider_context(tag, "", message).chars().count())
+}
+
+/// `message` with a handed-off conversation's context, cut to what fits; alone when nothing does.
 fn with_handoff_context(context: &str, message: &str) -> String {
-    let wrap = |context: &str| {
-        format!("<handoff_context>\n{context}\n</handoff_context>\n\n<latest_user_message>\n{message}\n</latest_user_message>")
-    };
-    let available = PROVIDER_SEND_TURN_MAX_INPUT_CHARS.saturating_sub(wrap("").chars().count());
+    let available = available_provider_context_chars(HANDOFF_CONTEXT, message);
     if available == 0 {
         return message.to_owned();
     }
-    match context.chars().count() <= available {
-        true => wrap(context),
-        false => wrap(&context.chars().take(available).collect::<String>()),
+    wrap_provider_context(HANDOFF_CONTEXT, &context.chars().take(available).collect::<String>(), message)
+}
+
+/// Synara `recapTailPreview`: the end of the recap, for the row's details.
+fn recap_tail_preview(recap: &str) -> String {
+    const MAX_CHARS: usize = 600;
+    let recap = recap.trim();
+    let length = recap.chars().count();
+    if length <= MAX_CHARS {
+        return recap.to_owned();
+    }
+    let tail: String = recap.chars().skip(length - (MAX_CHARS - 1)).collect();
+    format!("…{}", tail.trim_start())
+}
+
+/// Synara `providerContextLifecycleSummary`, for a recap sent because the history was lost.
+fn context_lifecycle_summary(recap: &TranscriptBootstrap) -> String {
+    let count = |n: usize, what: &str| (n > 0).then(|| format!("{n} {} {what}", if n == 1 { "message" } else { "messages" }));
+    let left_out: Vec<String> =
+        [count(recap.omitted_messages, "omitted"), count(recap.shortened_messages, "shortened")].into_iter().flatten().collect();
+    let summary = "The session's history was lost, so the model continues from a summary.";
+    match left_out.is_empty() {
+        true => summary.to_owned(),
+        false => format!("Summary: {}. {summary}", left_out.join("; ")),
     }
 }
 
@@ -186,6 +219,7 @@ impl Actor {
             E::ThreadConversationRollbackRequested(payload) => self.on_conversation_rollback_requested(ctx, payload),
             E::ThreadMessageEditResendRequested(payload) => self.on_message_edit_resend_requested(ctx, payload),
             E::ThreadSessionStopRequested(payload) => self.process_session_stop(ctx, &payload.created_at, None),
+            E::ThreadSessionSet(_) => self.bind_message_of_silent_turn(ctx),
             _ => {}
         }
     }
@@ -360,6 +394,8 @@ impl Actor {
         // The knowledge went with the conversation: unless a turn has completed, it is taken again.
         if let Some(entry) = self.entry_mut(&ctx.thread_id) {
             entry.knowledge_applied = false;
+            // An edit sends the same message again: it is the next turn's, not the one that went.
+            entry.turn_message = None;
         }
         handle
     }
@@ -435,7 +471,10 @@ impl Actor {
                     reconfigure: true,
                 });
             }
-            if runtime_changed || provider_changed || options_changed || profile_changed {
+            // Synara's reactor drops the cursor for any of these, and its ProviderService then
+            // takes the stored one again when the launch may continue it (PS:3430): only another
+            // provider, or another home, account or environment, starts a new conversation.
+            if provider_changed || continues_elsewhere(live.provider_options.as_ref(), provider_options.as_ref()) {
                 resume_cursor = None;
             }
             let old = self.sessions.remove(&thread_id).expect("checked live");
@@ -447,11 +486,23 @@ impl Actor {
         if let Some(old) = self.sessions.remove(&thread_id) {
             self.stop_in_background(&thread_id, old.handle, false, None);
         }
+        // Synara d131c6ca6: a conversation whose transcript is gone cannot be resumed, and the CLI
+        // says so only once the turn has been sent. A new one is started and told of the chat.
+        let had_cursor = resume_cursor.is_some();
+        let still_there = |cursor: &Value| adapter.has_conversation(cursor, provider_options.as_ref());
+        let resume_cursor = resume_cursor.filter(still_there);
         let fork_source_resume_cursor = match has_own_conversation {
             false => self
                 .fork_source_resume_cursor(&thread, desired_provider)
+                .filter(still_there)
                 .or_else(|| self.knowledge_resume_cursor(&thread_id, desired_provider)),
             true => None,
+        };
+        let lacks_history = match (&resume_cursor, &fork_source_resume_cursor) {
+            (None, None) if had_cursor => Some(HistoryLoss::NativeResumeFailed),
+            (None, None) if thread.fork_source_thread_id.is_some() && !has_own_conversation => Some(HistoryLoss::FreshSession),
+            (None, None) => Some(HistoryLoss::ConversationRebuilt),
+            _ => None,
         };
         let generation = uuid::Uuid::new_v4().to_string();
         let input = ProviderSessionStartInput {
@@ -482,6 +533,7 @@ impl Actor {
                 runtime_mode: desired_runtime_mode,
                 model_selection: desired_selection.clone(),
                 provider_options,
+                lacks_history,
             },
         );
         // Synara `bindSessionToThread`: a session that is connecting shows as starting.
@@ -774,12 +826,32 @@ impl Actor {
         let thread = entry.thread.as_ref().expect("a turn's thread exists");
         let baseline_count = thread.checkpoints.iter().map(|c| c.checkpoint_turn_count).max().unwrap_or(0);
         let mut input = send_turn_input(&ctx.thread_id, &message, &session.model_selection, payload.interaction_mode);
+        let lease = entry.lease.clone();
+        let mut nothing_to_tell = !has_prior_transcript(thread, &payload.message_id);
+        let mut recap = None;
         if payload.review_target.is_none() && !native_steer {
-            if let Some(recap) = self.knowledge_recap(ctx, model_selection_provider(&session.model_selection)) {
-                input.input = Some(with_handoff_context(&recap, &message.text));
+            let provider = model_selection_provider(&session.model_selection);
+            let lacks_history = self.sessions.get(&ctx.thread_id).is_some_and(|live| live.lacks_history.is_some());
+            // A native command must reach Claude bare: the turn after it carries the recap.
+            let command = provider == ProviderKind::ClaudeAgent && is_claude_native_slash_command(Some(&message.text), None);
+            if let Some(knowledge) = self.knowledge_recap(ctx, provider) {
+                input.input = Some(with_handoff_context(&knowledge, &message.text));
+                nothing_to_tell = true;
+            } else if lacks_history && !command && !nothing_to_tell {
+                // Synara `buildPriorTranscriptBootstrap`: the conversation is new to a chat that is
+                // not, so the turn carries what was said.
+                let available = available_provider_context_chars(THREAD_CONTEXT, &message.text);
+                recap = (available > 0).then(|| build_prior_transcript_bootstrap(thread, &payload.message_id, available)).flatten();
+                if let Some(recap) = &recap {
+                    input.input = Some(wrap_provider_context(THREAD_CONTEXT, &recap.text, &message.text));
+                }
             }
         }
-        let lease = entry.lease.clone();
+        if nothing_to_tell {
+            if let Some(live) = self.sessions.get_mut(&ctx.thread_id) {
+                live.lacks_history = None;
+            }
+        }
         let checkpoints = self.checkpoints.clone();
         let internal = self.internal.clone();
         let thread_id = ctx.thread_id.clone();
@@ -823,6 +895,7 @@ impl Actor {
                 payload,
                 native_steer,
                 retried,
+                recap,
                 result: result.map_err(|error| format!("{error:#}")),
             });
         });
@@ -866,6 +939,7 @@ impl Actor {
         payload: ThreadTurnStartRequestedPayload,
         native_steer: bool,
         retried: bool,
+        recap: Option<TranscriptBootstrap>,
         result: Result<crate::contracts::provider::ProviderTurnStartResult, String>,
     ) {
         // A send answered by a session since replaced (a restart while it was in flight): its turn's
@@ -883,7 +957,8 @@ impl Actor {
                 if entry.reservation.as_ref().is_some_and(|r| r.message_id == payload.message_id) {
                     entry.reservation = None;
                     entry.terminal_before_bind.clear();
-                    if !native_steer {
+                    // Cascade: an edited message is already waiting there, under the same id.
+                    if !native_steer && !entry.queue.iter().any(|queued| queued.message_id == payload.message_id) {
                         entry.queue.push_front(payload.clone());
                     }
                 }
@@ -900,11 +975,21 @@ impl Actor {
                         entry.knowledge_applied = true;
                     }
                 }
+                if let Some(recap) = &recap {
+                    self.append_context_lifecycle(ctx, recap, &started.turn_id);
+                }
+                if !native_steer {
+                    if let Some(entry) = self.entry_mut(&ctx.thread_id) {
+                        entry.turn_message = Some((started.turn_id.clone(), payload.message_id.clone()));
+                    }
+                    // The turn may have ended before its start was heard here.
+                    self.bind_message_of_silent_turn(ctx);
+                }
                 if let Some(cursor) = started.resume_cursor.clone() {
                     let provider = self
                         .sessions
                         .get(&ctx.thread_id)
-                        .filter(|live| live.generation == generation)
+                        .filter(|live| live.generation == generation && live.lacks_history.is_none())
                         .map(|live| live.provider);
                     if let Some(provider) = provider {
                         self.set_record(ctx, provider, cursor);
@@ -951,6 +1036,58 @@ impl Actor {
             }
             Err(detail) => self.turn_start_failed(ctx, &payload, &detail, false),
         }
+    }
+
+    /// The turn that told a new conversation of the chat was accepted: the conversation has its
+    /// history now, and the timeline says it is a summary (Synara `ProviderContextLifecycle`).
+    fn append_context_lifecycle(&mut self, ctx: &mut Ctx, recap: &TranscriptBootstrap, turn_id: &TurnId) {
+        let Some(live) = self.sessions.get_mut(&ctx.thread_id) else { return };
+        let Some(reason) = live.lacks_history.take() else { return };
+        let characters = recap.text.chars().count();
+        let preview = recap_tail_preview(&recap.text);
+        let payload = json!({
+            "provider": live.provider.as_str(),
+            "nativeHistory": "unavailable",
+            "sessionRestarted": true,
+            "restartReason": reason.as_str(),
+            "recapInjected": true,
+            "recapCharacters": characters,
+            "recapPreview": preview,
+            "recapPreviewTruncated": preview.chars().count() < characters,
+        });
+        self.append_activity(
+            ctx,
+            OrchestrationThreadActivityTone::Error,
+            PROVIDER_CONTEXT_LIFECYCLE_ACTIVITY_KIND,
+            &context_lifecycle_summary(recap),
+            payload,
+            Some(turn_id.clone()),
+        );
+    }
+
+    /// A turn that failed or was stopped before the agent said anything leaves nothing that names
+    /// it, so its message could be neither edited nor sent again. Synara puts the message's id on
+    /// the turn (`pendingMessageId`, 52bb44f93) and teaches the edit rule, here and in the page, to
+    /// read it; Cascade binds the message to its turn, as a steer's is, and the rule holds as it
+    /// stands. A reply that still arrives belongs to the same turn.
+    fn bind_message_of_silent_turn(&mut self, ctx: &mut Ctx) {
+        let Some(entry) = self.entries.get(&ctx.thread_id) else { return };
+        let (Some(thread), Some((turn_id, message_id))) = (&entry.thread, &entry.turn_message) else { return };
+        let silent = thread.latest_turn.as_ref().is_some_and(|turn| {
+            turn.turn_id == *turn_id
+                && matches!(turn.state, OrchestrationLatestTurnState::Error | OrchestrationLatestTurnState::Interrupted)
+        }) && !thread.messages.iter().any(|m| m.turn_id.as_ref() == Some(turn_id));
+        if !silent {
+            return;
+        }
+        let command = ThreadMessageUserBindTurnCommand {
+            command_id: CommandId::new(format!("server:message-turn-bind:{message_id}:{turn_id}")),
+            thread_id: ctx.thread_id.clone(),
+            message_id: message_id.clone(),
+            turn_id: turn_id.clone(),
+            created_at: now_iso(),
+        };
+        self.run_logged(ctx, InternalThreadCommand::MessageUserBindTurn(command));
     }
 
     /// Synara `maybeGenerateAndRenameThreadTitleForFirstTurn` (PCR:4026): the first user message
@@ -1331,7 +1468,7 @@ impl Actor {
                     .resume
                     .clone()
                     .filter(|r| r.as_object().is_some_and(|o| o.contains_key("resume") || o.contains_key("threadId")));
-                let provider = self.live_session(&ctx.thread_id).map(|l| l.provider);
+                let provider = self.live_session(&ctx.thread_id).filter(|l| l.lacks_history.is_none()).map(|l| l.provider);
                 if let (Some(cursor), Some(provider)) = (cursor, provider) {
                     self.set_record(ctx, provider, cursor);
                 }
@@ -2000,8 +2137,8 @@ impl Actor {
 
     pub(super) fn handle_internal(&mut self, ctx: &mut Ctx, message: Internal) {
         match message {
-            Internal::TurnSent { generation, payload, native_steer, retried, result, .. } => {
-                self.on_turn_sent(ctx, generation, payload, native_steer, retried, result)
+            Internal::TurnSent { generation, payload, native_steer, retried, recap, result, .. } => {
+                self.on_turn_sent(ctx, generation, payload, native_steer, retried, recap, result)
             }
             Internal::Interrupted { turn_id, generation, latest_turn, outcome, .. } => {
                 self.on_interrupted(ctx, turn_id, generation, latest_turn, outcome)
@@ -2113,6 +2250,22 @@ fn claude_selection_requires_restart(previous: &ModelSelection, next: &ModelSele
         )
     };
     profile(previous) != profile(next)
+}
+
+/// Whether a session launched with `next` keeps its conversations, or its account, somewhere else
+/// than one launched with `previous` (Synara's continuation identity): resuming there would find
+/// nothing, or go on as another account.
+fn continues_elsewhere(previous: Option<&ProviderStartOptions>, next: Option<&ProviderStartOptions>) -> bool {
+    let identity = |options: Option<&ProviderStartOptions>| {
+        let codex = options.and_then(|o| o.codex.clone()).map(|o| CodexProviderStartOptions { binary_path: None, ..o });
+        let claude = options.and_then(|o| o.claude_agent.as_ref()).map(|o| ClaudeProviderStartOptions {
+            home_path: o.home_path.clone(),
+            environment: o.environment.clone(),
+            ..Default::default()
+        });
+        (codex.unwrap_or_default(), claude.unwrap_or_default())
+    };
+    identity(previous) != identity(next)
 }
 
 /// Synara `isStaleClaudeResumeError`

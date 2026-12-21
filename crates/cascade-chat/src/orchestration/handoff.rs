@@ -1,10 +1,15 @@
 //! Synara `apps/server/src/orchestration/handoff.ts`: the transcript recap a provider handoff
-//! sends its new provider ahead of the first message (`buildImportedMessagesBootstrapText`).
-//! Ported is the text builder alone, which Cascade uses for a chat that starts with what a
-//! terminal session's agent knows on another provider (`ThreadKnowledgeSource`); the message
-//! filters that pick a thread's imported messages are not, since here the messages come from a
-//! terminal transcript and never sit in the thread. Lengths count characters where Synara counts
-//! UTF-16 code units.
+//! sends its new provider ahead of the first message (`buildImportedMessagesBootstrap`), and the
+//! one a chat whose agent lost its conversation sends (`buildPriorTranscriptBootstrap`). Cascade
+//! also uses the first for a chat that starts with what a terminal session's agent knows on
+//! another provider (`ThreadKnowledgeSource`), whose messages come from the terminal's transcript
+//! and never sit in the thread; so the filters that pick a thread's handed-off or forked messages
+//! are not ported. Lengths count characters where Synara counts UTF-16 code units.
+
+use crate::contracts::{
+    base::MessageId,
+    orchestration::{OrchestrationMessageRole, OrchestrationThread},
+};
 
 const RECENT_MESSAGE_COUNT: usize = 6;
 const EARLIER_MESSAGE_CHAR_LIMIT: usize = 320;
@@ -94,15 +99,52 @@ fn earlier_summary_header(omitted_count: usize) -> String {
     }
 }
 
-/// Synara `buildImportedMessagesBootstrapText`: `intro`, where the conversation took place, a
-/// summary line for each earlier message the budget keeps (newest first, the oldest dropped),
-/// then the last six messages in full up to a limit each. None for no messages.
+/// Synara `TranscriptBootstrap`: a recap, and what it had to leave out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TranscriptBootstrap {
+    pub text: String,
+    pub omitted_messages: usize,
+    pub shortened_messages: usize,
+}
+
+/// One message as the recap shows it.
+struct Excerpt {
+    text: String,
+    /// How far into `text` the message itself starts, past its role.
+    content_offset: usize,
+    shortened: bool,
+}
+
+fn render_message(message: &RecapMessage, limit: usize, summary: bool) -> Excerpt {
+    let normalized = normalize_message_text(&message.text);
+    let role = role_label(message.role);
+    let prefix = if summary { format!("- {role}: ") } else { format!("{role}:\n") };
+    Excerpt {
+        content_offset: prefix.chars().count(),
+        text: format!("{prefix}{}", truncate_text(&normalized, limit)),
+        shortened: normalized.chars().count() > limit,
+    }
+}
+
+/// [`build_imported_messages_bootstrap`]'s text alone.
 pub fn build_imported_messages_bootstrap_text(
     thread: &RecapThread,
     imported_messages: &[RecapMessage],
     intro: &str,
     max_chars: usize,
 ) -> Option<String> {
+    build_imported_messages_bootstrap(thread, imported_messages, intro, max_chars).map(|bootstrap| bootstrap.text)
+}
+
+/// Synara `buildImportedMessagesBootstrap`: `intro`, where the conversation took place, a
+/// summary line for each earlier message the budget keeps (newest first, the oldest dropped),
+/// then the last six messages in full up to a limit each. None for no messages.
+pub fn build_imported_messages_bootstrap(
+    thread: &RecapThread,
+    imported_messages: &[RecapMessage],
+    intro: &str,
+    max_chars: usize,
+) -> Option<TranscriptBootstrap> {
     if imported_messages.is_empty() {
         return None;
     }
@@ -116,42 +158,86 @@ pub fn build_imported_messages_bootstrap_text(
     if let Some(path) = thread.worktree_path.as_deref().filter(|p| !p.is_empty()) {
         sections.push(format!("Worktree path: {path}"));
     }
-    let recent_section = format!(
-        "Most recent imported messages:\n{}",
-        recent_messages
-            .iter()
-            .map(|message| {
-                let normalized = truncate_text(&normalize_message_text(&message.text), RECENT_MESSAGE_CHAR_LIMIT);
-                format!("{}:\n{normalized}", role_label(message.role))
-            })
-            .collect::<Vec<_>>()
-            .join("\n\n")
-    );
+    let length = |sections: &[String]| sections.iter().map(|s| s.chars().count() + 2).sum::<usize>();
+    // Where each message shown starts and ends in the whole, to tell what a final cut takes.
+    let mut shown: Vec<(usize, usize, bool)> = Vec::new();
+    let mut append = |sections: &mut Vec<String>, header: String, messages: Vec<Excerpt>, separator: &str| {
+        let mut offset = length(sections) + header.chars().count() + 1;
+        for message in &messages {
+            let end = offset + message.text.chars().count();
+            shown.push((offset + message.content_offset, end, message.shortened));
+            offset = end + separator.len();
+        }
+        let texts: Vec<&str> = messages.iter().map(|m| m.text.as_str()).collect();
+        sections.push(if texts.is_empty() { header } else { format!("{header}\n{}", texts.join(separator)) });
+    };
+    let recent: Vec<Excerpt> = recent_messages.iter().map(|m| render_message(m, RECENT_MESSAGE_CHAR_LIMIT, false)).collect();
+    let recent_header = "Most recent imported messages:";
     if !earlier_messages.is_empty() {
-        let used: usize = sections.iter().map(|s| s.chars().count() + 2).sum::<usize>() + recent_section.chars().count() + 2;
-        let mut remaining = max_chars as isize - used as isize;
+        let recent_length = recent_header.len() + 1 + recent.iter().map(|m| m.text.chars().count()).sum::<usize>() + (recent.len() - 1) * 2;
+        let mut remaining = max_chars as isize - length(&sections) as isize - (recent_length + 2) as isize;
         remaining -= earlier_summary_header(earlier_messages.len()).chars().count() as isize + 1;
-        let mut summary_lines: Vec<String> = Vec::new();
+        let mut summaries: Vec<Excerpt> = Vec::new();
         for message in earlier_messages.iter().rev() {
-            let normalized = truncate_text(&normalize_message_text(&message.text), EARLIER_MESSAGE_CHAR_LIMIT);
-            let line = format!("- {}: {normalized}", role_label(message.role));
-            let cost = line.chars().count() as isize + 1;
+            let line = render_message(message, EARLIER_MESSAGE_CHAR_LIMIT, true);
+            let cost = line.text.chars().count() as isize + 1;
             if remaining < cost {
                 break;
             }
             remaining -= cost;
-            summary_lines.push(line);
+            summaries.push(line);
         }
-        summary_lines.reverse();
-        let header = earlier_summary_header(earlier_messages.len() - summary_lines.len());
-        sections.push(match summary_lines.is_empty() {
-            true => header,
-            false => format!("{header}\n{}", summary_lines.join("\n")),
-        });
+        summaries.reverse();
+        let header = earlier_summary_header(earlier_messages.len() - summaries.len());
+        append(&mut sections, header, summaries, "\n");
     }
-    sections.push(recent_section);
+    append(&mut sections, recent_header.to_owned(), recent, "\n\n");
     let joined = sections.join("\n\n");
-    Some(truncate_text(joined.trim(), max_chars))
+    let joined = joined.trim();
+    let text = truncate_text(joined, max_chars);
+    let retained = if text == joined { text.chars().count() } else { text.chars().count().saturating_sub(3) };
+    let included: Vec<_> = shown.iter().filter(|(start, _, _)| *start < retained).collect();
+    Some(TranscriptBootstrap {
+        omitted_messages: imported_messages.len() - included.len(),
+        shortened_messages: included.iter().filter(|(_, end, shortened)| *shortened || *end > retained).count(),
+        text,
+    })
+}
+
+/// Synara `listPriorTranscriptMessages`: the settled messages with text before `current`.
+fn prior_transcript_messages(thread: &OrchestrationThread, current: &MessageId) -> Vec<RecapMessage> {
+    let before = thread.messages.iter().position(|m| m.id == *current).unwrap_or(0);
+    thread.messages[..before]
+        .iter()
+        .filter(|m| !m.streaming && !m.text.trim().is_empty())
+        .filter_map(|m| {
+            let role = match m.role {
+                OrchestrationMessageRole::User => RecapRole::User,
+                OrchestrationMessageRole::Assistant => RecapRole::Assistant,
+                OrchestrationMessageRole::System => return None,
+            };
+            Some(RecapMessage { role, text: m.text.clone() })
+        })
+        .collect()
+}
+
+/// Whether the chat has anything before `current` that an agent of it knew: a reply, or a message
+/// a turn was started from. One that never reached an agent is no history to lose.
+pub fn has_prior_transcript(thread: &OrchestrationThread, current: &MessageId) -> bool {
+    let mut before = thread.messages.iter().take_while(|m| m.id != *current);
+    before.any(|m| m.turn_id.is_some() || m.role == OrchestrationMessageRole::Assistant)
+        && !prior_transcript_messages(thread, current).is_empty()
+}
+
+/// Synara `buildPriorTranscriptBootstrap`: the chat so far, for an agent whose own conversation
+/// of it is gone.
+pub fn build_prior_transcript_bootstrap(thread: &OrchestrationThread, current: &MessageId, max_chars: usize) -> Option<TranscriptBootstrap> {
+    build_imported_messages_bootstrap(
+        &RecapThread { title: thread.title.clone(), branch: thread.branch.clone(), worktree_path: thread.worktree_path.clone() },
+        &prior_transcript_messages(thread, current),
+        "This provider session may have been restarted without native conversation state. Use this prior Cascade transcript as context for the latest user message.",
+        max_chars,
+    )
 }
 
 #[cfg(test)]
@@ -195,5 +281,27 @@ mod tests {
         // A smaller budget is a hard cap.
         let small = build_imported_messages_bootstrap_text(&thread, &messages, "Intro.", 1_000).unwrap();
         assert!(small.chars().count() <= 1_000);
+    }
+
+    /// Synara `buildImportedMessagesBootstrap`'s coverage: what the recap dropped or cut is counted.
+    #[test]
+    fn a_recap_counts_what_it_left_out() {
+        let thread = RecapThread { title: "Long".into(), ..RecapThread::default() };
+        let recap = |messages: &[RecapMessage], max| build_imported_messages_bootstrap(&thread, messages, "Intro.", max).unwrap();
+        let short: Vec<RecapMessage> = (0..10).map(|i| message(RecapRole::User, &format!("message {i}"))).collect();
+        let whole = recap(&short, BOOTSTRAP_TRANSCRIPT_CHAR_BUDGET);
+        assert_eq!((whole.omitted_messages, whole.shortened_messages), (0, 0), "{}", whole.text);
+
+        let mut long = short.clone();
+        long[9].text = "x".repeat(RECENT_MESSAGE_CHAR_LIMIT + 1);
+        long[0].text = "y".repeat(EARLIER_MESSAGE_CHAR_LIMIT + 1);
+        let cut = recap(&long, BOOTSTRAP_TRANSCRIPT_CHAR_BUDGET);
+        assert_eq!((cut.omitted_messages, cut.shortened_messages), (0, 2));
+
+        let many: Vec<RecapMessage> = (0..400).map(|i| message(RecapRole::User, &format!("message {i} {}", "x".repeat(100)))).collect();
+        let dropped = recap(&many, 5_000);
+        let shown = many.iter().filter(|m| dropped.text.contains(&m.text)).count();
+        assert_eq!(dropped.omitted_messages, 400 - shown);
+        assert!(shown > 6, "{shown}");
     }
 }

@@ -160,6 +160,27 @@ that applies is ported):
   the background with the `background_tasks` control request (the SDK's `Query.backgroundTasks`,
   the CLI's Ctrl+B): all of it when the steer is written with foreground work running, and by
   tool use for foreground work that starts before the steer is read. A failure is only logged.
+- `b20c5fffd` (the Codex interrupt alone) Codex answers `turn/start` before the turn runs, and
+  until `turn/started` it refuses an interrupt as if it were idle. The Stop then waits up to 5
+  seconds for the start (`pending_native_start`, `await_native_start`) and is sent again; a turn
+  that ended by itself meanwhile stays as it ended, and one never seen to start makes the Stop
+  fail rather than show a stopped turn that still runs.
+- `4034392b6` an expired login (`authentication_failed` with HTTP 401) no longer ends the turn. It
+  stays open while `claude auth status`, run in the session's own environment, has the CLI refresh
+  its stored login, and the idle CLI is prompted to continue, once a turn (`retry_expired_login_turn`,
+  beside the edge block's retry; both share `PendingTurnRetry` and `RetriedLegs`). Not for a
+  subagent, nor a session on a direct credential (`ANTHROPIC_API_KEY` and the like). A steer sent
+  meanwhile is held and takes the continuation prompt's place. The turn waits at most 30 seconds.
+  Different here: Synara ends the refresh itself after 20, and here it may run for 5 minutes, since
+  one stopped halfway can lose the saved login (`f2ff2df89`).
+- `52bb44f93` a message whose turn failed or was stopped before the agent said anything can be
+  edited and sent again. Synara names the message on the turn (`pendingMessageId`) and teaches the
+  edit rule to read it, here and in the page; here the message is bound to its turn instead
+  (`bind_message_of_silent_turn`), so neither the contract nor the page's rule changes. Which
+  message a turn was started from is kept in memory, so a turn cut off by quitting before any reply
+  stays as it was: it cannot be edited.
+- `1711f827b`, `d131c6ca6` and the transcript bootstrap they build on: see "A conversation that lost
+  its history" below.
 - Checked and not applicable: `3bf4d1368`'s Claude half routes a subagent's background work
   (`parent_task_id`, a Bash command matched to its tool call) to the child thread, and ends it
   there on a session stop; this port publishes every task event, and the stop sweep, on the root
@@ -176,8 +197,7 @@ that applies is ported):
   (`ProviderService.ts`, the binding `upsert` of `activeSession.resumeCursor`); the reactor here
   stores the Claude cursor only on `session.started` and turn start. Holding the id back would
   lose one-turn conversations and fork sources, so that later store has to be ported first. Not
-  urgent: a cursor naming a conversation the CLI never wrote already recovers ("No conversation
-  found" starts a new one).
+  urgent: a cursor naming a conversation the CLI never wrote is not resumed (`has_conversation`).
 
 ## File map
 
@@ -200,7 +220,7 @@ that applies is ported):
 | `src/provider/codex/turn_input.rs` | `S/codexTurnInput.ts` |
 | `src/orchestration/decider.rs` | `S/orchestration/decider.ts` (thread commands, `thread.fork.create` included), `S/orchestration/commandInvariants.ts` (single-thread invariants), `S/orchestration/messageTurnId.ts` |
 | `src/orchestration/fork_thread_title.rs` | `S/orchestration/forkThreadTitle.ts` |
-| `src/orchestration/handoff.rs` | `S/orchestration/handoff.ts` (`buildImportedMessagesBootstrapText` alone, for the knowledge recap below) |
+| `src/orchestration/handoff.rs` | `S/orchestration/handoff.ts` (`buildImportedMessagesBootstrap` and `buildPriorTranscriptBootstrap`, for the two recaps below) |
 | `src/orchestration/projector.rs` | `S/orchestration/projector.ts` (thread events), `S/orchestration/turnLifecycle.ts`, `S/orchestration/turnStartSession.ts` |
 | `src/orchestration/ingestion.rs` | `S/orchestration/Layers/ProviderRuntimeIngestion.ts`, with `ensureSubagentThread` split with the engine (below) |
 | `src/orchestration/activity_projection.rs` | `S/orchestration/providerRuntimeActivityProjection.ts`, `providerRuntimeProgressKey` and `providerRuntimeCommandProgressKey` of `S/orchestration/providerRuntimeProgressCoalescing.ts`, `sanitizeUserFacingErrorMessage` of `packages/shared/src/errorMessages.ts` |
@@ -234,12 +254,29 @@ that applies is ported):
   the stored cursor's pin can lag the live session by a turn (the live session is not asked), and
   a source with a turn in flight is not forked natively (ClaudeAdapter.ts:7287), so the whole
   source transcript is the settled one. Without a native fork (no source conversation, another
-  provider, a busy Claude source) the fork starts a conversation of its own; Synara's
-  retained-transcript bootstrap for that case is not ported. The fork's title comes from its
+  provider, a busy Claude source) the fork starts a conversation of its own and is told of the
+  chat, as any that lost its history is (next). The fork's title comes from its
   lineage (`forkThreadTitle.ts`) and its source thread must be in the same project. A fork
   forks its source once: when its own first session binds, `chat.db` notes it (`fork_bindings`,
   which a revert, an edit, a rollback or a stale resume that clears `provider_sessions` leaves
   alone), and from then on the source is neither loaded with it nor forked again.
+- **A conversation that lost its history.** A session that starts with nothing to resume or fork in
+  a chat that has messages (after a revert or an edit, when Claude's transcript is gone, a fork that
+  could not be forked) marks its `LiveSession` (`lacks_history`), and the next turn carries Synara's
+  prior-transcript recap (`<thread_context>` + `<latest_user_message>`); the timeline says so with
+  its `provider.context.changed` row. A turn that must arrive bare (a Claude slash command, a
+  review) leaves it for the one after. Synara keeps this in sets of thread ids and, across a
+  restart, in the runtime payload; here the conversation's cursor is simply not recorded until it
+  has been told, so a session that ends first is followed by one that starts anew and is told.
+  Claude's cursor is resumed only while its transcript is in Claude's folder
+  (`ProviderAdapter::has_conversation`); one that cannot be looked for is taken to be there. Codex
+  is not asked: its adapter answers a thread that is gone by starting a new one itself, which is
+  not told of the chat.
+  A change of access mode or of the options that restart Claude resumes the stored conversation,
+  as Synara's ProviderService does behind its reactor (PS:3430); only another provider, home,
+  account or environment starts a new one (`continues_elsewhere`). Not ported: refusing a message too
+  long to leave the recap room (it is sent alone, and the next turn carries the recap), and
+  `fork-from-earlier-turn` and `interrupt-escalation`, which nothing here can cause.
 - **Knowledge from another conversation (Cascade, not Synara).** `thread.create` may carry
   `knowledgeSource: {provider, conversationId, model?, recap?}` (`ThreadKnowledgeSource`): a chat
   started in a terminal session's pane that begins with what the session's agent knows. The engine

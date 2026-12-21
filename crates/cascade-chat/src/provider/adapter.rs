@@ -10,11 +10,14 @@ use std::sync::Arc;
 
 use anyhow::{anyhow, Result};
 use serde::Serialize;
+use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::contracts::{
     base::{ApprovalRequestId, ThreadId, TurnId},
-    orchestration::{ProviderApprovalDecision, ProviderKind, ProviderReviewTarget, ProviderUserInputAnswers, RuntimeMode},
+    orchestration::{
+        ProviderApprovalDecision, ProviderKind, ProviderReviewTarget, ProviderStartOptions, ProviderUserInputAnswers, RuntimeMode,
+    },
     provider::{ProviderSendTurnInput, ProviderSessionStartInput, ProviderTurnStartResult},
     provider_runtime::ProviderRuntimeEvent,
 };
@@ -161,6 +164,11 @@ pub trait ProviderAdapter: Send + Sync {
     fn provider(&self) -> ProviderKind;
     fn capabilities(&self) -> ProviderAdapterCapabilities;
     fn models(&self) -> Vec<ProviderModel>;
+    /// Whether the conversation `cursor` names is still there to resume or fork. Asked before a
+    /// session starts from it; one that cannot be told is taken to be there.
+    fn has_conversation(&self, _cursor: &Value, _options: Option<&ProviderStartOptions>) -> bool {
+        true
+    }
     fn start_session(
         &self,
         input: ProviderSessionStartInput,

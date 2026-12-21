@@ -2,7 +2,7 @@
 //! processes, threads and published events out.
 
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -15,7 +15,11 @@ use cascade_chat::{
             OrchestrationMessageSource, OrchestrationSessionStatus, OrchestrationThread, RuntimeMode,
         },
     },
-    provider::process::{ScriptedChild, ScriptedSpawner},
+    provider::{
+        claude::ClaudeAdapter,
+        codex::CodexAdapter,
+        process::{ScriptedChild, ScriptedSpawner},
+    },
     ChatEngine, ChatEngineConfig, ChatEngineEvent, ChatError,
 };
 use serde_json::{json, Value};
@@ -35,10 +39,14 @@ type Published = Arc<Mutex<Vec<ChatEngineEvent>>>;
 async fn start(data_dir: &Path, spawner: &ScriptedSpawner) -> (ChatEngine, Published) {
     let published: Published = Arc::default();
     let sink = published.clone();
+    let attachments = data_dir.join("attachments");
     let engine = ChatEngine::start(ChatEngineConfig {
         data_dir: data_dir.to_path_buf(),
         spawner: Arc::new(spawner.clone()),
-        adapters: None,
+        adapters: Some(vec![
+            Arc::new(ClaudeAdapter::new(attachments.clone()).with_config_dir(claude_home(data_dir))),
+            Arc::new(CodexAdapter::with_attachments_dir(attachments)),
+        ]),
         publish: Arc::new(move |event| sink.lock().unwrap().push(event)),
         git: None,
         text_generation: None,
@@ -47,6 +55,27 @@ async fn start(data_dir: &Path, spawner: &ScriptedSpawner) -> (ChatEngine, Publi
     .await
     .unwrap();
     (engine, published)
+}
+
+/// Claude has written the transcript of every conversation the chats have. A Claude cursor names
+/// its chat beside its session, and only the session is Claude's.
+async fn keep_transcripts(engine: &ChatEngine, data_dir: &Path) -> Vec<String> {
+    let held = engine.chat_conversations().await.unwrap();
+    let sessions: Vec<String> = held.into_iter().filter(|id| !id.starts_with("thread-")).collect();
+    sessions.iter().for_each(|session| keep_transcript(data_dir, session));
+    sessions
+}
+
+/// Claude's own folder in these tests, never the person's.
+fn claude_home(data_dir: &Path) -> PathBuf {
+    data_dir.join("claude-home")
+}
+
+/// Claude has written `session`'s transcript, as the CLI does: only then can it be resumed.
+fn keep_transcript(data_dir: &Path, session: &str) {
+    let project = claude_home(data_dir).join("projects/-a-project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join(format!("{session}.jsonl")), "{}\n").unwrap();
 }
 
 fn command(value: Value) -> ClientThreadCommand {
@@ -1360,8 +1389,18 @@ async fn an_edit_takes_back_only_the_chats_own_changes() {
     cli.expect_closed().await;
     let _ = exit.send(Some(0));
     let (mut resent, _exit) = ClaudeCli::spawned(&spawner).await;
+    // The edit rebuilt the conversation, so the turn tells the agent of the chat before it.
     let user = resent.read_user_message().await;
-    assert_eq!(user["message"]["content"][0]["text"], "Write the second file again");
+    let text = user["message"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.starts_with("<thread_context>\n"), "{text}");
+    assert!(text.contains("User:\nWrite the probe"), "the turn before the edit: {text}");
+    assert!(!text.contains("Write the second file\n"), "not the edited message: {text}");
+    assert!(text.ends_with("</thread_context>\n\n<latest_user_message>\nWrite the second file again\n</latest_user_message>"), "{text}");
+    let told = wait_for(&engine, thread, "the row that says so", |t| context_changed(t).is_some()).await;
+    let row = context_changed(&told).unwrap();
+    assert_eq!(row["restartReason"], "conversation-rebuilt");
+    assert_eq!(row["recapInjected"], true);
+    assert_eq!(told.messages.last().unwrap().text, "Write the second file again", "the recap is not shown");
     assert!(!workspace.path().join("second.txt").exists(), "the edited turn's file was taken back");
     assert_eq!(std::fs::read_to_string(workspace.path().join("probe.txt")).unwrap(), "hi\n", "the turn before stays");
     assert_kept_beside_the_chat(workspace.path());
@@ -1456,6 +1495,192 @@ fn imported_messages(thread: &OrchestrationThread) -> Vec<Value> {
         .collect()
 }
 
+/// The payload of the row that says the agent's conversation was lost and recapped.
+fn context_changed(thread: &OrchestrationThread) -> Option<&Value> {
+    thread.activities.iter().find(|a| a.kind == "provider.context.changed").map(|a| &a.payload)
+}
+
+fn sent_text(message: &Value) -> &str {
+    message["message"]["content"][0]["text"].as_str().unwrap()
+}
+
+/// Ends `cli`'s process and waits until the engine has seen it go.
+async fn end_cli(engine: &ChatEngine, thread: &str, cli: ClaudeCli, exit: tokio::sync::oneshot::Sender<Option<i32>>) {
+    drop(cli);
+    let _ = exit.send(Some(0));
+    wait_for(engine, thread, "the CLI to end", |t| t.session.as_ref().is_some_and(|s| s.status == OrchestrationSessionStatus::Stopped)).await;
+}
+
+/// Synara d131c6ca6: a conversation whose transcript is gone is not resumed. A new one starts and
+/// is told of the chat, once: by the first turn that is not a command of Claude's own, which must
+/// arrive bare. Until then its cursor is not kept, so a session that ends first is followed by
+/// another that starts anew and is told.
+#[tokio::test]
+async fn a_conversation_whose_transcript_is_gone_is_told_of_the_chat() {
+    let data = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let spawner = ScriptedSpawner::new();
+    let (engine, _) = start(data.path(), &spawner).await;
+    let thread = "thread-gone";
+    let (cli, exit) = thread_after_one_turn(&engine, &spawner, workspace.path(), thread).await;
+    end_cli(&engine, thread, cli, exit).await;
+
+    engine.dispatch(turn_start(thread, "msg-2", "/context", "queue")).await.unwrap();
+    let child = timeout(WAIT, spawner.next()).await.expect("no second CLI");
+    assert_eq!(arg_value(&child.spec.args, "--resume"), None, "{:?}", child.spec.args);
+    let mut cli = ClaudeCli { stdin: BufReader::new(child.stdin).lines(), stdout: child.stdout };
+    assert_eq!(sent_text(&cli.read_user_message().await), "/context");
+    let active = wait_for(&engine, thread, "the command to run", running).await;
+    assert_eq!(context_changed(&active), None);
+    end_cli(&engine, thread, cli, child.exit).await;
+
+    engine.dispatch(turn_start(thread, "msg-3", "Go on", "queue")).await.unwrap();
+    let child = timeout(WAIT, spawner.next()).await.expect("no third CLI");
+    assert_eq!(arg_value(&child.spec.args, "--resume"), None, "the untold conversation is not resumed: {:?}", child.spec.args);
+    let own = arg_value(&child.spec.args, "--session-id").unwrap().to_owned();
+    let mut cli = ClaudeCli { stdin: BufReader::new(child.stdin).lines(), stdout: child.stdout };
+    let user = cli.read_user_message().await;
+    assert!(sent_text(&user).starts_with("<thread_context>\n"), "{user}");
+    assert!(sent_text(&user).contains("Write the probe"), "{user}");
+    let told = wait_for(&engine, thread, "the row that says so", |t| context_changed(t).is_some()).await;
+    assert_eq!(context_changed(&told).unwrap()["restartReason"], "native-resume-failed");
+
+    // Told once: the conversation is the chat's now, and the next CLI resumes it.
+    keep_transcript(data.path(), &own);
+    cli.write_line(&claude_result("result-told", "success").replace(CLAUDE_SESSION, &own)).await;
+    wait_for(&engine, thread, "the turn's end", turn_completed).await;
+    engine.dispatch(turn_start(thread, "msg-4", "And on", "queue")).await.unwrap();
+    assert_eq!(sent_text(&cli.read_user_message().await), "And on");
+    end_cli(&engine, thread, cli, child.exit).await;
+    engine.dispatch(turn_start(thread, "msg-5", "Once more", "queue")).await.unwrap();
+    let child = timeout(WAIT, spawner.next()).await.expect("no fourth CLI");
+    assert_eq!(arg_value(&child.spec.args, "--resume"), Some(own.as_str()), "{:?}", child.spec.args);
+    let mut cli = ClaudeCli { stdin: BufReader::new(child.stdin).lines(), stdout: child.stdout };
+    assert_eq!(sent_text(&cli.read_user_message().await), "Once more");
+    engine.shutdown().await;
+}
+
+/// Changing the access mode restarts the CLI on the same conversation: it is resumed, not left
+/// behind for one that knows nothing.
+#[tokio::test]
+async fn an_access_change_resumes_the_conversation() {
+    let data = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let spawner = ScriptedSpawner::new();
+    let (engine, _) = start(data.path(), &spawner).await;
+    let thread = "thread-access";
+    let (mut cli, exit) = thread_after_one_turn(&engine, &spawner, workspace.path(), thread).await;
+    let conversation = keep_transcripts(&engine, data.path()).await.pop().expect("the chat's conversation");
+
+    let mut full_access = serde_json::to_value(turn_start(thread, "msg-2", "Go on", "queue")).unwrap();
+    full_access["runtimeMode"] = json!("full-access");
+    engine.dispatch(command(full_access)).await.unwrap();
+    cli.expect_closed().await;
+    let _ = exit.send(Some(0));
+    let child = timeout(WAIT, spawner.next()).await.expect("the change started no CLI");
+    assert_eq!(arg_value(&child.spec.args, "--resume"), Some(conversation.as_str()), "{:?}", child.spec.args);
+    let mut cli = ClaudeCli { stdin: BufReader::new(child.stdin).lines(), stdout: child.stdout };
+    assert_eq!(sent_text(&cli.read_user_message().await), "Go on");
+    engine.shutdown().await;
+}
+
+/// A message edited while its turn runs, before any reply, is sent once more and no more, though
+/// the first send may not have come back yet; and it is not tied to the turn the edit ended, so
+/// once answered it can be edited again.
+#[tokio::test]
+async fn a_message_edited_while_its_turn_runs_is_sent_once_and_can_be_edited_again() {
+    let data = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let spawner = ScriptedSpawner::new();
+    let (engine, _) = start(data.path(), &spawner).await;
+    git_init(workspace.path());
+    // At once, with the first send still on its way back, and with it long since back.
+    for (thread, wait) in [("thread-edit-at-once", 0), ("thread-edit-later", 700)] {
+        engine.dispatch(create_thread(thread, "claudeAgent", "haiku", workspace.path())).await.unwrap();
+        engine.dispatch(turn_start(thread, "msg-1", "Write the prboe", "queue")).await.unwrap();
+        let (mut cli, exit) = ClaudeCli::spawned(&spawner).await;
+        cli.read_user_message().await;
+        wait_for(&engine, thread, "the turn to run", running).await;
+        tokio::time::sleep(Duration::from_millis(wait)).await;
+        engine.dispatch(edit_and_resend(thread, "msg-1", "Write the probe")).await.unwrap();
+        cli.expect_closed().await;
+        let _ = exit.send(Some(0));
+
+        let (mut resent, _exit) = ClaudeCli::spawned(&spawner).await;
+        assert_eq!(sent_text(&resent.read_user_message().await), "Write the probe");
+        write_claude_turn(&engine, &mut resent, thread).await;
+        wait_for(&engine, thread, "the turn's end", turn_completed).await;
+        let again = timeout(Duration::from_millis(500), resent.read_user_message()).await;
+        assert!(again.is_err(), "sent twice ({thread}): {again:?}");
+        engine.dispatch(edit_and_resend(thread, "msg-1", "Write the probe again")).await.unwrap_or_else(|error| panic!("{thread}: {error}"));
+        let (mut last, _exit) = ClaudeCli::spawned(&spawner).await;
+        assert_eq!(sent_text(&last.read_user_message().await), "Write the probe again");
+    }
+    engine.shutdown().await;
+}
+
+/// A first message the agent never got is no history: the next one starts the conversation as a
+/// first message does, with no recap and nothing said to be lost.
+#[tokio::test]
+async fn a_chat_whose_agent_never_started_has_no_history_to_lose() {
+    let data = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let spawner = ScriptedSpawner::new();
+    let (engine, _) = start(data.path(), &spawner).await;
+    let thread = "thread-never-started";
+    engine.dispatch(create_thread(thread, "codex", "gpt-6-astra", workspace.path())).await.unwrap();
+    engine.dispatch(turn_start(thread, "msg-1", "Hello", "queue")).await.unwrap();
+    let child = timeout(WAIT, spawner.next()).await.expect("the chat started no CLI");
+    let mut cli = CodexCli { from_engine: BufReader::new(child.stdin).lines(), to_engine: child.stdout };
+    let initialize = cli.expect_request("initialize").await;
+    cli.write(&json!({ "id": initialize["id"], "error": { "code": -32000, "message": "not today" } })).await;
+    wait_for(&engine, thread, "the failed start", |t| t.activities.iter().any(|a| a.kind == "provider.turn.start.failed")).await;
+    drop(cli);
+    let _ = child.exit.send(Some(1));
+
+    engine.dispatch(turn_start(thread, "msg-2", "Hello again", "queue")).await.unwrap();
+    let child = timeout(WAIT, spawner.next()).await.expect("no second CLI");
+    let mut cli = CodexCli { from_engine: BufReader::new(child.stdin).lines(), to_engine: child.stdout };
+    let initialize = cli.expect_request("initialize").await;
+    cli.write(&json!({ "id": initialize["id"], "result": {} })).await;
+    let open = cli.expect_request("thread/start").await;
+    cli.write(&json!({ "id": open["id"], "result": { "thread": { "id": "chat-codex-thread" }, "model": "gpt-6-astra" } })).await;
+    let turn = cli.expect_request("turn/start").await;
+    assert!(!turn.to_string().contains("thread_context"), "{turn}");
+    engine.shutdown().await;
+}
+
+/// Synara 52bb44f93: a turn that failed before the agent said anything can still be edited and
+/// sent again.
+#[tokio::test]
+async fn a_message_whose_turn_failed_before_any_reply_can_be_edited() {
+    let data = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let spawner = ScriptedSpawner::new();
+    let (engine, _) = start(data.path(), &spawner).await;
+    let thread = "thread-silent";
+    git_init(workspace.path());
+    engine.dispatch(create_thread(thread, "claudeAgent", "haiku", workspace.path())).await.unwrap();
+    engine.dispatch(turn_start(thread, "msg-1", "Write the probe", "queue")).await.unwrap();
+    let (mut cli, exit) = ClaudeCli::spawned(&spawner).await;
+    cli.read_user_message().await;
+    wait_for(&engine, thread, "the turn to run", running).await;
+    cli.write_line(&claude_result("result-failed", "error_during_execution")).await;
+    let failed = wait_for(&engine, thread, "the failed turn to be named by its message", |t| {
+        let turn = t.latest_turn.as_ref().filter(|turn| turn.state == OrchestrationLatestTurnState::Error);
+        turn.is_some_and(|turn| t.messages.iter().any(|m| m.turn_id.as_ref() == Some(&turn.turn_id)))
+    })
+    .await;
+    assert_eq!(failed.messages.len(), 1, "{:#?}", failed.messages);
+
+    engine.dispatch(edit_and_resend(thread, "msg-1", "Write the probe, please")).await.unwrap();
+    cli.expect_closed().await;
+    let _ = exit.send(Some(0));
+    let (mut resent, _exit) = ClaudeCli::spawned(&spawner).await;
+    assert_eq!(sent_text(&resent.read_user_message().await), "Write the probe, please", "nothing came before it to tell");
+    engine.shutdown().await;
+}
+
 fn arg_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     args.iter().find_map(|arg| arg.strip_prefix(flag)?.strip_prefix('='))
 }
@@ -1475,6 +1700,7 @@ async fn a_claude_fork_resumes_the_source_conversation_under_a_session_of_its_ow
     let mut cli = ClaudeCli { stdin: BufReader::new(source_child.stdin).lines(), stdout: source_child.stdout };
     cli.read_user_message().await;
     write_claude_turn_as(&engine, &mut cli, source, &source_session).await;
+    keep_transcript(data.path(), &source_session);
     let done = wait_for(&engine, source, "the turn's end", turn_completed).await;
 
     // The fork is a new thread of the same project and folder that names its source, titled in
@@ -1534,6 +1760,7 @@ async fn a_claude_fork_resumes_the_source_conversation_under_a_session_of_its_ow
     let user = fork_cli.read_user_message().await;
     assert_eq!(user["message"]["content"][0]["text"], "And again");
     write_claude_turn_as(&engine, &mut fork_cli, fork, &fork_session).await;
+    keep_transcript(data.path(), &fork_session);
     wait_for(&engine, fork, "the fork's turn", |t| turn_completed(t) && t.messages.len() > imported.len() + 1).await;
     // The source is untouched by its fork.
     assert_eq!(engine.thread(ThreadId::new(source)).await.unwrap().unwrap().messages, done.messages);
@@ -1563,6 +1790,7 @@ async fn a_fork_reverted_to_its_start_does_not_fork_its_source_again() {
     let (engine, _) = start(data.path(), &spawner).await;
     let source = "thread-fork-revert-source";
     let (_source_cli, _source_exit) = thread_after_one_turn(&engine, &spawner, workspace.path(), source).await;
+    keep_transcripts(&engine, data.path()).await;
     let done = engine.thread(ThreadId::new(source)).await.unwrap().unwrap();
 
     let fork = "thread-fork-revert";
@@ -2287,6 +2515,7 @@ async fn a_chat_with_a_claude_sessions_knowledge_forks_its_conversation_once() {
     let user = cli.read_user_message().await;
     assert_eq!(user["message"]["content"][0]["text"], "What word?", "a native fork carries no recap");
     write_claude_turn_as(&engine, &mut cli, thread, &own).await;
+    keep_transcript(data.path(), &own);
     let done = wait_for(&engine, thread, "the first turn", turn_completed).await;
     assert!(done.messages.iter().all(|m| m.source != OrchestrationMessageSource::ForkImport));
     // The chat's conversation is known as a chat's; the terminal's it forked is not.
