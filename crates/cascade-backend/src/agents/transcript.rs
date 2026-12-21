@@ -68,7 +68,8 @@ pub fn read(home: &Path, agent: Agent, worktree: &str, since: Option<&str>, conv
 /// first. The revision is the file's size and modification time: when the caller already has it,
 /// `turns` and `atPrompt` are left out. `atPrompt` is when the transcript last showed the agent
 /// back at its prompt with no turn begun since, or null: both mark every turn's end, an
-/// interrupt's included, which no hook reports.
+/// interrupt's included, which no hook reports. `asking` is whether the agent waits on a question
+/// in its terminal that no hook reports either.
 ///
 /// With `detailed` each block also carries what the chat engine's thread needs to
 /// show it as its own chats show theirs: the line's time (`at`), a tool call's whole `input`, and
@@ -145,7 +146,7 @@ pub fn read_file(path: &Path, agent: Agent, worktree: &str, since: Option<&str>,
     let mut turns = std::mem::take(&mut builder.turns);
     let skip = turns.len().saturating_sub(MAX_TURNS);
     let activity = activity(&turns);
-    json!({"revision": revision, "turns": turns.split_off(skip), "atPrompt": builder.at_prompt, "activity": activity})
+    json!({"revision": revision, "turns": turns.split_off(skip), "atPrompt": builder.at_prompt, "asking": builder.question.is_some(), "activity": activity})
 }
 
 /// What the agent is doing, as its last turn shows it: the latest tool it called that has not
@@ -172,13 +173,16 @@ struct Builder<'a> {
     calls: HashMap<String, (usize, usize)>,
     /// The time of the last line that left the agent at its prompt, cleared by any later work.
     at_prompt: Value,
+    /// The call of a question that holds Codex's turn up until it is answered in the terminal,
+    /// which no hook reports.
+    question: Option<Value>,
     /// Blocks carry their time and a tool's input (`read_with`).
     detailed: bool,
 }
 
 impl<'a> Builder<'a> {
     fn new(worktree: &'a str) -> Self {
-        Self { worktree, turns: Vec::new(), calls: HashMap::new(), at_prompt: Value::Null, detailed: false }
+        Self { worktree, turns: Vec::new(), calls: HashMap::new(), at_prompt: Value::Null, question: None, detailed: false }
     }
 
     fn user(&mut self, id: String, timestamp: &Value, text: &str) {
@@ -395,6 +399,7 @@ impl<'a> Builder<'a> {
         match (value["type"].as_str(), value["payload"]["type"].as_str()) {
             (Some("session_meta"), _) | (Some("event_msg"), Some("task_complete" | "turn_aborted")) => {
                 self.at_prompt = value["timestamp"].clone();
+                self.question = None;
             }
             (Some("event_msg"), Some("task_started")) => self.at_prompt = Value::Null,
             _ => {}
@@ -433,6 +438,9 @@ impl<'a> Builder<'a> {
             }
             Some("function_call") | Some("custom_tool_call") => {
                 let name = payload["name"].as_str().unwrap_or("tool");
+                if name == "request_user_input" {
+                    self.question = Some(payload["call_id"].clone());
+                }
                 let raw = payload["arguments"].as_str().or(payload["input"].as_str()).unwrap_or("");
                 let parsed: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
                 let command = ["cmd", "command"].iter().find_map(|key| match &parsed[key] {
@@ -452,6 +460,9 @@ impl<'a> Builder<'a> {
                 self.push_tool(&id, timestamp, tool);
             }
             Some("function_call_output") | Some("custom_tool_call_output") => {
+                if self.question.as_ref() == Some(&payload["call_id"]) {
+                    self.question = None;
+                }
                 let output = match &payload["output"] {
                     Value::String(text) => text.clone(),
                     Value::Array(parts) => parts.iter().filter_map(|part| part["text"].as_str()).collect::<Vec<_>>().join("\n"),
@@ -695,6 +706,24 @@ mod tests {
         assert!(codex.at_prompt.is_null());
         codex.codex(&json!({"type":"event_msg","timestamp":"S2","payload":{"type":"turn_aborted"}}), "2".into());
         assert_eq!(codex.at_prompt, "S2");
+    }
+
+    #[test]
+    fn a_codex_question_is_open_until_it_is_answered_or_its_turn_ends() {
+        let ask = |id: &str| json!({"type":"response_item","payload":{"type":"function_call","name":"request_user_input","namespace":"message_user","call_id":id,"arguments":"{}"}});
+        let answer = |id: &str| json!({"type":"response_item","payload":{"type":"function_call_output","call_id":id,"output":"{}"}});
+        let mut codex = Builder::new("/w");
+        codex.codex(&ask("q1"), "0".into());
+        codex.codex(&answer("other"), "1".into());
+        assert!(codex.question.is_some());
+        codex.codex(&answer("q1"), "2".into());
+        assert!(codex.question.is_none(), "answered");
+        codex.codex(&ask("q2"), "3".into());
+        codex.codex(&json!({"type":"event_msg","timestamp":"S1","payload":{"type":"turn_aborted"}}), "4".into());
+        assert!(codex.question.is_none(), "its turn is over");
+        // One asked without waiting holds nothing up.
+        codex.codex(&json!({"type":"response_item","payload":{"type":"function_call","name":"request_user_input_async","call_id":"q3","arguments":"{}"}}), "5".into());
+        assert!(codex.question.is_none());
     }
 
     #[test]

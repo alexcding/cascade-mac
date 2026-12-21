@@ -76,6 +76,12 @@ private final class EventLog: @unchecked Sendable {
     let expected = pasted + "\r"
     for _ in 0..<100 { if log.text.contains(expected) { break }; try await Task.sleep(for: .milliseconds(20)) }
     try #require(log.text.contains(expected))
+    // One line goes as a paste too, from the chat and from the agent controls alike: typed bare, Codex
+    // takes the Enter behind it as a line break and the message is never sent.
+    try await TranscriptChatModel.typing(into: { session })("one line", [], "\r", {})
+    #expect(try await log.receives("\u{1b}[200~one line\u{1b}[201~\r"))
+    try await session.submitToAgent([.line("/model"), .key("2")])
+    #expect(try await log.receives("\u{1b}[200~/model\u{1b}[201~\r2"))
     for type in ["agent-turn-start", "agent-turn-done"] {
         session.agentTurns.receive(ServerEvent(type: type, projectId: nil, id: nil, runId: term.id, cli: "claude", sessionId: "fixture"))
     }

@@ -11,10 +11,12 @@ use std::{
 pub struct Codex;
 
 impl AgentProbe for Codex {
-    /// What Codex does with a message typed mid-turn has not been checked here, so the chat holds
-    /// one until its turn ends.
+    /// Codex takes a message entered mid-turn into the running turn at once, as its own composer
+    /// does, but refuses most commands then; Tab queues those until the turn ends (checked against
+    /// 0.179.0). Its approvals go through the hook, and a question that holds its turn up shows in
+    /// its transcript (`transcript::Builder::question`), so the chat types into neither.
     const PROFILE: Profile = Profile {
-        id: "codex", command: "codex", queues_mid_turn: false, chat_provider: "codex",
+        id: "codex", command: "codex", queues_mid_turn: true, queue_key: "\t", chat_provider: "codex",
         display_name: "Codex",
         compact_prompt: None,
     };

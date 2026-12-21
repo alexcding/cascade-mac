@@ -8,4 +8,7 @@ struct AgentProfile: Decodable, Equatable, Sendable {
     let id: String
     /// It keeps a message typed while it works and takes it in, mid-turn or after.
     let queuesMidTurn: Bool
+    /// The key that leaves a command typed while it works in its own queue, to run once the turn
+    /// ends. Absent from an older paired Mac: Return.
+    var queueKey: String? = nil
 }

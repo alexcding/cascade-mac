@@ -114,6 +114,9 @@ pub struct Profile {
     /// It keeps a message typed while it works and takes it in, mid-turn or after, so the chat may
     /// type one then.
     pub queues_mid_turn: bool,
+    /// The key that leaves a command typed while it works in its own queue, to run once the turn
+    /// ends.
+    pub queue_key: &'static str,
     /// The provider the chat engine (`cascade-chat`, Synara's `ProviderKind`) drives it as. The
     /// backend's own: the terminal's chat does not need it.
     #[serde(skip)]
@@ -587,7 +590,7 @@ mod tests {
 
     #[test]
     fn a_profile_is_what_the_app_reads() {
-        assert_eq!(json!(Agent::Claude.profile()), json!({"id": "claude", "command": "claude", "queuesMidTurn": true}));
-        assert_eq!(json!(Agent::Codex.profile())["queuesMidTurn"], false);
+        assert_eq!(json!(Agent::Claude.profile()), json!({"id": "claude", "command": "claude", "queuesMidTurn": true, "queueKey": "\r"}));
+        assert_eq!(json!(Agent::Codex.profile()), json!({"id": "codex", "command": "codex", "queuesMidTurn": true, "queueKey": "\t"}));
     }
 }

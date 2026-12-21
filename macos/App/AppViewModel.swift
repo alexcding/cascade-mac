@@ -420,7 +420,8 @@ public final class AppViewModel {
             status[session.id] = state
             // For paired Macs: the row's state, and what their Chat mode reads the session by.
             states[session.id] = RemoteSessionStatus(
-                live: state.live, busy: state.busy, needsInput: state.needsInput, idle: turns?.idle == true, cli: state.cli,
+                live: state.live, busy: state.busy, needsInput: state.needsInput, asking: turns?.mayBeAsking == true,
+                idle: turns?.idle == true, cli: state.cli,
                 conversation: [turns?.sessionID, session.sessionId].compactMap { $0 }.first { !$0.isEmpty },
                 runID: terminal?.termID)
         }

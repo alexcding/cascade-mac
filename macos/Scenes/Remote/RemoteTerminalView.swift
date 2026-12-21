@@ -115,7 +115,7 @@ struct RemoteTerminalView: View {
                 if model.showsChat, let chat = model.chat {
                     let state = model.agentState()
                     TranscriptChatOverlay(chat: chat, workspace: nil, busy: state?.busy == true, idle: state?.idle == true,
-                                          asking: state?.needsInput == true, startedAt: nil, active: true,
+                                          asking: state?.asking ?? state?.needsInput ?? false, startedAt: nil, active: true,
                                           placeholder: model.placeholder)
                 }
             }

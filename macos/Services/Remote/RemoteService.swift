@@ -199,6 +199,10 @@ struct RemoteSessionStatus: Codable, Equatable, Sendable {
     var live = false
     var busy = false
     var needsInput = false
+    /// It may be showing a prompt in its terminal, which typed keys would answer
+    /// (`AgentTurnTracker.mayBeAsking`): unlike `needsInput`, still so once it was seen there.
+    /// Absent from an older Mac.
+    var asking: Bool?
     /// Known to be at its prompt, as its hooks said.
     var idle = false
     var cli: String?
@@ -207,7 +211,7 @@ struct RemoteSessionStatus: Codable, Equatable, Sendable {
     var conversation: String?
     var runID: String?
 
-    enum CodingKeys: String, CodingKey { case live, busy, needsInput, idle, cli, conversation, runID = "runId" }
+    enum CodingKeys: String, CodingKey { case live, busy, needsInput, asking, idle, cli, conversation, runID = "runId" }
 }
 
 /// A paired Mac's project, as it shows one to this Mac: no path, repository or Jira.

@@ -24,6 +24,9 @@ import Testing
     var queuesMidTurn = false
     /// The messages whose Enter was pressed.
     var entered: [String] = []
+    /// The key each was sent with.
+    var submitted: [String] = []
+    var queueKey: String?
     /// Runs once the text is typed, before its Enter.
     var afterText: () -> Void = {}
     /// What the transcript endpoint answers with `format=thread`, and the `since` of each read.
@@ -48,16 +51,17 @@ import Testing
             agentName: "Claude",
             load: { _ in
                 var transcript = self.transcript
-                transcript.agent = AgentProfile(id: "cli", queuesMidTurn: self.queuesMidTurn)
+                transcript.agent = AgentProfile(id: "cli", queuesMidTurn: self.queuesMidTurn, queueKey: self.queueKey)
                 return transcript
             },
-            deliver: { text, files, clear in
+            deliver: { text, files, submit, clear in
                 try await clear()
                 self.pasted.append(files.map(\.path))
                 self.typed.append(text)
                 self.afterText()
                 try await clear()
                 self.entered.append(text)
+                self.submitted.append(submit)
             },
             completions: .init(
                 commands: { try? await Task.sleep(for: self.commandsDelay); return self.commands },
@@ -188,9 +192,9 @@ private func stamp(_ date: Date) -> String {
 
 @Test func theTranscriptCarriesTheProfileTheBackendSends() throws {
     // `Profile` in crates/cascade-backend/src/agents/mod.rs, as it serializes.
-    let json = #"{"revision":"r","turns":[],"hooks":"installed","agent":{"id":"claude","queuesMidTurn":true}}"#
+    let json = #"{"revision":"r","turns":[],"hooks":"installed","asking":true,"agent":{"id":"codex","queuesMidTurn":true,"queueKey":"\t"}}"#
     let transcript = try JSONDecoder().decode(AgentTranscript.self, from: Data(json.utf8))
-    #expect(transcript.agent == AgentProfile(id: "claude", queuesMidTurn: true))
+    #expect(transcript.agent == AgentProfile(id: "codex", queuesMidTurn: true, queueKey: "\t") && transcript.asking == true)
 }
 
 @Test func theTranscriptCarriesWhatTheAgentIsDoing() throws {
@@ -211,6 +215,36 @@ private func stamp(_ date: Date) -> String {
     await chat.send()
     #expect(fixture.entered == ["and the tests"] && chat.queuedPrompt == nil)
     #expect(chat.pendingPrompt == "and the tests")
+}
+
+// Codex refuses a command entered mid-turn, and queues one sent with Tab; a message it takes at once.
+@MainActor @Test func aCommandSentMidTurnGoesToTheCLIsOwnQueue() async {
+    let fixture = ChatFixture()
+    fixture.queuesMidTurn = true
+    fixture.queueKey = "\t"
+    let chat = fixture.model()
+    await chat.refresh()
+    chat.setAgentState(busy: true, idle: false)
+    for text in ["/compact", "and the tests"] { chat.draft = text; await chat.send() }
+    chat.setAgentState(busy: false, idle: true)
+    chat.draft = "/compact"
+    await chat.send()
+    #expect(fixture.entered == ["/compact", "and the tests", "/compact"] && fixture.submitted == ["\t", "\r", "\r"])
+}
+
+@MainActor @Test func aMessageWaitsWhileTheTranscriptShowsAQuestionOpen() async throws {
+    let fixture = ChatFixture()
+    fixture.queuesMidTurn = true
+    fixture.transcript = AgentTranscript(revision: "r1", turns: [], hooks: "installed", asking: true)
+    let chat = fixture.model()
+    await chat.refresh()
+    chat.setAgentState(busy: true, idle: false)
+    chat.draft = "and the tests"
+    await chat.send()
+    #expect(fixture.typed.isEmpty && chat.queuedPrompt == "and the tests")
+    fixture.transcript = AgentTranscript(revision: "r2", turns: [], hooks: "installed", asking: false)
+    await chat.refresh()
+    try await eventually { fixture.entered == ["and the tests"] }
 }
 
 @MainActor @Test func aMessageWaitsWhileClaudeMayBeAskingInTheTerminal() async throws {

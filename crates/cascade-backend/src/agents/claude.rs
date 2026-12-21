@@ -23,7 +23,7 @@ impl AgentProbe for Claude {
     /// Claude Code keeps what is typed while it works (`queue-operation` in its transcript) and
     /// takes it in mid-turn, as a `queued_command` attachment, or when the turn ends.
     const PROFILE: Profile = Profile {
-        id: "claude", command: "claude", queues_mid_turn: true, chat_provider: "claudeAgent",
+        id: "claude", command: "claude", queues_mid_turn: true, queue_key: "\r", chat_provider: "claudeAgent",
         display_name: "Claude Code",
         compact_prompt: Some("/compact"),
     };

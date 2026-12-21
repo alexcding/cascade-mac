@@ -58,6 +58,8 @@ struct AgentTranscript: Decodable, Sendable {
     let hooks: String?
     /// When the transcript last showed the agent back at its prompt, with no turn since.
     var atPrompt: String? = nil
+    /// The agent waits on a question in its terminal that its hooks do not report.
+    var asking: Bool? = nil
     /// What its CLI can do, which the chat goes by instead of the CLI's name.
     var agent: AgentProfile? = nil
     /// What the agent is doing, as its last turn shows it.
@@ -195,6 +197,8 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     @ObservationIgnored private var idle = false
     /// An approval or a question may be up in the terminal, which typed keys would answer.
     @ObservationIgnored private var asking = false
+    /// The transcript shows a question up in the terminal that no hook reports.
+    @ObservationIgnored private var transcriptAsking = false
     /// When the agent was last seen starting work: a hook's turn start, or a message typed here.
     /// A transcript's word that it is at its prompt counts only if it is newer than this.
     @ObservationIgnored private var busySince: Date?
@@ -214,7 +218,8 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     /// Built on first show and kept while the model lives, so switching back is immediate.
     private(set) var page: ChatPageModel?
 
-    typealias Deliver = (_ text: String, _ attachments: [ChatAttachment],
+    /// `submit` is the key that sends what was typed.
+    typealias Deliver = (_ text: String, _ attachments: [ChatAttachment], _ submit: String,
                          _ clear: @escaping @MainActor () async throws -> Void) async throws -> Void
 
     /// Where the list over the field gets its rows. Either may be missing, and then offers none.
@@ -502,7 +507,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     /// Working, in a CLI that queues what it is sent meanwhile, with nothing asked in the terminal.
     /// Only the installed hook reports every approval and question as it goes up.
     private var takesMidTurn: Bool {
-        profile?.queuesMidTurn == true && ready && busy && !asking && hooks == "installed"
+        profile?.queuesMidTurn == true && ready && busy && !asking && !transcriptAsking && hooks == "installed"
     }
 
     /// A message typed now reaches the agent, not a prompt of its own.
@@ -560,6 +565,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
                 threadStale = true
                 // Read with the turns; an unchanged transcript leaves the last word standing.
                 transcriptAtPrompt = TranscriptTurn.parse(transcript.atPrompt)
+                transcriptAsking = transcript.asking == true
             }
             // Only a prompt written after the send can be it; the transcript may word it
             // differently (a slash command), and its window drops older prompts as it moves.
@@ -623,6 +629,8 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     private func sendQueued(byHand: Bool = false) async {
         guard !retired, !sending, permission == nil, let text = queuedPrompt else { return }
         let files = queuedAttachments
+        // Mid-turn a CLI may refuse a command it would run at its prompt, so it goes to its queue.
+        let submit = !atPrompt && busy && text.hasPrefix("/") ? profile?.queueKey ?? "\r" : "\r"
         sending = true
         stopTyping = false
         typedSome = false
@@ -630,7 +638,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         do {
             // Mid-turn the agent can put up a prompt between one key and the next, so each waits
             // for it. Pushed through by hand, the message goes regardless.
-            try await deliver(text, files) { [weak self] in
+            try await deliver(text, files, submit) { [weak self] in
                 guard let self else { return }
                 if !byHand { try await clearToType() }
                 typedSome = true
@@ -667,7 +675,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         while true {
             guard !retired, !stopTyping else { throw TypingStopped() }
             // At its prompt nothing comes up by itself; mid-turn anything may.
-            guard permission != nil || (asking && busy), !atPrompt else { return }
+            guard permission != nil || ((asking || transcriptAsking) && busy), !atPrompt else { return }
             paused = true
             try await Task.sleep(for: .milliseconds(100))
         }
@@ -778,9 +786,9 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
 
 extension TranscriptChatModel {
     /// Types a message into the agent's terminal, the one `terminal` answers at the time: its files
-    /// first, pasted as a drop onto the terminal pastes them, then the text, then Enter.
+    /// first, pasted as a drop onto the terminal pastes them, then the text, then the key that sends it.
     static func typing(into terminal: @escaping @MainActor () -> TerminalSession?) -> Deliver {
-        { text, files, clear in
+        { text, files, submit, clear in
             guard let terminal = terminal() else { throw BackendError.operation(String(localized: "The terminal is not open.")) }
             // A message ending in an @ mention gets a space, which closes the file list the
             // CLI opened for it: Enter on that list picks a file instead of sending.
@@ -800,13 +808,13 @@ extension TranscriptChatModel {
                 try await terminal.writeAgentInput(paths)
                 try await Task.sleep(for: .milliseconds(600))
             }
-            // One line is typed like the agent controls type a command. Several need a
-            // bracketed paste, and Claude Code takes an Enter that follows a paste closely
-            // as part of it, so that Enter waits until the paste has settled.
+            // Pasted, one line too: typed at this speed, Codex takes the Enter as a line break
+            // (`TerminalSession.paste`). Claude Code takes an Enter that follows a paste of
+            // several lines closely as part of it, so that Enter waits longer.
             if let pasted {
                 try await clear()
-                try await terminal.writeAgentInput(multiline ? pasted : text)
-                try await Task.sleep(for: .milliseconds(multiline ? 600 : 60))
+                try await terminal.writeAgentInput(pasted)
+                try await Task.sleep(for: multiline ? .milliseconds(600) : TerminalSession.linePasteSettles)
             }
             if let paths, command {
                 try await clear()
@@ -814,7 +822,7 @@ extension TranscriptChatModel {
                 try await Task.sleep(for: .milliseconds(600))
             }
             try await clear()
-            try await terminal.writeAgentInput("\r")
+            try await terminal.writeAgentInput(submit)
         }
     }
 }

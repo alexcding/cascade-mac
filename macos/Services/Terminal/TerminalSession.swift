@@ -465,6 +465,7 @@ final class TerminalSession: Identifiable {
         guard texts.allSatisfy({ !$0.contains("\n") && !$0.contains("\r") && !$0.contains("\0") }) else {
             throw PtyError.connection(String(localized: "Agent commands must contain a single line."))
         }
+        let writes = try inputs.map { input in switch input { case .line(let text): try Self.paste(text); case .key(let key): key } }
         guard commandWrites == 0 else { throw BackendError.operation(String(localized: "Another terminal command is being delivered.")) }
         commandWrites += 1
         defer { commandWrites -= 1 }
@@ -473,14 +474,10 @@ final class TerminalSession: Identifiable {
         for (index, input) in inputs.enumerated() {
             // The agent redraws after each command or choice; typing into the redraw drops keys.
             if index > 0 { try await Task.sleep(for: .milliseconds(700)) }
-            switch input {
-            case .line(let text):
-                let _: Bool? = try await client.request(.init(op: "write", term: termID, data: text))
-                try await Task.sleep(for: .milliseconds(60))
-                let _: Bool? = try await client.request(.init(op: "write", term: termID, data: "\r"))
-            case .key(let key):
-                let _: Bool? = try await client.request(.init(op: "write", term: termID, data: key))
-            }
+            let _: Bool? = try await client.request(.init(op: "write", term: termID, data: writes[index]))
+            guard case .line = input else { continue }
+            try await Task.sleep(for: Self.linePasteSettles)
+            let _: Bool? = try await client.request(.init(op: "write", term: termID, data: "\r"))
         }
     }
 
@@ -554,12 +551,17 @@ final class TerminalSession: Identifiable {
 }
 
 extension TerminalSession {
+    /// How long after one pasted line its Enter is typed, so an agent never takes it as part of the paste.
+    static let linePasteSettles = Duration.milliseconds(150)
+
     static func paste(_ command: String) throws -> String {
         guard !command.isEmpty, command.utf8.count <= 64 * 1024,
               !command.unicodeScalars.contains(where: { ($0.value < 32 && $0.value != 9 && $0.value != 10) || $0.value == 127 }) else {
             throw BackendError.operation(String(localized: "Messages must contain text without terminal control characters and fit within 64 KiB."))
         }
-        // Both interactive agents use bracketed paste for multi-line commands.
+        // Both interactive agents take a bracketed paste, one line or several. Without the brackets
+        // Codex guesses: text arriving faster than a person types is a paste to it, and the Enter
+        // that follows a line break in it, so the message stays in its prompt unsent.
         // Enter is acknowledged separately after the pasted text has arrived.
         return "\u{1b}[200~" + command + "\u{1b}[201~"
     }
