@@ -16,9 +16,11 @@
     "noEmit": true,
     "types": [],
     "baseUrl": ".",
+    "rootDirs": ["./src/shims/contracts", "./vendor/synara/packages/contracts/src"],
     "paths": {
       "~/*": ["./src/shims/web/*", "./vendor/synara/apps/web/src/*"],
       "@synara/contracts": ["./vendor/synara/packages/contracts/src/index.ts"],
+      "@synara/contracts/*": ["./src/shims/contracts/*", "./vendor/synara/packages/contracts/src/*"],
       "@synara/shared/*": ["./vendor/synara/packages/shared/src/*"],
       "@synara/profile-ui/logo": ["./vendor/synara/packages/profile-ui/src/logo.tsx"],
       "@synara/profile-ui/provider-icon": ["./vendor/synara/packages/profile-ui/src/providerIcon.tsx"],

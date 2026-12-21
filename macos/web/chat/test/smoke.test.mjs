@@ -221,8 +221,8 @@ test("the context meter shows the turn's usage", () => {
 
 test("the model picker shows the thread's model from provider.listModels", async () => {
   // Synara names the model beside its provider's icon without the family prefix the icon
-  // already stands for ("Claude Haiku 4.5" reads "Haiku 4.5", composerModelDisplayName).
-  await waitFor(() => /Haiku 4\.5/.test(document.querySelector("[data-chat-composer-status-row]")?.textContent ?? ""), "the model label");
+  // already stands for ("Claude Haiku 5.5" reads "Haiku 5.5", composerModelDisplayName).
+  await waitFor(() => /Haiku 5\.5/.test(document.querySelector("[data-chat-composer-status-row]")?.textContent ?? ""), "the model label");
   const methods = new Set(page.requests.map((message) => message.method));
   assert.ok(methods.has("provider.listModels"));
   assert.ok(methods.has("provider.getComposerCapabilities"));

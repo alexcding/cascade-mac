@@ -24,6 +24,7 @@ import { showConfirmDialogFallback } from "~/confirmDialogFallback";
 import { showContextMenuFallback } from "~/contextMenuFallback";
 
 import { BridgeError, emit, latestPush, logOnce, onPush, request, type ChatContext } from "../../bridge";
+import { adoptClaudeAliases } from "../../claudeAliases";
 import { decodeProviderStatuses } from "../../decode";
 import { containedPath } from "../../filePaths";
 import { refreshSnapshot, streamThreadId } from "../../threadStream";
@@ -132,6 +133,13 @@ const LOCAL: Record<string, Handler> = {
   "server.getConfig": async () => currentServerConfig(),
   "orchestration.dispatchCommand": (command: Parameters<NativeApi["orchestration"]["dispatchCommand"]>[0]) =>
     request("orchestration.dispatchCommand", { command: omitNullUserInputAnswers(command) }),
+  // The CLI's list says what its aliases stand for here. The store resolved the thread's own alias
+  // as the thread came in, so where the list changes what one names, the thread is read again.
+  "provider.listModels": async (params: { provider?: string } = {}) => {
+    const result = await request<{ models?: unknown } | null>("provider.listModels", params);
+    if (params.provider === "claudeAgent" && adoptClaudeAliases(result?.models)) await refreshSnapshot({ fresh: true });
+    return result;
+  },
   "shell.openExternal": async (url: string) => {
     if (!/^(https?:\/\/|mailto:)/i.test(url)) throw new Error("Only web and mail links can be opened.");
     emit("openLink", { url });

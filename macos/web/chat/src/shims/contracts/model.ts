@@ -1,6 +1,16 @@
+// Shim of packages/contracts/src/model.ts: Synara's file, with the Claude models of its newer
+// catalogue (`31a25104d` and `030ff848b`), and two changes of Cascade's own.
+//
+// Fable 5.2, Opus 5.6, Sonnet 5.6, Sonnet 5.5 and Haiku 5.5 with the traits Synara gives them, the
+// bare aliases at what Claude Code resolves them to, and `opus` as Claude's default. Cascade's own:
+// Opus 4.5 is not listed (Claude Code no longer offers it, and it retires 2027-01-22; a chat already
+// on it stays on it), and Opus 4.7 and 4.6 have no fast mode, which Claude Code offers for neither.
+// Synara still has both, so keep the two when the pin reaches 030ff848b and the rest goes. The
+// imports name Synara's modules by package, as a shim's relative import is its own neighbour.
+//
 import { Schema } from "effect";
-import { TrimmedNonEmptyString } from "./baseSchemas";
-import type { ProviderKind } from "./orchestration";
+import { TrimmedNonEmptyString } from "@synara/contracts/baseSchemas";
+import type { ProviderKind } from "@synara/contracts/orchestration";
 
 export const CODEX_REASONING_EFFORT_OPTIONS = ["low", "medium", "high", "xhigh"] as const;
 // Codex app-server can add model-specific efforts through runtime discovery.
@@ -540,11 +550,29 @@ const CLAUDE_NO_FAST_XHIGH_CAPABILITIES: ModelCapabilities = {
 // ultrathink prompt mode), effort runs low..max, and there is no fast-mode lane.
 const CLAUDE_FABLE_CAPABILITIES: ModelCapabilities = CLAUDE_NO_FAST_XHIGH_CAPABILITIES;
 
+const CLAUDE_FABLE_5_2_CAPABILITIES: ModelCapabilities = {
+  ...CLAUDE_FABLE_CAPABILITIES,
+  supportsFastMode: true,
+};
+
 // Opus 5 and 5.5 keep the Claude 5 ladder (thinking is adaptive, so no ultrathink prompt
 // mode) but stays on the Opus fast-mode lane that Fable and Sonnet lack.
 const CLAUDE_OPUS_5_CAPABILITIES: ModelCapabilities = {
   ...CLAUDE_NO_FAST_XHIGH_CAPABILITIES,
   supportsFastMode: true,
+};
+
+// Anthropic defaults Opus 5.6 and Sonnet 5.6 to medium effort, and fast mode is not on the Claude API for either.
+const CLAUDE_5_6_CAPABILITIES: ModelCapabilities = {
+  ...CLAUDE_NO_FAST_XHIGH_CAPABILITIES,
+  reasoningEffortLevels: [
+    claudeApiEffortOption("low", "Low"),
+    claudeApiEffortOption("medium", "Medium", { isDefault: true }),
+    claudeApiEffortOption("high", "High"),
+    claudeApiEffortOption("xhigh", "Extra High"),
+    claudeApiEffortOption("max", "Max"),
+    claudeCodeModeOption("ultracode", "Ultracode", "xhigh", "xhigh + workflows"),
+  ],
 };
 
 // Full reasoning ladder: xhigh + ultracode + ultrathink (Opus 4.7/4.8).
@@ -658,6 +686,11 @@ export const MODEL_OPTIONS_BY_PROVIDER = {
   ],
   claudeAgent: [
     {
+      slug: "claude-fable-5-2",
+      name: "Claude Fable 5.2",
+      capabilities: CLAUDE_FABLE_5_2_CAPABILITIES,
+    },
+    {
       slug: "claude-fable-5-1",
       name: "Claude Fable 5.1",
       capabilities: CLAUDE_FABLE_CAPABILITIES,
@@ -666,6 +699,11 @@ export const MODEL_OPTIONS_BY_PROVIDER = {
       slug: "claude-fable-5",
       name: "Claude Fable 5",
       capabilities: CLAUDE_FABLE_CAPABILITIES,
+    },
+    {
+      slug: "claude-opus-5-6",
+      name: "Claude Opus 5.6",
+      capabilities: CLAUDE_5_6_CAPABILITIES,
     },
     {
       slug: "claude-opus-5-5",
@@ -685,28 +723,22 @@ export const MODEL_OPTIONS_BY_PROVIDER = {
     {
       slug: "claude-opus-4-7",
       name: "Claude Opus 4.7",
-      capabilities: CLAUDE_FLAGSHIP_CAPABILITIES,
+      capabilities: { ...CLAUDE_FLAGSHIP_CAPABILITIES, supportsFastMode: false },
     },
     {
       slug: "claude-opus-4-6",
       name: "Claude Opus 4.6",
-      capabilities: CLAUDE_EXTENDED_THINKING_CAPABILITIES,
+      capabilities: { ...CLAUDE_EXTENDED_THINKING_CAPABILITIES, supportsFastMode: false },
     },
     {
-      slug: "claude-opus-4-5",
-      name: "Claude Opus 4.5",
-      capabilities: {
-        reasoningEffortLevels: [
-          { value: "low", label: "Low" },
-          { value: "medium", label: "Medium" },
-          { value: "high", label: "High", isDefault: true },
-        ],
-        supportsFastMode: false,
-        supportsThinkingToggle: false,
-        promptInjectedEffortLevels: [],
-        contextWindowOptions: [],
-        contextWindowTokens: 200_000,
-      },
+      slug: "claude-sonnet-5-6",
+      name: "Claude Sonnet 5.6",
+      capabilities: CLAUDE_5_6_CAPABILITIES,
+    },
+    {
+      slug: "claude-sonnet-5-5",
+      name: "Claude Sonnet 5.5",
+      capabilities: CLAUDE_SONNET_5_CAPABILITIES,
     },
     {
       slug: "claude-sonnet-5",
@@ -717,6 +749,11 @@ export const MODEL_OPTIONS_BY_PROVIDER = {
       slug: "claude-sonnet-4-6",
       name: "Claude Sonnet 4.6",
       capabilities: { ...CLAUDE_EXTENDED_THINKING_CAPABILITIES, supportsFastMode: false },
+    },
+    {
+      slug: "claude-haiku-5-5",
+      name: "Claude Haiku 5.5",
+      capabilities: CLAUDE_SONNET_5_CAPABILITIES,
     },
     {
       slug: "claude-haiku-4-5",
@@ -1180,7 +1217,7 @@ export type ProviderWithDefaultModel = Exclude<ProviderKind, "pi" | "omp">;
 
 export const DEFAULT_MODEL_BY_PROVIDER: Record<ProviderWithDefaultModel, ModelSlug> = {
   codex: "gpt-6-astra",
-  claudeAgent: "claude-sonnet-5",
+  claudeAgent: "opus",
   cursor: "auto",
   devin: "adaptive",
   antigravity: "Gemini 3.5 Flash",
@@ -1225,13 +1262,19 @@ export const MODEL_SLUG_ALIASES_BY_PROVIDER: Record<ProviderKind, Record<string,
     "gpt-5.3-spark": "gpt-5.3-codex-spark",
   },
   claudeAgent: {
-    fable: "claude-fable-5-1",
+    fable: "claude-fable-5-2",
+    "fable-5.2": "claude-fable-5-2",
+    "claude-fable-5.2": "claude-fable-5-2",
+    "claude-fable-5-2": "claude-fable-5-2",
     "fable-5.1": "claude-fable-5-1",
     "claude-fable-5.1": "claude-fable-5-1",
     "claude-fable-5-1": "claude-fable-5-1",
     "fable-5": "claude-fable-5",
     "claude-fable-5": "claude-fable-5",
-    opus: "claude-opus-5-5",
+    opus: "claude-opus-5-6",
+    "opus-5.6": "claude-opus-5-6",
+    "claude-opus-5.6": "claude-opus-5-6",
+    "claude-opus-5-6": "claude-opus-5-6",
     "opus-5.5": "claude-opus-5-5",
     "claude-opus-5.5": "claude-opus-5-5",
     "claude-opus-5-5": "claude-opus-5-5",
@@ -1249,13 +1292,22 @@ export const MODEL_SLUG_ALIASES_BY_PROVIDER: Record<ProviderKind, Record<string,
     "opus-4.5": "claude-opus-4-5",
     "claude-opus-4.5": "claude-opus-4-5",
     "claude-opus-4-5-20250120": "claude-opus-4-5",
-    sonnet: "claude-sonnet-5",
+    sonnet: "claude-sonnet-5-6",
+    "sonnet-5.6": "claude-sonnet-5-6",
+    "claude-sonnet-5.6": "claude-sonnet-5-6",
+    "claude-sonnet-5-6": "claude-sonnet-5-6",
+    "sonnet-5.5": "claude-sonnet-5-5",
+    "claude-sonnet-5.5": "claude-sonnet-5-5",
+    "claude-sonnet-5-5": "claude-sonnet-5-5",
     "sonnet-5": "claude-sonnet-5",
     "claude-sonnet-5": "claude-sonnet-5",
     "sonnet-4.6": "claude-sonnet-4-6",
     "claude-sonnet-4.6": "claude-sonnet-4-6",
     "claude-sonnet-4-6-20251117": "claude-sonnet-4-6",
-    haiku: "claude-haiku-4-5",
+    haiku: "claude-haiku-5-5",
+    "haiku-5.5": "claude-haiku-5-5",
+    "claude-haiku-5.5": "claude-haiku-5-5",
+    "claude-haiku-5-5": "claude-haiku-5-5",
     "haiku-4.5": "claude-haiku-4-5",
     "claude-haiku-4.5": "claude-haiku-4-5",
     "claude-haiku-4-5-20251001": "claude-haiku-4-5",
@@ -1382,7 +1434,7 @@ export {
   getAgentAliasNames,
   type AgentAliasDefinition,
   type ResolvedAgentAlias,
-} from "./agentMentions";
+} from "@synara/contracts/agentMentions";
 
 // ── Model capabilities index ──────────────────────────────────────────
 

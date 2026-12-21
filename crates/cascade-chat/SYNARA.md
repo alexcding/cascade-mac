@@ -153,6 +153,8 @@ that applies is ported):
   not an error) as `turn.tasks.updated`, and checks the open steps off when the turn completes
   normally. Not in Synara: the call is allowed without asking in approval mode (Synara asks unless
   the person opted into its gateway tools), since a prompt for every step would bury the work.
+- `030ff848b` (the default alone) Claude's default model is the alias `opus`. The catalogue half is the
+  page's shim `contracts/model.ts` (`macos/web/chat/SYNARA.md`).
 - `dcebe13d3` a steer carries a `uuid`, so the CLI reports through `command_lifecycle` when the
   model reads it; until then (`pending_steers`, cleared at turn end) foreground work is moved to
   the background with the `background_tasks` control request (the SDK's `Query.backgroundTasks`,

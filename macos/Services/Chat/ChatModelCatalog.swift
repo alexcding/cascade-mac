@@ -59,8 +59,9 @@ actor ChatModelCatalog {
     /// (`provider.listModels`): in the page's order, under the page's names, Synara's default
     /// marked. Nil when the script cannot be run, for the caller to fall back on the CLI's list.
     func list(provider: String, runtime: [ChatModelOption]) -> [ChatModelOption]? {
-        guard let listed: [ChatModelOption] = call("list", provider, text(descriptors(of: runtime))) else { return nil }
-        let preferred = catalog?.invokeMethod("defaultModel", withArguments: [provider])
+        let reported = text(descriptors(of: runtime))
+        guard let listed: [ChatModelOption] = call("list", provider, reported) else { return nil }
+        let preferred = catalog?.invokeMethod("defaultModel", withArguments: [provider, reported])
         let defaultSlug = preferred?.isString == true ? preferred?.toString() : nil
         return listed.map { option in
             var option = option

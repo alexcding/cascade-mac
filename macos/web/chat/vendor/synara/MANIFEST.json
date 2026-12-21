@@ -15,7 +15,8 @@
     "apps/web/src/nativeApi",
     "apps/web/src/wsNativeApi",
     "apps/web/src/wsTransport",
-    "npm:@tanstack/react-router"
+    "npm:@tanstack/react-router",
+    "packages/contracts/src/model"
   ],
   "packages": {
     "@base-ui/react": "1.7.0",
@@ -1177,7 +1178,6 @@
     "packages/contracts/src/keybindings.ts": "afa941169bc19c56ae5c89d29d15d4d4279a437b5c49f1f15fc00b6e95d25d43",
     "packages/contracts/src/liveActivities.ts": "d51c0099347033882b7e0eb6d92f96c91648d55d3dd61451da345453ededfcf3",
     "packages/contracts/src/mcpConnectors.ts": "1f01fec305025a47742859ddde31f3eb45eefb8d6a3741c9eca5a275272f22cd",
-    "packages/contracts/src/model.ts": "0729afee3d6cbda42fa19ec81bfcff272b2d5278b0192aa15eb62e4dd30debb6",
     "packages/contracts/src/orchestration.ts": "a0a97b4a612da39633b0b6b45e1eec46c8394ced1e21f64b66f8c56a8bc3b9b2",
     "packages/contracts/src/productAnalytics.ts": "f61e531c5aa343989eae9efe8e2084789126d3c486c8342e6bfedfb8dc7ed62e",
     "packages/contracts/src/project.ts": "ea9ae82dc7cfeddc1f801fd6e3e4b2e3a3d081c4b719ce44cb15295857ee2b02",

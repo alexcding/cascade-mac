@@ -23,6 +23,7 @@ page reaches it only through the app.
 | `src/main.tsx` | Entry: React Query, toasts, theme and type scale, the controller. |
 | `src/ChatController.tsx` | A slim ChatView: Synara's hooks and components for one thread, with its single-row composer and the status row under it. |
 | `src/TurnDiffPanel.tsx` | A slim DiffPanel: the turn and whole-thread checkpoint diffs, drawn over the chat, in DiffPanel's per-thread layout. |
+| `src/claudeAliases.ts` | Points Synara's bare Claude aliases (`opus`) at the models the person's CLI lists under them, so a chat stored with one is named and sent as what that account runs. |
 | `src/threadStream.ts` | Folds pushed snapshots and events into Synara's store. |
 | `src/relatedThreads.ts` | Reads the threads the subagent run cards and a subagent's intro need beside the one on screen (its subagents, or its parent and siblings) into Synara's store. |
 | `src/decode.ts` | Decodes pushes with Synara's schemas, as its WebSocket transport does. |
@@ -31,7 +32,7 @@ page reaches it only through the app.
 | `src/editorDropPaths.ts` | Reads the paths a folder dragged from an editor's file tree carries (`codefiles`, file:// `text/uri-list`), as Synara's `composerDropPaths.ts` does under its desktop shell only. |
 | `src/styles.css` | Synara's `index.css` through Tailwind v4, then Cascade's overrides (system fonts, a transparent ground, the composer's 24px side gutters). |
 | `build.mjs` | esbuild + Tailwind into `macos/Resources/ChatPage`: both entries (`ChatPage.*`, `DevicePage.*`) in one build, sharing chunks. |
-| `test/` | DOM smoke test, the composer's layout (`layout`, laid out in headless Chrome when it is installed), subagent run cards and the composer's running-agents capsule (`subagents`), the queue's survival across pages (`queue-restore`, which loads fresh pages through `remount.mjs`), the storage merge, file attachment by path (`attach-paths`), inline visuals (`visuals`: a `visual.shown` activity drawn with Synara's components where its reply's fence places it, and its follow-up choice sent), what came by hand from Synara 0cf5ea460 (`ported`: the interface English with another language stored, a new `/goal` sent as a visible goal start, Stop on an idle thread blocked by a provider failure, a folder dragged from an editor's tree mentioned by path, an assistant's inline image drawn from its kept attachment), what came by hand from Synara 1.7.5 (`ported-1.7.5`: Resume in an empty composer on an interrupted turn, by click and by Enter, and a background task's row with no Stop), and the fixture harness (`npm test`, `npm run dev:fixture`). |
+| `test/` | DOM smoke test, the composer's layout (`layout`, laid out in headless Chrome when it is installed), subagent run cards and the composer's running-agents capsule (`subagents`), the queue's survival across pages (`queue-restore`, which loads fresh pages through `remount.mjs`), the storage merge, file attachment by path (`attach-paths`), inline visuals (`visuals`: a `visual.shown` activity drawn with Synara's components where its reply's fence places it, and its follow-up choice sent), what came by hand from Synara 0cf5ea460 (`ported`: the interface English with another language stored, a new `/goal` sent as a visible goal start, Stop on an idle thread blocked by a provider failure, a folder dragged from an editor's tree mentioned by path, an assistant's inline image drawn from its kept attachment), a stored alias sent as the CLI's own model (`model-alias`), what came by hand from Synara 1.7.5 (`ported-1.7.5`: Resume in an empty composer on an interrupted turn, by click and by Enter, and a background task's row with no Stop), and the fixture harness (`npm test`, `npm run dev:fixture`). |
 
 ## Commands
 
@@ -65,7 +66,8 @@ then.
 ## The model catalogue, for the app
 
 `src/modelCatalog.ts` is built beside the page as `ChatModelCatalog.js`: Synara's catalogue
-(`MODEL_OPTIONS_BY_PROVIDER`), its default per provider, and the merge the page's picker runs over
+(`MODEL_OPTIONS_BY_PROVIDER`), its default per provider (Claude's is the alias `opus`, answered as
+the model the CLI lists under it), and the merge the page's picker runs over
 what the CLI reported (`mergeDynamicModelOptions`), behind one global, `cascadeModelCatalog`. The
 app runs it in JavaScriptCore (`Services/Chat/ChatModelCatalog.swift`) so a new chat's form lists
 models as the chat's composer does; no page loads it, and it reaches nothing.
@@ -90,9 +92,11 @@ replaces an npm package.
 | `web/components/device/useDeviceVideoStream.ts` | Synara's file, one change. Turning the stream off (the Simulator tab hidden) clears the frame size it knows, and it set the size again only when a frame's size differed from the canvas's; the canvas stays mounted at its old size, so on return the size stayed unknown and `DevicePanel` dropped every touch while the picture played. The size is also set when this stream does not know it yet. Synara's `main` still has the bug; drop the shim once it is fixed there. Same exports. |
 | `web/components/canvas/CanvasTurnCard.tsx` | Synara draws a card under a turn that touched one of its design canvases. Cascade has no canvases, so no turn carries one; the card draws nothing, and the canvas editor and its PDF export (`pdf-lib`) stay out of the bundle. Same export. |
 | `web/components/settings/accounts/ProviderSignInDialog.tsx` | Synara signs an account in by running the CLI's login in a terminal drawn in this dialog (xterm). The page has no terminal and the app serves no sign-in; a CLI signs in from Cascade's own terminal. The dialog closes as it opens, and xterm stays out of the bundle. Same export. |
+| `contracts/model.ts` | Synara's file with the Claude models of its newer catalogue (`31a25104d`, `030ff848b`): Fable 5.2, Opus 5.6, Sonnet 5.6, Sonnet 5.5 and Haiku 5.5 with their traits, the bare aliases at what Claude Code resolves them to, and `opus` as Claude's default. Not taken: the 400k auto-compact window (`152980480`), which the engine does not set. Cascade's own: Opus 4.5 is not listed and Opus 4.7 and 4.6 have no fast mode, since Claude Code offers neither (Synara still does). Once the pin reaches `030ff848b` only those two are left to keep. Same exports. |
 | `npm/@tanstack/react-router` | No router: one thread per page. `useParams` answers the page's thread (toasts scope by it), `useSearch` answers no search, the history goes nowhere (a push to `/settings` is told to the app as `openSettings`). |
 
-`tsconfig.json` resolves `~/…` to `src/shims/web/…` first, then the vendored tree, as the build
+`tsconfig.json` resolves `~/…` to `src/shims/web/…` first, then the vendored tree (and
+`@synara/contracts/…`, with the contracts' own relative imports, to `src/shims/contracts/…`), as the build
 does, so a shimmed module type-checks against its shim (a shimmed original is not vendored).
 
 **Interface language.** Synara's strings go through its i18n (`~/i18n`, i18next and react-i18next)

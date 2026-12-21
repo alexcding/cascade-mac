@@ -751,11 +751,15 @@ async fn list_models(app: &AppState, raw: Value) -> RpcResult {
 }
 
 /// A catalog row (`{"id","alias","name","efforts":[{"id","name"}],"defaultEffort"}`) as Synara's
-/// `ProviderModelDescriptor`.
+/// `ProviderModelDescriptor`, with the CLI's own name for the model as `alias` where that is not its
+/// slug: the app finds the model Synara's default, an alias, stands for by it (`modelCatalog.ts`).
 fn model_descriptor(row: &Value) -> Option<Value> {
     let slug = row["id"].as_str().filter(|id| !id.trim().is_empty())?;
     let name = row["name"].as_str().filter(|name| !name.trim().is_empty()).unwrap_or(slug);
     let mut descriptor = json!({ "slug": slug, "name": name });
+    if let Some(alias) = row["alias"].as_str().filter(|alias| !alias.trim().is_empty() && *alias != slug) {
+        descriptor["alias"] = json!(alias);
+    }
     let efforts: Vec<Value> = row["efforts"]
         .as_array()
         .into_iter()
@@ -1092,5 +1096,13 @@ mod descriptor_tests {
         assert_eq!(model_descriptor(&row).unwrap(), json!({"slug": "sol", "name": "Sol", "supportsFastMode": true,
             "fastModeDescription": "2x speed", "supportsUltrafastMode": true, "ultrafastModeDescription": "Lowest latency"}));
         assert_eq!(model_descriptor(&json!({"id": "plain"})).unwrap(), json!({"slug": "plain", "name": "plain"}));
+    }
+
+    #[test]
+    fn a_descriptor_carries_the_alias_the_cli_lists_a_model_under() {
+        let row = json!({"id": "claude-opus-5-6", "alias": "opus", "name": "Opus 5.6", "efforts": []});
+        assert_eq!(model_descriptor(&row).unwrap(), json!({"slug": "claude-opus-5-6", "name": "Opus 5.6", "alias": "opus"}));
+        let own = json!({"id": "gpt-6-astra", "alias": "gpt-6-astra", "efforts": []});
+        assert_eq!(model_descriptor(&own).unwrap(), json!({"slug": "gpt-6-astra", "name": "gpt-6-astra"}));
     }
 }

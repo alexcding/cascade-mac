@@ -17,9 +17,17 @@ import {
   supportsComposerFastModeControl,
 } from "~/components/chat/composerTraits";
 import { resolveRuntimeModelDescriptor } from "~/components/chat/runtimeModelCapabilities";
-import { buildNextProviderOptions, mergeDynamicModelOptions, type ProviderOptions } from "~/providerModelOptions";
+import {
+  buildNextProviderOptions,
+  mergeDynamicModelOptions,
+  normalizeClaudeModelOptionSlug,
+  type ProviderOptions,
+} from "~/providerModelOptions";
 
-type RuntimeModel = { slug: string; name?: string | null; resolvedModel?: string };
+import { bareClaudeAlias } from "./claudeAliases";
+
+/** `alias` is Cascade's: what the CLI calls the model, where that is not its slug (`opus`). */
+type RuntimeModel = { slug: string; name?: string | null; resolvedModel?: string; alias?: string };
 
 declare const globalThis: { cascadeModelCatalog?: unknown };
 
@@ -75,9 +83,16 @@ globalThis.cascadeModelCatalog = {
     return JSON.stringify(ladders);
   },
 
-  /** Synara's default model for `provider`, or null where it has none. */
-  defaultModel(provider: string): string | null {
-    return (DEFAULT_MODEL_BY_PROVIDER as Record<string, string | undefined>)[provider] ?? null;
+  /**
+   * The listed model Synara's default for `provider` is, or null where it has none. Claude's is an
+   * alias, `opus`: the model the CLI reports under it, so an account the newest Opus has not
+   * reached starts on the one it has, or the catalogue's where the CLI reported none.
+   */
+  defaultModel(provider: string, runtimeJSON: string): string | null {
+    const preferred = (DEFAULT_MODEL_BY_PROVIDER as Record<string, string | undefined>)[provider];
+    if (!preferred || provider !== "claudeAgent") return preferred ?? null;
+    const reported = runtimeModels(runtimeJSON).find((model) => bareClaudeAlias(model.alias) === preferred);
+    return normalizeClaudeModelOptionSlug({ slug: reported?.slug ?? preferred });
   },
 
   /**

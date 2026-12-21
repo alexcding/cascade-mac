@@ -154,11 +154,12 @@ pub struct ProviderModelOptions {
 /// Synara `DEFAULT_MODEL` (model.ts:1192)
 pub const DEFAULT_MODEL: &str = "gpt-6-astra";
 
-/// Synara `DEFAULT_MODEL_BY_PROVIDER` (model.ts:1180), the providers this crate drives.
+/// Synara `DEFAULT_MODEL_BY_PROVIDER` (model.ts:1180, 030ff848b), the providers this crate drives.
+/// Claude's is the CLI's alias, so each account runs the newest Opus it has.
 pub fn default_model_by_provider(provider: ProviderKind) -> Option<&'static str> {
     match provider {
         ProviderKind::Codex => Some("gpt-6-astra"),
-        ProviderKind::ClaudeAgent => Some("claude-sonnet-5"),
+        ProviderKind::ClaudeAgent => Some("opus"),
         _ => None,
     }
 }
