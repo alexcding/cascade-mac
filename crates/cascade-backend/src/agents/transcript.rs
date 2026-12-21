@@ -129,9 +129,13 @@ pub fn read_file(path: &Path, agent: Agent, worktree: &str, since: Option<&str>,
     if since == Some(revision.as_str()) && !revision.is_empty() {
         return json!({"revision": revision});
     }
-    let Some(text) = super::tail_window(&path, WINDOW) else {
+    let Some(mut text) = super::tail_window(&path, WINDOW) else {
         return json!({"revision": revision, "turns": []});
     };
+    let left = WINDOW.saturating_sub(text.len() as u64);
+    if left > 0 {
+        text.insert_str(0, &agent.inherited_transcript(&path, left));
+    }
     let mut builder = Builder::new(worktree);
     builder.detailed = detailed;
     // A window that starts mid-file starts mid-line; that fragment fails to parse and is skipped.

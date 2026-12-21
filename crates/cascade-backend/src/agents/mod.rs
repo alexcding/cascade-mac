@@ -52,6 +52,11 @@ pub trait AgentProbe {
     /// disk there (filed for another folder, or only the worktree's newest). What a chat that
     /// starts with a session's knowledge reads and forks (`chat::knowledge`).
     fn conversation_in_worktree(home: &Path, worktree: &str, id: &str) -> Option<PathBuf>;
+    /// What the transcript at `path` continues but does not hold, oldest first and at most the last
+    /// `window` bytes of it: a fork some CLIs write as a pointer into the file it was forked from.
+    fn inherited_transcript(_path: &Path, _window: u64) -> String {
+        String::new()
+    }
     /// The slash commands the CLI reports itself, ahead of those found on disk.
     async fn reported_commands() -> Value {
         Value::Null
@@ -228,6 +233,13 @@ impl Agent {
         match self {
             Agent::Claude => claude::Claude::fork_source(home, worktree, conversation),
             Agent::Codex => codex::Codex::fork_source(home, worktree, conversation),
+        }
+    }
+
+    fn inherited_transcript(self, path: &Path, window: u64) -> String {
+        match self {
+            Agent::Claude => claude::Claude::inherited_transcript(path, window),
+            Agent::Codex => codex::Codex::inherited_transcript(path, window),
         }
     }
 
@@ -517,12 +529,21 @@ fn tail(path: &Path) -> Option<String> {
 }
 
 fn tail_window(path: &Path, window: u64) -> Option<String> {
+    window_before(path, u64::MAX, window)
+}
+
+/// The `window` bytes of a file that end at `end`, or at its own end when that comes first.
+fn window_before(path: &Path, end: u64, window: u64) -> Option<String> {
     let mut file = fs::File::open(path).ok()?;
-    let length = file.metadata().ok()?.len();
-    file.seek(SeekFrom::Start(length.saturating_sub(window)))
-        .ok()?;
+    let end = file.metadata().ok()?.len().min(end);
+    let start = end.saturating_sub(window);
+    file.seek(SeekFrom::Start(start)).ok()?;
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).ok()?;
+    // To the file's own end, what is written meanwhile included, unless `end` is before it.
+    match end < file.metadata().ok()?.len() {
+        true => file.take(end - start).read_to_end(&mut bytes).ok()?,
+        false => file.read_to_end(&mut bytes).ok()?,
+    };
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 

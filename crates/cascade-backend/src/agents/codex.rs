@@ -106,6 +106,41 @@ impl AgentProbe for Codex {
         None
     }
 
+    /// Codex 0.177 and later write a fork as a pointer (`history_mode: "paginated"`): its
+    /// `session_meta` names the session it was forked from and where in that file the fork begins
+    /// (`history_base`), which may be a fork itself. A subagent's file names a parent with no
+    /// `history_base`, and holds what the subagent was given.
+    fn inherited_transcript(path: &Path, window: u64) -> String {
+        let Some(home) = path
+            .ancestors()
+            .find(|folder| folder.file_name().is_some_and(|name| SESSION_FOLDERS.iter().any(|known| name == *known)))
+            .and_then(Path::parent)
+        else {
+            return String::new();
+        };
+        let mut history = String::new();
+        let mut opening = opening_meta(path);
+        let mut seen: Vec<String> = Vec::new();
+        while let Some(meta) = opening.take() {
+            let base = &meta["payload"]["history_base"];
+            let Some(id) = base["thread_id"].as_str().filter(|id| !id.is_empty() && super::is_name(id)) else { break };
+            let left = window.saturating_sub(history.len() as u64);
+            if left == 0 || seen.iter().any(|known| known == id) {
+                break;
+            }
+            seen.push(id.to_owned());
+            let Some(file) = rollout_of(home, id) else { break };
+            let end = base["end_byte_offset"].as_u64().or_else(|| offset_of(&file, base["end_ordinal_exclusive"].as_u64()?));
+            let Some(mut earlier) = super::window_before(&file, end.unwrap_or(u64::MAX), left) else { break };
+            if !earlier.ends_with('\n') {
+                earlier.push('\n');
+            }
+            history.insert_str(0, &earlier);
+            opening = opening_meta(&file);
+        }
+        history
+    }
+
     /// `codex debug models` is the CLI's own catalog, reasoning levels included.
     async fn catalog(_home: &Path) -> Value {
         let raw = cli::run("codex", ["debug", "models"], Duration::from_secs(20)).await;
@@ -151,6 +186,49 @@ impl AgentProbe for Codex {
             "percent": percent(tokens, window),
         }))
     }
+}
+
+/// Where Codex keeps its session files, under its home: one it archives moves from the first to
+/// the second, and its forks still read it there.
+const SESSION_FOLDERS: [&str; 2] = ["sessions", "archived_sessions"];
+
+/// The `session_meta` a session file opens with.
+fn opening_meta(path: &Path) -> Option<Value> {
+    let mut first = String::new();
+    BufReader::new(fs::File::open(path).ok()?).read_line(&mut first).ok()?;
+    serde_json::from_str(&first).ok().filter(|meta: &Value| meta["type"] == "session_meta")
+}
+
+/// Where the line numbered `ordinal` starts in a session file, or the file's end.
+fn offset_of(path: &Path, ordinal: u64) -> Option<u64> {
+    let mut file = BufReader::new(fs::File::open(path).ok()?);
+    let (mut offset, mut line) = (0, Vec::new());
+    while file.read_until(b'\n', &mut line).ok()? > 0 {
+        let numbered = serde_json::from_slice::<Value>(&line).ok().and_then(|line| line["ordinal"].as_u64());
+        if numbered.is_some_and(|found| found >= ordinal) {
+            break;
+        }
+        offset += line.len() as u64;
+        line.clear();
+    }
+    Some(offset)
+}
+
+/// Session `id`'s file (`rollout-<time>-<id>.jsonl`), archived or not.
+fn rollout_of(home: &Path, id: &str) -> Option<PathBuf> {
+    let suffix = format!("-{id}.jsonl");
+    let mut pending: Vec<PathBuf> = SESSION_FOLDERS.iter().rev().map(|folder| home.join(folder)).collect();
+    while let Some(directory) = pending.pop() {
+        let Ok(entries) = fs::read_dir(directory) else { continue };
+        for path in entries.filter_map(Result::ok).map(|entry| entry.path()) {
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.ends_with(&suffix)) {
+                return Some(path);
+            }
+        }
+    }
+    None
 }
 
 fn models(catalog: &Value) -> Vec<Value> {
@@ -300,6 +378,51 @@ mod tests {
         assert_eq!(Codex::fork_source(&home, "/r/a", None).as_deref(), Some("main-1"));
         assert_eq!(Codex::fork_source(&home, "/r/a", Some("known")).as_deref(), Some("known"));
         assert_eq!(Codex::fork_source(&home, "/r/b", None), None);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    /// A fork is written as a pointer into the session it was forked from, up to the fork's own
+    /// start; that one may be a fork too, or archived since. A subagent's parent is not followed.
+    #[test]
+    fn a_forks_transcript_starts_with_the_history_it_was_forked_from() {
+        let home = std::env::temp_dir().join(format!("cascade-codex-history-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let sessions = home.join(".codex/sessions/2026/12/20");
+        let archived = home.join(".codex/archived_sessions");
+        fs::create_dir_all(&sessions).unwrap();
+        fs::create_dir_all(&archived).unwrap();
+        let said = |ordinal: u64, text: &str| {
+            json!({"type":"response_item","ordinal":ordinal,"payload":{"type":"message","role":"user","content":[{"type":"input_text","text":text}]}}).to_string()
+        };
+        let meta = |id: &str, more: Value| {
+            let mut payload = json!({"id":id,"cwd":"/r/a"});
+            payload.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            json!({"type":"session_meta","ordinal":0,"payload":payload}).to_string()
+        };
+        let texts = |path: &Path| -> Vec<String> {
+            let read = super::super::transcript::read_file(path, super::super::Agent::Codex, "/r/a", None, false);
+            read["turns"].as_array().unwrap().iter().flat_map(|turn| turn["blocks"].as_array().unwrap().clone()).map(|block| block["text"].as_str().unwrap().to_owned()).collect()
+        };
+
+        let first = format!("{}\n{}\n", meta("one", json!({})), said(1, "first"));
+        fs::write(archived.join("rollout-2026-12-19T10-00-00-one.jsonl"), format!("{first}{}\n", said(2, "after the first fork"))).unwrap();
+        let by_offset = json!({"forked_from_id":"one","history_base":{"thread_id":"one","end_ordinal_exclusive":2,"end_byte_offset":first.len()}});
+        fs::write(sessions.join("rollout-2026-12-20T10-00-00-two.jsonl"), format!("{}\n{}\n{}\n", meta("two", by_offset), said(1, "second"), said(2, &"after the second fork ".repeat(250_000)))).unwrap();
+        let by_ordinal = json!({"forked_from_id":"two","history_base":{"thread_id":"two","end_ordinal_exclusive":2}});
+        let three = sessions.join("rollout-2026-12-20T11-00-00-three.jsonl");
+        fs::write(&three, format!("{}\n{}\n", meta("three", by_ordinal), said(1, "third"))).unwrap();
+        assert_eq!(texts(&three), ["first", "second", "third"]);
+
+        let subagent = sessions.join("rollout-2026-12-20T12-00-00-sub.jsonl");
+        fs::write(&subagent, format!("{}\n{}\n", meta("sub", json!({"forked_from_id":"two"})), said(1, "its own"))).unwrap();
+        assert_eq!(texts(&subagent), ["its own"]);
+        // A base that is gone, or that points back, leaves what there is.
+        let looped = sessions.join("rollout-2026-12-20T13-00-00-loop.jsonl");
+        fs::write(&looped, format!("{}\n{}\n", meta("loop", json!({"history_base":{"thread_id":"loop"}})), said(1, "once"))).unwrap();
+        assert!(!texts(&looped).is_empty());
+        let orphan = sessions.join("rollout-2026-12-20T14-00-00-orphan.jsonl");
+        fs::write(&orphan, format!("{}\n{}\n", meta("orphan", json!({"history_base":{"thread_id":"gone"}})), said(1, "still here"))).unwrap();
+        assert_eq!(texts(&orphan), ["still here"]);
         let _ = fs::remove_dir_all(&home);
     }
 
