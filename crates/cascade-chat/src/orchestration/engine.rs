@@ -1086,8 +1086,12 @@ impl Actor {
                 .as_ref()
                 .and_then(|t| t.latest_turn.as_ref())
                 .is_some_and(|turn| turn.state == OrchestrationLatestTurnState::Completed);
-        let fork_binds =
-            !entry.fork_bound && ((is_fork && matches!(record, Some(Some(_)))) || (!is_fork && knowledge_used));
+        // One that could not be forked has a conversation of its own once a turn of it starts, though
+        // its cursor waits until the chat has been told to it (`LiveSession::lacks_history`).
+        let started_anew = entry.thread.as_ref().is_some_and(|t| t.latest_turn.is_some())
+            && self.sessions.get(&thread_id).is_some_and(|live| live.lacks_history == Some(HistoryLoss::FreshSession));
+        let own_conversation = matches!(record, Some(Some(_))) || started_anew;
+        let fork_binds = !entry.fork_bound && ((is_fork && own_conversation) || (!is_fork && knowledge_used));
         if fork_binds {
             entry.fork_bound = true;
         }

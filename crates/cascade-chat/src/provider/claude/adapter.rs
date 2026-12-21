@@ -1827,6 +1827,9 @@ struct ClaudeSessionContext {
     settled_subagent_tool_use_ids: HashMap<String, &'static str>,
     edge_block_retry_delays: Vec<Duration>,
     pending_turn_retry: Option<PendingTurnRetry>,
+    /// Steers held for a login refresh that a Stop ended: the CLI never read them, though the chat
+    /// shows them, so they go ahead of the next message.
+    undelivered_steers: Vec<Value>,
     login_refresh: Option<ClaudeLoginRefresh>,
 }
 
@@ -1937,6 +1940,7 @@ async fn run_session(
         settled_subagent_tool_use_ids: HashMap::new(),
         edge_block_retry_delays,
         pending_turn_retry: None,
+        undelivered_steers: Vec::new(),
         login_refresh: ClaudeLoginRefresh::of(&plan.spec, spawner, login_refresh),
     };
     context.update_resume_cursor(None);
@@ -3773,13 +3777,13 @@ impl ClaudeSessionContext {
     /// Synara `cancelPendingTurnRetry`: drops a waiting retry, of `turn_id` only when one is
     /// named. True when one was waiting: the idle CLI then owes that turn no result.
     fn cancel_pending_turn_retry(&mut self, turn_id: Option<&TurnId>) -> bool {
-        match &self.pending_turn_retry {
-            Some(retry) if turn_id.is_none_or(|turn_id| *turn_id == retry.turn_id) => {
-                self.pending_turn_retry = None;
-                true
-            }
-            _ => false,
+        let Some(retry) = self.pending_turn_retry.take_if(|retry| turn_id.is_none_or(|turn_id| *turn_id == retry.turn_id)) else {
+            return false;
+        };
+        if let RetryWait::LoginRefresh { steers, .. } = retry.wait {
+            self.undelivered_steers.extend(steers);
         }
+        true
     }
 
     /// Synara `claudeResultLegUsage`'s processed tokens: what one result reports for its main
@@ -4816,7 +4820,7 @@ impl ClaudeSessionContext {
         }
         // Read the attachments before the turn exists, so a missing file fails the send rather
         // than leaving a started turn behind.
-        let message = build_user_message(&input, &self.attachments_dir, self.native_command_names.as_ref())?;
+        let mut message = build_user_message(&input, &self.attachments_dir, self.native_command_names.as_ref())?;
 
         if self.turn_state.is_some() {
             // Auto-close a stale synthetic turn so it does not block the user's.
@@ -4845,6 +4849,14 @@ impl ClaudeSessionContext {
             .turn(Some(turn_id.clone()));
         self.offer(started).await;
 
+        // A command must reach the CLI alone; the message after it takes them.
+        if !is_claude_native_slash_command(input.input.as_deref(), self.native_command_names.as_ref()) {
+            if let Some(content) = message.pointer_mut("/message/content").and_then(Value::as_array_mut) {
+                let held = std::mem::take(&mut self.undelivered_steers);
+                let steered = held.iter().filter_map(|steer| steer.pointer("/message/content")?.as_array()).flatten().cloned();
+                content.splice(0..0, steered.collect::<Vec<_>>());
+            }
+        }
         if let Err(error) = self.write(&message).await {
             self.complete_turn(RuntimeTurnState::Failed, Some(format!("turn/start failed: {error}")), None).await;
             return Err(anyhow!("turn/start failed: {error}"));
@@ -5993,6 +6005,9 @@ mod tests {
         let mut run = ExpiredLoginCli::start(&[]).await;
         run.refuse(401).await;
         let refresh = run.refresh().await;
+        run.cli.handle.steer_turn(turn_input("Use the other file")).await.unwrap();
+        let mode = read_json_line(&mut run.cli.stdin).await;
+        assert_eq!(mode["request"]["subtype"], "set_permission_mode");
         let handle = run.cli.handle.clone();
         let interrupting = tokio::spawn(async move { handle.interrupt_turn(None).await });
         let interrupt = read_json_line(&mut run.cli.stdin).await;
@@ -6007,6 +6022,16 @@ mod tests {
         interrupting.await.unwrap().unwrap();
         let _ = refresh.exit.send(Some(0));
         assert!(tokio::time::timeout(Duration::from_millis(100), run.cli.stdin.next_line()).await.is_err(), "no continuation follows a Stop");
+        // What was said meanwhile, which the CLI never read, goes ahead of the next message.
+        run.cli.handle.send_turn(turn_input("Now go on")).await.unwrap();
+        let next = loop {
+            let line = read_json_line(&mut run.cli.stdin).await;
+            if line["type"] == "user" {
+                break line;
+            }
+        };
+        let texts: Vec<&str> = next["message"]["content"].as_array().unwrap().iter().filter_map(|block| block["text"].as_str()).collect();
+        assert_eq!(texts, ["Use the other file", "Now go on"]);
         let _ = run.cli.handle.stop().await;
     }
 

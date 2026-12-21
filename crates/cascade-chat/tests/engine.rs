@@ -1560,6 +1560,48 @@ async fn a_conversation_whose_transcript_is_gone_is_told_of_the_chat() {
     engine.shutdown().await;
 }
 
+/// A fork whose source could not be forked (its turn was running) starts a conversation of its own.
+/// It does not fork the source later, once the source is idle and has gone on, even when its first
+/// turn was a command, which leaves the recap for the next.
+#[tokio::test]
+async fn a_fork_that_started_anew_never_forks_its_source_later() {
+    let data = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let spawner = ScriptedSpawner::new();
+    let (engine, _) = start(data.path(), &spawner).await;
+    let source = "thread-busy-source";
+    let (mut source_cli, _source_exit) = thread_after_one_turn(&engine, &spawner, workspace.path(), source).await;
+    let done = engine.thread(ThreadId::new(source)).await.unwrap().unwrap();
+    engine.dispatch(turn_start(source, "msg-2", "Keep going", "queue")).await.unwrap();
+    source_cli.read_user_message().await;
+    wait_for(&engine, source, "the source's second turn", running).await;
+
+    let fork = "thread-busy-fork";
+    engine
+        .dispatch(fork_thread(fork, source, "project-1", "claudeAgent", "haiku", workspace.path(), imported_messages(&done)))
+        .await
+        .unwrap();
+    engine.dispatch(turn_start(fork, "msg-f1", "/context", "queue")).await.unwrap();
+    let child = timeout(WAIT, spawner.next()).await.expect("the fork started no CLI");
+    assert!(!child.spec.args.iter().any(|arg| arg == "--fork-session"), "the source is busy: {:?}", child.spec.args);
+    let mut cli = ClaudeCli { stdin: BufReader::new(child.stdin).lines(), stdout: child.stdout };
+    assert_eq!(sent_text(&cli.read_user_message().await), "/context");
+    wait_for(&engine, fork, "the command to run", running).await;
+    end_cli(&engine, fork, cli, child.exit).await;
+    source_cli.write_line(&claude_result("result-source", "success")).await;
+    wait_for(&engine, source, "the source to be idle", turn_completed).await;
+    assert!(!keep_transcripts(&engine, data.path()).await.is_empty(), "the source can be forked now");
+
+    engine.dispatch(turn_start(fork, "msg-f2", "Go on", "queue")).await.unwrap();
+    let child = timeout(WAIT, spawner.next()).await.expect("the fork started no second CLI");
+    assert!(!child.spec.args.iter().any(|arg| arg == "--fork-session"), "{:?}", child.spec.args);
+    let mut cli = ClaudeCli { stdin: BufReader::new(child.stdin).lines(), stdout: child.stdout };
+    let user = cli.read_user_message().await;
+    assert!(sent_text(&user).starts_with("<thread_context>\n"), "{user}");
+    assert!(sent_text(&user).contains("Write the probe"), "{user}");
+    engine.shutdown().await;
+}
+
 /// Changing the access mode restarts the CLI on the same conversation: it is resumed, not left
 /// behind for one that knows nothing.
 #[tokio::test]

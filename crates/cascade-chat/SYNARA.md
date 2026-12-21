@@ -171,7 +171,8 @@ that applies is ported):
   beside the edge block's retry; both share `PendingTurnRetry` and `RetriedLegs`). Not for a
   subagent, nor a session on a direct credential (`ANTHROPIC_API_KEY` and the like). A steer sent
   meanwhile is held and takes the continuation prompt's place. The turn waits at most 30 seconds.
-  Different here: Synara ends the refresh itself after 20, and here it may run for 5 minutes, since
+  Different here: a steer held when a Stop ends the wait goes ahead of the next message, where Synara
+  drops it (`undelivered_steers`). And Synara ends the refresh itself after 20, and here it may run for 5 minutes, since
   one stopped halfway can lose the saved login (`f2ff2df89`).
 - `52bb44f93` a message whose turn failed or was stopped before the agent said anything can be
   edited and sent again. Synara names the message on the turn (`pendingMessageId`) and teaches the

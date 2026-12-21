@@ -535,15 +535,11 @@ fn tail_window(path: &Path, window: u64) -> Option<String> {
 /// The `window` bytes of a file that end at `end`, or at its own end when that comes first.
 fn window_before(path: &Path, end: u64, window: u64) -> Option<String> {
     let mut file = fs::File::open(path).ok()?;
-    let end = file.metadata().ok()?.len().min(end);
-    let start = end.saturating_sub(window);
+    let start = file.metadata().ok()?.len().min(end).saturating_sub(window);
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut bytes = Vec::new();
-    // To the file's own end, what is written meanwhile included, unless `end` is before it.
-    match end < file.metadata().ok()?.len() {
-        true => file.take(end - start).read_to_end(&mut bytes).ok()?,
-        false => file.read_to_end(&mut bytes).ok()?,
-    };
+    // With no `end` before it, to the file's own, what is written meanwhile included.
+    file.take(end - start).read_to_end(&mut bytes).ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
