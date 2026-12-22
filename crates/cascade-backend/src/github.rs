@@ -687,6 +687,8 @@ fn enrich(mut pr: Value, me: Option<&str>, project_key: &str, with_ci: bool) -> 
         "other"
     };
     let awaiting = me.is_some() && !mine && !draft && (requested || reviewed);
+    // Someone else's, given to me: with `awaiting`, what waits on me.
+    let assigned = me.is_some() && !mine && pr["assignees"].as_array().is_some_and(|people| people.iter().any(|v| v["login"].as_str() == me));
     let my_review = my_review(&pr, me);
     let keys = jira_keys(
         pr.get("title").and_then(Value::as_str).unwrap_or(""),
@@ -702,6 +704,7 @@ fn enrich(mut pr: Value, me: Option<&str>, project_key: &str, with_ci: bool) -> 
         object.insert("jiraKeys".into(), json!(keys));
         object.insert("category".into(), json!(category));
         object.insert("awaitingMyReview".into(), json!(awaiting));
+        object.insert("assignedToMe".into(), json!(assigned));
         if let Some(review) = my_review {
             object.insert("myReview".into(), review);
         }
@@ -733,6 +736,7 @@ pub fn lean(pr: &Value, repo: &str) -> Value {
         "ci",
         "category",
         "awaitingMyReview",
+        "assignedToMe",
         "myReview",
         "reviewDecision",
         "requestedAt",

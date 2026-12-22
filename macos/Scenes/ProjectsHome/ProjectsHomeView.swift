@@ -123,13 +123,12 @@ struct ProjectsHomeView: View {
     /// ones waiting on them, their own failing, and their tickets once a tracker answers. One ruled
     /// strip, a cell each; a narrow page puts them two to a row.
     private func totals(_ projects: [DashboardProjectSummary]) -> some View {
-        let mine = model.prs.mine.filter { model.project == nil || $0.projectID == model.project }
         var cells = [
-            DashboardTotal(title: String(localized: "Your open pull requests"), value: mine.count, critical: false,
+            DashboardTotal(title: String(localized: "Your open pull requests"), value: model.prs.distinct(model.prs.mine), critical: false,
                            id: "dashboard-total-open") { model.showPullRequests(.authored) },
-            DashboardTotal(title: String(localized: "Waiting on you"), value: model.prs.count(.review), critical: false, waiting: true,
-                           id: "dashboard-total-waiting") { model.showPullRequests(.reviewRequested) },
-            DashboardTotal(title: String(localized: "Your failing checks"), value: mine.filter { $0.checks == .failing }.count,
+            DashboardTotal(title: String(localized: "Waiting on you"), value: model.prs.waiting, critical: false, waiting: true,
+                           id: "dashboard-total-waiting") { model.showPullRequests(.assigned) },
+            DashboardTotal(title: String(localized: "Your failing checks"), value: model.prs.distinct(model.prs.mine.filter { $0.checks == .failing }),
                            critical: true, id: "dashboard-total-failing") { model.showPullRequests(.authored) },
         ]
         if model.tickets.available {

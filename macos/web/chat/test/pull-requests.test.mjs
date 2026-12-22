@@ -19,7 +19,7 @@ const item = (number, title, more = {}) => ({
 });
 let items = [
   item(7, "Mend the hinge", { author: actor("me"), viewerInvolvement: { authored: true, assigned: false, involved: true } }),
-  item(8, "Paint the door", { viewerReviewRequested: true, viewerInvolvement: { authored: false, assigned: false, involved: true } }),
+  item(8, "Paint the door", { viewerReviewRequested: true, viewerInvolvement: { authored: false, assigned: true, involved: true } }),
 ];
 const list = () => ({
   viewer: "me", items, errors: [], rateLimit: null, reviewRequestedCount: 1, reviewRequestedCountIncomplete: false,
@@ -38,7 +38,8 @@ const detail = () => ({
 
 let page;
 before(async () => {
-  page = await loadPage({ entry: "PullRequestsPage" });
+  // A choice an earlier page saved, which the chips do not offer.
+  page = await loadPage({ entry: "PullRequestsPage", storage: { "synara:app-settings:v1": JSON.stringify({ githubInboxInvolvement: "involved" }) } });
   page.answerWith("githubInbox.list", list);
   page.answerWith("pullRequests.detail", detail);
 });
@@ -52,6 +53,7 @@ test("the page lists the projects' pull requests, under its own name", async () 
   assert.equal(events("ready").length, 1);
   page.push("context", { appearance: "dark", locale: "en-US", active: true, projects: [PROJECT] });
   await waitFor(() => text().includes("Mend the hinge") && text().includes("Paint the door"), "both pull requests");
+  await waitFor(() => JSON.parse(localStorage.getItem("synara:app-settings:v1")).githubInboxInvolvement === "everything", "a choice the chips offer");
   assert.ok(text().includes("Pull Requests"));
   assert.ok(!text().includes("Code review"));
   assert.equal(reads()[0].params.look, true);
@@ -70,10 +72,33 @@ test("a read the backend's sync asks for is no look; one for a person is", async
 });
 
 test("an Overview total shows its pull requests alone", async () => {
-  page.push("pullRequests", { kind: "show", involvement: "reviewRequested" });
+  page.push("pullRequests", { kind: "show", involvement: "assigned" });
   await waitFor(() => !text().includes("Mend the hinge") && text().includes("Paint the door"), "the review queue");
   page.push("pullRequests", { kind: "show", involvement: "authored", projectId: PROJECT.id });
   await waitFor(() => text().includes("Mend the hinge") && !text().includes("Paint the door"), "the person's own");
+});
+
+test("chips pick how a pull request involves the person, and count each", async () => {
+  const kept = items;
+  items = [...items.slice(0, 2), item(10, "Fit the lock", { assignees: [actor("me")], viewerInvolvement: { authored: false, assigned: true, involved: true } })];
+  page.push("pullRequests", { kind: "look" });
+  const chips = () => [...document.querySelectorAll('[role=radiogroup][aria-label="Involvement"] [role=radio]')];
+  const chip = (label) => chips().find((element) => element.textContent.startsWith(label));
+  const picked = () => chips().filter((element) => element.getAttribute("aria-checked") === "true").map((element) => element.textContent);
+  // An Overview total picked "Created" above, in the one project.
+  await waitFor(() => chips().map((element) => element.textContent).join() === "All3,Created1,Assigned2", "the counts");
+  assert.deepEqual(picked(), ["Created1"]);
+  const before = reads().length;
+  chip("Assigned").click();
+  await waitFor(() => text().includes("Fit the lock") && text().includes("Paint the door") && !text().includes("Mend the hinge"), "what is assigned");
+  chip("All").click();
+  await waitFor(() => ["Fit the lock", "Mend the hinge", "Paint the door"].every((title) => text().includes(title)), "all of them");
+  assert.deepEqual(picked(), ["All3"]);
+  assert.equal(reads().length, before, "a chip reads nothing again");
+  assert.equal(document.querySelector('[role=radiogroup][aria-label="Kind"]'), null);
+  items = kept;
+  page.push("pullRequests", { kind: "look" });
+  await waitFor(() => text().includes("Hang the bell"), "the list back");
 });
 
 test("an empty list speaks of pull requests alone", async () => {

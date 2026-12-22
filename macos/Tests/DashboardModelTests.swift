@@ -27,12 +27,12 @@ private func makePR(
     _ number: Int, category: String = "mine", state: String = "OPEN", url: String? = nil,
     ci status: String? = nil, conclusion: String? = nil, isDraft: Bool? = nil, reviewDecision: String? = nil,
     jiraKeys: [String]? = nil, createdAt: String? = nil, error: String? = nil, repo: String? = nil,
-    author: String? = nil, awaitingMyReview: Bool? = nil, title: String? = nil
+    author: String? = nil, awaitingMyReview: Bool? = nil, title: String? = nil, assignedToMe: Bool? = nil
 ) -> DashboardPR {
     DashboardPR(number: number, title: title, url: url ?? "https://github.com/o/r/pull/\(number)", repo: repo, state: state,
         category: category, awaitingMyReview: awaitingMyReview, isDraft: isDraft, reviewDecision: reviewDecision,
         headRefName: nil, author: author.map { DashboardPR.Author(login: $0) }, createdAt: createdAt, labels: nil, jiraKeys: jiraKeys,
-        ci: status.map { TrayPR.CI(status: $0, conclusion: conclusion) }, error: error)
+        ci: status.map { TrayPR.CI(status: $0, conclusion: conclusion) }, error: error, assignedToMe: assignedToMe)
 }
 
 private func makeProject(_ id: String, name: String = "Proj", repo: String = "o/r", prs: [DashboardPR],
@@ -327,17 +327,25 @@ private func makeTicketRow(_ ticket: Ticket) -> DashboardTicketRow {
         makePR(2, category: "review", ci: "in_progress", awaitingMyReview: true),
         makePR(3, category: "other", ci: "completed", conclusion: "success", awaitingMyReview: false),
         makePR(4, state: "MERGED"),
+        makePR(5, category: "other", awaitingMyReview: false, assignedToMe: true),
     ], jiraKey: "OPS")
     let quiet = makeProject("q", name: "Docs", repo: "o/d", prs: [], lastSynced: nil, syncError: "gone")
-    let fixture = ModelFixture(projects: [project, quiet], tickets: [makeTicketRow(makeTicket("OPS-1", status: "Open"))])
+    // A second project on the first one's repository shows the same pull requests.
+    let twin = makeProject("twin", name: "Twin", prs: [makePR(1), makePR(2, category: "review", awaitingMyReview: true)])
+    let fixture = ModelFixture(projects: [project, quiet, twin], tickets: [makeTicketRow(makeTicket("OPS-1", status: "Open"))])
     let model = ProjectsHomeViewModel(pageActions: ProjectPageActions())
     var opened: [String] = []
     model.onAction = { if case .openProject(let id) = $0 { opened.append(id) } }
     model.connect(fixture)
     while model.prs.loading || model.tickets.loading { try await Task.sleep(for: .milliseconds(10)) }
 
+    #expect(model.prs.waiting == 2, "The review asked for, and the one assigned; once each, though two projects show them")
+    #expect(model.prs.distinct(model.prs.mine) == 1)
+    model.prs.project = "twin"
+    #expect(model.prs.waiting == 1 && model.prs.distinct(model.prs.mine) == 1)
+    model.prs.project = nil
     let summaries = model.projectSummaries
-    #expect(summaries.map(\.id) == ["p", "q"])
+    #expect(summaries.map(\.id) == ["p", "q", "twin"])
     let app = try #require(summaries.first)
     #expect(app.tickets == 1 && app.tracker == "Jira OPS" && app.syncError == nil)
     #expect(summaries[1].syncError == "gone" && summaries[1].tracker == "GitHub issues")

@@ -104,7 +104,7 @@ export interface PullRequestsContext {
 export type PullRequestsNote =
   | { kind: "look" }
   | { kind: "synced" }
-  | { kind: "show"; involvement: "everything" | "reviewRequested" | "authored"; projectId?: string };
+  | { kind: "show"; involvement: "authored" | "assigned"; projectId?: string };
 
 export interface ChatContext {
   /** The thread this page shows. A change replaces the conversation. */

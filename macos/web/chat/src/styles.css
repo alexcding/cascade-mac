@@ -57,9 +57,89 @@ body {
   --app-density-chat-gutter-x-lg: 24px;
 }
 
-/* The Pull Requests page lists no issues, so Synara's All / PRs / Issues switch has nothing to pick. */
-.cascade-pull-requests [role="radiogroup"][aria-label="Kind"] {
-  display: none;
+/* The Pull Requests page stands at the app's own pages' margins (ProjectsHomeView: 28pt in, 12pt under
+   the toolbar), as its filter bar does (shims/web/components/githubInbox). Synara's are its window's. */
+.cascade-pull-requests section > .\@container\/list {
+  padding: 4px 16px 40px 28px;
+}
+/* The open pull request beside it, its own bar's pills on the chips' line. */
+.cascade-pull-requests section:has(> .\@container\/list) + section {
+  padding-top: 6px;
+}
+/* The chips, and the open pull request's tabs beside them, drawn as the Dashboard's tabs are: one grey pill, the chosen one a raised
+   thumb (PillTabs, SegmentPill in macos/Components/Tabs/SegmentedPicker.swift), in the colours of
+   macos/Theme/DesignTokens.swift: surfaceHover, border, segmentSelected, ink2, ink3. */
+:is(.cascade-tabs, .cascade-pull-requests .\@container\/topbar [role="radiogroup"]) {
+  --track: #f1f3f5;
+  --edge: #e7e9ee;
+  --thumb: #ffffff;
+  --thumb-shadow: rgb(0 0 0 / 14%);
+  --text: #52514e;
+  --text-chosen: rgb(0 0 0 / 85%);
+  --count: #6e6d68;
+  display: flex;
+  gap: 0;
+  height: 36px;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--track);
+  box-shadow: inset 0 0 0 0.5px var(--edge);
+}
+.dark :is(.cascade-tabs, .cascade-pull-requests .\@container\/topbar [role="radiogroup"]) {
+  --track: #2a2a2a;
+  --edge: #323232;
+  --thumb: #5a5a5e;
+  --thumb-shadow: rgb(0 0 0 / 45%);
+  --text: #c3c2b7;
+  --text-chosen: rgb(255 255 255 / 85%);
+  --count: #9b9a90;
+}
+:is(.cascade-tabs, .cascade-pull-requests .\@container\/topbar [role="radiogroup"]) > button {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 100%;
+  border-radius: 999px;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: normal;
+  white-space: nowrap;
+}
+:is(.cascade-tabs, .cascade-pull-requests .\@container\/topbar [role="radiogroup"]) > button[aria-checked="true"] {
+  background: var(--thumb);
+  color: var(--text-chosen);
+  box-shadow:
+    0 1px 2px var(--thumb-shadow),
+    inset 0 0 0 0.5px var(--edge);
+}
+/* The chosen one's shadow stands where Synara's focus ring, a shadow too, would be drawn. */
+:is(.cascade-tabs, .cascade-pull-requests .\@container\/topbar [role="radiogroup"]) > button:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: -2px;
+}
+.cascade-tabs {
+  align-self: flex-start;
+}
+/* A list dragged to its narrowest has no room for the counts; the chips keep saying them (aria-label). */
+.cascade-pull-requests div:has(> .cascade-tabs) {
+  container-type: inline-size;
+}
+@container (max-width: 265px) {
+  .cascade-tabs > button > span {
+    display: none;
+  }
+}
+.cascade-tabs > button {
+  padding: 0 12px;
+}
+.cascade-tabs > button > span {
+  color: var(--count);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.dark .cascade-tabs > button[aria-checked="true"] > span {
+  color: var(--text);
 }
 
 /* The Changes page (src/diff): the parts Synara's diff has no place for. */

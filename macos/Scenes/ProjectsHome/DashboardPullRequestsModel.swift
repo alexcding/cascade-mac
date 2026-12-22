@@ -151,6 +151,16 @@ import Observation
         rows(author).reduce(0) { $0 + (project == nil || $1.projectID == project ? 1 : 0) }
     }
 
+    /// How many wait on the user in the chosen project, or in every project: the review orbit, and
+    /// everyone else's assigned to them. What the Pull Requests page lists as Assigned.
+    var waiting: Int { distinct(reviews + others.filter { $0.pr.assignedToMe == true }) }
+
+    /// How many pull requests `rows` stand for in the chosen project, or in every project: one that
+    /// two projects of the same repository both show is one, as the Pull Requests page lists it.
+    func distinct(_ rows: [DashboardRow]) -> Int {
+        Set(rows.lazy.filter { self.project == nil || $0.projectID == self.project }.map(\.url)).count
+    }
+
     private func rows(_ author: Author) -> [DashboardRow] {
         switch author {
         case .mine: mine

@@ -26,6 +26,8 @@ struct DashboardPR: Decodable, Equatable, Sendable {
     var additions: Int? = nil
     var deletions: Int? = nil
     var changedFiles: Int? = nil
+    /// Someone else's, with the user among its assignees.
+    var assignedToMe: Bool? = nil
     /// Every ticket the PR stands for: its Jira keys and the issues it closes.
     var ticketKeys: [String] { (jiraKeys ?? []) + (issueKeys ?? []) }
     /// The same tickets as a row's chips show them: a Jira key as it is, an issue in the PR's own

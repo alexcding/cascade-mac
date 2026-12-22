@@ -7,7 +7,6 @@ import AppKit
     private static let symbols: [String: [String]] = [
         // The Dashboard's tiles, as a grid.
         "dashboard": ["square.grid.2x2"],
-        "pullRequests": ["arrow.triangle.pull"],
         "automation": ["timer"],
         "close": [Theme.Symbol.close],
         "plus": ["plus"],
@@ -22,9 +21,12 @@ import AppKit
         "jira": ##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="#2684FF" d="M14.7 7.3 8.5 1.1 7.9.5 3.2 5.2l-2 2a1 1 0 0 0 0 1.4l4 4 .7.7 4.7-4.7 1.4-1.4a1 1 0 0 0 0-.9zM7.9 9.8 5.8 7.7l2.1-2.1L10 7.7 7.9 9.8z"/><path fill="#2684FF" opacity=".6" d="M7.9 5.6a3.5 3.5 0 0 1 0-4.9L3.2 5.2 5.8 7.7 7.9 5.6zM10 7.7 7.9 9.8a3.5 3.5 0 0 1 0 4.9l4.7-4.7L10 7.7z"/></svg>"##,
     ]
     /// Drawn marks with no SF Symbol: a forked session's, the chat page's fork button in a regular symbol's lines;
-    /// New Task's, a pencil leaving an open square, drawn in a regular symbol's lines at the row's size.
+    /// New Task's, a pencil leaving an open square, drawn in a regular symbol's lines at the row's size;
+    /// Pull Requests', a branch and the one it is pulled into, as GitHub pictures it: the system's own
+    /// (`arrow.triangle.pull`) ends its lines in triangles, which a row's size runs together.
     private static let marks: [String: String] = [
         "newSession": ##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><g fill="none" stroke="#000" stroke-width="1.05" stroke-linecap="round" stroke-linejoin="round"><path d="M7.25 2.25H4.75a2.5 2.5 0 0 0-2.5 2.5v6.5a2.5 2.5 0 0 0 2.5 2.5h6.5a2.5 2.5 0 0 0 2.5-2.5V8.75"/><path d="M12.2 1.95a1.35 1.35 0 0 1 1.9 1.9L8.6 9.35l-2.55.6.6-2.55z"/></g></svg>"##,
+        "pullRequests": ##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><g fill="none" stroke="#000" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="3.75" cy="3.75" r="1.8"/><circle cx="3.75" cy="12.25" r="1.8"/><circle cx="12.25" cy="12.25" r="1.8"/><path d="M3.75 5.55v4.9M12.25 10.45V5.75a2 2 0 0 0-2-2H7.6M9.6 1.65 7.5 3.75l2.1 2.1"/></g></svg>"##,
         "fork": ##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="none" stroke="#000" stroke-width="1.4" d="M1.5 8H7l6.5-6.5M9 1.5h4.5V6M9 10l4.5 4.5M9 14.5h4.5V10"/></svg>"##,
     ]
     /// Drawn marks kept as vector template images in the asset catalog, by the name the sidebar asks for:

@@ -22,7 +22,9 @@ struct APIPullRequestsBackend: PullRequestsBackend {
 
 /// Which pull requests an Overview total opens, in the page's own words for them.
 enum PullRequestsFilter: String, Sendable {
-    case authored, reviewRequested
+    case authored
+    /// Asked to review it or assigned it.
+    case assigned
 }
 
 /// What the page asks to have an agent do about a pull request.

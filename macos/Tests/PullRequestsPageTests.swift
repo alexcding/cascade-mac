@@ -56,10 +56,10 @@ private func project(_ id: String, repo: String = "o/r") -> Project {
 @MainActor @Test func aFilterAskedForBeforeThePageIsUpWaitsForIt() {
     var sent: [ChatPageOutput] = []
     let model = PullRequestsViewModel(output: { sent.append($0) })
-    model.show(.reviewRequested, project: "p")
+    model.show(.assigned, project: "p")
     #expect(sent.isEmpty)
     ready(model)
-    #expect(sent.last == .push(channel: "pullRequests", ["kind": "show", "involvement": "reviewRequested", "projectId": "p"]))
+    #expect(sent.last == .push(channel: "pullRequests", ["kind": "show", "involvement": "assigned", "projectId": "p"]))
 }
 
 @MainActor @Test(.timeLimit(.minutes(1))) func thePagesRequestsGoToTheBackendAndItsFailuresComeBackWithTheirReason() async {

@@ -1,0 +1,1 @@
+import{d as l}from"./chunk-U2VNSFAZ.js";function N(u,n,e,p){let t,f,o;typeof n=="function"&&typeof e!="function"?(f=void 0,o=n,t=e):(f=n,o=e,t=p),l(u,f,I,t);function I(c,d){let i=d[d.length-1],r=i?i.children.indexOf(c):void 0;return o(c,r,i)}}export{N as a};

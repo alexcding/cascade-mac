@@ -243,6 +243,11 @@ async fn list(app: &AppState, input: ListInput) -> Result<Value> {
                 let number = pr["number"].as_u64().unwrap_or(0);
                 let pinned = pins.contains(&(project.id.clone(), number));
                 let Some(item) = entry(pr, project, viewer.as_deref(), pinned) else { continue };
+                // The page is the person's own work: what they opened, are assigned or are asked to
+                // review. What is only their teammates' is GitHub's to list.
+                if item["viewerInvolvement"]["involved"] != true {
+                    continue;
+                }
                 match listed.entry((project.repo.to_ascii_lowercase(), number)) {
                     Entry::Occupied(at) => {
                         let first: &mut Value = &mut items[*at.get()];
@@ -305,16 +310,23 @@ fn title(project: &Project) -> &str {
 }
 
 /// A snapshot's pull request as Synara's `PullRequestListEntry`. "Review requested" is the review
-/// orbit (`awaitingMyReview`), which is what the Dashboard counts as waiting on the person.
+/// orbit (`awaitingMyReview`); that or being assigned is what the Dashboard counts as waiting on the person.
 fn entry(pr: &Value, project: &Project, viewer: Option<&str>, pinned: bool) -> Option<Value> {
     let number = pr["number"].as_u64().filter(|n| *n > 0)?;
-    let assignees = actors(&pr["assignees"]);
+    let mut assignees = actors(&pr["assignees"]);
     let is_viewer = |actor: &Value| {
         viewer.is_some_and(|me| actor["login"].as_str().is_some_and(|login| login.eq_ignore_ascii_case(me)))
     };
     let author = actor(&pr["author"]);
-    let (authored, assigned) = (is_viewer(&author), assignees.iter().any(is_viewer));
+    // The snapshot knew who was signed in when it was taken, should `gh` not say now.
+    let authored = is_viewer(&author) || pr["category"] == "mine";
     let awaiting = pr["awaitingMyReview"] == true;
+    // Asked to review it or named on it, it is in their hands: the page tells the two as one. Their
+    // own is theirs already, assigned to themselves or not, and the page reads the names for itself.
+    if authored {
+        assignees.retain(|person| !is_viewer(person));
+    }
+    let assigned = !authored && (awaiting || pr["assignedToMe"] == true || assignees.iter().any(is_viewer));
     Some(json!({
         "kind": "pullRequest", "projectId": project.id, "projectTitle": title(project), "repository": project.repo,
         "number": number, "title": text(&pr["title"]).unwrap_or("Untitled"), "url": pr["url"], "author": author,
@@ -325,7 +337,7 @@ fn entry(pr: &Value, project: &Project, viewer: Option<&str>, pinned: bool) -> O
         "projectContexts": [{ "projectId": project.id, "projectTitle": title(project), "isPinned": pinned }],
         "mergeability": mergeability(pr), "stack": null, "labels": labels(&pr["labels"]),
         "commentCount": count(&pr["commentCount"]), "assignees": assignees,
-        "viewerInvolvement": { "authored": authored, "assigned": assigned, "involved": authored || assigned || awaiting },
+        "viewerInvolvement": { "authored": authored, "assigned": assigned, "involved": authored || assigned },
     }))
 }
 
@@ -714,6 +726,38 @@ mod tests {
         target
     }
 
+    /// The list is what the person opened, is assigned or is asked to review, and nobody else's.
+    #[tokio::test]
+    async fn the_list_is_only_what_involves_the_person() {
+        let project = Project { id: "p".into(), repo: "owner/repo".into(), ..Default::default() };
+        let pr = |number: u64, more: Value| {
+            let mut pr = json!({ "number": number, "author": { "login": "ann" }, "category": "other", "awaitingMyReview": false, "assignees": [] });
+            pr.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            pr
+        };
+        let involved = |pr: Value, me: Option<&str>| entry(&pr, &project, me, false).unwrap()["viewerInvolvement"]["involved"] == true;
+        assert!(involved(pr(1, json!({ "author": { "login": "Me" } })), Some("me")));
+        assert!(involved(pr(2, json!({ "assignees": [{ "login": "me" }] })), Some("me")));
+        assert!(involved(pr(3, json!({ "awaitingMyReview": true })), None));
+        assert!(involved(pr(4, json!({ "category": "mine" })), None), "known when the snapshot was taken");
+        assert!(involved(pr(3, json!({ "assignedToMe": true })), None));
+        assert!(!involved(pr(5, json!({ "assignees": [{ "login": "bob" }] })), Some("me")));
+        let own = entry(&pr(8, json!({ "author": { "login": "me" }, "assignees": [{ "login": "me" }, { "login": "bob" }] })), &project, Some("me"), false).unwrap();
+        assert_eq!(own["viewerInvolvement"], json!({ "authored": true, "assigned": false, "involved": true }), "their own is not also assigned");
+        assert_eq!(own["assignees"].as_array().unwrap().len(), 1, "nor read as such from its names");
+
+        let dir = tempfile::tempdir().unwrap();
+        let (app, project) = app_with_project(dir.path()).await;
+        let prs = vec![pr(4, json!({ "category": "mine" })), pr(5, json!({})), pr(6, json!({ "awaitingMyReview": true }))];
+        app.db.set_pr_snapshot(&project.id, &PrSnapshot::taken(prs, None)).await.unwrap();
+        // Pinned or not: a pin puts a pull request first, it does not make it theirs.
+        app.db.set_pr_pinned(&project.id, 5, true).await.unwrap();
+        let runner = Arc::new(cli::ScriptedRunner::new());
+        let list = cli::scoped(runner, answer(&app, "githubInbox.list", json!({ "state": "open" }))).await.unwrap();
+        let numbers: Vec<_> = items(&list["items"]).map(|item| item["number"].as_u64().unwrap()).collect();
+        assert_eq!(numbers, [4, 6]);
+    }
+
     /// The list comes from the snapshot, in Synara's shape, and a plain read asks `gh` for nothing.
     #[tokio::test]
     async fn the_list_is_the_snapshot_and_costs_no_gh_call() {
@@ -734,6 +778,7 @@ mod tests {
         assert_eq!(item["mergeability"], "conflicting");
         assert_eq!(item["reviewDecision"], Value::Null);
         assert_eq!(item["viewerReviewRequested"], true);
+        assert_eq!(item["viewerInvolvement"]["assigned"], true, "a review asked for is theirs to do");
         assert_eq!(item["isPinned"], true);
         assert_eq!(item["commentCount"], 2);
         assert_eq!(item["author"]["avatarUrl"], "https://avatars.githubusercontent.com/ann?size=64");

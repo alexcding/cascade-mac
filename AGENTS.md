@@ -397,7 +397,8 @@ runs where the person picked) shuts it down through the device manager first.
 
 The sidebar row after Dashboard (`SidebarDestination.pullRequests`, `Scenes/PullRequests`,
 `PullRequestsCoordinator`) is Synara's code review page in a web view the model owns, made when the page
-is first shown and kept. It lists the pull requests of the projects with a repository, and opens one with
+is first shown and kept. It lists the pull requests of the projects with a repository that the person opened,
+is assigned or is asked to review (nobody else's: `pull_requests.rs` leaves them out), and opens one with
 its checks, comments, commits and diff. Pull requests only: no issues.
 
 - **Its requests** go as they are to `POST /api/pull-requests/rpc` (`pull_requests.rs`), which answers in
