@@ -352,7 +352,10 @@ display latency or performance on another machine.
 
 Cascade uses direct distribution with bundle identifier `com.alexcding.cascade`.
 The app is not sandboxed because it orchestrates local CLIs, worktrees, and PTYs.
-Local builds use ad-hoc signing; public distribution requires Developer ID signing
+Debug builds are an app of their own to macOS, `com.alexcding.cascade.debug`, so their privacy
+permissions and preferences are not the installed app's; `bootstrap.sh` has them signed with your Apple
+Development certificate when you have one, so a permission given once lasts across builds, and ad-hoc
+otherwise. Public distribution requires Developer ID signing
 and notarization. Packaging tooling requires Python 3.11+.
 
 Build Release and prepare its bundle:

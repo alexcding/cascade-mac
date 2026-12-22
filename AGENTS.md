@@ -261,7 +261,9 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
   query's `rateLimit`; it holds events only, never a look or an automation's poll). An event
   is not lost to an outage: a project its sync could not reach GitHub for waits again, and is
   synced when GitHub answers. A merge is still told at once, for the pipelines that act on one.
-- **Build is arm64-only**, ad-hoc signed for local use.
+- **Build is arm64-only.** A Debug build is an app of its own to macOS (`com.alexcding.cascade.debug`), signed with the
+  person's Apple Development certificate when they have one (`bootstrap.sh` writes `.build/signing.xcconfig`), else
+  ad-hoc: sharing the installed app's ID, or a signature new at each build, has macOS ask for the microphone again.
 - Tray status icon: always **black/white** (the menu bar's own, a template glyph), with no review
   marker; pending reviews show in its tooltip and menu. `contentTintColor` on a status item comes
   out black under the menu bar's vibrancy, so any tint would have to be painted into the image.

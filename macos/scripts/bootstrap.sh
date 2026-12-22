@@ -110,4 +110,22 @@ if [[ -n "${OBJROOT:-}" ]]; then
            "$PLUGINS/codeeditsourceeditor.output/CodeEditSourceEditor/SwiftLint/Output"
 fi
 
+# 6. Who signs a Debug build (Debug.xcconfig includes this file when it is there). With an Apple
+#    Development certificate macOS keeps the permissions it was given across builds; without one the
+#    build stays ad-hoc signed. Xcode reads settings before this runs, so a fresh checkout's first
+#    build may still be ad-hoc.
+SIGNING="$BUILD/signing.xcconfig"
+SIGNER="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Apple Development: .*\)"$/\1/p' | head -1 || true)"
+TEAM=""
+if [[ -n "$SIGNER" ]]; then
+  TEAM="$(security find-certificate -c "$SIGNER" -p 2>/dev/null | openssl x509 -noout -subject -nameopt multiline 2>/dev/null \
+    | sed -n 's/^ *organizationalUnitName *= *//p' | head -1 || true)"
+fi
+if [[ -n "$TEAM" ]]; then
+  WANTED="$(printf 'CODE_SIGN_IDENTITY = Apple Development\nDEVELOPMENT_TEAM = %s' "$TEAM")"
+  [[ "$(cat "$SIGNING" 2>/dev/null || true)" == "$WANTED" ]] || { printf '%s\n' "$WANTED" > "$SIGNING"; log "Debug builds are signed with your Apple Development certificate"; }
+else
+  rm -f "$SIGNING"
+fi
+
 log "ready"
