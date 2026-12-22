@@ -173,6 +173,8 @@ struct VoiceCard: View {
     private func line(_ exchange: VoiceControl.Exchange, size: CGFloat, weight: Font.Weight, lines: Int) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(exchange.title).font(.system(size: size, weight: weight)).lineLimit(lines)
+                // With no words heard, the title is why it failed.
+                .foregroundStyle(exchange.heard.isEmpty && exchange.state == .failed ? Theme.danger : .primary)
             if !exchange.detail.isEmpty {
                 Text(exchange.detail).font(.system(size: 12)).lineLimit(lines).foregroundStyle(color(exchange.state))
             }

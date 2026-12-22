@@ -341,6 +341,37 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         #expect(voice.exchanges.last?.detail == "the row was gone")
     }
 
+    /// A failed action is why the request failed, though the model then finds nothing more to do.
+    @Test func aRequestThatGivesUpAfterAFailureIsNotShownAsDone() async {
+        let listener = ScriptedListener(), host = Host()
+        let voice = VoiceControl(listener: listener, defaults: defaults())
+        voice.host = host
+        host.answer = { _ in
+            VoiceIntent(forApp: true, commands: host.steps.count == 1 ? [.press("e9")] : [], understood: "rename", more: host.steps.count == 1)
+        }
+        host.refuse = { _ in "the row was gone" }
+        voice.setEnabled(true)
+        await settle { voice.status == .listening }
+        listener.say(.heard(["rename it"]))
+        await settle { voice.exchanges.last.map { $0.state != .doing } ?? false }
+        #expect(host.steps.count == 2)
+        #expect(voice.exchanges.last?.state == .failed && voice.exchanges.last?.detail == "the row was gone")
+    }
+
+    /// One cut short by switching off is not left in progress.
+    @Test func switchingOffEndsThePhraseOnTheCard() async {
+        let listener = ScriptedListener(), host = Host()
+        let voice = VoiceControl(listener: listener, defaults: defaults())
+        voice.host = host
+        host.answer = { _ in VoiceIntent(forApp: true, commands: [.press("e1")], understood: "open", more: true) }
+        voice.setEnabled(true)
+        await settle { voice.status == .listening }
+        listener.say(.heard(["open it"]))
+        await settle { voice.exchanges.last?.state == .doing }
+        voice.setEnabled(false)
+        #expect(voice.exchanges.last?.state == .nothing)
+    }
+
     /// What was dictated is told nowhere, written or refused.
     @Test func aRefusedDictationsWordsAreNeitherShownNorLogged() async {
         let listener = ScriptedListener(), host = Host()
@@ -823,6 +854,31 @@ private enum VoiceRecordingFixture {
         idle = 5
         await settle { host.performed.count == 1 }
         #expect(host.performed.count == 1)
+    }
+
+    @Test func stoppingATaskStopsWhatItIsDoing() async {
+        let (voice, host) = await listening()
+        voice.secondsIdle = { 60 }
+        voice.applyTasks([watch])
+        host.wakeAnswer = { _ in VoiceIntent(forApp: true, commands: [.press("e1"), .type("yes", into: nil, submit: true)], understood: "") }
+        // Stopped while its first action is done: the second is not.
+        host.refuse = { _ in voice.stopTask("t1"); return nil }
+        voice.wake(VoiceWake(kind: .agentPermission, session: "s1", text: "asks"))
+        await settle(seconds: 3) { voice.journal.contains { $0.text.hasPrefix("Task stopped before") } }
+        #expect(host.performed == [.press("e1")])
+    }
+
+    /// Closed by the model in the answer that acts for it: the actions are still done.
+    @Test func aTaskClosedInItsLastAnswerStillActs() async {
+        let (voice, host) = await listening()
+        voice.secondsIdle = { 60 }
+        voice.applyTasks([watch])
+        host.wakeAnswer = { _ in
+            VoiceIntent(forApp: true, commands: [.press("e1"), .press("e2")], understood: "", tasks: [VoiceTaskChange(op: "done", id: "t1")])
+        }
+        voice.wake(VoiceWake(kind: .agentPermission, session: "s1", text: "asks"))
+        await settle(seconds: 3) { host.performed.count == 2 }
+        #expect(voice.tasks.isEmpty && host.performed == [.press("e1"), .press("e2")])
     }
 
     @Test func aRunThatEndsWakesTheTaskWaitingOnIt() async {

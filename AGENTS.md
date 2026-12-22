@@ -497,7 +497,7 @@ phrase's recording goes to GPT-6.3 Astra through the Codex CLI, signed in as the
   `macos/Components/Voice` (the button, its card, the Settings section), `macos/App/Voice` (the
   `AppViewModel` side) and `crates/cascade-backend/src/voice/` (`routes()`, its own route check). Shared
   files hold one-line hooks only: `mod voice`, the `voice` field (`Voice::new`) and `.merge(voice::routes())` in `lib.rs`,
-  the `control` and `voice-tasks` events in `event.rs`, the button, its card and `keepsSessionShortcuts` in `SidebarView`, `startVoiceControl()` in `AppDelegate`, `voice`/`receiveControl` in `AppViewModel`,
+  the `control` and `voice-tasks` events in `event.rs`, the button, its card and `keepsSessionShortcuts` in `SidebarView` (drawn by `CocoaSidebar`'s `shownShortcuts`), `startVoiceControl()` in `AppDelegate`, `voice`/`receiveControl` in `AppViewModel`,
   `VoiceTerminals.register` in `TerminalSession` (a terminal is typed into through its shell, as Send writes,
   since it takes no text from outside a key press), `~/.cascade/bin` on the terminals' PATH in `cascade-ptyd`,
   `VoiceGuard.check` in `ChatPageModel.request` and `PullRequestsViewModel.request`, and the `voiceControl` command (Toggle Voice Control, ⌥⌘V,

@@ -235,6 +235,7 @@ import Observation
         if value, status != .off, !isFailed { return }
         guard value else {
             run += 1
+            endExchange(.nothing)
             status = .off
             miss = nil
             level = 0
@@ -294,6 +295,7 @@ import Observation
 
     private func restart() {
         run += 1
+        endExchange(.nothing)
         // What belonged to the run before: its phrase, its wakes and its loops, which end on seeing
         // the new run and would leave these set. The tasks stay, and their loop starts again.
         reading?.cancel(); reading = nil; pending = 0
@@ -473,6 +475,8 @@ import Observation
         }
         var heard = heard
         var done: [String] = []
+        // Why the last step that acted could not; a later one that could clears it.
+        var failed: String?
         let began = Date()
         for step in 1...Self.steps {
             guard run == self.run, !Task.isCancelled, let host else { return }
@@ -541,7 +545,7 @@ import Observation
                     }
                     finish(.nothing)
                 } else {
-                    endExchange(.done)
+                    end(failed)
                 }
                 return
             }
@@ -558,7 +562,7 @@ import Observation
             }
             // Each in turn, against what the one before left on screen.
             let acting = Date()
-            var failed: String?
+            failed = nil
             defer { note(String(format: "Acted in %.2f s; %.1f s since the recording was ready", Date().timeIntervalSince(acting), Date().timeIntervalSince(began))) }
             for (index, command) in intent.commands.enumerated() {
                 // A moment between actions, for what the one before opens (a tab, a field) to be there.
@@ -601,14 +605,7 @@ import Observation
             }
             guard intent.more else {
                 // What could not be done is said under the pointer, and the button shows no check.
-                if let failed {
-                    endExchange(.failed, failed)
-                    show(VoiceMiss(heard: "", suggestion: failed))
-                    finish(.nothing)
-                } else {
-                    endExchange(.done)
-                    finish(.acted)
-                }
+                end(failed)
                 return
             }
             // What the actions opened is drawn before the next look.
@@ -621,8 +618,19 @@ import Observation
             }
         }
         note("Stopped after \(Self.steps) steps")
-        endExchange(.done)
-        finish(.acted)
+        end(failed)
+    }
+
+    /// A request that acted is over: done, or it could not be and says why.
+    private func end(_ failed: String?) {
+        if let failed {
+            endExchange(.failed, failed)
+            show(VoiceMiss(heard: "", suggestion: failed))
+            finish(.nothing)
+        } else {
+            endExchange(.done)
+            finish(.acted)
+        }
     }
 
     /// Tokens of an answer, and those of turns that ended after theirs, added to the tally; what it
@@ -671,9 +679,14 @@ import Observation
         tick()
     }
 
+    /// Tasks the person stopped, whose wake under way goes no further. One the model closes in the
+    /// answer that acts for it is not among them: those actions are its end.
+    @ObservationIgnored private var stopped: Set<String> = []
+
     /// The card's Stop.
     func stopTask(_ id: String) {
         guard let task = tasks.stop(id) else { return }
+        stopped.insert(id)
         note("Task \(task.id) stopped by you: \(task.title)")
     }
 
@@ -713,7 +726,7 @@ import Observation
         note("Woken (\(Set(batch.map(\.wake.kind.title)).sorted().joined(separator: ", "))): \(ids.sorted().joined(separator: ", "))")
         var done: [String] = []
         for step in 1...Self.steps {
-            guard run == self.run, !Task.isCancelled else { return }
+            guard run == self.run, !Task.isCancelled, stopped.isDisjoint(with: ids) else { return }
             var targets = await host.voiceTargets(phrase: false)
             targets.tasks = named(targets)
             let started = Date()
@@ -727,7 +740,7 @@ import Observation
                 note("Task wake failed: \(error.localizedDescription)")
                 return
             }
-            guard run == self.run else { return }
+            guard run == self.run, stopped.isDisjoint(with: ids) else { return }
             let cost = count(intent)
             note(String(format: "Task step \(step) in %.2f s\(cost): ", Date().timeIntervalSince(started))
                  + (intent.commands.isEmpty ? "nothing to do" : intent.commands.map(\.logged).joined(separator: ", "))
@@ -744,6 +757,10 @@ import Observation
             for (index, command) in intent.commands.enumerated() {
                 if index > 0 { try? await Task.sleep(for: .milliseconds(150)) }
                 guard run == self.run else { return }
+                guard stopped.isDisjoint(with: ids) else {
+                    note("Task stopped before \(command.logged)")
+                    return
+                }
                 // A phrase, or your own click or key, takes over from a task.
                 guard pending == 0, !tookOver(since: acting) else {
                     note("Task stopped: you took over")
