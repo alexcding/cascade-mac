@@ -379,7 +379,7 @@ public final class AppViewModel {
                 : turns?.finishedUnseen == true || finishedUnseenStopped.contains(session.id) ? .finished
                 : live ? .idle : .stopped
             // The current conversation's: after /clear or /resume, not the last one's.
-            let call = turns.flatMap { $0.tools.heard(in: $0.sessionID).calls.last }.map {
+            let call = turns.flatMap { $0.tools.heard(in: $0.sessionID).last }.map {
                 DashboardSession.Call(kind: $0.kind, label: $0.label, started: $0.started, ended: $0.ended)
             }
             return DashboardSession(id: session.id, projectID: session.projectId, title: session.label, branch: session.branch,
@@ -2508,7 +2508,7 @@ public final class AppViewModel {
             // Whether or not a chat shows it, the agent's own prompt is up in that terminal.
             terminals.values.first { $0.termID == event.runId }?.agentTurns.receivePermission(event)
         }
-        // A tool call of a terminal's agent, as it happens: the Live tab's feed. Only its session's
+        // A tool call of a terminal's agent, as it happens: what the Dashboard shows of it. Only its session's
         // own CLI, as for the turn hooks: another run nested in one of its tools inherits the
         // terminal's run id.
         if event.type == "agent-tool", let runID = event.runId,
@@ -2521,9 +2521,8 @@ public final class AppViewModel {
            let session = sessions.first(where: { $0.id == terminal.pairKey }), event.cli == session.cli,
            terminal.agentTurns.receive(event) {
             if let id = event.sessionId, !id.isEmpty, id != session.sessionId { saveConversation(id, for: session) }
-            // An agent that finished its turn may be the one the pool has been waiting to stop. A turn
-            // ends only once nothing of it works in the background, so no subagent of it still runs.
-            if event.type == "agent-turn-done" { terminal.agentTurns.tools.closeSubagents(); trimAfterTurnHooks() }
+            // An agent that finished its turn may be the one the pool has been waiting to stop.
+            if event.type == "agent-turn-done" { trimAfterTurnHooks() }
         }
         // Claude's SessionStart: the conversation changed under a running agent (`/resume`,
         // `/clear`, a compaction), or the user started one by hand, so the next resume must follow
@@ -2534,8 +2533,6 @@ public final class AppViewModel {
            let session = sessions.first(where: { $0.id == terminal.pairKey }), event.cli == session.cli {
             // A resume keeps its conversation, but still says the agent is up at its prompt.
             terminal.agentTurns.adopt(sessionID: id, midTurn: event.source == "compact")
-            // A compaction happens with subagents still at work; any other start leaves none.
-            if event.source != "compact" { terminal.agentTurns.tools.closeSubagents() }
             if id != session.sessionId { saveConversation(id, for: session) }
         }
         if event.type == "activity", let activity = event.event {

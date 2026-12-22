@@ -303,15 +303,15 @@ import Testing
 // open closes the blank as any tab closes, which the strip animates.
 @MainActor @Test func aBlankTabSwapsInPlaceOnlyForANewTab() throws {
     let context = WorkspaceContext(id: "task:swap", sourceURL: "", title: "Swap")
-    context.openTool(.live)
+    context.openTool(.changes)
     _ = context.openBlankPage()
     var edits = context.tabEdits
     context.openTool(.simulator, replacingBlank: true)
     #expect(context.tabEdits == edits && context.activeTool == .simulator && context.pages.isEmpty)
     _ = context.openBlankPage()
     edits = context.tabEdits
-    context.openTool(.live, replacingBlank: true)
-    #expect(context.tabEdits > edits && context.activeTool == .live && context.pages.isEmpty)
+    context.openTool(.changes, replacingBlank: true)
+    #expect(context.tabEdits > edits && context.activeTool == .changes && context.pages.isEmpty)
 
     let path = NSTemporaryDirectory() + "blank-swap-\(UUID().uuidString).txt"
     try "text".write(toFile: path, atomically: true, encoding: .utf8)
@@ -328,11 +328,21 @@ import Testing
 
 
 
+// Live Monitor was a tool once: a pane saved with its tab opens on what is left.
+@MainActor @Test func aSavedTabOfAToolThatIsGoneIsLeftOut() {
+    let saved = ContextSnapshot(activeID: "tool:live", tabOrder: ["tool:files", "tool:live"], tools: ["files", "live"])
+    let context = WorkspaceContext(id: "task:gone", sourceURL: "", title: "Gone", snapshot: saved)
+    #expect(context.tools == [.files] && context.activeTool == .files && context.pane == .term)
+    let alone = WorkspaceContext(id: "task:alone", sourceURL: "", title: "Alone",
+                                 snapshot: ContextSnapshot(activeID: "tool:live", tabOrder: ["tool:live"], tools: ["live"]))
+    #expect(alone.tools.isEmpty && alone.activeID == nil && alone.pane == .term)
+}
+
 // The "+" menu and the New Tab list in a fixed order: Diff, Files, Web Page, Terminal, Chat,
-// Simulator, Live Monitor last; an open Diff offered again goes as Diff.
-@MainActor @Test func newTabChoicesComeInAFixedOrderWithLiveMonitorLast() {
-    let items = ["files", "terminal", "live", "changes", "chat", "simulator", "page"].map { CompactTabNewItem(id: $0, title: $0, symbol: "circle") {} }
-    #expect(SessionWorkspaceViewModel.newTabOrder(items).map(\.id) == ["changes", "files", "page", "terminal", "chat", "simulator", "live"])
+// Simulator last; an open Diff offered again goes as Diff.
+@MainActor @Test func newTabChoicesComeInAFixedOrder() {
+    let items = ["files", "terminal", "changes", "chat", "simulator", "page"].map { CompactTabNewItem(id: $0, title: $0, symbol: "circle") {} }
+    #expect(SessionWorkspaceViewModel.newTabOrder(items).map(\.id) == ["changes", "files", "page", "terminal", "chat", "simulator"])
 }
 
 // Maximize Panel lasts only while the pane is open: shut by any route, the pane comes back at its

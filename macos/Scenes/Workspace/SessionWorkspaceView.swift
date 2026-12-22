@@ -382,15 +382,6 @@ struct SessionWorkspaceContextBody: View {
         } else if context.activeTool == .chat, let tab = context.activeID.flatMap(WorkspaceToolTab.init(id:)) {
             // Keyed by tab: each Chat tab shows its own chat.
             PaneChatView(tab: tab, workspace: model).id(context.activeID)
-        } else if context.activeTool == .live {
-            Group {
-                if let live = model.live { LivePanelView(live: live, workspace: model) }
-                else if !model.canShowLive {
-                    ContentUnavailableView(String(localized: "No agent"), systemImage: WorkspaceTool.live.symbol,
-                                           description: Text(String(localized: "This session runs no agent to show.")))
-                } else { Color.clear }
-            }
-            .task(id: model.canShowLive) { model.prepareLive() }
         } else {
             BlankPane(context: context, model: model)
         }

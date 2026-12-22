@@ -6,7 +6,7 @@ import WebKit
 extension AppViewModel: VoiceHosting {
     /// The pane's tools by the names its blank tab offers them under.
     private static let offers: [String: WorkspaceTool] = [
-        "files": .files, "terminal": .terminal, "diff": .changes, "live": .live, "chat": .chat, "simulator": .simulator,
+        "files": .files, "terminal": .terminal, "diff": .changes, "chat": .chat, "simulator": .simulator,
     ]
 
     /// The session on screen, with its pane: nil on any other screen, and while it may not present.

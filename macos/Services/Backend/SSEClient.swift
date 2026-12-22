@@ -27,14 +27,12 @@ public struct ServerEvent: Decodable, Sendable, Equatable {
     public var outcome: String? = nil
     /// `agent-tool` only: a tool call's `start`, `done` or `failed`, or a subagent's
     /// `subagent-start` or `subagent-done`; the call's id, its tool, the tool's kind in the kinds
-    /// every CLI shares, and the subagent — starting, stopping, or making the call — with its
-    /// type. A call's `label` is what it runs or touches, a subagent call's what it was asked.
+    /// every CLI shares, and the subagent starting, stopping or making the call. A call's `label` is what it runs or touches, a subagent call's what it was asked.
     public var phase: String? = nil
     public var toolUseId: String? = nil
     public var tool: String? = nil
     public var kind: String? = nil
     public var agentId: String? = nil
-    public var agentType: String? = nil
     /// `automation-launch` only: the session a scheduled automation's run made or chose, the
     /// prompt its agent starts with, whether that is a new conversation, and the automation's name.
     public var taskId: String? = nil

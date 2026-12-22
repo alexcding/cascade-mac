@@ -431,12 +431,6 @@ extension WorkspaceServing {
                 }
             })
         }
-        if canShowLive, open.contains(.live), includingOpen { tools.append(reselect(.live)) }
-        if canShowLive, !open.contains(.live) {
-            tools.append(.init(id: "live", title: WorkspaceTool.live.title, symbol: WorkspaceTool.live.symbol) { [weak context] in
-                context?.openTool(.live, replacingBlank: true)
-            })
-        }
         // As Files, offered every time: each pick opens another Chat tab, with a chat of its own.
         tools.append(.init(id: "chat", title: WorkspaceTool.chat.title, symbol: WorkspaceTool.chat.symbol) { [weak context] in
             context?.openChat(replacingBlank: true)
@@ -470,9 +464,9 @@ extension WorkspaceServing {
             CompactTabNewItem(id: $0.id, title: $0.title, symbol: $0.symbol, action: $0.perform)
         } + [CompactTabNewItem(id: "page", title: String(localized: "Web Page"), symbol: "globe", action: webPage)])
     }
-    /// The "+" menu's and a New Tab's order, fixed: Diff, Files, a web page, Terminal, Chat, the
-    /// Simulator, and Live Monitor last. An open tool picked again ("changes") goes as Diff.
-    static let newTabRank = ["diff", "files", "page", "terminal", "chat", "simulator", "live"]
+    /// The "+" menu's and a New Tab's order, fixed: Diff, Files, a web page, Terminal, Chat, and
+    /// the Simulator last. An open tool picked again ("changes") goes as Diff.
+    static let newTabRank = ["diff", "files", "page", "terminal", "chat", "simulator"]
     static func newTabOrder(_ choices: [CompactTabNewItem]) -> [CompactTabNewItem] {
         func rank(_ item: CompactTabNewItem) -> Int {
             newTabRank.firstIndex(of: item.id == WorkspaceTool.changes.rawValue ? "diff" : item.id) ?? newTabRank.count
@@ -634,47 +628,6 @@ extension WorkspaceServing {
     func stopBuild() async { await build?.stop() }
     func toggleContext() { setContextPresented(!showsPage) }
 
-    // MARK: Live
-
-    /// The Live tab's model, made when the tab is first shown and kept while the workspace lives.
-    private(set) var live: LivePanelModel?
-    var canShowLive: Bool { session?.cli != nil }
-    /// The Live tab on screen: this workspace shown, its pane open on the tab.
-    private var showsLive: Bool { active && showsBrowser && context?.activeTool == .live }
-
-    /// The effort the agent runs at: its name, and how far up its model's efforts it is, 0 to 1,
-    /// from the catalog's own order — 0 for one the catalog does not list, as `auto` is not.
-    var agentEffort: (name: String, fraction: Double)? {
-        guard let effort = agentSelection?.effort, !effort.isEmpty else { return nil }
-        let efforts = agentCatalog.model(agentSelection?.model)?.efforts ?? []
-        guard let index = efforts.firstIndex(where: { $0.id == effort }) else { return (effort, 0) }
-        return (efforts[index].name, Double(index + 1) / Double(efforts.count))
-    }
-
-    /// What the session's agent is doing, as its terminal's hooks report it.
-    enum AgentRunState { case notRunning, working, waiting, idle }
-    var agentRunState: AgentRunState {
-        guard let turns = terminal?.agentTurns else { return .notRunning }
-        if turns.needsInput { return .waiting }
-        return turns.busy ? .working : .idle
-    }
-
-    /// Made by the tab as it appears, and again should the session arrive after it: a tab restored
-    /// from a snapshot needs one as much as a new one.
-    func prepareLive() {
-        guard live == nil, context != nil, canShowLive, let session, let cli = session.cli else { return }
-        let worktree = session.worktree
-        live = LivePanelModel(
-            load: { [weak self] since in
-                guard let service = self?.service else { return AgentTranscript(revision: "", turns: [], hooks: nil) }
-                return try await service.agentTranscript(cli: cli, worktree: worktree, since: since,
-                                                         conversation: self?.agentConversation)
-            },
-            busy: { [weak self] in self?.terminal?.agentBusy == true },
-            visible: { [weak self] in self?.showsLive == true },
-            feed: { [weak self] in self?.terminal?.agentTurns.tools.heard(in: self?.agentConversation) ?? .init() })
-    }
-
     // MARK: Chat overlay (prototype)
 
     /// The chat drawn over the terminal, made on first show and kept while the workspace lives.
@@ -779,7 +732,7 @@ extension WorkspaceServing {
     }
 
     /// The workspace owns its chat, so its chat goes with it.
-    isolated deinit { chat?.retire(); live?.retire(); paneChats.values.forEach { $0.retire() } }
+    isolated deinit { chat?.retire(); paneChats.values.forEach { $0.retire() } }
 
     // MARK: The terminal's prompts
 

@@ -177,10 +177,6 @@ struct BrowserCompactTabBar: View {
                 CompactToolTab(title: WorkspaceTool.changes.title, symbol: WorkspaceTool.changes.symbol,
                                active: id == context.activeID, iconOnly: iconOnly, editing: $editingAddress,
                                select: { model.selectTab(.tool(.changes)) }, close: { model.closeTab(.tool(.changes)) })
-            } else if id == WorkspaceTool.live.id {
-                CompactToolTab(title: WorkspaceTool.live.title, symbol: WorkspaceTool.live.symbol,
-                               active: id == context.activeID, iconOnly: iconOnly, editing: $editingAddress,
-                               select: { model.selectTab(.tool(.live)) }, close: { model.closeTab(.tool(.live)) })
             }
     }
 
@@ -469,7 +465,7 @@ private struct CompactFileTab: View {
 }
 
 /// A tool's tab in the strip: the Files explorer, which browses the worktree and opens each file
-/// picked in it in a tab of its own, Diff, the Simulator, or Live Monitor.
+/// picked in it in a tab of its own, Diff, or the Simulator.
 private struct CompactToolTab: View {
     let title: String
     let symbol: String

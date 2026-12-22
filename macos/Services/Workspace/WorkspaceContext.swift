@@ -18,11 +18,10 @@ enum WorkspacePane: String, Codable, CaseIterable {
 }
 
 /// A tool the pane holds as a tab beside its pages and files: the worktree's changes, the
-/// Simulator, the worktree's files to pick one from, the agent's live diagram, a shell in the
-/// worktree, and a chat working in it. At most one tab of each, but for Files, Terminal and Chat,
+/// Simulator, the worktree's files to pick one from, a shell in the worktree, and a chat working in it. At most one tab of each, but for Files, Terminal and Chat,
 /// which have as many as are opened, as web pages do.
 enum WorkspaceTool: String, Codable, CaseIterable {
-    case changes, simulator, files, live, terminal, chat
+    case changes, simulator, files, terminal, chat
     fileprivate static let prefix = "tool:"
     /// Its tab's id; of Files' tabs, the first one's.
     var id: String { Self.prefix + rawValue }
@@ -35,20 +34,19 @@ enum WorkspaceTool: String, Codable, CaseIterable {
     var unlimited: Bool { self == .files || self == .terminal || self == .chat }
     /// The pane its tab shows.
     var pane: WorkspacePane {
-        switch self { case .changes: .diff; case .simulator: .simulator; case .files, .live, .terminal, .chat: .term }
+        switch self { case .changes: .diff; case .simulator: .simulator; case .files, .terminal, .chat: .term }
     }
     var title: String {
         switch self {
         case .changes: String(localized: "Diff")
         case .simulator: String(localized: "Simulator")
         case .files: String(localized: "Open file")
-        case .live: String(localized: "Live Monitor")
         case .terminal: String(localized: "Terminal")
         case .chat: String(localized: "Chat")
         }
     }
     var symbol: String {
-        switch self { case .changes: "plus.forwardslash.minus"; case .simulator: "iphone"; case .files: "doc"; case .live: "flowchart"
+        switch self { case .changes: "plus.forwardslash.minus"; case .simulator: "iphone"; case .files: "doc";
         case .terminal: "terminal"; case .chat: "bubble.left.and.bubble.right" }
     }
 }
@@ -59,7 +57,7 @@ struct WorkspaceToolTab: Hashable {
     let tool: WorkspaceTool
     let number: Int
     init(_ tool: WorkspaceTool, number: Int = 1) { self.tool = tool; self.number = number }
-    static let changes = Self(.changes), simulator = Self(.simulator), files = Self(.files), live = Self(.live)
+    static let changes = Self(.changes), simulator = Self(.simulator), files = Self(.files)
     static let terminal = Self(.terminal), chat = Self(.chat)
     /// What a snapshot saves it as.
     var rawValue: String { number == 1 ? tool.rawValue : "\(tool.rawValue):\(number)" }
