@@ -52,7 +52,7 @@ class MemoryStorage implements Storage {
 
 /** A shared localStorage: a shared key's write merges onto what another page stored since. */
 class SharedStorage implements Storage {
-  /** What this page last read or wrote for each shared key. */
+  /** What this page last loaded or wrote for each shared key: what its store is based on. */
   private seen = new Map<string, string | null>();
   constructor(private readonly inner: Storage) {}
   get length() {
@@ -64,11 +64,17 @@ class SharedStorage implements Storage {
   }
   getItem(key: string) {
     const value = this.inner.getItem(key);
-    if (SHARED_KEYS.has(key)) this.seen.set(key, value);
+    // Only a load moves the base. Synara also reads the drafts to check an attachment was kept,
+    // which loads nothing: another page's newer drafts are still unknown to this page's store.
+    if (SHARED_KEYS.has(key) && !this.seen.has(key)) this.seen.set(key, value);
     return value;
   }
   key(index: number) {
     return this.inner.key(index);
+  }
+  /** The page is about to load `key` into its store again: the next read is its base. */
+  reload(key: string) {
+    this.seen.delete(key);
   }
   removeItem(key: string) {
     this.seen.delete(key);
@@ -84,6 +90,13 @@ class SharedStorage implements Storage {
   }
 }
 
+let shared: SharedStorage | undefined;
+
+/** Call right before a store loads a shared key again (`persist.rehydrate`). */
+export function willReload(key: string) {
+  shared?.reload(key);
+}
+
 for (const name of ["localStorage", "sessionStorage"] as const) {
   let current: Storage | undefined;
   try {
@@ -94,8 +107,7 @@ for (const name of ["localStorage", "sessionStorage"] as const) {
   if (!usable(current)) {
     Object.defineProperty(window, name, { configurable: true, value: new MemoryStorage() });
   } else if (name === "localStorage" && current) {
-    Object.defineProperty(window, name, { configurable: true, value: new SharedStorage(current) });
+    shared = new SharedStorage(current);
+    Object.defineProperty(window, name, { configurable: true, value: shared });
   }
 }
-
-export {};

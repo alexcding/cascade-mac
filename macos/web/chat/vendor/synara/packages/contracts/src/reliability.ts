@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-// Keep new Remote host failure signals on the desktop Beta channel.
+// Retired Beta-channel host failure codes: no current build sends them, but the receiver still decodes reports from installed Beta apps.
 const BETA_HOST_RELIABILITY_CODES = [
   "remote.admission_refused",
   "remote.pairing_invitation_failed",
@@ -82,7 +82,6 @@ export const isReliabilityChannel = Schema.is(ReliabilityChannel);
 
 const betaHostReliabilityCodes: ReadonlySet<ReliabilityCode> = new Set(BETA_HOST_RELIABILITY_CODES);
 
-/** Legacy codes retain their existing channels. New host failure codes are Beta-only. */
 export function isReliabilityCodeAllowedForChannel(
   code: ReliabilityCode,
   channel: ReliabilityChannel,
@@ -94,7 +93,6 @@ export const RELIABILITY_MAX_RECORD_AGE_DAYS = 7;
 export const RELIABILITY_MAX_EVENTS_PER_POST = 50;
 export const RELIABILITY_MAX_BODY_BYTES = 64 * 1024;
 
-/** A short-lived random receipt deduplicates delivery without identifying an installation. */
 export const ReliabilityRecord = Schema.Struct({
   v: Schema.Literal(1),
   id: Schema.String.check(Schema.isUUID(4)),

@@ -1,0 +1,159 @@
+import type { MateStreamEvent } from "@synara/contracts";
+import { useEffect } from "react";
+import { create } from "zustand";
+
+import { errorCodeOf, startAltoLiveSync } from "../lib/altoLiveSync";
+import { MATES_ON } from "../betaFeatures";
+import { readNativeApi } from "../nativeApi";
+import {
+  EMPTY_MATES_DATA,
+  applyMateStreamEvent,
+  snapshotToData,
+  type MatesData,
+} from "./matesState.logic";
+
+export type MatesStatus =
+  | "idle"
+  | "loading"
+  | "ready"
+  | "unavailable"
+  | "sign_in_required"
+  | "subscription_required"
+  | "error";
+
+interface MatesStoreState {
+  readonly status: MatesStatus;
+  readonly data: MatesData;
+  readonly error: string | null;
+  readonly applyEvent: (event: MateStreamEvent) => void;
+  readonly setStatus: (status: MatesStatus, error?: string | null) => void;
+}
+
+export const useMatesStore = create<MatesStoreState>()((set) => ({
+  status: "idle",
+  data: EMPTY_MATES_DATA,
+  error: null,
+  applyEvent: (event) =>
+    set((state) => ({
+      data: applyMateStreamEvent(state.data, event),
+      status: "ready",
+      error: null,
+    })),
+  setStatus: (status, error = null) => set({ status, error }),
+}));
+
+const UNAVAILABLE_PATTERN =
+  /FEATURE_UNAVAILABLE|METHOD_NOT_FOUND|SynMate is available in|SynMate is not available/i;
+const SUBSCRIPTION_PATTERN = /SUBSCRIPTION_REQUIRED|requires? (?:an active )?Synara Alto/i;
+
+export { errorCodeOf };
+
+export const messageOf = (error: unknown) =>
+  error instanceof Error ? error.message : String(error);
+
+function statusForError(error: unknown): {
+  readonly status: MatesStatus;
+  readonly message: string;
+} {
+  const code = errorCodeOf(error);
+  const message = messageOf(error);
+  if (code === "BILLING_PENDING") return { status: "loading", message };
+  if (code === "SIGN_IN_REQUIRED") return { status: "sign_in_required", message };
+  if (code === "SUBSCRIPTION_REQUIRED" || (!code && SUBSCRIPTION_PATTERN.test(message))) {
+    return { status: "subscription_required", message };
+  }
+  if (code === "FEATURE_UNAVAILABLE" || UNAVAILABLE_PATTERN.test(message)) {
+    return { status: "unavailable", message };
+  }
+  return { status: "error", message };
+}
+
+function failLoad(error: unknown) {
+  const next = statusForError(error);
+  if (
+    next.status === "subscription_required" ||
+    next.status === "sign_in_required" ||
+    next.status === "loading" ||
+    errorCodeOf(error) === "BILLING_UNAVAILABLE"
+  ) {
+    useMatesStore.setState({ data: EMPTY_MATES_DATA, status: next.status, error: next.message });
+    return;
+  }
+  useMatesStore.getState().setStatus(next.status, next.message);
+}
+
+let stopLiveSync: (() => void) | null = null;
+
+export function startMatesLiveSync(): () => void {
+  if (!MATES_ON) return () => undefined;
+  if (stopLiveSync) return stopLiveSync;
+  const api = readNativeApi();
+  if (!api) return () => undefined;
+  const store = useMatesStore.getState();
+  if (store.status === "idle") store.setStatus("loading");
+  const stop = startAltoLiveSync({
+    subscribe: api.mates.onEvent,
+    list: () => api.mates.list(),
+    applyEvent: (event) => useMatesStore.getState().applyEvent(event),
+    applySnapshot: (snapshot) =>
+      useMatesStore.setState({ data: snapshotToData(snapshot), status: "ready", error: null }),
+    fail: failLoad,
+  });
+  stopLiveSync = () => {
+    stop();
+    ensuringMain = null;
+    stopLiveSync = null;
+  };
+  return stopLiveSync;
+}
+
+export function useMatesLiveSync(): void {
+  useEffect(() => {
+    startMatesLiveSync();
+  }, []);
+}
+
+export function restartMatesLiveSync(): () => void {
+  stopLiveSync?.();
+  useMatesStore.getState().setStatus("idle", null);
+  return startMatesLiveSync();
+}
+
+let ensuringMain: Promise<void> | null = null;
+
+export function ensureMatesMain(): Promise<void> {
+  if (!MATES_ON) return Promise.resolve();
+  const api = readNativeApi();
+  if (!api) return Promise.resolve();
+  const current = useMatesStore.getState();
+  if (current.status !== "ready" || current.data.mates.some((mate) => mate.kind === "main")) {
+    return Promise.resolve();
+  }
+  if (ensuringMain) return ensuringMain;
+  const request = api.mates
+    .ensureMain({})
+    .then((mate) => {
+      if (request === ensuringMain && useMatesStore.getState().status === "ready")
+        useMatesStore.getState().applyEvent({ type: "mate-upserted", mate });
+    })
+    .catch((error: unknown) => {
+      if (request !== ensuringMain || useMatesStore.getState() !== current) return;
+      if (
+        errorCodeOf(error) === "BILLING_PENDING" ||
+        errorCodeOf(error) === "BILLING_UNAVAILABLE"
+      ) {
+        restartMatesLiveSync();
+        return;
+      }
+      failLoad(error);
+    })
+    .finally(() => {
+      if (ensuringMain === request) ensuringMain = null;
+    });
+  ensuringMain = request;
+  return request;
+}
+
+export function retryMatesLoad(): void {
+  restartMatesLiveSync();
+}

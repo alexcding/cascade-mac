@@ -1,12 +1,11 @@
-// FILE: voiceRecorder.ts
-// Purpose: Captures microphone audio in the browser and normalizes it to Remodex-style WAV clips.
-// Layer: Client utility hook
-// Exports: useVoiceRecorder, formatVoiceRecordingDuration, isVoiceRecordingCancelledError
-// Depends on: browser media devices, Web Audio API, the streaming WAV encoder, and FileReader.
-
+import { SERVER_VOICE_TRANSCRIPTION_MAX_CLIP_DURATION_MS } from "@synara/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { encodeVoiceRecordingWav } from "./voiceRecorderEncoding";
+import {
+  encodeVoiceRecordingWav,
+  splitVoiceRecordingWav,
+  type EncodedVoiceRecordingWav,
+} from "./voiceRecorderEncoding";
 
 const TARGET_SAMPLE_RATE = 24_000;
 const BUFFER_SIZE = 2_048;
@@ -25,8 +24,7 @@ interface RecorderRuntime {
   readonly silentGainNode: GainNode;
   readonly stream: MediaStream;
   readonly chunks: Float32Array[];
-  // Reset to the first frame with real signal, so the timer and the clip skip
-  // the device warm-up (Bluetooth profile switches, cold built-in mics).
+  // Reset at the first real signal so the timer and clip skip device warm-up (Bluetooth profile switches, cold mics).
   startedAt: number;
   hasAudioSignal: boolean;
   sampleRateHz: number;
@@ -92,13 +90,11 @@ export function useVoiceRecorder() {
     await runtime.audioContext.close().catch(() => undefined);
 
     const sampleRateHz = runtime.sampleRateHz;
-    const duration = Math.max(0, performance.now() - runtime.startedAt);
     setDurationMs(0);
 
     return {
       chunks: runtime.chunks,
       sampleRateHz,
-      durationMs: duration,
     };
   }, [clearTimer]);
 
@@ -191,9 +187,7 @@ export function useVoiceRecorder() {
           }
         }
 
-        // A device that is still warming up delivers exact digital silence;
-        // real input always carries some noise. Drop those frames instead of
-        // showing a live recorder that is not hearing anything yet.
+        // A warming-up device delivers exact digital silence; real input always carries some noise.
         if (!runtime.hasAudioSignal) {
           if (sumOfSquares === 0) {
             return;
@@ -222,8 +216,6 @@ export function useVoiceRecorder() {
       processorNode.connect(silentGainNode);
       silentGainNode.connect(audioContext.destination);
 
-      // Publish the runtime only while this startup still owns the current
-      // generation. This keeps future async setup additions cancellation-safe.
       assertStartIsCurrent();
       runtimeRef.current = runtime;
       isStartingRef.current = false;
@@ -254,7 +246,7 @@ export function useVoiceRecorder() {
     }
   }, []);
 
-  const stopRecording = useCallback(async (): Promise<VoiceRecordingPayload | null> => {
+  const stopRecording = useCallback(async () => {
     const recorded = await teardownRuntime();
     if (!recorded) {
       return null;
@@ -265,27 +257,13 @@ export function useVoiceRecorder() {
       recorded.sampleRateHz,
       TARGET_SAMPLE_RATE,
     );
-    if (!encoded) {
-      return null;
-    }
-
-    const audioBase64 = await blobToBase64(new Blob([encoded.bytes], { type: "audio/wav" }));
-
-    const payload: VoiceRecordingPayload = {
-      audioBase64,
-      mimeType: "audio/wav",
-      sampleRateHz: TARGET_SAMPLE_RATE,
-      durationMs: encoded.durationMs || recorded.durationMs,
-    };
-    return payload;
+    return encoded ? readTranscriptionClips(encoded) : null;
   }, [teardownRuntime]);
 
   const cancelRecording = useCallback(async () => {
     await teardownRuntime();
     waveformLevelsRef.current = [];
     waveformLastEmitAtRef.current = 0;
-    // Cancelling with nothing recorded (every thread switch) must not hand the host a
-    // fresh empty array to re-render for.
     setWaveformLevels((current) => (current.length === 0 ? current : []));
   }, [teardownRuntime]);
 
@@ -318,6 +296,23 @@ function createVoiceAudioContext(): AudioContext {
 
 function resolveVoiceProcessorBufferSize(sampleRateHz: number): number {
   return sampleRateHz > TARGET_SAMPLE_RATE * 1.5 ? BUFFER_SIZE * 2 : BUFFER_SIZE;
+}
+
+async function* readTranscriptionClips(
+  wav: EncodedVoiceRecordingWav,
+): AsyncIterable<VoiceRecordingPayload> {
+  for (const clip of splitVoiceRecordingWav(
+    wav,
+    TARGET_SAMPLE_RATE,
+    SERVER_VOICE_TRANSCRIPTION_MAX_CLIP_DURATION_MS,
+  )) {
+    yield {
+      audioBase64: await blobToBase64(new Blob([clip.bytes], { type: "audio/wav" })),
+      mimeType: "audio/wav",
+      sampleRateHz: TARGET_SAMPLE_RATE,
+      durationMs: clip.durationMs,
+    };
+  }
 }
 
 async function blobToBase64(blob: Blob): Promise<string> {

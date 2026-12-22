@@ -1,12 +1,3 @@
-// FILE: ThreadErrorBanner.tsx
-// Purpose: Presents runtime errors and persistent turn failures with recovery actions.
-// Layer: Chat status presentation
-// Exports: ThreadErrorBanner
-//
-// Live session errors sit above the transcript; durable turn failures reuse
-// the same banner inside the timeline. Threads off screen still toast live
-// session errors via useThreadErrorToast.
-
 import { isProviderDeliveryBlockDetail } from "@synara/shared/providerDeliveryBlock";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 
@@ -26,15 +17,14 @@ type ThreadErrorBannerProps = {
   onChangeModel?: () => void;
   recoveryDisabled?: boolean;
   onDismiss?: () => void;
-  /** Recovery action offered only when the error is a provider-delivery quarantine. */
   onUnblock?: () => void;
   unblocking?: boolean;
+  copyable?: boolean;
   className?: string;
 };
 
 export function ThreadErrorBanner(props: ThreadErrorBannerProps) {
   if (!props.error) return null;
-  // A different failure starts collapsed, with fresh copy feedback.
   return <ThreadErrorBannerContent key={props.error} {...props} error={props.error} />;
 }
 
@@ -47,6 +37,7 @@ function ThreadErrorBannerContent({
   onDismiss,
   onUnblock,
   unblocking,
+  copyable = true,
   className,
 }: ThreadErrorBannerProps & { error: string }) {
   const { t } = useTranslation();
@@ -55,7 +46,6 @@ function ThreadErrorBannerContent({
   const [clamped, setClamped] = useState(false);
   const textRef = useRef<HTMLParagraphElement>(null);
   const detailsId = useId();
-  // Offer "Show details" only when the collapsed text actually hides something.
   useLayoutEffect(() => {
     const node = textRef.current;
     if (!node || expanded) return;
@@ -82,46 +72,53 @@ function ThreadErrorBannerContent({
         >
           {error}
         </p>
-        <div className="flex flex-wrap items-center gap-1">
-          {clamped || expanded ? (
-            <Button
-              size="xs"
-              variant="ghost"
-              aria-expanded={expanded}
-              aria-controls={detailsId}
-              onClick={() => setExpanded((value) => !value)}
-            >
-              <DisclosureChevron open={expanded} />
-              {expanded ? t("chat:hideDetails") : t("chat:showDetails")}
-            </Button>
-          ) : null}
-          <CopyTextButton text={error} label={t("common:error")} />
-          {onContinue ? (
-            <Button
-              size="xs"
-              variant="destructive-outline"
-              disabled={recoveryDisabled}
-              onClick={onContinue}
-            >
-              {t("chat:continueTask")}
-            </Button>
-          ) : null}
-          {onContinue && onChangeModel ? (
-            <Button size="xs" variant="outline" disabled={recoveryDisabled} onClick={onChangeModel}>
-              {t("chat:providerModelPicker_changeModel")}
-            </Button>
-          ) : null}
-          {canUnblock ? (
-            <Button
-              size="xs"
-              variant="destructive-outline"
-              disabled={unblocking}
-              onClick={() => onUnblock?.()}
-            >
-              {unblocking ? t("chat:unblocking") : t("chat:unblockThread")}
-            </Button>
-          ) : null}
-        </div>
+        {clamped || expanded || copyable || onContinue || canUnblock ? (
+          <div className="flex flex-wrap items-center gap-1">
+            {clamped || expanded ? (
+              <Button
+                size="xs"
+                variant="ghost"
+                aria-expanded={expanded}
+                aria-controls={detailsId}
+                onClick={() => setExpanded((value) => !value)}
+              >
+                <DisclosureChevron open={expanded} />
+                {expanded ? t("chat:hideDetails") : t("chat:showDetails")}
+              </Button>
+            ) : null}
+            {copyable ? <CopyTextButton text={error} label={t("common:error")} /> : null}
+            {onContinue ? (
+              <Button
+                size="xs"
+                variant="destructive-outline"
+                disabled={recoveryDisabled}
+                onClick={onContinue}
+              >
+                {t("chat:continueTask")}
+              </Button>
+            ) : null}
+            {onContinue && onChangeModel ? (
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={recoveryDisabled}
+                onClick={onChangeModel}
+              >
+                {t("chat:providerModelPicker_changeModel")}
+              </Button>
+            ) : null}
+            {canUnblock ? (
+              <Button
+                size="xs"
+                variant="destructive-outline"
+                disabled={unblocking}
+                onClick={() => onUnblock?.()}
+              >
+                {unblocking ? t("chat:unblocking") : t("chat:unblockThread")}
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
       </AlertDescription>
       {onDismiss ? (
         <AlertAction className="items-center">

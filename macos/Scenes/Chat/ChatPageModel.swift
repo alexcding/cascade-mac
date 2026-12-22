@@ -540,7 +540,7 @@ enum ChatPagePick {
     /// Synara's `PROVIDER_SEND_TURN_MAX_IMAGE_IMPORT_BYTES`: the largest image it will prepare.
     static let maxImageBytes = 32 * 1024 * 1024
     /// Synara's `PROVIDER_SEND_TURN_MAX_ATTACHMENTS`, the images one message carries.
-    static let maxImages = 8
+    static let maxImages = 20
     /// The image bytes one drop or paste pushes to the page, which go over as base64 in a script:
     /// images past it go by their path rather than stalling the app and the page.
     static let maxPushedBytes = 64 * 1024 * 1024

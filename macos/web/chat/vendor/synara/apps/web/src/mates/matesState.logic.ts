@@ -1,0 +1,290 @@
+import type {
+  Mate,
+  MateDelegation,
+  MateSettings,
+  MateStreamEvent,
+  MatesSnapshot,
+  HubWorkItem,
+  ProjectId,
+} from "@synara/contracts";
+import {
+  ThreadId,
+  MATE_DELEGATION_TERMINAL_STATES,
+  MATE_RULE_PROVIDERS,
+  DEFAULT_MATE_SETTINGS,
+} from "@synara/contracts";
+
+export interface MatesTask {
+  readonly mateId: ProjectId;
+  readonly task: HubWorkItem;
+}
+
+export interface MatesData {
+  readonly mates: readonly Mate[];
+  readonly settings: MateSettings;
+  readonly delegations: readonly MateDelegation[];
+  readonly tasks: readonly MatesTask[];
+  readonly reactions: Readonly<Record<string, readonly string[]>>;
+  readonly messageState: boolean;
+}
+
+export const EMPTY_MATES_DATA: MatesData = {
+  mates: [],
+  settings: DEFAULT_MATE_SETTINGS,
+  delegations: [],
+  tasks: [],
+  reactions: {},
+  messageState: false,
+};
+
+export function reactionKey(threadId: string, messageId: string): string {
+  return `${threadId}:${messageId}`;
+}
+
+export function snapshotToData(snapshot: MatesSnapshot): MatesData {
+  const reactions: Record<string, readonly string[]> = {};
+  for (const entry of snapshot.reactions ?? []) {
+    if (entry.emoji.length > 0)
+      reactions[reactionKey(entry.threadId, entry.messageId)] = entry.emoji;
+  }
+  return {
+    mates: snapshot.mates,
+    settings: snapshot.settings,
+    delegations: snapshot.delegations,
+    tasks: snapshot.tasks,
+    reactions,
+    messageState: snapshot.reactions !== undefined,
+  };
+}
+
+const upsertBy = <T>(items: readonly T[], next: T, same: (item: T) => boolean): readonly T[] => {
+  const index = items.findIndex(same);
+  if (index < 0) return [...items, next];
+  const copy = [...items];
+  copy[index] = next;
+  return copy;
+};
+
+export function applyMateStreamEvent(data: MatesData, event: MateStreamEvent): MatesData {
+  switch (event.type) {
+    case "snapshot":
+      return snapshotToData(event.snapshot);
+    case "mate-upserted":
+      return {
+        ...data,
+        mates: upsertBy(data.mates, event.mate, (mate) => mate.id === event.mate.id),
+      };
+    case "mate-removed":
+      return {
+        ...data,
+        mates: data.mates.filter((mate) => mate.id !== event.mateId),
+        tasks: data.tasks.filter((entry) => entry.mateId !== event.mateId),
+      };
+    case "settings-updated":
+      return { ...data, settings: event.settings };
+    case "delegation-upserted":
+      return {
+        ...data,
+        delegations: upsertBy(
+          data.delegations,
+          event.delegation,
+          (delegation) => delegation.id === event.delegation.id,
+        ),
+      };
+    case "task-upserted": {
+      const existing = data.tasks.find((entry) => entry.task.id === event.task.id);
+      if (existing && existing.task.revision > event.task.revision) return data;
+      return {
+        ...data,
+        tasks: upsertBy(
+          data.tasks,
+          { mateId: event.mateId, task: event.task },
+          (entry) => entry.task.id === event.task.id,
+        ),
+      };
+    }
+    case "reactions-updated": {
+      const key = reactionKey(event.reactions.threadId, event.reactions.messageId);
+      const { [key]: _previous, ...rest } = data.reactions;
+      return {
+        ...data,
+        reactions:
+          event.reactions.emoji.length > 0 ? { ...rest, [key]: event.reactions.emoji } : rest,
+      };
+    }
+  }
+}
+
+const byName = (left: Pick<Mate, "name">, right: Pick<Mate, "name">) =>
+  left.name.localeCompare(right.name);
+
+/** SynMate first, then pinned mates, then the rest; each group by name. */
+export function orderedMates<T extends Pick<Mate, "kind" | "name" | "pinned">>(
+  mates: readonly T[],
+): {
+  readonly main: T | null;
+  readonly pinned: readonly T[];
+  readonly others: readonly T[];
+} {
+  return {
+    main: mates.find((mate) => mate.kind === "main") ?? null,
+    pinned: mates.filter((mate) => mate.kind !== "main" && mate.pinned).toSorted(byName),
+    others: mates.filter((mate) => mate.kind !== "main" && !mate.pinned).toSorted(byName),
+  };
+}
+
+export function mateNeedsYou(mate: Pick<Mate, "status">): boolean {
+  return mate.status === "waiting";
+}
+
+export function matesNeedsYouCount(data: MatesData): number {
+  return data.mates.filter(mateNeedsYou).length;
+}
+
+export const OPEN_TASK_STATES: ReadonlySet<HubWorkItem["state"]> = new Set([
+  "queued",
+  "starting",
+  "working",
+  "waiting",
+]);
+
+export function matesHasStoppableWork(data: MatesData): boolean {
+  return matesRunningCount(data) > 0;
+}
+
+export function matesRunningCount(data: MatesData): number {
+  const running = new Set<string>();
+  for (const mate of data.mates) {
+    if (mate.status === "working" || mate.status === "waiting") running.add(mate.id);
+  }
+  for (const entry of data.tasks) {
+    if (OPEN_TASK_STATES.has(entry.task.state)) running.add(entry.mateId);
+  }
+  for (const delegation of data.delegations) {
+    if (!MATE_DELEGATION_TERMINAL_STATES.has(delegation.state)) running.add(delegation.toMateId);
+  }
+  return running.size;
+}
+
+export type SidebarRowLine =
+  | { readonly kind: "waiting"; readonly preview: string | null }
+  | { readonly kind: "preview"; readonly text: string }
+  | { readonly kind: "status" };
+
+export function sidebarRowLine(status: Mate["status"], preview: string | null): SidebarRowLine {
+  const words = preview?.trim() ? preview : null;
+  if (status === "waiting") return { kind: "waiting", preview: words };
+  if (status === "working" || words === null) return { kind: "status" };
+  return { kind: "preview", text: words };
+}
+
+export function sidebarRowMark(
+  status: Mate["status"],
+  unread: boolean,
+): "waiting" | "unread" | null {
+  if (status === "waiting") return "waiting";
+  return unread ? "unread" : null;
+}
+
+export function tasksForMate(data: MatesData, mateId: ProjectId): readonly HubWorkItem[] {
+  return data.tasks
+    .filter((entry) => entry.mateId === mateId)
+    .map((entry) => entry.task)
+    .toSorted((left, right) => right.createdAt.localeCompare(left.createdAt));
+}
+
+export function delegationById(data: MatesData, id: string): MateDelegation | null {
+  return data.delegations.find((delegation) => delegation.id === id) ?? null;
+}
+
+export function delegationBrief(delegations: readonly MateDelegation[], id: string): string | null {
+  return delegations.find((delegation) => delegation.id === id)?.brief ?? null;
+}
+
+export function taskEntryForThread(
+  data: MatesData,
+  threadId: string,
+): MatesData["tasks"][number] | undefined {
+  return data.tasks.find((entry) => entry.task.workerThreadId === threadId);
+}
+
+export function mateById(
+  data: Pick<MatesData, "mates">,
+  id: string | null | undefined,
+): Mate | null {
+  if (!id) return null;
+  return data.mates.find((mate) => mate.id === id) ?? null;
+}
+
+export function selectedMate(
+  data: Pick<MatesData, "mates">,
+  id: string | null | undefined,
+): Mate | null {
+  return mateById(data, id) ?? orderedMates(data.mates).main;
+}
+
+export function matesPageThreadIds(
+  data: Pick<MatesData, "mates">,
+  search: { readonly mate?: string | null | undefined; readonly task?: string | null | undefined },
+): ThreadId[] {
+  const ids: ThreadId[] = [];
+  const mateThreadId = selectedMate(data, search.mate)?.threadId;
+  if (mateThreadId) ids.push(mateThreadId);
+  if (search.task && search.task !== mateThreadId) ids.push(ThreadId.makeUnsafe(search.task));
+  return ids;
+}
+
+export function isMatesPagePath(pathname: string): boolean {
+  return pathname === "/mates" || pathname === "/mates/";
+}
+
+const NO_THREAD_IDS: readonly ThreadId[] = [];
+
+export function matesPageThreadIdsAt(
+  data: Pick<MatesData, "mates">,
+  location: { readonly pathname: string; readonly search: unknown },
+): readonly ThreadId[] {
+  if (!isMatesPagePath(location.pathname)) return NO_THREAD_IDS;
+  const search = (location.search ?? {}) as { readonly mate?: unknown; readonly task?: unknown };
+  return matesPageThreadIds(data, {
+    mate: typeof search.mate === "string" ? search.mate : null,
+    task: typeof search.task === "string" ? search.task : null,
+  });
+}
+
+export function mateByThreadId(data: MatesData, threadId: string | null | undefined): Mate | null {
+  if (!threadId) return null;
+  return data.mates.find((mate) => mate.threadId === threadId) ?? null;
+}
+
+export function ruleMateForThread(
+  data: MatesData,
+  threadId: string | null | undefined,
+): Mate | null {
+  if (!threadId) return null;
+  const mate =
+    mateByThreadId(data, threadId) ?? mateById(data, taskEntryForThread(data, threadId)?.mateId);
+  return mate && mate.rules !== undefined ? mate : null;
+}
+
+export function offersMateRule(
+  approval: { readonly requestKind: string; readonly approvalScope?: string | undefined },
+  provider: string | null | undefined,
+): boolean {
+  return (
+    approval.requestKind === "command" &&
+    approval.approvalScope === undefined &&
+    typeof provider === "string" &&
+    MATE_RULE_PROVIDERS.has(provider)
+  );
+}
+
+export function altoGrantRetry(input: {
+  readonly granted: boolean;
+  readonly subscriptionRequired: boolean;
+  readonly retried: boolean;
+}): { readonly retry: boolean; readonly retried: boolean } {
+  if (!input.granted) return { retry: false, retried: false };
+  if (!input.subscriptionRequired || input.retried) return { retry: false, retried: input.retried };
+  return { retry: true, retried: true };
+}

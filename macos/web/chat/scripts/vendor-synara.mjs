@@ -10,7 +10,8 @@
 // except modules a shim in src/shims replaces (a shim's own imports are followed instead).
 // Type-only imports are not followed; the build erases them. Besides the closure it copies
 // index.css (the theme), the Central icons whose names the closure's source mentions (the
-// shim of lib/central-icons.tsx inlines them) and the licence.
+// shim of lib/central-icons.tsx inlines them), the licence, and Synara's patches to the npm
+// packages the closure imports (its package.json's `patchedDependencies`), which the build applies.
 //
 // The checkout's HEAD must be the commit pinned in vendor/synara/MANIFEST.json, or the one
 // given with --commit, which then becomes the pin. --check copies nothing: it verifies that
@@ -46,9 +47,9 @@ if (head !== pinned) {
   console.error(`The checkout is at ${head}, not the pinned ${pinned}. Check it out, or pass --commit.`);
   process.exit(2);
 }
-const dirty = execFileSync("git", ["-C", from, "status", "--porcelain", "--", "apps/web", "packages"], { encoding: "utf8" });
+const dirty = execFileSync("git", ["-C", from, "status", "--porcelain", "--", "apps/web", "packages", "patches", "package.json"], { encoding: "utf8" });
 if (dirty.trim()) {
-  console.error(`The checkout has local changes under apps/web or packages:\n${dirty}`);
+  console.error(`The checkout has local changes under apps/web, packages or patches:\n${dirty}`);
   process.exit(2);
 }
 
@@ -116,6 +117,16 @@ for (const dir of iconDirs) {
   }
 }
 
+// What Synara changes in a package it does not own is part of the client it ships.
+const patches = {};
+for (const [id, rel] of Object.entries(JSON.parse(readFileSync(join(from, "package.json"), "utf8")).patchedDependencies ?? {})) {
+  const at = id.indexOf("@", 1);
+  const pkg = id.slice(0, at);
+  if (!packages.has(pkg)) continue;
+  patches[pkg] = { version: id.slice(at + 1), file: rel };
+  files.add(rel);
+}
+
 const sorted = [...files].sort();
 const sha = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
 
@@ -167,6 +178,7 @@ writeFileSync(manifestPath, `${JSON.stringify({
   note: "Copied verbatim by scripts/vendor-synara.mjs. Never edit these files; shim them in src/shims.",
   shims: [...shims.modules.keys(), ...[...shims.packages.keys()].map((p) => `npm:${p}`)].sort(),
   packages: versions,
+  patches,
   files: Object.fromEntries(sorted.map((rel) => [rel, sha(join(vendorRoot, rel))])),
 }, null, 2)}\n`);
 console.log(`Vendored ${sorted.length} files (${lines} lines of source) from ${pinned}.`);

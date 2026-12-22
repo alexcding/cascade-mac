@@ -107,24 +107,24 @@ function calendarDaysBetween(from: Date, to: Date): number {
   return Math.round((toMidnight.getTime() - fromMidnight.getTime()) / DAY_IN_MS);
 }
 
-/**
- * Day-aware message timestamp: same-day messages show just the clock time;
- * messages from another day within the past week are prefixed with the weekday
- * name, and anything older with a short date (plus year once it differs).
- */
 export function formatDayAwareTimestamp(
   isoDate: string,
   timestampFormat: TimestampFormat,
   now: Date = new Date(),
   locale = getFormatLocale(),
+  relativeDay?: {
+    readonly today: (time: string) => string;
+    readonly yesterday: (time: string) => string;
+  },
 ): string {
   const date = new Date(isoDate);
   const time = getTimestampFormatter(timestampFormat, false, false, locale).format(date);
   if (isSameCalendarDay(date, now)) {
-    return time;
+    return relativeDay ? relativeDay.today(time) : time;
   }
 
   const daysAgo = calendarDaysBetween(date, now);
+  if (daysAgo === 1 && relativeDay) return relativeDay.yesterday(time);
   const dayLabel =
     daysAgo > 0 && daysAgo < 7
       ? getDayLabelFormatter({ weekday: "long" }, locale).format(date)

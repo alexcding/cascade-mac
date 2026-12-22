@@ -48,7 +48,6 @@ function centralIconMaskValue(iconUrl: string): string {
   return `url("${iconUrl}") center / contain no-repeat`;
 }
 
-/** Mirror Button/Toggle `[&_svg:*]` child rules for masked Central icons. */
 export function extendButtonIconChildSelectors(className: string): string {
   let result = className;
   result = result.replace(

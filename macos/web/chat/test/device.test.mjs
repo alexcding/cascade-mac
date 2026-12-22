@@ -55,6 +55,7 @@ before(async () => {
   globalThis.EncodedVideoChunk = class {};
   // Synara's frame socket: what the page opens and sends, a socket a test can drive.
   globalThis.WebSocket = class {
+    static OPEN = 1;
     constructor(url) {
       this.url = url;
       this.sent = [];

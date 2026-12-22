@@ -1,9 +1,3 @@
-// FILE: ComposerModelMenuTrigger.tsx
-// Purpose: The composer footer's "provider icon · model · effort" menu trigger, shared by
-//   every picker that opens from it so label degradation and the shortcut tooltip stay identical.
-// Layer: Chat composer presentation
-// Depends on: menu/tooltip primitives, provider icons, and composer picker text tokens.
-
 import type { ProviderKind } from "@synara/contracts";
 import { useState } from "react";
 
@@ -24,52 +18,35 @@ import {
 } from "./composerPickerStyles";
 import { getProviderIconClassName } from "./ProviderModelPicker";
 import { useTranslation } from "~/i18n";
-import type { ComposerOrderedEffortLadder } from "./composerTraits";
 
-// Effort and context window ("High", "1M") share one muted tone after the model name.
 const TRIGGER_TRAIT_LABEL_CLASS_NAME = cn("shrink-0", COMPOSER_MUTED_ACCENT_TEXT_CLASS_NAME);
 
-// Must render inside a `Menu`. `collapseAccountName` / `hideContextWindowLabel` are the
-// narrow-composer degradation steps: the text moves to title/sr-only so assistive tech keeps
-// it. The model and effort names always stay visible; the model name ellipsizes instead.
 export function ComposerModelMenuTrigger(props: {
   provider: ProviderKind;
-  /** Set while the provider has several accounts, to tell which one the composer runs in. */
   accountLabel?: string | null | undefined;
-  /** The account's own name, written before the model while the provider has several. */
   accountName?: string | null | undefined;
   accountAccentColor?: string | undefined;
   modelLabel: string;
   statusLabel: string | null;
-  effortLevels?: ComposerOrderedEffortLadder["levels"] | undefined;
+  hasTrailingEffortBars?: boolean | undefined;
   contextWindowLabel?: string | null | undefined;
   showsFastBadge: boolean;
-  /** Codex Ultrafast is on; its stacked bolt replaces the Fast badge. */
   showsUltrafastBadge?: boolean | undefined;
-  /** Fast mode was requested but is not serving; the badge turns into a muted outline. */
   fastModeNotice?: FastModeNotice | null | undefined;
-  /** Narrow footer: the account name collapses to its colored dot. */
   collapseAccountName?: boolean | undefined;
-  /** Narrow footer: the context-window label ("1M") hides. */
   hideContextWindowLabel?: boolean | undefined;
   disabled?: boolean | undefined;
   isMenuOpen: boolean;
-  /** Laid over the model/effort text while the menu is open. The text underneath stays in
-   *  place, invisible and frozen at its open-time value, so it keeps sizing the pill:
-   *  tuning effort in the open panel cannot resize the trigger and drag the popup sideways. */
   openPlaceholderLabel?: string | null | undefined;
   shortcutLabel?: string | null | undefined;
 }) {
   const { t } = useTranslation();
 
   const freezesLabel = props.isMenuOpen && Boolean(props.openPlaceholderLabel);
-  // Opening must not move the trigger at all: Base UI opens on mousedown and cancels the
-  // open when the matching mouseup lands outside the trigger, so a resize under the cursor
-  // eats the first click.
+  // Opening must not move the trigger: Base UI cancels the open when mouseup lands outside it, so a resize eats the first click.
   const liveLabel = {
     modelLabel: props.modelLabel,
     statusLabel: props.statusLabel,
-    effortLevels: props.effortLevels,
     contextWindowLabel: props.contextWindowLabel,
     showsFastBadge: props.showsFastBadge,
     showsUltrafastBadge: props.showsUltrafastBadge ?? false,
@@ -78,9 +55,13 @@ export function ComposerModelMenuTrigger(props: {
   if (freezesLabel && frozenLabel === null) setFrozenLabel(liveLabel);
   if (!freezesLabel && frozenLabel !== null) setFrozenLabel(null);
   const label = freezesLabel && frozenLabel !== null ? frozenLabel : liveLabel;
-  // The label only plays its entry once it has actually been covered, never on mount.
   const [hasShownPlaceholder, setHasShownPlaceholder] = useState(false);
   if (freezesLabel && !hasShownPlaceholder) setHasShownPlaceholder(true);
+  const [initialStatusLabel] = useState(label.statusLabel);
+  const [hasStatusLabelChanged, setHasStatusLabelChanged] = useState(false);
+  if (!hasStatusLabelChanged && label.statusLabel !== initialStatusLabel) {
+    setHasStatusLabelChanged(true);
+  }
   const ProviderIcon = PROVIDER_ICON_COMPONENT_BY_PROVIDER[props.provider];
   const hiddenTriggerTitle = [
     props.accountLabel,
@@ -96,6 +77,7 @@ export function ComposerModelMenuTrigger(props: {
       disabled={props.disabled ?? false}
       className={cn(
         "min-w-0 max-w-full shrink justify-start gap-1.5 whitespace-nowrap px-2 sm:px-2.5 [&_svg]:mx-0",
+        props.hasTrailingEffortBars && "pe-1 sm:pe-1",
         COMPOSER_PICKER_TRIGGER_TEXT_CLASS_NAME,
         COMPOSER_TOOLBAR_CAPSULE_HOVER_CLASS_NAME,
       )}
@@ -116,7 +98,6 @@ export function ComposerModelMenuTrigger(props: {
           <ProviderIcon
             aria-hidden="true"
             className={cn(
-              // opacity-100 opts out of the Button base's [&_svg]:opacity-80 dimming.
               "size-3.5 shrink-0 opacity-100",
               getProviderIconClassName(props.provider, "text-[var(--color-text-foreground)]"),
             )}
@@ -154,19 +135,14 @@ export function ComposerModelMenuTrigger(props: {
             />
           ) : null}
           {label.statusLabel ? (
-            <span className={cn("grid", TRIGGER_TRAIT_LABEL_CLASS_NAME)}>
-              <span className="col-start-1 row-start-1 justify-self-start">
-                {label.statusLabel}
-              </span>
-              {/* Size the label to the widest effort so the bars stay under the wheel pointer. */}
-              {label.effortLevels?.map(({ value, label: effortLabel }) => (
-                <span
-                  key={value}
-                  aria-hidden="true"
-                  data-label={effortLabel}
-                  className="invisible col-start-1 row-start-1 before:content-[attr(data-label)]"
-                />
-              ))}
+            <span
+              key={label.statusLabel}
+              className={cn(
+                TRIGGER_TRAIT_LABEL_CLASS_NAME,
+                hasStatusLabelChanged && "composer-trigger-label-enter",
+              )}
+            >
+              {label.statusLabel}
             </span>
           ) : null}
           {label.contextWindowLabel ? (

@@ -1,5 +1,7 @@
 import type { WorkspaceAutomationDraft } from "./automationWorkspace";
 import type {
+  Mate,
+  ChatRecap,
   DesktopCustomTitleBarState,
   DesktopWindowTranslucency,
   ExecutionEnvironmentDescriptor,
@@ -20,17 +22,20 @@ import type { ThreadStatusPill } from "../../components/Sidebar.logic";
 import type { Project, SidebarThreadSummary } from "../../types";
 import type { SidebarContextProps } from "../../components/ui/sidebar";
 import type { WsTransportState } from "../../wsTransportEvents";
+import type { HandoffDestinationDiscovery } from "./remoteThreadHandoff";
 
-/** Metadata and bounded owner actions cross this boundary; RPC clients and stores stay with their host. */
 export interface WorkspaceSummary {
   readonly projects: readonly (Pick<
     Project,
     "id" | "kind" | "name" | "cwd" | "appearance" | "createdAt" | "updatedAt" | "isPinned"
-  > & { readonly section: "projects" | "chats" | "studio"; readonly hasThreads?: boolean })[];
+  > & {
+    readonly section: "projects" | "chats" | "studio";
+    readonly hasThreads?: boolean;
+    readonly defaultModelSelection?: Project["defaultModelSelection"];
+  })[];
   readonly threads: readonly (SidebarThreadSummary & {
     readonly status: ThreadStatusPill | null;
     readonly terminalEntryPoint?: boolean;
-    /** Ephemeral Done/Undo state from this thread's owning runtime. */
     readonly settledOverride?: boolean;
   })[];
   readonly automations?: readonly {
@@ -40,13 +45,40 @@ export interface WorkspaceSummary {
     readonly detail: string;
     readonly unread: boolean;
   }[];
+  readonly mates?: readonly WorkspaceMateSummary[];
+  readonly chatRecaps?: WorkspaceChatRecapsSummary;
   readonly path: string;
   readonly activeProjectId?: string;
   readonly state: WsTransportState;
+  readonly remoteThreadHandoff?: boolean;
+}
+
+export interface WorkspaceMateSummary extends Pick<
+  Mate,
+  "id" | "kind" | "name" | "role" | "mascot" | "pinned" | "threadId" | "status"
+> {
+  readonly unread: boolean;
+  readonly preview: string | null;
+  /** When it last did something; null when unknown, absent from a computer that does not say. */
+  readonly activityAt?: string | null;
+}
+
+export interface WorkspaceChatRecapsSummary {
+  readonly recaps: readonly ChatRecap[];
+  readonly unreadCount: number;
+}
+
+export interface WorkspaceChatRecapActions {
+  markRead(threadIds: readonly ThreadId[]): Promise<void>;
+  markAllRead(): Promise<void>;
+  reply(threadId: ThreadId, text: string): Promise<void>;
 }
 
 export interface WorkspaceNavigation {
   readonly sidebar?: WorkspaceSidebarActions;
+  readonly handoffDestination?: HandoffDestinationDiscovery;
+  readonly chatRecaps?: WorkspaceChatRecapActions;
+  readonly mates?: WorkspaceMateActions;
   prepareAutomation?(draft?: WorkspaceAutomationDraft): string;
   navigate(path: string): void;
   newChat(projectId?: string): Promise<string>;
@@ -60,7 +92,6 @@ export interface WorkspaceNavigation {
     additionalFolders?: ReadonlyArray<string>;
     createIfMissing: boolean;
   }): Promise<{ projectId: ProjectId; path: string }>;
-  /** Present only when this host advertises GitHub provisioning. Credentials stay on that host. */
   cloneGitHubProject?(
     input: Pick<
       GitHubProjectProvisionInput,
@@ -88,7 +119,6 @@ export type WorkspaceChatCreationCommand =
   | "chat.newCodex"
   | "chat.newCursor";
 
-/** Sidebar operations execute through the existing controller in the owning frame. */
 export interface WorkspaceSidebarActions {
   renameThread(threadId: ThreadId, title: string): Promise<void>;
   setThreadPinned(threadId: ThreadId, isPinned: boolean): Promise<void>;
@@ -100,7 +130,20 @@ export interface WorkspaceSidebarActions {
   removeEmptyProject?(projectId: ProjectId): Promise<void>;
 }
 
-/** The controlling sidebar resolves the chord with the focused frame's terminal scope. */
+export interface WorkspaceMateNotice {
+  readonly type: "success" | "error";
+  readonly title: string;
+  readonly description?: string;
+}
+
+export interface WorkspaceMateActions {
+  setPinned(mateId: string, pinned: boolean): Promise<readonly WorkspaceMateNotice[]>;
+  setUnread(mateId: string, unread: boolean): Promise<readonly WorkspaceMateNotice[]>;
+  stop(mateId: string): Promise<readonly WorkspaceMateNotice[]>;
+  edit(mateId: string): void;
+  remove(mateId: string): void;
+}
+
 export interface WorkspaceSidebarKeyboardEvent extends KeyboardEvent {
   readonly workspaceShortcutContext?: ShortcutMatchContext;
 }
@@ -115,10 +158,8 @@ export interface WorkspaceFrameBinding {
   registerConnectionRecovery?(recovery: WorkspaceConnectionRecovery): () => void;
   readonly controller: {
     readonly desktop?: boolean;
-    /** Typed transfers execute in the captured controller; no native API reaches the child. */
     readonly requestResource?: WorkspaceResourceRequester;
     readonly presentation?: {
-      /** Display-only window backing; never grants controller-native operations. */
       readWindowTranslucency?(): DesktopWindowTranslucency | null;
       readZoomFactor(): number;
       subscribeZoomFactor(listener: (zoomFactor: number) => void): () => void;
@@ -136,7 +177,6 @@ export interface WorkspaceFrameBinding {
     sessions(): readonly WorkspaceSession[];
     subscribe(listener: () => void): () => void;
     newChat(): Promise<string>;
-    /** Redial one connected computer through the controller and retry its workspace. */
     reconnect?(environmentId: string): Promise<void>;
     createProject(): void;
     prepareAutomation?(draft?: WorkspaceAutomationDraft): string;
@@ -160,7 +200,6 @@ export interface WorkspaceFrameElement extends HTMLIFrameElement {
   synaraWorkspace?: WorkspaceFrameBinding;
 }
 
-/** A frame is an execution instance, not a selectable global execution pointer. */
 export function readWorkspaceFrame(): WorkspaceFrameBinding | undefined {
   if (typeof window === "undefined") return undefined;
   try {

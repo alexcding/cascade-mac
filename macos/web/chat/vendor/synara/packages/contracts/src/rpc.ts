@@ -43,6 +43,15 @@ import {
   SavedInboxRecapIdInput,
 } from "./inboxRecaps";
 import { RemoteAgentCall, RemoteAgentResult } from "./remoteAgentGateway";
+import {
+  RemoteThreadHandoffInput,
+  RemoteThreadHandoffReceiveInput,
+  RemoteThreadHandoffResult,
+  RemoteThreadHandoffSource,
+  RemoteThreadHandoffTranscript,
+  RemoteThreadHandoffWorkspaceInput,
+  RemoteThreadHandoffWorkspaceResult,
+} from "./remoteThreadHandoff";
 import { RemoteAccessInput, RemoteAccessResult } from "./remotePairing";
 import {
   EditorDebugStartInput,
@@ -107,6 +116,49 @@ import {
   TodoStreamEvent,
   TodoUpdateInput,
 } from "./todo";
+import { SecretRequestAnswerInput } from "./secretRequest";
+import {
+  Mate,
+  MateMergeProof,
+  MateStreamEvent,
+  MatesCancelDelegationInput,
+  MatesCardActionInput,
+  MatesCardActionResult,
+  MatesCreateInput,
+  MatesEnsureMainInput,
+  MatesListInput,
+  MatesMergeInput,
+  MatesApplyLocalInput,
+  MatesApplyLocalResult,
+  MatesMergeProofInput,
+  MatesMergeResult,
+  MatesRemoveInput,
+  MatesSnapshot,
+  MatesStopAllInput,
+  MatesStopAllResult,
+  MatesReactInput,
+  MatesMarkReadInput,
+  MatesAddRuleInput,
+  MatesRemoveRuleInput,
+  MateMessageReactions,
+  MatesSubscribeInput,
+  MatesSuggestInput,
+  MatesSuggestResult,
+  MatesUpdateBranchInput,
+  MatesUpdateInput,
+  MatesUpdateSettingsInput,
+  MateSettings,
+  MateDelegation,
+} from "./mates";
+import {
+  ChatRecapStreamEvent,
+  ChatRecapsListInput,
+  ChatRecapsListResult,
+  ChatRecapsMarkAllReadInput,
+  ChatRecapsMarkReadInput,
+  ChatRecapsMarkReadResult,
+  ChatRecapsSubscribeInput,
+} from "./chatRecaps";
 import {
   ProjectAgentConfigureInput,
   ProjectAgentLinkProjectInput,
@@ -171,7 +223,7 @@ import {
 } from "./externalMcp";
 import {
   McpConnector,
-  McpConnectorConnectInput,
+  McpConnectorConnectRequest,
   McpConnectorConnectResult,
   McpConnectorDisconnectInput,
   McpConnectorDisconnectResult,
@@ -296,6 +348,8 @@ import {
   GitWorkingTreeDiffStatsResult,
   GitRemoveIndexLockInput,
   GitRemoveWorktreeInput,
+  GitRunWorktreeSetupInput,
+  GitRunWorktreeSetupResult,
   GitResolvePullRequestResult,
   GitRunStackedActionInput,
   GitStageFilesInput,
@@ -315,6 +369,7 @@ import {
 import {
   PullRequestActionInput,
   PullRequestCommentInput,
+  PullRequestEditTitleInput,
   PullRequestActionResult,
   PullRequestDetail,
   PullRequestDetailInput,
@@ -345,8 +400,8 @@ import {
   OrchestrationImportThreadResult,
   OrchestrationRpcSchemas,
   OrchestrationShellSnapshot,
-  OrchestrationShellStreamItem,
-  OrchestrationThreadStreamItem,
+  OrchestrationShellWireStreamItem,
+  OrchestrationThreadWireStreamItem,
 } from "./orchestration";
 
 import {
@@ -391,6 +446,8 @@ import {
   ProjectResolveWorkspaceFileReferencesResult,
   ProjectResolveOutOfRootFileReferenceInput,
   ProjectResolveOutOfRootFileReferenceResult,
+  ProjectResolveEntryInput,
+  ProjectResolveEntryResult,
   ProjectRunDevServerInput,
   ProjectRunDevServerResult,
   ProjectSearchEntriesInput,
@@ -427,6 +484,8 @@ import {
   ServerLifecycleStreamEvent,
   ServerGetSettingsResult,
   ServerKeepAwakeUpdatedPayload,
+  ServerPreviewWebsiteInput,
+  ServerPreviewWebsiteResult,
   ServerListLocalServersResult,
   ServerListWorktreesResult,
   ServerProviderUpdateError,
@@ -468,6 +527,13 @@ import {
   StatsGetUsageAnalyticsResult,
 } from "./stats";
 import {
+  ServerCleanStorageInput,
+  ServerGetStorageUsageInput,
+  ServerGetWorktreeFoldersInput,
+  ServerStorageUsage,
+  ServerWorktreeFolders,
+} from "./storage";
+import {
   HostsEnrollmentResult,
   HostsHostInput,
   HostsRevokeDeviceInput,
@@ -495,7 +561,6 @@ import {
   WsCompatibilityError,
 } from "./wsCompatibility";
 
-/** Retry only the affected orchestration subscription from its last applied cursor. */
 export const ORCHESTRATION_STREAM_OVERFLOW_CODE = "ORCHESTRATION_STREAM_OVERFLOW";
 
 export class WsRpcError extends Schema.TaggedErrorClass<WsRpcError>()("WsRpcError", {
@@ -504,7 +569,6 @@ export class WsRpcError extends Schema.TaggedErrorClass<WsRpcError>()("WsRpcErro
   code: Schema.optional(Schema.String),
   retryable: Schema.optional(Schema.Boolean),
   retryAfterMs: Schema.optional(Schema.Number),
-  /** Present only for the capped Sync-Key verification flow. */
   remainingAttempts: Schema.optional(Schema.Number),
 }) {}
 
@@ -613,6 +677,12 @@ export const WsOrchestrationGetTurnDiffRpc = Rpc.make(ORCHESTRATION_WS_METHODS.g
   error: WsRpcError,
 });
 
+export const WsOrchestrationArtifactRpc = Rpc.make(ORCHESTRATION_WS_METHODS.artifact, {
+  payload: OrchestrationRpcSchemas.artifact.input,
+  success: OrchestrationRpcSchemas.artifact.output,
+  error: WsRpcError,
+});
+
 export const WsOrchestrationGetInlineVisualRpc = Rpc.make(
   ORCHESTRATION_WS_METHODS.getInlineVisual,
   {
@@ -681,7 +751,7 @@ export const WsOrchestrationPrepareQuitResumeRpc = Rpc.make(
 
 export const WsOrchestrationSubscribeShellRpc = Rpc.make(ORCHESTRATION_WS_METHODS.subscribeShell, {
   payload: OrchestrationRpcSchemas.subscribeShell.input,
-  success: OrchestrationShellStreamItem,
+  success: OrchestrationShellWireStreamItem,
   error: WsRpcError,
   stream: true,
 });
@@ -699,7 +769,7 @@ export const WsOrchestrationSubscribeThreadRpc = Rpc.make(
   ORCHESTRATION_WS_METHODS.subscribeThread,
   {
     payload: OrchestrationRpcSchemas.subscribeThread.input,
-    success: OrchestrationThreadStreamItem,
+    success: OrchestrationThreadWireStreamItem,
     error: WsRpcError,
     stream: true,
   },
@@ -813,6 +883,12 @@ export const WsProjectsResolveOutOfRootFileReferenceRpc = Rpc.make(
   },
 );
 
+export const WsProjectsResolveEntryRpc = Rpc.make(WS_METHODS.projectsResolveEntry, {
+  payload: ProjectResolveEntryInput,
+  success: ProjectResolveEntryResult,
+  error: WsRpcError,
+});
+
 export const WsProjectsCreateLocalFilePreviewGrantRpc = Rpc.make(
   WS_METHODS.projectsCreateLocalFilePreviewGrant,
   {
@@ -881,9 +957,7 @@ export const WsFilesystemCreateFolderRpc = Rpc.make(WS_METHODS.filesystemCreateF
   error: WsRpcError,
 });
 
-// ── Device pane ──────────────────────────────────────────────────────
-// Grouped separately from WsFeatureRpcGroup: the device engine is macOS-only,
-// so the server merges this group in only where a backend can exist.
+// The device engine is macOS-only, so the server merges this group in only where a backend can exist.
 
 export const WsDeviceListRpc = Rpc.make(DEVICE_WS_METHODS.list, {
   payload: DeviceListInput,
@@ -1028,13 +1102,6 @@ export const WsDeviceRpcGroup = RpcGroup.make(
   WsDeviceScrollToElementRpc,
   WsSubscribeDeviceEventsRpc,
 );
-
-// ── Computer control ────────────────────────────────────────────────
-// Two callers, two gates. The agent reaches these methods through the MCP
-// gateway only, gated on the session's `computer:control` capability lease;
-// the human pane reaches them through its own authenticated WebSocket with no
-// turn attached and no gateway in between. The group is kept separate so both
-// admission rules stay visible next to the contract they guard.
 
 export const WsComputerGetStatusRpc = Rpc.make(COMPUTER_WS_METHODS.getStatus, {
   payload: ComputerGetStatusInput,
@@ -1187,7 +1254,6 @@ export const WsSubscribeComputerEventsRpc = Rpc.make(COMPUTER_WS_METHODS.subscri
   stream: true,
 });
 
-/** Platform-neutral computer control and perception surface. */
 export const WsComputerRpcGroup = RpcGroup.make(
   WsComputerGetStatusRpc,
   WsComputerGetAuditHistoryRpc,
@@ -1333,10 +1399,14 @@ export const WsPullRequestsActionRpc = Rpc.make(WS_METHODS.pullRequestsAction, {
   error: PullRequestsRpcError,
 });
 
-// Comments reuse the action acknowledgment shape: the mutation is confirmed independently of
-// the follow-up detail refetch that surfaces the new comment.
 export const WsPullRequestsCommentRpc = Rpc.make(WS_METHODS.pullRequestsComment, {
   payload: PullRequestCommentInput,
+  success: PullRequestActionResult,
+  error: PullRequestsRpcError,
+});
+
+export const WsPullRequestsEditTitleRpc = Rpc.make(WS_METHODS.pullRequestsEditTitle, {
+  payload: PullRequestEditTitleInput,
   success: PullRequestActionResult,
   error: PullRequestsRpcError,
 });
@@ -1377,8 +1447,6 @@ export const WsGitCreateWorktreeRpc = Rpc.make(WS_METHODS.gitCreateWorktree, {
   error: WsRpcError,
 });
 
-// Streams setup phases (branch → worktree → copy-changes) so the UI can show
-// real progress; the terminal `completed` event carries the created worktree.
 export const WsGitCreateDetachedWorktreeRpc = Rpc.make(WS_METHODS.gitCreateDetachedWorktree, {
   payload: GitCreateDetachedWorktreeInput,
   success: GitWorktreeSetupProgressEvent,
@@ -1389,6 +1457,12 @@ export const WsGitCreateDetachedWorktreeRpc = Rpc.make(WS_METHODS.gitCreateDetac
 export const WsGitRemoveWorktreeRpc = Rpc.make(WS_METHODS.gitRemoveWorktree, {
   payload: GitRemoveWorktreeInput,
   success: Schema.Void,
+  error: WsRpcError,
+});
+
+export const WsGitRunWorktreeSetupRpc = Rpc.make(WS_METHODS.gitRunWorktreeSetup, {
+  payload: GitRunWorktreeSetupInput,
+  success: GitRunWorktreeSetupResult,
   error: WsRpcError,
 });
 
@@ -1631,7 +1705,7 @@ export const WsServerCompleteMcpConnectorAuthorizationRpc = Rpc.make(
 );
 
 export const WsServerConnectMcpConnectorRpc = Rpc.make(WS_METHODS.serverConnectMcpConnector, {
-  payload: McpConnectorConnectInput,
+  payload: McpConnectorConnectRequest,
   success: McpConnectorConnectResult,
   error: WsRpcError,
 });
@@ -1651,6 +1725,30 @@ export const WsServerGetMcpConnectorSetupRpc = Rpc.make(WS_METHODS.serverGetMcpC
 export const WsServerListWorktreesRpc = Rpc.make(WS_METHODS.serverListWorktrees, {
   payload: Schema.Struct({}),
   success: ServerListWorktreesResult,
+  error: WsRpcError,
+});
+
+export const WsServerGetStorageUsageRpc = Rpc.make(WS_METHODS.serverGetStorageUsage, {
+  payload: ServerGetStorageUsageInput,
+  success: ServerStorageUsage,
+  error: WsRpcError,
+});
+
+export const WsServerGetWorktreeFoldersRpc = Rpc.make(WS_METHODS.serverGetWorktreeFolders, {
+  payload: ServerGetWorktreeFoldersInput,
+  success: ServerWorktreeFolders,
+  error: WsRpcError,
+});
+
+export const WsServerCleanStorageRpc = Rpc.make(WS_METHODS.serverCleanStorage, {
+  payload: ServerCleanStorageInput,
+  success: ServerStorageUsage,
+  error: WsRpcError,
+});
+
+export const WsServerPreviewWebsiteRpc = Rpc.make(WS_METHODS.serverPreviewWebsite, {
+  payload: ServerPreviewWebsiteInput,
+  success: ServerPreviewWebsiteResult,
   error: WsRpcError,
 });
 
@@ -1782,7 +1880,9 @@ export const WsSubscribeServerLifecycleRpc = Rpc.make(WS_METHODS.subscribeServer
 });
 
 export const WsSubscribeServerConfigRpc = Rpc.make(WS_METHODS.subscribeServerConfig, {
-  payload: Schema.Struct({}),
+  payload: Schema.Struct({
+    includeInitialSettings: Schema.optional(Schema.Boolean),
+  }),
   success: ServerConfigStreamEvent,
   error: WsRpcError,
   stream: true,
@@ -1881,6 +1981,12 @@ export const WsAccountStatusRpc = Rpc.make(WS_METHODS.accountStatus, {
   error: WsRpcError,
 });
 
+export const WsAccountRecordOpeningRpc = Rpc.make(WS_METHODS.accountRecordOpening, {
+  payload: Schema.Struct({}),
+  success: Schema.Void,
+  error: WsRpcError,
+});
+
 export const WsAccountBillingStatusRpc = Rpc.make(WS_METHODS.accountBillingStatus, {
   payload: Schema.Struct({}),
   success: AccountBillingStatus,
@@ -1897,44 +2003,27 @@ export const WsAccountBillingPortalRpc = Rpc.make(WS_METHODS.accountBillingPorta
   error: WsRpcError,
 });
 
-/**
- * Asks WorkOS to email the caller a 6-digit sign-in code. Deliberately
- * answers the same shape whether or not the address has an account.
- */
 export const WsAccountSendOtpRpc = Rpc.make(WS_METHODS.accountSendOtp, {
   payload: AccountSendOtpInput,
   success: AccountSendOtpResult,
   error: WsRpcError,
 });
 
-/**
- * In-app OTP sign-in — redeems the emailed 6-digit code. The payload is a
- * credential, so it must never be logged by transport-level request tracing;
- * see the note on {@link OtpAuthenticateRequest}.
- */
+/** The payload is a credential: transport-level request tracing must never log it. */
 export const WsAccountAuthenticateOtpRpc = Rpc.make(WS_METHODS.accountAuthenticateOtp, {
   payload: AccountAuthenticateOtpInput,
   success: AccountStatus,
   error: WsRpcError,
 });
 
-/**
- * In-app email verification — redeems the emailed 6-digit code plus the
- * pending token from an `email_verification_required` refusal. The payload is
- * a bearer-ish secret pair, so it takes the same no-logging rule as the OTP
- * RPC above.
- */
+/** The payload is a secret pair: same no-logging rule as the OTP RPC. */
 export const WsAccountBeginSsoRpc = Rpc.make(WS_METHODS.accountBeginSso, {
   payload: AccountBeginSsoInput,
   success: AccountBeginSsoResult,
   error: WsRpcError,
 });
 
-/**
- * Long-running by design: the server waits on the loopback browser callback
- * for as long as the attempt lives. Clients must not impose their usual RPC
- * timeout on it.
- */
+/** Waits on the loopback browser callback for the attempt's lifetime, so clients must not apply their usual RPC timeout. */
 export const WsAccountCompleteSsoRpc = Rpc.make(WS_METHODS.accountCompleteSso, {
   payload: AccountCompleteSsoInput,
   success: AccountStatus,
@@ -2202,7 +2291,6 @@ export const WsCanvasGetRpc = Rpc.make(WS_METHODS.canvasGet, {
   success: CanvasWork,
   error: WsRpcError,
 });
-/** One asset's bytes; works carry only asset metadata. */
 export const WsCanvasGetAssetRpc = Rpc.make(WS_METHODS.canvasGetAsset, {
   payload: CanvasAssetInput,
   success: CanvasAssetData,
@@ -2320,6 +2408,12 @@ export const WsTodoUpdateRpc = Rpc.make(WS_METHODS.todoUpdate, {
 
 export const WsTodoDeleteRpc = Rpc.make(WS_METHODS.todoDelete, {
   payload: TodoDeleteInput,
+  success: Schema.Void,
+  error: WsRpcError,
+});
+
+export const WsSecretRequestAnswerRpc = Rpc.make(WS_METHODS.secretRequestAnswer, {
+  payload: SecretRequestAnswerInput,
   success: Schema.Void,
   error: WsRpcError,
 });
@@ -2537,9 +2631,34 @@ export const WsAgentGatewayCallRpc = Rpc.make(WS_METHODS.agentGatewayCall, {
   error: WsRpcError,
 });
 
-// Keep declaration emission bounded by referencing each RPC instead of expanding every schema.
+const WsRemoteThreadHandoffRpc = Rpc.make(WS_METHODS.remoteThreadHandoff, {
+  payload: RemoteThreadHandoffInput,
+  success: RemoteThreadHandoffResult,
+  error: WsRpcError,
+});
+const WsRemoteThreadHandoffExportRpc = Rpc.make(WS_METHODS.remoteThreadHandoffExport, {
+  payload: RemoteThreadHandoffSource,
+  success: RemoteThreadHandoffTranscript,
+  error: WsRpcError,
+});
+const WsRemoteThreadHandoffReceiveRpc = Rpc.make(WS_METHODS.remoteThreadHandoffReceive, {
+  payload: RemoteThreadHandoffReceiveInput,
+  success: Schema.NullOr(RemoteThreadHandoffResult),
+  error: WsRpcError,
+});
+const WsRemoteThreadHandoffWorkspaceRpc = Rpc.make(WS_METHODS.remoteThreadHandoffWorkspace, {
+  payload: RemoteThreadHandoffWorkspaceInput,
+  success: RemoteThreadHandoffWorkspaceResult,
+  error: WsRpcError,
+});
+
+// Reference each RPC instead of expanding every schema to keep declaration emit bounded.
 export type WsFeatureRpc =
   | typeof WsAgentGatewayCallRpc
+  | typeof WsRemoteThreadHandoffRpc
+  | typeof WsRemoteThreadHandoffExportRpc
+  | typeof WsRemoteThreadHandoffReceiveRpc
+  | typeof WsRemoteThreadHandoffWorkspaceRpc
   | typeof WsOrchestrationDispatchCommandRpc
   | typeof WsOrchestrationSettleTurnDispatchRpc
   | typeof WsOrchestrationImportThreadRpc
@@ -2555,6 +2674,7 @@ export type WsFeatureRpc =
   | typeof WsOrchestrationSearchThreadsRpc
   | typeof WsOrchestrationRepairStateRpc
   | typeof WsOrchestrationGetTurnDiffRpc
+  | typeof WsOrchestrationArtifactRpc
   | typeof WsOrchestrationGetInlineVisualRpc
   | typeof WsOrchestrationGetFullThreadDiffRpc
   | typeof WsOrchestrationReplayEventsRpc
@@ -2580,6 +2700,7 @@ export type WsFeatureRpc =
   | typeof WsProjectsSubscribeFileChangeRpc
   | typeof WsProjectsResolveWorkspaceFileReferencesRpc
   | typeof WsProjectsResolveOutOfRootFileReferenceRpc
+  | typeof WsProjectsResolveEntryRpc
   | typeof WsProjectsCreateLocalFilePreviewGrantRpc
   | typeof WsProjectsWriteFileRpc
   | typeof WsProjectsRunDevServerRpc
@@ -2610,6 +2731,7 @@ export type WsFeatureRpc =
   | typeof WsPullRequestsDiffRpc
   | typeof WsPullRequestsActionRpc
   | typeof WsPullRequestsCommentRpc
+  | typeof WsPullRequestsEditTitleRpc
   | typeof WsPullRequestsSetPinnedRpc
   | typeof WsPullRequestsGetAutoFixRpc
   | typeof WsPullRequestsSetAutoFixRpc
@@ -2618,6 +2740,7 @@ export type WsFeatureRpc =
   | typeof WsGitCreateWorktreeRpc
   | typeof WsGitCreateDetachedWorktreeRpc
   | typeof WsGitRemoveWorktreeRpc
+  | typeof WsGitRunWorktreeSetupRpc
   | typeof WsGitCreateBranchRpc
   | typeof WsGitCheckoutRpc
   | typeof WsGitStashAndCheckoutRpc
@@ -2658,6 +2781,10 @@ export type WsFeatureRpc =
   | typeof WsServerDisconnectMcpConnectorRpc
   | typeof WsServerGetMcpConnectorSetupRpc
   | typeof WsServerListWorktreesRpc
+  | typeof WsServerGetStorageUsageRpc
+  | typeof WsServerGetWorktreeFoldersRpc
+  | typeof WsServerCleanStorageRpc
+  | typeof WsServerPreviewWebsiteRpc
   | typeof WsServerListLocalServersRpc
   | typeof WsServerStopLocalServerRpc
   | typeof WsServerGetProviderUsageSnapshotRpc
@@ -2692,6 +2819,7 @@ export type WsFeatureRpc =
   | typeof WsProviderListModelsRpc
   | typeof WsProviderListAgentsRpc
   | typeof WsAccountStatusRpc
+  | typeof WsAccountRecordOpeningRpc
   | typeof WsAccountBillingStatusRpc
   | typeof WsAccountBillingCheckoutRpc
   | typeof WsAccountBillingPortalRpc
@@ -2766,11 +2894,15 @@ export type WsFeatureRpc =
   | typeof WsTodoCreateRpc
   | typeof WsTodoUpdateRpc
   | typeof WsTodoDeleteRpc
+  | typeof WsSecretRequestAnswerRpc
   | typeof WsSubscribeTodoEventsRpc;
 
-// Partition construction while the explicit union bounds the exported declaration.
 const wsOrchestrationRpcGroup = RpcGroup.make(
   WsAgentGatewayCallRpc,
+  WsRemoteThreadHandoffRpc,
+  WsRemoteThreadHandoffExportRpc,
+  WsRemoteThreadHandoffReceiveRpc,
+  WsRemoteThreadHandoffWorkspaceRpc,
   WsOrchestrationDispatchCommandRpc,
   WsOrchestrationSettleTurnDispatchRpc,
   WsOrchestrationImportThreadRpc,
@@ -2787,6 +2919,7 @@ const wsOrchestrationRpcGroup = RpcGroup.make(
   WsOrchestrationRepairStateRpc,
   WsOrchestrationGetTurnDiffRpc,
   WsOrchestrationGetFullThreadDiffRpc,
+  WsOrchestrationArtifactRpc,
   WsOrchestrationGetInlineVisualRpc,
   WsOrchestrationReplayEventsRpc,
   WsOrchestrationListProviderDeliveryBlockersRpc,
@@ -2814,6 +2947,7 @@ const wsApplicationRpcGroup = RpcGroup.make(
   WsProjectsSubscribeFileChangeRpc,
   WsProjectsResolveWorkspaceFileReferencesRpc,
   WsProjectsResolveOutOfRootFileReferenceRpc,
+  WsProjectsResolveEntryRpc,
   WsProjectsCreateLocalFilePreviewGrantRpc,
   WsProjectsWriteFileRpc,
   WsProjectsRunDevServerRpc,
@@ -2844,6 +2978,7 @@ const wsApplicationRpcGroup = RpcGroup.make(
   WsPullRequestsDiffRpc,
   WsPullRequestsActionRpc,
   WsPullRequestsCommentRpc,
+  WsPullRequestsEditTitleRpc,
   WsPullRequestsSetPinnedRpc,
   WsPullRequestsGetAutoFixRpc,
   WsPullRequestsSetAutoFixRpc,
@@ -2852,6 +2987,7 @@ const wsApplicationRpcGroup = RpcGroup.make(
   WsGitCreateWorktreeRpc,
   WsGitCreateDetachedWorktreeRpc,
   WsGitRemoveWorktreeRpc,
+  WsGitRunWorktreeSetupRpc,
   WsGitCreateBranchRpc,
   WsGitCheckoutRpc,
   WsGitStashAndCheckoutRpc,
@@ -2892,6 +3028,10 @@ const wsApplicationRpcGroup = RpcGroup.make(
   WsServerDisconnectMcpConnectorRpc,
   WsServerGetMcpConnectorSetupRpc,
   WsServerListWorktreesRpc,
+  WsServerGetStorageUsageRpc,
+  WsServerGetWorktreeFoldersRpc,
+  WsServerCleanStorageRpc,
+  WsServerPreviewWebsiteRpc,
   WsServerListLocalServersRpc,
   WsServerStopLocalServerRpc,
   WsServerGetProviderUsageSnapshotRpc,
@@ -2926,6 +3066,7 @@ const wsApplicationRpcGroup = RpcGroup.make(
   WsProviderListModelsRpc,
   WsProviderListAgentsRpc,
   WsAccountStatusRpc,
+  WsAccountRecordOpeningRpc,
   WsAccountBillingStatusRpc,
   WsAccountBillingCheckoutRpc,
   WsAccountBillingPortalRpc,
@@ -3000,14 +3141,14 @@ const wsApplicationRpcGroup = RpcGroup.make(
   WsTodoCreateRpc,
   WsTodoUpdateRpc,
   WsTodoDeleteRpc,
+  WsSecretRequestAnswerRpc,
   WsSubscribeTodoEventsRpc,
 );
 
 export const WsFeatureRpcGroup: RpcGroup.RpcGroup<WsFeatureRpc> =
   wsOrchestrationRpcGroup.merge(wsApplicationRpcGroup);
 
-// Project-agent RPCs live in a satellite group: folding them into
-// WsFeatureRpcGroup pushes its inferred type past the declaration emit limit.
+// Folding these into WsFeatureRpcGroup pushes its inferred type past the declaration emit limit.
 export const WsProjectAgentRpcGroup = RpcGroup.make(
   WsProjectAgentGetOverviewRpc,
   WsProjectAgentListSummariesRpc,
@@ -3047,4 +3188,152 @@ export const WsProjectAgentRpcGroup = RpcGroup.make(
   WsProjectAgentLibraryStatusRpc,
   WsProjectAgentResolveWorkerRpc,
   WsSubscribeProjectAgentEventsRpc,
+);
+
+export const WsMatesListRpc = Rpc.make(WS_METHODS.matesList, {
+  payload: MatesListInput,
+  success: MatesSnapshot,
+  error: WsRpcError,
+});
+export const WsMatesEnsureMainRpc = Rpc.make(WS_METHODS.matesEnsureMain, {
+  payload: MatesEnsureMainInput,
+  success: Mate,
+  error: WsRpcError,
+});
+export const WsMatesCreateRpc = Rpc.make(WS_METHODS.matesCreate, {
+  payload: MatesCreateInput,
+  success: Mate,
+  error: WsRpcError,
+});
+export const WsMatesUpdateRpc = Rpc.make(WS_METHODS.matesUpdate, {
+  payload: MatesUpdateInput,
+  success: Mate,
+  error: WsRpcError,
+});
+export const WsMatesRemoveRpc = Rpc.make(WS_METHODS.matesRemove, {
+  payload: MatesRemoveInput,
+  success: Schema.Void,
+  error: WsRpcError,
+});
+export const WsMatesUpdateSettingsRpc = Rpc.make(WS_METHODS.matesUpdateSettings, {
+  payload: MatesUpdateSettingsInput,
+  success: MateSettings,
+  error: WsRpcError,
+});
+export const WsMatesCardActionRpc = Rpc.make(WS_METHODS.matesCardAction, {
+  payload: MatesCardActionInput,
+  success: MatesCardActionResult,
+  error: WsRpcError,
+});
+export const WsMatesSuggestRpc = Rpc.make(WS_METHODS.matesSuggest, {
+  payload: MatesSuggestInput,
+  success: MatesSuggestResult,
+  error: WsRpcError,
+});
+export const WsMatesCancelDelegationRpc = Rpc.make(WS_METHODS.matesCancelDelegation, {
+  payload: MatesCancelDelegationInput,
+  success: MateDelegation,
+  error: WsRpcError,
+});
+export const WsMatesMergeProofRpc = Rpc.make(WS_METHODS.matesMergeProof, {
+  payload: MatesMergeProofInput,
+  success: MateMergeProof,
+  error: WsRpcError,
+});
+export const WsMatesMergeRpc = Rpc.make(WS_METHODS.matesMerge, {
+  payload: MatesMergeInput,
+  success: MatesMergeResult,
+  error: WsRpcError,
+});
+export const WsMatesUpdateBranchRpc = Rpc.make(WS_METHODS.matesUpdateBranch, {
+  payload: MatesUpdateBranchInput,
+  success: MateMergeProof,
+  error: WsRpcError,
+});
+export const WsMatesApplyLocalRpc = Rpc.make(WS_METHODS.matesApplyLocal, {
+  payload: MatesApplyLocalInput,
+  success: MatesApplyLocalResult,
+  error: WsRpcError,
+});
+export const WsMatesStopAllRpc = Rpc.make(WS_METHODS.matesStopAll, {
+  payload: MatesStopAllInput,
+  success: MatesStopAllResult,
+  error: WsRpcError,
+});
+export const WsMatesReactRpc = Rpc.make(WS_METHODS.matesReact, {
+  payload: MatesReactInput,
+  success: MateMessageReactions,
+  error: WsRpcError,
+});
+export const WsMatesMarkReadRpc = Rpc.make(WS_METHODS.matesMarkRead, {
+  payload: MatesMarkReadInput,
+  success: Mate,
+  error: WsRpcError,
+});
+export const WsMatesAddRuleRpc = Rpc.make(WS_METHODS.matesAddRule, {
+  payload: MatesAddRuleInput,
+  success: Mate,
+  error: WsRpcError,
+});
+export const WsMatesRemoveRuleRpc = Rpc.make(WS_METHODS.matesRemoveRule, {
+  payload: MatesRemoveRuleInput,
+  success: Mate,
+  error: WsRpcError,
+});
+export const WsSubscribeMatesEventsRpc = Rpc.make(WS_METHODS.subscribeMatesEvents, {
+  payload: MatesSubscribeInput,
+  success: MateStreamEvent,
+  error: WsRpcError,
+  stream: true,
+});
+
+export const WsMatesRpcGroup = RpcGroup.make(
+  WsMatesListRpc,
+  WsMatesEnsureMainRpc,
+  WsMatesCreateRpc,
+  WsMatesUpdateRpc,
+  WsMatesRemoveRpc,
+  WsMatesUpdateSettingsRpc,
+  WsMatesCardActionRpc,
+  WsMatesSuggestRpc,
+  WsMatesCancelDelegationRpc,
+  WsMatesMergeProofRpc,
+  WsMatesMergeRpc,
+  WsMatesUpdateBranchRpc,
+  WsMatesApplyLocalRpc,
+  WsMatesStopAllRpc,
+  WsMatesReactRpc,
+  WsMatesMarkReadRpc,
+  WsMatesAddRuleRpc,
+  WsMatesRemoveRuleRpc,
+  WsSubscribeMatesEventsRpc,
+);
+
+export const WsInboxRecapsListRpc = Rpc.make(WS_METHODS.inboxRecapsList, {
+  payload: ChatRecapsListInput,
+  success: ChatRecapsListResult,
+  error: WsRpcError,
+});
+export const WsInboxRecapsMarkReadRpc = Rpc.make(WS_METHODS.inboxRecapsMarkRead, {
+  payload: ChatRecapsMarkReadInput,
+  success: ChatRecapsMarkReadResult,
+  error: WsRpcError,
+});
+export const WsInboxRecapsMarkAllReadRpc = Rpc.make(WS_METHODS.inboxRecapsMarkAllRead, {
+  payload: ChatRecapsMarkAllReadInput,
+  success: ChatRecapsMarkReadResult,
+  error: WsRpcError,
+});
+export const WsSubscribeInboxRecapsEventsRpc = Rpc.make(WS_METHODS.subscribeInboxRecapsEvents, {
+  payload: ChatRecapsSubscribeInput,
+  success: ChatRecapStreamEvent,
+  error: WsRpcError,
+  stream: true,
+});
+
+export const WsInboxRecapsRpcGroup = RpcGroup.make(
+  WsInboxRecapsListRpc,
+  WsInboxRecapsMarkReadRpc,
+  WsInboxRecapsMarkAllReadRpc,
+  WsSubscribeInboxRecapsEventsRpc,
 );

@@ -477,7 +477,7 @@ extension NewChatViewModel: ChatComposing {
 enum ChatFirstMessage {
     /// Synara's limits on a turn (`PROVIDER_SEND_TURN_MAX_*`): what a message may carry, and the
     /// largest image read to be made small enough (`PROVIDER_SEND_TURN_MAX_IMAGE_IMPORT_BYTES`).
-    static let maxImages = 8
+    static let maxImages = 20
     static let maxImageBytes = 10 * 1024 * 1024
     static let maxImportBytes = 32 * 1024 * 1024
     /// The image types every chat agent takes; another image is sent as PNG when it can be read.

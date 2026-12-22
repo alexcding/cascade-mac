@@ -274,7 +274,13 @@ export function reportError(error: unknown): void {
   emit("error", { message: message.slice(0, 4000), ...(stack ? { stack: stack.slice(0, 8000) } : {}) });
 }
 
-window.addEventListener("error", (event) => reportError(event.error ?? event.message));
+window.addEventListener("error", (event) => {
+  // WebKit's notice that a size it watches changed while it was telling of one; it tells the rest
+  // in the next frame. A diagram drawn into a transcript row sets it off. The app shows what is
+  // reported here over the chat, and nothing went wrong.
+  if (!event.error && /^ResizeObserver loop/.test(event.message)) return;
+  reportError(event.error ?? event.message);
+});
 window.addEventListener("unhandledrejection", (event) => {
   // A request the app does not serve is expected; it is logged once where it is made.
   if (event.reason instanceof BridgeError && (event.reason.code === "unavailable" || event.reason.code === "cancelled")) return;

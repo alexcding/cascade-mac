@@ -1,8 +1,10 @@
-// FILE: TranscriptDividerRule.tsx
-// Purpose: The hairline on either side of a transcript boundary label (fork source,
-// provider handoff, usage-limit pause), so every boundary shares one rule.
-// Layer: Chat transcript UI
+import { cn } from "~/lib/utils";
 
-export function TranscriptDividerRule() {
-  return <span aria-hidden className="h-px min-w-0 flex-1 bg-[color:var(--color-border-light)]" />;
+export function TranscriptDividerRule({ className }: { readonly className?: string }) {
+  return (
+    <span
+      aria-hidden
+      className={cn("h-px min-w-0 flex-1 bg-[color:var(--color-border-light)]", className)}
+    />
+  );
 }

@@ -7,9 +7,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode, useEffect, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 
+import { ComposerImageBlobCoordinator } from "~/components/ComposerImageBlobCoordinator";
 import { AnchoredToastProvider, ToastProvider } from "~/components/ui/toast";
 import { useAppSettings } from "~/appSettings";
-import { useComposerDraftStore } from "~/composerDraftStore";
 import { useAppDensity } from "~/hooks/useAppDensity";
 import { useAppTypography } from "~/hooks/useAppTypography";
 import { useChatWidth } from "~/hooks/useChatWidth";
@@ -19,6 +19,7 @@ import { serverQueryKeys } from "~/lib/serverReactQuery";
 
 import { emit, latestPush, onPush, reportError, type ChatContext } from "./bridge";
 import { ChatController } from "./ChatController";
+import { reloadDrafts } from "./draftReload";
 import { currentServerConfig } from "./shims/web/nativeApi";
 import { installThreadStream } from "./threadStream";
 
@@ -44,7 +45,7 @@ let drawnThread: string | undefined;
 onPush<ChatContext | null>("context", (context) => {
   if (context?.threadId === drawnThread) return;
   drawnThread = context?.threadId;
-  if (context) void useComposerDraftStore.persist.rehydrate();
+  if (context) reloadDrafts();
 });
 
 function subscribeContext(listener: () => void) {
@@ -94,6 +95,9 @@ function Page() {
   return (
     <>
       <Appearance context={context} />
+      {/* As Synara's root: a draft's and a queued follow-up's images are kept in IndexedDB, and come
+          back from it on a new page. */}
+      {context.readOnly ? null : <ComposerImageBlobCoordinator />}
       <ChatController key={context.threadId} context={context} />
     </>
   );

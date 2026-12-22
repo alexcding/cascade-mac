@@ -1,9 +1,4 @@
-// FILE: betaFeatures.ts
-// Purpose: The single list of features that ship in Beta but not in Stable.
-// Layer: Shared contracts (consumed by desktop main, server, and web UI)
-
 import {
-  SYNARA_BETA_BUNDLE_ID,
   SYNARA_CANARY_BUNDLE_ID,
   SYNARA_CUA_BUNDLE_ID,
   SYNARA_DEVELOPMENT_BUNDLE_ID,
@@ -12,51 +7,33 @@ import {
   type SynaraDesktopFlavor,
 } from "@synara/shared/desktopIdentity";
 
-/**
- * Features that ship only in non-Stable builds. Keep a feature out of Stable
- * by adding its key here; promote it by deleting the entry. A provider's key
- * is its ProviderKind. "groups" is Groups (below).
- */
 export type BetaOnlyFeature = string;
 
-/** Hubs (Stable and Beta): the coordinator, its threads, the Hub panel and Library. */
 export const GROUPS_BETA_FEATURE = "groups";
 
-/** Inbox (Stable and Beta): the Inbox page and its `stats.getRecap` RPC. */
 export const INBOX_BETA_FEATURE = "inbox";
 
-/**
- * Account-saved Inbox history (Stable and Beta): automatic private recap upload
- * to the account and the saved-recap RPCs.
- */
 export const ACCOUNT_INBOX_BETA_FEATURE = "accountInbox";
 
-/**
- * Audio trail (Stable and Beta): the chat message trail moves with the Mac's
- * audio output and/or the microphone, read by the AppSnap helper's `--audio-level` mode.
- */
 export const AUDIO_TRAIL_BETA_FEATURE = "audio-trail";
 
-/** Auto-fix CI (Stable and Beta): the PR menu checkbox, RPCs, and check watcher. */
 export const PULL_REQUEST_AUTO_FIX_BETA_FEATURE = "pull-request-auto-fix";
 
-/**
- * Inline visuals (Stable and Beta): the `synara_show_visual` agent tool,
- * component-spec and sandboxed HTML transcript rows, and the document read.
- */
 export const INLINE_VISUALS_BETA_FEATURE = "inline-visuals";
 
-/**
- * Connectors (Stable and Beta): remote MCP servers the user signs in to from
- * Settings, proxied to supported provider sessions through the agent gateway.
- */
 export const MCP_CONNECTORS_BETA_FEATURE = "mcp-connectors";
 
-/**
- * Native editor (Stable and Beta): the Code OSS engine behind file, diff and
- * preview editing, its TypeScript language service and JavaScript debugger.
- */
 export const NATIVE_EDITOR_BETA_FEATURE = "native-editor";
+
+/** Not Beta-only: the server's own gate requires Synara Alto on every host but the Beta, Canary and Dev flavors. */
+export const MATES_BETA_FEATURE = "mates";
+
+/**
+ * Notch island (all builds, macOS): agent status at the MacBook notch (or a
+ * top-center pill on other displays), drawn by the AppSnap helper's
+ * `--island` mode. Desktop main is the gate; the island itself needs Synara Alto.
+ */
+export const NOTCH_ISLAND_BETA_FEATURE = "notch-island";
 
 /**
  * Canvas (Stable and Beta): the design canvas destination, its chat cards and side pane, the
@@ -68,13 +45,29 @@ export const DESIGN_CANVAS_BETA_FEATURE = "design-canvas";
 
 export const SSH_HOSTS_BETA_FEATURE = "ssh-hosts";
 
-export const BETA_ONLY_FEATURES: readonly BetaOnlyFeature[] = [SSH_HOSTS_BETA_FEATURE];
+/** Not Beta-only: the server requires Synara Alto on every host but the Beta, Canary and Dev flavors. */
+export const CHAT_RECAPS_BETA_FEATURE = "chat-recaps";
 
 /**
- * Whether a Beta-only feature is on for this host. Only the Stable
- * (production) desktop build turns them off: Beta, Remote, Cua, Canary, development
- * and non-desktop hosts (flavor "unknown") keep them.
+ * Quick chat (Stable and pre-release, macOS): the floating prompt window the
+ * `quickChat.toggle` global shortcut opens from any app, and the mini chat window it
+ * turns into. Not listed below and tied to no plan. The desktop main process is the
+ * gate: it is the only place a global shortcut can be registered or either window
+ * created (see `@synara/shared/quickChat`).
  */
+export const QUICK_CHAT_BETA_FEATURE = "quick-chat";
+
+/**
+ * Synara Infinity (all builds, with a Beta label): chat threads as panes on a zoomable canvas,
+ * grouped into desktops. Client-only in version 1 (no RPCs and no server state), so its web
+ * gate (INFINITY_ON) is the whole gate if it is ever listed below: the rail entry, the
+ * `/infinity` route and the "Open in Infinity" menu row go, and the persisted layout is left
+ * untouched (never read, never rewritten).
+ */
+export const INFINITY_BETA_FEATURE = "infinity";
+
+export const BETA_ONLY_FEATURES: readonly BetaOnlyFeature[] = [];
+
 export function isBetaFeatureEnabled(
   feature: BetaOnlyFeature,
   flavor: SynaraDesktopFlavor | "unknown",
@@ -82,7 +75,6 @@ export function isBetaFeatureEnabled(
   return !BETA_ONLY_FEATURES.includes(feature) || flavor !== "production";
 }
 
-/** Maps a desktop bundle id to its flavor; blank or unrecognized -> "unknown". */
 export function desktopFlavorFromBundleId(
   bundleId: string | undefined,
 ): SynaraDesktopFlavor | "unknown" {
@@ -97,19 +89,11 @@ export function desktopFlavorFromBundleId(
       return "cua";
     case SYNARA_REMOTE_BUNDLE_ID:
       return "remote";
-    case SYNARA_BETA_BUNDLE_ID:
-      return "beta";
     default:
       return "unknown";
   }
 }
 
-/**
- * Maps the web app's own URL scheme to the hosting desktop's flavor. A Stable
- * build serves `synara:` pages; a development build serves the same scheme, so
- * the caller passes whether this is a dev build. Anything else (http, missing
- * window) is "unknown".
- */
 export function desktopFlavorFromProtocol(
   protocol: string | undefined,
   isDevBuild: boolean,
@@ -117,8 +101,6 @@ export function desktopFlavorFromProtocol(
   switch (protocol) {
     case "synara-remote:":
       return "remote";
-    case "synara-beta:":
-      return "beta";
     case "synara-canary:":
       return "canary";
     case "synara-cua:":
@@ -130,5 +112,4 @@ export function desktopFlavorFromProtocol(
   }
 }
 
-/** Deferred features retain their data but have no active consumers. */
 export const HOST_SECRETS_SYNC_ENABLED = false;

@@ -7,14 +7,14 @@ menu, run unchanged behind Cascade's native bridge. The backend (`crates/cascade
 Synara's data: `OrchestrationThread`, `OrchestrationEvent`, `ClientOrchestrationCommand`. This
 page reaches it only through the app.
 
-**Pinned commit:** `bd36bdd5d0c3d212c1601f6b0bb02c38bd680219` (Synara 1.7.5) (see `vendor/synara/MANIFEST.json`).
+**Pinned commit:** `5f6ef87843675327a740eafb743483983a1e2671` (Synara 2.6.0) (see `vendor/synara/MANIFEST.json`).
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `vendor/synara/` | Synara's files, **verbatim**: `apps/web/src/…`, `packages/contracts/src/…`, `packages/shared/src/…`, `packages/profile-ui/src/…` (its logo and provider glyphs), the `package.json` of `shared` and `profile-ui` (their `exports` name the file a `@synara/<pkg>/<sub>` import is), `apps/web/src/index.css`, the Central icons the source names (`apps/web/public/central-icons-*`), `LICENSE`. Never edit them. |
-| `vendor/synara/MANIFEST.json` | The commit, the shims, the npm versions Synara's lockfile pins, and every vendored file's SHA-256. The build refuses an edited file. |
+| `vendor/synara/` | Synara's files, **verbatim**: `apps/web/src/…`, `packages/contracts/src/…`, `packages/shared/src/…`, `packages/profile-ui/src/…` (its logo and provider glyphs), the `package.json` of `shared` and `profile-ui` (their `exports` name the file a `@synara/<pkg>/<sub>` import is), `apps/web/src/index.css`, the Central icons the source names (`apps/web/public/central-icons-*`), its patches to the npm packages the source imports (`patches/`), `LICENSE`. Never edit them. |
+| `vendor/synara/MANIFEST.json` | The commit, the shims, the npm versions Synara's lockfile pins, the packages it patches, and every vendored file's SHA-256. The build refuses an edited file. |
 | `scripts/vendor-synara.mjs` | Copies the closure from a Synara checkout; `--check` verifies the tree byte for byte. |
 | `scripts/synara-paths.mjs` | Import resolution shared by the vendor script and the build. |
 | `src/shims/` | Replacements for Synara modules that reach its server, router or Electron. |
@@ -27,12 +27,13 @@ page reaches it only through the app.
 | `src/threadStream.ts` | Folds pushed snapshots and events into Synara's store. |
 | `src/relatedThreads.ts` | Reads the threads the subagent run cards and a subagent's intro need beside the one on screen (its subagents, or its parent and siblings) into Synara's store. |
 | `src/decode.ts` | Decodes pushes with Synara's schemas, as its WebSocket transport does. |
-| `src/storage.ts` | In-memory `localStorage` if the origin has none; otherwise the real one, with the composer drafts' key merged on write (`storageMerge.ts`). |
+| `src/storage.ts` | In-memory `localStorage` if the origin has none; otherwise the real one, with the composer drafts' key merged on write (`storageMerge.ts`) against what this page last loaded or wrote; `willReload` marks a load, since Synara also reads the key without loading it. |
+| `src/draftReload.ts` | Reads the drafts again for each chat the page is shown: writes what is pending first, and revokes the object URLs of the images the read replaces. |
 | `src/storageMerge.ts` | Merges a page's whole-state write onto what another page stored since. |
 | `src/editorDropPaths.ts` | Reads the paths a folder dragged from an editor's file tree carries (`codefiles`, file:// `text/uri-list`), as Synara's `composerDropPaths.ts` does under its desktop shell only. |
 | `src/styles.css` | Synara's `index.css` through Tailwind v4, then Cascade's overrides (system fonts, a transparent ground, the composer's 24px side gutters). |
 | `build.mjs` | esbuild + Tailwind into `macos/Resources/ChatPage`: both entries (`ChatPage.*`, `DevicePage.*`) in one build, sharing chunks. |
-| `test/` | DOM smoke test, the composer's layout (`layout`, laid out in headless Chrome when it is installed), subagent run cards and the composer's running-agents capsule (`subagents`), the queue's survival across pages (`queue-restore`, which loads fresh pages through `remount.mjs`), the storage merge, file attachment by path (`attach-paths`), inline visuals (`visuals`: a `visual.shown` activity drawn with Synara's components where its reply's fence places it, and its follow-up choice sent), what came by hand from Synara 0cf5ea460 (`ported`: the interface English with another language stored, a new `/goal` sent as a visible goal start, Stop on an idle thread blocked by a provider failure, a folder dragged from an editor's tree mentioned by path, an assistant's inline image drawn from its kept attachment), a stored alias sent as the CLI's own model (`model-alias`), what came by hand from Synara 1.7.5 (`ported-1.7.5`: Resume in an empty composer on an interrupted turn, by click and by Enter, and a background task's row with no Stop), and the fixture harness (`npm test`, `npm run dev:fixture`). |
+| `test/` | DOM smoke test, the composer's layout (`layout`, laid out in headless Chrome when it is installed), subagent run cards and the composer's running-agents capsule (`subagents`), the queue's survival across pages (`queue-restore`, which loads fresh pages through `remount.mjs`), the storage merge, file attachment by path (`attach-paths`), inline visuals (`visuals`: a `visual.shown` activity drawn with Synara's components where its reply's fence places it, and its follow-up choice sent), what came by hand from Synara 0cf5ea460 (`ported`: the interface English with another language stored, a new `/goal` sent as a visible goal start, Stop on an idle thread blocked by a provider failure, a folder dragged from an editor's tree mentioned by path, an assistant's inline image drawn from its kept attachment), a stored alias sent as the CLI's own model (`model-alias`), what came by hand from Synara 1.7.5 (`ported-1.7.5`: Resume in an empty composer on an interrupted turn, by click and by Enter, and a background task's row with no Stop), what came by hand from Synara 2.6.0 (`ported-2.6.0`: a question put away and brought back, a message that could not be sent put back whole, a follow-up queued before its turn has begun, a follow-up whose image cannot be saved, a chat left before its turn began, a message whose answer was lost), and the fixture harness (`harness.mjs`, with `indexeddb.mjs` for happy-dom, which has no IndexedDB) (`npm test`, `npm run dev:fixture`). |
 
 ## Commands
 
@@ -55,7 +56,10 @@ The build also refuses a file under `vendor/synara` that `MANIFEST.json` does no
    import closure of `src/` (following Synara's imports, stopping at shimmed modules and
    following the shims' own imports instead), copies it verbatim, and rewrites the manifest.
    It prints the npm packages the closure imports with the versions Synara's `bun.lock` pins;
-   bring `package.json` to them.
+   bring `package.json` to them. Compare its root `package.json`'s `overrides` too: ours keep the
+   Markdown plugins on the page's KaTeX as Synara's do, since KaTeX's class names change between
+   versions (the build refuses to bundle two). npm keeps a nested copy its lockfile already holds:
+   drop those entries from `package-lock.json` before `npm install`.
 3. `npm run typecheck && npm test`. A shim whose original changed its exports fails here; diff
    the original between the two commits and port the change into the shim.
 
@@ -87,12 +91,16 @@ replaces an npm package.
 | `web/lib/icons.tsx` | Synara draws a fork with its branch glyph, which in Cascade is the session's branch. `GitForkIcon` is Cascade's own fork mark; same exports otherwise. |
 | `web/components/chat/ChatEmptyStateHero.tsx` | A blank chat is headed by Synara's logo, which in Cascade stands for nothing. The words stay without it; same exports. |
 | `web/components/chat/ComposerModelPicker.logic.ts` | The model picker takes ⌘1…⌘9 for its rows while open and labels them so; in Cascade those chords are the sidebar's. No row answers a chord and none is labelled with one; same exports otherwise. |
+| `web/lib/composerImageBlobStore.ts` | Synara's file with one change: an image read back from IndexedDB is copied into memory. In WebKit such a blob is read from its record, and clearing a sent or queued draft deletes the record while its images are still to be uploaded. |
 | `web/components/chat/InlineVisualFrame.tsx` | Synara's file with two changes, for an HTML visual (below, "Inline visuals"). Synara runs agent HTML only under its desktop shell (`isElectron`), whose main process stops a frame navigating itself; here the app's navigation delegate does that, so the frame is always drawn. And Synara writes the document into its frame as `srcdoc`; WebKit gives a srcdoc frame (as a `data:` or `blob:` one) the page's own content security policy, whose `script-src 'self'` stops every inline script of the visual, so the frame loads the same document (built by Synara's `buildInlineVisualDocument`, its policy first) from `cascade-chat://visual/<id>.html`, handed to the app in a `visualDocument` event. Same export. |
 | `web/wsNativeApi.ts` | Since 1.7.5 `lib/serverReactQuery.ts` reads the config and settings a WebSocket welcome carried before asking `server.getConfig` / `server.getSettings`. With no socket Synara's own functions answer null, and so does the shim, so the queries ask the bridge as before. Only the four functions the page imports: the original pulls the whole WebSocket transport into the bundle. |
 | `web/components/device/useDeviceVideoStream.ts` | Synara's file, one change. Turning the stream off (the Simulator tab hidden) clears the frame size it knows, and it set the size again only when a frame's size differed from the canvas's; the canvas stays mounted at its old size, so on return the size stayed unknown and `DevicePanel` dropped every touch while the picture played. The size is also set when this stream does not know it yet. Synara's `main` still has the bug; drop the shim once it is fixed there. Same exports. |
 | `web/components/canvas/CanvasTurnCard.tsx` | Synara draws a card under a turn that touched one of its design canvases. Cascade has no canvases, so no turn carries one; the card draws nothing, and the canvas editor and its PDF export (`pdf-lib`) stay out of the bundle. Same export. |
 | `web/components/settings/accounts/ProviderSignInDialog.tsx` | Synara signs an account in by running the CLI's login in a terminal drawn in this dialog (xterm). The page has no terminal and the app serves no sign-in; a CLI signs in from Cascade's own terminal. The dialog closes as it opens, and xterm stays out of the bundle. Same export. |
-| `contracts/model.ts` | Synara's file with the Claude models of its newer catalogue (`31a25104d`, `030ff848b`): Fable 5.2, Opus 5.6, Sonnet 5.6, Sonnet 5.5 and Haiku 5.5 with their traits, the bare aliases at what Claude Code resolves them to, and `opus` as Claude's default. Not taken: the 400k auto-compact window (`152980480`), which the engine does not set. Cascade's own: Opus 4.5 is not listed and Opus 4.7 and 4.6 have no fast mode, since Claude Code offers neither (Synara still does). Once the pin reaches `030ff848b` only those two are left to keep. Same exports. |
+| `web/components/canvas/canvasPane.tsx` | `openChatCanvasPane`, with which Synara's `/design` opens the chat's canvas in its right dock. No canvases and no dock here, and the command is not offered: it opens nothing. |
+| `web/components/artifacts/ArtifactTurnCard.tsx` | Synara draws a card for an artifact or website an agent published to its account service. Cascade has no such service, so no activity carries one; the card draws nothing, and Synara's account, billing and host clients stay out of the bundle. Same export. |
+| `web/components/mates/MatesNoticeRow.tsx`, `web/components/mates/matesNav.ts` | The transcript rows of Synara's mates (its long-lived assistants with a hub of their own), and the way to a mate's page from a mention of it. Cascade has none: the rows draw nothing and the navigation goes nowhere. Same exports. |
+| `contracts/model.ts` | Synara's file with three changes. Opus 4.5 is not listed, and Opus 4.7 and 4.6 have no fast mode, since Claude Code offers neither (Synara still does); and Claude's 400k auto-compact window is not offered, since the engine does not set it. Same exports. |
 | `npm/@tanstack/react-router` | No router: one thread per page. `useParams` answers the page's thread (toasts scope by it), `useSearch` answers no search, the history goes nowhere (a push to `/settings` is told to the app as `openSettings`). |
 
 `tsconfig.json` resolves `~/…` to `src/shims/web/…` first, then the vendored tree (and
@@ -100,7 +108,7 @@ replaces an npm package.
 does, so a shimmed module type-checks against its shim (a shimmed original is not vendored).
 
 **Interface language.** Synara's strings go through its i18n (`~/i18n`, i18next and react-i18next)
-and its catalogue keys. Since 1.7.5 Synara ships only its English catalogue, so the page draws
+and its catalogue keys. Synara ships only its English catalogue, so the page draws
 English with no shim. `main.tsx` does not call Synara's `initializeI18n`: it would only set the
 document's `lang` to `en` (and set it again on every app-settings write), where the page keeps the
 app's `locale` from the context. Dates and times format with Synara's format locale, which is the interface language
@@ -108,7 +116,9 @@ app's `locale` from the context. Dates and times format with Synara's format loc
 
 Build-level adaptations (no file changed): `import.meta.env.*` is defined (production, no
 WebSocket URL); `new URL("./x.worker.ts", import.meta.url)` is emitted as `x.worker.js` beside
-the page, as Vite does; KaTeX's fonts are `data:` URLs; the theme's font stacks are system fonts
+the page, as Vite does; KaTeX's fonts are `data:` URLs; an npm package Synara patches (`patchedDependencies`: LegendList
+and `@pierre/diffs`) is bundled from a patched copy under `.build/`, `node_modules` left as npm
+installed it, and the build stops if a patch does not fit the installed version; the theme's font stacks are system fonts
 (SF Pro, SF Mono) instead of Inter/Geist/JetBrains Mono from Google Fonts.
 
 Everything else Synara does when its desktop bridge is absent (audio levels, diagnostics, the
@@ -238,14 +248,23 @@ branch).
 takes the other) the message is held in the page's queue (`composerDraftStore`, drawn by
 `ComposerQueuedHeader` above the composer, with Steer, Edit and Delete) and sent with
 `dispatchMode: "queue"` when the turn ends (`useChatQueuedTurns`); "steer" sends it at once.
-The queue and the drafts are kept per thread in localStorage, and every chat page shares one
+A follow-up written after a send and before its turn has begun is queued too, as Synara 2.6.0 does.
+The queue and the drafts are kept per thread in localStorage, their images as blobs in IndexedDB
+that the stored draft names (`composerImageBlobStore`; Synara's `ComposerImageBlobCoordinator`,
+mounted in `main.tsx`, brings them back on a new page and deletes what nothing names after an hour).
+A follow-up whose images cannot be saved stays in the composer. Every chat page shares one
 persistent WebKit data store (`ChatPageHost.dataStore`), so they outlive the page: the page made
 when a chat comes back finds its queue and, the thread's turn being over, sends it. Synara holds
 its queue while the session is "disconnected" (its server reconnects one); here a stopped session
 is a CLI that a send starts again, so the controller drains to it as to an idle one. Two pages
 open at once share that localStorage; `storage.ts` merges each page's write of the drafts onto
 the other's, so neither drops the other's threads. The app has the page write what it debounces
-(`nativeChat.flush`) before it closes it.
+(`nativeChat.flush`) before it closes it, and before a chat leaves the page; the page also writes
+what it still holds before it reads the drafts again for the next chat, and lets go of the images
+that reading replaces (`draftReload.ts`).
+Synara drains the queues of chats off screen too (`QueuedComposerDrainCoordinator`); the page hears
+only the thread on screen, so it does not, and a chat left before its send became a turn is not
+handed to that drain (`ChatController.tsx`): its queue goes on once the chat is back.
 
 Cmd-F (Synara's `chat.find` binding) opens Synara's find bar over the transcript
 (`ChatThreadFindHost`), and the transcript draws Synara's message trail along its edge.
@@ -325,8 +344,9 @@ Synara's `onLoad` takes as a navigation and stops the visual.
 
 Synara patches LegendList 3.3.3 (`patches/@legendapp%2Flist@3.3.3.patch`) so that putting rows back
 in order moves their containers with `Element.moveBefore`, which keeps an HTML visual's frame
-loaded. WebKit has no `moveBefore` (checked in a WKWebView on macOS 27), where the patch falls back
-to `insertBefore`, today's behaviour; so it is not applied. A frame the list re-inserts gets a new
+loaded. The build applies the patch (2.6.0's transcript needs the rest of it: a height estimate per
+row, the row being read kept in place, a transcript shown without a 100 ms wait), but WebKit has no
+`moveBefore` (checked in a WKWebView on macOS 27), where it falls back to `insertBefore`. A frame the list re-inserts gets a new
 browsing context and loads its document again from the app, a fresh first load to Synara's
 `onLoad`, and the visual's own state (a value typed into it) starts over.
 
@@ -339,16 +359,22 @@ export commands, automations, computer control, voice, pinned messages and notes
 the workflow run capsule, MCP connector mentions, plan follow-ups from the plan card, the
 Claude-switch tip, and the composer status row's width-adaptive tiers (it always plans for full
 width). The transcript's assistant-selection action (select text to quote it in the composer) is
-not wired, nor is Stop on a background command's row: Synara 1.7.5 lists those tasks in its
+not wired, nor is Stop on a background command's row: Synara lists those tasks in its
 Environment panel and hands the transcript's rows a Stop (`BackgroundTaskStopContext`) only in
 chats without one, but it sends `thread.task.stop`, which the engine answers with "Provider task
-stop failed" (no adapter carries it out), so the page provides none. Synara 1.7.5's composer
+stop failed" (no adapter carries it out), so the page provides none. Synara's composer
 predictions (ghost text), usage-limit capsules and card, delegated-threads capsule, design canvas
 and new-chat computer picker read services the app does not have, and are not reached.
 
+From Synara 2.6.0's ChatView, not carried over: the "failed tail turn" notice (it finds the message
+by `latestTurn.pendingMessageId`, which the engine never sends; it binds the message to its turn),
+`claimFocusAtEnd` (the page takes no focus when a chat opens), `settlePendingComposerTurn`, the
+`/design` command, and what belongs to services the app does not have: Mates, hubs, canvases,
+artifacts, voice, automations and prewarming a session.
+
 The composer is ChatView's for a started thread: a single pill row (+ / text / send) while the
 draft is one plain line (`useComposerSingleRow`; a pending question keeps the row and measures its
-typed answer), the block otherwise, in Synara 1.7.5's grey tray (`data-composer-tray`), which also
+typed answer), the block otherwise, in Synara's grey tray (`data-composer-tray`), which also
 holds the status row under the input: permissions, model, effort and the context ring. Above it, the capsule row
 (`ComposerCapsuleRow`) and Synara's queue, which a Stop pauses (`holdQueuedComposerTurnsForStop`)
 until Resume or a message sent by hand. A failed turn offers Synara's "Continue" and "Change

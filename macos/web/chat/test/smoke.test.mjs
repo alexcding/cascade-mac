@@ -288,7 +288,7 @@ test("a turn's changes open its diff in the page, read with orchestration.getTur
   page.answerWith("orchestration.getFullThreadDiff", (params) => ({ ...params, fromTurnCount: 0, diff: patch }));
   try {
     const opened = events("openTurnDiff").length;
-    // The Review button of the card that lists twice.txt (turn 2), not probe.txt (turn 1).
+    // The View changes button of the card that lists twice.txt (turn 2), not probe.txt (turn 1).
     const cardFile = (button) => {
       for (let element = button.parentElement; element; element = element.parentElement) {
         const content = element.textContent ?? "";
@@ -297,8 +297,8 @@ test("a turn's changes open its diff in the page, read with orchestration.getTur
       return null;
     };
     const review = await waitFor(
-      () => buttonWithText(/^Review/).find((button) => cardFile(button) === "twice.txt"),
-      "the turn's Review button",
+      () => buttonWithText(/^View changes/).find((button) => cardFile(button) === "twice.txt"),
+      "the turn's View changes button",
     );
     review.click();
     const panel = await waitFor(() => document.querySelector("[data-turn-diff-panel]"), "the diff panel");

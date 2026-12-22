@@ -330,8 +330,9 @@ pub enum OrchestrationMessageSource {
 
 /// Synara `PROVIDER_SEND_TURN_MAX_INPUT_CHARS` (orchestration.ts:560)
 pub const PROVIDER_SEND_TURN_MAX_INPUT_CHARS: usize = 120_000;
-/// Synara `PROVIDER_SEND_TURN_MAX_ATTACHMENTS` (orchestration.ts:561)
-pub const PROVIDER_SEND_TURN_MAX_ATTACHMENTS: usize = 8;
+/// Synara `PROVIDER_SEND_TURN_MAX_ATTACHMENTS` (orchestration.ts:551 in 2.6.0, which raised it from
+/// 8). The page holds a message to it.
+pub const PROVIDER_SEND_TURN_MAX_ATTACHMENTS: usize = 20;
 /// Synara `PROVIDER_SEND_TURN_MAX_IMAGE_BYTES` (orchestration.ts:562)
 pub const PROVIDER_SEND_TURN_MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
 /// Synara `PROVIDER_SEND_TURN_MAX_IMAGE_IMPORT_BYTES` (orchestration.ts:565)

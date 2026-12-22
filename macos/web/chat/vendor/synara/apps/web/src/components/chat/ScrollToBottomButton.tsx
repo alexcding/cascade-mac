@@ -1,0 +1,45 @@
+import type { CSSProperties } from "react";
+
+import { useTranslation } from "~/i18n";
+import { DISCLOSURE_CONTENT_MOTION_CLASS } from "~/lib/disclosureMotion";
+import { ArrowDownIcon } from "~/lib/icons";
+import { cn } from "~/lib/utils";
+
+export function ScrollToBottomButton({
+  visible,
+  onClick,
+  frameStyle,
+}: {
+  readonly visible: boolean;
+  readonly onClick: () => void;
+  readonly frameStyle?: CSSProperties | undefined;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div
+      className={cn(
+        "pointer-events-none absolute inset-x-0 bottom-6 z-30 flex justify-center py-1",
+        DISCLOSURE_CONTENT_MOTION_CLASS,
+        visible ? "translate-y-0 opacity-100" : "-translate-y-1 opacity-0",
+      )}
+      style={frameStyle}
+    >
+      <button
+        type="button"
+        onClick={onClick}
+        data-scroll-anchor-ignore
+        aria-label={t("common:terminal_scrollToBottom")}
+        aria-hidden={!visible}
+        tabIndex={visible ? 0 : -1}
+        className={cn(
+          "flex size-8 items-center justify-center rounded-full border border-[color:var(--color-border)] bg-[var(--color-background-elevated-primary-opaque)] text-[var(--color-text-foreground)] backdrop-blur-md hover:cursor-pointer",
+          // The hover tint is layered over the opaque fill: the shared hover is a thin ink wash that would let the transcript show through.
+          "hover:bg-[image:linear-gradient(var(--color-background-elevated-secondary),var(--color-background-elevated-secondary))]",
+          visible ? "pointer-events-auto" : "pointer-events-none",
+        )}
+      >
+        <ArrowDownIcon className="size-3.5" />
+      </button>
+    </div>
+  );
+}

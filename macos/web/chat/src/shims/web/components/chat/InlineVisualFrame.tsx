@@ -1,21 +1,14 @@
 // Shim of apps/web/src/components/chat/InlineVisualFrame.tsx: Synara's file, two changes.
 //
 // 1. Synara runs agent HTML only where its desktop shell blocks a frame navigating itself
-//    (`isElectron`, the main process's subframeNavigationGuard). Here the app's navigation
+//    (`isDesktopPresentation`, the main process's subframeNavigationGuard). Here the app's navigation
 //    delegate does the same (ChatPageHost: a subframe loads only its own visual document), so the
-//    frame is always drawn; `isElectron` is false in Cascade and is not consulted.
+//    frame is always drawn; `isDesktopPresentation` is false in Cascade and is not consulted.
 // 2. Synara writes the document into the frame as `srcdoc`. WebKit gives a srcdoc frame the
 //    page's own content security policy (script-src 'self'), under which no inline script of the
 //    visual runs, so the frame loads the same document from a URL of the app's scheme instead
 //    (`visualDocumentURL`, served by ChatPageAssets), where only the document's own policy applies.
 //    The frame stays sandboxed without allow-same-origin: its origin is opaque, as with srcdoc.
-//
-// FILE: InlineVisualFrame.tsx
-// Purpose: One agent-published inline visual in the transcript: fetches its document, runs it
-//          in a sandboxed srcdoc frame, and bridges size, theme, and scroll intent.
-// Layer: Chat transcript row content
-// Exports: InlineVisualFrame
-
 import type { InlineVisualActivityPayload, ThreadId } from "@synara/contracts";
 import {
   buildInlineVisualDocument,
@@ -34,18 +27,11 @@ import { inlineVisualQueryOptions } from "~/lib/providerReactQuery";
 import { cn } from "~/lib/utils";
 
 import { visualDocumentURL } from "../../../../bridge";
-
 import { Button } from "~/components/ui/button";
 import { CopyTextButton } from "~/components/ui/copyTextButton";
 import { IconButton } from "~/components/ui/icon-button";
+import { useTranslation } from "~/i18n";
 
-/**
- * An inline visual. The box holds the agent's expected height while the
- * document loads, then fits the height the page reports, so the transcript
- * grows once rather than jumping. Growth only re-measures the list row; it is
- * never a follow signal. A reader who scrolls over the frame still detaches
- * follow through `onScrollIntent`, since those gestures never reach the host.
- */
 export function InlineVisualFrame(props: {
   readonly threadId: ThreadId;
   readonly visual: InlineVisualActivityPayload;
@@ -64,11 +50,12 @@ function DesktopInlineVisualFrame({
   readonly visual: InlineVisualActivityPayload;
   readonly onScrollIntent?: ((upward: boolean) => void) | undefined;
 }) {
+  const { t } = useTranslation();
+
   const theme = useInlineVisualTheme();
   const visualDocument = useQuery(
     inlineVisualQueryOptions({ threadId, visualId: visual.visualId }),
   );
-  // Reload mounts a fresh frame (and clears a stopped one) without refetching.
   const [generation, setGeneration] = useState(0);
   const [stopped, setStopped] = useState(false);
   const reload = () => {
@@ -77,8 +64,6 @@ function DesktopInlineVisualFrame({
   };
   const html = visualDocument.data;
 
-  // No caption row: the page is part of the reply and lines up with its text.
-  // The title names the figure and frame for assistive technology instead.
   return (
     <figure className="group/inline-visual relative m-0 min-w-0" aria-label={visual.title}>
       {html !== undefined && !stopped ? (
@@ -98,8 +83,12 @@ function DesktopInlineVisualFrame({
               "absolute end-1 top-1 flex items-center gap-0.5 rounded-md border border-border bg-popover/90 p-0.5 opacity-0 shadow-xs backdrop-blur-sm focus-within:opacity-100 group-hover/inline-visual:opacity-100 pointer-coarse:opacity-100",
             )}
           >
-            <CopyTextButton text={html} label="source" className="text-ui-xs" />
-            <IconButton label="Reload visual" tooltip="Reload" onClick={reload}>
+            <CopyTextButton text={html} label={t("chat:source")} className="text-ui-xs" />
+            <IconButton
+              label={t("chat:reloadVisual")}
+              tooltip={t("computer:panel_reload")}
+              onClick={reload}
+            >
               <RotateCcwIcon className="size-3.5" />
             </IconButton>
           </div>
@@ -107,14 +96,14 @@ function DesktopInlineVisualFrame({
       ) : stopped ? (
         <InlineVisualNotice
           title={visual.title}
-          message="This visual stopped because it could not stay isolated."
+          message={t("chat:thisVisualStoppedBecauseItCouldNotStayIsolated")}
           action="Reload"
           onAction={reload}
         />
       ) : visualDocument.isError ? (
         <InlineVisualNotice
           title={visual.title}
-          message="Visual unavailable."
+          message={t("chat:visualUnavailable")}
           {...(isRetryable(visualDocument.error)
             ? { action: "Retry", onAction: () => void visualDocument.refetch() }
             : {})}
@@ -125,7 +114,7 @@ function DesktopInlineVisualFrame({
           style={{ height: clampInlineVisualHeight(visual.height) }}
           role="status"
         >
-          Loading visual…
+          {t("chat:loadingVisual")}
         </div>
       )}
     </figure>
@@ -176,9 +165,7 @@ function InlineVisualDocument({
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [contentHeight, setContentHeight] = useState<number | null>(null);
   const [loaded, setLoaded] = useState(false);
-  // Built once per mount with the theme of that moment; later theme changes
-  // arrive as messages, since a new srcdoc would reload the page and lose its
-  // state. The parent keys this component by visual id and reload count.
+  // Built once per mount with that moment's theme; later changes arrive as messages, since a new srcdoc would reload the page and lose state.
   const [src] = useState(() => visualDocumentURL(buildInlineVisualDocument(html, theme)));
   const callbacks = useRef({ onStopped, onScrollIntent });
   const loads = useRef(0);
@@ -198,8 +185,7 @@ function InlineVisualDocument({
     let pendingHeight: number | undefined;
     const onMessage = (event: MessageEvent) => {
       const frame = frameRef.current;
-      // Only the frame's own window; the page's origin is opaque, so this is
-      // the only way to tell its messages from anyone else's.
+      // Only the frame's own window: the page origin is opaque, so this is the only way to tell its messages from anyone else's.
       if (frame === null || event.source === null || event.source !== frame.contentWindow) {
         return;
       }
@@ -207,7 +193,6 @@ function InlineVisualDocument({
       if (message === undefined) return;
       if (message.type === "size") {
         pendingHeight = clampInlineVisualHeight(message.height);
-        // Bound expensive transcript remeasurement to ten updates per second.
         if (heightTimer === undefined) {
           heightTimer = setTimeout(() => {
             heightTimer = undefined;
@@ -219,7 +204,6 @@ function InlineVisualDocument({
       } else if (message.type === "scroll-intent") {
         callbacks.current.onScrollIntent?.(message.upward);
       }
-      // Untrusted HTML cannot open host URLs, even during user activation.
     };
     window.addEventListener("message", onMessage);
     return () => {
@@ -229,11 +213,7 @@ function InlineVisualDocument({
   }, []);
 
   const onLoad = () => {
-    // srcdoc loads exactly once per browsing context. A second load in the same
-    // context means the page navigated its own frame (desktop blocks that; a
-    // browser cannot), so stop showing it. A frame re-inserted into the
-    // document, where the list cannot move it intact, gets a new context and
-    // its own srcdoc again: that is a fresh first load, not a navigation.
+    // srcdoc loads once per browsing context; a second load there means the page navigated its own frame (desktop blocks it), so stop showing it.
     const frameWindow = frameRef.current?.contentWindow ?? null;
     if (frameWindow !== loadedWindow.current) {
       loadedWindow.current = frameWindow;
@@ -245,7 +225,6 @@ function InlineVisualDocument({
       return;
     }
     setLoaded(true);
-    // Covers a theme change that landed while the page was parsing.
     frameRef.current?.contentWindow?.postMessage(inlineVisualThemeMessage(theme), "*");
   };
   const height = contentHeight ?? clampInlineVisualHeight(reservedHeight);
@@ -255,15 +234,12 @@ function InlineVisualDocument({
       ref={frameRef}
       src={src}
       title={title}
-      // Never allow-same-origin: the opaque origin keeps the page away from the
-      // app's storage, cookies, and DOM. No popups, modals, downloads, or top
-      // navigation; forms only so submit handlers run (CSP blocks submission).
+      // Never allow-same-origin: the opaque origin keeps the page from app storage, cookies and DOM; forms only so submits run (CSP blocks them).
       sandbox="allow-scripts allow-forms"
       referrerPolicy="no-referrer"
       onLoad={onLoad}
       className="block w-full border-0 bg-transparent"
-      // A frame whose color scheme differs from its document's paints an
-      // opaque canvas, so the blank document would flash until the page is in.
+      // A frame whose color scheme differs from its document's paints an opaque canvas, so the blank document would flash until the page is in.
       style={{ height, colorScheme }}
       data-inline-visual-frame=""
     />

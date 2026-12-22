@@ -1,10 +1,5 @@
-// FILE: toolCallDetails.ts
-// Purpose: Extract bounded command/edit details from provider tool lifecycle payloads.
-// Layer: Web transcript data utility
-// Exports: deriveWorkLogToolDetails, mergeWorkLogToolDetails, deriveToolFailureSummary
-// Depends on: provider runtime item metadata already truncated by server ingestion
-
 import type { ToolLifecycleItemType } from "@synara/contracts";
+import { codexFileChangeDiff } from "./codexFileChangeDiff";
 import { stripTrailingToolExitCode as stripTrailingExitCode } from "@synara/shared/toolOutputSummary";
 
 type WorkLogRequestKind = "command" | "file-read" | "file-change" | "permissions" | "tool";
@@ -29,6 +24,7 @@ export interface WorkLogToolDetails {
   command?: string;
   output?: WorkLogToolOutputDetails;
   diff?: string;
+  diffUnavailable?: boolean;
   content?: string;
   edits?: ReadonlyArray<WorkLogToolEditDetails>;
   files?: ReadonlyArray<string>;
@@ -125,7 +121,6 @@ function commandEqualsDetail(command: string | undefined, detail: string | undef
   return command.trim() === stripTrailingExitCode(detail).output;
 }
 
-// Collects command output without stringifying the full payload; ingestion already bounds each field.
 function extractToolOutputDetails(input: {
   payload: Record<string, unknown> | null;
   detail?: string | undefined;
@@ -161,6 +156,7 @@ function extractToolOutputDetails(input: {
       rawOutput?.output,
       rawOutput?.content,
       data?.output,
+      item?.aggregatedOutput,
       itemResult?.output,
       itemResult?.content,
       result?.output,
@@ -183,6 +179,7 @@ function extractToolOutputDetails(input: {
     rawOutput?.exitCode,
     rawOutput?.code,
     data?.exitCode,
+    item?.exitCode,
     itemResult?.exitCode,
     result?.exitCode,
     outputExitCode(input.detail),
@@ -227,7 +224,12 @@ function extractUnifiedDiff(payload: Record<string, unknown> | null): string | u
     itemResult?.unifiedDiff,
     itemResult?.diff,
     itemResult?.patch,
+    codexFileChangeDiff(item?.changes),
   );
+}
+
+function extractDiffUnavailable(payload: Record<string, unknown> | null): boolean {
+  return asRecord(payload?.data)?.diffUnavailable === true;
 }
 
 function extractWriteContent(payload: Record<string, unknown> | null): string | undefined {
@@ -370,6 +372,7 @@ export function deriveWorkLogToolDetails(
     return undefined;
   }
   const diff = extractUnifiedDiff(input.payload);
+  const diffUnavailable = !diff && extractDiffUnavailable(input.payload);
   const content = extractWriteContent(input.payload);
   const edits = extractEditEntries(input.payload);
   const output = extractToolOutputDetails({
@@ -377,13 +380,14 @@ export function deriveWorkLogToolDetails(
     command: undefined,
   });
   const files = input.changedFiles?.length ? input.changedFiles : undefined;
-  if (!diff && !content && edits.length === 0 && !output) {
+  if (!diff && !diffUnavailable && !content && edits.length === 0 && !output) {
     return undefined;
   }
   return {
     kind: "file-change",
     title: detailsTitle(input),
     ...(diff ? { diff } : {}),
+    ...(diffUnavailable ? { diffUnavailable } : {}),
     ...(content ? { content } : {}),
     ...(edits.length > 0 ? { edits } : {}),
     ...(files ? { files } : {}),
@@ -425,12 +429,16 @@ export function mergeWorkLogToolDetails(
   if (left.kind !== right.kind) return right;
   const output = mergeOutputs(left.output, right.output);
   const files = mergeStringArrays(left.files, right.files);
+  const diff = right.diffUnavailable ? undefined : (right.diff ?? left.diff);
+  const diffUnavailable =
+    !diff && (right.diffUnavailable === true || left.diffUnavailable === true);
   return {
     kind: right.kind,
     title: right.title || left.title,
     ...((right.command ?? left.command) ? { command: right.command ?? left.command } : {}),
     ...(output ? { output } : {}),
-    ...((right.diff ?? left.diff) ? { diff: right.diff ?? left.diff } : {}),
+    ...(diff ? { diff } : {}),
+    ...(diffUnavailable ? { diffUnavailable } : {}),
     ...((right.content ?? left.content) ? { content: right.content ?? left.content } : {}),
     ...((right.edits ?? left.edits) ? { edits: right.edits ?? left.edits } : {}),
     ...(files ? { files } : {}),
@@ -439,7 +447,6 @@ export function mergeWorkLogToolDetails(
 
 export interface ToolFailureSummary {
   exitCode: number | null;
-  // First line that explains the failure, stderr first.
   excerpt: string | null;
 }
 
@@ -458,9 +465,7 @@ function firstExplanatoryLine(value: string | undefined): string | null {
   return null;
 }
 
-// The exit code and one-line reason a failed tool row shows under its command.
-// Claude prefixes failed Bash output with "Exit code N" instead of reporting a
-// structured code, so that line supplies the code and is never the excerpt.
+// Claude prefixes failed Bash output with "Exit code N" instead of a structured code, so that line supplies the code, never the excerpt.
 export function deriveToolFailureSummary(
   details: WorkLogToolDetails | undefined,
 ): ToolFailureSummary {

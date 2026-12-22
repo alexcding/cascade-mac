@@ -1,7 +1,4 @@
 import { executionStorage } from "./lib/hosts/executionStorage";
-// FILE: composerDraftAttachments.ts
-// Purpose: Owns composer attachment identity, blob lifetime, persistence verification, and hydration.
-// Exports: Attachment transitions used by persistence and action construction.
 
 import { type ThreadId } from "@synara/contracts";
 import * as Schema from "effect/Schema";
@@ -10,7 +7,7 @@ import {
   COMPOSER_DRAFT_STORAGE_KEY,
   COMPOSER_DRAFT_STORAGE_VERSION,
   PersistedComposerImageAttachment,
-  shouldRemoveDraft,
+  withThreadDraft,
   type ComposerAttachmentPersistenceResult,
   type ComposerDraftStoreState,
   type ComposerFileAttachment,
@@ -19,53 +16,21 @@ import {
   type ComposerThreadDraftState,
   type QueuedComposerTurn,
 } from "./composerDraftDomain";
-import { deleteComposerImageBlob } from "./lib/composerImageBlobStore";
+import { deleteComposerImageBlob, persistComposerImageBlob } from "./lib/composerImageBlobStore";
 import {
   normalizeComposerImageSource,
   toPersistedComposerImageSource,
 } from "./lib/composerImageSource";
 
 const composerAttachmentPersistenceQueueByThreadId = new Map<string, Promise<void>>();
-// Tracks the newest in-flight sync per (slot, thread) so a superseded verification knows not to
-// commit. Entries are retired by `syncPersistedAttachmentsForSlot` once the newest sync settles.
-const composerAttachmentSyncGenerationByKey = new Map<string, number>();
+const composerAttachmentSyncGenerationByKey = new Map<string, symbol>();
 
-/** Test-only leak probe: number of (slot, thread) sync generations still tracked. */
 export function pendingComposerAttachmentSyncGenerationCount(): number {
   return composerAttachmentSyncGenerationByKey.size;
 }
 
-function enqueueComposerAttachmentPersistence<Result>(
-  threadId: ThreadId,
-  operation: () => Promise<Result> | Result,
-): Promise<Result> {
-  const previous = composerAttachmentPersistenceQueueByThreadId.get(threadId);
-  let result: Promise<Result>;
-  if (previous) {
-    result = previous.then(operation, operation);
-  } else {
-    try {
-      result = Promise.resolve(operation());
-    } catch (error) {
-      return Promise.reject(error);
-    }
-  }
-  const settled = result.then(
-    () => undefined,
-    () => undefined,
-  );
-  composerAttachmentPersistenceQueueByThreadId.set(threadId, settled);
-  void settled.then(() => {
-    if (composerAttachmentPersistenceQueueByThreadId.get(threadId) === settled) {
-      composerAttachmentPersistenceQueueByThreadId.delete(threadId);
-    }
-  });
-  return result;
-}
-
 function composerImageDedupKey(image: ComposerImageAttachment): string {
-  // Keep this independent from File.lastModified so dedupe is stable for hydrated
-  // images reconstructed from localStorage (which get a fresh lastModified value).
+  // Independent of File.lastModified so dedupe stays stable for images rehydrated from localStorage with a fresh lastModified.
   return `${image.mimeType}\u0000${image.sizeBytes}\u0000${image.name}`;
 }
 
@@ -169,8 +134,35 @@ export function isComposerImageBlobReferenced(
     ) {
       return true;
     }
+    for (const queuedTurn of draft.queuedTurns) {
+      if (queuedTurnComposerImageBlobKeys(queuedTurn).includes(blobKey)) return true;
+    }
   }
   return false;
+}
+
+export function queuedTurnComposerImageBlobKeys(queuedTurn: QueuedComposerTurn): string[] {
+  if (queuedTurn.kind !== "chat") return [];
+  return [...queuedTurn.images, ...(queuedTurn.pendingBlobImages ?? [])].flatMap((image) =>
+    image.blobKey ? [image.blobKey] : [],
+  );
+}
+
+export function deleteQueuedTurnComposerImageBlobs(
+  queuedTurn: QueuedComposerTurn,
+  getDraftsByThreadId: () => ComposerDraftStoreState["draftsByThreadId"],
+): void {
+  const blobKeys = new Set(queuedTurnComposerImageBlobKeys(queuedTurn));
+  if (blobKeys.size === 0) return;
+  Promise.resolve().then(() => {
+    const draftsByThreadId = getDraftsByThreadId();
+    for (const blobKey of blobKeys) {
+      if (isComposerImageBlobReferenced(draftsByThreadId, blobKey)) continue;
+      void deleteComposerImageBlob(blobKey).catch((error) => {
+        console.warn("[composer-images] Could not delete a queued turn image blob", error);
+      });
+    }
+  });
 }
 
 export function findSupersededComposerImageBlobAttachments(
@@ -195,9 +187,7 @@ export function deletePersistedComposerImageBlobs(
   );
   if (candidateBlobKeys.size === 0) return;
 
-  // Several product flows copy composer state before the destination is ever
-  // mounted. Those drafts temporarily share the source blob key, so ownership
-  // must be checked after the current store mutation has committed.
+  // Product flows copy composer state before the destination mounts, sharing the source blob key, so check ownership after the mutation commits.
   Promise.resolve().then(() => {
     const draftsByThreadId = getDraftsByThreadId();
     for (const blobKey of candidateBlobKeys) {
@@ -220,6 +210,9 @@ export function deleteDraftComposerImageBlobs(
       draft.promptHistorySavedDraft.persistedAttachments,
       getDraftsByThreadId,
     );
+  }
+  for (const queuedTurn of draft.queuedTurns) {
+    deleteQueuedTurnComposerImageBlobs(queuedTurn, getDraftsByThreadId);
   }
 }
 
@@ -287,6 +280,17 @@ export function persistQueuedComposerImages(
   images: ReadonlyArray<ComposerImageAttachment>,
 ): PersistedComposerImageAttachment[] {
   return images.flatMap((image) => {
+    if (image.blobKey) {
+      return [
+        {
+          id: image.id,
+          name: image.name,
+          mimeType: image.mimeType,
+          sizeBytes: image.sizeBytes,
+          blobKey: image.blobKey,
+        },
+      ];
+    }
     if (!image.previewUrl.startsWith("data:")) {
       return [];
     }
@@ -299,6 +303,32 @@ export function persistQueuedComposerImages(
     });
     return normalized ? [normalized] : [];
   });
+}
+
+export async function stageQueuedComposerImageBlobs(input: {
+  threadId: ThreadId;
+  queuedTurnId: string;
+  images: ReadonlyArray<ComposerImageAttachment>;
+}): Promise<ComposerImageAttachment[]> {
+  const staged: ComposerImageAttachment[] = [];
+  const blobKeys: string[] = [];
+  try {
+    // Limit IndexedDB to one transaction at a time for maximum-size images.
+    for (const image of input.images) {
+      const blobKey = await persistComposerImageBlob({
+        threadId: input.threadId,
+        imageId: `queued-${input.queuedTurnId}-${image.id}`,
+        file: image.file,
+      });
+      blobKeys.push(blobKey);
+      staged.push({ ...image, previewUrl: URL.createObjectURL(image.file), blobKey });
+    }
+    return staged;
+  } catch (error) {
+    for (const image of staged) URL.revokeObjectURL(image.previewUrl);
+    await Promise.allSettled(blobKeys.map(deleteComposerImageBlob));
+    throw error;
+  }
 }
 
 type PersistedAttachmentIdsRead =
@@ -326,10 +356,7 @@ function decodePersistedAttachmentIds(value: unknown): string[] | null {
   for (const candidate of value) {
     try {
       attachmentIds.push(Schema.decodeUnknownSync(PersistedComposerImageAttachment)(candidate).id);
-    } catch {
-      // Ignore unrelated malformed entries. The attempted attachment still has
-      // to decode successfully and appear below before its native capture is acknowledged.
-    }
+    } catch {}
   }
   return attachmentIds;
 }
@@ -350,6 +377,22 @@ interface ComposerAttachmentSlotView {
   readonly images: ComposerImageAttachment[];
   readonly nonPersistedImageIds: string[];
   readonly persistedAttachments: PersistedComposerImageAttachment[];
+}
+
+function ownedComposerAttachmentReferences(
+  view: ComposerAttachmentSlotView,
+  attachments: ReadonlyArray<PersistedComposerImageAttachment>,
+): PersistedComposerImageAttachment[] {
+  const liveIds = new Set(view.images.map((image) => image.id));
+  const persistedBlobKeys = new Map(
+    view.persistedAttachments.map((attachment) => [attachment.id, attachment.blobKey]),
+  );
+  return attachments.filter(
+    (attachment) =>
+      liveIds.has(attachment.id) ||
+      (attachment.blobKey !== undefined &&
+        persistedBlobKeys.get(attachment.id) === attachment.blobKey),
+  );
 }
 
 interface ComposerAttachmentSlot {
@@ -439,8 +482,7 @@ function verifyPersistedAttachmentsForSlot(
     const view = slot.read(current);
     if (!view) return null;
     draftPresent = true;
-    const imageIdSet = new Set(view.images.map((image) => image.id));
-    const retainedAttachments = attachments.filter((attachment) => imageIdSet.has(attachment.id));
+    const retainedAttachments = ownedComposerAttachmentReferences(view, attachments);
     retainedAttachmentIds = new Set(retainedAttachments.map((attachment) => attachment.id));
     const persistedAttachments = persistedIdsRead.available
       ? retainedAttachments.filter((attachment) => persistedIdSet.has(attachment.id))
@@ -458,17 +500,9 @@ function verifyPersistedAttachmentsForSlot(
       if (!nextDraft) {
         return state;
       }
-      const nextDraftsByThreadId = { ...state.draftsByThreadId };
-      if (shouldRemoveDraft(nextDraft)) {
-        delete nextDraftsByThreadId[threadId];
-      } else {
-        nextDraftsByThreadId[threadId] = nextDraft;
-      }
-      return { draftsByThreadId: nextDraftsByThreadId };
+      return withThreadDraft(state, threadId, nextDraft);
     });
   } else {
-    // Superseded by a newer sync for this slot: report on this call's own
-    // attachments without rolling back the newer staged draft state.
     const current = get().draftsByThreadId[threadId];
     if (current) verifyDraft(current);
   }
@@ -483,7 +517,7 @@ function verifyPersistedAttachmentsForSlot(
   return persistedIdsRead.available ? "persisted" : "unverified";
 }
 
-export function syncPersistedAttachmentsForSlot(
+export async function syncPersistedAttachmentsForSlot(
   threadId: ThreadId,
   attachments: PersistedComposerImageAttachment[],
   get: ComposerDraftStoreGet,
@@ -492,24 +526,23 @@ export function syncPersistedAttachmentsForSlot(
   flushPersistStorage: () => void,
 ): Promise<ComposerAttachmentPersistenceResult> {
   if (threadId.length === 0) {
-    return Promise.resolve("rejected");
+    return "rejected";
   }
   const generationKey = `${slot.key}:${threadId}`;
-  const generation = (composerAttachmentSyncGenerationByKey.get(generationKey) ?? 0) + 1;
+  const generation = Symbol();
   composerAttachmentSyncGenerationByKey.set(generationKey, generation);
   try {
-    // Stage synchronously: a reload right after this call must already see the
-    // attempted attachments in the persisted snapshot, even while an earlier
-    // sync for this thread is still verifying.
+    // Stage synchronously so a reload right after this call sees the attempted attachments in the persisted snapshot.
     const currentDraft = get().draftsByThreadId[threadId];
-    const previousAttachments = currentDraft
-      ? (slot.read(currentDraft)?.persistedAttachments ?? [])
+    const currentView = currentDraft ? slot.read(currentDraft) : null;
+    const stagedAttachments = currentView
+      ? ownedComposerAttachmentReferences(currentView, attachments)
       : [];
     const supersededBlobAttachments = findSupersededComposerImageBlobAttachments(
-      previousAttachments,
-      attachments,
+      currentView?.persistedAttachments ?? [],
+      stagedAttachments,
     );
-    const attachmentIdSet = new Set(attachments.map((attachment) => attachment.id));
+    const attachmentIdSet = new Set(stagedAttachments.map((attachment) => attachment.id));
     set((state) => {
       const current = state.draftsByThreadId[threadId];
       const view = current ? slot.read(current) : null;
@@ -517,46 +550,44 @@ export function syncPersistedAttachmentsForSlot(
         return state;
       }
       const nextDraft = slot.write(current, {
-        persistedAttachments: attachments,
+        persistedAttachments: stagedAttachments,
         nonPersistedImageIds: slot.stageNonPersistedImageIds(view, attachmentIdSet),
       });
-      const nextDraftsByThreadId = { ...state.draftsByThreadId };
-      if (shouldRemoveDraft(nextDraft)) {
-        delete nextDraftsByThreadId[threadId];
-      } else {
-        nextDraftsByThreadId[threadId] = nextDraft;
-      }
-      return { draftsByThreadId: nextDraftsByThreadId };
+      return withThreadDraft(state, threadId, nextDraft);
     });
     deletePersistedComposerImageBlobs(supersededBlobAttachments, () => get().draftsByThreadId);
-  } catch (error) {
-    return Promise.reject(error);
-  }
-  // Verification stays serialized per thread (across both slots) so overlapping
-  // verifications cannot roll back each other's committed state.
-  const verification = enqueueComposerAttachmentPersistence(threadId, () =>
-    verifyPersistedAttachmentsForSlot(
-      threadId,
-      attachments,
-      get,
-      set,
-      slot,
-      composerAttachmentSyncGenerationByKey.get(generationKey) === generation,
-      flushPersistStorage,
-    ),
-  );
-  // Mirror the persistence-queue cleanup above: the generation counter only exists so a newer
-  // sync can invalidate an in-flight one. Once the newest sync for this key has settled there is
-  // nothing left to invalidate, so drop the entry instead of leaking one per (slot, thread)
-  // forever. The guard keeps an older sync's cleanup from erasing a newer generation.
-  return verification.finally(() => {
+
+    const verify = () =>
+      verifyPersistedAttachmentsForSlot(
+        threadId,
+        attachments,
+        get,
+        set,
+        slot,
+        composerAttachmentSyncGenerationByKey.get(generationKey) === generation,
+        flushPersistStorage,
+      );
+    const previous = composerAttachmentPersistenceQueueByThreadId.get(threadId);
+    const verification = previous ? previous.then(verify) : Promise.resolve(verify());
+    const settled = verification.then(
+      () => undefined,
+      () => undefined,
+    );
+    composerAttachmentPersistenceQueueByThreadId.set(threadId, settled);
+    void settled.then(() => {
+      if (composerAttachmentPersistenceQueueByThreadId.get(threadId) === settled) {
+        composerAttachmentPersistenceQueueByThreadId.delete(threadId);
+      }
+    });
+    return await verification;
+  } finally {
     if (composerAttachmentSyncGenerationByKey.get(generationKey) === generation) {
       composerAttachmentSyncGenerationByKey.delete(generationKey);
     }
-  });
+  }
 }
 
-function hydreatePersistedComposerImageAttachment(
+function hydratePersistedComposerImageAttachment(
   attachment: PersistedComposerImageAttachment,
 ): File | null {
   if (!attachment.dataUrl) return null;
@@ -595,7 +626,7 @@ export function hydrateImagesFromPersisted(
   return attachments.flatMap((attachment) => {
     const previewUrl = attachment.dataUrl;
     if (!previewUrl) return [];
-    const file = hydreatePersistedComposerImageAttachment(attachment);
+    const file = hydratePersistedComposerImageAttachment(attachment);
     if (!file) return [];
     const source = normalizeComposerImageSource(attachment.source);
 

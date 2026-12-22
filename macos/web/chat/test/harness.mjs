@@ -6,6 +6,8 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { installIndexedDb } from "./indexeddb.mjs";
+
 const here = dirname(fileURLToPath(import.meta.url));
 export const pageDir = join(here, "../../../Resources/ChatPage");
 export const fixture = JSON.parse(readFileSync(join(here, "fixtures/claude-turn-with-approval.json"), "utf8"));
@@ -82,10 +84,12 @@ function answer(method, params) {
 }
 
 /** Loads the page. Returns the messages it posted and helpers to drive it. `storage` is what
- *  the page's localStorage holds before it loads, as an earlier page left it. */
-export async function loadPage({ storage = {}, entry = "ChatPage" } = {}) {
+ *  the page's localStorage holds before it loads, as an earlier page left it, and `images` its
+ *  IndexedDB (savedIndexedDb). */
+export async function loadPage({ storage = {}, images = {}, entry = "ChatPage" } = {}) {
   GlobalRegistrator.register({ url: `http://localhost/${entry}.html`, width: 900, height: 900 });
   for (const [key, value] of Object.entries(storage)) window.localStorage.setItem(key, value);
+  installIndexedDb(images);
   document.body.innerHTML = '<div id="chat"></div>';
   // happy-dom lays nothing out: every box is 0×0, and Synara's virtualized transcript
   // (LegendList) renders no rows into a viewport of no height. Give the transcript's scroll

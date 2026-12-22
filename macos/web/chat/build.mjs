@@ -5,7 +5,8 @@
 // exactly as the vendor script does (scripts/synara-paths.mjs): Synara's `~/` and
 // `@synara/*` aliases, and a module that src/shims replaces is swapped for its shim wherever
 // it is imported. Tailwind v4 compiles Synara's index.css against the vendored sources, with
-// Cascade's overrides (src/styles.css) on top.
+// Cascade's overrides (src/styles.css) on top. The npm packages Synara patches are bundled as it
+// patches them (vendor/synara/patches), from a copy: node_modules is left as npm installed it.
 //
 // The app serves only flat html/css/js files from this folder, on its own scheme, with no
 // network: icons are inlined, KaTeX's fonts are data: URLs, and a worker Synara loads with
@@ -13,7 +14,7 @@
 import { build } from "esbuild";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
 import { here, loadShims, resolveSpec, vendorRoot } from "./scripts/synara-paths.mjs";
@@ -57,6 +58,22 @@ rmSync(temp, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 mkdirSync(temp, { recursive: true });
 
+// Synara's patched packages: installed directory → its patched copy. A patch that does not fit the
+// installed version exactly stops the build, rather than shipping a list or a diff Synara does not.
+const patched = new Map();
+for (const [pkg, { version, file }] of Object.entries(manifest.patches ?? {})) {
+  const installed = join(here, "node_modules", pkg);
+  const found = JSON.parse(readFileSync(join(installed, "package.json"), "utf8")).version;
+  if (found !== version) {
+    console.error(`Synara patches ${pkg}@${version}, but ${found} is installed.`);
+    process.exit(1);
+  }
+  const copy = join(temp, "patched", pkg);
+  cpSync(installed, copy, { recursive: true });
+  execFileSync("patch", ["-p1", "-s", "-F0", "-d", copy, "-i", join(vendorRoot, file)], { stdio: ["ignore", "inherit", "inherit"] });
+  patched.set(installed, copy);
+}
+
 const inside = (path, root) => path === root || path.startsWith(root + sep);
 
 // Workers Synara constructs from `new URL(..., import.meta.url)`, found while loading.
@@ -97,6 +114,14 @@ const synaraPlugin = {
         }
       }
       return { contents: `export const CENTRAL_ICONS = ${JSON.stringify(icons)};`, loader: "js" };
+    });
+
+    // A patched package keeps its own path, so its imports still resolve from node_modules.
+    pluginBuild.onLoad({ filter: /[\\/]node_modules[\\/].*\.m?js$/ }, (args) => {
+      for (const [installed, copy] of patched) {
+        if (inside(args.path, installed)) return { contents: readFileSync(join(copy, relative(installed, args.path)), "utf8"), loader: "js" };
+      }
+      return undefined;
     });
 
     // `new URL("./x.worker.ts", import.meta.url)` names a module Vite emits as its own file.
@@ -148,6 +173,14 @@ const result = await build({
   chunkNames: "chunk-[hash]",
   metafile: true,
 });
+
+// KaTeX's class names change between versions, so markup from one is drawn wrong by another's
+// stylesheet (package.json's `overrides` keep the Markdown plugins on the page's, as Synara's do).
+const katex = new Set(Object.keys(result.metafile.inputs).flatMap((path) => path.match(/^.*node_modules\/katex(?=\/)/) ?? []));
+if (katex.size > 1) {
+  console.error(`More than one KaTeX is bundled:\n  ${[...katex].join("\n  ")}`);
+  process.exit(1);
+}
 
 for (const [source, name] of workers) {
   await build({ ...common, entryPoints: [source], outfile: join(out, name), format: "esm" });

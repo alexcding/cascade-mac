@@ -911,6 +911,29 @@ extension ChatPageAssets {
     }
 }
 
+/// The app's two copies of the images a message carries are the vendored page's own limit. A lower
+/// one here would drop images without a word: the page says "too many" only of what reaches it.
+@Test func aMessageCarriesAsManyImagesAsThePageTakes() throws {
+    let contract = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("web/chat/vendor/synara/packages/contracts/src/orchestration.ts")
+    let source = try String(contentsOf: contract, encoding: .utf8)
+    let limit = try #require(source.firstMatch(of: /PROVIDER_SEND_TURN_MAX_ATTACHMENTS = (\d+);/).flatMap { Int($0.1) })
+    #expect(ChatPagePick.maxImages == limit)
+    #expect(ChatFirstMessage.maxImages == limit)
+
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("chat-pick-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let urls = try (0..<limit + 5).map { index in
+        let url = folder.appendingPathComponent("shot-\(index).png")
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: url)
+        return url
+    }
+    #expect(ChatPagePick.read(Array(urls.prefix(limit))).images.count == limit)
+    // One over the limit goes to the page, which refuses it and says so.
+    #expect(ChatPagePick.read(urls).images.count == limit + 1)
+}
+
 // MARK: - Sidebar row layout
 
 /// A chat row's title has the row first: the subtitle takes only what the title leaves, truncating,

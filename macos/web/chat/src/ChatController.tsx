@@ -25,6 +25,7 @@
 import {
   MessageId,
   PROVIDER_DISPLAY_NAMES,
+  CHECKPOINT_REVERT_FAILED_ACTIVITY_KIND,
   ThreadId,
   type ChatFileAttachment,
   type TurnId,
@@ -39,12 +40,13 @@ import {
   resolveLatestTailUserMessageEditTarget,
   resolveTailUserMessageEditTarget,
 } from "@synara/shared/conversationEdit";
+import { storedModelDisplaySlug } from "@synara/shared/model";
 import { isProviderDeliveryBlockDetail } from "@synara/shared/providerDeliveryBlock";
 import { resolveTurnResumeTarget } from "@synara/shared/turnResume";
 import { providerSupportsNativeTurnSteering } from "@synara/shared/providerMetadata";
 import { resolveThreadWorkspaceCwd as resolveSharedThreadWorkspaceCwd } from "@synara/shared/threadEnvironment";
 import { type LegendListRef } from "@legendapp/list/react";
-import { LoaderCircleIcon } from "~/lib/icons";
+import { CircleQuestionIcon, LoaderCircleIcon } from "~/lib/icons";
 import {
   useCallback,
   useEffect,
@@ -61,7 +63,6 @@ import {
   resolveAppModelSelection,
   resolveAssistantDeliveryMode,
   resolveDefaultProviderInstanceId,
-  resolveFollowUpDispatchMode,
   useAppSettings,
 } from "~/appSettings";
 import { collapseExpandedComposerCursor, detectComposerTrigger, stripComposerTriggerText } from "~/composer-logic";
@@ -71,7 +72,8 @@ import {
   type ComposerFileAttachment,
   type QueuedComposerChatTurn,
 } from "~/composerDraftStore";
-import { composerDraftHasUnsentContent } from "~/composerDraftDomain";
+import { stageQueuedComposerImageBlobs } from "~/composerDraftAttachments";
+import { cloneComposerImageAttachment, composerDraftHasUnsentContent } from "~/composerDraftDomain";
 import { canOfferForkSlashCommand, canOfferReviewSlashCommand } from "~/composerSlashCommands";
 import { RuntimeUsageControls } from "~/components/BranchToolbar";
 import {
@@ -79,15 +81,19 @@ import {
   commitAfterRuntimeModePersistence,
   deriveComposerSendState,
   derivePromptHistoryFromMessages,
+  deriveRevertTurnCountIndex,
   editAndResendDispatchFields,
   buildBlockedComposerSendToastCopy,
   hasFileUndoSettled,
+  hasServerReceivedSentMessage,
   queuedChatTurnDispatchFields,
   resolveBlockedComposerSendReason,
   resolveCommittedProviderModel,
   resolveComposerHighlightedItemId,
+  resolveComposerSendDispatchMode,
   resolveQueuedTurnDispatchSettings,
   resolveWorkingLabel,
+  revokeUserMessagePreviewUrls,
   shouldEnableComposerPastedTextCollapse,
   shouldOfferComposerResume,
   threadSettingsDispatchFields,
@@ -101,7 +107,7 @@ import { useNewChatDefault } from "~/hooks/useNewChatDefault";
 import { composerFooterPlanForTier } from "~/components/composerFooterLayout";
 import { ChatComposerFooter } from "~/components/chat/ChatComposerFooter";
 import { ChatTranscriptPane } from "~/components/chat/ChatTranscriptPane";
-import { ComposerCapsuleRow } from "~/components/chat/ComposerCapsule";
+import { ComposerCapsule, ComposerCapsuleRow } from "~/components/chat/ComposerCapsule";
 import { ComposerColumnFrame } from "~/components/chat/ComposerColumnFrame";
 import { ComposerCommandMenu, type ComposerCommandItem } from "~/components/chat/ComposerCommandMenu";
 import { ComposerExtrasPanel } from "~/components/chat/ComposerExtrasPanel";
@@ -111,11 +117,7 @@ import { ComposerPendingApprovalPanel } from "~/components/chat/ComposerPendingA
 import { ComposerPendingUserInputPanel } from "~/components/chat/ComposerPendingUserInputPanel";
 import { ComposerQueuedHeader } from "~/components/chat/ComposerQueuedHeader";
 import { ComposerTransportNotice } from "~/components/chat/ComposerTransportNotice";
-import {
-  scanSubagentRunCards,
-  subagentRunPhaseStatusKind,
-  summarizeRunningAgents,
-} from "~/components/chat/SubagentRunCard.logic";
+import { subagentRunPhaseStatusKind, summarizeRunningAgents } from "~/components/chat/SubagentRunCard.logic";
 import { ComposerRunningAgentsCapsule } from "~/components/chat/ComposerRunningAgentsCapsule";
 import type { SubagentThreadPresentation } from "~/components/chat/SubagentThreadIntro";
 import { useSubagentRunControls } from "~/components/chat/useSubagentRunControls";
@@ -123,10 +125,7 @@ import { ComposerReferenceAttachments } from "~/components/chat/ComposerReferenc
 import { ContextWindowMeter } from "~/components/chat/ContextWindowMeter";
 import { ExpandedImageOverlay } from "~/components/chat/ExpandedImageOverlay";
 import type { MessagesTimelineController } from "~/components/chat/MessagesTimeline";
-import {
-  buildTurnDiffSummaryByAssistantMessageId,
-  deriveTurnTimingByTurnId,
-} from "~/components/chat/MessagesTimeline.logic";
+import { deriveTurnDiffSummaryIndex, deriveTurnTimingByTurnId } from "~/components/chat/MessagesTimeline.logic";
 import { deriveAgentActivityTimelineState } from "~/components/chat/agentActivity.logic";
 import { buildQueuedComposerPreviewText } from "~/components/chat/queuedComposerPreview";
 import { ChatThreadFindHost } from "~/components/chat/ThreadFindBar";
@@ -178,9 +177,11 @@ import { FORK_THREAD_TARGET_LABELS } from "~/lib/threadFork";
 import { filterPromptProviderMentionReferences, filterPromptSkillReferences } from "~/lib/composerMentions";
 import { appendPastedTextsToPrompt, createPastedTextDraft } from "~/lib/composerPastedText";
 import {
+  SAVED_COMPOSER_IMAGE_RESTORE_ERROR,
   effectiveComposerAttachmentCount,
+  findPendingBlobComposerAttachments,
   formatOutgoingComposerPrompt,
-  readFileAsDataUrl,
+  hydratePendingBlobComposerAttachments,
 } from "~/lib/composerSend";
 import {
   deriveComposerContextWindowLabel,
@@ -189,12 +190,14 @@ import {
   deriveLatestContextWindowState,
   deriveObservedClaudeContextBudget,
 } from "~/lib/contextWindow";
+import { useThreadDispatchStore } from "~/lib/chatDispatchStore";
 import { deriveFastModeNotice } from "~/lib/fastModeState";
 import { appendFileCommentsToPrompt } from "~/lib/fileComments";
 import { findProviderStatus } from "~/lib/providerAvailability";
 import { appendPullRequestContextsToPrompt } from "~/lib/pullRequestContext";
 import {
   armQueuedComposerSteerGate,
+  cancelQueuedComposerWorktreeHandoff,
   holdQueuedComposerTurnsForStop,
   prepareQueuedComposerResumeAfterSend,
 } from "~/lib/queuedComposerDrain";
@@ -214,12 +217,10 @@ import { WorkspaceFileOpenerContext, type WorkspaceFileOpener } from "~/lib/work
 import { setPendingUserInputCustomAnswer } from "~/pendingUserInput";
 import { buildModelSelection, buildNextProviderOptions } from "~/providerModelOptions";
 import {
-  deriveActiveWorkStartedAt,
+  deriveLatestTurnLiveness,
   derivePhase,
   deriveRunningSubagentTasks,
   deriveTimelineEntries,
-  hasLiveTurnTailWork,
-  isLatestTurnSettled,
   isSessionAliveForSubagents,
 } from "~/session-logic";
 import { useStore } from "~/store";
@@ -243,6 +244,24 @@ type LateComposerSendHandlers = NonNullable<
   Parameters<typeof useChatQueuedTurns>[0]["lateComposerSendHandlersRef"]["current"]
 >;
 const EMPTY_ACTIVITIES: never[] = [];
+const NO_REVERT_TURN_COUNTS: Map<MessageId, number> = new Map();
+/** useChatTurnSubmission's QUEUED_DRAFT_CONTENT_FIELDS: what a draft holds. One that changed while
+ *  its queued copy was being saved is left in the composer. */
+const QUEUED_DRAFT_CONTENT_FIELDS = [
+  "prompt",
+  "promptHistorySavedDraft",
+  "images",
+  "files",
+  "assistantSelections",
+  "browserAnnotations",
+  "fileComments",
+  "terminalContexts",
+  "pastedTexts",
+  "pullRequestContexts",
+  "skills",
+  "mentions",
+  "restoredSourceProposedPlan",
+] as const;
 const COMPOSER_EXTRAS_PANEL_ID = "composer-extras-panel";
 /** The composer's slot: floats above the dock's status row inside the shared chat gutter,
  *  the column centred at Synara's chat max width (ComposerColumnFrame). */
@@ -394,6 +413,7 @@ export function ChatController({ context }: { context: ChatContext }) {
   const [composerCommandPicker, setComposerCommandPicker] = useState<null | "fork-target" | "review-target">(null);
   const [isComposerExtrasPanelOpen, setIsComposerExtrasPanelOpen] = useState(false);
   const [composerHighlightedItemId, setComposerHighlightedItemId] = useState<string | null>(null);
+  const [collapsedPendingUserInputKey, setCollapsedPendingUserInputKey] = useState<string | null>(null);
   const [isModelPickerOpen, setIsModelPickerOpen] = useState(false);
   const [isContextWindowMeterOpen, setIsContextWindowMeterOpen] = useState(false);
   const [isRevertingCheckpoint, setIsRevertingCheckpoint] = useState(false);
@@ -449,7 +469,12 @@ export function ChatController({ context }: { context: ChatContext }) {
     composerDraft.interactionMode ?? activeThread?.interactionMode ?? DEFAULT_INTERACTION_MODE;
   const activeLatestTurn = activeThread?.latestTurn ?? null;
   const threadActivities = activeThread?.activities ?? EMPTY_ACTIVITIES;
-  const hasLiveTurnTail = hasLiveTurnTailWork({
+  const {
+    settled: latestTurnSettled,
+    live: latestTurnLive,
+    activeTurnId: activeTurnIdForTranscript,
+    workStartedAt: activeWorkStartedAt,
+  } = deriveLatestTurnLiveness({
     latestTurn: activeLatestTurn,
     messages: activeThread?.messages ?? EMPTY_MESSAGES,
     activities: threadActivities,
@@ -460,9 +485,6 @@ export function ChatController({ context }: { context: ChatContext }) {
     [threadActivities],
   );
   const activeCumulativeCostUsd = useMemo(() => deriveCumulativeCostUsd(threadActivities), [threadActivities]);
-  const latestTurnSettled =
-    isLatestTurnSettled(activeLatestTurn, activeThread?.session ?? null) && !hasLiveTurnTail;
-  const latestTurnLive = Boolean(activeLatestTurn?.startedAt) && !latestTurnSettled;
   const resolvedThreadWorktreePath = activeThread?.worktreePath ?? null;
   const threadWorkspaceCwd = activeProject
     ? resolveSharedThreadWorkspaceCwd({
@@ -533,6 +555,11 @@ export function ChatController({ context }: { context: ChatContext }) {
     backgroundedSubagentToolUseIds,
     subagentTaskEnds,
     subagentRuntimeRetired,
+    subagentRunParentId: runningSubagentRunParentId,
+    subagentRunLiveTurnId,
+    // The scan of the transcript's subagent cards: the newest card with subagents still at work
+    // (the "N running" chip) and every live row, for the composer's "N agents running" capsule.
+    subagentCardScan,
     subagentRootSessionStatus,
     subagentThreadRunRow,
     stripSourceThreadId,
@@ -548,32 +575,7 @@ export function ChatController({ context }: { context: ChatContext }) {
   const parentThread = useStore(useMemo(() => createThreadSelector(parentThreadId), [parentThreadId]));
   const related = useMemo(() => relatedThreads(activeThread, parentThread), [activeThread, parentThread]);
   useRelatedThreadSnapshots(related, activeThread);
-  // ChatView's scan of the transcript's subagent cards: the newest card with subagents still at
-  // work (the "N running" chip) and every live row, for the composer's "N agents running" capsule.
   const activeLatestTurnId = activeLatestTurn?.turnId ?? null;
-  const runningSubagentRunParentId = activeThread?.parentThreadId ?? activeThread?.id ?? null;
-  const subagentRunLiveTurnId = latestTurnLive ? activeLatestTurnId : null;
-  const subagentCardScan = useMemo(
-    () =>
-      scanSubagentRunCards({
-        entries: workLogEntries,
-        threads: subagentRunThreads,
-        parentThreadId: runningSubagentRunParentId,
-        liveTurnId: subagentRunLiveTurnId,
-        taskEndByToolUseId: subagentTaskEnds,
-        backgroundedProviderThreadIds: backgroundedSubagentToolUseIds,
-        runtimeRetired: subagentRuntimeRetired,
-      }),
-    [
-      backgroundedSubagentToolUseIds,
-      runningSubagentRunParentId,
-      subagentRunLiveTurnId,
-      subagentRunThreads,
-      subagentRuntimeRetired,
-      subagentTaskEnds,
-      workLogEntries,
-    ],
-  );
   const runningSubagentRun = subagentCardScan.latestRunningCard;
   // Every agent still at work in the thread, for the capsule. A subagent's own page counts only
   // the agents it launched: its siblings live in the parent's transcript.
@@ -641,7 +643,12 @@ export function ChatController({ context }: { context: ChatContext }) {
           })
     : null;
   const subagentRole = activeThread?.subagentRole ?? null;
-  const subagentModelLabel = formatSubagentModelLabel(activeThread?.modelSelection.model) ?? null;
+  const subagentModelLabel =
+    (activeThread
+      ? formatSubagentModelLabel(
+          storedModelDisplaySlug(activeThread.modelSelection.model, activeThread.modelSelection.provider),
+        )
+      : undefined) ?? null;
   const subagentProvider = activeThread?.modelSelection.provider ?? null;
   const subagentEndedAt =
     subagentThreadRunRow?.endedAtMs != null
@@ -673,7 +680,7 @@ export function ChatController({ context }: { context: ChatContext }) {
     ],
   );
   const [openAgentActivityId, setOpenAgentActivityId] = useState<string | null>(null);
-  // The provider names a running tool call in the working indicator (Synara 1.7.5).
+  // The provider names a running tool call in the working indicator (ChatView).
   const threadProvider = activeThread?.session?.provider ?? activeThread?.modelSelection.provider;
   const agentActivityTimelineState = useMemo(
     () => deriveAgentActivityTimelineState(workLogEntries, threadProvider),
@@ -724,6 +731,10 @@ export function ChatController({ context }: { context: ChatContext }) {
     setComposerHighlightedItemId,
   });
 
+  // A question can be put away to read the chat behind it; it waits as a capsule (ChatView).
+  const pendingQuestionOpen =
+    activePendingUserInputKey !== null && activePendingUserInputKey !== collapsedPendingUserInputKey;
+
   const {
     localDispatch,
     turnTakenOver,
@@ -741,8 +752,10 @@ export function ChatController({ context }: { context: ChatContext }) {
     activePendingApproval,
     activePendingUserInput,
   });
-  // A session stuck "running" with no turn would never drain the queue (ChatView's guard).
-  const hasQueueableLiveTurn = hasLiveTurn && activeThread?.session?.activeTurnId != null;
+  // A session stuck "running" with no turn would never drain the queue (ChatView's guard). A turn
+  // sent and not begun yet takes a follow-up too, rather than refusing the press.
+  const canQueueFollowUp =
+    (hasLiveTurn && activeThread?.session?.activeTurnId != null) || (isAwaitingTurnStart && !isSendBusy);
   // The edit affordance mirrors the policy the server applies (ChatView's editableUserMessageId).
   const editableUserMessageId = useMemo(() => {
     if (readOnly || !activeThread) return null;
@@ -759,6 +772,12 @@ export function ChatController({ context }: { context: ChatContext }) {
     activeThread,
     pendingAutomationConversation: null,
   });
+  // A queued turn being sent already shows as its message; it leaves the queue only once sent.
+  const visibleQueuedComposerTurns = useMemo(() => {
+    if (optimisticUserMessages.length === 0 || queuedComposerTurns.length === 0) return queuedComposerTurns;
+    const sending = new Set(optimisticUserMessages.map((message) => message.queuedTurnId));
+    return queuedComposerTurns.filter((turn) => !sending.has(turn.id));
+  }, [optimisticUserMessages, queuedComposerTurns]);
   const promptHistory = useMemo(
     () => derivePromptHistoryFromMessages(activeThread?.messages ?? EMPTY_MESSAGES),
     [activeThread?.messages],
@@ -779,13 +798,10 @@ export function ChatController({ context }: { context: ChatContext }) {
   );
 
   const isWorking = hasLiveTurn || isSendBusy || isConnecting || isRevertingCheckpoint || isAwaitingTurnStart;
-  const hasStreamingAssistantText =
-    activeThread?.messages.some((message) => message.role === "assistant" && message.streaming) ?? false;
-  const activeWorkStartedAt = hasLiveTurnTail
-    ? (activeLatestTurn?.startedAt ?? null)
-    : hasLiveTurn
-      ? deriveActiveWorkStartedAt(activeLatestTurn, activeThread?.session ?? null, null)
-      : null;
+  // From the end, where a streaming message is: a long chat is not walked on every flush.
+  const hasStreamingAssistantText = Boolean(
+    activeThread?.messages.findLast((message) => message.role === "assistant" && message.streaming),
+  );
   const activeTurnInProgress = isWorking || !latestTurnSettled;
   const isComposerApprovalState = activePendingApproval !== null;
   const isComposerEditorDisabled = isConnecting || isComposerApprovalState;
@@ -802,42 +818,27 @@ export function ChatController({ context }: { context: ChatContext }) {
   );
   const turnDiffSummaryByAssistantMessageId = useMemo(
     () =>
-      buildTurnDiffSummaryByAssistantMessageId({
-        turnDiffSummaries: turnDiffSummaries.map((summary) => ({
-          ...summary,
-          checkpointTurnCount:
-            summary.checkpointTurnCount ?? inferredCheckpointTurnCountByTurnId[summary.turnId],
-        })),
-        messages: timelineMessages.map((message) => ({
-          id: message.id,
-          role: message.role,
-          turnId: message.turnId ?? null,
-        })),
-      }),
-    [inferredCheckpointTurnCountByTurnId, turnDiffSummaries, timelineMessages],
+      deriveTurnDiffSummaryIndex({
+        threadId,
+        turnDiffSummaries,
+        messages: timelineMessages,
+        inferredCheckpointTurnCountByTurnId,
+      }).byAssistantMessageId,
+    [inferredCheckpointTurnCountByTurnId, threadId, timelineMessages, turnDiffSummaries],
   );
-  // The checkpoint each user message reverts to: the turn count before the first diffed answer
-  // that follows it (ChatView's revertTurnCountByUserMessageId). None on a read-only page.
-  const revertTurnCountByUserMessageId = useMemo(() => {
-    const byUserMessageId = new Map<MessageId, number>();
-    if (readOnly) return byUserMessageId;
-    for (let index = 0; index < timelineEntries.length; index += 1) {
-      const entry = timelineEntries[index];
-      if (!entry || entry.kind !== "message" || entry.message.role !== "user") continue;
-      for (let nextIndex = index + 1; nextIndex < timelineEntries.length; nextIndex += 1) {
-        const nextEntry = timelineEntries[nextIndex];
-        if (!nextEntry || nextEntry.kind !== "message") continue;
-        if (nextEntry.message.role === "user") break;
-        const summary = turnDiffSummaryByAssistantMessageId.get(nextEntry.message.id);
-        if (!summary) continue;
-        const turnCount = summary.checkpointTurnCount ?? inferredCheckpointTurnCountByTurnId[summary.turnId];
-        if (typeof turnCount !== "number") break;
-        byUserMessageId.set(entry.message.id, Math.max(0, turnCount - 1));
-        break;
-      }
-    }
-    return byUserMessageId;
-  }, [inferredCheckpointTurnCountByTurnId, readOnly, timelineEntries, turnDiffSummaryByAssistantMessageId]);
+  // The checkpoint each user message reverts to. None on a read-only page.
+  const revertTurnCountByUserMessageId = useMemo(
+    () =>
+      readOnly
+        ? NO_REVERT_TURN_COUNTS
+        : deriveRevertTurnCountIndex({
+            threadId,
+            entries: timelineEntries,
+            turnDiffSummaryByAssistantMessageId,
+            inferredCheckpointTurnCountByTurnId,
+          }).byUserMessageId,
+    [inferredCheckpointTurnCountByTurnId, readOnly, threadId, timelineEntries, turnDiffSummaryByAssistantMessageId],
+  );
   useEffect(() => {
     if (!pendingFileUndo || !hasFileUndoSettled({ pending: pendingFileUndo, thread: activeThread ?? null })) return;
     const settle = window.setTimeout(() => {
@@ -1190,6 +1191,7 @@ export function ChatController({ context }: { context: ChatContext }) {
     canOfferForkCommand,
     canOfferSideCommand: false,
     canOfferExportCommand: false,
+    canOfferDesignCommand: false,
     providerArtifacts,
     dynamicAgents,
     threadMentionSources: {
@@ -1385,6 +1387,10 @@ export function ChatController({ context }: { context: ChatContext }) {
       canExecuteSideCommand: false,
       sidechatTargetProviders: [],
       canOfferExportCommand: false,
+      // Synara's design canvas is a pane of its app; the page has none.
+      canOfferDesignCommand: false,
+      designCanvasLocked: false,
+      openDesignLibrary: () => undefined,
       supportsTextNativeReviewCommand,
       fastModeEnabled,
       providerNativeCommands,
@@ -1392,7 +1398,6 @@ export function ChatController({ context }: { context: ChatContext }) {
       selectedProvider,
       currentProviderModelOptions,
       selectedModelSelection,
-      environmentMode: activeThread?.envMode ?? null,
       runtimeMode,
       interactionMode,
       threadId,
@@ -1477,6 +1482,19 @@ export function ChatController({ context }: { context: ChatContext }) {
   });
   const { setQueuedSteerGate } = queuedTurns;
 
+  // Leaving a chat whose send has not become a turn, useChatQueuedTurns hands it to Synara's drain of
+  // the chats off screen, which holds its queue until that turn starts. The page has no such drain (it
+  // hears only the thread on screen), so nothing would ever let the queue go. Taken back as the chat is
+  // left: declared after the hook, this runs after its cleanup. Back on the chat, the send itself
+  // (`localDispatch`) still holds the queue until the engine has it.
+  useLayoutEffect(
+    () => () => {
+      const sent = useThreadDispatchStore.getState().threads[threadId]?.localDispatch?.expectedUserMessageId;
+      if (sent) cancelQueuedComposerWorktreeHandoff(threadId, sent);
+    },
+    [threadId],
+  );
+
   // useChatTurnSubmission's onSend: the composer's content, or a queued turn when the queue
   // drains (`queuedTurn`). A follow-up while a turn runs in "queue" mode goes into Synara's
   // client-side queue (ComposerQueuedHeader) and is sent when the turn ends; "steer" sends it now.
@@ -1514,8 +1532,14 @@ export function ChatController({ context }: { context: ChatContext }) {
         }
         return false;
       }
-      const dispatchMode =
-        requestedDispatchMode ?? resolveFollowUpDispatchMode({ behavior: settings.followUpBehavior, hasLiveTurn });
+      const dispatchMode = resolveComposerSendDispatchMode({
+        mateFollowUpMode: null,
+        requestedDispatchMode,
+        isQueuedTurn: queuedTurn !== undefined,
+        hasLiveTurn,
+        turnStarting: isAwaitingTurnStart,
+        behavior: settings.followUpBehavior,
+      });
       const queuedChatTurn = queuedTurn ?? null;
       // A message sent by hand (or steered from the queue) resumes a queue paused by Stop: it goes
       // first and the queue follows once its turn ends.
@@ -1523,8 +1547,10 @@ export function ChatController({ context }: { context: ChatContext }) {
         !queuedTurn || dispatchMode === "steer" ? prepareQueuedComposerResumeAfterSend(activeThread.id) : undefined;
       if (!queuedChatTurn) {
         sendPreflightInFlightRef.current = true;
-        await waitForPendingComposerImages();
+        const imagesReady = await waitForPendingComposerImages();
         sendPreflightInFlightRef.current = false;
+        // An image that could not be prepared has said so; the message is not sent without it.
+        if (!imagesReady) return false;
       }
       if (activePendingProgress && !queuedChatTurn) {
         const activeQuestion = activePendingProgress.activeQuestion;
@@ -1555,7 +1581,27 @@ export function ChatController({ context }: { context: ChatContext }) {
       const promptForSend =
         queuedChatTurn?.prompt ?? composerEditorRef.current?.readSnapshot()?.value ?? promptRef.current;
       const draft = useComposerDraftStore.getState().draftsByThreadId[activeThread.id];
-      const imagesForSend = queuedChatTurn?.images ?? draft?.images ?? composerImages;
+      let imagesForSend = queuedChatTurn?.images ?? draft?.images ?? composerImages;
+      if (!queuedChatTurn) {
+        // A draft's saved images come back after its text does; a send before that waits for them
+        // rather than go without them.
+        const pendingBlobAttachments = findPendingBlobComposerAttachments({
+          persistedAttachments: draft?.persistedAttachments ?? [],
+          images: imagesForSend,
+        });
+        if (pendingBlobAttachments.length > 0) {
+          sendPreflightInFlightRef.current = true;
+          const hydrated = await hydratePendingBlobComposerAttachments(pendingBlobAttachments).finally(() => {
+            sendPreflightInFlightRef.current = false;
+          });
+          if (hydrated.length !== pendingBlobAttachments.length) {
+            for (const image of hydrated) URL.revokeObjectURL(image.previewUrl);
+            setThreadError(activeThread.id, SAVED_COMPOSER_IMAGE_RESTORE_ERROR);
+            return false;
+          }
+          imagesForSend = [...imagesForSend, ...hydrated];
+        }
+      }
       const filesForSend = queuedChatTurn?.files ?? composerFiles;
       const assistantSelectionsForSend = queuedChatTurn?.assistantSelections ?? composerAssistantSelections;
       const browserAnnotationsForSend = queuedChatTurn?.browserAnnotations ?? composerBrowserAnnotations;
@@ -1588,30 +1634,37 @@ export function ChatController({ context }: { context: ChatContext }) {
         sendState.sendableTerminalContexts.length === 0 &&
         sendState.sendablePastedTexts.length === 0 &&
         mentionsForSend.length === 0;
-      if (!queuedChatTurn && hasNoStructuredContext && (await handleStandaloneSlashCommand(sendState.trimmedPrompt))) {
+      if (
+        !queuedChatTurn &&
+        hasNoStructuredContext &&
+        // `{ prompt }`, a prompt to send in its place, is /design's alone, which is not offered.
+        (await handleStandaloneSlashCommand(sendState.trimmedPrompt, { promptOnly: true })) === true
+      ) {
         return true;
       }
       if (!sendState.hasSendableContent) return false;
 
-      if (hasQueueableLiveTurn && dispatchMode === "queue" && queuedChatTurn === null) {
-        promptRef.current = "";
-        clearComposerDraftContent(activeThread.id);
-        setComposerHighlightedItemId(null);
-        setComposerCursor(0);
-        setComposerTrigger(null);
-        scheduleComposerFocus();
-        // A queued image keeps a data: preview, as Synara persists it, so it shows after a reload.
-        const queuedImages = await Promise.all(
-          imagesForSend.map(async (image) => {
-            try {
-              return { ...image, previewUrl: await readFileAsDataUrl(image.file) };
-            } catch {
-              return image;
-            }
-          }),
-        );
+      if (canQueueFollowUp && dispatchMode === "queue" && queuedChatTurn === null) {
+        const queuedTurnId = randomUUID();
+        // The queue outlives the page, so its images are saved before the draft is let go.
+        sendPreflightInFlightRef.current = true;
+        const queuedImages = await stageQueuedComposerImageBlobs({
+          threadId: activeThread.id,
+          queuedTurnId,
+          images: imagesForSend,
+        })
+          .catch(() => null)
+          .finally(() => {
+            sendPreflightInFlightRef.current = false;
+          });
+        if (queuedImages === null) {
+          setThreadError(activeThread.id, "Could not save queued images. Your draft is still available.");
+          return false;
+        }
+        const currentDraft = useComposerDraftStore.getState().draftsByThreadId[activeThread.id];
+        const draftIsUnchanged = QUEUED_DRAFT_CONTENT_FIELDS.every((field) => draft?.[field] === currentDraft?.[field]);
         enqueueQueuedComposerTurn(activeThread.id, {
-          id: randomUUID(),
+          id: queuedTurnId,
           kind: "chat",
           createdAt: new Date().toISOString(),
           previewText: buildQueuedComposerPreviewText({
@@ -1642,6 +1695,15 @@ export function ChatController({ context }: { context: ChatContext }) {
           ...queuedChatTurnDispatchFields(dispatchSettingsBase, undefined),
           envMode: dispatchSettingsBase.envMode,
         });
+        setThreadError(activeThread.id, null);
+        if (draftIsUnchanged) {
+          promptRef.current = "";
+          clearComposerDraftContent(activeThread.id);
+          setComposerHighlightedItemId(null);
+          setComposerCursor(0);
+          setComposerTrigger(null);
+          scheduleComposerFocus();
+        }
         return true;
       }
 
@@ -1686,17 +1748,26 @@ export function ChatController({ context }: { context: ChatContext }) {
           role: "user",
           text: outgoingText,
           dispatchMode,
+          ...(queuedChatTurn ? { queuedTurnId: queuedChatTurn.id } : {}),
           ...(imagesForSend.length + filesForSend.length > 0
             ? {
                 attachments: [
-                  ...imagesForSend.map((image) => ({
-                    type: "image" as const,
-                    id: image.id,
-                    name: image.name,
-                    mimeType: image.mimeType,
-                    sizeBytes: image.sizeBytes,
-                    previewUrl: image.previewUrl,
-                  })),
+                  ...imagesForSend.map((image) => {
+                    // A queued image's preview goes with its queue entry, so the message has its own.
+                    const preview = queuedChatTurn ? cloneComposerImageAttachment(image) : image;
+                    const sharesQueuedBlob =
+                      queuedChatTurn !== null &&
+                      preview.previewUrl === image.previewUrl &&
+                      image.previewUrl.startsWith("blob:");
+                    return {
+                      type: "image" as const,
+                      id: image.id,
+                      name: image.name,
+                      mimeType: image.mimeType,
+                      sizeBytes: image.sizeBytes,
+                      ...(sharesQueuedBlob ? {} : { previewUrl: preview.previewUrl }),
+                    };
+                  }),
                   ...filesForSend.map((file) => ({
                     type: "file" as const,
                     id: file.id,
@@ -1712,7 +1783,7 @@ export function ChatController({ context }: { context: ChatContext }) {
           createdAt,
           streaming: false,
           source: "native",
-        } as ChatMessage,
+        } as (typeof existing)[number],
       ]);
       setThreadError(activeThread.id, null);
       if (!queuedChatTurn) {
@@ -1768,13 +1839,46 @@ export function ChatController({ context }: { context: ChatContext }) {
         resumeQueueAfterSend?.();
         return true;
       } catch (error) {
-        // The message goes back into the composer (a queued turn back into the queue, which
-        // its dispatcher does), as Synara's failed send does.
+        // The message goes back into the composer whole (a queued turn stays in the queue), as
+        // Synara's failed send does. A draft begun meanwhile is not written over: the message then
+        // stays in the transcript, over the error, to be copied from.
+        // One the engine has already recorded (its answer was lost) was sent: it is in the transcript,
+        // and putting it back would send it twice.
+        if (hasServerReceivedSentMessage(getThreadFromState(useStore.getState(), activeThread.id), messageId)) {
+          armLocalDispatchAckFallback(activeThread.id);
+          setThreadError(activeThread.id, error instanceof Error ? error.message : "The message could not be sent.");
+          return true;
+        }
         resetLocalDispatch();
-        setOptimisticUserMessages((existing) => existing.filter((message) => message.id !== messageId));
-        if (!queuedChatTurn) {
+        const retryDraft = useComposerDraftStore.getState().draftsByThreadId[activeThread.id];
+        const composerIsEmpty = !retryDraft || !composerDraftHasUnsentContent(retryDraft);
+        if (queuedChatTurn || composerIsEmpty) {
+          setOptimisticUserMessages((existing) => {
+            for (const message of existing) {
+              if (message.id === messageId) revokeUserMessagePreviewUrls(message);
+            }
+            return existing.filter((message) => message.id !== messageId);
+          });
+        }
+        if (!queuedChatTurn && composerIsEmpty) {
+          const store = useComposerDraftStore.getState();
+          discardPromptHistoryNavigationForComposerMutation();
           promptRef.current = promptForSend;
-          setComposerDraftPrompt(activeThread.id, promptForSend);
+          store.setPrompt(activeThread.id, promptForSend);
+          setComposerCursor(collapseExpandedComposerCursor(promptForSend, promptForSend.length));
+          store.addImages(activeThread.id, imagesForSend.map(cloneComposerImageAttachment));
+          store.addFiles(activeThread.id, filesForSend);
+          for (const selection of assistantSelectionsForSend) store.addAssistantSelection(activeThread.id, selection);
+          store.addBrowserAnnotations(activeThread.id, browserAnnotationsForSend);
+          for (const comment of fileCommentsForSend) store.addFileComment(activeThread.id, comment);
+          store.addTerminalContexts(activeThread.id, sendState.sendableTerminalContexts);
+          store.addPastedTexts(activeThread.id, sendState.sendablePastedTexts);
+          for (const pullRequest of pullRequestContextsForSend) {
+            store.addPullRequestContext(activeThread.id, pullRequest);
+          }
+          updateSelectedComposerSkills(skillsForSend);
+          updateSelectedComposerMentions(mentionsForSend);
+          setComposerTrigger(detectComposerTrigger(promptForSend, promptForSend.length));
         }
         setThreadError(activeThread.id, error instanceof Error ? error.message : "The message could not be sent.");
         return false;
@@ -1789,6 +1893,7 @@ export function ChatController({ context }: { context: ChatContext }) {
       applyingPromptHistoryNavigationRef,
       armLocalDispatchAckFallback,
       beginLocalDispatch,
+      canQueueFollowUp,
       clearComposerDraftContent,
       composerAssistantSelections,
       composerBrowserAnnotations,
@@ -1799,11 +1904,12 @@ export function ChatController({ context }: { context: ChatContext }) {
       composerPastedTexts,
       composerPullRequestContexts,
       composerTerminalContexts,
+      discardPromptHistoryNavigationForComposerMutation,
       enqueueQueuedComposerTurn,
       expectedPromptHistoryPromptRef,
       handleStandaloneSlashCommand,
       hasLiveTurn,
-      hasQueueableLiveTurn,
+      isAwaitingTurnStart,
       isConnecting,
       isRevertingCheckpoint,
       isSendBusy,
@@ -1820,7 +1926,6 @@ export function ChatController({ context }: { context: ChatContext }) {
       selectedPromptEffort,
       selectedProvider,
       setComposerCursor,
-      setComposerDraftPrompt,
       setComposerTrigger,
       setOptimisticUserMessages,
       setPendingUserInputAnswersByRequestId,
@@ -1829,6 +1934,8 @@ export function ChatController({ context }: { context: ChatContext }) {
       settings.followUpBehavior,
       threadId,
       turnDispatchSettings,
+      updateSelectedComposerMentions,
+      updateSelectedComposerSkills,
       waitForPendingComposerImages,
     ],
   );
@@ -1875,6 +1982,7 @@ export function ChatController({ context }: { context: ChatContext }) {
     onSteerQueuedComposerTurn,
     onEditQueuedComposerTurn,
     queuePause,
+    steerInFlight,
     onResumeQueuedComposerTurns,
     onEditPausedQueuedComposerTurn,
   } = queuedTurns;
@@ -2019,7 +2127,7 @@ export function ChatController({ context }: { context: ChatContext }) {
         threadId: activeThread.id,
         turnCounts: ordered,
         existingFailureActivityIds: activeThread.activities
-          .filter((activity) => activity.kind === "checkpoint.revert.failed")
+          .filter((activity) => activity.kind === CHECKPOINT_REVERT_FAILED_ACTIVITY_KIND)
           .map((activity) => activity.id),
       });
       try {
@@ -2105,7 +2213,7 @@ export function ChatController({ context }: { context: ChatContext }) {
       hasLiveWork: isWorking,
       hasPendingRequests: pendingApprovals.length > 0 || pendingUserInputs.length > 0,
       hasUsageLimitRecovery: activeThread?.usageLimitRecovery != null,
-      hasQueuedTurns: queuedComposerTurns.length > 0,
+      hasQueuedTurns: visibleQueuedComposerTurns.length > 0,
       hasCacheReview: activeThread?.claudeCacheReview != null,
       deliveryBlocked: isProviderDeliveryBlockDetail(activeThread?.error),
     })
@@ -2164,6 +2272,7 @@ export function ChatController({ context }: { context: ChatContext }) {
       onSend,
       settings,
       hasLiveTurn,
+      isAwaitingTurnStart,
       isLocalFolderBrowserOpen,
       localDirectoryMenuRef,
       composerMenuItemsRef,
@@ -2343,6 +2452,10 @@ export function ChatController({ context }: { context: ChatContext }) {
     [selectedProvider, threadActivities, t],
   );
 
+  const toggleComposerExtras = useStableCallback(() => {
+    setIsComposerExtrasPanelOpen((open) => !open);
+    scheduleComposerFocus();
+  });
   const handlePromptChange = useStableCallback(onPromptChange);
   const handleComposerCommandKey = useStableCallback(onComposerCommandKey);
   const handleComposerPaste = useStableCallback(onComposerPaste);
@@ -2385,7 +2498,7 @@ export function ChatController({ context }: { context: ChatContext }) {
       activeThreadId={activeThread.id}
       // Only while the latest turn is unsettled: a follow-up send can be busy before its new
       // turn exists, and must not reopen the previous turn's work (ChatView).
-      activeTurnId={latestTurnSettled ? null : (activeThread.session?.activeTurnId ?? activeLatestTurnId)}
+      activeTurnId={activeTurnIdForTranscript}
       agentActivityDetail={openAgentActivityDetail}
       hasMessages={timelineEntries.length > 0}
       isWorking={isWorking}
@@ -2482,6 +2595,7 @@ export function ChatController({ context }: { context: ChatContext }) {
     <ComposerModelPicker
       collapseAccountName={!composerFooterControlsPlan.showAccountName}
       hideContextWindowLabel={!composerFooterControlsPlan.showContextWindowLabel}
+      showEffortLabel={settings.composerEffortLabel}
       showEffortBars={settings.composerEffortBars && composerFooterControlsPlan.showEffortBars}
       contextWindowLabel={composerContextWindowLabel}
       fastModeNotice={composerFastModeNotice}
@@ -2527,7 +2641,7 @@ export function ChatController({ context }: { context: ChatContext }) {
         onRespond={onRespondToApproval}
       />
     </div>
-  ) : pendingUserInputs.length > 0 ? (
+  ) : pendingUserInputs.length > 0 && pendingQuestionOpen ? (
     <div className="pb-2">
       <ComposerPendingUserInputPanel
         pendingUserInputs={pendingUserInputs}
@@ -2539,18 +2653,32 @@ export function ChatController({ context }: { context: ChatContext }) {
         onAdvance={onAdvanceActivePendingUserInput}
         onPrevious={onPreviousActivePendingUserInputQuestion}
         onCancel={onCancelActivePendingUserInput}
+        onHide={() => setCollapsedPendingUserInputKey(activePendingUserInputKey)}
       />
     </div>
   ) : null;
+  const pendingQuestionCapsule =
+    !activePendingApproval &&
+    pendingUserInputs.length > 0 &&
+    activePendingUserInputKey !== null &&
+    !pendingQuestionOpen ? (
+      <ComposerCapsule
+        icon={<CircleQuestionIcon aria-hidden="true" className="size-3.5 shrink-0" />}
+        onClick={() => setCollapsedPendingUserInputKey(null)}
+        ariaLabel={t("chat:composerPendingUserInputPanel_showQuestion")}
+        title={activePendingQuestion?.question}
+        contentDir="auto"
+        testId="composer-pending-question-capsule"
+      >
+        {activePendingQuestion?.question ?? t("chat:composerPendingUserInputPanel_questionPending")}
+      </ComposerCapsule>
+    ) : null;
 
   const composerExtrasTrigger = (
     <ComposerExtrasTrigger
       open={isComposerExtrasPanelOpen}
       panelId={COMPOSER_EXTRAS_PANEL_ID}
-      onToggle={() => {
-        setIsComposerExtrasPanelOpen((open) => !open);
-        scheduleComposerFocus();
-      }}
+      onToggle={toggleComposerExtras}
     />
   );
   const composerContextMeter =
@@ -2572,10 +2700,13 @@ export function ChatController({ context }: { context: ChatContext }) {
   // A read-only host (a terminal session's transcript, a subagent's thread) has no editor: what
   // the agent waits on is drawn alone.
   const composer = readOnly ? (
-    pendingPanel ? (
+    pendingPanel || pendingQuestionCapsule ? (
       <div ref={composerOverlayRef} className={COMPOSER_SLOT_CLASS_NAME} data-chat-composer-slot="" data-chat-pending-only="">
         <div className="pointer-events-auto relative z-10 w-full overflow-visible">
-          <ComposerColumnFrame>{pendingPanel}</ComposerColumnFrame>
+          <ComposerColumnFrame>
+            {pendingQuestionCapsule ? <ComposerCapsuleRow>{pendingQuestionCapsule}</ComposerCapsuleRow> : null}
+            {pendingPanel}
+          </ComposerColumnFrame>
         </div>
       </div>
     ) : null
@@ -2601,9 +2732,10 @@ export function ChatController({ context }: { context: ChatContext }) {
                   onShow={runningAgentsTargetEntryId ? onShowRunningAgents : undefined}
                 />
               ) : null}
+              {pendingQuestionCapsule}
             </ComposerCapsuleRow>
             <ComposerQueuedHeader
-              queuedTurns={queuedComposerTurns}
+              queuedTurns={visibleQueuedComposerTurns}
               onSteer={onSteerQueuedComposerTurn}
               onRemove={removeQueuedComposerTurn}
               onEdit={onEditQueuedComposerTurn}
@@ -2689,7 +2821,8 @@ export function ChatController({ context }: { context: ChatContext }) {
                   composerPastedTexts.length > 0 ||
                   composerPullRequestContexts.length > 0 ||
                   composerFiles.length > 0 ||
-                  composerImages.length > 0) ? (
+                  composerImages.length > 0 ||
+                  durablyPersistedComposerImageIds.length > 0) ? (
                   <ComposerReferenceAttachments
                     assistantSelections={composerAssistantSelections}
                     browserAnnotations={composerBrowserAnnotations}
@@ -2698,6 +2831,7 @@ export function ChatController({ context }: { context: ChatContext }) {
                     pullRequestContexts={composerPullRequestContexts}
                     files={composerFiles}
                     images={composerImages}
+                    persistedImages={durablyPersistedComposerImageIds}
                     nonPersistedImageIdSet={nonPersistedComposerImageIdSet}
                     onExpandImage={setExpandedImage}
                     onRemoveAssistantSelections={clearComposerAssistantSelectionsFromDraft}
@@ -2731,7 +2865,7 @@ export function ChatController({ context }: { context: ChatContext }) {
                           : activePendingProgress.activeQuestion?.options.length === 0
                             ? t("chat:placeholder_typeAnswer")
                             : t("chat:orTypeYourOwnAnswer")
-                        : hasLiveTurn
+                        : hasLiveTurn || steerInFlight
                           ? t("chat:placeholder_followUp")
                           : t("common:placeholder_default")
                   }
@@ -2765,6 +2899,8 @@ export function ChatController({ context }: { context: ChatContext }) {
                   }
                   submission={{
                     phase,
+                    // Between a steer's interrupt and its new turn the composer still stops it.
+                    steerInFlight,
                     // An idle quarantined runtime still offers Stop before recovery (ChatView).
                     recoveryStopAvailable: isProviderDeliveryBlockDetail(activeThread.error),
                     busy: isSendBusy || isRevertingCheckpoint,
@@ -2808,7 +2944,7 @@ export function ChatController({ context }: { context: ChatContext }) {
               <div className="min-w-0 flex-1" />
               <div className="ml-auto flex min-w-0 shrink items-center gap-2 pr-0.5">
                 {composerPickerControls}
-                {composerContextMeter}
+                {composerContextMeter ? <span className="ms-1 flex">{composerContextMeter}</span> : null}
               </div>
             </div>
           </div>

@@ -10,7 +10,7 @@ import { after, before, test } from "node:test";
 import { context, fixture, loadPage, providers, unload, waitFor } from "./harness.mjs";
 
 const DRAFTS_KEY = "synara:composer-drafts:v1";
-const MAX_ATTACHMENTS = 8; // Synara's PROVIDER_SEND_TURN_MAX_ATTACHMENTS
+const MAX_ATTACHMENTS = 20; // Synara's PROVIDER_SEND_TURN_MAX_ATTACHMENTS
 
 let page;
 before(async () => {

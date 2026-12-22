@@ -163,8 +163,10 @@ that applies is ported):
 - `b20c5fffd` (the Codex interrupt alone) Codex answers `turn/start` before the turn runs, and
   until `turn/started` it refuses an interrupt as if it were idle. The Stop then waits up to 5
   seconds for the start (`pending_native_start`, `await_native_start`) and is sent again; a turn
-  that ended by itself meanwhile stays as it ended, and one never seen to start makes the Stop
-  fail rather than show a stopped turn that still runs.
+  that ended by itself meanwhile stays as it ended, and one never seen to start makes the
+  interrupt fail. An ordinary Stop that early does not get here: the thread has no active turn
+  yet, so the reactor stops the session instead, which ends the turn with it, and the next message
+  resumes the conversation. Synara asks the live provider session first; the reactor does not.
 - `4034392b6` an expired login (`authentication_failed` with HTTP 401) no longer ends the turn. It
   stays open while `claude auth status`, run in the session's own environment, has the CLI refresh
   its stored login, and the idle CLI is prompted to continue, once a turn (`retry_expired_login_turn`,
@@ -182,6 +184,10 @@ that applies is ported):
   stays as it was: it cannot be edited.
 - `1711f827b`, `d131c6ca6` and the transcript bootstrap they build on: see "A conversation that lost
   its history" below.
+- From 2.6.0's contracts, for the page (vendored at `5f6ef8784`): a message carries 20 attachments
+  (`PROVIDER_SEND_TURN_MAX_ATTACHMENTS`, 8 before). The page holds a message to it, and the app's two
+  copies (`ChatPagePick.maxImages`, `ChatFirstMessage.maxImages`) follow it. The inline visual
+  activity's new fields and formats are for artifacts published to Synara's service, and are not sent.
 - Checked and not applicable: `3bf4d1368`'s Claude half routes a subagent's background work
   (`parent_task_id`, a Bash command matched to its tool call) to the child thread, and ends it
   there on a session stop; this port publishes every task event, and the stop sweep, on the root
