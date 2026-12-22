@@ -93,7 +93,10 @@ export function resolveSpec(root, from, spec, shims) {
   // Modules the build generates (build.mjs), such as the inlined icons.
   if (clean.startsWith("cascade:")) return { kind: "virtual", spec: clean };
   let base;
-  if (clean.startsWith("~/")) base = `${AREAS.web}/${clean.slice(2)}`;
+  // Synara's own module where a shim stands in for it: for a shim that changes a part of one.
+  const original = clean.startsWith("~original/");
+  if (original) base = `${AREAS.web}/${clean.slice(10)}`;
+  else if (clean.startsWith("~/")) base = `${AREAS.web}/${clean.slice(2)}`;
   else if (clean === "@synara/contracts") base = `${AREAS.contracts}/index`;
   else if (clean.startsWith("@synara/contracts/")) base = `${AREAS.contracts}/${clean.slice(18)}`;
   else if (clean.startsWith("@synara/shared/")) base = packageSubpath(root, "shared", clean.slice(15));
@@ -114,7 +117,7 @@ export function resolveSpec(root, from, spec, shims) {
   for (const b of bases) {
     const key = b.replace(/\.(ts|tsx)$/, "");
     for (const k of [key, `${key}/index`]) {
-      if (shims.modules.has(k)) return { kind: "shim", path: shims.modules.get(k) };
+      if (!original && shims.modules.has(k)) return { kind: "shim", path: shims.modules.get(k) };
     }
   }
   for (const b of bases) {

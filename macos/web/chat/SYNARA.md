@@ -82,7 +82,8 @@ models as the chat's composer does; no page loads it, and it reaches nothing.
 A shim lives at `src/shims/<area>/<path>` and replaces `<area>`'s module at that path wherever
 it is imported (`web` = `apps/web/src`, `shared` = `packages/shared/src`, `contracts` =
 `packages/contracts/src`, `profile-ui` = `packages/profile-ui/src`); `src/shims/npm/<pkg>.ts`
-replaces an npm package.
+replaces an npm package. A shim that changes only a part of a `web` module takes the rest from
+`~original/<path>`, Synara's own, which is then vendored too.
 
 | Shim | Why |
 |---|---|
@@ -96,7 +97,8 @@ replaces an npm package.
 | `web/components/chat/InlineVisualFrame.tsx` | Synara's file with two changes, for an HTML visual (below, "Inline visuals"). Synara runs agent HTML only under its desktop shell (`isElectron`), whose main process stops a frame navigating itself; here the app's navigation delegate does that, so the frame is always drawn. And Synara writes the document into its frame as `srcdoc`; WebKit gives a srcdoc frame (as a `data:` or `blob:` one) the page's own content security policy, whose `script-src 'self'` stops every inline script of the visual, so the frame loads the same document (built by Synara's `buildInlineVisualDocument`, its policy first) from `cascade-chat://visual/<id>.html`, handed to the app in a `visualDocument` event. Same export. |
 | `web/wsNativeApi.ts` | Since 1.7.5 `lib/serverReactQuery.ts` reads the config and settings a WebSocket welcome carried before asking `server.getConfig` / `server.getSettings`. With no socket Synara's own functions answer null, and so does the shim, so the queries ask the bridge as before. Only the four functions the page imports: the original pulls the whole WebSocket transport into the bundle. |
 | `web/hooks/useStartGitHubItemThread.ts` | Synara starts a thread on the pull request; a Cascade session is the app's, so the shim posts `startSession` instead. Same exports. |
-| `web/components/githubInbox/GitHubInboxFilterBar.tsx` | Synara's file, two changes. The page lists pull requests alone, and only those that involve the person, so the All / PRs / Issues switch gives way to chips, each with its count: All, Created, and Assigned, which a review request is too. The filter menu and its removable chips leave that choice to them. And it is laid out as the app's own pages are: no title (the toolbar has it), the chips first, drawn as the Dashboard's tabs, and the search under them, at the Dashboard's margins; `styles.css` puts the list and the open pull request on the same lines. Same export. |
+| `web/components/githubInbox/GitHubInboxFilterBar.tsx` | Synara's file, two changes. The page lists pull requests alone, and only those that involve the person, so the All / PRs / Issues switch is gone, and how each involves them is picked in the app's own tabs over the page: All, Created, and Assigned, which a review request is too. The bar tells the app how many each lists; its filter menu and removable chips leave that choice out. And it is laid out as the app's own pages are: no title (the toolbar has it), the search first, at the Dashboard's margins; `styles.css` puts the list and the open pull request on the same lines. Same export. |
+| `web/components/githubInbox/githubInbox.logic.ts` | Synara's module (`~original`), two exports changed: since the app's tab is no filter of the page's, it is not counted among the active ones, so an empty tab offers no "Clear filters" on its account, and clearing them leaves it. |
 | `web/components/device/useDeviceVideoStream.ts` | Synara's file, one change. Turning the stream off (the Simulator tab hidden) clears the frame size it knows, and it set the size again only when a frame's size differed from the canvas's; the canvas stays mounted at its old size, so on return the size stayed unknown and `DevicePanel` dropped every touch while the picture played. The size is also set when this stream does not know it yet. Synara's `main` still has the bug; drop the shim once it is fixed there. Same exports. |
 | `web/components/canvas/CanvasTurnCard.tsx` | Synara draws a card under a turn that touched one of its design canvases. Cascade has no canvases, so no turn carries one; the card draws nothing, and the canvas editor and its PDF export (`pdf-lib`) stay out of the bundle. Same export. |
 | `web/components/settings/accounts/ProviderSignInDialog.tsx` | Synara signs an account in by running the CLI's login in a terminal drawn in this dialog (xterm). The page has no terminal and the app serves no sign-in; a CLI signs in from Cascade's own terminal. The dialog closes as it opens, and xterm stays out of the bundle. Same export. |
@@ -108,7 +110,7 @@ replaces an npm package.
 
 `tsconfig.json` resolves `~/…` to `src/shims/web/…` first, then the vendored tree (and
 `@synara/contracts/…`, with the contracts' own relative imports, to `src/shims/contracts/…`), as the build
-does, so a shimmed module type-checks against its shim (a shimmed original is not vendored).
+does, so a shimmed module type-checks against its shim (a shimmed original is not vendored, unless its shim takes it from `~original/…`).
 
 **Interface language.** Synara's strings go through its i18n (`~/i18n`, i18next and react-i18next)
 and its catalogue keys. Synara ships only its English catalogue, so the page draws
@@ -333,7 +335,7 @@ requests only: the app returns no issues, `styles.css` hides the Pull requests /
   queries read only while it is.
 - `"pullRequests"`: `{ kind: "look" }` (someone is looking: read the list again), `{ kind: "synced" }` (the
   backend synced: read it again without starting a sync) and `{ kind: "show", involvement, projectId? }`
-  (an Overview total). `src/pullRequests/reading.ts` carries which one a read is for as the list
+  (an Overview total) and `{ kind: "involve", involvement }` (one of the app's tabs). `src/pullRequests/reading.ts` carries which one a read is for as the list
   request's `look`; see "a look" in AGENTS.md.
 - Requests `githubInbox.list` and `pullRequests.detail/diff/action/comment/editTitle/setPinned`, with
   Synara's input and result, go as they are to `POST /api/pull-requests/rpc`
@@ -341,6 +343,10 @@ requests only: the app returns no issues, `styles.css` hides the Pull requests /
 - Event `startSession` `{ action, projectId, url, title, prompt? }`, from the shim of
   `web/hooks/useStartGitHubItemThread.ts`: Send to agent, Fix findings and Resolve conflicts go to a
   Cascade session, where Synara starts a thread.
+- Events `involvement` `{ involvement }` and `involvementCounts` `{ everything, authored, assigned }`: All,
+  Created and Assigned are the app's own tabs (`PullRequestsView`, the Dashboard's `PillTabs`), over the
+  page, which keeps the choice and counts each. The open pull request's tabs are Synara's picker, drawn
+  the same in `styles.css`, its thumb sliding by CSS anchor positioning.
 
 Its diff worker is imported as `?worker`, Vite's way; `build.mjs` emits it as `diffs.worker.js`. The diff
 is `gh pr diff` without Synara's `--patch`, which gives one patch per commit and so lists a file once for

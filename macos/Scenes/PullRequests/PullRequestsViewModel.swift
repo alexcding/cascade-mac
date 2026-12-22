@@ -20,11 +20,21 @@ struct APIPullRequestsBackend: PullRequestsBackend {
     }
 }
 
-/// Which pull requests an Overview total opens, in the page's own words for them.
-enum PullRequestsFilter: String, Sendable {
-    case authored
+/// How a listed pull request involves the person, in the page's own words: the page's tabs, and
+/// what an Overview total opens.
+enum PullRequestsFilter: String, CaseIterable, Identifiable, Sendable {
+    case everything, authored
     /// Asked to review it or assigned it.
     case assigned
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .everything: String(localized: "All")
+        case .authored: String(localized: "Created", comment: "A tab: the pull requests the person opened")
+        case .assigned: String(localized: "Assigned", comment: "A tab: the pull requests assigned to the person, or asking for their review")
+        }
+    }
 }
 
 /// What the page asks to have an agent do about a pull request.
@@ -56,6 +66,12 @@ struct PullRequestAgentRequest: Equatable, Sendable {
     private(set) var failure: String?
     /// The page is up: it said it is ready, and has not gone since.
     private(set) var ready = false
+    /// The tab chosen. The page keeps it from one launch to the next, and says it when it comes up.
+    private(set) var filter: PullRequestsFilter = .everything
+    /// How many the page lists under each tab, by its other filters and its search; empty until it has read them.
+    private(set) var counts: [PullRequestsFilter: Int] = [:]
+    /// A choice the page has not said back yet: what it says meanwhile is from before it.
+    @ObservationIgnored private var asked: PullRequestsFilter?
     /// The page is in the window, as its view says. The web view is made the first time it is.
     var shown = false {
         didSet {
@@ -72,7 +88,7 @@ struct PullRequestAgentRequest: Equatable, Sendable {
     @ObservationIgnored private var backend: (any PullRequestsBackend)?
     @ObservationIgnored private var projects: [Project] = []
     @ObservationIgnored private var output: (ChatPageOutput) -> Void = { _ in }
-    /// A filter asked for before the page was up.
+    /// A tab or an Overview total asked for before the page was up.
     @ObservationIgnored private var pendingShow: JSONValue?
     @ObservationIgnored private var appearance: (name: String, surface: String?) = ("light", nil)
     @ObservationIgnored private var requests: [String: Task<Void, Never>] = [:]
@@ -114,10 +130,24 @@ struct PullRequestAgentRequest: Equatable, Sendable {
 
     /// The list under `filter` alone, in one project or in every one.
     func show(_ filter: PullRequestsFilter, project: String?) {
-        guard !retired else { return }
         var ask: [String: JSONValue] = ["kind": "show", "involvement": .string(filter.rawValue)]
         if let project { ask["projectId"] = .string(project) }
-        if ready { note(.object(ask)) } else { pendingShow = .object(ask) }
+        choose(filter, .object(ask))
+    }
+
+    /// A tab clicked: the list under it, by the page's other filters as they are.
+    func select(_ filter: PullRequestsFilter) {
+        choose(filter, ["kind": "involve", "involvement": .string(filter.rawValue)])
+    }
+
+    private func choose(_ filter: PullRequestsFilter, _ ask: JSONValue) {
+        guard !retired else { return }
+        if filter != self.filter { asked = filter; self.filter = filter }
+        if ready { note(ask) } else if case .object(var total)? = pendingShow, total["kind"] == "show", ask["kind"] == "involve" {
+            // A tab picked while an Overview total waits is picked in that total's project.
+            total["involvement"] = .string(filter.rawValue)
+            pendingShow = .object(total)
+        } else { pendingShow = ask }
     }
 
     func retire() {
@@ -232,6 +262,16 @@ struct PullRequestAgentRequest: Equatable, Sendable {
             guard let text = payload["url"]?.string, let url = URL(string: text),
                   ["http", "https", "mailto"].contains(url.scheme?.lowercased()) else { return }
             onAction(.openLink(url))
+        case "involvement":
+            guard let said = payload["involvement"]?.string.flatMap(PullRequestsFilter.init(rawValue:)) else { return }
+            if let asked, asked != said { return }
+            asked = nil
+            if filter != said { filter = said }
+        case "involvementCounts":
+            let said = Dictionary(uniqueKeysWithValues: PullRequestsFilter.allCases.compactMap { filter in
+                payload[filter.rawValue]?.number.map { (filter, Int($0)) }
+            })
+            if counts != said { counts = said }
         case "copy":
             if let text = payload["text"]?.string { onAction(.copy(text)) }
         case "startSession":
@@ -252,7 +292,7 @@ struct PullRequestAgentRequest: Equatable, Sendable {
         guard !retired else { return }
         Self.log.error("pull requests page: \(message, privacy: .public)")
         failure = message
-        if stopped { ready = false }
+        if stopped { ready = false; asked = nil }
     }
 }
 

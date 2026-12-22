@@ -18,6 +18,7 @@
     "baseUrl": ".",
     "rootDirs": ["./src/shims/contracts", "./vendor/synara/packages/contracts/src"],
     "paths": {
+      "~original/*": ["./vendor/synara/apps/web/src/*"],
       "~/*": ["./src/shims/web/*", "./vendor/synara/apps/web/src/*"],
       "@synara/contracts": ["./vendor/synara/packages/contracts/src/index.ts"],
       "@synara/contracts/*": ["./src/shims/contracts/*", "./vendor/synara/packages/contracts/src/*"],

@@ -21,6 +21,7 @@ import {
 } from "~/components/githubInbox/githubInbox.logic";
 import { AnchoredToastProvider, ToastProvider } from "~/components/ui/toast";
 import { useAppDensity } from "~/hooks/useAppDensity";
+import { useIsMobile } from "~/hooks/useMediaQuery";
 import { useAppTypography } from "~/hooks/useAppTypography";
 import { useNativeFontSmoothing } from "~/hooks/useNativeFontSmoothing";
 import { useTheme } from "~/hooks/useTheme";
@@ -42,8 +43,6 @@ i18n.addResources("en", "git", {
   codeReviewCouldNotBeRefreshed: "Pull requests could not be refreshed.",
   selectAPullRequestOrIssue: "Select a pull request",
   noFound: "No pull requests found",
-  authoredByMe: "Created",
-  assignedToMe: "Assigned",
   areUnavailable: "Pull requests are unavailable",
   searchPullRequestsAndIssues: "Search pull requests",
   codeReviewListsPullRequestsAndIssuesFromThe: "This page lists pull requests from the GitHub repositories of your projects.",
@@ -119,10 +118,16 @@ function adoptProjects(projects: PullRequestsContext["projects"]): void {
 function Inbox() {
   const [search, setSearch] = useState<GitHubInboxSearch>({});
   const { settings, updateSettings } = useAppSettings();
-  // A choice the chips do not offer, saved before they were there, would filter the list unseen.
+  // Narrow, an open pull request stands in place of the list.
+  const oneColumn = useIsMobile();
+  // The app's tabs show the choice kept here. One they do not offer, saved before they were there,
+  // would filter the list unseen.
   const involvement = settings.githubInboxInvolvement;
   useEffect(() => {
-    if (involvement === "everything" || involvement === "authored" || involvement === "assigned") return;
+    if (involvement === "everything" || involvement === "authored" || involvement === "assigned") {
+      emit("involvement", { involvement });
+      return;
+    }
     updateSettings({ githubInboxInvolvement: involvement === "reviewRequested" ? "assigned" : "everything" });
   }, [involvement, updateSettings]);
   useEffect(
@@ -140,10 +145,15 @@ function Inbox() {
           );
           return;
         }
+        if (note.kind === "involve") {
+          updateSettings({ githubInboxInvolvement: note.involvement });
+          if (oneColumn) setSearch((previous) => mergeGitHubInboxSearch(previous, CLEARED_GITHUB_INBOX_SELECTION));
+          return;
+        }
         const read = () => queryClient.invalidateQueries({ queryKey: githubInboxQueryKeys.all });
         void (note.kind === "synced" ? asEcho(read) : read());
       }),
-    [updateSettings],
+    [oneColumn, updateSettings],
   );
   return <GitHubInbox search={search} onSearchChange={(patch) => setSearch((previous) => mergeGitHubInboxSearch(previous, patch))} />;
 }

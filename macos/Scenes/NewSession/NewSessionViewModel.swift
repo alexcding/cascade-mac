@@ -35,6 +35,10 @@ import Observation
     /// The picked project's Start composer; nil until the backend is there to build it.
     private(set) var composer: ProjectComposerModel?
     private(set) var mode: Mode
+    /// Where the Task | Chat switch's thumb stands: on `mode`, but for the moment after a click, when
+    /// it is still on the side left. Each side draws a switch of its own, which slides it over
+    /// (`settleSwitch`).
+    private(set) var switchThumb: Mode
     /// The project the Chat side's chat works in; nil for none, a scratch folder of the chat's own, as
     /// at launch. Every form is placed from it (`placeChat`): the form never decides for itself.
     private(set) var chatProjectID: String?
@@ -55,7 +59,9 @@ import Observation
     static let modeKey = "newSessionMode"
 
     init() {
-        mode = UserDefaults.standard.string(forKey: Self.modeKey).flatMap(Mode.init(rawValue:)) ?? .task
+        let kept = UserDefaults.standard.string(forKey: Self.modeKey).flatMap(Mode.init(rawValue:)) ?? .task
+        mode = kept
+        switchThumb = kept
     }
 
     var project: Project? { projects.first { $0.id == projectID } }
@@ -111,7 +117,7 @@ import Observation
         guard !retired else { return }
         // The Task side's project only: the chat stays where the person put it.
         if let projectID { choose(projectID) }
-        if text != nil || jiraKey != nil || agent != nil { switchMode(.task) }
+        if text != nil || jiraKey != nil || agent != nil { switchMode(.task); settleSwitch() }
         composer?.prepare(text: text, jiraKey: jiraKey, agent: agent)
     }
 
@@ -125,6 +131,12 @@ import Observation
     func retire() {
         retired = true; composer = nil; onAction = { _ in }; composerFor = { _ in nil }
         chat?.retire(); chat = nil; chatFor = { _ in nil }
+    }
+
+    /// The switch on the side now shown is up: its thumb goes to that side.
+    func settleSwitch() {
+        guard !retired, switchThumb != mode else { return }
+        switchThumb = mode
     }
 
     private func switchMode(_ next: Mode) {

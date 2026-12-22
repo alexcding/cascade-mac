@@ -80,50 +80,27 @@ private struct NewTaskNoProjectComposer: View {
     }
 }
 
-/// Task | Chat, at the head of the composer's tray: two plain buttons on a rounded track in the
-/// tray chips' hover fill, the chosen one raised on a white (dark: elevated) plate.
+/// Task | Chat, at the head of the composer's tray: the pages' own switch (`PillSwitch`), as tall as the
+/// tray's chips and on their hover fill, since the tray is the pages' track grey itself. Each side has
+/// a switch of its own, so the one coming up starts where the other's thumb stood and slides from there.
 struct NewTaskModeControl: View {
     let model: NewSessionViewModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        HStack(spacing: 0) {
-            ForEach(NewSessionViewModel.Mode.allCases) { mode in
-                NewTaskModeButton(mode: mode, selected: model.mode == mode) { model.setMode(mode) }
-            }
+        PillSwitch(values: NewSessionViewModel.Mode.allCases, selection: model.switchThumb, title: \.title,
+                   id: "new-task-mode", height: 30, track: Theme.border) { mode in
+            // The side changes at once; only the thumb moves.
+            withAnimation(nil) { model.setMode(mode) }
         }
-        .padding(2)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.border))
-        .fixedSize()
         .padding(.leading, 4).padding(.trailing, 6)
+        .onChange(of: model.mode, initial: true) {
+            withAnimation(reduceMotion ? nil : segmentSlide) { model.settleSwitch() }
+        }
         .help(String(localized: "Start a task with a worktree of its own, or a chat in a folder as it is"))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(String(localized: "Start"))
         .accessibilityIdentifier("new-task-mode")
-    }
-}
-
-private struct NewTaskModeButton: View {
-    let mode: NewSessionViewModel.Mode
-    let selected: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Text(mode.title)
-                .font(.system(size: 13, weight: selected ? .semibold : .regular))
-                .foregroundStyle(selected ? Color.primary : Theme.textSecondary)
-                .padding(.vertical, 5).padding(.horizontal, 14)
-                .background {
-                    if selected {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.segmentSelected)
-                            .shadow(color: .black.opacity(0.12), radius: 1, x: 0, y: 1)
-                    }
-                }
-                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityIdentifier("new-task-mode-\(mode.rawValue)")
     }
 }
 

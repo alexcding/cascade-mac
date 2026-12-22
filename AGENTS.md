@@ -399,7 +399,8 @@ The sidebar row after Dashboard (`SidebarDestination.pullRequests`, `Scenes/Pull
 `PullRequestsCoordinator`) is Synara's code review page in a web view the model owns, made when the page
 is first shown and kept. It lists the pull requests of the projects with a repository that the person opened,
 is assigned or is asked to review (nobody else's: `pull_requests.rs` leaves them out), and opens one with
-its checks, comments, commits and diff. Pull requests only: no issues.
+its checks, comments, commits and diff. Pull requests only: no issues. All, Created and Assigned over
+the page are the app's own tabs, the Dashboard's `PillTabs`; the page keeps the choice and counts each.
 
 - **Its requests** go as they are to `POST /api/pull-requests/rpc` (`pull_requests.rs`), which answers in
   Synara's shapes. The list is read from the stored snapshots; one pull request's detail and diff, and

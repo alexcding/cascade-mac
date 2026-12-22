@@ -315,3 +315,17 @@ private let local = Project(id: "p", name: "P", repo: "", color: nil, workspace:
         #expect(model.mode == .chat, "a retired New Task changes nothing")
     }
 }
+
+@MainActor @Test func newTasksSwitchLeavesItsThumbForTheNextSideToSlideOver() async {
+    await withCleanNewTaskDefaults {
+        let model = NewSessionViewModel()
+        #expect(model.mode == .task && model.switchThumb == .task)
+        model.setMode(.chat)
+        #expect(model.mode == .chat && model.switchThumb == .task, "the side changes at once; its switch starts where the other's stood")
+        model.settleSwitch()
+        #expect(model.switchThumb == .chat)
+        // Opened to start a task, nobody clicked: nothing slides.
+        model.start(in: nil, text: "Fix it")
+        #expect(model.mode == .task && model.switchThumb == .task)
+    }
+}

@@ -38,7 +38,7 @@ const detail = () => ({
 
 let page;
 before(async () => {
-  // A choice an earlier page saved, which the chips do not offer.
+  // A choice an earlier page saved, which the app's tabs do not offer.
   page = await loadPage({ entry: "PullRequestsPage", storage: { "synara:app-settings:v1": JSON.stringify({ githubInboxInvolvement: "involved" }) } });
   page.answerWith("githubInbox.list", list);
   page.answerWith("pullRequests.detail", detail);
@@ -53,7 +53,10 @@ test("the page lists the projects' pull requests, under its own name", async () 
   assert.equal(events("ready").length, 1);
   page.push("context", { appearance: "dark", locale: "en-US", active: true, projects: [PROJECT] });
   await waitFor(() => text().includes("Mend the hinge") && text().includes("Paint the door"), "both pull requests");
-  await waitFor(() => JSON.parse(localStorage.getItem("synara:app-settings:v1")).githubInboxInvolvement === "everything", "a choice the chips offer");
+  await waitFor(() => JSON.parse(localStorage.getItem("synara:app-settings:v1")).githubInboxInvolvement === "everything", "a choice the tabs offer");
+  // Said again when the settings change: the same word twice is one.
+  await waitFor(() => events("involvement").length > 0, "the tabs told which it is");
+  assert.deepEqual([...new Set(events("involvement").map((event) => event.payload.involvement))], ["everything"]);
   assert.ok(text().includes("Pull Requests"));
   assert.ok(!text().includes("Code review"));
   assert.equal(reads()[0].params.look, true);
@@ -78,27 +81,50 @@ test("an Overview total shows its pull requests alone", async () => {
   await waitFor(() => text().includes("Mend the hinge") && !text().includes("Paint the door"), "the person's own");
 });
 
-test("chips pick how a pull request involves the person, and count each", async () => {
+test("the app's tabs pick how a pull request involves the person, and are told how many each lists", async () => {
   const kept = items;
   items = [...items.slice(0, 2), item(10, "Fit the lock", { assignees: [actor("me")], viewerInvolvement: { authored: false, assigned: true, involved: true } })];
   page.push("pullRequests", { kind: "look" });
-  const chips = () => [...document.querySelectorAll('[role=radiogroup][aria-label="Involvement"] [role=radio]')];
-  const chip = (label) => chips().find((element) => element.textContent.startsWith(label));
-  const picked = () => chips().filter((element) => element.getAttribute("aria-checked") === "true").map((element) => element.textContent);
+  const chosen = () => events("involvement").at(-1).payload.involvement;
   // An Overview total picked "Created" above, in the one project.
-  await waitFor(() => chips().map((element) => element.textContent).join() === "All3,Created1,Assigned2", "the counts");
-  assert.deepEqual(picked(), ["Created1"]);
+  await waitFor(() => JSON.stringify(events("involvementCounts").at(-1)?.payload) === '{"everything":3,"authored":1,"assigned":2}', "the counts");
+  assert.equal(chosen(), "authored");
   const before = reads().length;
-  chip("Assigned").click();
+  page.push("pullRequests", { kind: "involve", involvement: "assigned" });
   await waitFor(() => text().includes("Fit the lock") && text().includes("Paint the door") && !text().includes("Mend the hinge"), "what is assigned");
-  chip("All").click();
+  assert.equal(chosen(), "assigned");
+  page.push("pullRequests", { kind: "involve", involvement: "everything" });
   await waitFor(() => ["Fit the lock", "Mend the hinge", "Paint the door"].every((title) => text().includes(title)), "all of them");
-  assert.deepEqual(picked(), ["All3"]);
-  assert.equal(reads().length, before, "a chip reads nothing again");
-  assert.equal(document.querySelector('[role=radiogroup][aria-label="Kind"]'), null);
+  assert.equal(chosen(), "everything");
+  assert.equal(reads().length, before, "a tab reads nothing again");
+  assert.equal(document.querySelector("[role=radiogroup]"), null, "the page draws no tabs of its own over the list");
   items = kept;
   page.push("pullRequests", { kind: "look" });
   await waitFor(() => text().includes("Hang the bell"), "the list back");
+});
+
+test("the counts go while the list the filters ask for is not there", async () => {
+  const counts = () => JSON.stringify(events("involvementCounts").at(-1).payload);
+  const press = (element) => {
+    for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]) {
+      element.dispatchEvent(new window.MouseEvent(type, { bubbles: true, cancelable: true, button: 0, detail: 1 }));
+    }
+  };
+  const state = async (name) => {
+    press(document.querySelector('button[title="Filter"]'));
+    press(await waitFor(() => [...document.querySelectorAll("[role=menuitemradio]")].find((element) => element.textContent.trim() === name), name));
+  };
+  assert.notEqual(counts(), "{}");
+  let answer;
+  page.answerWith("githubInbox.list", (params) => (params.state === "open" ? list() : new Promise((resolve) => (answer = () => resolve({ ...list(), items: [] })))));
+  await state("Closed");
+  await waitFor(() => answer && counts() === "{}", "no counts for a list not read yet");
+  answer();
+  await waitFor(() => counts() === '{"everything":0,"authored":0,"assigned":0}', "the closed list's");
+  page.answerWith("githubInbox.list", list);
+  page.push("pullRequests", { kind: "show", involvement: "authored" });
+  page.push("pullRequests", { kind: "involve", involvement: "everything" });
+  await waitFor(() => text().includes("Mend the hinge") && text().includes("Paint the door"), "the open list back");
 });
 
 test("an empty list speaks of pull requests alone", async () => {
@@ -106,6 +132,17 @@ test("an empty list speaks of pull requests alone", async () => {
   items = [];
   page.push("pullRequests", { kind: "look" });
   await waitFor(() => text().includes("No pull requests found"), "the empty list");
+  // A tab is no filter: with none set an empty one offers none to clear.
+  page.push("pullRequests", { kind: "involve", involvement: "assigned" });
+  await waitFor(() => events("involvement").at(-1).payload.involvement === "assigned", "the Assigned tab");
+  assert.equal(button("Clear filters"), undefined);
+  assert.ok(text().includes("Nothing here"), text());
+  // With one set, clearing it stays on the tab.
+  page.push("pullRequests", { kind: "show", involvement: "assigned", projectId: PROJECT.id });
+  (await waitFor(() => [...document.querySelectorAll("button")].find((element) => element.textContent.trim() === "Clear filters"), "Clear filters")).click();
+  await waitFor(() => !button("Clear filters"), "the project cleared");
+  assert.equal(events("involvement").at(-1).payload.involvement, "assigned");
+  page.push("pullRequests", { kind: "involve", involvement: "everything" });
   items = kept;
   page.push("pullRequests", { kind: "look" });
   await waitFor(() => text().includes("Mend the hinge"), "the list back");

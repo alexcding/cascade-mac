@@ -1,17 +1,16 @@
 // Shim of apps/web/src/components/githubInbox/GitHubInboxFilterBar.tsx: Synara's file, two changes.
 //
 // Cascade's page lists pull requests alone, and only those that involve the person. So Synara's
-// All / PRs / Issues switch has nothing to pick, and in its place stand chips for how each involves
-// them: all, created by them, assigned to them. What the chips say, Synara's filter
-// menu and its removable chips no longer do. `kindCounts` and `onKindChange` are taken and not used.
+// All / PRs / Issues switch is gone, with nothing to pick, and how each involves them (all, created
+// by them, assigned to them) is picked in the app's own tabs above the page (PullRequestsView), which
+// this tells how many each lists. Synara's filter menu and its removable chips no longer offer it.
+// `kindCounts`, `onKindChange` and `onInvolvementChange` are taken and not used.
 // And it is laid out as Cascade's own pages are (AutomationView, ProjectsHomeView): no title, which is
-// the toolbar's, the chips first, drawn as the Dashboard's tabs are (`cascade-tabs`, styles.css), and
-// the search under them, at the pages' margins and sizes.
+// the toolbar's, and the search first, at the pages' margins and sizes.
 // Take the file again when the vendored one changes.
-import { COARSE_HIT_AREA_TALL_CLASS_NAME, FOCUS_RING_CLASS_NAME } from "~/touchTargetStyles";
 import type { GitHubInboxSort, ProjectId } from "@synara/contracts";
 import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 
 import type {
   GitHubInboxInvolvementFilter,
@@ -39,7 +38,6 @@ import {
   MenuTrigger,
 } from "~/components/ui/menu";
 import { SearchInput } from "~/components/ui/search-input";
-import { useRadioGroupKeyboardNav } from "~/hooks/useRadioGroupKeyboardNav";
 import {
   EllipsisIcon,
   FilterIcon,
@@ -63,6 +61,7 @@ import {
 } from "~/components/githubInbox/githubInbox.logic";
 import { useTranslation } from "~/i18n";
 import { githubInboxListQueryOptions } from "~/lib/githubInboxQueryOptions";
+import { emit } from "../../../../bridge";
 
 const STATE_OPTIONS: ReadonlyArray<{
   value: GitHubInboxStateFilter;
@@ -79,84 +78,35 @@ const SORT_OPTIONS: ReadonlyArray<{ value: GitHubInboxSort; labelKey: string }> 
   { value: "updated", labelKey: "git:recentlyUpdated" },
 ];
 
-/** The chips. "Involving me" is not one, as every pull request the page lists does, nor is a review
+/** The app's tabs. "Involving me" is not one, as every pull request the page lists does, nor is a review
  *  request: the backend counts it as assigned (`pull_requests.rs`). */
-const INVOLVEMENT_OPTIONS: ReadonlyArray<{
-  value: GitHubInboxInvolvementFilter;
-  labelKey: string;
-}> = [
-  { value: "everything", labelKey: "workspace:all" },
-  { value: "authored", labelKey: "git:authoredByMe" },
-  { value: "assigned", labelKey: "git:assignedToMe" },
-];
-const INVOLVEMENT_VALUES = INVOLVEMENT_OPTIONS.map((option) => option.value);
+const INVOLVEMENTS: ReadonlyArray<GitHubInboxInvolvementFilter> = ["everything", "authored", "assigned"];
 
-function InvolvementChips({
-  filters,
-  sort,
-  query,
-  onChange,
-}: {
-  filters: GitHubInboxFilters;
-  sort: GitHubInboxSort;
-  query: string;
-  onChange: (involvement: GitHubInboxInvolvementFilter) => void;
-}) {
-  const { t } = useTranslation();
+/** Tells the app how many pull requests each of its tabs lists, by the other filters and the search:
+ *  nothing while the list these filters ask for is not there, as its last one's counts are not theirs. */
+function useInvolvementCounts(filters: GitHubInboxFilters, sort: GitHubInboxSort, query: string): void {
   // The list as GitHubInbox reads it, from the cache alone: this never asks for it.
   const { data } = useQuery({
     ...githubInboxListQueryOptions(filters.state === "open" ? "open" : "closed", sort),
     enabled: false,
   });
-  const value = INVOLVEMENT_VALUES.includes(filters.involvement)
-    ? filters.involvement
-    : "everything";
-  const chipProps = useRadioGroupKeyboardNav({
-    values: INVOLVEMENT_VALUES,
-    value,
-    onValueChange: onChange,
-  });
-  return (
-    <div
-      role="radiogroup"
-      aria-label={t("git:involvement")}
-      className="cascade-tabs"
-    >
-      {INVOLVEMENT_OPTIONS.map((option) => {
-        const active = option.value === value;
-        const label = t(option.labelKey);
-        const count =
-          data &&
+  const counts =
+    data &&
+    JSON.stringify(
+      Object.fromEntries(
+        INVOLVEMENTS.map((involvement) => [
+          involvement,
           selectVisibleInboxItems(
             data.items,
-            { ...filters, involvement: option.value },
+            { ...filters, involvement },
             { viewer: data.viewer, normalizedQuery: query.trim().toLowerCase() },
-          ).length;
-        return (
-          <button
-            key={option.value}
-            type="button"
-            role="radio"
-            aria-checked={active}
-            aria-label={
-              count === undefined ? label : t("workspace:symbol2", { value0: label, value1: count })
-            }
-            className={cn(
-              FOCUS_RING_CLASS_NAME,
-              COARSE_HIT_AREA_TALL_CLASS_NAME,
-            )}
-            onClick={() => onChange(option.value)}
-            {...chipProps(option.value)}
-          >
-            {label}
-            {count === undefined ? null : (
-              <span>{count}</span>
-            )}
-          </button>
-        );
-      })}
-    </div>
-  );
+          ).length,
+        ]),
+      ),
+    );
+  useEffect(() => {
+    emit("involvementCounts", counts ? (JSON.parse(counts) as Record<string, number>) : {});
+  }, [counts]);
 }
 
 function ActiveFilterChip({
@@ -197,7 +147,6 @@ export function GitHubInboxFilterBar({
   refreshBlockedReason,
   onQueryChange,
   onStateChange,
-  onInvolvementChange,
   onProjectIdsChange,
   onLabelsChange,
   onClearFilters,
@@ -224,6 +173,7 @@ export function GitHubInboxFilterBar({
   onPasteReference: (text: string) => boolean;
 }) {
   const { t } = useTranslation();
+  useInvolvementCounts(filters, sort, query);
 
   const sortLabel = t(
     (SORT_OPTIONS.find((option) => option.value === sort) ?? SORT_OPTIONS[0]!).labelKey,
@@ -243,14 +193,8 @@ export function GitHubInboxFilterBar({
 
   return (
     // The page's name is in the window's toolbar, as every page's is; here it is only said.
-    <div className="flex flex-col gap-3 pt-3 pr-4 pb-2 pl-7">
+    <div className="flex flex-col gap-3 pt-[7px] pr-4 pb-2 pl-7">
       <h1 className="sr-only">{t("workspace:codeReview")}</h1>
-      <InvolvementChips
-        filters={filters}
-        sort={sort}
-        query={query}
-        onChange={onInvolvementChange}
-      />
       <div className="flex items-center gap-1">
         <SearchInput
           className="min-h-[34px] rounded-lg sm:min-h-[34px]"

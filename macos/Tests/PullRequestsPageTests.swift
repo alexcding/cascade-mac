@@ -62,6 +62,40 @@ private func project(_ id: String, repo: String = "o/r") -> Project {
     #expect(sent.last == .push(channel: "pullRequests", ["kind": "show", "involvement": "assigned", "projectId": "p"]))
 }
 
+@MainActor @Test func aTabPickedWhileAnOverviewTotalWaitsKeepsItsProject() {
+    var sent: [ChatPageOutput] = []
+    let model = PullRequestsViewModel(output: { sent.append($0) })
+    model.show(.authored, project: "p")
+    model.select(.assigned)
+    ready(model)
+    #expect(model.filter == .assigned)
+    #expect(sent.last == .push(channel: "pullRequests", ["kind": "show", "involvement": "assigned", "projectId": "p"]))
+}
+
+@MainActor @Test func aTabChosenIsAskedOfThePageAndKeptUntilItSaysSo() {
+    var sent: [ChatPageOutput] = []
+    let model = PullRequestsViewModel(output: { sent.append($0) })
+    func said(_ name: String, _ payload: JSONValue) { model.receive(message: ["kind": "event", "name": .string(name), "payload": payload]) }
+    ready(model)
+    #expect(model.filter == .everything && model.counts.isEmpty)
+    said("involvement", ["involvement": "authored"])
+    #expect(model.filter == .authored, "the page kept it from the last launch")
+    said("involvementCounts", ["everything": 3, "authored": 1, "assigned": 2])
+    #expect(model.counts == [.everything: 3, .authored: 1, .assigned: 2])
+    said("involvementCounts", [:])
+    #expect(model.counts.isEmpty, "a list not read yet has none")
+    model.select(.assigned)
+    #expect(model.filter == .assigned, "the thumb moves with the click")
+    #expect(sent.last == .push(channel: "pullRequests", ["kind": "involve", "involvement": "assigned"]))
+    said("involvement", ["involvement": "authored"])
+    #expect(model.filter == .assigned, "said before the click reached the page")
+    said("involvement", ["involvement": "assigned"])
+    said("involvement", ["involvement": "everything"])
+    #expect(model.filter == .everything, "the page's own change")
+    model.show(.authored, project: nil)
+    #expect(model.filter == .authored, "an Overview total's")
+}
+
 @MainActor @Test(.timeLimit(.minutes(1))) func thePagesRequestsGoToTheBackendAndItsFailuresComeBackWithTheirReason() async {
     var sent: [ChatPageOutput] = []
     let model = PullRequestsViewModel(output: { sent.append($0) })
@@ -149,6 +183,42 @@ private func project(_ id: String, repo: String = "o/r") -> Project {
         try await Task.sleep(for: .milliseconds(25))
     }
     #expect(body.contains("Mend the hinge") && !body.contains("Code review"), "\(body)")
+    // The app's tabs: each one's count, and the list under the one chosen.
+    await eventually("the counts") { model.counts == [.everything: 1, .authored: 0, .assigned: 0] }
+    #expect(model.filter == .everything)
+    model.select(.assigned)
+    for _ in 0..<200 where body.contains("Mend the hinge") {
+        body = try await webView.evaluateJavaScript("document.body.innerText") as? String ?? ""
+        try await Task.sleep(for: .milliseconds(25))
+    }
+    #expect(!body.contains("Mend the hinge") && model.filter == .assigned)
+    model.select(.everything)
+    // The open pull request's tabs have one thumb, which slides from the tab left to the one chosen.
+    let slide = try await webView.callAsyncJavaScript("""
+        const page = document.querySelector('.cascade-pull-requests'), bar = document.createElement('div');
+        bar.className = '@container/topbar';
+        bar.innerHTML = '<div role="radiogroup" style="width: max-content"><button aria-checked="true">Summary</button><button aria-checked="false">Timeline</button></div>';
+        page.prepend(bar);
+        const group = bar.firstChild, [from, to] = group.children;
+        const left = () => parseFloat(getComputedStyle(group, '::before').left);
+        // Synara holds transitions until the frame after a theme change, which a page on no screen never draws.
+        document.documentElement.classList.remove('no-transitions');
+        const start = left();
+        from.setAttribute('aria-checked', 'false'); to.setAttribute('aria-checked', 'true');
+        left();
+        // Set by hand: a window on no screen runs no animation.
+        const slides = group.getAnimations({ subtree: true }).filter((slide) => slide.effect.pseudoElement === '::before');
+        for (const slide of slides) { slide.pause(); slide.currentTime = 40; }
+        const between = left();
+        for (const slide of slides) slide.finish();
+        const moved = { start, between, end: left(), from: from.offsetLeft, to: to.offsetLeft };
+        bar.remove();
+        return moved;
+        """, arguments: [:], in: nil, contentWorld: .page)
+    let moved = try #require(slide.flatMap { JSONValue(foundation: $0) })
+    func place(_ name: String) throws -> Double { try #require(moved[name]?.number) }
+    #expect(try abs(place("start") - place("from")) < 1 && abs(place("end") - place("to")) < 1, "\(moved)")
+    #expect(try place("between") > place("from") + 1 && place("between") < place("to") - 1, "it slides: \(moved)")
     #expect(model.failure == nil)
     model.retire()
 }

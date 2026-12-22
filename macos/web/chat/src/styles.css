@@ -62,21 +62,24 @@ body {
 .cascade-pull-requests section > .\@container\/list {
   padding: 4px 16px 40px 28px;
 }
-/* The open pull request beside it, its own bar's pills on the chips' line. */
+/* The open pull request beside it, its own bar's pills on the search field's line. */
 .cascade-pull-requests section:has(> .\@container\/list) + section {
-  padding-top: 6px;
+  padding-top: 0;
 }
-/* The chips, and the open pull request's tabs beside them, drawn as the Dashboard's tabs are: one grey pill, the chosen one a raised
-   thumb (PillTabs, SegmentPill in macos/Components/Tabs/SegmentedPicker.swift), in the colours of
-   macos/Theme/DesignTokens.swift: surfaceHover, border, segmentSelected, ink2, ink3. */
-:is(.cascade-tabs, .cascade-pull-requests .\@container\/topbar [role="radiogroup"]) {
+/* The open pull request's tabs, drawn as the app's own are (PillTabs, SegmentPill in
+   macos/Components/Tabs/SegmentedPicker.swift): one grey pill, and a raised thumb that slides to the
+   chosen one. The thumb is the group's own, anchored to the chosen tab, so Synara's picker is not
+   edited. Colours of macos/Theme/DesignTokens.swift: surfaceHover, border, segmentSelected, ink2. */
+.cascade-pull-requests .\@container\/topbar [role="radiogroup"] {
   --track: #f1f3f5;
   --edge: #e7e9ee;
   --thumb: #ffffff;
   --thumb-shadow: rgb(0 0 0 / 14%);
   --text: #52514e;
   --text-chosen: rgb(0 0 0 / 85%);
-  --count: #6e6d68;
+  position: relative;
+  isolation: isolate;
+  anchor-scope: --chosen-tab;
   display: flex;
   gap: 0;
   height: 36px;
@@ -85,16 +88,36 @@ body {
   background: var(--track);
   box-shadow: inset 0 0 0 0.5px var(--edge);
 }
-.dark :is(.cascade-tabs, .cascade-pull-requests .\@container\/topbar [role="radiogroup"]) {
+.dark .cascade-pull-requests .\@container\/topbar [role="radiogroup"] {
   --track: #2a2a2a;
   --edge: #323232;
   --thumb: #5a5a5e;
   --thumb-shadow: rgb(0 0 0 / 45%);
   --text: #c3c2b7;
   --text-chosen: rgb(255 255 255 / 85%);
-  --count: #9b9a90;
 }
-:is(.cascade-tabs, .cascade-pull-requests .\@container\/topbar [role="radiogroup"]) > button {
+.cascade-pull-requests .\@container\/topbar [role="radiogroup"]::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  position-anchor: --chosen-tab;
+  inset: anchor(top) anchor(right) anchor(bottom) anchor(left);
+  border-radius: 999px;
+  background: var(--thumb);
+  box-shadow:
+    0 1px 2px var(--thumb-shadow),
+    inset 0 0 0 0.5px var(--edge);
+  /* PillTabs' snappy(duration: 0.22). */
+  transition:
+    left 0.22s cubic-bezier(0.2, 0.9, 0.3, 1),
+    right 0.22s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .cascade-pull-requests .\@container\/topbar [role="radiogroup"]::before {
+    transition: none;
+  }
+}
+.cascade-pull-requests .\@container\/topbar [role="radiogroup"] > button {
   display: flex;
   align-items: center;
   gap: 5px;
@@ -106,40 +129,15 @@ body {
   letter-spacing: normal;
   white-space: nowrap;
 }
-:is(.cascade-tabs, .cascade-pull-requests .\@container\/topbar [role="radiogroup"]) > button[aria-checked="true"] {
-  background: var(--thumb);
+.cascade-pull-requests .\@container\/topbar [role="radiogroup"] > button[aria-checked="true"] {
+  anchor-name: --chosen-tab;
+  background: transparent;
   color: var(--text-chosen);
-  box-shadow:
-    0 1px 2px var(--thumb-shadow),
-    inset 0 0 0 0.5px var(--edge);
+  box-shadow: none;
 }
-/* The chosen one's shadow stands where Synara's focus ring, a shadow too, would be drawn. */
-:is(.cascade-tabs, .cascade-pull-requests .\@container\/topbar [role="radiogroup"]) > button:focus-visible {
+.cascade-pull-requests .\@container\/topbar [role="radiogroup"] > button:focus-visible {
   outline: 2px solid var(--color-border-focus);
   outline-offset: -2px;
-}
-.cascade-tabs {
-  align-self: flex-start;
-}
-/* A list dragged to its narrowest has no room for the counts; the chips keep saying them (aria-label). */
-.cascade-pull-requests div:has(> .cascade-tabs) {
-  container-type: inline-size;
-}
-@container (max-width: 265px) {
-  .cascade-tabs > button > span {
-    display: none;
-  }
-}
-.cascade-tabs > button {
-  padding: 0 12px;
-}
-.cascade-tabs > button > span {
-  color: var(--count);
-  font-weight: 400;
-  font-variant-numeric: tabular-nums;
-}
-.dark .cascade-tabs > button[aria-checked="true"] > span {
-  color: var(--text);
 }
 
 /* The Changes page (src/diff): the parts Synara's diff has no place for. */
