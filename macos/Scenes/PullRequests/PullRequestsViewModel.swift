@@ -93,6 +93,8 @@ struct PullRequestAgentRequest: Equatable, Sendable {
         var stale = false
         func shows(_ url: URL, _ tab: Tab) -> Bool { self.tab == tab && key(self.url) == key(url) }
     }
+    /// Pages with something unsent in them when the sign-in ended: out of the way until there is one again.
+    @ObservationIgnored private var held: [KeptPage] = []
     static let keptPages = 2 * Tab.allCases.count
     /// Every page kept: those not on screen are laid out behind it, ready.
     var gitHubViews: [WKWebView] { kept.compactMap(\.page.webView) }
@@ -102,8 +104,16 @@ struct PullRequestAgentRequest: Equatable, Sendable {
     @ObservationIgnored var gitHubOrigin = "https://github.com" { didSet { preparesPage = true } }
     @ObservationIgnored private var preparesPage = false
     @ObservationIgnored private let pages: BrowserPageFactory
-    /// Whether the app's web pages are signed in to a host.
-    @ObservationIgnored private let signedIn: (_ host: String) async -> Bool
+    /// The sign-in the app's web pages have with a host, told from another by when it ends; nil without one.
+    @ObservationIgnored private let session: (_ host: String) async -> Date?
+    @ObservationIgnored private var signedIn = false
+    /// A sign-in GitHub no longer takes, though its cookie is still there.
+    @ObservationIgnored private var ended: Date?
+    /// The person asked to sign in, and GitHub's page is asking them.
+    @ObservationIgnored private var signingIn = false
+    /// An open pull request's tabs are GitHub's own pages. Signed out they are the page's own, from `gh`.
+    private(set) var gitHubPages = false
+    @ObservationIgnored private var cookies: CookieWatch?
     /// The last error the page reported, or a failure to reach it.
     private(set) var failure: String?
     /// The page is up: it said it is ready, and has not gone since.
@@ -123,7 +133,7 @@ struct PullRequestAgentRequest: Equatable, Sendable {
     var shown = false {
         didSet {
             guard shown != oldValue else { return }
-            if shown { startPage() }
+            if shown { startPage(); Task { await checkSignIn() } }
             updateDialogs()
             pushContext()
         }
@@ -146,12 +156,12 @@ struct PullRequestAgentRequest: Equatable, Sendable {
 
     /// `output` takes what would go to a web view, and no web view is made: for tests.
     init(pages: BrowserPageFactory = BrowserPageFactory(), preferences: UserDefaults? = nil,
-         signedIn: @escaping (_ host: String) async -> Bool = PullRequestsViewModel.hasSignIn,
+         session: @escaping (_ host: String) async -> Date? = PullRequestsViewModel.webSession,
          output: ((ChatPageOutput) -> Void)? = nil) {
         self.pages = pages
         self.preferences = preferences
         filter = preferences?.string(forKey: Self.filterKey).flatMap(PullRequestsFilter.init(rawValue:)) ?? .everything
-        self.signedIn = signedIn
+        self.session = session
         makesPage = output == nil
         if let output { self.output = output }
     }
@@ -176,6 +186,7 @@ struct PullRequestAgentRequest: Equatable, Sendable {
     /// screen nothing is read: the page reads when it comes back.
     func attend() {
         guard shown else { return }
+        Task { await checkSignIn() }
         note(["kind": "look"])
     }
 
@@ -216,21 +227,107 @@ struct PullRequestAgentRequest: Equatable, Sendable {
         host?.close()
         host = nil
         webView = nil
+        cookies?.stop()
+        cookies = nil
+        dropPages()
+        for each in held { each.page.evict() }
+        held = []
+    }
+
+    /// Every page goes but `writing`, which are held.
+    private func dropPages(but writing: [BrowserPage] = []) {
         preparing?.cancel()
         gap = nil
-        for each in kept { each.page.evict() }
+        for each in kept {
+            if writing.contains(where: { $0 === each.page }) { held.append(each) } else { each.page.evict() }
+        }
         kept = []
         gitHub = nil
+        updateDialogs()
+    }
+
+    /// Signed in again: what was being written is back in its tab, in place of one that asked to sign in.
+    private func takeBack() {
+        guard !held.isEmpty else { return }
+        for each in held {
+            if let index = kept.firstIndex(where: { $0.shows(each.url, each.tab) }) {
+                let asked = kept.remove(at: index).page
+                if gitHub === asked { gitHub = each.page }
+                asked.evict()
+            }
+            kept.append(each)
+        }
+        held = []
+        // The one on screen is the last to go.
+        if let index = kept.firstIndex(where: { $0.page === gitHub }) { kept.append(kept.remove(at: index)) }
+        updateDialogs()
     }
 
     // MARK: GitHub's page
 
-    /// GitHub says in a cookie whether its pages are signed in.
-    static func hasSignIn(_ host: String) async -> Bool {
-        await WKWebsiteDataStore.default().httpCookieStore.allCookies().contains {
-            $0.name == "logged_in" && $0.value == "yes" && $0.domain.trimmingCharacters(in: ["."]) == host
+    /// The app's web pages, the session panes' among them, share one sign-in. GitHub keeps it in this
+    /// cookie; only that it is there is asked, never what it says.
+    static func webSession(_ host: String) async -> Date? {
+        await WKWebsiteDataStore.default().httpCookieStore.allCookies().first {
+            $0.name == "user_session" && $0.domain.trimmingCharacters(in: ["."]) == host && !$0.value.isEmpty
+                && ($0.expiresDate ?? .distantFuture) > .now
+        }.map { $0.expiresDate ?? .distantFuture }
+    }
+
+    /// Whether the web pages are signed in, and with it whose the tabs are.
+    private func checkSignIn() async {
+        let now = await session(URL(string: gitHubOrigin)?.host ?? "")
+        guard !retired else { return }
+        let before = signedIn
+        signedIn = now != nil && now != ended
+        if signedIn { signingIn = false }
+        let wanted = signedIn || signingIn
+        if wanted != gitHubPages {
+            // What is being written there is not taken away: the tabs change once the person leaves it, and
+            // it is held, as what was left in a page out of sight is.
+            var writing: [BrowserPage] = []
+            if !wanted {
+                if gap != nil, let gitHub, await isWriting(gitHub) { return }
+                for page in kept.map(\.page) { if await isWriting(page) { writing.append(page) } }
+            }
+            guard !retired, wanted != gitHubPages, wanted == (signedIn || signingIn) else { return }
+            gitHubPages = wanted
+            if !wanted { dropPages(but: writing) }
+            pushContext()
+        }
+        if signedIn { takeBack() }
+        if signedIn, !before, let gap { prepare(gap.url); leaveSignIn() }
+    }
+
+    /// Signed in from another of the app's web pages, one still asking here goes on. One signed in here is by
+    /// then on its way.
+    private func leaveSignIn() {
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard let self, !retired, signedIn, let gap, let page = gitHub, page.webView?.url?.path == "/login" else { return }
+            page.navigate(Self.address(of: gap.url, gap.tab, signedIn: true).absoluteString)
         }
     }
+
+    /// The page's Sign In: GitHub's own page asks, in the tab, and goes on to the pull request.
+    private func signIn() {
+        guard !gitHubPages else { return }
+        signingIn = true
+        gitHubPages = true
+        pushContext()
+    }
+
+    /// Every page of GitHub's names who is signed in. One of the pull request's that names nobody says the
+    /// sign-in has ended, whatever its cookie says.
+    private func checkReader(of page: BrowserPage, at here: GitHubPullPage) async {
+        // The page's address is the next one's while the last, a sign-in, still stands: the document says which it is.
+        guard let said = try? await page.webView?.evaluateJavaScript(Self.reader, in: nil, contentWorld: .defaultClient) as? [String],
+              said.count == 2, URL(string: said[0]).flatMap(here.place(of:)) != nil, said[1].isEmpty else { return }
+        guard signedIn, let now = await session(URL(string: gitHubOrigin)?.host ?? "") else { return }
+        ended = now
+        await checkSignIn()
+    }
+    private static let reader = "[location.href, document.querySelector('meta[name=\"user-login\"]')?.content ?? 'unknown']"
 
     /// Signed out, GitHub answers a private repository with "not found": it is asked to sign in first,
     /// and goes on to the page.
@@ -253,6 +350,8 @@ struct PullRequestAgentRequest: Equatable, Sendable {
         }
         reloadStale()
         updateDialogs()
+        // A sign-in left half way, or one that ended under something being written.
+        if gap == nil, before != nil, gitHubPages, !signedIn { signingIn = false; Task { await checkSignIn() } }
     }
 
     /// What the backend read of a pull request names its last commit: with others pushed since, GitHub's
@@ -275,24 +374,25 @@ struct PullRequestAgentRequest: Equatable, Sendable {
 
     /// Loads it again, unless something is being written in it.
     private func reload(_ page: BrowserPage) {
-        Task {
-            let writing = try? await page.webView?.evaluateJavaScript(Self.writing, in: nil, contentWorld: .defaultClient) as? Bool
-            if writing != true, page.webView != nil { page.reload() }
-        }
+        Task { if await !isWriting(page), page.webView != nil { page.reload() } }
+    }
+
+    private func isWriting(_ page: BrowserPage) async -> Bool {
+        (try? await page.webView?.evaluateJavaScript(Self.writing, in: nil, contentWorld: .defaultClient) as? Bool) == true
     }
     private static let writing = "[...document.querySelectorAll('textarea')].some((text) => text.offsetParent !== null && text.value.trim() !== '')"
 
-    /// A pull request was opened: GitHub's pages of it are loaded, Summary's while its title is still being
-    /// read and Changes' behind it. Not for one only passed on the way down the list, nor while signed out.
+    /// A pull request was opened: GitHub's pages of it are loaded, Summary's at once and Changes' behind
+    /// it, unless another was opened by then. Not while signed out.
     private func prepare(_ url: URL) {
         func missing(_ tab: Tab) -> Bool { !kept.contains { $0.shows(url, tab) } }
         guard makesPage || preparesPage, shown, Tab.allCases.contains(where: missing) else { return }
         preparing?.cancel()
         preparing = Task { [weak self] in
-            for (tab, wait) in [(Tab.summary, 150), (.changes, 600)] {
-                try? await Task.sleep(for: .milliseconds(wait))
-                guard let self, !Task.isCancelled, await signedIn(url.host ?? "") else { return }
-                guard !Task.isCancelled, !retired, shown else { return }
+            await self?.checkSignIn()
+            for tab in [Tab.summary, .changes] {
+                if tab == .changes { try? await Task.sleep(for: .milliseconds(750)) }
+                guard let self, !Task.isCancelled, !retired, shown, signedIn else { return }
                 if !kept.contains(where: { $0.shows(url, tab) }) { keep(url, tab) }
             }
         }
@@ -316,7 +416,7 @@ struct PullRequestAgentRequest: Equatable, Sendable {
         while kept.count > Self.keptPages { kept.removeFirst().page.evict() }
         Task { [weak self] in
             guard let self else { return }
-            let signedIn = await signedIn(url.host ?? "")
+            await checkSignIn()
             guard !retired, kept.contains(where: { $0.page === page }) else { return }
             let view = page.materialize(load: false)
             view.setAccessibilityIdentifier(Self.gitHubPageID)
@@ -352,10 +452,17 @@ struct PullRequestAgentRequest: Equatable, Sendable {
             }
             return false
         }
+        page.finished = { [weak self, weak page] in
+            guard let self, let page else { return }
+            Task { await self.checkReader(of: page, at: here) }
+        }
         // GitHub goes from one to the other by itself without a navigation, as when a review is sent.
         page.changed = { [weak self, weak page] in
             changed()
-            guard let self, let page, let now = page.webView?.url, let other = here.place(of: now), other != tab else { return }
+            guard let self, let page, let now = page.webView?.url, let place = here.place(of: now) else { return }
+            Task { await self.checkReader(of: page, at: here) }
+            guard place != tab else { return }
+            let other = place
             turn(from: page, to: now, on: other, of: url, sent: true)
             page.navigate(start)
         }
@@ -389,7 +496,7 @@ struct PullRequestAgentRequest: Equatable, Sendable {
     var context: JSONValue {
         var context: [String: JSONValue] = [
             "appearance": .string(appearance.name), "locale": .string(Locale.current.identifier(.bcp47)),
-            "active": .bool(shown && looking),
+            "active": .bool(shown && looking), "gitHubPages": .bool(gitHubPages),
             "projects": .array(projects.map {
                 ["id": .string($0.id), "name": .string($0.name.isEmpty ? $0.repo : $0.name), "cwd": .string($0.workspace)]
             }),
@@ -424,6 +531,8 @@ struct PullRequestAgentRequest: Equatable, Sendable {
             }
         }
         host.load()
+        // Signed in or out in a session's web page, the tabs follow.
+        cookies = CookieWatch { [weak self] in Task { await self?.checkSignIn() } }
     }
 
     // MARK: Page → native
@@ -488,6 +597,7 @@ struct PullRequestAgentRequest: Equatable, Sendable {
             guard let text = payload["url"]?.string, let url = URL(string: text),
                   ["http", "https", "mailto"].contains(url.scheme?.lowercased()) else { return }
             onAction(.openLink(url))
+        case "signIn": signIn()
         case "list":
             if let width = payload["width"]?.number, listWidth != width { listWidth = width }
         case "gap":
@@ -607,6 +717,31 @@ struct PullRequestAgentRequest: Equatable, Sendable {
     init(host: PullRequestsPageHost) { self.host = host }
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         host?.receive(message.body)
+    }
+}
+
+/// Says when the app's web pages' cookies change, once for those that change together.
+@MainActor private final class CookieWatch: NSObject, WKHTTPCookieStoreObserver {
+    private let store = WKWebsiteDataStore.default().httpCookieStore
+    private let changed: () -> Void
+    private var pending: Task<Void, Never>?
+
+    init(changed: @escaping () -> Void) {
+        self.changed = changed
+        super.init()
+        store.add(self)
+    }
+
+    func stop() { store.remove(self); pending?.cancel() }
+
+    func cookiesDidChange(in cookieStore: WKHTTPCookieStore) {
+        guard pending == nil else { return }
+        pending = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard let self, !Task.isCancelled else { return }
+            pending = nil
+            changed()
+        }
     }
 }
 

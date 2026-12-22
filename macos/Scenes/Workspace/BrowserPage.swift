@@ -114,6 +114,8 @@ final class BrowserWebView: WKWebView {
     let dialogs = BrowserDialogViewModel()
     @ObservationIgnored var isOwned: () -> Bool = { false }
     @ObservationIgnored var changed: () -> Void = {}
+    /// A page has loaded whole, the same one loaded again included, which `changed` says nothing of.
+    @ObservationIgnored var finished: () -> Void = {}
     /// Called when this page creates its web view, and with it a content process.
     @ObservationIgnored var materialized: () -> Void = {}
     /// `openedLink` is true where the user opened a link — a click on a target=_blank link, or the
@@ -398,7 +400,7 @@ final class BrowserWebView: WKWebView {
         guard self.webView === webView else { return }
         dialogs.cancel(); error = nil; update()
     }
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { error = nil; update() }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { error = nil; update(); finished() }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(error) }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { failed(error) }
     private func failed(_ error: Error) {

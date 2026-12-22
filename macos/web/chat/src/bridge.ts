@@ -44,6 +44,7 @@
 //           gap { tab, url, x, y, width, height, covered } an open pull request's tab, "summary" or
 //                      "changes": the app shows GitHub's page of it there, under this one; `covered`
 //                      while a menu or dialog is open. {} once the tab is left
+//           signIn {}  the person asks to sign in to GitHub: `gitHubPages` turns true, and its pages ask
 //           list { width } how wide the list's column is, which the app's tabs stand over; 0 while an
 //                      open pull request has its place
 //           involvement { involvement } the choice the app's tabs show, when it comes up and on a change
@@ -105,6 +106,9 @@ export interface PullRequestsContext {
   locale: string;
   /** Someone is looking: the app is in front and the page on screen. The page reads only then. */
   active: boolean;
+  /** An open pull request's tabs are GitHub's own pages: the app's web pages are signed in to GitHub, or
+   *  the person is signing in there now. Without, they are Synara's own, read through `gh`. */
+  gitHubPages?: boolean;
   /** The projects with a GitHub repository. */
   projects: ReadonlyArray<{ id: string; name: string; cwd: string }>;
 }

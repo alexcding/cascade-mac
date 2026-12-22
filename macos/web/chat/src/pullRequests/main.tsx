@@ -7,7 +7,7 @@ import "../storage";
 import "../bridge";
 import { QueryClient, QueryClientProvider, focusManager } from "@tanstack/react-query";
 import { ProjectId } from "@synara/contracts";
-import { StrictMode, useEffect, useState, useSyncExternalStore } from "react";
+import { StrictMode, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 
 import { useAppSettings } from "~/appSettings";
@@ -30,6 +30,7 @@ import { githubInboxQueryKeys } from "~/lib/githubInboxQueryOptions";
 import { useStore } from "~/store";
 
 import { emit, latestPush, onPush, reportError, type PullRequestsContext, type PullRequestsNote } from "../bridge";
+import { OpenPullRequest } from "./gitHubPages";
 import { asEcho } from "./reading";
 
 // Pull requests only: Synara's page lists issues beside them, and is worded for both.
@@ -167,7 +168,16 @@ function Inbox() {
     tell();
     return () => size.disconnect();
   }, [oneColumn, reading]);
-  return <GitHubInbox search={search} onSearchChange={(patch) => setSearch((previous) => mergeGitHubInboxSearch(previous, patch))} />;
+  const { selectedProjectId, selectedRepo, number } = search;
+  const open = useMemo(
+    () => (selectedProjectId && selectedRepo && number !== undefined ? { projectId: selectedProjectId, repository: selectedRepo, number } : null),
+    [number, selectedProjectId, selectedRepo],
+  );
+  return (
+    <OpenPullRequest value={open}>
+      <GitHubInbox search={search} onSearchChange={(patch) => setSearch((previous) => mergeGitHubInboxSearch(previous, patch))} />
+    </OpenPullRequest>
+  );
 }
 
 function Page() {

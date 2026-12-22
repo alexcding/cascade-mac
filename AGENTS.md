@@ -423,9 +423,14 @@ list is (its `list` event), keeps the choice and counts each. An open pull reque
   Timeline tab. Synara's page keeps the list, the title and state over Summary, and the top bar's actions. GitHub
   lets no page frame it, so each is a `BrowserPage` the model owns (`PullRequestsViewModel.gitHub`), the last two
   pull requests' kept, under Synara's page and seen through the gap the tab leaves (`PullRequestsSurface`); the page
-  tells where the gap is and when a menu covers it (its `gap` event). They are signed in as the panel's web pages
-  are, not as `gh` is: signed out, they open on GitHub's sign-in and go on. Both are loaded when a pull request is
-  opened; loaded again when it has new commits, by Refresh in the list's menu and by ⌘R in one, the first two never
+  tells where the gap is and when a menu covers it (its `gap` event). They share the
+  panel's web pages' sign-in, which is not `gh`'s: GitHub's `user_session` cookie says there is one
+  (`webSession`), and a page of the pull request's that names no reader says it has ended. Signed out, the tabs are
+  Synara's own (`gitHubPages` in the context), the description, comments and diff read through `gh`, pictures as
+  links, under a bar whose Sign In has GitHub's page ask in the tab; signing in or out anywhere in the app changes
+  them, and takes nothing unsent: a GitHub page being written in is held until there is a sign-in again
+  (`held`), and a comment begun in Synara's box is offered over GitHub's page (`drafts.ts`). A pull request opens with what the list knows of it, so GitHub's page waits for no `gh`; both its pages are
+  loaded then; loaded again when it has new commits, by Refresh in the list's menu and by ⌘R in one, the first two never
   over something being written. Each is kept to the pull request (`GitHubPullPage`): GitHub's header, the title and
   the tabs are not drawn, by a style of the app's own run apart from the page's scripts; a link to the pull request's
   other page turns the tab, and any other opens in the browser. An unattended action

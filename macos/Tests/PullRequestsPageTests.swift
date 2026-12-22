@@ -168,7 +168,7 @@ private func project(_ id: String, repo: String = "o/r") -> Project {
     let login = try #require(URLComponents(url: PullRequestsViewModel.address(of: pull, .changes, signedIn: false), resolvingAgainstBaseURL: false))
     #expect(login.path == "/login" && login.queryItems == [URLQueryItem(name: "return_to", value: "/o/r/pull/7/files")])
 
-    let model = PullRequestsViewModel(signedIn: { _ in true }, output: { _ in })
+    let model = PullRequestsViewModel(session: { _ in .distantFuture }, output: { _ in })
     ready(model)
     model.shown = true
     #expect(model.gitHub == nil, "GitHub is asked for nothing until a pull request is opened")
@@ -224,7 +224,7 @@ private func project(_ id: String, repo: String = "o/r") -> Project {
 /// Opening a pull request loads GitHub's pages of it ahead, but not signed out, nor for one passed by.
 @MainActor @Test func gitHubsPagesAreLoadedAheadOfTheTabs() async throws {
     var signedIn = false
-    let model = PullRequestsViewModel(signedIn: { _ in signedIn }, output: { _ in })
+    let model = PullRequestsViewModel(session: { _ in signedIn ? .distantFuture : nil }, output: { _ in })
     model.gitHubOrigin = "https://github.invalid"
     ready(model)
     model.shown = true
@@ -248,10 +248,108 @@ private func project(_ id: String, repo: String = "o/r") -> Project {
     model.retire()
 }
 
+/// Signed out of GitHub's web pages the tabs are the page's own, from `gh`; signed in, there or in any web
+/// page of the app's, they are GitHub's, until the sign-in ends.
+@MainActor @Test(.timeLimit(.minutes(1))) func theTabsAreGitHubsPagesOnlyWhileSignedIn() async throws {
+    var session: Date?, contexts: [Bool] = []
+    let model = PullRequestsViewModel(session: { _ in session }, output: {
+        if case .push("context", let context) = $0, case .bool(let pages)? = context["gitHubPages"] { contexts.append(pages) }
+    })
+    model.gitHubOrigin = "https://github.invalid"
+    ready(model)
+    model.shown = true
+    func settle() async throws { try await Task.sleep(for: .milliseconds(200)) }
+    try await settle()
+    #expect(!model.gitHubPages && contexts.last == false)
+
+    // Sign In shows GitHub's page, which asks; the tab left before the end is the page's own again.
+    model.receive(message: ["kind": "event", "name": "signIn"])
+    #expect(model.gitHubPages && contexts.last == true)
+    gap(model, 7)
+    let asking = try #require(model.gitHub)
+    await eventually("the sign-in") { asking.webView != nil }
+    try await settle()
+    #expect(model.gitHubPages, "it is still asking")
+    gap(model, nil)
+    await eventually("given up") { !model.gitHubPages && contexts.last == false }
+    #expect(model.gitHubViews.isEmpty && asking.webView == nil)
+
+    // Signed in anywhere in the app.
+    session = .distantFuture
+    model.attend()
+    await eventually("signed in") { model.gitHubPages && contexts.last == true }
+    gap(model, 7)
+    let page = try #require(model.gitHub)
+    await eventually("the page made") { page.webView != nil }
+    let view = try #require(page.webView)
+
+    // The sign-in gone, what is being written there stays until the person leaves it.
+    func stands(_ html: String, in page: BrowserPage, _ path: String) async throws {
+        let view = try #require(page.webView)
+        page.mayGo = { _, _ in true }
+        view.stopLoading()
+        view.loadHTMLString(html + "<p id='\(path.count)\(html.count)'>", baseURL: URL(string: "https://github.invalid/o/r/pull/" + path))
+        // One that ends the sign-in is closed as it loads.
+        for _ in 0..<200 where page.webView === view {
+            if (try? await view.evaluateJavaScript("!!document.getElementById('\(path.count)\(html.count)')")) as? Bool == true { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+    }
+    let writing = "<title>a</title><meta name=user-login content=ann><textarea>Half a thought</textarea>"
+    try await stands(writing, in: page, "7")
+    session = nil
+    model.attend(); try await settle()
+    #expect(model.gitHubPages && page.webView != nil)
+    gap(model, nil)
+    await eventually("signed out") { !model.gitHubPages }
+    #expect(page.webView === view && model.gitHubViews.isEmpty, "held, out of sight")
+
+    // Sign In asks in that tab, and once signed in what was being written is there again.
+    model.receive(message: ["kind": "event", "name": "signIn"])
+    gap(model, 7)
+    let login = try #require(model.gitHub)
+    #expect(login !== page)
+    await eventually("the sign-in again") { login.webView != nil }
+    session = Date(timeIntervalSinceNow: 500)
+    model.attend()
+    await eventually("the half thought back") { model.gitHub === page && login.webView == nil }
+    #expect(page.webView === view && model.gitHubPages)
+
+    // The sign-in ends with the other tab on screen: what waits in this one is held too.
+    gap(model, 7, tab: "changes")
+    let changes = try #require(model.gitHub)
+    await eventually("Changes made") { changes.webView != nil }
+    session = nil
+    model.attend()
+    await eventually("the tabs the page's own") { !model.gitHubPages }
+    #expect(page.webView === view && changes.webView == nil)
+
+    // A page that names nobody: GitHub ended the sign-in its cookie still stands for. It is noticed when the
+    // page loads again as it was, by its address and its title.
+    session = Date(timeIntervalSinceNow: 1000)
+    model.attend()
+    await eventually("signed in again") { model.gitHubPages }
+    gap(model, 8)
+    let other = try #require(model.gitHub)
+    await eventually("the other page made") { other.webView != nil }
+    try await stands("<title>b</title><meta name=user-login content=ann>", in: other, "8")
+    try await settle()
+    #expect(model.gitHubPages)
+    try await stands("<title>b</title><meta name=user-login content=''>", in: other, "8")
+    await eventually("the page's own tabs") { !model.gitHubPages && model.gap == nil }
+    model.attend(); try await settle()
+    #expect(!model.gitHubPages, "the same sign-in is not tried again")
+    session = Date(timeIntervalSinceNow: 2000)
+    model.attend()
+    await eventually("a new one is") { model.gitHubPages }
+    model.retire()
+    #expect(page.webView == nil)
+}
+
 /// A link in GitHub's page to the pull request's other one opens the other tab there; any other, the browser.
 @MainActor @Test(.timeLimit(.minutes(1))) func aLinkToThePullRequestsOtherPageOpensItsTab() async throws {
     var pushed: [JSONValue] = [], opened: [URL] = []
-    let model = PullRequestsViewModel(signedIn: { _ in true }, output: { if case .push("pullRequests", let note) = $0 { pushed.append(note) } })
+    let model = PullRequestsViewModel(session: { _ in .distantFuture }, output: { if case .push("pullRequests", let note) = $0 { pushed.append(note) } })
     model.onAction = { if case .openLink(let url) = $0 { opened.append(url) } }
     ready(model)
     model.shown = true
@@ -286,7 +384,7 @@ private func project(_ id: String, repo: String = "o/r") -> Project {
 /// GitHub's page is loaded again for new commits and by Refresh, but never over what is being written.
 @MainActor @Test(.timeLimit(.minutes(1))) func gitHubsPageIsLoadedAgainWhenThePullRequestChanges() async throws {
     let backend = PullRequestsBackendFixture()
-    let model = PullRequestsViewModel(signedIn: { _ in true }, output: { _ in })
+    let model = PullRequestsViewModel(session: { _ in .distantFuture }, output: { _ in })
     model.gitHubOrigin = "https://github.invalid"
     ready(model)
     model.connect(backend)

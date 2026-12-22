@@ -2,7 +2,7 @@
 // no page frame it, so it is a web view of the app's under this page, which draws no ground there: the tab
 // is a gap, and the app is told where it is and whether something is open over it (bridge.ts, `gap`;
 // macos/Scenes/PullRequests/PullRequestsViewModel.swift).
-import type { PullRequestDetail } from "@synara/contracts";
+import type { PullRequestDetailInput } from "@synara/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { useLayoutEffect, useRef } from "react";
 
@@ -15,7 +15,10 @@ const OVER = ["menu", "popover", "select", "combobox", "autocomplete", "dialog",
   .map((name) => `[data-slot="${name}-popup"]`)
   .join(",");
 
-export function GitHubGap({ tab, detail }: { tab: PullRequestTab; detail: PullRequestDetail }) {
+/** The gap on the page now. One often takes another's place, a tab for a tab, and is then no leaving. */
+let shown: { tab: PullRequestTab; url: string } | null = null;
+
+export function GitHubGap({ tab, detail }: { tab: PullRequestTab; detail: PullRequestDetailInput & { url: string } }) {
   const gap = useRef<HTMLDivElement>(null);
   const queryClient = useQueryClient();
   const { url, projectId, repository, number } = detail;
@@ -23,6 +26,7 @@ export function GitHubGap({ tab, detail }: { tab: PullRequestTab; detail: PullRe
   useLayoutEffect(() => {
     const element = gap.current;
     if (!element) return;
+    const self = (shown = { tab, url });
     let told = "";
     const tell = () => {
       const { x, y, width, height } = element.getBoundingClientRect();
@@ -42,17 +46,15 @@ export function GitHubGap({ tab, detail }: { tab: PullRequestTab; detail: PullRe
       size.disconnect();
       over.disconnect();
       window.removeEventListener("resize", tell);
-      emit("gap", {});
+      if (shown === self) shown = null;
+      setTimeout(() => {
+        if (!shown) emit("gap", {});
+        if (shown?.tab === tab && shown.url === url) return;
+        // What was done on GitHub's page shows in the title and the buttons over it once the tab is left.
+        void queryClient.invalidateQueries({ queryKey: pullRequestQueryKeys.detail({ projectId, repository, number }), exact: true });
+      });
     };
-  }, [tab, url]);
-
-  // What was done on GitHub's page shows in the title and the buttons over it once the tab is left.
-  useLayoutEffect(
-    () => () => {
-      void queryClient.invalidateQueries({ queryKey: pullRequestQueryKeys.detail({ projectId, repository, number }), exact: true });
-    },
-    [number, projectId, queryClient, repository],
-  );
+  }, [number, projectId, queryClient, repository, tab, url]);
 
   return <div ref={gap} data-github-gap={tab} className="h-full" />;
 }
