@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import Foundation
+import SwiftUI
 import Testing
 @testable import Cascade
 
@@ -281,8 +282,122 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         """#.utf8))
         let limits = try #require(VoiceWire.intent(reply).limits)
         #expect(limits.used == 35 && limits.window == 10080)
-        #expect(VoiceDebugView.allowance(limits).hasPrefix("35% of the week used (all Codex use) · starts again "))
-        #expect(VoiceDebugView.allowance(nil) == "— (told with the first phrase)")
+        #expect(limits.resetDate == Date(timeIntervalSince1970: 1797969991))
+    }
+
+    @Test func theCardKeepsTheLastThreePhrasesAndWhatCameOfEach() async {
+        let listener = ScriptedListener(), host = Host()
+        let voice = VoiceControl(listener: listener, defaults: defaults())
+        voice.host = host
+        host.refuse = { $0 == .press("e9") ? "the row was gone" : nil }
+        host.answer = { heard in
+            switch heard[0] {
+            case "talk": VoiceIntent(forApp: false, commands: [], understood: "a call")
+            case "rename it": VoiceIntent(forApp: true, commands: [.press("e9")], understood: "rename")
+            case "my secret": VoiceIntent(forApp: true, commands: [.dictate("my secret")], understood: "dictation")
+            case "sing": VoiceIntent(forApp: true, commands: [], understood: "Say show payments")
+            default: VoiceIntent(forApp: true, commands: [.session("s1")], understood: "Went to payments")
+            }
+        }
+        voice.setEnabled(true)
+        await settle { voice.status == .listening }
+        for heard in ["payments", "talk", "rename it"] { listener.say(.heard([heard])) }
+        await settle { voice.exchanges.last?.state == .failed }
+        // Talk is no phrase of the app's, and a failure says why.
+        #expect(voice.exchanges.map(\.title) == ["“payments”", "“rename it”"])
+        #expect(voice.exchanges.map(\.detail) == ["Went to payments", "the row was gone"])
+        #expect(voice.exchanges.map(\.state) == [.done, .failed])
+
+        for heard in ["my secret", "sing"] { listener.say(.heard([heard])) }
+        await settle { voice.exchanges.last?.state == .nothing }
+        #expect(voice.exchanges.count == 3)
+        #expect(voice.exchanges[1].title == "Dictated" && voice.exchanges[1].state == .done)
+        #expect(!voice.exchanges.contains { "\($0)".contains("secret") })
+    }
+
+    /// An answer given early has no words yet: they are filled in when the turn ends.
+    @Test func thePhraseOnTheCardIsFilledInWhenItsWordsCome() async {
+        let listener = ScriptedListener(), host = Host()
+        let voice = VoiceControl(listener: listener, defaults: defaults())
+        voice.host = host
+        host.answer = { _ in VoiceIntent(forApp: true, commands: [.session("s1")], understood: "Went to payments") }
+        voice.setEnabled(true)
+        await settle { voice.status == .listening }
+        listener.say(.recorded(URL(fileURLWithPath: "/nonexistent.m4a"), ended: Date()))
+        await settle { voice.exchanges.last?.state == .done }
+        #expect(voice.exchanges.last?.title == "Went to payments" && voice.exchanges.last?.detail == "")
+        voice.heardLate("open payments", understood: "Went to payments")
+        #expect(voice.exchanges.last?.title == "“open payments”" && voice.exchanges.last?.detail == "Went to payments")
+    }
+
+    @Test func onlyAClickOffTheMicrophoneAndItsCardIsOutside() {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 200), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let region = VoiceCardRegion.RegionView(frame: NSRect(x: 10, y: 10, width: 50, height: 40))
+        window.contentView?.addSubview(region)
+        #expect(VoiceCardRegion.holds(NSPoint(x: 20, y: 20), in: window))
+        #expect(!VoiceCardRegion.holds(NSPoint(x: 120, y: 20), in: window))
+        region.removeFromSuperview()
+        #expect(!VoiceCardRegion.holds(NSPoint(x: 20, y: 20), in: window))
+    }
+
+    /// The button as the sidebar has it, clicked by events of the app's own.
+    @Test(.timeLimit(.minutes(1))) func aClickOnlySwitchesItAndARightClickOpensTheCard() async throws {
+        let listener = ScriptedListener(), host = Host()
+        let voice = VoiceControl(listener: listener, defaults: defaults())
+        voice.host = host
+        _ = NSApplication.shared
+        let card = VoiceCardState()
+        let window = NSWindow(contentRect: NSRect(x: 200, y: 200, width: 250, height: 520), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: VStack(spacing: 0) {
+            List(0..<14, id: \.self) { Text("session \($0)") }.listStyle(.sidebar)
+            HStack(spacing: 0) { Spacer(); VoiceFooterButton(voice: voice, card: card) }
+        }.voiceCard(voice, card))
+        window.orderFrontRegardless()
+        defer { card.close(); window.close() }
+        try await Task.sleep(for: .milliseconds(300))
+        func click(_ type: NSEvent.EventType, _ point: NSPoint) async throws {
+            func event(_ type: NSEvent.EventType) throws -> NSEvent {
+                try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            }
+            // The release is queued first: a control tracks the mouse until it comes.
+            NSApp.postEvent(try event(type == .leftMouseDown ? .leftMouseUp : .rightMouseUp), atStart: false)
+            NSApp.postEvent(try event(type), atStart: true)
+            // The unit tests run no app, so nothing else takes events from the queue.
+            while let next = NSApp.nextEvent(matching: .any, until: Date(timeIntervalSinceNow: 0.05), inMode: .default, dequeue: true) { NSApp.sendEvent(next) }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        let microphone = NSPoint(x: 228, y: 21), list = NSPoint(x: 100, y: 480)
+
+        try await click(.leftMouseDown, microphone)
+        await settle { voice.status == .listening }
+        #expect(voice.status == .listening)
+        #expect(!card.shown)
+
+        try await click(.rightMouseDown, microphone)
+        #expect(card.shown)
+        #expect(voice.enabled)
+        // Drawn over the list, inside the sidebar's sides; gone again once closed.
+        let onCard = NSPoint(x: 100, y: 60)
+        #expect(VoiceCardRegion.holds(onCard, in: window) && !VoiceCardRegion.holds(NSPoint(x: 4, y: 60), in: window))
+        try await click(.leftMouseDown, list)
+        #expect(!card.shown)
+        #expect(!VoiceCardRegion.holds(onCard, in: window))
+
+        try await click(.rightMouseDown, microphone)
+        #expect(card.shown)
+        try await click(.rightMouseDown, microphone)
+        #expect(!card.shown)
+    }
+
+    @Test func aRightClickOpensTheCardAndAnotherClosesIt() {
+        let card = VoiceCardState()
+        card.toggle()
+        #expect(card.shown)
+        card.toggle()
+        #expect(!card.shown)
     }
 
     @Test func phrasesAreReadInTheOrderSaid() async {

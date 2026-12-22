@@ -16,6 +16,9 @@ struct CocoaSidebar: NSViewRepresentable {
     var forkableIDs: Set<String> = []
     /// Shown in each session's status slot, at its trailing edge, while ⌘ alone is held, then gone once it is let go.
     var sessionShortcuts: [String: String] = [:]
+    /// Shows them without ⌘ held, while voice control listens: the number is a name to say. The pin
+    /// under the pointer then takes their place.
+    var keepsSessionShortcuts = false
     let onSelect: (SidebarDestination) -> Void
     let onTogglePin: (String) -> Void
     /// A project's Archive or Unarchive.
@@ -186,7 +189,9 @@ struct CocoaSidebar: NSViewRepresentable {
 
         func update(_ value: CocoaSidebar) {
             let changedSelection = parent.selection != value.selection
+            let hints = shownShortcuts
             parent = value
+            defer { if hints != shownShortcuts { refreshVisibleCells() } }
             guard let outline else { return }
             updating = true
             defer { updating = false }
@@ -478,7 +483,7 @@ struct CocoaSidebar: NSViewRepresentable {
             cell.onNewProject = { [weak self] in self?.parent.onNewProject() }
             cell.onNewChat = { [weak self] in self?.parent.onNewChat() }
             cell.configure(node.entry, nested: nested,
-                           shortcut: holdingCommand ? node.entry.sessionID.flatMap { parent.sessionShortcuts[$0] } : nil)
+                           shortcut: node.entry.sessionID.flatMap { shownShortcuts[$0] }, yields: !holdingCommand)
             cell.setExpanded(node.children.isEmpty ? nil : outline.isItemExpanded(node))
             if row >= 0, let rowView = outline.rowView(atRow: row, makeIfNecessary: false) as? SidebarRowView {
                 rowView.hoverable = node.entry.hoverable
@@ -489,6 +494,9 @@ struct CocoaSidebar: NSViewRepresentable {
             // Asked only of a heading with a "+": where the pointer is costs a window-server call.
             cell.pointed = node.entry.offersAdd && row >= 0 && (outline as? SidebarOutlineView)?.pointedRow == row
         }
+
+        /// The keys beside the sessions now: with ⌘ held, or while voice control listens.
+        private var shownShortcuts: [String: String] { holdingCommand || parent.keepsSessionShortcuts ? parent.sessionShortcuts : [:] }
 
         private func refreshVisibleCells() {
             guard let outline else { return }
@@ -1137,6 +1145,8 @@ enum SidebarMetrics {
     private let dot = SidebarStatusDot()
     /// The ⌘-held hint, in the status dot's trailing slot.
     private let shortcut = NSTextField(labelWithString: "")
+    /// Its key gives way to the pin under the pointer (voice control's); with ⌘ held it stays.
+    private var shortcutYields = false
     /// A closed folder's count of the sessions it holds, in its New Task's slot.
     private let count = NSTextField(labelWithString: "")
     /// Whether the folder is open, as `setExpanded` was last told; nil for a row with nothing to open.
@@ -1211,7 +1221,7 @@ enum SidebarMetrics {
         return [component]
     }
 
-    func configure(_ entry: SidebarEntry, nested: Bool, shortcut hint: String? = nil) {
+    func configure(_ entry: SidebarEntry, nested: Bool, shortcut hint: String? = nil, yields: Bool = false) {
         // The same heading opened or closed turns its chevron; a cell given another row sets it.
         let turned = entry.id == self.entry.id && entry.disclosure != nil && self.entry.disclosure != nil
             && entry.disclosure != self.entry.disclosure
@@ -1221,6 +1231,7 @@ enum SidebarMetrics {
         expanded = nil
         shortcut.stringValue = hint ?? ""
         shortcut.isHidden = hint == nil
+        shortcutYields = yields
         self.nested = nested
         title.stringValue = entry.title
         subtitle.stringValue = entry.subtitle
@@ -1335,6 +1346,7 @@ enum SidebarMetrics {
         // dot leads the row, always shown.
         // A paired Mac's session is pinned on this Mac, within its section.
         case .session:
+            if shortcutYields { shortcut.isHidden = shortcut.stringValue.isEmpty || hovered && entry.pinKey != nil }
             accessory.isHidden = !hovered || !shortcut.isHidden || entry.pinKey == nil
             dot.isHidden = false
         case .chat:

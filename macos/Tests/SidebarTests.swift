@@ -31,6 +31,40 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     #expect(restored.contains { $0.id == "session:pinned-orphan" })
 }
 
+/// While voice control listens each session's key shows with no ⌘ held, and goes when it stops.
+@MainActor @Test func sessionKeysStayWhileVoiceControlListens() throws {
+    _ = NSApplication.shared
+    let suite = "cascade-sidebar-test-\(UUID().uuidString)"
+    let preferences = try #require(UserDefaults(suiteName: suite))
+    defer { preferences.removePersistentDomain(forName: suite) }
+    func sidebar(listens: Bool) -> CocoaSidebar {
+        .init(entries: SidebarEntry.make(projects: [sidebarProject], sessions: [workspaceSession("first", created: "2026-01")]),
+              selection: .overview, pinnedIDs: [], sessionShortcuts: ["first": "⌘1"], keepsSessionShortcuts: listens,
+              onSelect: { _ in }, onTogglePin: { _ in })
+    }
+    let coordinator = CocoaSidebar.Coordinator(parent: sidebar(listens: false), preferences: preferences)
+    defer { coordinator.stopShortcutHints() }
+    let outline = NSOutlineView(frame: NSRect(x: 0, y: 0, width: 260, height: 400))
+    let column = NSTableColumn(identifier: .init("name"))
+    outline.addTableColumn(column); outline.outlineTableColumn = column
+    outline.dataSource = coordinator; outline.delegate = coordinator
+    coordinator.outline = outline
+    let window = NSWindow(contentRect: outline.frame, styleMask: [.titled], backing: .buffered, defer: true)
+    window.isReleasedWhenClosed = false
+    window.contentView = outline
+    func keys() -> [String] {
+        window.layoutIfNeeded()
+        return (0..<outline.numberOfRows).compactMap { outline.view(atColumn: 0, row: $0, makeIfNecessary: true) }
+            .flatMap(\.subviews).compactMap { $0 as? NSTextField }.filter { !$0.isHidden && $0.stringValue.hasPrefix("⌘") }.map(\.stringValue)
+    }
+    coordinator.update(sidebar(listens: false))
+    #expect(keys().isEmpty)
+    coordinator.update(sidebar(listens: true))
+    #expect(keys() == ["⌘1"])
+    coordinator.update(sidebar(listens: false))
+    #expect(keys().isEmpty)
+}
+
 @MainActor @Test func cocoaOutlineRetainsNodesSelectionAndExpansionAcrossRefresh() throws {
     _ = NSApplication.shared
     let suite = "cascade-sidebar-test-\(UUID().uuidString)"
@@ -545,6 +579,13 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     cell.hovered = true
     #expect(pin.isHidden && !dot.isHidden, "the hint keeps the slot under the pointer")
     cell.hovered = false
+    // Voice control's stays for as long as it listens, so the pin is still to be had under the pointer.
+    cell.configure(working, nested: true, shortcut: "⌘1", yields: true)
+    #expect(label("⌘1")?.isHidden == false && pin.isHidden)
+    cell.hovered = true
+    #expect(label("⌘1")?.isHidden != false && !pin.isHidden && !dot.isHidden)
+    cell.hovered = false
+    #expect(label("⌘1")?.isHidden == false && pin.isHidden)
 }
 
 /// Under the pointer a folder offers a gear to its Settings before New Task, and a name gives way to the gear.

@@ -50,7 +50,7 @@ extension AppViewModel {
             case "log": .object(["ok": .bool(true), "log": .string(voice.journalText)])
             default: await look()
             }
-            // Shown in voice control's debug panel beside what voice did; reading the log is not.
+            // Kept in voice control's log beside what voice did; reading the log is not.
             if op != "log" { voice.note(String(format: "cascade-control \(op)\(op == "do" ? " \(Self.brief(event.args))" : "") → \(Self.brief(result)) (%.2f s)",
                               Date().timeIntervalSince(started))) }
             let body = try? JSONEncoder().encode(Answer(key: key, result: result))

@@ -919,7 +919,7 @@ public final class AppViewModel {
         case .compactConversation: if canPerform(command) { coordinator.activeWorkspaceModel?.compactAgent() }
         case .clearConversation: if canPerform(command), let model = coordinator.activeWorkspaceModel { confirmClear(model) }
         case .reloadPage: if canPerform(.reloadPage) { viewer.active?.activePage?.controls.reload() }
-        case .voiceControl: voice.toggle(showing: VoiceDebugPanel.shared.show)
+        case .voiceControl: voice.toggle()
         case .newProject: presentNewProject { [weak self] in self?.savedProject($0) }
         case .newSession: newSession(agent: nil)
         case .newTab: if canPerform(.newTab) { newBrowserTab() }

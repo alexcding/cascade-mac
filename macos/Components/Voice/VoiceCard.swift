@@ -1,0 +1,203 @@
+import AppKit
+import SwiftUI
+
+/// Whether the microphone's card is up. A right click on the microphone opens and closes it; a click
+/// anywhere else, or on the card itself, closes it, and still does what it was for.
+@MainActor @Observable final class VoiceCardState {
+    private(set) var shown = false
+    @ObservationIgnored private var monitor: Any?
+
+    func toggle() { shown ? close() : open() }
+
+    func open() {
+        guard !shown else { return }
+        withAnimation(Self.reducesMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.34, bounce: 0.22)) { shown = true }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
+            if !VoiceCardRegion.holds(event) { self?.close() }
+            return event
+        }
+    }
+
+    func close() {
+        guard shown else { return }
+        withAnimation(.easeIn(duration: 0.16)) { shown = false }
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+    }
+
+    private static var reducesMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+}
+
+/// The card's place, and the microphone's: a click there is about voice control itself, so it neither
+/// closes the card nor counts as your taking over from it (`UserInputWatch`). On the microphone it
+/// also takes the right click, a Control-click included; every other click goes to what is under it.
+struct VoiceCardRegion: NSViewRepresentable {
+    var rightClicked: (() -> Void)?
+
+    func makeNSView(context: Context) -> RegionView { RegionView() }
+    func updateNSView(_ view: RegionView, context: Context) { view.rightClicked = rightClicked }
+
+    /// Whether a mouse event is in one of them.
+    @MainActor static func holds(_ event: NSEvent) -> Bool {
+        guard let window = event.window else { return false }
+        return holds(event.locationInWindow, in: window)
+    }
+
+    @MainActor static func holds(_ point: NSPoint, in window: NSWindow) -> Bool {
+        RegionView.all.allObjects.contains { $0.window === window && !$0.isHiddenOrHasHiddenAncestor && $0.bounds.contains($0.convert(point, from: nil)) }
+    }
+
+    final class RegionView: NSView {
+        static let all = NSHashTable<RegionView>.weakObjects()
+        var rightClicked: (() -> Void)?
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            Self.all.add(self)
+        }
+        required init?(coder: NSCoder) { nil }
+
+        static func isRightClick(_ event: NSEvent?) -> Bool {
+            guard let event else { return false }
+            return event.type == .rightMouseDown || event.type == .leftMouseDown && event.modifierFlags.contains(.control)
+        }
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            rightClicked != nil && Self.isRightClick(NSApp.currentEvent) ? super.hitTest(point) : nil
+        }
+        override func rightMouseDown(with event: NSEvent) { rightClicked?() }
+        override func mouseDown(with event: NSEvent) { if Self.isRightClick(event) { rightClicked?() } }
+    }
+}
+
+extension View {
+    /// Floats the microphone's card at the foot of this view, the sidebar, over its lists and within its sides.
+    func voiceCard(_ voice: VoiceControl?, _ state: VoiceCardState) -> some View { modifier(VoiceCardOverlay(voice: voice, state: state)) }
+}
+
+private struct VoiceCardOverlay: ViewModifier {
+    let voice: VoiceControl?
+    let state: VoiceCardState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content.overlay(alignment: .bottom) {
+            if let voice, state.shown {
+                VoiceCard(voice: voice)
+                    .onTapGesture { state.close() }
+                    .background(VoiceCardRegion())
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, VoiceFooterButton.height + 4)
+                    // It grows out of the microphone, at the footer's end, and goes back into it.
+                    .transition(reduceMotion ? .opacity
+                                : .scale(scale: 0.8, anchor: .bottomTrailing).combined(with: .offset(y: 10)).combined(with: .opacity))
+            }
+        }
+    }
+}
+
+/// What voice control hears and did last, on glass over the microphone: how loud it hears, the last
+/// phrase with what came of it, the two before, what it works on by itself, and the plan's use.
+struct VoiceCard: View {
+    let voice: VoiceControl
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Text(status).font(.system(size: 13, weight: .semibold)).foregroundStyle(failed ? Theme.danger : .primary)
+                    .lineLimit(failed ? 4 : 1)
+                Spacer(minLength: 0)
+                if voice.enabled, !failed { VoiceLevelBars(voice: voice) }
+            }
+            if let last = voice.exchanges.last {
+                line(last, size: 14, weight: .semibold, lines: 2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12).padding(.vertical, 10)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .padding(.horizontal, -4)
+            } else {
+                Text("Say what to show or do.").font(.system(size: 12)).foregroundStyle(.secondary)
+            }
+            ForEach(voice.exchanges.dropLast().reversed()) { line($0, size: 12, weight: .medium, lines: 1) }
+            if !voice.tasks.open.isEmpty {
+                Divider()
+                ForEach(voice.tasks.open) { task in
+                    HStack(spacing: 8) {
+                        Text(task.title).font(.system(size: 12, weight: .medium)).lineLimit(2).help(task.title)
+                        Spacer(minLength: 0)
+                        Button("Stop") { voice.stopTask(task.id) }.controlSize(.small)
+                    }
+                }
+            }
+            if let limits = voice.limits {
+                Divider()
+                VStack(spacing: 6) {
+                    HStack {
+                        Text("ChatGPT plan").foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                        Text("\(Int(limits.used.rounded()))% used").fontWeight(.semibold)
+                    }
+                    .font(.system(size: 12)).lineLimit(1)
+                    ProgressView(value: min(max(limits.used, 0), 100), total: 100).controlSize(.small)
+                        .tint(Theme.accent).labelsHidden()
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text("Voice Control"))
+        .accessibilityIdentifier("voice-card")
+    }
+
+    private var failed: Bool { if case .failed = voice.status { true } else { false } }
+
+    private var status: String {
+        switch voice.status {
+        case .off: String(localized: "Voice control is off")
+        case .starting: String(localized: "Starting…")
+        case .listening, .speaking: String(localized: "Listening")
+        case .thinking: String(localized: "Thinking")
+        case .failed(let reason): reason
+        }
+    }
+
+    private func line(_ exchange: VoiceControl.Exchange, size: CGFloat, weight: Font.Weight, lines: Int) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(exchange.title).font(.system(size: size, weight: weight)).lineLimit(lines)
+            if !exchange.detail.isEmpty {
+                Text(exchange.detail).font(.system(size: 12)).lineLimit(lines).foregroundStyle(color(exchange.state))
+            }
+        }
+        .help([exchange.title, exchange.detail].filter { !$0.isEmpty }.joined(separator: "\n"))
+        .accessibilityElement(children: .combine)
+    }
+
+    private func color(_ state: VoiceControl.Exchange.State) -> Color {
+        switch state {
+        case .done: Theme.success
+        case .failed: Theme.danger
+        case .doing, .nothing: .secondary
+        }
+    }
+}
+
+/// The microphone's level as a few bars, each its own share of it. A view of its own, so a level
+/// told many times a second redraws the bars alone.
+private struct VoiceLevelBars: View {
+    let voice: VoiceControl
+    private static let shares: [CGFloat] = [0.35, 0.55, 0.85, 0.65, 1, 0.5, 0.75, 0.4]
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(Self.shares.indices, id: \.self) { index in
+                Capsule().fill(Theme.accent).frame(width: 3, height: 3 + 15 * CGFloat(voice.level) * Self.shares[index])
+            }
+        }
+        .frame(height: 18)
+        .animation(.easeOut(duration: 0.1), value: voice.level)
+        .accessibilityHidden(true)
+    }
+}

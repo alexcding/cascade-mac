@@ -494,10 +494,10 @@ phrase's recording goes to GPT-6.3 Astra through the Codex CLI, signed in as the
 
 - **It is kept apart, so upgrades merge cleanly.** Everything of voice control and `cascade-control` lives
   in its own folders: `macos/Services/Voice` (logic, `VoiceRoutes.swift` for its routes),
-  `macos/Components/Voice` (the button, the debug panel, the Settings section), `macos/App/Voice` (the
+  `macos/Components/Voice` (the button, its card, the Settings section), `macos/App/Voice` (the
   `AppViewModel` side) and `crates/cascade-backend/src/voice/` (`routes()`, its own route check). Shared
   files hold one-line hooks only: `mod voice`, the `voice` field (`Voice::new`) and `.merge(voice::routes())` in `lib.rs`,
-  the `control` and `voice-tasks` events in `event.rs`, the button in `SidebarView`, `startVoiceControl()` in `AppDelegate`, `voice`/`receiveControl` in `AppViewModel`,
+  the `control` and `voice-tasks` events in `event.rs`, the button, its card and `keepsSessionShortcuts` in `SidebarView`, `startVoiceControl()` in `AppDelegate`, `voice`/`receiveControl` in `AppViewModel`,
   `VoiceTerminals.register` in `TerminalSession` (a terminal is typed into through its shell, as Send writes,
   since it takes no text from outside a key press), `~/.cascade/bin` on the terminals' PATH in `cascade-ptyd`,
   `VoiceGuard.check` in `ChatPageModel.request` and `PullRequestsViewModel.request`, and the `voiceControl` command (Toggle Voice Control, ⌥⌘V,
@@ -526,7 +526,7 @@ phrase's recording goes to GPT-6.3 Astra through the Codex CLI, signed in as the
   behind it, and a phrase being read goes first. A woken task acts only once mouse and keys have been left alone
   two seconds anywhere on the Mac (`secondsIdle`), with an arrow of its own that never moves yours and a caption
   that says "Task:", and stops at your click or key as a phrase does. Each task is held to 30 wakes an hour; the
-  debug panel lists them with a Stop each, and turning voice off ends them all. Tasks are written after the
+  microphone's card lists them with a Stop each, and turning voice off ends them all. Tasks are written after the
   actions in the answer, so a phrase that opens none waits no longer; a turn answered early tells its tasks in a
   `voice-tasks` event. What a task or `cascade-control` does is unattended (`run(_:on:unattended:)`): it never
   answers a permission prompt, known first by what it is: a chat page's tool approval is refused where the page
@@ -594,7 +594,7 @@ phrase's recording goes to GPT-6.3 Astra through the Codex CLI, signed in as the
   sidebar row's mirror image. Each element is listed with its place in its window (`@ x 4 y 31`), and a label
   a page shows more than once with the words beside it. Typing into a field focuses it first, as a click would.
 - **A sent phrase makes no sound** (a tick for each was a run of ticks through a long dictation), and the
-  debug panel's headline is Skydive's measure, speech to first action: from the end of the voice to the
+  log notes Skydive's measure, speech to first action: from the end of the voice to the
   first thing done. A conversation left unused ten minutes is replaced in the background with a fresh one
   (`voice/intent.rs` `replace_when_idle`): its cache has lapsed by then, and its old turns only slow the next.
 - **Fast answers** (Settings, on by default, `voiceControlFast`): Astra is asked on Codex's fast service
@@ -631,12 +631,12 @@ phrase's recording goes to GPT-6.3 Astra through the Codex CLI, signed in as the
   only into the focus the turn offered and never into a terminal while an agent may be asking for permission. A
   terminal cannot say a shell's own prompt is a secret's (`sudo`, ssh): dictation there is not refused. What was
   dictated is logged by its length only (`VoiceCommand.logged`) and the turns after are told only that it was;
-  the voice log and debug panel, which `cascade-control log` prints, say only how many characters were dictated. A piece is written even if your hands were busy meanwhile.
+  the voice log, which `cascade-control log` prints, says only how many characters were dictated. A piece is written even if your hands were busy meanwhile.
   The backend keeps it only for a spoken phrase's first step; a task or `cascade-control` is refused it.
 - **Talk is not a command.** The model also says whether a phrase was said to the app at all
   (`for_app`). Talk is left alone; for a request it could do nothing for, the AI's pointer says what
   was heard and what to say instead (`FakeCursor.say`), where it last was or at the real pointer. The
-  button opens no popover: its one window is the debug panel. A phrase cut at a pause ("keep typing in the…")
+  button's click opens nothing; a right click opens its card. A phrase cut at a pause ("keep typing in the…")
   is answered `unfinished`, the last property so no phrase that acts waits for it: nothing is done or said,
   and the next phrase within ten seconds is sent as its end (`continues`).
 - **The model hears the voice itself** (`SpeechVoiceListener` with `recording`, `voice/intent.rs`). Voice control
@@ -652,11 +652,17 @@ phrase's recording goes to GPT-6.3 Astra through the Codex CLI, signed in as the
   Apple's speech recogniser is not used: it failed system-wide for hours ("IOSurfaceSharedEvent creation
   failed") and needs one recogniser per language. Claude takes no audio, and Codex's realtime streaming
   needs an API key, not a ChatGPT sign-in.
-- **The microphone button opens a debug panel** (`VoiceDebugPanel`): a window of its own that stays up,
-  with the status, the time and tokens of the last phrase and since it was switched on (and at that rate
-  for an hour and eight), the share of the ChatGPT plan's allowance used and when it starts again (Codex
-  tells it with every turn, `account/rateLimits/updated`; it counts all Codex use on the account), and the
-  log of what was heard, what was done, and each `cascade-control` request.
+- **A right click on the microphone opens its card; a click only switches voice control** (`VoiceCard`): Liquid
+  Glass over the sidebar's foot, never wider than the sidebar, that grows out of the button and goes back into it.
+  It shows the status and the microphone's level, the last three phrases with what came of each
+  (`VoiceControl.exchanges`; of dictation only that it was), the open tasks with a Stop each, and the share of the
+  ChatGPT plan's allowance used (Codex tells it with every turn, `account/rateLimits/updated`; it counts all Codex use
+  on the account). Another right click, or a click on it or anywhere else, closes it, and still does what it was for;
+  one on the button or the card is no taking over (`VoiceCardRegion`). Times, tokens and each `cascade-control`
+  request are in the log alone (`cascade-control log`).
+- **While it listens, the sidebar shows each session's key** (⌘1 to ⌘0, as with ⌘ held:
+  `CocoaSidebar.keepsSessionShortcuts`, from `VoiceControl.listens`), and each turn tells them (`VoiceTargets.Named.key`),
+  so "session two" is the one marked ⌘2. Under the pointer a row's key gives way to its pin.
 
 ## The layers, and who owns what
 

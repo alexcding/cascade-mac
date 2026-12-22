@@ -164,8 +164,7 @@ struct UIElement: Equatable, Sendable, Encodable {
 
     static func windows() -> [NSWindow] {
         let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Cascade"
-        return NSApp.windows.filter { $0.isVisible && !$0.isMiniaturized && $0.styleMask.contains(.titled)
-                                      && $0.identifier?.rawValue != VoiceDebugPanel.identifier }
+        return NSApp.windows.filter { $0.isVisible && !$0.isMiniaturized && $0.styleMask.contains(.titled) }
             .sorted { lhs, rhs in lhs.title == appName && rhs.title != appName }
     }
 
@@ -174,7 +173,7 @@ struct UIElement: Equatable, Sendable, Encodable {
         found = [:]
         var elements: [UIElement] = []
         let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Cascade"
-        // Titled windows only (the menu bar's status items are windows too), but the debug panel.
+        // Titled windows only (the menu bar's status items are windows too).
         for window in Self.windows() {
             let name = window.title == appName ? nil : (window.title.isEmpty ? "Window" : window.title)
             walk(window, window: name, frame: window.frame, depth: 0, into: &elements, limit: limit)

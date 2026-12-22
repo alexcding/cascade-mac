@@ -10,6 +10,7 @@ struct SidebarView: View {
     let viewModel: RootViewModel
     /// The list under the fixed rows is scrolled away from its top: a divider then sets them apart.
     @State private var scrolled = false
+    @State private var voiceCard = VoiceCardState()
 
     /// The rows that stay at the top while the rest scrolls.
     static let fixedIDs: Set<String> = ["overview", "pull-requests", "automation"]
@@ -29,6 +30,7 @@ struct SidebarView: View {
                 .animation(.easeOut(duration: 0.15), value: scrolled)
             CocoaSidebar(entries: Array(entries.dropFirst(top.count)), selection: viewModel.sidebarSelection,
                          pinnedIDs: viewModel.pinnedIDs, forkableIDs: viewModel.forkableIDs, sessionShortcuts: viewModel.sessionShortcuts,
+                         keepsSessionShortcuts: viewModel.voice?.listens ?? false,
                          onSelect: viewModel.select, onTogglePin: viewModel.togglePin,
                          onToggleArchive: viewModel.toggleArchive, onToggleSection: viewModel.toggleSection, onNewProject: viewModel.newProject, onNewChat: viewModel.newChat,
                          onNewTask: viewModel.newTask(in:),
@@ -46,9 +48,10 @@ struct SidebarView: View {
 
             HStack(spacing: 0) {
                 SettingsFooterButton(action: viewModel.openSettings)
-                if let voice = viewModel.voice { VoiceFooterButton(voice: voice) }
+                if let voice = viewModel.voice { VoiceFooterButton(voice: voice, card: voiceCard) }
             }
         }
+        .voiceCard(viewModel.voice, voiceCard)
     }
 }
 

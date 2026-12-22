@@ -51,6 +51,8 @@ struct VoiceTargets: Equatable, Sendable {
     struct Named: Equatable, Sendable, Encodable {
         let id: String
         let name: String
+        /// The key shown beside a session in the sidebar ("⌘1"), for "session one".
+        var key: String? = nil
     }
     /// What the phrase before was heard as, when it broke off mid-request: this one finishes it.
     var continues: String?

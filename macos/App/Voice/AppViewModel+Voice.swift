@@ -22,8 +22,9 @@ extension AppViewModel: VoiceHosting {
     /// `phrase`: for a spoken phrase, the one thing that may be dictated.
     func targets(on control: AppControl, phrase: Bool = false) async -> VoiceTargets {
         var targets = VoiceTargets()
+        let keys = root.sessionShortcuts
         targets.sessions = sidebarSessions.compactMap { id in
-            sessions.first { $0.id == id }.map { .init(id: id, name: $0.label) }
+            sessions.first { $0.id == id }.map { .init(id: id, name: $0.label, key: keys[id]) }
         }
         targets.commands = ShellCommand.allCases.filter { VoiceWire.offered($0) && canPerform($0) }
         targets.elements = await control.look()

@@ -1,14 +1,18 @@
 import AppKit
 import SwiftUI
 
-/// Voice control's switch, at the footer's end beside Settings. Off, a microphone. Starting, a
-/// spinner. Listening, a level meter that moves with the microphone, so it is plain the app hears.
-/// While the model reads a phrase, a pulsing ellipsis; then for a moment a check when something was
-/// done, or a dash when nothing was. A failure is a crossed-out microphone whose tooltip says why;
+/// Voice control's switch, at the footer's end beside Settings. Off, a hollow grey microphone.
+/// Starting, a spinner. Listening, the same one with its capsule filled; while someone talks its capsule is
+/// a level meter, so it is plain the app hears, and it pulses while the model reads a phrase. Then for a
+/// moment a check when something was done, or a dash when nothing was. A failure is a crossed-out
+/// microphone whose tooltip says why;
 /// what to say instead of a phrase nothing could be done for is said under the AI's pointer
-/// (`FakeCursor.say`). The only window the button opens is the debug panel.
+/// (`FakeCursor.say`). A click only switches it; a right click opens its card (`VoiceCard`).
 struct VoiceFooterButton: View {
     let voice: VoiceControl
+    let card: VoiceCardState
+    /// The footer's height, which the card floats above.
+    static let height: CGFloat = 42
 
     private var help: String {
         let agent = voice.agent.title
@@ -34,7 +38,7 @@ struct VoiceFooterButton: View {
 
     private var button: some View {
         Button {
-            voice.toggle(showing: VoiceDebugPanel.shared.show)
+            voice.toggle()
         } label: {
             VoiceGlyph(voice: voice)
                 .frame(width: 30, height: 30)
@@ -58,9 +62,9 @@ struct VoiceFooterButton: View {
         .focusable(false)
         .focusEffectDisabled()
         .help(help)
-        .contextMenu {
-            Button("Show Debug Panel") { VoiceDebugPanel.shared.show(voice) }
-        }
+        .overlay(VoiceCardRegion(rightClicked: card.toggle))
+        // For VoiceOver and the keyboard, which have no right click here.
+        .accessibilityAction(named: Text("Show Details")) { card.toggle() }
         .accessibilityLabel(Text("Voice Control"))
         .accessibilityValue(Text(voice.enabled ? (voice.tasks.open.isEmpty ? "On" : "On, \(voice.tasks.open.count) tasks") : "Off"))
     }
@@ -84,7 +88,7 @@ private struct VoiceGlyph: View {
                 case .starting:
                     ProgressView().controlSize(.mini)
                 case .listening, .speaking, .thinking:
-                    VoiceMeterMic(voice: voice)
+                    VoiceMeterMic(status: voice.status, level: voice.level)
                 case .failed:
                     Image(systemName: "mic.slash").font(.system(size: 13)).foregroundStyle(Theme.danger)
                 }
@@ -94,31 +98,44 @@ private struct VoiceGlyph: View {
     }
 }
 
-/// The microphone, filled from the bottom up as loud as the microphone hears: it rises and falls
-/// with the voice, never quite empty while listening. While the model reads a phrase the fill
-/// pulses on its own, so it is plain something is going on.
-private struct VoiceMeterMic: View {
-    let voice: VoiceControl
-    @State private var fill: CGFloat = 0
+/// The microphone while voice control is on: the same one as when it is off, its capsule full; while someone
+/// talks the capsule fills from the bottom up as loud as the microphone hears, never quite empty. While the model reads a phrase the
+/// fill pulses on its own, so it is plain something is going on.
+struct VoiceMeterMic: View {
+    let status: VoiceControl.Status
+    let level: Float
     @State private var pulsing = false
     private let size: CGFloat = 18
+    /// Where the symbol's capsule is in that square, measured: only it is filled, never the stand.
+    private let capsule = CGRect(x: 6.2, y: 1.9, width: 5.6, height: 9.3)
+
+    private var fill: CGFloat {
+        switch status {
+        case .speaking: max(0.12, min(1, CGFloat(level)))
+        case .thinking: pulsing ? 0.9 : 0.3
+        default: 1
+        }
+    }
 
     var body: some View {
-        let thinking = voice.status == .thinking
+        let thinking = status == .thinking
         ZStack {
             Image(systemName: "mic")
-                .foregroundStyle(Theme.accent.opacity(0.45))
+                .foregroundStyle(Color(nsColor: SidebarPalette.text2))
             Image(systemName: "mic.fill")
-                .foregroundStyle(Theme.accent)
-                .mask(alignment: .bottom) {
-                    Rectangle().frame(height: size * (thinking ? (pulsing ? 0.9 : 0.3) : max(0.12, fill)))
+                .foregroundStyle(Color(nsColor: SidebarPalette.text2))
+                .frame(width: size, height: size)
+                .mask(alignment: .topLeading) {
+                    Rectangle()
+                        .frame(width: capsule.width, height: capsule.height * fill)
+                        .frame(height: capsule.height, alignment: .bottom)
+                        .offset(x: capsule.minX, y: capsule.minY)
                 }
         }
-        .font(.system(size: 14))
+        .font(.system(size: 13))
         .frame(width: size, height: size)
-        .onChange(of: voice.level) { _, level in
-            withAnimation(.easeOut(duration: 0.1)) { fill = CGFloat(level) }
-        }
+        .animation(.easeOut(duration: 0.1), value: level)
+        .animation(.easeOut(duration: 0.2), value: status)
         .onChange(of: thinking, initial: true) { _, thinking in
             if thinking {
                 withAnimation(.easeInOut(duration: 0.6).repeatForever(autoreverses: true)) { pulsing = true }

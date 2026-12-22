@@ -48,6 +48,33 @@ import Observation
         journal.append(Entry(id: entries, time: Date(), text: text))
         if journal.count > 100 { journal.removeFirst(journal.count - 100) }
     }
+    /// A phrase said to the app and what came of it, as the microphone's card shows it. What was
+    /// dictated is the person's text: only that it was is kept.
+    struct Exchange: Identifiable, Equatable {
+        enum State: Equatable { case doing, done, failed, nothing }
+        let id: Int
+        var heard: String
+        var result: String
+        var state: State
+        /// The words heard; until the model has written them, what it took them to mean.
+        var title: String { heard.isEmpty ? result : "“\(heard)”" }
+        var detail: String { heard.isEmpty ? "" : result }
+    }
+    /// The last three, newest last.
+    private(set) var exchanges: [Exchange] = []
+    @ObservationIgnored private var exchanged = 0
+    private func exchange(_ heard: String, _ result: String, _ state: Exchange.State) {
+        guard !heard.isEmpty || !result.isEmpty else { return }
+        exchanged += 1
+        exchanges.append(Exchange(id: exchanged, heard: heard, result: result, state: state))
+        if exchanges.count > 3 { exchanges.removeFirst(exchanges.count - 3) }
+    }
+    /// How the phrase being done ended; one that failed says why.
+    private func endExchange(_ state: Exchange.State, _ reason: String? = nil) {
+        guard let last = exchanges.indices.last, exchanges[last].state == .doing else { return }
+        exchanges[last].state = state
+        if let reason { exchanges[last].result = reason }
+    }
     /// The log as text, a line an entry with its time to the millisecond.
     var journalText: String {
         let format = DateFormatter()
@@ -55,7 +82,7 @@ import Observation
         format.dateFormat = "HH:mm:ss.SSS"
         return journal.map { "\(format.string(from: $0.time))  \($0.text)" }.joined(separator: "\n")
     }
-    /// What listening has cost and how it went since it was switched on: the debug panel's figures.
+    /// What listening has cost and how it went since it was switched on.
     struct Tally: Equatable {
         var since = Date()
         var phrases = 0
@@ -182,6 +209,8 @@ import Observation
 
     /// Whether it is switched on: listening, about to, or stopped by a failure it still shows.
     var enabled: Bool { status != .off }
+    /// On and not stopped by a failure: a phrase said now is read.
+    var listens: Bool { enabled && !isFailed }
 
     /// Listens again when it was left on, at launch.
     /// From then on, Settings' switch starts and stops it too.
@@ -190,12 +219,7 @@ import Observation
         if defaults.bool(forKey: Self.enabledKey) { setEnabled(true) }
     }
 
-    /// The microphone button's and the shortcut's switch: switched on, the debug panel comes up and stays.
-    func toggle(showing panel: (VoiceControl) -> Void) {
-        toggle()
-        if enabled { panel(self) }
-    }
-
+    /// The microphone button's and the shortcut's switch. It opens no window.
     func toggle() { setEnabled(!enabled) }
 
     func setEnabled(_ value: Bool) {
@@ -356,6 +380,11 @@ import Observation
         if let last = recent.indices.last, recent[last].hasPrefix(" → ") {
             recent[last] = Self.brief(heard) + recent[last]
         }
+        if let last = exchanges.indices.last, exchanges[last].heard.isEmpty {
+            exchanges[last].heard = heard
+            // A failure's reason stays.
+            if exchanges[last].state != .failed, !understood.isEmpty { exchanges[last].result = understood }
+        }
         if lastCommand?.isEmpty ?? true { lastCommand = understood.isEmpty ? heard : understood }
     }
 
@@ -455,7 +484,9 @@ import Observation
                 voiceLog.error("voice: understanding failed \(error.localizedDescription, privacy: .public)")
                 tally.failed += 1
                 note("\(agent.title) failed: \(error.localizedDescription)")
-                show(VoiceMiss(heard: heard.first ?? "", suggestion: Self.reason(error, agent: agent)))
+                let reason = Self.reason(error, agent: agent)
+                if step == 1 { exchange(heard.first ?? "", reason, .failed) } else { endExchange(.failed, reason) }
+                show(VoiceMiss(heard: heard.first ?? "", suggestion: reason))
                 finish(.nothing)
                 return
             }
@@ -486,13 +517,19 @@ import Observation
                 } else if step == 1, !intent.tasks.isEmpty {
                     // A task opened or closed is the request taken: said under the pointer.
                     remember("\(heard.first ?? "") → \(intent.understood)")
+                    exchange(heard.first ?? "", intent.understood, .done)
                     miss = nil
                     lastCommand = intent.understood.isEmpty ? heard.first : intent.understood
                     if !intent.understood.isEmpty { Self.reply(intent.understood) }
                     finish(.acted)
                 } else if step == 1 {
-                    if intent.forApp { show(VoiceMiss(heard: heard.first ?? "", suggestion: intent.understood)) }
+                    if intent.forApp {
+                        exchange(heard.first ?? "", intent.understood, .nothing)
+                        show(VoiceMiss(heard: heard.first ?? "", suggestion: intent.understood))
+                    }
                     finish(.nothing)
+                } else {
+                    endExchange(.done)
                 }
                 return
             }
@@ -503,6 +540,7 @@ import Observation
                 let dictated = intent.commands.compactMap { if case .dictate(let text) = $0 { text.count } else { nil } }.reduce(0, +)
                 remember(dictated > 0 ? "(dictated \(dictated) characters where the person types)"
                          : "\(Self.brief(heard.first ?? "")) → \(intent.understood.isEmpty ? intent.commands.map(\.logged).joined(separator: ", ") : intent.understood)")
+                exchange(dictated > 0 ? "" : heard.first ?? "", dictated > 0 ? String(localized: "Dictated") : intent.understood, .doing)
                 miss = nil
                 lastCommand = dictated > 0 ? String(localized: "Dictated") : intent.understood.isEmpty ? heard.first : intent.understood
             }
@@ -521,6 +559,7 @@ import Observation
                 // You clicked or typed meanwhile, the wait included: the rest is yours.
                 guard dictating || !tookOver(since: began) else {
                     note("Stopped: you took over")
+                    endExchange(.nothing)
                     finish(.nothing)
                     return
                 }
@@ -551,9 +590,11 @@ import Observation
             guard intent.more else {
                 // What could not be done is said under the pointer, and the button shows no check.
                 if let failed {
+                    endExchange(.failed, failed)
                     show(VoiceMiss(heard: "", suggestion: failed))
                     finish(.nothing)
                 } else {
+                    endExchange(.done)
                     finish(.acted)
                 }
                 return
@@ -562,11 +603,13 @@ import Observation
             try? await Task.sleep(for: .milliseconds(500))
             guard !tookOver(since: began) else {
                 note("Stopped: you took over")
+                endExchange(.nothing)
                 finish(.nothing)
                 return
             }
         }
         note("Stopped after \(Self.steps) steps")
+        endExchange(.done)
         finish(.acted)
     }
 
@@ -616,16 +659,10 @@ import Observation
         tick()
     }
 
-    /// The debug panel's Stop.
+    /// The card's Stop.
     func stopTask(_ id: String) {
         guard let task = tasks.stop(id) else { return }
         note("Task \(task.id) stopped by you: \(task.title)")
-    }
-
-    func stopAllTasks() {
-        guard !tasks.isEmpty else { return }
-        tasks.stopAll()
-        note("All tasks stopped by you")
     }
 
     /// Something happened that tasks may wait on: those it wakes are asked about it once the events

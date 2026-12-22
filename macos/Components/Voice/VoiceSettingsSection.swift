@@ -37,7 +37,7 @@ struct VoiceSettingsSection: View {
                 }
             }
             SettingsRow(title: String(localized: "Show the microphone button"),
-                        caption: String(localized: "Beside Settings at the foot of the sidebar; clicking it also opens the debug panel. Hidden, it still shows while voice control is on, so you always see when the app listens.")) {
+                        caption: String(localized: "Beside Settings at the foot of the sidebar; right-click it to see what it heard and did. Hidden, it still shows while voice control is on, so you always see when the app listens.")) {
                 Toggle("", isOn: $showsButton).labelsHidden().toggleStyle(.switch)
             }
         }

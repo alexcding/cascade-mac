@@ -342,7 +342,7 @@ final class SpeechVoiceListener: NSObject, VoiceListening, @unchecked Sendable {
             }]
         }
         // Without echo cancellation what the Mac plays is heard as phrases again, and nothing is
-        // dictated: said in the debug panel's log, not only the system's.
+        // dictated: said in voice control's log, not only the system's.
         if !node.isVoiceProcessingEnabled {
             events(.trace("No echo cancellation on this microphone: sound the Mac plays may be heard as phrases, and nothing is dictated"))
         }

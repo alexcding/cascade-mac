@@ -66,7 +66,9 @@ language: English names in a Chinese sentence, and the reverse; read them togeth
 and what is on screen now. Write in heard the words said, as said, in whatever languages they were said in.\n\n\
 Actions, in the order asked:\n\
 - session: show a session; target is its id. Match names by sound and by part (\"payments\" can be \
-\"fix-payments-retry\"). What was asked just before counts: \"the other one\", \"back to the last one\".\n\
+\"fix-payments-retry\"). What was asked just before counts: \"the other one\", \"back to the last one\". \
+The person sees each one's key beside it and may say its number: \"session two\", \"go to three\", \"command one\" is the \
+session whose key ends in it (⌘0 is the tenth).\n\
 - next_session, previous_session: target \"\".\n\
 - tab: show an open tab of the pane; target is its id.\n\
 - tool: show one of the pane's tools; target is its name: changes (the Diff), simulator, files, live (the Live \
@@ -152,6 +154,9 @@ nothing said; the person's next phrase finishes it and comes marked so.";
 pub struct Named {
     pub id: String,
     pub name: String,
+    /// The key the sidebar shows beside a session (`⌘1`).
+    #[serde(default)]
+    pub key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -659,7 +664,14 @@ pub(crate) fn turn(request: &IntentRequest) -> String {
         if items.is_empty() {
             "(none)".to_owned()
         } else {
-            items.iter().map(|item| format!("- id: {} — name: {}", item.id, item.name)).collect::<Vec<_>>().join("\n")
+            items
+                .iter()
+                .map(|item| {
+                    let key = item.key.as_deref().map(|key| format!(" — key: {key}")).unwrap_or_default();
+                    format!("- id: {} — name: {}{key}", item.id, item.name)
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
         }
     };
     let heard = if let Some(step) = &request.step {
@@ -1194,19 +1206,19 @@ mod tests {
             heard: vec!["go to payments and open the diff".into()],
             audio: None,
             step: None,
-            sessions: vec![Named { id: "s1".into(), name: "fix-payments-retry".into() }],
-            tabs: vec![Named { id: "p1".into(), name: "GitHub".into() }],
+            sessions: vec![Named { id: "s1".into(), name: "fix-payments-retry".into(), key: Some("⌘1".into()) }],
+            tabs: vec![Named { id: "p1".into(), name: "GitHub".into(), key: None }],
             tools: vec!["changes".into()],
             current: Some("s1".into()),
-            commands: vec![Named { id: "runProject".into(), name: "Run the project".into() }],
+            commands: vec![Named { id: "runProject".into(), name: "Run the project".into(), key: None }],
             recent: vec!["go to payments → session s1".into()],
             elements: vec![
-                Named { id: "e1".into(), name: "button — Settings".into() },
-                Named { id: "e2".into(), name: "text field — Address".into() },
-                Named { id: "e3".into(), name: "row — fix-payments-retry".into() },
+                Named { id: "e1".into(), name: "button — Settings".into(), key: None },
+                Named { id: "e2".into(), name: "text field — Address".into(), key: None },
+                Named { id: "e3".into(), name: "row — fix-payments-retry".into(), key: None },
             ],
-            menus: vec![Named { id: "e3".into(), name: "Reveal in Finder | Rename… | Pin | Remove…".into() }],
-            tasks: vec![Named { id: "t1".into(), name: "answer the agent's questions with yes".into() }],
+            menus: vec![Named { id: "e3".into(), name: "Reveal in Finder | Rename… | Pin | Remove…".into(), key: None }],
+            tasks: vec![Named { id: "t1".into(), name: "answer the agent's questions with yes".into(), key: None }],
             wake: None,
             background: false,
             continues: None,
@@ -1398,7 +1410,7 @@ mod tests {
     fn a_turn_names_what_was_heard_and_what_is_on_screen() {
         let turn = turn(&request());
         assert!(turn.contains("go to payments and open the diff"));
-        assert!(turn.contains("id: s1 — name: fix-payments-retry"));
+        assert!(turn.contains("id: s1 — name: fix-payments-retry — key: ⌘1"));
         assert!(turn.contains("The session on screen: fix-payments-retry (s1)"));
         assert!(turn.contains("id: p1 — name: GitHub"));
         assert!(turn.contains("Tools its pane can show now: changes"));

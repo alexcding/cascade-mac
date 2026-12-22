@@ -45,7 +45,7 @@ Voice control's own (all new):
 | `macos/App/Voice/AppViewModel+Voice.swift` | The app's side: targets, running a command (`run(_:on:unattended:)`), the screen summary |
 | `macos/App/Voice/AppViewModel+VoiceTasks.swift` | App events → task wakes |
 | `macos/App/Voice/AppViewModel+Control.swift` | `cascade-control`'s side; startup (sweeps old recordings) |
-| `macos/Components/Voice/` | The sidebar button, the debug panel, the Settings section |
+| `macos/Components/Voice/` | The sidebar button, its card, the Settings section |
 | `macos/Resources/AppControl/cascade-control` | The CLI, installed into `~/.cascade/bin` |
 | `macos/Tests/VoiceControlTests.swift` | All the app's voice tests |
 | `docs/voice/bench/` | The benchmarks below |
@@ -146,8 +146,8 @@ needs an API key.
   button's visibility, Fast answers and the pointer (microphone access stays in General). Toggle Voice Control (⌥⌘V, View
   menu) has no row under Shortcuts (`group` nil); its key is recorded in the Voice tab. `VoiceControl`
   follows the switch through the `voiceControlEnabled` default; "Show the microphone button" hides the
-  button while voice control is off. The button and the shortcut open the debug panel when they switch
-  it on; Settings' switch does not. Settings' switch is followed only once `restore` has run (the app's
+  button while voice control is off. No switch opens anything: the button's card opens
+  by a right click only. Settings' switch is followed only once `restore` has run (the app's
   launch), so a `VoiceControl` a test makes never starts listening because another wrote the default. Voice never offers the
   command, as turned off by voice it could not be turned on again.
 - **Real pointer by default** (`CGWarpMouseCursorPosition`: no event, no permission), switchable
@@ -170,7 +170,7 @@ Proposed, not built (each needs the person's go-ahead):
 Plan allowance: a day of voice testing and benchmarks used about a third of a weekly ChatGPT plan
 allowance. A phrase reads
 15–21K tokens, mostly cached; Fast answers spends more allowance; a timer task spends a turn every wake.
-The debug panel shows the share used and when it starts again.
+The microphone's card shows the share used.
 
 Known gaps:
 
@@ -205,8 +205,8 @@ P=$PWD; open -n --env CASCADE_WORKTREES_DIR=$P/.build/dev-worktrees \
   --ptyd-path "$P/../crates/cascade-ptyd/target/release/cascade-ptyd" --data-dir "$P/.build/dev-data"
 ```
 
-Then click the microphone at the foot of the sidebar; the debug panel opens with it and shows the
-status, time and tokens of each phrase, the open tasks, and the log.
+Then click the microphone at the foot of the sidebar; right-click it for its card: the status,
+the last phrases and what came of each, and the open tasks. Times and tokens are in the log, below.
 
 Work the debug copy from a shell:
 
@@ -214,7 +214,7 @@ Work the debug copy from a shell:
 export CASCADE_PORT_FILE=$PWD/.build/dev-data/.server-port   # from macos/
 ~/.cascade/bin/cascade-control look                          # what voice sees
 ~/.cascade/bin/cascade-control do '[{"action":"press","target":"e2"}]'
-~/.cascade/bin/cascade-control log                           # the debug panel's log, with timings
+~/.cascade/bin/cascade-control log                           # what was heard and done, with timings
 ```
 
 Tests:
