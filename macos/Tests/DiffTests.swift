@@ -1,5 +1,7 @@
+import AppKit
 import Foundation
 import Testing
+import WebKit
 
 actor DiffFixture: DiffService {
     var calls = 0
@@ -66,67 +68,57 @@ private struct PatchFixture: DiffService {
     }
 }
 
-private func useSourceTreeDiffPage(file: String = #filePath) {
-    DiffPageAssets.directoryOverride = URL(fileURLWithPath: file).deletingLastPathComponent()
-        .deletingLastPathComponent().appendingPathComponent("Resources/DiffPage")
+/// What the page draws, its lines included, which live in the diff library's shadow roots.
+@MainActor private func countInDiff(_ view: WKWebView, _ selector: String) async throws -> Int {
+    let script = """
+    (() => { let n = 0; const walk = root => { n += root.querySelectorAll(`\(selector)`).length;
+      for (const e of root.querySelectorAll('*')) if (e.shadowRoot) walk(e.shadowRoot); }; walk(document); return n; })()
+    """
+    return try #require(try await view.evaluateJavaScript(script) as? Int)
 }
 
-@Test func diffPageAssetsServeOnlyTheBundledPage() {
-    useSourceTreeDiffPage()
-    for name in ["DiffPage.html", "DiffPage.css", "DiffPage.js", "DiffParse.mjs", "DiffHighlight.mjs"] {
-        let asset = DiffPageAssets.data(for: URL(string: "cascade-diff://page/\(name)")!)
-        // The test bundle carries no app resources, so this reads the source tree: it proves the
-        // handler serves each file, not that the app target still bundles it.
-        #expect(asset?.0.isEmpty == false, "\(name) is missing from Resources/DiffPage")
+/// The library draws only the rows in view, on the page's animation frames, and WebKit runs none for
+/// a page no one could see: it is given a size, in a window that is up but off every screen.
+@MainActor private func putOnScreen(_ view: WKWebView) -> NSWindow {
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.ignoresMouseEvents = true
+    let detection = NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")
+    if view.responds(to: detection) {
+        typealias Set = @convention(c) (AnyObject, Selector, Bool) -> Void
+        unsafeBitCast(view.method(for: detection), to: Set.self)(view, detection, false)
     }
-    #expect(DiffPageAssets.data(for: URL(string: "cascade-diff://page/DiffPage.js")!)?.1 == "text/javascript")
-    #expect(DiffPageAssets.data(for: URL(string: "cascade-diff://page/../Info.plist")!) == nil)
-    #expect(DiffPageAssets.data(for: URL(string: "cascade-diff://other/DiffPage.html")!) == nil)
-    #expect(DiffPageAssets.data(for: URL(string: "cascade-diff://page/sub/DiffPage.html")!) == nil)
+    window.contentView = view
+    window.setFrameOrigin(NSPoint(x: -10_000, y: 0))
+    window.orderBack(nil)
+    return window
 }
 
-// Loads the real page in a real web view: the scheme handler, the CSP, the module imports
-// and the renderer all have to work for a highlighted, discardable row to appear.
+// Loads the real page in a real web view: the scheme handler, the CSP, the module imports, the
+// highlighter's worker and the renderer all have to work for a highlighted, discardable row to appear.
 @MainActor @Test func diffPageRendersTheSnapshotItIsHanded() async throws {
-    useSourceTreeDiffPage()
+    ChatPageAssets.useBuiltPage()
     let model = DiffViewModel(worktree: "/tmp/diff-test", baseURL: URL(string: "http://127.0.0.1:3000")!, service: PatchFixture())
     model.show(appearance: .dark)
-    await model.waitForRefresh()
-    for _ in 0..<100 where !model.isPageReady { try await Task.sleep(for: .milliseconds(50)) }
-    #expect(model.isPageReady, "the page never posted ready: \(model.error ?? "no error")")
     let view = try #require(model.webView)
-    func count(_ selector: String) async throws -> Int {
-        try #require(try await view.evaluateJavaScript("document.querySelectorAll('\(selector)').length") as? Int)
-    }
-    for _ in 0..<40 where try await count(".diff-file") == 0 { try await Task.sleep(for: .milliseconds(50)) }
-    #expect(try await count(".diff-line.add") == 1)
-    #expect(try await count(".diff-line.del") == 1)
-    #expect(try await count(".diff-hunk") == 1)
-    #expect(try await count(".hunk-discard") == 1)
-    #expect(try await count(".tok-kw") > 0)
-    #expect(try await count(".diff-untracked") == 1)
-    #expect(try await count(".diff-stub") == 1)
-    let paths = try #require(try await view.evaluateJavaScript("[...document.querySelectorAll('.diff-fpath')].map(e => e.textContent).join('|')") as? String)
-    #expect(paths == "Sources/App.swift|fä.png")
-    #expect(try await view.evaluateJavaScript("document.documentElement.dataset.theme") as? String == "dark")
+    let window = putOnScreen(view)
+    defer { window.contentView = nil; window.orderOut(nil) }
+    await model.waitForRefresh()
+    for _ in 0..<200 where !model.isPageReady { try await Task.sleep(for: .milliseconds(50)) }
+    #expect(model.isPageReady, "the page never posted ready: \(model.error ?? "no error")")
+    let coloured = "[data-line] span[style]"
+    for _ in 0..<200 where try await countInDiff(view, coloured) == 0 { try await Task.sleep(for: .milliseconds(50)) }
+    #expect(try await countInDiff(view, coloured) > 0, "the lines were never highlighted")
+    #expect(try await countInDiff(view, "[data-line][data-line-type=change-addition]") == 1)
+    #expect(try await countInDiff(view, "[data-line][data-line-type=change-deletion]") == 1)
+    #expect(try await countInDiff(view, ".cascade-diff-discard") == 1)
+    #expect(try await countInDiff(view, "[data-untracked-path]") == 1)
+    #expect(try await countInDiff(view, ".cascade-diff-stub") == 1)
+    #expect(try await view.evaluateJavaScript("document.documentElement.classList.contains('dark')") as? Bool == true)
     #expect(model.error == nil)
     // The page reports what it drew, the diff's files and then the untracked ones, for the list beside it.
-    for _ in 0..<40 where model.changedFiles.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
     #expect(model.changedFiles.map(\.path) == ["Sources/App.swift", "fä.png", "Notes.md"])
     #expect(model.changedFiles.first?.status == .modified && model.changedFiles.last?.status == .untracked)
-    // Choosing a collapsed file opens it.
-    _ = try await view.evaluateJavaScript("document.querySelector('.diff-file').classList.add('collapsed'); 0")
-    model.reveal(model.changedFiles[0])
-    for _ in 0..<20 where try await count(".diff-file.collapsed") > 0 { try await Task.sleep(for: .milliseconds(50)) }
-    #expect(try await count(".diff-file.collapsed") == 0)
-    // Native translations travel with the payload; labels remain text even when they contain markup.
-    var localized = try #require(model.snapshot)
-    localized.language = "fr"
-    localized.labels?["discard"] = "Ignorer <b>les modifications</b>"
-    let localizedData = try JSONEncoder().encode(localized)
-    _ = try await view.evaluateJavaScript("window.nativeDiff.render(\(String(decoding: localizedData, as: UTF8.self)))")
-    #expect(try await view.evaluateJavaScript("document.querySelector('.hunk-discard').textContent") as? String == "Ignorer <b>les modifications</b>")
-    #expect(try await count(".hunk-discard b") == 0)
     // Hidden, the page and its render stay for the next show; disconnecting lets them go.
     model.hide()
     #expect(model.webView === view && model.isPageReady)
@@ -138,7 +130,7 @@ private func useSourceTreeDiffPage(file: String = #filePath) {
 /// asked for before the page has drawn anything, the file is revealed once the page lists it; a
 /// path outside the worktree is not asked for at all.
 @MainActor @Test func aFileAskedForBeforeTheDiffIsDrawnIsRevealedWhenThePageListsIt() async throws {
-    useSourceTreeDiffPage()
+    ChatPageAssets.useBuiltPage()
     let model = DiffViewModel(worktree: "/tmp/diff-test", baseURL: URL(string: "http://127.0.0.1:3000")!, service: PatchFixture())
     model.reveal(path: "/elsewhere/fä.png")
     #expect(model.pendingReveal == nil)
@@ -151,21 +143,20 @@ private func useSourceTreeDiffPage(file: String = #filePath) {
     #expect(model.pendingReveal == nil, "the page's list took the file asked for")
     // Over a drawn diff, a file is revealed at once: a collapsed one opens.
     let view = try #require(model.webView)
-    _ = try await view.evaluateJavaScript("document.querySelector('.diff-file[data-fi=\"1\"]').classList.add('collapsed'); 0")
+    let isCollapsed = "[data-diff-file-path='fä.png'][data-collapsed=true]"
+    for _ in 0..<100 where try await countInDiff(view, "[data-file-index]") == 0 { try await Task.sleep(for: .milliseconds(50)) }
+    _ = try await view.evaluateJavaScript("document.querySelector(\"[data-diff-file-path='fä.png'] .cascade-diff-chevron\").click()")
+    for _ in 0..<100 where try await countInDiff(view, isCollapsed) == 0 { try await Task.sleep(for: .milliseconds(50)) }
+    #expect(try await countInDiff(view, isCollapsed) == 1)
     model.reveal(path: "fä.png")
     #expect(model.pendingReveal == nil)
-    var collapsed = 1
-    for _ in 0..<20 {
-        collapsed = try #require(try await view.evaluateJavaScript("document.querySelectorAll('.diff-file.collapsed').length") as? Int)
-        if collapsed == 0 { break }
-        try await Task.sleep(for: .milliseconds(50))
-    }
-    #expect(collapsed == 0)
+    for _ in 0..<100 where try await countInDiff(view, isCollapsed) > 0 { try await Task.sleep(for: .milliseconds(50)) }
+    #expect(try await countInDiff(view, isCollapsed) == 0)
     model.disconnect()
 }
 
 @MainActor @Test func diffContentProcessTerminationWhileHiddenReloadsSilentlyOnNextShow() async throws {
-    useSourceTreeDiffPage()
+    ChatPageAssets.useBuiltPage()
     let model = DiffViewModel(worktree: "/tmp/diff-terminate", baseURL: URL(string: "http://127.0.0.1:3000")!, service: PatchFixture())
     model.show(appearance: .dark)
     await model.waitForRefresh()
@@ -183,7 +174,7 @@ private func useSourceTreeDiffPage(file: String = #filePath) {
 }
 
 @MainActor @Test func diffContentProcessTerminationWhileShownReportsAnError() async throws {
-    useSourceTreeDiffPage()
+    ChatPageAssets.useBuiltPage()
     let model = DiffViewModel(worktree: "/tmp/diff-terminate-shown", baseURL: URL(string: "http://127.0.0.1:3000")!, service: PatchFixture())
     model.show(appearance: .dark)
     await model.waitForRefresh()

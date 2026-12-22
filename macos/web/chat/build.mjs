@@ -184,7 +184,7 @@ const common = {
 
 const result = await build({
   ...common,
-  entryPoints: { ChatPage: join(here, "src/main.tsx"), DevicePage: join(here, "src/device/main.tsx"), PullRequestsPage: join(here, "src/pullRequests/main.tsx") },
+  entryPoints: { ChatPage: join(here, "src/main.tsx"), DevicePage: join(here, "src/device/main.tsx"), PullRequestsPage: join(here, "src/pullRequests/main.tsx"), DiffPage: join(here, "src/diff/main.tsx") },
   outdir: out,
   splitting: true,
   format: "esm",
@@ -215,7 +215,7 @@ execFileSync(join(here, "node_modules/.bin/tailwindcss"), ["-i", join(here, "src
   stdio: ["ignore", "ignore", "inherit"],
 });
 const tailwindCss = readFileSync(tailwindOut, "utf8");
-for (const page of ["ChatPage", "DevicePage", "PullRequestsPage"]) {
+for (const page of ["ChatPage", "DevicePage", "PullRequestsPage", "DiffPage"]) {
   const bundledCss = existsSync(join(out, `${page}.css`)) ? readFileSync(join(out, `${page}.css`), "utf8") : "";
   writeFileSync(join(out, `${page}.css`), `${tailwindCss}\n${bundledCss}`);
 }
@@ -241,6 +241,7 @@ const pageHtml = ({ title, script, css, connect, frame, images = "" }) => `<!doc
 writeFileSync(join(out, "ChatPage.html"), pageHtml({ title: "Conversation", script: "ChatPage.js", css: "ChatPage.css", connect: "'none'", frame: "cascade-chat://visual" }));
 writeFileSync(join(out, "DevicePage.html"), pageHtml({ title: "Simulator", script: "DevicePage.js", css: "DevicePage.css", connect: "ws://127.0.0.1:*", frame: "'none'" }));
 writeFileSync(join(out, "PullRequestsPage.html"), pageHtml({ title: "Pull Requests", script: "PullRequestsPage.js", css: "PullRequestsPage.css", connect: "'none'", frame: "'none'", images: " https://avatars.githubusercontent.com" }));
+writeFileSync(join(out, "DiffPage.html"), pageHtml({ title: "Changes", script: "DiffPage.js", css: "DiffPage.css", connect: "'none'", frame: "'none'" }));
 rmSync(temp, { recursive: true, force: true });
 
 const files = readdirSync(out).sort();
@@ -248,7 +249,7 @@ const size = (name) => statSync(join(out, name)).size;
 const total = files.reduce((sum, name) => sum + size(name), 0);
 const kb = (bytes) => `${(bytes / 1024).toFixed(0)} KB`;
 console.log(`${files.length} files, ${kb(total)} in ${relative(process.cwd(), out) || out}`);
-for (const name of ["ChatPage.js", "ChatPage.css", "DevicePage.js", "DevicePage.css", "PullRequestsPage.js", "PullRequestsPage.css", ...files.filter((f) => f.endsWith(".worker.js"))]) {
+for (const name of ["ChatPage.js", "ChatPage.css", "DevicePage.js", "DevicePage.css", "PullRequestsPage.js", "PullRequestsPage.css", "DiffPage.js", "DiffPage.css", ...files.filter((f) => f.endsWith(".worker.js"))]) {
   if (files.includes(name)) console.log(`  ${name} ${kb(size(name))}`);
 }
 const chunks = files.filter((name) => name.startsWith("chunk-"));

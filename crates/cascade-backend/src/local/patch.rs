@@ -23,15 +23,51 @@ struct PatchLine {
     no_newline: bool,
 }
 
+/// A path as a patch's header names it. git ends one that has a space with a tab, and quotes one
+/// with a byte outside ASCII, a quote or a backslash as C does.
 fn clean_patch_path(raw: &str, strip_prefix: bool) -> String {
-    let mut value = raw.trim().trim_matches('"').to_owned();
+    let value = raw.strip_suffix('\t').unwrap_or(raw);
+    let value = match value.strip_prefix('"').and_then(|value| value.strip_suffix('"')) {
+        Some(quoted) => unquote_patch_path(quoted),
+        None => value.to_owned(),
+    };
     if value == "/dev/null" {
         return String::new();
     }
-    if strip_prefix && (value.starts_with("a/") || value.starts_with("b/")) {
-        value.drain(..2);
+    match value.strip_prefix("a/").or_else(|| value.strip_prefix("b/")) {
+        Some(path) if strip_prefix => path.to_owned(),
+        _ => value,
     }
-    value
+}
+
+fn unquote_patch_path(quoted: &str) -> String {
+    let mut bytes = Vec::with_capacity(quoted.len());
+    let mut rest = quoted.as_bytes();
+    while let [byte, tail @ ..] = rest {
+        rest = tail;
+        if *byte != b'\\' {
+            bytes.push(*byte);
+            continue;
+        }
+        let octal = rest.iter().take(3).take_while(|digit| (b'0'..=b'7').contains(*digit)).count();
+        if octal == 3 {
+            bytes.push(rest[..3].iter().fold(0u8, |value, digit| value.wrapping_mul(8).wrapping_add(digit - b'0')));
+            rest = &rest[3..];
+        } else if let [escape, tail @ ..] = rest {
+            rest = tail;
+            bytes.push(match escape {
+                b'a' => 7,
+                b'b' => 8,
+                b't' => b'\t',
+                b'n' => b'\n',
+                b'v' => 11,
+                b'f' => 12,
+                b'r' => b'\r',
+                other => *other,
+            });
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 fn parse_patch(patch: &str) -> Vec<PatchFile> {
@@ -49,7 +85,8 @@ fn parse_patch(patch: &str) -> Vec<PatchFile> {
             files.push(file);
         }
     };
-    for line in patch.lines() {
+    // Not `lines`, which takes a CR off with the newline: it is the file's own.
+    for line in patch.split('\n') {
         if line.starts_with("diff --git ") {
             flush_hunk(&mut file, &mut hunk);
             flush_file(&mut files, &mut file);
@@ -303,27 +340,7 @@ pub async fn git_discard(Json(body): Json<Value>) -> ApiResult<Value> {
         .as_str()
         .filter(|value| matches!(*value, "preview" | "apply"))
         .ok_or_else(|| ApiError::bad_request("Invalid discard selection"))?;
-    let snapshot = match git(
-        dir,
-        vec![
-            "diff".into(),
-            "HEAD".into(),
-            "--no-color".into(),
-            "--no-ext-diff".into(),
-        ],
-        30,
-    )
-    .await
-    {
-        Ok(patch) => patch,
-        Err(_) => git(
-            dir,
-            vec!["diff".into(), "--no-color".into(), "--no-ext-diff".into()],
-            30,
-        )
-        .await
-        .map_err(ApiError::internal)?,
-    };
+    let snapshot = working_patch(dir).await.map_err(ApiError::internal)?;
     if snapshot.len() > MAX_DIFF_BYTES {
         return Err(ApiError::status(
             axum::http::StatusCode::PAYLOAD_TOO_LARGE,
@@ -370,4 +387,87 @@ pub async fn git_discard(Json(body): Json<Value>) -> ApiResult<Value> {
     .await;
     result.map_err(|e| unprocessable(e.to_string()))?;
     Ok(Json(json!({"ok":true})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The Changes page names a block by its place in the patch, by a parser of its own
+    /// (`macos/web/chat/src/diff/parse.ts`). Both are held to one file: were they to differ, a
+    /// Discard would take back another change than the one it is drawn on.
+    #[test]
+    fn a_selection_is_the_block_the_page_draws_it_on() {
+        let files = parse_patch(include_str!(
+            "../../../../macos/web/chat/test/fixtures/discard-blocks.patch"
+        ));
+        let expected: Vec<Value> = serde_json::from_str(include_str!(
+            "../../../../macos/web/chat/test/fixtures/discard-blocks.json"
+        ))
+        .unwrap();
+        let mut found = Vec::new();
+        for (index, file) in files.iter().enumerate() {
+            for (hunk_index, hunk) in file.hunks.iter().enumerate() {
+                let blocks = block_ids(hunk).into_iter().flatten().max().map_or(0, |last| last + 1);
+                for block in 0..blocks {
+                    let patch = selected_patch(file, hunk, block).ok().unwrap();
+                    // Past `---`, `+++` and `@@`, which every patch starts with.
+                    let changes: Vec<&str> =
+                        patch.lines().skip(3).filter(|line| line.starts_with(['+', '-'])).collect();
+                    found.push(json!({ "selection": [index, hunk_index, block], "changes": changes }));
+                }
+            }
+        }
+        let expected: Vec<Value> = expected
+            .iter()
+            .map(|item| json!({ "selection": item["selection"], "changes": item["changes"] }))
+            .collect();
+        assert_eq!(found, expected);
+    }
+    async fn git_in(dir: &Path, args: &[&str]) {
+        let all = ["-C", dir.to_str().unwrap(), "-c", "user.name=Test", "-c", "user.email=test@example.invalid"];
+        cli::run("git", all.iter().chain(args), Duration::from_secs(30)).await.unwrap();
+    }
+
+    /// Every block of a real working tree, taken back one at a time until the last commit is what
+    /// is left: names git quotes, CRLF, and a last line that ends in spaces or is blank.
+    #[tokio::test]
+    async fn every_block_can_be_taken_back() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let lines = |change: &str| (1..=30).map(|n| if [3, 15].contains(&n) { format!("{change} {n}\n") } else { format!("line {n}\n") }).collect::<String>();
+        let files: [(&str, String, String); 6] = [
+            ("blocks.txt", lines("old"), lines("new")),
+            ("f\u{e4} \u{6587}\u{4ef6}.txt", "one\ntwo\n".into(), "one\nTWO\n".into()),
+            ("quo\"te\\d.txt", "one\n".into(), "two\n".into()),
+            ("tail.txt", "a\nb".into(), "a\nc".into()),
+            ("win.txt", "one\r\ntwo\r\nthree\r\n".into(), "one\r\nTWO\r\nthree\r\n".into()),
+            // The last file of the patch, whose end is the patch's own.
+            ("zz.txt", "one\n \n\n".into(), "ONE\n \n\n".into()),
+        ];
+        git_in(dir, &["init", "-q"]).await;
+        git_in(dir, &["config", "core.autocrlf", "false"]).await;
+        for (name, before, _) in &files {
+            fs::write(dir.join(name), before).unwrap();
+        }
+        git_in(dir, &["add", "-A"]).await;
+        git_in(dir, &["commit", "-qm", "base"]).await;
+        for (name, _, after) in &files {
+            fs::write(dir.join(name), after).unwrap();
+        }
+        let path = dir.to_str().unwrap();
+        for left in (0..7).rev() {
+            let patch = working_patch(path).await.unwrap();
+            assert!(!patch.is_empty(), "{} blocks were left", left + 1);
+            let revision = format!("{:x}", Sha256::digest(patch.as_bytes()));
+            let body = json!({ "path": path, "selection": [0, 0, 0], "revision": revision, "mode": "apply" });
+            if let Err(error) = git_discard(Json(body)).await {
+                panic!("{} left: {error:?}\n{patch}", left + 1);
+            }
+        }
+        assert_eq!(working_patch(path).await.unwrap(), "");
+        for (name, before, _) in &files {
+            assert_eq!(&fs::read_to_string(dir.join(name)).unwrap(), before, "{name}");
+        }
+    }
 }

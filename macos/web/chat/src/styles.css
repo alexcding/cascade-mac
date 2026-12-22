@@ -61,3 +61,102 @@ body {
 .cascade-pull-requests [role="radiogroup"][aria-label="Kind"] {
   display: none;
 }
+
+/* The Changes page (src/diff): the parts Synara's diff has no place for. */
+.cascade-diff,
+.cascade-diff-scroll {
+  height: 100%;
+  min-height: 0;
+}
+.cascade-diff {
+  flex: 1;
+  min-width: 0;
+}
+.cascade-diff-scroll {
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 0 10px 16px;
+}
+.cascade-diff-file {
+  position: relative;
+  margin-top: 8px;
+}
+.cascade-diff-plain-header {
+  cursor: pointer;
+  font-size: var(--app-font-size-ui, 12px);
+}
+.cascade-diff-chevron,
+.cascade-diff-open {
+  color: var(--color-text-foreground-tertiary);
+  cursor: pointer;
+  padding: 2px;
+}
+.cascade-diff-open {
+  font-size: var(--app-font-size-ui-xs, 11px);
+  padding: 0 6px;
+}
+.cascade-diff-open:hover {
+  color: var(--foreground);
+}
+.cascade-diff-chevron svg {
+  transition: transform 150ms ease;
+}
+.cascade-diff-file[data-collapsed="true"] .cascade-diff-chevron svg {
+  transform: rotate(-90deg);
+}
+.cascade-diff-discard {
+  position: absolute;
+  right: 8px;
+  bottom: -4px;
+  opacity: 0;
+  pointer-events: none;
+  padding: 3px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--background);
+  color: var(--destructive);
+  font: 600 12px var(--font-ui-family);
+  cursor: pointer;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 12%);
+}
+.cascade-diff-discard[data-hovered="true"],
+.cascade-diff-discard:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+.cascade-diff-discard:hover {
+  background: color-mix(in srgb, var(--background) 90%, var(--destructive));
+}
+.cascade-diff-stub,
+.cascade-diff-note,
+.cascade-diff-empty {
+  color: var(--color-text-foreground-tertiary);
+  font: 12px var(--font-ui-family);
+  padding: 10px 12px;
+}
+.cascade-diff-empty {
+  margin: auto;
+  font-size: 13px;
+  text-align: center;
+}
+.cascade-diff-untracked {
+  font: var(--app-font-size-chat-code, 12px) / 1.6 var(--font-chat-code-family);
+  padding: 6px 10px 8px;
+}
+.cascade-diff-untracked h2 {
+  color: var(--color-text-foreground-secondary);
+  font: 500 12px var(--font-ui-family);
+  padding-bottom: 4px;
+}
+.cascade-diff-untracked [data-untracked-path] {
+  color: var(--success);
+  overflow-wrap: anywhere;
+  padding-left: 20px;
+}
+.cascade-diff-untracked button {
+  cursor: pointer;
+  text-align: left;
+}
+.cascade-diff-untracked button:hover {
+  text-decoration: underline;
+}

@@ -118,6 +118,23 @@ async fn git(dir: &str, args: Vec<String>, timeout: u64) -> anyhow::Result<Strin
     cli::run("git", all, Duration::from_secs(timeout)).await
 }
 
+/// A patch as git printed it. `git` trims what it reads, and a trim takes the blank lines, the
+/// spaces and the CR off a patch's end, which are its last file's.
+async fn git_patch(dir: &str, args: &[&str]) -> anyhow::Result<String> {
+    let all = ["--no-optional-locks", "-C", dir].into_iter().chain(args.iter().copied());
+    let printed = cli::run_raw("git", all, Duration::from_secs(30), None, &[]).await?;
+    Ok(String::from_utf8_lossy(&printed).into_owned())
+}
+
+/// The working tree's changes, against the last commit or, before there is one, the index. The
+/// page shows this patch and a Discard is checked against it, so both read it here.
+async fn working_patch(dir: &str) -> anyhow::Result<String> {
+    match git_patch(dir, &["diff", "HEAD", "--no-color", "--no-ext-diff"]).await {
+        Ok(patch) => Ok(patch),
+        Err(_) => git_patch(dir, &["diff", "--no-color", "--no-ext-diff"]).await,
+    }
+}
+
 /// The request named something that is not there or cannot be used as asked: a branch name, a
 /// base, a checkout, or an operation git refused. Its message is git's own words when it has them.
 fn unprocessable(message: impl Into<String>) -> ApiError {

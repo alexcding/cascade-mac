@@ -1,0 +1,1 @@
+function t(){if(!(typeof window>"u"))try{return window.frameElement?.synaraWorkspace}catch{return}}function r(e){return e.startsWith("/")&&!e.startsWith("//")&&!e.includes("\\")}function a(e,o="/"){if(!r(o))throw new Error("Invalid workspace route");return`/remote?${new URLSearchParams({environment:e,path:o})}`}export{t as a,a as b};

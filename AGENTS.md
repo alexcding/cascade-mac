@@ -18,7 +18,7 @@ The app and backend have two main languages:
   **into the app** as a static library and called over a C ABI.
 
 There is no Node or Tauri app host. The only bundled application JavaScript is four
-pages, the working-changes diff (`macos/Resources/DiffPage/`), the agent
+pages, the working-changes diff, the agent
 chat, the Simulator tab's device panel and Pull Requests (`macos/Resources/ChatPage/`, built from
 `macos/web/chat/`), plus one script built
 beside the chat page that the app runs in JavaScriptCore for the chat's model list
@@ -332,11 +332,14 @@ GitHub's avatar host, and nothing else) but the device page, which opens one thi
 Synara's page does: Synara's frame socket on the backend's loopback port, admitted by a token made
 at launch (`connect-src ws://127.0.0.1:*`).
 
-- **Working-changes diff** (`macos/Resources/DiffPage/`, hand-written). Push-only:
-  `DiffViewModel` loads the snapshot through `APIClient` and hands it to
-  `window.nativeDiff.render`; `DiffPageAssets` serves it on `cascade-diff://`; it reports
-  `ready`/`files`/`open`/`discard`, and `window.nativeDiff.reveal` scrolls it to a file of the
-  changed-files list beside it.
+- **Working-changes diff** (`DiffPage.*` beside the chat page, built from `macos/web/chat/src/diff`).
+  Drawn by the library Synara draws its diffs with (`@pierre/diffs`), in Synara's vendored styling and
+  file header; the Discard buttons, the links to a file's line and the untracked list are ours.
+  Push-only: `DiffViewModel` loads the snapshot through `APIClient` and hands it to
+  `window.nativeDiff.render`; it reports `ready`/`files`/`open`/`discard`, and
+  `window.nativeDiff.reveal` scrolls it to a file of the changed-files list beside it. A Discard names
+  its block by its place in the patch, so `src/diff/parse.ts` and the backend's `local/patch.rs` must
+  split a patch the same way: both are held to `test/fixtures/discard-blocks.json`.
 - **Agent chat** (`macos/Resources/ChatPage/`, built). Synara's own web client
   (`macos/web/chat/`, its files vendored verbatim under `vendor/synara` and never edited; see
   `macos/web/chat/SYNARA.md`). It asks native for what it needs and is pushed the rest: requests

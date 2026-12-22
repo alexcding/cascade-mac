@@ -31,11 +31,13 @@ struct APIDiffService: DiffService {
     }
 }
 
-/// The working-changes diff is the app's one embedded page of our own (`Resources/DiffPage`).
+/// The working-changes diff, or one commit's patch, in a page built beside the chat's
+/// (`Resources/ChatPage/DiffPage.*`, from `macos/web/chat/src/diff`), drawn as Synara draws its diffs.
 /// The page is push-only: this model loads the snapshot through `APIClient` and hands it to
 /// `window.nativeDiff.render`; the page has no network access and reports back `ready`,
 /// `files`, `open` and `discard` through a single message handler.
 @MainActor @Observable final class DiffViewModel: NSObject, WKNavigationDelegate {
+    nonisolated static let pageURL = URL(string: "\(ChatPageAssets.scheme)://page/DiffPage.html")!
     enum Action { case showActions, openFile(DocumentLocation), hide }
     let coordinator: DiffCoordinator
     @ObservationIgnored var onAction: (Action) -> Void = { _ in }
@@ -122,9 +124,11 @@ struct APIDiffService: DiffService {
         if webView == nil {
             let config = WKWebViewConfiguration()
             config.websiteDataStore = .nonPersistent()
-            config.setURLSchemeHandler(DiffPageAssets(), forURLScheme: DiffPageAssets.scheme)
+            config.setURLSchemeHandler(DevicePageAssets(), forURLScheme: ChatPageAssets.scheme)
             config.userContentController.add(DiffMessageReceiver(owner: self), name: "diff")
-            config.userContentController.addUserScript(WKUserScript(source: #"window.addEventListener('error', e => window.webkit.messageHandlers.diff.postMessage({type:'error', message:e.message || ''}), true);"#,
+            // Not WebKit's notice that a size it watches changed while it was telling of one: nothing
+            // went wrong, and the chat page leaves it out too (bridge.ts).
+            config.userContentController.addUserScript(WKUserScript(source: #"window.addEventListener('error', e => { if (!e.error && /^ResizeObserver loop/.test(e.message)) return; window.webkit.messageHandlers.diff.postMessage({type:'error', message:e.message || ''}); }, true);"#,
                 injectionTime: .atDocumentStart, forMainFrameOnly: true))
             let view = WKWebView(frame: .zero, configuration: config)
             view.navigationDelegate = self
@@ -132,7 +136,7 @@ struct APIDiffService: DiffService {
             view.setValue(false, forKey: "drawsBackground")
             view.setAccessibilityIdentifier("working-diff-webview")
             webView = view
-            view.load(URLRequest(url: DiffPageAssets.pageURL))
+            view.load(URLRequest(url: Self.pageURL))
         } else if contentProcessEnded || documentError != nil {
             // macOS reclaimed the page while it was hidden, or it broke: showing it again starts it
             // afresh, as it did when every show built a new page.
@@ -170,7 +174,7 @@ struct APIDiffService: DiffService {
                 value.language = Bundle.main.preferredLocalizations.first ?? "en"
                 try Task.checkCancellation()
                 // A large patch is encoded once on a worker, never per frame or on
-                // appearance changes. The page also caps the rows it renders.
+                // appearance changes. The page draws only the rows on screen.
                 let script = try await Task.detached(priority: .userInitiated) { [value] in
                     guard value.diff.utf8.count <= 8 * 1024 * 1024, value.untracked.count <= 100_000 else {
                         throw BackendError.operation(String(localized: "Diff too large to display."))
@@ -191,10 +195,8 @@ struct APIDiffService: DiffService {
         [
             "openFile": String(localized: "Open File"),
             "open": String(localized: "Open"),
-            "line": String(localized: "Line"),
             "binary": String(localized: "Binary file"),
             "large": String(localized: "Diff too large to display."),
-            "terminal": String(localized: "View in the terminal:"),
             "discard": String(localized: "Discard"),
             "discardHelp": String(localized: "Discard this change block"),
             "untracked": String(localized: "Untracked files"),
@@ -263,7 +265,7 @@ struct APIDiffService: DiffService {
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
-        decisionHandler(action.targetFrame?.isMainFrame == true && action.request.url == DiffPageAssets.pageURL ? .allow : .cancel)
+        decisionHandler(action.targetFrame?.isMainFrame == true && action.request.url == Self.pageURL ? .allow : .cancel)
     }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { failed(error) }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(error) }
@@ -278,7 +280,7 @@ struct APIDiffService: DiffService {
     // A finished navigation is not readiness: the module posts `ready` once its imports
     // and event wiring are done, and only then is the snapshot rendered.
     fileprivate func receive(_ message: WKScriptMessage) {
-        guard message.webView === webView, message.frameInfo.isMainFrame, message.frameInfo.request.url == DiffPageAssets.pageURL,
+        guard message.webView === webView, message.frameInfo.isMainFrame, message.frameInfo.request.url == Self.pageURL,
               let body = message.body as? [String: Any], body.count <= 3 else { return }
         if body["type"] as? String == "ready" {
             loaded = true; documentError = nil; setAppearance(appearance); setFont(font); render()

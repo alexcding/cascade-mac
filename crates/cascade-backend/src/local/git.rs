@@ -42,30 +42,6 @@ pub async fn diff(Query(query): Query<LocalQuery>) -> ApiResult<Value> {
         .ok_or_else(|| ApiError::bad_request("path required"))?;
     // The patch, the untracked names and the branch state are all read-only questions, so they
     // are asked at once rather than one after another: the panel asks on every refresh.
-    let patch = async {
-        match git(
-            &dir,
-            vec![
-                "diff".into(),
-                "HEAD".into(),
-                "--no-color".into(),
-                "--no-ext-diff".into(),
-            ],
-            30,
-        )
-        .await
-        {
-            Ok(v) => Ok(v),
-            Err(_) => {
-                git(
-                    &dir,
-                    vec!["diff".into(), "--no-color".into(), "--no-ext-diff".into()],
-                    30,
-                )
-                .await
-            }
-        }
-    };
     let untracked = git(
         &dir,
         vec![
@@ -76,7 +52,7 @@ pub async fn diff(Query(query): Query<LocalQuery>) -> ApiResult<Value> {
         15,
     );
     let (patch, untracked, (branch, ahead, behind)) =
-        tokio::join!(patch, untracked, git_meta(&dir));
+        tokio::join!(working_patch(&dir), untracked, git_meta(&dir));
     let patch = patch.map_err(ApiError::internal)?;
     if patch.len() > MAX_DIFF_BYTES {
         return Err(ApiError::status(
@@ -408,18 +384,9 @@ pub async fn git_show(Query(query): Query<LocalQuery>) -> ApiResult<Value> {
     )
     .await
     .map_err(ApiError::internal)?;
-    let patch = git(
+    let patch = git_patch(
         &dir,
-        vec![
-            "show".into(),
-            sha,
-            "-m".into(),
-            "--first-parent".into(),
-            "--no-color".into(),
-            "--no-ext-diff".into(),
-            "--format=".into(),
-        ],
-        30,
+        &["show", &sha, "-m", "--first-parent", "--no-color", "--no-ext-diff", "--format="],
     )
     .await
     .map_err(ApiError::internal)?;

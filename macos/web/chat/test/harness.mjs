@@ -85,8 +85,9 @@ function answer(method, params) {
 
 /** Loads the page. Returns the messages it posted and helpers to drive it. `storage` is what
  *  the page's localStorage holds before it loads, as an earlier page left it, and `images` its
- *  IndexedDB (savedIndexedDb). */
-export async function loadPage({ storage = {}, images = {}, entry = "ChatPage" } = {}) {
+ *  IndexedDB (savedIndexedDb). `handlers` are message handlers beside the chat's, and `isReady`
+ *  says when a page that does not post the chat's `ready` is up. */
+export async function loadPage({ storage = {}, images = {}, entry = "ChatPage", handlers = {}, isReady } = {}) {
   GlobalRegistrator.register({ url: `http://localhost/${entry}.html`, width: 900, height: 900 });
   for (const [key, value] of Object.entries(storage)) window.localStorage.setItem(key, value);
   installIndexedDb(images);
@@ -151,6 +152,7 @@ export async function loadPage({ storage = {}, images = {}, entry = "ChatPage" }
   const held = [];
   window.webkit = {
     messageHandlers: {
+      ...handlers,
       chat: {
         postMessage(message) {
           posted.push(message);
@@ -173,7 +175,7 @@ export async function loadPage({ storage = {}, images = {}, entry = "ChatPage" }
   };
   // The bundle installs window.nativeChat and posts `ready` on load.
   await import(pathToFileURL(join(pageDir, `${entry}.js`)).href);
-  await waitFor(() => posted.some((m) => m.kind === "event" && m.name === "ready"), "the page's ready event");
+  await waitFor(isReady ?? (() => posted.some((m) => m.kind === "event" && m.name === "ready")), "the page's ready event");
   const push = (channel, payload) => window.nativeChat.push(channel, payload);
   return {
     posted,

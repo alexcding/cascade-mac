@@ -346,6 +346,19 @@ is `gh pr diff` without Synara's `--patch`, which gives one patch per commit and
 each commit that touched it. Not ported: Synara's fallback to the local checkout for a diff over 300 files, which GitHub refuses.
 `test/pull-requests.test.mjs` covers the page.
 
+## The Changes page
+
+`DiffPage.html` (`src/diff`) is the app's working changes and each commit's patch, which Synara draws in
+its `DiffPanel`. That panel is a git client of its own (commit, push, branches, blame), so the page takes
+only what draws a file: `@pierre/diffs`, `FileDiffSurface`, `FileDiffHeader`, `DiffWorkerPoolProvider` and
+`lib/diffRendering`'s styling. `FileDiffCard` passes the library no annotations, so `FileCard` in
+`src/diff/main.tsx` repeats its options and adds the Discard buttons and the links from a line number.
+On a newer Synara, compare the two.
+
+It keeps the interface our own page had, apart from the bridge above: `window.nativeDiff` (`render`,
+`reveal`, `setTheme`, `setFont`), and `{ type }` messages to the `diff` handler (`ready`, `files`,
+`open`, `discard`).
+
 ## Inline visuals
 
 A chat's agent shows a chart, table, comparison or small interactive view with Synara's

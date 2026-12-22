@@ -1,0 +1,12 @@
+[
+  { "selection": [0, 0, 0], "first": "-10", "last": "+14", "changes": ["-let v10 = 10", "+let v10 = 0", "-let v14 = 14", "+let v14 = 0"] },
+  { "selection": [0, 0, 1], "first": "-19", "last": "+19", "changes": ["-let v19 = 19", "+let v19 = 0"] },
+  { "selection": [0, 0, 2], "first": "-24", "last": "-24", "changes": ["-let v24 = 24"] },
+  { "selection": [0, 1, 0], "first": "+51", "last": "+52", "changes": ["+// one", "+// two"] },
+  { "selection": [1, 0, 0], "first": "-2", "last": "+2", "changes": ["-two", "+TWO"] },
+  { "selection": [2, 0, 0], "first": "-1", "last": "-2", "changes": ["-def gone():", "-    return 1"] },
+  { "selection": [3, 0, 0], "first": "-11", "last": "+11", "changes": ["-export const item11 = 11;", "+export const item11 = 110;"] },
+  { "selection": [4, 0, 0], "first": "+1", "last": "+1", "changes": ["+fn main() {}"] },
+  { "selection": [6, 0, 0], "first": "-2", "last": "+2", "changes": ["--- old", "+++ new"] },
+  { "selection": [7, 0, 0], "first": "-2", "last": "+2", "changes": ["-b", "+c"] }
+]

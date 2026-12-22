@@ -200,10 +200,9 @@ look, and the automations' polling still handles merges.
 
 ## Diff and editor
 
-Working changes are rendered by a bundled HTML/JavaScript page in a `WKWebView`.
-`DiffViewModel` loads the snapshot through an injected service and pushes it into
-the page. `DiffPageAssets` serves an allowlist of bundled files on `cascade-diff://`;
-the page's content policy forbids network connections. File-open and discard
+Working changes are rendered by a bundled page in a `WKWebView`, built from `web/chat`
+and drawn by the diff library Synara uses. `DiffViewModel` loads the snapshot through an injected service and pushes it into
+the page, whose content policy forbids network connections. File-open and discard
 intents return to Swift, which owns loading, confirmations, and mutations.
 
 **Commit and Push** commits tracked changes, optionally includes untracked files,
@@ -372,10 +371,6 @@ The backend is linked into the app executable; `Contents/Helpers` contains
 `cascade-ptyd`, not a separate backend executable. If using another derived-data
 location, set `CASCADE_GHOSTTY_PACKAGE` to its Ghostty package checkout so the script
 can find dependency licenses.
-
-`package-direct.py` allows exactly one kind of bundled JavaScript: the diff page's
-scripts in `Contents/Resources`, byte-identical to `Resources/DiffPage`. Any other
-script fails packaging.
 
 For a local package, select an output directory that does not already exist:
 
