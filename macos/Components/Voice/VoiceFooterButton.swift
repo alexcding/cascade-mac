@@ -2,10 +2,9 @@ import AppKit
 import SwiftUI
 
 /// Voice control's switch, at the footer's end beside Settings. Off, a hollow grey microphone.
-/// Starting, a spinner. Listening, the same one with its capsule filled; while someone talks its capsule is
-/// a level meter, so it is plain the app hears, and it pulses while the model reads a phrase. Then for a
-/// moment a check when something was done, or a dash when nothing was. A failure is a crossed-out
-/// microphone whose tooltip says why;
+/// Starting, a spinner. Listening, the same one in light blue, its capsule a level meter, so it is plain
+/// the app hears; it pulses while the model reads a phrase. Then for a moment a check when something
+/// was done, or a dash when nothing was. A failure is a crossed-out microphone whose tooltip says why;
 /// what to say instead of a phrase nothing could be done for is said under the AI's pointer
 /// (`FakeCursor.say`). A click only switches it; a right click opens its card (`VoiceCard`).
 struct VoiceFooterButton: View {
@@ -98,8 +97,8 @@ private struct VoiceGlyph: View {
     }
 }
 
-/// The microphone while voice control is on: the same one as when it is off, its capsule full; while someone
-/// talks the capsule fills from the bottom up as loud as the microphone hears, never quite empty. While the model reads a phrase the
+/// The microphone while voice control is on: the same one in light blue, its capsule filled from the
+/// bottom up as loud as the microphone hears, and empty in silence. While the model reads a phrase the
 /// fill pulses on its own, so it is plain something is going on.
 struct VoiceMeterMic: View {
     let status: VoiceControl.Status
@@ -111,9 +110,8 @@ struct VoiceMeterMic: View {
 
     private var fill: CGFloat {
         switch status {
-        case .speaking: max(0.12, min(1, CGFloat(level)))
         case .thinking: pulsing ? 0.9 : 0.3
-        default: 1
+        default: max(0, min(1, CGFloat(level)))
         }
     }
 
@@ -121,9 +119,9 @@ struct VoiceMeterMic: View {
         let thinking = status == .thinking
         ZStack {
             Image(systemName: "mic")
-                .foregroundStyle(Color(nsColor: SidebarPalette.text2))
+                .foregroundStyle(Theme.accentLight)
             Image(systemName: "mic.fill")
-                .foregroundStyle(Color(nsColor: SidebarPalette.text2))
+                .foregroundStyle(Theme.accentLight)
                 .frame(width: size, height: size)
                 .mask(alignment: .topLeading) {
                     Rectangle()

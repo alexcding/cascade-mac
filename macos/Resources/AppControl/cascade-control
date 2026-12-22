@@ -15,7 +15,7 @@
 #   cascade-control command <id>          a menu command that moves about or changes what is shown,
 #                                         e.g. newTab, nextSession, overview (never Run, Close, Clear)
 #   cascade-control open <url>            open a web page in the pane of the session on screen
-#   cascade-control log                   voice control's log, as its debug panel shows it
+#   cascade-control log                   voice control's log: what was heard and done, with timings
 #   cascade-control tree                  every node of the accessibility tree, to find what is missing
 #   cascade-control do '<json>'           several actions at once:
 #                                         [{"action":"press","target":"e3"},{"action":"type","text":"hi","submit":true}]

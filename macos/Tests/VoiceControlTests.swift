@@ -203,8 +203,9 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         defaults.removePersistentDomain(forName: name)
         return defaults
     }
+    /// Five seconds at most: the whole suite running at once slows the main thread.
     private func settle(_ condition: @MainActor () -> Bool) async {
-        for _ in 0..<200 where !condition() { try? await Task.sleep(nanoseconds: 5_000_000) }
+        for _ in 0..<1000 where !condition() { try? await Task.sleep(nanoseconds: 5_000_000) }
     }
 
     @Test func switchedOnItOpensOneConversationAndDoesWhatTheModelReads() async {
@@ -320,14 +321,40 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         let listener = ScriptedListener(), host = Host()
         let voice = VoiceControl(listener: listener, defaults: defaults())
         voice.host = host
-        host.answer = { _ in VoiceIntent(forApp: true, commands: [.session("s1")], understood: "Went to payments") }
+        // As the backend's `early` answers: the actions alone.
+        host.answer = { _ in VoiceIntent(forApp: true, commands: [.session("s1")], understood: "") }
+        voice.setEnabled(true)
+        await settle { voice.status == .listening }
+        let recording = VoiceEvent.recorded(URL(fileURLWithPath: "/nonexistent.m4a"), ended: Date())
+        listener.say(recording)
+        await settle { voice.exchanges.last?.state == .done }
+        #expect(voice.exchanges.map(\.title) == ["…"])
+        voice.heardLate("open payments", understood: "Went to payments")
+        #expect(voice.exchanges.last?.title == "“open payments”" && voice.exchanges.last?.detail == "Went to payments")
+
+        // One that failed keeps why, under its own words.
+        host.refuse = { _ in "the row was gone" }
+        listener.say(recording)
+        await settle { voice.exchanges.last?.state == .failed }
+        voice.heardLate("show the diff", understood: "Opened the diff")
+        #expect(voice.exchanges.map(\.title) == ["“open payments”", "“show the diff”"])
+        #expect(voice.exchanges.last?.detail == "the row was gone")
+    }
+
+    /// What was dictated is told nowhere, written or refused.
+    @Test func aRefusedDictationsWordsAreNeitherShownNorLogged() async {
+        let listener = ScriptedListener(), host = Host()
+        let voice = VoiceControl(listener: listener, defaults: defaults())
+        voice.host = host
+        host.answer = { _ in VoiceIntent(forApp: true, commands: [.dictate("my secret")], understood: "") }
+        host.refuse = { _ in "an agent is asking" }
         voice.setEnabled(true)
         await settle { voice.status == .listening }
         listener.say(.recorded(URL(fileURLWithPath: "/nonexistent.m4a"), ended: Date()))
-        await settle { voice.exchanges.last?.state == .done }
-        #expect(voice.exchanges.last?.title == "Went to payments" && voice.exchanges.last?.detail == "")
-        voice.heardLate("open payments", understood: "Went to payments")
-        #expect(voice.exchanges.last?.title == "“open payments”" && voice.exchanges.last?.detail == "Went to payments")
+        await settle { voice.exchanges.last?.state == .failed }
+        voice.heardLate("my secret", understood: "dictation")
+        #expect(voice.exchanges.map(\.title) == ["an agent is asking"])
+        #expect(!voice.journalText.contains("secret"))
     }
 
     @Test func onlyAClickOffTheMicrophoneAndItsCardIsOutside() {
@@ -357,14 +384,14 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         window.orderFrontRegardless()
         defer { card.close(); window.close() }
         try await Task.sleep(for: .milliseconds(300))
+        func event(_ type: NSEvent.EventType, _ point: NSPoint) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
         func click(_ type: NSEvent.EventType, _ point: NSPoint) async throws {
-            func event(_ type: NSEvent.EventType) throws -> NSEvent {
-                try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
-            }
             // The release is queued first: a control tracks the mouse until it comes.
-            NSApp.postEvent(try event(type == .leftMouseDown ? .leftMouseUp : .rightMouseUp), atStart: false)
-            NSApp.postEvent(try event(type), atStart: true)
+            NSApp.postEvent(try event(type == .leftMouseDown ? .leftMouseUp : .rightMouseUp, point), atStart: false)
+            NSApp.postEvent(try event(type, point), atStart: true)
             // The unit tests run no app, so nothing else takes events from the queue.
             while let next = NSApp.nextEvent(matching: .any, until: Date(timeIntervalSinceNow: 0.05), inMode: .default, dequeue: true) { NSApp.sendEvent(next) }
             try await Task.sleep(for: .milliseconds(500))
@@ -379,11 +406,21 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         try await click(.rightMouseDown, microphone)
         #expect(card.shown)
         #expect(voice.enabled)
+        // Its Stops are the person's: voice and `cascade-control` are never offered them.
+        voice.applyTasks([VoiceTaskChange(op: "open", title: "answer with yes", wake: ["agent_finished"])])
+        try await Task.sleep(for: .milliseconds(200))
+        let offered = await AppControl().look().map(\.label)
+        #expect(offered.contains { $0.contains("Voice Control") } && !offered.contains("Stop"), "\(offered)")
         // Drawn over the list, inside the sidebar's sides; gone again once closed.
         let onCard = NSPoint(x: 100, y: 60)
         #expect(VoiceCardRegion.holds(onCard, in: window) && !VoiceCardRegion.holds(NSPoint(x: 4, y: 60), in: window))
-        try await click(.leftMouseDown, list)
+        // Handed to the card alone: sent through the app, the other tests' voice control running beside
+        // this one would take it for the person taking over.
+        card.clicked(try event(.leftMouseDown, onCard))
+        #expect(card.shown)
+        card.clicked(try event(.leftMouseDown, list))
         #expect(!card.shown)
+        try await Task.sleep(for: .milliseconds(500))
         #expect(!VoiceCardRegion.holds(onCard, in: window))
 
         try await click(.rightMouseDown, microphone)
@@ -481,8 +518,16 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         voice.setEnabled(true)
         await settle { voice.status != .starting }
         #expect(voice.status == .failed(VoiceUnavailable.microphone.reason))
+        // Left on, it only shows at the button; switched on by hand, it is said too.
+        var said: [String] = []
+        let reply = VoiceControl.reply
+        VoiceControl.reply = { said.append($0) }
+        defer { VoiceControl.reply = reply }
         voice.toggle()
         #expect(voice.status == .off)
+        voice.toggle()
+        await settle { voice.status != .starting }
+        #expect(said.contains(VoiceUnavailable.microphone.reason))
     }
 
     @Test func aListenerThatFailsWhileListeningIsShown() async {
@@ -509,7 +554,7 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         #expect(off.status == .off)
     }
 
-    @Test func aRequestGoesOnStepByStepOnWhatItsActionsOpen() async {
+    @Test func aRequestGoesOnStepByStepOnWhatItsActionsOpen() async throws {
         let listener = ScriptedListener(), host = Host()
         let voice = VoiceControl(listener: listener, defaults: defaults())
         voice.host = host
@@ -524,7 +569,7 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         listener.say(.heard(["open the options and pick the first"]))
         await settle { host.steps.count == 3 && voice.status == .listening }
         #expect(host.performed == [.press("e1"), .press("w1.2")])
-        #expect(host.steps.count == 3)
+        try #require(host.steps.count == 3)
         #expect(host.steps[0] == nil)
         #expect(host.steps[1]?.contains("press(\"e1\")") == true)
         #expect(host.steps[2]?.contains("w1.2") == true)

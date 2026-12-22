@@ -658,7 +658,8 @@ phrase's recording goes to GPT-6.3 Astra through the Codex CLI, signed in as the
   (`VoiceControl.exchanges`; of dictation only that it was), the open tasks with a Stop each, and the share of the
   ChatGPT plan's allowance used (Codex tells it with every turn, `account/rateLimits/updated`; it counts all Codex use
   on the account). Another right click, or a click on it or anywhere else, closes it, and still does what it was for;
-  one on the button or the card is no taking over (`VoiceCardRegion`). Times, tokens and each `cascade-control`
+  one on the button or the card is no taking over (`VoiceCardRegion`). What is on the card is
+  never offered to voice or `cascade-control` (`VoiceCard.identifier`). Times, tokens and each `cascade-control`
   request are in the log alone (`cascade-control log`).
 - **While it listens, the sidebar shows each session's key** (⌘1 to ⌘0, as with ⌘ held:
   `CocoaSidebar.keepsSessionShortcuts`, from `VoiceControl.listens`), and each turn tells them (`VoiceTargets.Named.key`),

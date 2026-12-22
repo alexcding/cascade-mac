@@ -13,9 +13,14 @@ import SwiftUI
         guard !shown else { return }
         withAnimation(Self.reducesMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.34, bounce: 0.22)) { shown = true }
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
-            if !VoiceCardRegion.holds(event) { self?.close() }
+            self?.clicked(event)
             return event
         }
+    }
+
+    /// A click anywhere in the app while the card is up: off it, the card closes.
+    func clicked(_ event: NSEvent) {
+        if !VoiceCardRegion.holds(event) { close() }
     }
 
     func close() {
@@ -100,6 +105,7 @@ private struct VoiceCardOverlay: ViewModifier {
 /// phrase with what came of it, the two before, what it works on by itself, and the plan's use.
 struct VoiceCard: View {
     let voice: VoiceControl
+    nonisolated static let identifier = "voice-card"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -149,7 +155,7 @@ struct VoiceCard: View {
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text("Voice Control"))
-        .accessibilityIdentifier("voice-card")
+        .accessibilityIdentifier(Self.identifier)
     }
 
     private var failed: Bool { if case .failed = voice.status { true } else { false } }

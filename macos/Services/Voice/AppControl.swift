@@ -421,6 +421,8 @@ struct UIElement: Equatable, Sendable, Encodable {
         // A web page's own contents and a terminal's text are not the app's interface.
         if role == "AXWebArea" || role == NSAccessibility.Role.textArea.rawValue && Self.view(of: element) == nil { return }
         if element.accessibilityAttributeValue(.hidden) as? Bool == true { return }
+        // The microphone's card is the person's view of voice control: its Stops are theirs to press.
+        if Self.string(element, .identifier) == VoiceCard.identifier { return }
         // The window's own close, zoom and minimise buttons are not the app's.
         if let subrole = element.accessibilityAttributeValue(.subrole) as? String, Self.windowButtons.contains(subrole) { return }
         if let kind = Self.kinds[role], Self.enabled(element), Self.onScreen(element) {
@@ -466,7 +468,7 @@ struct UIElement: Equatable, Sendable, Encodable {
     private static let methods: [NSAccessibility.Attribute: String] = [
         .role: "accessibilityRole", .title: "accessibilityTitle", .description: "accessibilityLabel",
         .help: "accessibilityHelp", .value: "accessibilityValue", .children: "accessibilityChildren",
-        .parent: "accessibilityParent",
+        .parent: "accessibilityParent", .identifier: "accessibilityIdentifier",
     ]
     private static func get(_ element: NSObject, _ attribute: NSAccessibility.Attribute) -> Any? {
         if let name = methods[attribute] {

@@ -57,14 +57,14 @@ import Observation
         var result: String
         var state: State
         /// The words heard; until the model has written them, what it took them to mean.
-        var title: String { heard.isEmpty ? result : "“\(heard)”" }
+        var title: String { heard.isEmpty ? (result.isEmpty ? "…" : result) : "“\(heard)”" }
         var detail: String { heard.isEmpty ? "" : result }
     }
     /// The last three, newest last.
     private(set) var exchanges: [Exchange] = []
     @ObservationIgnored private var exchanged = 0
+    /// A phrase answered early has no words yet: it is kept without them, for `heardLate` to fill in.
     private func exchange(_ heard: String, _ result: String, _ state: Exchange.State) {
-        guard !heard.isEmpty || !result.isEmpty else { return }
         exchanged += 1
         exchanges.append(Exchange(id: exchanged, heard: heard, result: result, state: state))
         if exchanges.count > 3 { exchanges.removeFirst(exchanges.count - 3) }
@@ -220,7 +220,13 @@ import Observation
     }
 
     /// The microphone button's and the shortcut's switch. It opens no window.
-    func toggle() { setEnabled(!enabled) }
+    func toggle() {
+        saysFailedStart = !enabled
+        setEnabled(!enabled)
+    }
+    /// Switched on by hand: a start that fails says why under the pointer, as the button may be out of
+    /// sight in a hidden sidebar. One left on that fails at launch only shows at the button.
+    @ObservationIgnored private var saysFailedStart = false
 
     func setEnabled(_ value: Bool) {
         enabledChosen = value
@@ -315,6 +321,7 @@ import Observation
                     return
                 }
                 status = .listening
+                saysFailedStart = false
                 tick()
                 note("Listening, understood by \(agent.title)\(model.map { " (\($0))" } ?? "")\(recording ? ", hearing your voice itself" : "")")
             } catch {
@@ -322,6 +329,8 @@ import Observation
                 note("Could not start: \(error.localizedDescription)")
                 voiceLog.error("voice: start failed \(error.localizedDescription, privacy: .public)")
                 status = .failed(error.localizedDescription)
+                if saysFailedStart { Self.reply(error.localizedDescription) }
+                saysFailedStart = false
                 await listener.stop()
             }
         }
@@ -357,6 +366,9 @@ import Observation
         return ": " + (dictated ? "(dictated \(heard.count) characters)" : heard)
     }
 
+    /// How a refused dictation is remembered, in place of its words.
+    private static let notWritten = "(dictation not written: "
+
     /// A phrase as the turns that follow are told it: its start, when it ran long.
     static func brief(_ heard: String) -> String { heard.count > 120 ? heard.prefix(120) + "…" : heard }
 
@@ -372,7 +384,7 @@ import Observation
         guard !heard.isEmpty, !(recent.last?.hasPrefix(Self.brief(heard) + " → ") ?? false) else { return }
         // What was dictated is the person's text: the log, which `cascade-control log` hands any
         // program, tells only that it was.
-        if let last = recent.last, last.hasPrefix("(dictated ") {
+        if let last = recent.last, last.hasPrefix("(dictated ") || last.hasPrefix(Self.notWritten) {
             note("Heard by \(agent.title): \(last)")
             return
         }
@@ -567,7 +579,7 @@ import Observation
                     note("Could not \(command.logged): \(failure)")
                     // Refused: the phrases that follow are told nothing was written.
                     if case .dictate = command, let last = recent.indices.last, recent[last].hasPrefix("(dictated ") {
-                        recent[last] = "(dictation not written: \(failure))"
+                        recent[last] = "\(Self.notWritten)\(failure))"
                         lastCommand = nil
                     }
                     done.append("\(command.logged) failed: \(failure)")

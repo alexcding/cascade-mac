@@ -47,6 +47,8 @@ struct ThemePalette: Sendable {
     let segmentSelected: ThemeColor
     let textSecondary, textTertiary: ThemeColor
     let accent, accentBackground: ThemeColor
+    /// The accent, lighter but solid: the microphone while voice control is on.
+    let accentLight: ThemeColor
     let success, successBackground: ThemeColor
     let warn, warnBackground: ThemeColor
     let danger, dangerBackground: ThemeColor
@@ -81,6 +83,7 @@ extension ThemePalette {
         textTertiary: .init(light: 0x9298A3, dark: 0x6E6E6E),
         accent: .init(light: 0x2563EB, dark: 0x4B86F0),
         accentBackground: .init(light: 0xEFF4FF, dark: 0x1C2740),
+        accentLight: .init(light: 0x5B9DFA, dark: 0x7DB2FF),
         success: .init(light: 0x16A34A, dark: 0x4ADE80),
         successBackground: .init(light: 0xF0FDF4, dark: 0x14251A),
         warn: .init(light: 0xD97706, dark: 0xFBBF24),
@@ -132,6 +135,7 @@ enum Theme {
     static var textTertiary: Color { palette.textTertiary.color }
     static var accent: Color { palette.accent.color }
     static var accentBackground: Color { palette.accentBackground.color }
+    static var accentLight: Color { palette.accentLight.color }
     static var success: Color { palette.success.color }
     static var successBackground: Color { palette.successBackground.color }
     static var warn: Color { palette.warn.color }
