@@ -58,6 +58,12 @@ private actor PoolBackend: BackendTransport {
                                      sessionId: conversation, source: source)))
     }
     func emit(_ type: String) { onEvent(.message(ServerEvent(type: type, projectId: nil, id: nil))) }
+    /// What the `BROWSER` a terminal's programs have sends when one opens a link.
+    func openURL(_ url: String, terminal: String) {
+        var event = ServerEvent(type: "terminal-open-url", projectId: nil, id: nil, runId: terminal)
+        event.url = url
+        onEvent(.message(event))
+    }
 }
 
 /// The daemon's control, but a session's stop fails as one that timed out does: its shell keeps running.
@@ -455,5 +461,31 @@ private struct RefusedStops: TerminalRuntimeControlling {
     #expect(pool.launches().count == 2, "a new conversation that starts is not started again")
     #expect(pool.model.error == nil)
     #expect(pool.model.sessions.first { $0.id == "a" }?.sessionId == id)
+    try await pool.finish()
+}
+
+/// A link a background session's CLI opens goes in that session's own panel, and the person stays in
+/// the session they are working in. A link they click still shows the session it is in.
+@MainActor @Test(.timeLimit(.minutes(1))) func aLinkABackgroundSessionOpensDoesNotSwitchToIt() async throws {
+    let pool = try PoolHarness(sessions: ["a", "b"])
+    defer { pool.tearDown() }
+    try await pool.start()
+    try await pool.openAll()
+    let behind = try #require(pool.model.viewer.contexts["task:a"]), shown = try #require(pool.model.viewer.contexts["task:b"])
+    let terminal = try #require(pool.terminal("a")), link = "http://127.0.0.1:1/login"
+    #expect(pool.model.selection == .session("b"))
+
+    pool.runtime.openURL(link, terminal: try #require(terminal.termID))
+    #expect(pool.model.selection == .session("b") && pool.model.viewer.activeContextID == "task:b")
+    #expect(behind.activePage?.url == link && behind.pane == .term, "waiting in its own session's panel")
+    #expect(!shown.pages.contains { $0.url == link })
+
+    // Nor away from a page that is no session at all.
+    pool.model.select(.overview)
+    pool.runtime.openURL("http://127.0.0.1:1/again", terminal: try #require(terminal.termID))
+    #expect(pool.model.selection == .overview && behind.activePage?.url == "http://127.0.0.1:1/again")
+
+    terminal.openLink(link, terminal.cwd, false)
+    #expect(pool.model.selection == .session("a") && behind.activePage?.url == link)
     try await pool.finish()
 }

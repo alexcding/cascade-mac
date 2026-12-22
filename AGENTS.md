@@ -779,6 +779,9 @@ Three pieces, deliberately separate:
   running; explicit Quit and update restart stop the daemon and shells through
   `AppViewModel.prepareToTerminate`. The app talks to it over a Unix socket
   (`Services/Terminal/PtydClient.swift`, launched by `PtydHost.swift`).
+  A link a program in a terminal opens (its `BROWSER`, set by the daemon) goes to the panel of that
+  terminal's session and never switches to it (`TerminalSession.programOpenedLink`); only a link
+  the person clicks shows its session (`openLink`).
 - **GhosttyTerminal** — a prebuilt XCFramework from
   `github.com/alexcding/ghostty-terminal-spm`, pinned to an exact tag in the pbxproj. This
   is the on-screen rendering surface.

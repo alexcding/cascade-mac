@@ -84,7 +84,10 @@ final class TerminalSession: Identifiable {
     @ObservationIgnored private let configurationProvider: @Sendable () throws -> PtydConfiguration
     @ObservationIgnored private let shellPath: String?
     var outputDiagnostics: TerminalPipe.Diagnostics { pipe.diagnostics }
+    /// A link the person clicked in this terminal.
     @ObservationIgnored var openLink: (String, String, Bool) -> Void = { _, _, _ in }
+    /// A link a program in this terminal opened by itself (its `BROWSER`), which nobody clicked.
+    @ObservationIgnored var programOpenedLink: (String) -> Void = { _ in }
     @ObservationIgnored var onCreated: ((TerminalSession) async throws -> Void)?
     /// Called once a shell that was already running is attached: after a relaunch, or a lost
     /// connection. What it did meanwhile was not seen here.

@@ -1570,18 +1570,30 @@ public final class AppViewModel {
 
     private func wireLinks(_ terminal: TerminalSession, contextID: String) {
         terminal.openLink = { [weak self] raw, directory, _ in
-            guard let self, let context = viewer.contexts[contextID] else { return }
-            guard let link = WorkspaceLink.parse(raw, directory: directory, home: platformFactory.homeDirectory) else {
-                context.error = String(localized: "This terminal link is not a supported web or local file address.")
-                return
-            }
+            self?.openTerminalLink(raw, directory: directory, contextID: contextID, clicked: true)
+        }
+        terminal.programOpenedLink = { [weak self, weak terminal] raw in
+            guard let terminal else { return }
+            self?.openTerminalLink(raw, directory: terminal.cwd, contextID: contextID, clicked: false)
+        }
+    }
+
+    /// Opens a terminal's link in the panel beside it. Only a click shows that session: a link a
+    /// program opened waits in its own session's panel, and the person stays where they are.
+    private func openTerminalLink(_ raw: String, directory: String, contextID: String, clicked: Bool) {
+        guard let context = viewer.contexts[contextID] else { return }
+        guard let link = WorkspaceLink.parse(raw, directory: directory, home: platformFactory.homeDirectory) else {
+            context.error = String(localized: "This terminal link is not a supported web or local file address.")
+            return
+        }
+        if clicked {
             if contextID == "scratch" { select(.terminal) }
             else if let record = sessions.first(where: { "task:\($0.id)" == contextID }) { select(.session(record.id)) }
-            context.error = nil
-            switch link {
-            case .web(let url): context.open(url.absoluteString)
-            case .file(let location): context.openFile(location.path, line: location.line, column: location.column)
-            }
+        }
+        context.error = nil
+        switch link {
+        case .web(let url): context.open(url.absoluteString)
+        case .file(let location): context.openFile(location.path, line: location.line, column: location.column)
         }
     }
 
@@ -2480,12 +2492,12 @@ public final class AppViewModel {
 
     private func received(_ event: ServerEvent) {
         // A CLI in a terminal opening a link runs the BROWSER cascade-ptyd gave it, which lands here:
-        // the link opens as a click in that terminal would, in the panel beside it.
+        // the link opens in the panel beside that terminal, without switching to its session.
         if event.type == "terminal-open-url", let runID = event.runId, let url = event.url {
             // A shell that outlived a relaunch, in a session not opened since, has no terminal
             // here to open beside: its link goes to the default browser, as it would have
             // without Cascade, rather than nowhere.
-            if let terminal = terminals.values.first(where: { $0.termID == runID }) { terminal.openLink(url, terminal.cwd, false) }
+            if let terminal = terminals.values.first(where: { $0.termID == runID }) { terminal.programOpenedLink(url) }
             else if let web = safeWebURL(url) { desktop.openBrowser(web) }
         }
         // A Run in one of this copy's terminals has rebuilt this very copy, and waits for it to
