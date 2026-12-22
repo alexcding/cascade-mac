@@ -44,6 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @ObservationIgnored private var forwardedURLs: [URL] = []
 
     func applicationWillFinishLaunching(_ notification: Notification) {
+        LaunchEnvironment.dropLoaderSettings()
         let folder = DataDirectory.explicit.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? DataDirectory.standard
         if case .held(let pid) = InstanceLock.acquire(in: folder) {
             yielding = true

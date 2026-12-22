@@ -1,0 +1,14 @@
+import Foundation
+
+/// What launched the app may have told dyld to load into it: Xcode inserts libraries of its own into a
+/// build it runs or previews (`DYLD_INSERT_LIBRARIES=@executable_path/__preview.dylib`). They are loaded
+/// by the time any of the app's code runs, and are for the app alone. A program the app starts would
+/// inherit the settings, look for the library beside itself and be ended by dyld before it ran: `gh`,
+/// `git`, the agents, a terminal's shell.
+enum LaunchEnvironment {
+    /// Takes them out of the app's own environment, which every child process is given. Called once,
+    /// before the app starts any program or thread of its own.
+    static func dropLoaderSettings() {
+        for name in ProcessInfo.processInfo.environment.keys where name.hasPrefix("DYLD_") { unsetenv(name) }
+    }
+}
