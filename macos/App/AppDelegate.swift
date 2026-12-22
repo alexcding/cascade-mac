@@ -119,6 +119,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             isLooking: { [weak self] in NSApp.isActive && self?.window?.occlusionState.contains(.visible) == true },
             interval: { [weak self] in self?.model.refreshInterval ?? 60 })
         attention.onAttend = { [weak self] in self?.model.attend() }
+        attention.onLooking = { [weak self] in self?.model.pullRequests?.looking = $0 }
+        model.pullRequests?.looking = attention.looking
         self.attention = attention
         Task { await model.start() }
     }

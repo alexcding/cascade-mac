@@ -63,16 +63,6 @@ private actor UnreachableDashboardFixture: DashboardService {
     #expect(model.prs.mine[0].ciLabel == "CI running")
     #expect(model.prs.reviews[0].reviewLabel == "Approved")
     #expect(model.prs.warnings == ["Native: Sync unavailable"])
-    #expect(model.prs.synced == ISO8601DateFormatter().date(from: "2026-09-12T12:00:00Z"))
-    // The age shown is the oldest sync among projects that are syncing: one whose sync is
-    // failing says so itself, and its last success is not the age of everything.
-    let decoded = try JSONDecoder().decode([DashboardProject].self, from: Data(#"""
-    [{"id":"a","name":"A","repo":"o/a","prs":[],"lastSynced":"2026-09-12T12:00:00.500Z","syncError":null},
-     {"id":"b","name":"B","repo":"o/b","prs":[],"lastSynced":"2026-09-12T11:00:00.000Z","syncError":null},
-     {"id":"c","name":"C","repo":"o/c","prs":[],"lastSynced":"2026-08-01T00:00:00.000Z","syncError":"gone"},
-     {"id":"d","name":"D","repo":"","prs":[],"lastSynced":"2026-07-01T00:00:00.000Z","syncError":null}]
-    """#.utf8))
-    #expect(await DashboardPullRequestsModel.derive(decoded).synced == ISO8601DateFormatter().date(from: "2026-09-12T11:00:00Z"))
     let row = try #require(model.prs.reviews.first { $0.pr.number == 2 })
     model.open(row); await model.navigation.waitForOpen()
     let opened = actions.opened.last
@@ -325,15 +315,7 @@ private actor HeldDashboardSnapshot: DashboardService {
 /// The PR fixture's snapshot plus a fixed set of tickets.
 private actor TicketFixture: DashboardService, DashboardTicketService {
     let prs = DashboardFixture()
-    var syncs = 0
-    var failSync = false
-    func setSyncFailure() { failSync = true }
     func snapshot() async throws -> [DashboardProject] { try await prs.snapshot() }
-    func syncPRs() async throws {
-        syncs += 1
-        try await Task.sleep(for: .milliseconds(20))
-        if failSync { throw BackendError.operation("Sync failed") }
-    }
     func myTickets() async throws -> [DashboardTicketRow] {
         let tickets = try JSONDecoder().decode([Ticket].self, from: Data(#"""
         [{"key":"REC-7","summary":"Later","status":"Open","statusCategory":"new","priority":"Medium","stage":"toDo","level":"medium"},
@@ -358,39 +340,6 @@ private actor TicketFixture: DashboardService, DashboardTicketService {
     #expect(model.tickets.screenRows.map(\.id) == ["REC-6", "REC-7"])
     #expect(counts[.all] == 5 && counts[.stage(.toDo)] == 2 && counts[.stage(.inProgress)] == 2)
     #expect(counts[.stage(.blocked)] == 1 && counts[.stage(.pendingRelease)] == 0 && counts[.urgent] == 1)
-    await model.stop()
-    model.retire()
-}
-
-@MainActor @Test(.timeLimit(.minutes(1))) func dashboardShowPullRequestsPicksTheTabAndAuthor() async throws {
-    let model = ProjectsHomeViewModel(pageActions: ProjectPageActions())
-    model.connect(TicketFixture())
-    while model.prs.loading || model.tickets.loading || model.tickets.rows.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
-
-    model.showPullRequests(.review)
-    #expect(model.tab == .pullRequests && model.prs.author == .review)
-
-    await model.stop()
-    model.retire()
-}
-
-@MainActor @Test(.timeLimit(.minutes(1))) func dashboardSyncPRsReloadsOnceAndReportsFailure() async throws {
-    let service = TicketFixture()
-    let model = ProjectsHomeViewModel(pageActions: ProjectPageActions())
-    model.connect(service)
-    while model.prs.loading { try await Task.sleep(for: .milliseconds(10)) }
-    let reads = await service.prs.reads
-    // A second press while one sync runs is ignored; the finished sync reloads the snapshot.
-    model.prs.sync(); model.prs.sync()
-    #expect(model.prs.syncing)
-    while model.prs.syncing { try await Task.sleep(for: .milliseconds(10)) }
-    #expect(await service.syncs == 1)
-    #expect(await service.prs.reads == reads + 1 && model.prs.error == nil)
-    // A failed sync says so and keeps the rows it had.
-    await service.setSyncFailure()
-    model.prs.sync()
-    while model.prs.syncing { try await Task.sleep(for: .milliseconds(10)) }
-    #expect(model.prs.error == "Sync failed" && !model.prs.mine.isEmpty)
     await model.stop()
     model.retire()
 }

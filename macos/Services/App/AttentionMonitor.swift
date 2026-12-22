@@ -8,9 +8,12 @@ import AppKit
 @MainActor final class AttentionMonitor {
     /// Someone is looking: read again what the window shows.
     var onAttend: () -> Void = {}
+    /// Someone started looking, or stopped: told before the read that starts with it.
+    var onLooking: (Bool) -> Void = { _ in }
     private let isLooking: () -> Bool
     private let interval: () -> TimeInterval
-    private var looking = false
+    /// Whether someone is, as last told. It may already be true before `onLooking` is set.
+    private(set) var looking = false
     private var timer: Timer?
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
 
@@ -38,6 +41,7 @@ import AppKit
         timer?.invalidate(); timer = nil
         looking = false
         onAttend = {}
+        onLooking = { _ in }
     }
 
     private func observe(_ center: NotificationCenter, _ name: Notification.Name, _ body: @escaping @MainActor (AttentionMonitor) -> Void) {
@@ -52,6 +56,7 @@ import AppKit
         let now = isLooking()
         guard now != looking else { return }
         looking = now
+        onLooking(now)
         if now { onAttend(); schedule() } else { timer?.invalidate(); timer = nil }
     }
 

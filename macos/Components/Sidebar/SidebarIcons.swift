@@ -7,6 +7,7 @@ import AppKit
     private static let symbols: [String: [String]] = [
         // The Dashboard's tiles, as a grid.
         "dashboard": ["square.grid.2x2"],
+        "pullRequests": ["arrow.triangle.pull"],
         "automation": ["timer"],
         "close": [Theme.Symbol.close],
         "plus": ["plus"],

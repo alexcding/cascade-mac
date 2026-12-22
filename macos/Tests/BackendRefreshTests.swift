@@ -123,9 +123,9 @@ private actor RefreshTransport: BackendTransport {
         }
     }
     // With nothing yet, Projects stands as a heading alone; Chats waits for a chat.
-    #expect(initial.map(\.id) == ["overview", "automation", "label:projects"])
+    #expect(initial.map(\.id) == ["overview", "pull-requests", "automation", "label:projects"])
     #expect(model.root.entries == initial)
-    #expect(list.numberOfRows == 2 && rest.numberOfRows == 1)
+    #expect(list.numberOfRows == 3 && rest.numberOfRows == 1)
     #expect((list.item(atRow: 0) as? CocoaSidebar.Node)?.entry.id == "overview")
     #expect((rest.item(atRow: 0) as? CocoaSidebar.Node)?.entry.id == "label:projects")
 }

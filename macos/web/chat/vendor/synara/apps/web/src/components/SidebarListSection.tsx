@@ -1,0 +1,133 @@
+import { Children, type MouseEvent, type ReactNode } from "react";
+
+import { cn } from "~/lib/utils";
+import { SIDEBAR_ROW_FOCUS_CLASS_NAME, SIDEBAR_SECTION_LABEL_CLASS_NAME } from "~/sidebarRowStyles";
+import type { SidebarRowContextMenuPosition } from "./sidebarThreadRowGestures";
+import { DisclosureChevron } from "./ui/DisclosureChevron";
+import { DisclosureRegion } from "./ui/DisclosureRegion";
+import { useTranslation } from "~/i18n";
+
+export function SidebarSectionLabel({
+  label,
+  as: Tag = "div",
+  className,
+  onContextMenu,
+  action,
+}: {
+  label: string;
+  as?: "div" | "h2";
+  className?: string;
+  onContextMenu?: (position: SidebarRowContextMenuPosition) => void;
+  action?: ReactNode;
+}) {
+  return (
+    <Tag
+      data-slot="activity-section-label"
+      className={cn(
+        "m-0 mb-1.5 px-2 font-normal",
+        action ? "flex items-center justify-between gap-2" : null,
+        className,
+      )}
+      {...(onContextMenu
+        ? {
+            onContextMenu: (event: MouseEvent) => {
+              event.preventDefault();
+              event.stopPropagation();
+              onContextMenu({ x: event.clientX, y: event.clientY });
+            },
+          }
+        : {})}
+    >
+      <span className={SIDEBAR_SECTION_LABEL_CLASS_NAME}>{label}</span>
+      {action}
+    </Tag>
+  );
+}
+
+export function SidebarCollapsibleSection({
+  label,
+  open,
+  onToggle,
+  children,
+  revealedChildren,
+  className,
+  headerClassName,
+  headingLevel,
+}: {
+  label: string;
+  open: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+  revealedChildren?: ReactNode;
+  className?: string;
+  headerClassName?: string;
+  headingLevel?: 2;
+}) {
+  const toggle = (
+    <button
+      type="button"
+      className={cn(
+        "flex h-7 w-full min-w-0 cursor-pointer items-center gap-1 rounded-md px-2 py-0.5",
+        SIDEBAR_ROW_FOCUS_CLASS_NAME,
+        headerClassName,
+      )}
+      aria-expanded={open}
+      onClick={onToggle}
+    >
+      <span className={cn("min-w-0 truncate", SIDEBAR_SECTION_LABEL_CLASS_NAME)}>{label}</span>
+      <DisclosureChevron open={open} className="text-[var(--color-text-foreground-tertiary)]" />
+    </button>
+  );
+  return (
+    <div className={className}>
+      {headingLevel === 2 ? <h2 className="m-0 font-normal">{toggle}</h2> : toggle}
+      <DisclosureRegion open={open}>
+        <div className="flex flex-col gap-0.5 pt-0.5">{children}</div>
+      </DisclosureRegion>
+      {Children.count(revealedChildren) > 0 ? (
+        <div className="flex flex-col gap-0.5 pt-0.5">{revealedChildren}</div>
+      ) : null}
+    </div>
+  );
+}
+
+export function SidebarShowMoreRow({
+  canShowMore,
+  canShowLess,
+  onShowMore,
+  onShowLess,
+  className,
+}: {
+  canShowMore: boolean;
+  canShowLess: boolean;
+  onShowMore: () => void;
+  onShowLess: () => void;
+  className?: string;
+}) {
+  const { t } = useTranslation();
+
+  if (!canShowMore && !canShowLess) return null;
+  const buttonClassName = cn(
+    "h-7 cursor-pointer rounded-lg px-2.5 text-left text-ui text-muted-foreground hover:text-foreground",
+    SIDEBAR_ROW_FOCUS_CLASS_NAME,
+    className,
+  );
+  return (
+    <div className="flex w-full items-center gap-1">
+      {canShowMore ? (
+        <button type="button" className={cn(buttonClassName, "flex-1")} onClick={onShowMore}>
+          {t("workspace:timeline_showMore")}
+        </button>
+      ) : null}
+      {canShowLess ? (
+        <button
+          type="button"
+          className={cn(buttonClassName, canShowMore ? "flex-none" : "flex-1")}
+          onClick={onShowLess}
+        >
+          {t("workspace:timeline_showLess")}
+        </button>
+      ) : null}
+    </div>
+  );
+}

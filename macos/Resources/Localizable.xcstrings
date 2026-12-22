@@ -45771,83 +45771,6 @@
         }
       }
     },
-    "Drafts" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "খসড়া"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Borradores"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Brouillons"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ड्राफ़्ट"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bozze"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ドラフト"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "초안"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Rascunhos"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Черновики"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Utkast"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "草稿"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "草稿"
-          }
-        }
-      }
-    },
     "Draw" : {
       "localizations" : {
         "bn" : {
@@ -79537,83 +79460,6 @@
         }
       }
     },
-    "No pull requests here." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "এখানে কোনো পুল রিকোয়েস্ট নেই।"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No hay pull requests aquí."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Aucune pull request ici."
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "यहाँ कोई पुल अनुरोध नहीं है।"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nessuna pull request qui."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ここにはプルリクエストがありません。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "여기에 풀 리퀘스트가 없습니다."
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Não há pull requests aqui."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Здесь нет пул-реквестов."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Inga pull requests här."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "这里没有拉取请求。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "這裡沒有提取要求。"
-          }
-        }
-      }
-    },
     "No results" : {
       "localizations" : {
         "bn" : {
@@ -86046,6 +85892,83 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "只有你本人能回覆權限提示；語音控制並未回覆。"
+          }
+        }
+      }
+    },
+    "Only you can change a pull request; voice control did not." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "শুধু আপনিই পুল রিকোয়েস্ট পরিবর্তন করতে পারেন; ভয়েস কন্ট্রোল তা করেনি।"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solo tú puedes cambiar una solicitud de incorporación; el control por voz no lo hizo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vous seul pouvez modifier une pull request ; le contrôle vocal ne l’a pas fait."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "केवल आप ही पुल रिक्वेस्ट बदल सकते हैं; वॉइस कंट्रोल ने ऐसा नहीं किया।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solo tu puoi modificare una pull request; il controllo vocale non l’ha fatto."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プルリクエストを変更できるのはあなただけです。音声コントロールは変更しませんでした。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "풀 리퀘스트는 본인만 변경할 수 있습니다. 음성 제어는 변경하지 않았습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Só você pode alterar um pull request; o controle por voz não fez isso."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Изменить пул-реквест можете только вы; голосовое управление этого не сделало."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bara du kan ändra en pull request; röststyrningen gjorde det inte."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只有你可以更改拉取请求；语音控制没有更改。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只有你可以變更提取要求；語音控制沒有變更。"
           }
         }
       }
@@ -124859,6 +124782,83 @@
         }
       }
     },
+    "The agent of the pull request's session may be waiting for your answer. Answer it there, then ask again." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "পুল রিকোয়েস্টের সেশনের এজেন্ট হয়তো আপনার উত্তরের অপেক্ষায় আছে। সেখানে উত্তর দিন, তারপর আবার বলুন।"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Es posible que el agente de la sesión de la solicitud de incorporación esté esperando tu respuesta. Respóndele allí y vuelve a pedirlo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’agent de la session de la pull request attend peut-être votre réponse. Répondez-lui, puis refaites votre demande."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "हो सकता है पुल रिक्वेस्ट के सेशन का एजेंट आपके जवाब का इंतज़ार कर रहा हो। वहाँ जवाब दें, फिर दोबारा कहें।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’agente della sessione della pull request potrebbe essere in attesa di una tua risposta. Rispondi lì, poi riprova."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プルリクエストのセッションのエージェントが回答を待っている可能性があります。そこで回答してから、もう一度お試しください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "풀 리퀘스트 세션의 에이전트가 답변을 기다리고 있을 수 있습니다. 세션에서 답변한 다음 다시 요청하세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O agente da sessão do pull request pode estar aguardando sua resposta. Responda lá e peça novamente."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Возможно, агент сеанса пул-реквеста ждёт вашего ответа. Ответьте ему там и повторите запрос."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agenten i pull requestens session kanske väntar på ditt svar. Svara där och försök sedan igen."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该拉取请求会话中的代理可能正在等待你的回答。请先在会话中回答，然后重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "該提取要求工作階段的代理程式可能正在等待你的回答。請先在工作階段中回答，然後重試。"
+          }
+        }
+      }
+    },
     "The agent starts with this, as if typed at its prompt: skills, file paths and slash commands work." : {
       "localizations" : {
         "bn" : {
@@ -127154,78 +127154,78 @@
         }
       }
     },
-    "The dashboard separates your pull requests from your review queue, and its Pull Requests tab can also list everyone else’s, for all projects or one. Reviews you have already submitted can remain in that queue. GitHub and Jira refresh in the background; change the intervals in Settings → Integrations. If a refresh fails, the last available data stays visible." : {
+    "The dashboard separates your pull requests from your review queue and counts both. Pull Requests in the sidebar lists everyone’s, and opens one to read, comment on, approve or merge. Reviews you have already submitted can remain in that queue. GitHub and Jira refresh in the background; change the intervals in Settings → Integrations. If a refresh fails, the last available data stays visible." : {
       "localizations" : {
         "bn" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ড্যাশবোর্ড আপনার পুল রিকোয়েস্ট ও পর্যালোচনার তালিকা আলাদা করে দেখায়, আর এর পুল রিকোয়েস্ট ট্যাবে সব প্রকল্পের বা একটি প্রকল্পের অন্যদের পুল রিকোয়েস্টও দেখা যায়। ইতিমধ্যে পর্যালোচনা করা অনুরোধও তালিকায় থাকতে পারে। GitHub ও Jira পটভূমিতে রিফ্রেশ হয়; সেটিংস → ইন্টিগ্রেশন থেকে ব্যবধান বদলান। রিফ্রেশ ব্যর্থ হলে সর্বশেষ পাওয়া ডেটা দেখাতে থাকে।"
+            "value" : "ড্যাশবোর্ড আপনার পুল রিকোয়েস্ট ও পর্যালোচনার তালিকা আলাদা করে গণনা করে। সাইডবারের পুল রিকোয়েস্ট পৃষ্ঠায় সবার পুল রিকোয়েস্ট থাকে; যেকোনোটি খুলে পড়া, মন্তব্য করা, অনুমোদন বা মার্জ করা যায়। ইতিমধ্যে পর্যালোচনা করা অনুরোধও তালিকায় থাকতে পারে। GitHub ও Jira পটভূমিতে রিফ্রেশ হয়; সেটিংস → ইন্টিগ্রেশন থেকে ব্যবধান বদলান। রিফ্রেশ ব্যর্থ হলে সর্বশেষ পাওয়া ডেটা দেখাতে থাকে।"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "El panel separa tus solicitudes de incorporación de la cola de revisiones, y su pestaña Solicitudes de incorporación también puede mostrar las de los demás, de todos los proyectos o de uno. Las solicitudes que ya has revisado pueden seguir en esa cola. GitHub y Jira se actualizan en segundo plano; cambia los intervalos en Ajustes → Integraciones. Si una actualización falla, los últimos datos disponibles siguen visibles."
+            "value" : "El panel separa tus solicitudes de incorporación de la cola de revisiones y cuenta ambas. Solicitudes de incorporación, en la barra lateral, muestra las de todos y permite abrir una para leerla, comentarla, aprobarla o fusionarla. Las solicitudes que ya has revisado pueden seguir en esa cola. GitHub y Jira se actualizan en segundo plano; cambia los intervalos en Ajustes → Integraciones. Si una actualización falla, los últimos datos disponibles siguen visibles."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Le tableau de bord sépare vos pull requests de votre file de revues, et son onglet Pull requests peut aussi afficher celles des autres, pour tous les projets ou un seul. Les demandes déjà examinées peuvent rester dans cette file. GitHub et Jira s’actualisent en arrière-plan ; modifiez les intervalles dans Réglages → Intégrations. En cas d’échec, les dernières données disponibles restent affichées."
+            "value" : "Le tableau de bord sépare vos pull requests de votre file de revues et compte les deux. Pull requests, dans la barre latérale, affiche celles de tout le monde et permet d’en ouvrir une pour la lire, la commenter, l’approuver ou la fusionner. Les demandes déjà examinées peuvent rester dans cette file. GitHub et Jira s’actualisent en arrière-plan ; modifiez les intervalles dans Réglages → Intégrations. En cas d’échec, les dernières données disponibles restent affichées."
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "डैशबोर्ड आपकी पुल रिक्वेस्ट और समीक्षा कतार को अलग दिखाता है, और उसका पुल रिक्वेस्ट टैब सभी या किसी एक प्रोजेक्ट की दूसरों की पुल रिक्वेस्ट भी दिखा सकता है। जिनकी समीक्षा आप कर चुके हैं वे भी कतार में रह सकती हैं। GitHub और Jira पृष्ठभूमि में रीफ़्रेश होते हैं; अंतराल सेटिंग्स → एकीकरण में बदलें। रीफ़्रेश असफल होने पर पिछला उपलब्ध डेटा दिखता रहता है।"
+            "value" : "डैशबोर्ड आपकी पुल रिक्वेस्ट और समीक्षा कतार को अलग-अलग गिनता है। साइडबार का पुल रिक्वेस्ट पेज सभी की पुल रिक्वेस्ट दिखाता है; किसी को खोलकर पढ़ें, टिप्पणी करें, स्वीकृत करें या मर्ज करें। जिनकी समीक्षा आप कर चुके हैं वे भी कतार में रह सकती हैं। GitHub और Jira पृष्ठभूमि में रीफ़्रेश होते हैं; अंतराल सेटिंग्स → एकीकरण में बदलें। रीफ़्रेश असफल होने पर पिछला उपलब्ध डेटा दिखता रहता है।"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "La panoramica separa le tue pull request dalla coda di revisione, e la sua scheda Pull request può mostrare anche quelle degli altri, per tutti i progetti o per uno solo. Le richieste che hai già esaminato possono restare nella coda. GitHub e Jira si aggiornano in background; modifica gli intervalli in Impostazioni → Integrazioni. Se un aggiornamento non riesce, gli ultimi dati disponibili restano visibili."
+            "value" : "La panoramica separa le tue pull request dalla coda di revisione e conta entrambe. Pull request, nella barra laterale, mostra quelle di tutti e permette di aprirne una per leggerla, commentarla, approvarla o unirla. Le richieste che hai già esaminato possono restare nella coda. GitHub e Jira si aggiornano in background; modifica gli intervalli in Impostazioni → Integrazioni. Se un aggiornamento non riesce, gli ultimi dati disponibili restano visibili."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ダッシュボードでは、自分のプルリクエストとレビュー待ちの一覧が分かれています。「プルリクエスト」タブでは、すべてのプロジェクトまたは1つのプロジェクトについて、他のメンバーのものも表示できます。レビューを提出済みのものも一覧に残る場合があります。GitHub と Jira はバックグラウンドで更新されます。更新間隔は「設定 → 連携」で変更できます。更新に失敗しても、最後に取得したデータは表示され続けます。"
+            "value" : "ダッシュボードでは、自分のプルリクエストとレビュー待ちの一覧が分かれています。サイドバーの「プルリクエスト」には全員のものが表示され、開いて内容の確認、コメント、承認、マージができます。レビューを提出済みのものも一覧に残る場合があります。GitHub と Jira はバックグラウンドで更新されます。更新間隔は「設定 → 連携」で変更できます。更新に失敗しても、最後に取得したデータは表示され続けます。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "대시보드는 내 풀 리퀘스트와 리뷰 대기 목록을 구분하며, 풀 리퀘스트 탭에서는 모든 프로젝트 또는 한 프로젝트의 다른 사람 풀 리퀘스트도 볼 수 있습니다. 이미 리뷰를 제출한 요청도 목록에 남아 있을 수 있습니다. GitHub와 Jira는 백그라운드에서 새로 고쳐지며, 설정 → 연동에서 주기를 변경할 수 있습니다. 새로 고침에 실패해도 마지막으로 가져온 데이터는 계속 표시됩니다."
+            "value" : "대시보드는 내 풀 리퀘스트와 리뷰 대기 목록을 구분해 각각 집계합니다. 사이드바의 풀 리퀘스트에는 모든 사람의 풀 리퀘스트가 표시되며, 하나를 열어 읽고 댓글을 달고 승인하거나 병합할 수 있습니다. 이미 리뷰를 제출한 요청도 목록에 남아 있을 수 있습니다. GitHub와 Jira는 백그라운드에서 새로 고쳐지며, 설정 → 연동에서 주기를 변경할 수 있습니다. 새로 고침에 실패해도 마지막으로 가져온 데이터는 계속 표시됩니다."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "O painel separa seus pull requests da fila de revisões, e a aba Pull requests também pode listar os dos outros, de todos os projetos ou de um só. Solicitações que você já revisou podem permanecer nessa fila. GitHub e Jira são atualizados em segundo plano; altere os intervalos em Ajustes → Integrações. Se uma atualização falhar, os últimos dados disponíveis continuam visíveis."
+            "value" : "O painel separa seus pull requests da fila de revisões e conta os dois. Pull requests, na barra lateral, lista os de todos e permite abrir um para ler, comentar, aprovar ou mesclar. Solicitações que você já revisou podem permanecer nessa fila. GitHub e Jira são atualizados em segundo plano; altere os intervalos em Ajustes → Integrações. Se uma atualização falhar, os últimos dados disponíveis continuam visíveis."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Панель управления отделяет ваши пул-реквесты от очереди ревью, а на её вкладке «Пул-реквесты» можно также посмотреть чужие — по всем проектам или по одному. Запросы, которые вы уже проверили, могут оставаться в очереди. Данные GitHub и Jira обновляются в фоне; интервалы настраиваются в разделе «Настройки → Интеграции». При сбое обновления последние доступные данные остаются на экране."
+            "value" : "Панель управления отделяет ваши пул-реквесты от очереди ревью и считает их по отдельности. В разделе «Пул-реквесты» боковой панели показаны пул-реквесты всех участников: любой можно открыть, прочитать, прокомментировать, одобрить или слить. Запросы, которые вы уже проверили, могут оставаться в очереди. Данные GitHub и Jira обновляются в фоне; интервалы настраиваются в разделе «Настройки → Интеграции». При сбое обновления последние доступные данные остаются на экране."
           }
         },
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Översikten skiljer dina pull requests från granskningskön, och fliken Pull requests kan även visa andras, för alla projekt eller ett. Förfrågningar som du redan har granskat kan finnas kvar i kön. GitHub och Jira uppdateras i bakgrunden; ändra intervallen i Inställningar → Integrationer. Om en uppdatering misslyckas visas de senast tillgängliga uppgifterna fortfarande."
+            "value" : "Översikten skiljer dina pull requests från granskningskön och räknar båda. Pull requests i sidofältet visar allas och låter dig öppna en för att läsa, kommentera, godkänna eller slå samman den. Förfrågningar som du redan har granskat kan finnas kvar i kön. GitHub och Jira uppdateras i bakgrunden; ändra intervallen i Inställningar → Integrationer. Om en uppdatering misslyckas visas de senast tillgängliga uppgifterna fortfarande."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "概览会将你的拉取请求与审查队列分开显示，其“拉取请求”标签页还可以列出其他人的拉取请求，范围可以是所有项目或单个项目。已提交审查的请求仍可能保留在队列中。GitHub 和 Jira 数据会在后台刷新，刷新间隔可在“设置 → 集成”中修改。刷新失败时，会继续显示上次获取的数据。"
+            "value" : "概览会将你的拉取请求与审查队列分开显示，并分别计数。边栏中的“拉取请求”会列出所有人的拉取请求，打开后即可阅读、评论、批准或合并。已提交审查的请求仍可能保留在队列中。GitHub 和 Jira 数据会在后台刷新，刷新间隔可在“设置 → 集成”中修改。刷新失败时，会继续显示上次获取的数据。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "總覽會分開顯示你的提取要求和審查佇列，其「提取要求」分頁也能列出其他人的提取要求，範圍可以是所有專案或單一專案。已提交審查的要求仍可能保留在佇列中。GitHub 和 Jira 資料會在背景重新整理，可在「設定 → 整合」中調整間隔。重新整理失敗時，仍會顯示上次取得的資料。"
+            "value" : "總覽會分開顯示你的提取要求和審查佇列，並分別計數。側邊欄的「提取要求」會列出所有人的提取要求，開啟後即可閱讀、留言、核准或合併。已提交審查的要求仍可能保留在佇列中。GitHub 和 Jira 資料會在背景重新整理，可在「設定 → 整合」中調整間隔。重新整理失敗時，仍會顯示上次取得的資料。"
           }
         }
       }
@@ -130512,6 +130512,160 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "PTY 輔助程式未保留要求的終端機幾何資訊控制方。已建立的 shell 已保留。"
+          }
+        }
+      }
+    },
+    "The pull request's session runs no agent to ask." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "পুল রিকোয়েস্টের সেশনে জিজ্ঞাসা করার মতো কোনো এজেন্ট চলছে না।"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La sesión de la solicitud de incorporación no ejecuta ningún agente al que pedírselo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La session de la pull request n’exécute aucun agent à solliciter."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "पुल रिक्वेस्ट के सेशन में कोई एजेंट नहीं चल रहा जिससे कहा जा सके।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La sessione della pull request non esegue alcun agente a cui chiedere."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プルリクエストのセッションでは、依頼できるエージェントが実行されていません。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "풀 리퀘스트의 세션에 요청할 에이전트가 없습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A sessão do pull request não executa nenhum agente a quem pedir."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "В сеансе пул-реквеста нет агента, которому можно дать запрос."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pull requestens session kör ingen agent att fråga."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该拉取请求的会话没有运行可用的代理。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "該提取要求的工作階段沒有執行可用的代理程式。"
+          }
+        }
+      }
+    },
+    "The Pull Requests page stopped." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "পুল রিকোয়েস্ট পৃষ্ঠা বন্ধ হয়ে গেছে।"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La página Solicitudes de incorporación se detuvo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La page Pull requests s’est arrêtée."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "पुल रिक्वेस्ट पेज बंद हो गया।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La pagina Pull request si è interrotta."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プルリクエストのページが停止しました。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "풀 리퀘스트 페이지가 중단되었습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A página Pull requests parou."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Страница «Пул-реквесты» остановилась."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sidan Pull requests stoppades."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“拉取请求”页面已停止。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「提取要求」頁面已停止。"
           }
         }
       }
@@ -140681,83 +140835,6 @@
         }
       }
     },
-    "To review" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "পর্যালোচনার জন্য"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Por revisar"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "À examiner"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "समीक्षा के लिए"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Da rivedere"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "レビュー待ち"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "리뷰 대기"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Para revisar"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "На ревью"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Att granska"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "待审查"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "待審查"
-          }
-        }
-      }
-    },
     "Today" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -145358,83 +145435,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@更新"
-          }
-        }
-      }
-    },
-    "Updated just now" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "এইমাত্র আপডেট হয়েছে"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Actualizado ahora mismo"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mis à jour à l’instant"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "अभी-अभी अपडेट किया गया"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Aggiornato proprio ora"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "たった今更新"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "방금 업데이트됨"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Atualizado agora mesmo"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Обновлено только что"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Uppdaterad just nu"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "刚刚更新"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "剛剛更新"
           }
         }
       }

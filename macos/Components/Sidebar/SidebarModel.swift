@@ -34,7 +34,7 @@ struct WorkspaceSession: Codable, Identifiable, Equatable, Sendable {
 }
 
 enum SidebarDestination: Hashable, Codable {
-    case newSession, overview, automation, terminal, project(String), session(String)
+    case newSession, overview, pullRequests, automation, terminal, project(String), session(String)
     /// A chat session, by its thread id, listed under Chats.
     case chat(String)
     /// A chat on a paired Mac, shown read-only: the Mac's id (its certificate's fingerprint) and
@@ -50,7 +50,7 @@ enum SidebarDestination: Hashable, Codable {
     var isSidebarBacked: Bool {
         switch self {
         case .project, .session: true
-        case .newSession, .overview, .automation, .terminal, .chat, .remoteChat, .remoteSession: false
+        case .newSession, .overview, .pullRequests, .automation, .terminal, .chat, .remoteChat, .remoteSession: false
         }
     }
 }
@@ -186,6 +186,7 @@ struct SidebarEntry: Equatable {
         let projectIDs = Set(projects.map(\.id))
         var result: [Self] = [
             .init(id: "overview", title: String(localized: "Dashboard"), symbol: "dashboard", destination: .overview),
+            .init(id: "pull-requests", title: String(localized: "Pull Requests"), symbol: "pullRequests", destination: .pullRequests),
             .init(id: "automation", title: String(localized: "Automation"), symbol: "automation", destination: .automation)
         ]
         // Pinned lists across projects and has an order of its own: a drag inside one project

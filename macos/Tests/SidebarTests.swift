@@ -15,7 +15,7 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
                     workspaceSession("pinned-orphan", created: "2026-03", pinned: true, project: "deleted")]
     let entries = SidebarEntry.make(projects: [sidebarProject], sessions: sessions)
     // Sidebar order: Dashboard, Pinned, Projects (sessions nested), Sessions (orphans); no chat, no Chats.
-    #expect(entries.map(\.id) == ["overview", "automation", "label:pinned", "pin:new", "pin:pinned-orphan", "label:projects", "project:p1",
+    #expect(entries.map(\.id) == ["overview", "pull-requests", "automation", "label:pinned", "pin:new", "pin:pinned-orphan", "label:projects", "project:p1",
                                    "label:sessions", "session:orphan"])
     let project = entries.first { $0.id == "project:p1" }
     #expect(project?.children.map(\.id) == ["session:old"])
@@ -459,7 +459,7 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
         return outline.canDragRows(with: [row], at: NSPoint(x: 40, y: outline.rect(ofRow: row).midY))
     }
 
-    for id in ["overview", "automation", "label:pinned", "label:projects", "session:orphan"] {
+    for id in ["overview", "pull-requests", "automation", "label:pinned", "label:projects", "session:orphan"] {
         #expect(try !canDrag(id), "\(id)")
     }
     for id in ["pin:pa", "project:p1", "session:a"] { #expect(try canDrag(id), "\(id)") }
@@ -778,11 +778,11 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
         return try #require(SidebarIcons.glyphSize(image))
     }
     let target = SidebarMetrics.glyphSide * SidebarMetrics.glyphSide
-    for name in ["dashboard", "automation", "hammer", "newSession"] {
+    for name in ["dashboard", "pullRequests", "automation", "hammer", "newSession"] {
         let covered = try glyph(name)
         #expect(abs(covered.width * covered.height - target) / target < 0.12, "\(name) covers \(covered), not about \(target)pt²")
     }
-    for name in ["dashboard", "automation", "hammer", "newSession"] {
+    for name in ["dashboard", "pullRequests", "automation", "hammer", "newSession"] {
         let width = try glyph(name).width
         #expect(width <= SidebarMetrics.glyphMaxWidth, "\(name) is \(width)pt wide")
     }
@@ -846,7 +846,7 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
                     workspaceSession("x", created: "2026-03", project: "p2")]
     let pinned = SidebarEntry.make(projects: projects, sessions: sessions, order: .init(pinnedProjects: ["p1"]))
     // Pinned sessions first, then pinned projects, until dragged; the project leaves Projects.
-    #expect(pinned.map(\.id) == ["overview", "automation", "label:pinned", "pin:pa", "pin:p1",
+    #expect(pinned.map(\.id) == ["overview", "pull-requests", "automation", "label:pinned", "pin:pa", "pin:p1",
                                  "label:projects", "project:p2"])
     let folder = pinned.first { $0.id == "pin:p1" }
     #expect(folder?.destination == .project("p1") && folder?.role == .project)
@@ -1062,7 +1062,7 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
     let sessions = (0..<40).map { workspaceSession("s\($0)", created: "2026-\($0)") }
     let entries = SidebarEntry.make(projects: [sidebarProject], sessions: sessions)
     let top = Array(entries.prefix { SidebarView.fixedIDs.contains($0.id) })
-    #expect(top.map(\.id) == ["overview", "automation"])
+    #expect(top.map(\.id) == ["overview", "pull-requests", "automation"])
     var scrolled: [Bool] = []
     let host = NSHostingView(rootView: VStack(spacing: 0) {
         CocoaSidebar(entries: top, selection: .overview, pinnedIDs: [], onSelect: { _ in }, onTogglePin: { _ in }, fixed: true)
@@ -1079,17 +1079,17 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
     try #require(lists.count == 2)
     let (fixed, rest) = (lists[0], lists[1])
     let fixedOutline = try #require(fixed.documentView as? NSOutlineView)
-    #expect(fixedOutline.numberOfRows == 2)
-    let rowsHeight = fixedOutline.rect(ofRow: 1).maxY
+    #expect(fixedOutline.numberOfRows == 3)
+    let rowsHeight = fixedOutline.rect(ofRow: 2).maxY
     #expect(abs(fixed.frame.height - rowsHeight) <= 1, "the top list is its rows' height: \(fixed.frame.height) vs \(rowsHeight)")
     // Held at its top: asked to show its last row, or to scroll, it does not move.
-    fixedOutline.scrollRowToVisible(1)
+    fixedOutline.scrollRowToVisible(2)
     fixed.contentView.scroll(to: NSPoint(x: 0, y: 10))
     #expect(fixed.contentView is SidebarFixedClipView)
     #expect(fixed.contentView.bounds.origin == .zero, "the fixed rows never move: \(fixed.contentView.bounds)")
     // Every row, the last one's plate included, is inside what the list shows.
     let shown = fixed.contentView.bounds
-    #expect((0..<2).allSatisfy { shown.contains(fixedOutline.rect(ofRow: $0)) }, "rows \((0..<2).map { fixedOutline.rect(ofRow: $0) }) in \(shown)")
+    #expect((0..<3).allSatisfy { shown.contains(fixedOutline.rect(ofRow: $0)) }, "rows \((0..<3).map { fixedOutline.rect(ofRow: $0) }) in \(shown)")
     #expect(!fixed.hasVerticalScroller && fixed.verticalScrollElasticity == .none)
     #expect(abs(fixed.frame.height + rest.frame.height - host.frame.height) <= 1, "the rest takes the column")
     let restOutline = try #require(rest.documentView as? NSOutlineView)
@@ -1113,13 +1113,13 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
                                      context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code)!
         outline.keyDown(with: event)
     }
-    fixedOutline.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+    fixedOutline.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
     arrow(125, in: fixedOutline)
     #expect(window.firstResponder === restOutline && restOutline.selectedRow >= 0, "down past Automation")
     let first = try #require((restOutline as? SidebarOutlineView)?.selectable(from: -1, step: 1))
     #expect(restOutline.selectedRow == first)
     arrow(126, in: restOutline)
-    #expect(window.firstResponder === fixedOutline && fixedOutline.selectedRow == 1, "up past the list's first row")
+    #expect(window.firstResponder === fixedOutline && fixedOutline.selectedRow == 2, "up past the list's first row")
 }
 
 @Test func archivedProjectsWaitClosedUnderTheirHeadingLastOfAll() {
@@ -1128,7 +1128,7 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
     let chat = ChatThreadShell(id: "c1", projectId: ChatProject.standalone, title: "Chat", workingDirectory: "/tmp")
     let closed = SidebarEntry.make(projects: projects, sessions: sessions, order: .init(archivedProjects: ["p1"]), chats: [chat])
     // Out of Projects, after the chats, closed: the heading alone, saying how many it holds.
-    #expect(closed.map(\.id) == ["overview", "automation", "label:projects", "project:p2",
+    #expect(closed.map(\.id) == ["overview", "pull-requests", "automation", "label:projects", "project:p2",
                                  SidebarEntry.chatsID, "chat:c1", SidebarEntry.archivedID])
     let heading = closed.last
     #expect(heading?.disclosure == false && heading?.detail == "1" && heading?.isHeading == true)
@@ -1148,14 +1148,14 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
     let chat = ChatThreadShell(id: "c1", projectId: ChatProject.standalone, title: "Chat", workingDirectory: "/tmp")
     let order = SidebarOrder(pinnedProjects: ["p2"])
     let open = SidebarEntry.make(projects: projects, sessions: sessions, order: order, chats: [chat])
-    #expect(open.map(\.id) == ["overview", "automation", "label:pinned", "pin:p2", "label:projects", "project:p1",
+    #expect(open.map(\.id) == ["overview", "pull-requests", "automation", "label:pinned", "pin:p2", "label:projects", "project:p1",
                                SidebarEntry.chatsID, "chat:c1"])
     #expect(open.filter(\.isHeading).allSatisfy { $0.disclosure == true })
     // Each closed heading stays, closed, and its rows go; the other sections are untouched.
     var closed = order
     closed.hiddenSections = ["label:projects", SidebarEntry.chatsID]
     let entries = SidebarEntry.make(projects: projects, sessions: sessions, order: closed, chats: [chat])
-    #expect(entries.map(\.id) == ["overview", "automation", "label:pinned", "pin:p2", "label:projects", SidebarEntry.chatsID])
+    #expect(entries.map(\.id) == ["overview", "pull-requests", "automation", "label:pinned", "pin:p2", "label:projects", SidebarEntry.chatsID])
     #expect(entries.first { $0.id == "label:projects" }?.disclosure == false)
     // Kept across launches.
     let suite = "cascade-sidebar-test-\(UUID().uuidString)"
@@ -1254,7 +1254,7 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
 @MainActor @Test func projectsAndChatsOfferAddUnderThePointer() {
     // With nothing yet, Projects stands alone with its "+"; Chats waits for a chat.
     let entries = SidebarEntry.make(projects: [], sessions: [])
-    #expect(entries.map(\.id) == ["overview", "automation", SidebarEntry.projectsID])
+    #expect(entries.map(\.id) == ["overview", "pull-requests", "automation", SidebarEntry.projectsID])
     #expect(entries.filter(\.offersAdd).map(\.id) == [SidebarEntry.projectsID])
     // A chat brings Chats, with its "+" too.
     let chat = ChatThreadShell(id: "c1", projectId: ChatProject.standalone, title: "Chat", workingDirectory: "/tmp")

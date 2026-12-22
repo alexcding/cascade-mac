@@ -23,43 +23,6 @@ private actor ModelFixture: DashboardService, DashboardTicketService {
     }
 }
 
-/// A snapshot source whose first call blocks until released, so a test can start it, start a
-/// second call that finishes first, and only then let the first one land — proving a stale read
-/// cannot overwrite what a newer one already published.
-private actor SequencedSnapshot: DashboardService {
-    private var startContinuations: [Int: CheckedContinuation<Void, Never>] = [:]
-    private var started: Set<Int> = []
-    private var proceedContinuations: [Int: CheckedContinuation<Void, Never>] = [:]
-    private var proceeded: Set<Int> = []
-    private var callCount = 0
-    let results: [[DashboardProject]]
-    init(_ results: [[DashboardProject]]) { self.results = results }
-
-    func snapshot() async throws -> [DashboardProject] {
-        callCount += 1
-        let index = callCount
-        markStarted(index)
-        if index == 1 { await waitToProceed(index) }
-        return results[index - 1]
-    }
-    func waitForStart(_ index: Int) async {
-        if started.contains(index) { return }
-        await withCheckedContinuation { startContinuations[index] = $0 }
-    }
-    func proceed(_ index: Int) {
-        proceeded.insert(index)
-        proceedContinuations[index]?.resume(); proceedContinuations[index] = nil
-    }
-    private func markStarted(_ index: Int) {
-        started.insert(index)
-        startContinuations[index]?.resume(); startContinuations[index] = nil
-    }
-    private func waitToProceed(_ index: Int) async {
-        if proceeded.contains(index) { return }
-        await withCheckedContinuation { proceedContinuations[index] = $0 }
-    }
-}
-
 private func makePR(
     _ number: Int, category: String = "mine", state: String = "OPEN", url: String? = nil,
     ci status: String? = nil, conclusion: String? = nil, isDraft: Bool? = nil, reviewDecision: String? = nil,
@@ -129,26 +92,6 @@ private func makeTicketRow(_ ticket: Ticket) -> DashboardTicketRow {
     // #11 arrives before the #12 duplicate that shares its url, so #11 wins and #12 is dropped.
     #expect(snapshot.mine.map(\.pr.number) == [10, 11])
     #expect(snapshot.reviews.map(\.pr.number) == [20, 21])
-    #expect(DashboardPullRequestsModel.counts(snapshot.mine)[.all] == 2)
-}
-
-@MainActor @Test func deriveCountsPerFilterAcrossCheckStatesAndReviewDecisions() async throws {
-    let project = makeProject("p", prs: [
-        makePR(1, ci: "completed", conclusion: "success"),
-        makePR(2, ci: "completed", conclusion: "failure"),
-        makePR(3, ci: "in_progress"),
-        makePR(4, reviewDecision: "CHANGES_REQUESTED"),
-        makePR(5, reviewDecision: "APPROVED"),
-        makePR(6, isDraft: true),
-    ])
-    let snapshot = await DashboardPullRequestsModel.derive([project])
-    let counts = DashboardPullRequestsModel.counts(snapshot.mine)
-    #expect(counts[.all] == 6)
-    #expect(counts[.failing] == 1)
-    #expect(counts[.running] == 1)
-    #expect(counts[.changesRequested] == 1)
-    #expect(counts[.approved] == 1)
-    #expect(counts[.drafts] == 1)
 }
 
 @MainActor @Test func deriveLinkedPRsPicksTheLowestPRNumber() async throws {
@@ -169,55 +112,17 @@ private func makeTicketRow(_ ticket: Ticket) -> DashboardTicketRow {
     #expect(snapshot.warnings == ["Foo: Sync failed", "Foo: boom", "Bar: bang", "Bar: waiting for the first sync."])
 }
 
-@MainActor @Test func groupKeepsProjectOrderAndDropsEmptyProjects() {
-    let p1 = makeProject("p1", name: "One", prs: [])
-    let p2 = makeProject("p2", name: "Two", prs: [])
-    let p3 = makeProject("p3", name: "Three", prs: [])
-    let row1 = rows(makeProject("p1", prs: [makePR(1)]))[0]
-    let row3 = rows(makeProject("p3", prs: [makePR(3)]))[0]
-    let groups = DashboardPullRequestsModel.group([row1, row3], in: [p1, p2, p3], by: .all)
-    #expect(groups.map(\.project.id) == ["p1", "p3"])
-    #expect(groups.map { $0.rows.map(\.pr.number) } == [[1], [3]])
-}
-
-@MainActor @Test(.timeLimit(.minutes(1))) func filterDidSetRecomputesGroups() async throws {
-    let project = makeProject("p", prs: [makePR(1, isDraft: true), makePR(2)])
-    let model = DashboardPullRequestsModel()
-    model.connect(ModelFixture(projects: [project]))
-    while model.loading { try await Task.sleep(for: .milliseconds(10)) }
-    #expect(model.groups.flatMap(\.rows).count == 2)
-    model.filter = .drafts
-    #expect(model.groups.flatMap(\.rows).map(\.pr.number) == [1])
-    await model.stop()
-}
-
 @MainActor @Test(.timeLimit(.minutes(1))) func retiredPullRequestsModelIgnoresRefreshSyncAndConnect() async throws {
     let model = DashboardPullRequestsModel()
     model.retire()
     let fixture = ModelFixture(projects: [makeProject("p", prs: [makePR(1)])])
     model.connect(fixture)
     model.refresh()
-    model.sync()
     try await Task.sleep(for: .milliseconds(20))
-    #expect(!model.loading && !model.syncing && !model.connected)
+    #expect(!model.loading && !model.connected)
     #expect(await fixture.reads == 0)
 }
 
-@MainActor @Test(.timeLimit(.minutes(1))) func staleSnapshotFinishingLateDoesNotOverwriteANewerOne() async throws {
-    let a = [makeProject("a", prs: [makePR(1)])]
-    let b = [makeProject("b", prs: [makePR(2)])]
-    let service = SequencedSnapshot([a, b])
-    let model = DashboardPullRequestsModel()
-    model.connect(service) // call 1: blocks inside snapshot()
-    await service.waitForStart(1)
-    model.sync() // call 2: runs to completion and publishes `b`
-    while model.syncing { try await Task.sleep(for: .milliseconds(10)) }
-    #expect(model.projects.map(\.id) == ["b"])
-    await service.proceed(1) // call 1 lands late and must be ignored
-    while model.loading { try await Task.sleep(for: .milliseconds(10)) }
-    #expect(model.projects.map(\.id) == ["b"])
-    await model.stop()
-}
 
 // MARK: - DashboardTicketsModel
 
@@ -294,12 +199,12 @@ private func makeTicketRow(_ ticket: Ticket) -> DashboardTicketRow {
     let model = ProjectsHomeViewModel(pageActions: ProjectPageActions())
     model.showTickets()
     #expect(model.tab == .tickets)
-    model.selectTab(.pullRequests)
-    #expect(model.tab == .pullRequests)
+    model.selectTab(.overview)
+    #expect(model.tab == .overview)
     // A retired page keeps the tab it had.
     model.retire()
-    model.selectTab(.overview)
-    #expect(model.tab == .pullRequests)
+    model.selectTab(.tickets)
+    #expect(model.tab == .overview)
 }
 
 @MainActor @Test(.timeLimit(.minutes(1))) func disconnectedOpenWarnsOnlyWhenTheDashboardCanPresent() async throws {
@@ -352,10 +257,10 @@ private func makeTicketRow(_ ticket: Ticket) -> DashboardTicketRow {
     let snapshot = await DashboardPullRequestsModel.derive([project])
     // #2 waits on the user's review, so it is To review's, not Others'.
     #expect(snapshot.others.compactMap(\.pr.number) == [3])
-    #expect(DashboardPullRequestsModel.counts(snapshot.mine)[.all] == 1)
+    #expect(snapshot.mine.compactMap(\.pr.number) == [1])
 }
 
-@MainActor @Test(.timeLimit(.minutes(1))) func authorAndProjectNarrowGroupsAndCounts() async throws {
+@MainActor @Test(.timeLimit(.minutes(1))) func theProjectPickedNarrowsTheCounts() async throws {
     let p1 = makeProject("p1", name: "One", prs: [makePR(1), makePR(2, category: "other", isDraft: true)])
     let p2 = makeProject("p2", name: "Two", repo: "o/s", prs: [
         makePR(3, url: "https://github.com/o/s/pull/3"), makePR(4, category: "other", url: "https://github.com/o/s/pull/4"),
@@ -363,16 +268,9 @@ private func makeTicketRow(_ ticket: Ticket) -> DashboardTicketRow {
     let model = DashboardPullRequestsModel()
     model.connect(ModelFixture(projects: [p1, p2]))
     while model.loading { try await Task.sleep(for: .milliseconds(10)) }
-    #expect(Set(model.groups.flatMap(\.rows).compactMap(\.pr.number)) == [1, 3])
-    model.author = .others
-    #expect(Set(model.groups.flatMap(\.rows).compactMap(\.pr.number)) == [2, 4])
-    #expect(model.counts[.drafts] == 1)
     #expect(model.count(.mine) == 2 && model.count(.others) == 2)
     model.project = "p2"
     #expect(model.count(.mine) == 1 && model.count(.others) == 1)
-    #expect(model.groups.map(\.project.id) == ["p2"])
-    #expect(model.groups.flatMap(\.rows).compactMap(\.pr.number) == [4])
-    #expect(model.counts[.drafts] == 0)
     await model.stop()
 }
 

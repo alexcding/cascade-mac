@@ -17,39 +17,23 @@ import Observation
     private(set) var reviews: [DashboardRow] = []
     /// Everyone else's open pull requests outside the review orbit, newest first.
     private(set) var others: [DashboardRow] = []
-    /// Each Pull Requests tag's count over the rows `author` and `project` leave.
-    private(set) var counts: [Filter: Int] = [:]
     /// Every Jira key a shown pull request references, against that pull request's number. The
     /// lowest number wins when two PRs name one ticket, so the link does not flip between them as
     /// the snapshot reorders.
     private(set) var linkedPRs: [String: String] = [:]
-    /// The Pull Requests tab's rows under `filter`, one group per project.
-    private(set) var groups: [ProjectGroup] = []
     private(set) var warnings: [String] = []
-    /// When the pull requests shown were last synced with GitHub: the oldest sync among the
-    /// projects that have one, so the age said is never younger than any of what is shown. A
-    /// project whose sync is failing says so itself and is left out, or its last success, weeks
-    /// back, would be the age of everything.
-    private(set) var synced: Date?
     /// GitHub is not answering the backend's syncs: what is shown is what was saved. Said once
     /// here, where each project would otherwise say it for itself. Read apart from the snapshot
     /// (`refreshUnreachable`), so a snapshot event still costs one read.
     private(set) var unreachable = false
     private(set) var loading = false
-    /// A forced GitHub sync, apart from `loading`: a snapshot read finishing mid-sync must not
-    /// re-enable the refresh button while the sync still runs.
-    private(set) var syncing = false
     private(set) var updated: Date?
     private(set) var error: String?
-    var filter: Filter = .all { didSet { if filter != oldValue { updateGroups() } } }
-    /// Whose pull requests the Pull Requests tab lists.
-    var author: Author = .mine { didSet { if author != oldValue { updateGroups() } } }
-    /// The one project the Pull Requests tab lists, or nil for every project.
-    var project: String? { didSet { if project != oldValue { updateGroups() } } }
+    /// The one project the Dashboard is narrowed to, or nil for every project.
+    var project: String?
 
     @ObservationIgnored private var service: (any DashboardService)?
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
-    @ObservationIgnored private var syncTask: Task<Void, Never>?
     @ObservationIgnored private var unreachableTask: Task<Void, Never>?
     @ObservationIgnored private var refreshPending = false
     /// Whether a read waiting its turn is a look, which the backend may sync behind.
@@ -110,30 +94,13 @@ import Observation
         }
     }
 
-    func sync() {
-        guard !retired, let service, syncTask == nil else { return }
-        let generation = generation
-        syncing = true
-        syncTask = Task {
-            defer { if self.generation == generation { syncTask = nil; syncing = false } }
-            do {
-                try await service.syncPRs()
-                try Task.checkCancellation()
-                guard isCurrent(generation) else { return }
-                try await load(from: service, look: false, generation: generation)
-            } catch {
-                if !Task.isCancelled && self.generation == generation { self.error = error.localizedDescription }
-            }
-        }
-    }
-
     func stop() async {
         for task in halt() { await task.value }
     }
 
     /// Cancels at once, before any suspension, and hands back the loads still winding down.
     func halt() -> [Task<Void, Never>] {
-        let pending = [refreshTask, syncTask, unreachableTask].compactMap { $0 }
+        let pending = [refreshTask, unreachableTask].compactMap { $0 }
         cancel()
         service = nil
         return pending
@@ -149,7 +116,6 @@ import Observation
     private func cancel() {
         generation = UUID()
         refreshTask?.cancel(); refreshTask = nil; refreshPending = false; lookPending = false; loading = false
-        syncTask?.cancel(); syncTask = nil; syncing = false
         unreachableTask?.cancel(); unreachableTask = nil
     }
 
@@ -177,8 +143,6 @@ import Observation
         if others != snapshot.others { others = snapshot.others }
         if linkedPRs != snapshot.linkedPRs { linkedPRs = snapshot.linkedPRs }
         if warnings != snapshot.warnings { warnings = snapshot.warnings }
-        if synced != snapshot.synced { synced = snapshot.synced }
-        updateGroups()
         onChange()
     }
 
@@ -194,14 +158,6 @@ import Observation
         case .others: others
         }
     }
-
-    private func updateGroups() {
-        let rows = self.rows(author).filter { project == nil || $0.projectID == project }
-        let counts = Self.counts(rows)
-        if self.counts != counts { self.counts = counts }
-        let value = Self.group(rows, in: projects, by: filter)
-        if groups != value { groups = value }
-    }
 }
 
 // MARK: - Derivation
@@ -214,7 +170,6 @@ extension DashboardPullRequestsModel {
         var others: [DashboardRow] = []
         var linkedPRs: [String: String] = [:]
         var warnings: [String] = []
-        var synced: Date?
     }
 
     /// Everything the views read from a snapshot, worked out once per snapshot and away from the
@@ -247,77 +202,14 @@ extension DashboardPullRequestsModel {
             if project.lastSynced == nil, project.syncError == nil { messages.append(String(localized: "\(project.name): waiting for the first sync.")) }
             return messages
         }
-        snapshot.synced = projects.compactMap { project -> Date? in
-            guard !project.repo.isEmpty, project.syncError == nil, let stamp = project.lastSynced else { return nil }
-            return backendTimestamp(stamp)
-        }.min()
         return snapshot
-    }
-
-    /// Each tag's count over `rows`.
-    nonisolated static func counts(_ rows: [DashboardRow]) -> [Filter: Int] {
-        Dictionary(uniqueKeysWithValues: Filter.allCases.map { filter in
-            (filter, rows.reduce(0) { $0 + (filter.matches($1) ? 1 : 0) })
-        })
-    }
-
-    /// Pull requests under one tag, a group per project in the snapshot's project order.
-    nonisolated static func group(_ rows: [DashboardRow], in projects: [DashboardProject], by filter: Filter) -> [ProjectGroup] {
-        let rows = Dictionary(grouping: rows.filter(filter.matches), by: \.projectID)
-        return projects.compactMap { project in rows[project.id].map { ProjectGroup(project: project, rows: $0) } }
     }
 }
 
 // MARK: - Types
 
 extension DashboardPullRequestsModel {
-    /// Whose pull requests the Pull Requests tab lists: the user's own, the ones in their review
-    /// orbit, or everyone else's. Each open pull request is in exactly one.
-    enum Author: String, CaseIterable, Identifiable, Sendable {
-        case mine, review, others
-        var id: String { rawValue }
-        var title: String {
-            switch self {
-            case .mine: String(localized: "Mine")
-            case .review: String(localized: "To review")
-            case .others: String(localized: "Others")
-            }
-        }
-    }
-
-    /// The Pull Requests tab's tags, each a check state or review state.
-    enum Filter: String, CaseIterable, Identifiable, Sendable {
-        case all, failing, running, changesRequested, approved, drafts
-        var id: String { rawValue }
-        /// The filters the page offers: what needs someone. Another one, picked by a link, shows
-        /// beside them while it is the current one, so it can be seen and left.
-        static let critical: [Filter] = [.all, .failing, .changesRequested]
-        static func shown(with current: Filter) -> [Filter] { critical.contains(current) ? critical : critical + [current] }
-        var title: String {
-            switch self {
-            case .all: return String(localized: "All")
-            case .failing: return String(localized: "Failing")
-            case .running: return String(localized: "Running")
-            case .changesRequested: return String(localized: "Changes requested")
-            case .approved: return String(localized: "Approved")
-            case .drafts: return String(localized: "Drafts")
-            }
-        }
-        func matches(_ row: DashboardRow) -> Bool {
-            switch self {
-            case .all: return true
-            case .failing: return row.checks == .failing
-            case .running: return row.checks == .running
-            case .changesRequested: return row.pr.reviewDecision == "CHANGES_REQUESTED"
-            case .approved: return row.pr.reviewDecision == "APPROVED"
-            case .drafts: return row.pr.isDraft == true
-            }
-        }
-    }
-
-    struct ProjectGroup: Equatable, Identifiable, Sendable {
-        let project: DashboardProject
-        let rows: [DashboardRow]
-        var id: String { project.id }
-    }
+    /// Whose pull requests a count is of: the user's own, the ones in their review orbit, or
+    /// everyone else's. Each open pull request is in exactly one.
+    enum Author: Sendable { case mine, review, others }
 }

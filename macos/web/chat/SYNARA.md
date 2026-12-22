@@ -32,7 +32,8 @@ page reaches it only through the app.
 | `src/storageMerge.ts` | Merges a page's whole-state write onto what another page stored since. |
 | `src/editorDropPaths.ts` | Reads the paths a folder dragged from an editor's file tree carries (`codefiles`, file:// `text/uri-list`), as Synara's `composerDropPaths.ts` does under its desktop shell only. |
 | `src/styles.css` | Synara's `index.css` through Tailwind v4, then Cascade's overrides (system fonts, a transparent ground, the composer's 24px side gutters). |
-| `build.mjs` | esbuild + Tailwind into `macos/Resources/ChatPage`: both entries (`ChatPage.*`, `DevicePage.*`) in one build, sharing chunks. |
+| `src/pullRequests/` | Entry of the Pull Requests page: Synara's code review page (see "The Pull Requests page"). |
+| `build.mjs` | esbuild + Tailwind into `macos/Resources/ChatPage`: the three entries (`ChatPage.*`, `DevicePage.*`, `PullRequestsPage.*`) in one build, sharing chunks. |
 | `test/` | DOM smoke test, the composer's layout (`layout`, laid out in headless Chrome when it is installed), subagent run cards and the composer's running-agents capsule (`subagents`), the queue's survival across pages (`queue-restore`, which loads fresh pages through `remount.mjs`), the storage merge, file attachment by path (`attach-paths`), inline visuals (`visuals`: a `visual.shown` activity drawn with Synara's components where its reply's fence places it, and its follow-up choice sent), what came by hand from Synara 0cf5ea460 (`ported`: the interface English with another language stored, a new `/goal` sent as a visible goal start, Stop on an idle thread blocked by a provider failure, a folder dragged from an editor's tree mentioned by path, an assistant's inline image drawn from its kept attachment), a stored alias sent as the CLI's own model (`model-alias`), what came by hand from Synara 1.7.5 (`ported-1.7.5`: Resume in an empty composer on an interrupted turn, by click and by Enter, and a background task's row with no Stop), what came by hand from Synara 2.6.0 (`ported-2.6.0`: a question put away and brought back, a message that could not be sent put back whole, a follow-up queued before its turn has begun, a follow-up whose image cannot be saved, a chat left before its turn began, a message whose answer was lost), and the fixture harness (`harness.mjs`, with `indexeddb.mjs` for happy-dom, which has no IndexedDB) (`npm test`, `npm run dev:fixture`). |
 
 ## Commands
@@ -94,6 +95,7 @@ replaces an npm package.
 | `web/lib/composerImageBlobStore.ts` | Synara's file with one change: an image read back from IndexedDB is copied into memory. In WebKit such a blob is read from its record, and clearing a sent or queued draft deletes the record while its images are still to be uploaded. |
 | `web/components/chat/InlineVisualFrame.tsx` | Synara's file with two changes, for an HTML visual (below, "Inline visuals"). Synara runs agent HTML only under its desktop shell (`isElectron`), whose main process stops a frame navigating itself; here the app's navigation delegate does that, so the frame is always drawn. And Synara writes the document into its frame as `srcdoc`; WebKit gives a srcdoc frame (as a `data:` or `blob:` one) the page's own content security policy, whose `script-src 'self'` stops every inline script of the visual, so the frame loads the same document (built by Synara's `buildInlineVisualDocument`, its policy first) from `cascade-chat://visual/<id>.html`, handed to the app in a `visualDocument` event. Same export. |
 | `web/wsNativeApi.ts` | Since 1.7.5 `lib/serverReactQuery.ts` reads the config and settings a WebSocket welcome carried before asking `server.getConfig` / `server.getSettings`. With no socket Synara's own functions answer null, and so does the shim, so the queries ask the bridge as before. Only the four functions the page imports: the original pulls the whole WebSocket transport into the bundle. |
+| `web/hooks/useStartGitHubItemThread.ts` | Synara starts a thread on the pull request; a Cascade session is the app's, so the shim posts `startSession` instead. Same exports. |
 | `web/components/device/useDeviceVideoStream.ts` | Synara's file, one change. Turning the stream off (the Simulator tab hidden) clears the frame size it knows, and it set the size again only when a frame's size differed from the canvas's; the canvas stays mounted at its old size, so on return the size stayed unknown and `DevicePanel` dropped every touch while the picture played. The size is also set when this stream does not know it yet. Synara's `main` still has the bug; drop the shim once it is fixed there. Same exports. |
 | `web/components/canvas/CanvasTurnCard.tsx` | Synara draws a card under a turn that touched one of its design canvases. Cascade has no canvases, so no turn carries one; the card draws nothing, and the canvas editor and its PDF export (`pdf-lib`) stay out of the bundle. Same export. |
 | `web/components/settings/accounts/ProviderSignInDialog.tsx` | Synara signs an account in by running the CLI's login in a terminal drawn in this dialog (xterm). The page has no terminal and the app serves no sign-in; a CLI signs in from Cascade's own terminal. The dialog closes as it opens, and xterm stays out of the bundle. Same export. |
@@ -316,6 +318,33 @@ Synara; the page's CSP allows `connect-src ws://127.0.0.1:*` and nothing else.
 
 `test/device.test.mjs` loads the page in happy-dom, pushes a context and device state, and checks
 the picker, the `getThreadState` read, the frame socket's URL, the state version gate and `closePanel`.
+
+## The Pull Requests page
+
+`PullRequestsPage.html` (`src/pullRequests/main.tsx`, same build and scheme; its CSP also lets images
+come from `https://avatars.githubusercontent.com`) is Synara's code review page, `GitHubInbox` and all it
+opens (list, filters, detail, checks, comments, diff, merge box), vendored unedited. Cascade shows pull
+requests only: the app returns no issues, `styles.css` hides the Pull requests / Issues switch, and
+`main.tsx` renames the page through Synara's own catalogue keys. `PullRequestsViewModel` hosts it.
+
+- `"context"` `{ appearance, surface?, locale, active, projects: [{ id, name, cwd }] }`: the projects with
+  a repository become Synara's projects. `active` is whether someone is looking at the page; Synara's
+  queries read only while it is.
+- `"pullRequests"`: `{ kind: "look" }` (someone is looking: read the list again), `{ kind: "synced" }` (the
+  backend synced: read it again without starting a sync) and `{ kind: "show", involvement, projectId? }`
+  (an Overview total). `src/pullRequests/reading.ts` carries which one a read is for as the list
+  request's `look`; see "a look" in AGENTS.md.
+- Requests `githubInbox.list` and `pullRequests.detail/diff/action/comment/editTitle/setPinned`, with
+  Synara's input and result, go as they are to `POST /api/pull-requests/rpc`
+  (`crates/cascade-backend/src/pull_requests.rs`).
+- Event `startSession` `{ action, projectId, url, title, prompt? }`, from the shim of
+  `web/hooks/useStartGitHubItemThread.ts`: Send to agent, Fix findings and Resolve conflicts go to a
+  Cascade session, where Synara starts a thread.
+
+Its diff worker is imported as `?worker`, Vite's way; `build.mjs` emits it as `diffs.worker.js`. The diff
+is `gh pr diff` without Synara's `--patch`, which gives one patch per commit and so lists a file once for
+each commit that touched it. Not ported: Synara's fallback to the local checkout for a diff over 300 files, which GitHub refuses.
+`test/pull-requests.test.mjs` covers the page.
 
 ## Inline visuals
 

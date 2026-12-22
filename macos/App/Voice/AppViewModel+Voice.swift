@@ -208,6 +208,7 @@ extension AppViewModel: VoiceHosting {
         let shown: String = switch selection {
         case .newSession: "New Task (starting a session)"
         case .overview: "Dashboard"
+        case .pullRequests: "Pull Requests"
         case .automation: "Automation"
         case .terminal: "Terminal"
         case .project(let id): "the project \(projects.first { $0.id == id }?.name ?? id)"

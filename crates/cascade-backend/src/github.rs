@@ -14,6 +14,8 @@ const CORE_FIELDS: &str = r#"number title state url headRefName baseRefName head
 mergeable additions deletions changedFiles
 author{ login __typename ... on User{ name } }
 labels(first:20){ nodes{ name color description } }
+assignees(first:10){ nodes{ login name } }
+comments{ totalCount }
 reviewRequests(first:20){ nodes{ requestedReviewer{ ... on User{ login } } } }
 latestReviews(first:20){ nodes{ state author{ login } commit{ oid } } }"#;
 /// The issues a PR closes when it merges — what `issueKeys` is read from.
@@ -613,7 +615,10 @@ fn flatten(mut node: Value) -> Value {
     let Some(object) = node.as_object_mut() else {
         return node;
     };
-    for key in ["labels", "latestReviews"] {
+    if let Some(total) = object.remove("comments").and_then(|v| v.get("totalCount").cloned()) {
+        object.insert("commentCount".into(), total);
+    }
+    for key in ["labels", "assignees", "latestReviews"] {
         if let Some(nodes) = object
             .get(key)
             .and_then(|v| v.get("nodes"))
@@ -737,6 +742,8 @@ pub fn lean(pr: &Value, repo: &str) -> Value {
         "additions",
         "deletions",
         "changedFiles",
+        "assignees",
+        "commentCount",
     ] {
         if let Some(value) = pr.get(key) {
             out.insert(key.into(), value.clone());

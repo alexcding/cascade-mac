@@ -56,3 +56,8 @@ body {
   --app-density-chat-gutter-x: 24px;
   --app-density-chat-gutter-x-lg: 24px;
 }
+
+/* The Pull Requests page lists no issues, so Synara's All / PRs / Issues switch has nothing to pick. */
+.cascade-pull-requests [role="radiogroup"][aria-label="Kind"] {
+  display: none;
+}

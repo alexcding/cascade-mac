@@ -168,10 +168,14 @@ use the narrower active-review-request classification. Failed refreshes preserve
 the last successful snapshot and offer retry.
 
 Projects is one page with a tab bar at its top (`PillTabs`):
-Overview lists every project with its totals, Pull Requests every pull request a section per
-project, Tickets every ticket, and Board the picked project's Jira sprint board (shown once a
+Overview lists every project with its totals, Tickets every ticket, and Board the picked project's Jira sprint board (shown once a
 project turns its board on); the project menu at the bar's end narrows them all. A
 project's name opens its page, its Settings, with a back button to Projects.
+Pull Requests is a sidebar row and a page of its own after Dashboard (`Scenes/PullRequests`): Synara's
+code review page in a web view, listing the projects' pull requests and showing one with its checks,
+comments, commits and diff. An Overview total opens it on what the total
+counts, but for failing checks, which the page has no filter for: that one opens all of your own.
+
 The Tickets tab also lists the open GitHub issues assigned to you in each project's
 repository, unless the project turns issues off in Settings; the backend maps them onto
 the Jira ticket shape (`issues.rs`), so both arrive as one `Ticket` with its `TicketSource`.

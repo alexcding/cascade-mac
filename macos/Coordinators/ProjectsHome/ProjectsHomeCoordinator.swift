@@ -24,6 +24,8 @@ import Observation
     @ObservationIgnored var requestProject: (String) -> Void = { _ in }
     @ObservationIgnored var requestSession: (String) -> Void = { _ in }
     @ObservationIgnored var requestChat: (String) -> Void = { _ in }
+    /// The Pull Requests page, from an Overview total.
+    @ObservationIgnored var requestPullRequests: (PullRequestsFilter, String?) -> Void = { _, _ in }
     @ObservationIgnored var canCreateProject: () -> Bool = { false }
 
     init(model: ProjectsHomeViewModel, shell: ShellStore = ShellStore()) {
@@ -44,6 +46,7 @@ import Observation
         case .openProject(let id): requestProject(id)
         case .openSession(let id): requestSession(id)
         case .openChat(let id): requestChat(id)
+        case .showPullRequests(let filter, let project): requestPullRequests(filter, project)
         case .board(.open(let request)):
             guard model.tab == .board else { return }
             model.board?.navigation.open(request)
@@ -57,7 +60,7 @@ import Observation
     func retire() {
         retired = true; isOwned = { false }; canPresent = { false }; requestNewProject = {}; canCreateProject = { false }
         requestProject = { _ in }; requestSession = { _ in }
-        requestChat = { _ in }
+        requestChat = { _ in }; requestPullRequests = { _, _ in }
         model.retire()
     }
 }
@@ -79,6 +82,10 @@ extension AppCoordinator {
         child.requestProject = { [weak self] id in self?.rootRuntime?.openProjectSettings(id) }
         child.requestSession = { [weak self] id in self?.rootRuntime?.openSession(id) }
         child.requestChat = { [weak self] id in self?.navigate(to: .chat(id)) }
+        child.requestPullRequests = { [weak self] filter, project in
+            self?.navigate(to: .pullRequests)
+            self?.pullRequestsCoordinator?.model.show(filter, project: project)
+        }
         projectsHomeCoordinator = child
         model.onScreen = selection == .overview
         model.appearance = appearance

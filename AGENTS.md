@@ -17,9 +17,9 @@ The app and backend have two main languages:
 - **Rust** (`crates/`) — the API, poller, CLI integrations and SQLite stores, linked
   **into the app** as a static library and called over a C ABI.
 
-There is no Node or Tauri app host. The only bundled application JavaScript is three
-network-less pages, the working-changes diff (`macos/Resources/DiffPage/`), the agent
-chat and the Simulator tab's device panel (`macos/Resources/ChatPage/`, built from
+There is no Node or Tauri app host. The only bundled application JavaScript is four
+pages, the working-changes diff (`macos/Resources/DiffPage/`), the agent
+chat, the Simulator tab's device panel and Pull Requests (`macos/Resources/ChatPage/`, built from
 `macos/web/chat/`), plus one script built
 beside the chat page that the app runs in JavaScriptCore for the chat's model list
 (`ChatModelCatalog`); WebKit also hosts remote context pages. GitHub uses `gh`, Git uses `git`, and most Jira operations use
@@ -42,7 +42,9 @@ Python, and C.
   and `/api/prs/tray` sync the stale projects, the board its own. The poll loop syncs only
   what an armed automation waits for: projects a PR pipeline covers, and Jira pipelines' JQL.
   A project nobody looks at and no automation watches costs no `gh` call. Never add a `gh`
-  call to a request handler.
+  call to a request handler. The one exception is a single pull request opened, or acted on, in the
+  Pull Requests page (`pull_requests.rs`): its detail and diff are in no snapshot, so they are read
+  from `gh` when a person opens it. That page's list is the snapshot, as every list is.
 - **A read follows a look.** The backend keeps no timer for what is on screen; the app reads
   again what the main window shows while someone is looking at it
   (`Services/App/AttentionMonitor.swift` → `AppViewModel.attend`): when the app comes to the
@@ -63,7 +65,8 @@ Python, and C.
   hands events straight to the app; against a separate backend process the app subscribes
   over SSE (`macos/Services/Backend/BackendRuntime.swift`).
 
-If the UI needs fresher data, sync on its read or fix the sync. Do not make endpoints call `gh`.
+If the UI needs fresher data, sync on its read or fix the sync. Do not make endpoints call `gh`
+(but for one opened pull request, above).
 
 ## Run / iterate
 
@@ -105,7 +108,8 @@ xcodebuild test -project macos/Cascade.xcodeproj -scheme Cascade \
   Swift route constants against the routes actually served.
 - `ffi.rs` - the C ABI the app links: start/stop/request plus the event callback.
 - `routes.rs` - thin handlers; `local/` - files, IDE, worktrees, git and patches, one module each;
-  `github.rs` - `gh` wrapper, `lean()`, PR classification; `issues.rs` - GitHub issues as
+  `github.rs` - `gh` wrapper, `lean()`, PR classification; `pull_requests.rs` - the Pull Requests
+  page's RPC: its list from the snapshots, one pull request's detail, diff and actions from `gh`; `issues.rs` - GitHub issues as
   tickets (`gh issue`), searched live except for My Tickets' own searches; `kept.rs` - the
   answers the backend keeps for My Tickets: given at once from the last one stored, searched
   again behind a look, searched now for a refresh someone asked for; `jira.rs` - `acli` and
@@ -321,9 +325,10 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
 ## Native app architecture
 
 The app is SwiftUI + AppKit over a Rust backend linked into the same process.
-Remote context pages use WebKit. **There are three bundled app pages**, each HTML + JS in a
+Remote context pages use WebKit. **There are four bundled app pages**, each HTML + JS in a
 `WKWebView`. Each is served on a scheme of its own and reports back through one message handler.
-None has network access (CSP `connect-src 'none'`) but the device page, which opens one thing, as
+None has network access (CSP `connect-src 'none'`; the Pull Requests page loads avatar images from
+GitHub's avatar host, and nothing else) but the device page, which opens one thing, as
 Synara's page does: Synara's frame socket on the backend's loopback port, admitted by a token made
 at launch (`connect-src ws://127.0.0.1:*`).
 
@@ -350,6 +355,9 @@ at launch (`connect-src ws://127.0.0.1:*`).
 
 - **Device panel** (`DevicePage.*` beside the chat page, built from the same project). Synara's own
   `DevicePanel`, vendored verbatim with the chat's files; see "The Simulator pane".
+
+- **Pull Requests** (`PullRequestsPage.*` beside the chat page, built from the same project). Synara's
+  own code review page, vendored verbatim; see "The Pull Requests page".
 
 Do not add another page, and do not give a page any other way to reach the backend.
 
@@ -381,6 +389,27 @@ all the same, and the Run's own `simctl bootstatus -b` boots it), then opens the
 working in that folder. Removing a session's record detaches its owner (`owner_removed`), and
 deleting the simulator an earlier version made for a session (`made_sim`; none is made now, Run
 runs where the person picked) shuts it down through the device manager first.
+
+## The Pull Requests page
+
+The sidebar row after Dashboard (`SidebarDestination.pullRequests`, `Scenes/PullRequests`,
+`PullRequestsCoordinator`) is Synara's code review page in a web view the model owns, made when the page
+is first shown and kept. It lists the pull requests of the projects with a repository, and opens one with
+its checks, comments, commits and diff. Pull requests only: no issues.
+
+- **Its requests** go as they are to `POST /api/pull-requests/rpc` (`pull_requests.rs`), which answers in
+  Synara's shapes. The list is read from the stored snapshots; one pull request's detail and diff, and
+  what is done to it, go to `gh`. Only a project's own repository is ever asked about or changed. After a
+  change the project is synced, so every surface hears of it. Pins are `pr_pins` in `cascade.db`.
+- **Reads follow the look rule.** `attend` pushes a `look`, a `prs` sync event pushes `synced`, and the
+  list request says which it was for (`look`); a read that is no look never starts a sync. The page is
+  told whether someone is looking (`active`: shown, and `AttentionMonitor.onLooking`) and reads only then.
+- **An agent is asked through the app** (`AppViewModel+PullRequests.swift`): the pull request's session
+  gets the prompt as a scheduled run's does, unless its agent may have a prompt up, which the text's
+  Return would answer; with no session, New Task opens on the pull request.
+- **Voice control changes no pull request.** `VoiceGuard.check` refuses the page's actions, comments and
+  renames while an unattended action runs, as it refuses a chat's approvals.
+- The Dashboard has no pull requests tab: an Overview total opens this page (`PullRequestsFilter`).
 
 ## Chat sessions
 
@@ -441,7 +470,7 @@ phrase's recording goes to GPT-6.3 Astra through the Codex CLI, signed in as the
   the `control` and `voice-tasks` events in `event.rs`, the button in `SidebarView`, `startVoiceControl()` in `AppDelegate`, `voice`/`receiveControl` in `AppViewModel`,
   `VoiceTerminals.register` in `TerminalSession` (a terminal is typed into through its shell, as Send writes,
   since it takes no text from outside a key press), `~/.cascade/bin` on the terminals' PATH in `cascade-ptyd`,
-  `VoiceGuard.check` in `ChatPageModel.request`, and the `voiceControl` command (Toggle Voice Control, ⌥⌘V,
+  `VoiceGuard.check` in `ChatPageModel.request` and `PullRequestsViewModel.request`, and the `voiceControl` command (Toggle Voice Control, ⌥⌘V,
   in the View menu; its key is set in Settings → Voice, not Shortcuts): its case in `ShellCommand`, its title,
   `nil` group and key in `ShortcutRegistry`, its `canPerform`/`perform` lines in `AppViewModel` and its line in
   `CascadeCommands`, and the Voice tab of Settings: `voice` in `SettingsSection`, its symbol in `SettingsSidebar`
@@ -607,7 +636,7 @@ phrase's recording goes to GPT-6.3 Astra through the Codex CLI, signed in as the
   owns `AppViewModel`, the app lifetime and the main window (`MainWindowController`). `AppViewModel` is split by area into
   `AppViewModel+{Root,Workspace,Settings,Tray,Notifications}.swift`; `RootViewModel.swift`
   is what the root view binds to.
-- **`Scenes/`** — one folder per area (`ProjectsHome`, `Projects`, `Jira`, `Documents`,
+- **`Scenes/`** — one folder per area (`ProjectsHome`, `PullRequests`, `Projects`, `Jira`, `Documents`,
   `Activity`, `Settings`, `Welcome`, `Workspace`), each a view plus an
   `@MainActor @Observable` view model. A view model exposes an `Action` enum and an
   `onAction` closure; it never reaches

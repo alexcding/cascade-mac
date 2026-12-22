@@ -18,6 +18,7 @@ mod jira;
 mod kept;
 mod local;
 mod poller;
+mod pull_requests;
 pub mod recovery;
 mod remote;
 mod routes;
@@ -72,6 +73,8 @@ pub struct AppState {
     pub subagents: Arc<integrations::Subagents>,
     /// Voice control and `cascade-control` (`voice/`).
     pub voice: Arc<voice::Voice>,
+    /// What each repository lets a pull request be merged with (`pull_requests.rs`).
+    pub capabilities: Arc<pull_requests::Capabilities>,
 }
 
 /// How many events the broadcast keeps for a subscriber that has not read them yet. A chat thread
@@ -101,6 +104,7 @@ impl AppState {
             gateway: Arc::new(gateway::Gateway::default()),
             device: Arc::new(device::service::Devices::default()),
             subagents: Arc::new(integrations::Subagents::default()),
+            capabilities: Arc::new(pull_requests::Capabilities::default()),
         }
     }
 
@@ -216,6 +220,7 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/prs/lookup", get(routes::lookup_pr))
         .route("/api/prs/tray", get(routes::prs_tray))
         .route("/api/prs/viewed", post(routes::pr_viewed))
+        .route("/api/pull-requests/rpc", post(pull_requests::rpc))
         .route("/api/dashboard", get(routes::dashboard))
         .route("/api/logs", get(routes::get_logs))
         .route("/api/logs/categories", get(routes::log_categories))

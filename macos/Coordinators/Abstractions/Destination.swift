@@ -6,6 +6,7 @@ enum Destination: Hashable {
     // MARK: App-level destinations (child coordinators)
 
     case projectsHomeCoordinator(ProjectsHomeCoordinator)
+    case pullRequestsCoordinator(PullRequestsCoordinator)
     case automationCoordinator(AutomationCoordinator)
     case projectCoordinator(ProjectCoordinator)
     case sessionWorkspaceCoordinator(SessionWorkspaceCoordinator)
@@ -14,6 +15,7 @@ enum Destination: Hashable {
     // MARK: Screen destinations (view models)
 
     case dashboard(ProjectsHomeViewModel, ShellStore)
+    case pullRequests(PullRequestsViewModel)
     case automation(AutomationViewModel)
     case newSession(NewSessionViewModel)
     case logs(LogsViewModel)
@@ -43,6 +45,8 @@ extension Destination {
         // Child coordinators
         case .projectsHomeCoordinator(let coordinator):
             ProjectsHomeCoordinatorView(coordinator: coordinator)
+        case .pullRequestsCoordinator(let coordinator):
+            PullRequestsCoordinatorView(coordinator: coordinator)
         case .automationCoordinator(let coordinator):
             AutomationCoordinatorView(coordinator: coordinator)
         case .projectCoordinator(let coordinator):
@@ -55,6 +59,8 @@ extension Destination {
         // Screens
         case .dashboard(let viewModel, let shell):
             ProjectsHomeView(model: viewModel, shell: shell)
+        case .pullRequests(let viewModel):
+            PullRequestsView(model: viewModel)
         case .automation(let viewModel):
             AutomationView(model: viewModel)
         case .newSession(let viewModel):
@@ -111,6 +117,9 @@ extension Destination {
                     .disabled(!coordinator.canCreateProject())
                     .accessibilityIdentifier("dashboard-new-project")
                 }])
+        case .pullRequestsCoordinator:
+            // The page's name leads; its search, filters and Refresh are the page's own.
+            return WindowToolbar(leading: [.title(String(localized: "Pull Requests"))])
         case .automationCoordinator(let coordinator):
             return coordinator.root.windowToolbar
         case .automation(let model):
@@ -143,7 +152,7 @@ extension Destination {
             return WindowToolbar(leading: [.title(title)])
         case .newSession:
             return WindowToolbar(leading: [.title(String(localized: "New Task"))])
-        case .dashboard, .logs, .project, .sessionWorkspace, .chat, .none:
+        case .dashboard, .pullRequests, .logs, .project, .sessionWorkspace, .chat, .none:
             return .empty
         }
     }
@@ -153,6 +162,7 @@ extension Destination {
 
 // Destinations compare their payloads by identity, never by state.
 extension ProjectsHomeViewModel: HashableObject {}
+extension PullRequestsViewModel: HashableObject {}
 extension AutomationViewModel: HashableObject {}
 extension NewSessionViewModel: HashableObject {}
 extension LogsViewModel: HashableObject {}

@@ -90,6 +90,7 @@ import Observation
     /// What the main window's columns stand on (`WindowBackdrop`); the shell's setting.
     var windowBackdrop = WindowBackdrop()
     var projectsHomeCoordinator: ProjectsHomeCoordinator?
+    var pullRequestsCoordinator: PullRequestsCoordinator?
     var automationCoordinator: AutomationCoordinator?
     /// The chat on screen, while one is selected (`syncChatCoordinator`).
     var chatCoordinator: ChatCoordinator?
@@ -196,6 +197,8 @@ import Observation
             return newSession.map(Destination.newSession) ?? .unavailable(title: String(localized: "New Task"), message: String(localized: "Connect to start sessions."))
         case .overview:
             return projectsHomeCoordinator.map(Destination.projectsHomeCoordinator) ?? .unavailable(title: String(localized: "Dashboard"), message: String(localized: "Connect to load the dashboard."))
+        case .pullRequests:
+            return pullRequestsCoordinator.map(Destination.pullRequestsCoordinator) ?? .unavailable(title: String(localized: "Pull Requests"), message: String(localized: "Connect to load pull requests."))
         case .automation:
             return automationCoordinator.map(Destination.automationCoordinator) ?? .unavailable(title: String(localized: "Automation"), message: String(localized: "Connect to load automations."))
         case .project(let id):

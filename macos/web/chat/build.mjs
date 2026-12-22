@@ -84,6 +84,7 @@ const synaraPlugin = {
   setup(pluginBuild) {
     pluginBuild.onResolve({ filter: /.*/ }, (args) => {
       if (args.kind === "entry-point" || !args.importer) return undefined;
+      if (args.path.endsWith("?worker")) return undefined;
       if (args.importer.includes(`${sep}node_modules${sep}`)) return undefined;
       const fromVendor = inside(args.importer, vendorRoot);
       if (!fromVendor && !inside(args.importer, srcRoot)) return undefined;
@@ -101,6 +102,23 @@ const synaraPlugin = {
         default:
           return undefined;
       }
+    });
+
+    // `import X from "<package>/worker.js?worker"` is Vite's: the default export starts that module
+    // as a worker, emitted as its own file as the ones above are.
+    pluginBuild.onResolve({ filter: /^[^.].*\/[^/]+\.js\?worker$/ }, async (args) => {
+      const found = await pluginBuild.resolve(args.path.replace(/\?worker$/, ""), { kind: "import-statement", resolveDir: here });
+      if (found.errors.length) return { errors: found.errors };
+      return { path: found.path, namespace: "cascade-worker" };
+    });
+    pluginBuild.onLoad({ filter: /.*/, namespace: "cascade-worker" }, (args) => {
+      const owner = args.path.match(/node_modules[\\/](?:@[^\\/]+[\\/])?([^\\/]+)[\\/]/)[1];
+      const name = `${owner}.worker.js`;
+      workers.set(args.path, name);
+      return {
+        contents: `export default class extends Worker { constructor(options) { super(new URL("./${name}", import.meta.url), { type: "module", ...options }); } }`,
+        loader: "js",
+      };
     });
 
     pluginBuild.onLoad({ filter: /^cascade:central-icons$/, namespace: "cascade-virtual" }, () => {
@@ -166,7 +184,7 @@ const common = {
 
 const result = await build({
   ...common,
-  entryPoints: { ChatPage: join(here, "src/main.tsx"), DevicePage: join(here, "src/device/main.tsx") },
+  entryPoints: { ChatPage: join(here, "src/main.tsx"), DevicePage: join(here, "src/device/main.tsx"), PullRequestsPage: join(here, "src/pullRequests/main.tsx") },
   outdir: out,
   splitting: true,
   format: "esm",
@@ -197,7 +215,7 @@ execFileSync(join(here, "node_modules/.bin/tailwindcss"), ["-i", join(here, "src
   stdio: ["ignore", "ignore", "inherit"],
 });
 const tailwindCss = readFileSync(tailwindOut, "utf8");
-for (const page of ["ChatPage", "DevicePage"]) {
+for (const page of ["ChatPage", "DevicePage", "PullRequestsPage"]) {
   const bundledCss = existsSync(join(out, `${page}.css`)) ? readFileSync(join(out, `${page}.css`), "utf8") : "";
   writeFileSync(join(out, `${page}.css`), `${tailwindCss}\n${bundledCss}`);
 }
@@ -206,12 +224,13 @@ for (const page of ["ChatPage", "DevicePage"]) {
 // which the app serves at cascade-chat://visual/<id>.html (shims/web/components/chat/InlineVisualFrame).
 // The device page differs: it may open Synara's frame socket on the backend's loopback port
 // (ws://127.0.0.1:<port>/ws/device-frames, admitted by a token for the launch), and loads no frame.
-const pageHtml = ({ title, script, css, connect, frame }) => `<!doctype html>
+// The Pull Requests page may load one thing more: people's pictures, from GitHub's avatar host.
+const pageHtml = ({ title, script, css, connect, frame, images = "" }) => `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src data:; media-src 'self' data: blob:; frame-src ${frame}; connect-src ${connect}; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:${images}; font-src data:; media-src 'self' data: blob:; frame-src ${frame}; connect-src ${connect}; base-uri 'none'; form-action 'none'">
   <title>${title}</title>
   <link rel="stylesheet" href="${css}">
   <script type="module" src="${script}"></script>
@@ -221,6 +240,7 @@ const pageHtml = ({ title, script, css, connect, frame }) => `<!doctype html>
 `;
 writeFileSync(join(out, "ChatPage.html"), pageHtml({ title: "Conversation", script: "ChatPage.js", css: "ChatPage.css", connect: "'none'", frame: "cascade-chat://visual" }));
 writeFileSync(join(out, "DevicePage.html"), pageHtml({ title: "Simulator", script: "DevicePage.js", css: "DevicePage.css", connect: "ws://127.0.0.1:*", frame: "'none'" }));
+writeFileSync(join(out, "PullRequestsPage.html"), pageHtml({ title: "Pull Requests", script: "PullRequestsPage.js", css: "PullRequestsPage.css", connect: "'none'", frame: "'none'", images: " https://avatars.githubusercontent.com" }));
 rmSync(temp, { recursive: true, force: true });
 
 const files = readdirSync(out).sort();
@@ -228,7 +248,7 @@ const size = (name) => statSync(join(out, name)).size;
 const total = files.reduce((sum, name) => sum + size(name), 0);
 const kb = (bytes) => `${(bytes / 1024).toFixed(0)} KB`;
 console.log(`${files.length} files, ${kb(total)} in ${relative(process.cwd(), out) || out}`);
-for (const name of ["ChatPage.js", "ChatPage.css", "DevicePage.js", "DevicePage.css", ...files.filter((f) => f.endsWith(".worker.js"))]) {
+for (const name of ["ChatPage.js", "ChatPage.css", "DevicePage.js", "DevicePage.css", "PullRequestsPage.js", "PullRequestsPage.css", ...files.filter((f) => f.endsWith(".worker.js"))]) {
   if (files.includes(name)) console.log(`  ${name} ${kb(size(name))}`);
 }
 const chunks = files.filter((name) => name.startsWith("chunk-"));

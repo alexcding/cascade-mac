@@ -1,0 +1,9 @@
+const COARSE_HIT_AREA_BASE_CLASS_NAME =
+  "relative pointer-coarse:after:absolute pointer-coarse:after:inset-x-0";
+
+export const COARSE_HIT_AREA_CLASS_NAME = `${COARSE_HIT_AREA_BASE_CLASS_NAME} pointer-coarse:after:-inset-y-2`;
+
+export const COARSE_HIT_AREA_TALL_CLASS_NAME = `${COARSE_HIT_AREA_BASE_CLASS_NAME} pointer-coarse:after:-inset-y-3.5`;
+
+export const FOCUS_RING_CLASS_NAME =
+  "outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--color-border-focus)]";

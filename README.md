@@ -65,9 +65,12 @@ queue, and Jira tickets one click away. It's free and open source under the
 
 ### A dashboard for what needs you
 
-- **Your PRs apart from your review queue.** Projects has Overview, Pull Requests,
-  Tickets and Board tabs along the top of the page. Right-click a pull request or ticket to open it
-  in a tab or start a session on it.
+- **Your PRs apart from your review queue.** The Dashboard has Overview, Tickets and Board tabs along
+  the top of the page. Right-click a ticket to open it in a tab or start a session on it.
+- **A page for pull requests.** Pull Requests, under Dashboard in the sidebar, lists every project's
+  pull requests and opens one with its description, checks, comments, commits and full diff. Comment,
+  approve, merge, close or reopen it there, or send it, its review findings or its conflicts to an
+  agent. Everything goes through `gh`.
 - **Agent usage.** Claude Code and Codex rate limits for the current session and
   week, next to your AI spend.
 - **Menu bar.** Review requests with their CI status and your agent usage (⇧⌘U).

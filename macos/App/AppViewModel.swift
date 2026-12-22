@@ -21,8 +21,9 @@ public final class AppViewModel {
     @ObservationIgnored private let projectFactory: any ProjectFeatureFactory
     @ObservationIgnored private let documentFactory: any DocumentFeatureFactory
     @ObservationIgnored private let trayFactory: any TrayFeatureFactory
-    @ObservationIgnored private let copy: (String) -> Void
+    @ObservationIgnored let copy: (String) -> Void
     var dashboard: ProjectsHomeViewModel? { coordinator.projectsHomeCoordinator?.model }
+    var pullRequests: PullRequestsViewModel? { coordinator.pullRequestsCoordinator?.model }
     var automation: AutomationViewModel? { coordinator.automationCoordinator?.model }
     var logs: LogsViewModel? { coordinator.logsCoordinator?.model }
     var settings: SettingsViewModel? { coordinator.settingsCoordinator?.model }
@@ -73,6 +74,7 @@ public final class AppViewModel {
         didSet {
             guard oldValue != projects else { return }
             automation?.updateProjects(projects)
+            pullRequests?.updateProjects(projects)
             dashboard?.boardProjectIDs = Set(projects.filter(\.showsBoard).map(\.id))
             dashboard?.projectSymbols = Dictionary(projects.map { ($0.id, $0.symbol) }, uniquingKeysWith: { first, _ in first })
             // Only while it shows: arriving there builds the picked project's composer.
@@ -252,6 +254,7 @@ public final class AppViewModel {
             guard let self else { throw BackendError.operation(String(localized: "The workspace has closed.")) }
             try await self.openPage(request)
         }, session: { [weak self] request in self?.pageSessionMark(request) }), shell: shell)
+        coordinator.makePullRequests(factory: NativePullRequestsFeatureFactory(), runtime: self)
         _ = coordinator.makeAutomation(factory: NativeAutomationFeatureFactory())
         _ = coordinator.makeNewSession(factory: NativeNewSessionFeatureFactory(), runtime: self)
         // Activity lives in the Settings window: what a row opened is in the main window, so it comes up.
@@ -670,7 +673,7 @@ public final class AppViewModel {
         }
     }
 
-    private var canStartSession: Bool {
+    var canStartSession: Bool {
         connection == "Connected" && coordinator.canPresent
     }
 
@@ -1675,7 +1678,8 @@ public final class AppViewModel {
     /// Tells the backend how a scheduled run's launch went: started, or why not. It settles the run
     /// once, so a report after its own deadline changes nothing.
     private func reportLaunch(_ launch: AutomationLaunch, error: String?) {
-        guard let api else { return }
+        // One asked for by hand (the Pull Requests page) has no run to settle.
+        guard let api, !launch.key.isEmpty else { return }
         struct Body: Encodable, Sendable { let key: String; let ok: Bool; let detail: String }
         struct Reply: Decodable, Sendable { let ok: Bool? }
         let body = Body(key: launch.key, ok: error == nil, detail: error ?? "")
@@ -2229,6 +2233,7 @@ public final class AppViewModel {
             }
             if let api { for model in projectModels.values { model.connect(backendFactory.projects(api: api), sessions: backendFactory.sessions(api: api)) } }
             if api != nil, selection == .newSession { coordinator.newSession?.update(projects: projects) }
+            if let api { pullRequests?.connect(backendFactory.pullRequests(api: api)) }
             if let api { automation?.connect(backendFactory.automation(api: api)) }
             if let api { logs?.connect(backendFactory.logs(api: api)) }
             if let api { for model in historyModels.values { model.connect(baseURL: api.baseURL, service: backendFactory.history(api: api)) } }
@@ -2263,6 +2268,8 @@ public final class AppViewModel {
         case .overview:
             dashboard?.prs.refresh(quiet: true, look: true)
             if dashboard?.tab == .board { dashboard?.board?.attend() }
+        case .pullRequests:
+            pullRequests?.attend()
         case .chat:
             // A CLI may have been installed or signed in to while the app was away.
             coordinator.chatCoordinator?.model.page.refreshProviders()
@@ -2290,6 +2297,7 @@ public final class AppViewModel {
         shell.refresh(look: look)
         shell.refreshUsage()
         dashboard?.reload(look: look)
+        if look { pullRequests?.attend() } else { pullRequests?.synced() }
         if selection == .overview, dashboard?.tab == .board { dashboard?.board?.refresh() }
         if coordinator.activityVisible { logs?.refresh() }
         refreshInventory([.projects, .sessions])
@@ -2386,7 +2394,7 @@ public final class AppViewModel {
         // the refresh buttons are busy only for a refresh someone asked for. And not a look:
         // these reads answer the backend's own report, and one that could start a sync would
         // have each sync's report start the next.
-        if !prs.isEmpty { dashboard?.prs.refresh(quiet: true) }
+        if !prs.isEmpty { dashboard?.prs.refresh(quiet: true); pullRequests?.synced() }
         // GitHub or Jira stopped answering the backend's syncs, or answers again.
         if events.contains(where: { $0.type == "upstream" }) { dashboard?.prs.refreshUnreachable() }
         if !prs.isEmpty || events.contains(where: { $0.type == "reviews" }) { shell.refresh() }
@@ -2583,6 +2591,7 @@ public final class AppViewModel {
         await dashboard?.stop()
         // The Board tab's board idles with the backend gone, keeping its filters for the next one.
         dashboard?.connectBoards(nil)
+        pullRequests?.connect(nil)
         await automation?.stop()
         await logs?.stop()
         await settings?.stop()

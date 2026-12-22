@@ -281,6 +281,7 @@ impl Database {
                 let tx = durable.transaction()?;
                 tx.execute("DELETE FROM projects WHERE id=?1", [&durable_id])?;
                 tx.execute("DELETE FROM links WHERE project_id=?1", [&durable_id])?;
+                tx.execute("DELETE FROM pr_pins WHERE project_id=?1", [&durable_id])?;
                 tx.commit()
             })
             .await?;
@@ -765,6 +766,32 @@ impl Database {
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()
+            })
+            .await
+    }
+
+    /// The pinned pull requests, by project and number.
+    pub async fn pr_pins(&self) -> rusqlite::Result<std::collections::HashSet<(String, u64)>> {
+        self.durable
+            .call(|conn| {
+                let mut statement = conn.prepare("SELECT project_id,number FROM pr_pins")?;
+                let pins = statement.query_map([], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as u64)))?.collect();
+                pins
+            })
+            .await
+    }
+
+    pub async fn set_pr_pinned(&self, project: &str, number: u64, pinned: bool) -> rusqlite::Result<()> {
+        let project = project.to_owned();
+        self.durable
+            .call(move |conn| {
+                let statement = if pinned {
+                    "INSERT OR IGNORE INTO pr_pins (project_id,number) VALUES (?1,?2)"
+                } else {
+                    "DELETE FROM pr_pins WHERE project_id=?1 AND number=?2"
+                };
+                conn.execute(statement, params![project, number as i64])?;
+                Ok(())
             })
             .await
     }

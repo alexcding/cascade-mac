@@ -95,7 +95,7 @@ struct SessionNameUnavailable: LocalizedError {
         let state = self.state
         switch state.selection {
         // A chat's rename or delete is reported where its row was used from, or on its screen.
-        case .overview, .project, .chat: return state.error
+        case .overview, .pullRequests, .project, .chat: return state.error
         default: return nil
         }
     }
@@ -106,6 +106,7 @@ struct SessionNameUnavailable: LocalizedError {
         switch state.selection {
         case .newSession: return String(localized: "New Task")
         case .overview: return String(localized: "Dashboard")
+        case .pullRequests: return String(localized: "Pull Requests")
         case .automation: return String(localized: "Automation")
         case .terminal: return String(localized: "Terminal")
         case .project(let id): return state.projects.first { $0.id == id }?.name ?? String(localized: "Project")

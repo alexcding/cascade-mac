@@ -354,6 +354,12 @@ impl Poller {
         self.run(app, Job::Scope(project, state.to_owned()), Ask::Background).await;
     }
 
+    /// The same, now: for a pull request just merged or closed here, a refresh someone asked for,
+    /// and a window nobody has asked for before.
+    pub async fn sync_pr_scope_now(&self, app: &AppState, project: Project, state: &str) {
+        self.run(app, Job::Scope(project, state.to_owned()), Ask::Now).await;
+    }
+
     pub async fn sync_all_jira(&self, app: &AppState) {
         if let Ok(projects) = app.db.projects().await {
             for project in projects {
@@ -1125,6 +1131,9 @@ async fn record_prs(
     }
 }
 
+/// How many merged, and how many closed, pull requests a project's window holds.
+pub const SCOPE_WINDOW: usize = 50;
+
 /// A project's pull requests in one other state, as a recent window.
 async fn sync_pr_scope(app: &AppState, generation: &Generation, project: Project, state: &str) {
     let id = project.id.as_str();
@@ -1135,7 +1144,7 @@ async fn sync_pr_scope(app: &AppState, generation: &Generation, project: Project
         .ok()
         .flatten();
     let jira = project.jira_project_key.as_str();
-    let fetched = github::fetch_prs(repo, state, Some(30), true, jira).await;
+    let fetched = github::fetch_prs(repo, state, Some(SCOPE_WINDOW), true, jira).await;
     let transient = fetched.as_ref().is_err_and(|error| github::fault(error) == Fault::Transient);
     report(app, Upstream::GitHub, !transient).await;
     let (prs, error) = match fetched {

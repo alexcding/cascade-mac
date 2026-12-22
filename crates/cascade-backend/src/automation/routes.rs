@@ -175,8 +175,8 @@ pub async fn samples(State(app): State<AppState>, Query(query): Query<SampleQuer
         let id = project.id.as_str();
         let identity = project_identity(project);
         let merged = app.db.pr_snapshot(id, "merged", Some(&identity)).await?;
-        // Nothing else reads the merged window, so a stale one is refreshed here, in the
-        // background; the next listing shows it.
+        // Only this and the Pull Requests page read the merged window, so a stale one is
+        // refreshed here, in the background; the next listing shows it.
         if !project.repo.is_empty() && merged.as_ref().is_none_or(|snapshot| snapshot.is_stale(60)) {
             let (app, project) = (app.clone(), project.clone());
             tokio::spawn(async move {

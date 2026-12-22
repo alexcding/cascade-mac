@@ -1,0 +1,1 @@
+function u(e,t){let o=String(e);if(typeof t!="string")throw new TypeError("Expected character");let r=0,n=o.indexOf(t);for(;n!==-1;)r++,n=o.indexOf(t,n+t.length);return r}var f=/[ \t\n\f\r]/g;function c(e){return typeof e=="object"?e.type==="text"?p(e.value):!1:p(e)}function p(e){return e.replace(f,"")===""}export{c as a,u as b};

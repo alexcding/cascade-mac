@@ -102,7 +102,7 @@ private struct ThemedChoiceList<Value: Hashable>: View {
     }
 }
 
-/// A few exclusive choices side by side, as the Pull Requests tab's filter chips, in place of a
+/// A few exclusive choices side by side, as the Tickets tab's filter chips, in place of a
 /// segmented control.
 struct ThemedSegments<Value: Hashable>: View {
     let options: [ThemedOption<Value>]

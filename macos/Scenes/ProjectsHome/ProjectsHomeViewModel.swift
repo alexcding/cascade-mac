@@ -129,6 +129,8 @@ extension ProjectsHomeViewModel {
         case openSession(String)
         /// A chat session, from its row in its project's lane.
         case openChat(String)
+        /// The Pull Requests page under a filter, in one project or in every one.
+        case showPullRequests(PullRequestsFilter, project: String?)
         /// A card on the Board tab.
         case board(WebBoardViewModel.Action)
     }
@@ -138,14 +140,13 @@ extension ProjectsHomeViewModel {
 
 extension ProjectsHomeViewModel {
     /// Projects' pages, picked from the tab bar at the top of the page: every project at a glance,
-    /// every pull request, every ticket.
+    /// every ticket, a sprint board. Pull requests have a page of their own (`PullRequestsViewModel`).
     enum Tab: String, CaseIterable, Identifiable {
-        case overview, pullRequests, tickets, board
+        case overview, tickets, board
         var id: String { rawValue }
         var title: String {
             switch self {
             case .overview: return String(localized: "Overview")
-            case .pullRequests: return String(localized: "Pull Requests")
             case .tickets: return String(localized: "Tickets")
             case .board: return String(localized: "Board")
             }
@@ -162,13 +163,11 @@ extension ProjectsHomeViewModel {
         if value == .overview || value == .tickets, tickets.available, tickets.fetchedNothing, !tickets.loading { tickets.refresh() }
     }
 
-    /// The Pull Requests tab on one author's pull requests under `filter`, in the project picked:
-    /// what an Overview total opens.
-    func showPullRequests(_ author: DashboardPullRequestsModel.Author, filter: DashboardPullRequestsModel.Filter = .all) {
+    /// The Pull Requests page on the user's own pull requests or their review queue, in the project
+    /// picked: what an Overview total opens.
+    func showPullRequests(_ filter: PullRequestsFilter) {
         guard !retired else { return }
-        prs.author = author
-        prs.filter = filter
-        selectTab(.pullRequests)
+        onAction(.showPullRequests(filter, project: project))
     }
 
     /// The Tickets tab on the user's tickets under `filter`, in the project picked: what an
@@ -270,7 +269,7 @@ extension ProjectsHomeViewModel {
 
     func cancelActions() { navigation.cancel() }
 
-    /// A row still shown anywhere: the user's own and review orbit, or the Pull Requests tab's Others.
+    /// A row the snapshot still has: the user's own, their review orbit's, or anyone else's.
     private func currentRow(_ row: DashboardRow) -> DashboardRow? {
         prs.visibleRows.first { $0.id == row.id } ?? prs.others.first { $0.id == row.id }
     }

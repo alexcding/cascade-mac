@@ -591,7 +591,7 @@ pub async fn jira_assign(
 
 /// How old a snapshot as a read saw it is, for `sync_behind`; none for one never synced, and
 /// for one stamped in the future (the clock was set back), which is no stamp to go by.
-fn age(snapshot: &crate::PrSnapshot) -> Option<Duration> {
+pub(crate) fn age(snapshot: &crate::PrSnapshot) -> Option<Duration> {
     chrono::Utc::now().signed_duration_since(snapshot.synced_at()?).to_std().ok()
 }
 
@@ -612,7 +612,14 @@ pub struct LookQuery {
 /// interval so that a look an interval after the last one finds a sync due; most looks start
 /// nothing.
 fn sync_behind(state: &AppState, look: &LookQuery, shown: Vec<(Project, Option<Duration>)>) {
-    if look.look.is_none() || shown.is_empty() {
+    if look.look.is_some() {
+        sync_shown(state, shown);
+    }
+}
+
+/// `sync_behind`, for a read known to be a look.
+pub(crate) fn sync_shown(state: &AppState, shown: Vec<(Project, Option<Duration>)>) {
+    if shown.is_empty() {
         return;
     }
     let app = state.clone();

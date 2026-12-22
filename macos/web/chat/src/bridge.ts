@@ -37,6 +37,18 @@
 //             ws://127.0.0.1:<port>/ws/device-frames?udid=<udid>&token=<token>, the origin and token
 //             from the context; video, resyncs and live touches go over it as in Synara.
 //
+// The Pull Requests page (PullRequestsPage.html, src/pullRequests/main.tsx) speaks it with:
+//   events  ready {}, openLink { url }, copy { text }
+//           startSession { action: "send"|"findings"|"conflicts", projectId, url, title, prompt? }
+//                      Synara's "Send to agent", "Fix findings" and "Resolve conflicts"
+//   push    "context"       PullRequestsContext
+//           "pullRequests"  PullRequestsNote: { kind: "look" } someone is looking: read the list again;
+//                      { kind: "synced" } the backend synced: read it, which must start no sync;
+//                      { kind: "show", involvement, projectId? } the list under this filter alone
+//   requests  githubInbox.list and pullRequests.<name> (detail, diff, action, comment, editTitle,
+//                      setPinned): Synara's input as params, its result as the reply. The list's
+//                      params also say whether the read is a look (`look`).
+//
 // RPC methods: Synara's WebSocket method names and contract shapes, plus attachments.save;
 // the list the app serves is FORWARDED in shims/web/nativeApi.ts, documented in SYNARA.md.
 //
@@ -78,6 +90,22 @@ export interface DeviceContext {
   frameSocket?: { origin: string; token: string };
 }
 
+/** The Pull Requests page's context push (see src/pullRequests/main.tsx). */
+export interface PullRequestsContext {
+  appearance: "light" | "dark";
+  surface?: string;
+  locale: string;
+  /** Someone is looking: the app is in front and the page on screen. The page reads only then. */
+  active: boolean;
+  /** The projects with a GitHub repository. */
+  projects: ReadonlyArray<{ id: string; name: string; cwd: string }>;
+}
+
+export type PullRequestsNote =
+  | { kind: "look" }
+  | { kind: "synced" }
+  | { kind: "show"; involvement: "everything" | "reviewRequested" | "authored"; projectId?: string };
+
 export interface ChatContext {
   /** The thread this page shows. A change replaces the conversation. */
   threadId: string;
@@ -100,7 +128,7 @@ export interface ChatContext {
 }
 
 type Reply = { ok: true; result: unknown } | { ok: false; error: { message: string; code?: string } };
-type PushChannel = "context" | "providers" | "thread" | "files" | "device";
+type PushChannel = "context" | "providers" | "thread" | "files" | "device" | "pullRequests";
 
 declare global {
   interface Window {
@@ -144,11 +172,14 @@ const loadToken = (() => {
 /** How long the app has to answer a request before it rejects with code "timeout". */
 const SNAPSHOT_READ_TIMEOUT_MS = 15_000;
 const DEFAULT_TIMEOUT_MS = 60_000;
+/** GitHub may take five minutes over a merge, which the backend waits out. */
+const PULL_REQUEST_ACTION_TIMEOUT_MS = 6 * 60_000;
 export function requestTimeoutMs(method: string): number {
   // The smoke test shortens every timeout to see one fire.
   const override = (globalThis as { __cascadeChatTest?: { requestTimeoutMs?: number } }).__cascadeChatTest
     ?.requestTimeoutMs;
   if (typeof override === "number" && override > 0) return override;
+  if (method === "pullRequests.action") return PULL_REQUEST_ACTION_TIMEOUT_MS;
   return method === "orchestration.getThreadDetailSnapshot" ? SNAPSHOT_READ_TIMEOUT_MS : DEFAULT_TIMEOUT_MS;
 }
 

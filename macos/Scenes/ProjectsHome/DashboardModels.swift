@@ -125,14 +125,6 @@ struct DashboardRow: Identifiable, Equatable, Sendable {
         default: return String(localized: "No checks")
         }
     }
-    var ciSymbol: String {
-        if ciRunning { return "clock" }
-        switch pr.ci?.conclusion {
-        case "success": return "checkmark.circle.fill"
-        case "failure": return "xmark.circle.fill"
-        default: return "circle.dashed"
-        }
-    }
     /// The CI state the row's glyph draws; `ciLabel` is its phrasing for help and VoiceOver.
     enum Checks: Equatable { case passing, failing, running, unknown }
     var checks: Checks {
@@ -265,14 +257,12 @@ protocol DashboardService: Sendable {
     /// The stored snapshot for someone looking at it: the backend answers the same, and syncs
     /// behind the answer what has gone stale.
     func look() async throws -> [DashboardProject]
-    func syncPRs() async throws
     /// The services the backend's syncs cannot reach right now, by name (`github`, `jira`).
     func unreachable() async throws -> Set<String>
 }
 
 extension DashboardService {
     func look() async throws -> [DashboardProject] { try await snapshot() }
-    func syncPRs() async throws {}
     func unreachable() async throws -> Set<String> { [] }
 }
 
@@ -310,9 +300,6 @@ struct APIDashboardService: DashboardService, DashboardTicketService {
     let api: APIClient
     func snapshot() async throws -> [DashboardProject] { try await api.get(Routes.DASHBOARD) }
     func look() async throws -> [DashboardProject] { try await api.get(APIClient.query(Routes.DASHBOARD, ["look": "1"])) }
-    func syncPRs() async throws {
-        let _: OperationOK = try await api.request(APIClient.query(Routes.POLL, ["scope": "prs"]), method: "POST", body: [String: String]())
-    }
     func unreachable() async throws -> Set<String> {
         struct Failing: Decodable { let retryIn: Int }
         let failing: [String: Failing] = try await api.get(Routes.UPSTREAMS)

@@ -21,6 +21,9 @@ pub struct Invocation {
     pub env: Vec<(String, String)>,
     pub input: Option<Vec<u8>>,
     pub accept: Vec<i32>,
+    /// An accepted code is an answer only with something on stdout; with nothing there the command
+    /// failed, and stderr says why.
+    pub accept_printed: bool,
     pub duration: Duration,
 }
 
@@ -758,6 +761,27 @@ where
     Ok(String::from_utf8_lossy(&stdout).trim().to_owned())
 }
 
+/// `run`, taking `accept`'s exit codes as answers too when something was printed: `gh api` exits 1
+/// for a refusal and prints what GitHub said, which the caller reads; it exits 1 with nothing on
+/// stdout when it never reached GitHub, which is a failure like any other.
+pub async fn run_accepting<I, S>(
+    program: &str,
+    args: I,
+    input: Option<&[u8]>,
+    duration: Duration,
+    accept: &[i32],
+) -> Result<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let invocation = Invocation {
+        accept_printed: true,
+        ..invocation(program, args, duration, None, &[], input.map(<[u8]>::to_vec), accept)
+    };
+    Ok(String::from_utf8_lossy(&output(invocation).await?).trim().to_owned())
+}
+
 /// `run_in_env`'s stdout as it was printed, untrimmed and undecoded.
 pub(crate) async fn run_raw<I, S>(
     program: &str,
@@ -859,15 +883,35 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    let invocation = Invocation {
+    output(invocation(program, args, duration, cwd, env, input, accept)).await
+}
+
+fn invocation<I, S>(
+    program: &str,
+    args: I,
+    duration: Duration,
+    cwd: Option<&Path>,
+    env: &[(&str, &str)],
+    input: Option<Vec<u8>>,
+    accept: &[i32],
+) -> Invocation
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    Invocation {
         program: program.to_owned(),
         args: args.into_iter().map(|arg| arg.as_ref().to_os_string()).collect(),
         cwd: cwd.map(Path::to_path_buf),
         env: env.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect(),
         input,
         accept: accept.to_vec(),
+        accept_printed: false,
         duration,
-    };
+    }
+}
+
+async fn output(invocation: Invocation) -> Result<Vec<u8>> {
     match SCRIPTED.try_with(Arc::clone) {
         Ok(runner) => runner.output(invocation).await,
         Err(_) => ProcessRunner.output(invocation).await,
@@ -883,6 +927,7 @@ async fn spawn_output(invocation: Invocation) -> Result<Vec<u8>> {
         env,
         input,
         accept,
+        accept_printed,
         duration,
     } = invocation;
     let mut command = command(&program);
@@ -907,7 +952,8 @@ async fn spawn_output(invocation: Invocation) -> Result<Vec<u8>> {
         });
     }
     let output = wait_or_kill(&program, child, duration).await?;
-    let accepted = output.status.code().is_some_and(|code| accept.contains(&code));
+    let accepted = output.status.code().is_some_and(|code| accept.contains(&code))
+        && !(accept_printed && output.stdout.trim_ascii().is_empty());
     if !output.status.success() && !accepted {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
         return Err(Failed {
@@ -988,6 +1034,14 @@ mod tests {
         let timed_out = scoped(runner, run("gh", ["api"], Duration::from_secs(1))).await.unwrap_err();
         assert_eq!(Failure::of(&timed_out), Some(Failure::TimedOut));
         assert_eq!(timed_out.to_string(), "gh timed out after 20s");
+    }
+
+    #[tokio::test]
+    async fn an_accepted_exit_with_nothing_printed_says_what_went_wrong() {
+        let answered = run_accepting("sh", ["-c", "echo body; echo why >&2; exit 1"], None, Duration::from_secs(5), &[1]).await;
+        assert_eq!(answered.unwrap(), "body");
+        let failed = run_accepting("sh", ["-c", "echo why >&2; exit 1"], None, Duration::from_secs(5), &[1]).await;
+        assert_eq!(failed.unwrap_err().to_string(), "why");
     }
 
     #[tokio::test]

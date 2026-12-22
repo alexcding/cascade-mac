@@ -181,7 +181,7 @@ extension DashboardTicketsModel {
 // MARK: - Types
 
 extension DashboardTicketsModel {
-    /// Whose tickets the Tickets tab lists, as the Pull Requests tab has it: the user's own — every
+    /// Whose tickets the Tickets tab lists: the user's own — every
     /// Jira ticket assigned to them and the issues they are an assignee of — or everyone else's
     /// open issues, unassigned ones included.
     enum Author: String, CaseIterable, Identifiable, Sendable {

@@ -12,7 +12,7 @@ struct SidebarView: View {
     @State private var scrolled = false
 
     /// The rows that stay at the top while the rest scrolls.
-    static let fixedIDs: Set<String> = ["overview", "automation"]
+    static let fixedIDs: Set<String> = ["overview", "pull-requests", "automation"]
 
     var body: some View {
         let entries = viewModel.entries

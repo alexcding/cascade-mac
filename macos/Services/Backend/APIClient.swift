@@ -182,8 +182,8 @@ public actor APIClient {
     /// A JSON body posted to an RPC route (the chat's, the device page's), answered with the reply,
     /// or nil for one that is not JSON. A failure throws its message as a `ChatRPCError`:
     /// `{error:{message, code}}`, or a plain `{error:"…"}` from the router itself.
-    func postRPC(_ path: String, _ body: JSONValue) async throws -> JSONValue? {
-        let (data, status) = try await post(path, json: body.encoded())
+    func postRPC(_ path: String, _ body: JSONValue, timeout: TimeInterval = 120) async throws -> JSONValue? {
+        let (data, status) = try await post(path, json: body.encoded(), timeout: timeout)
         let reply = try? JSONDecoder().decode(JSONValue.self, from: data)
         guard (200..<300).contains(status) else {
             if let error = reply?["error"] {

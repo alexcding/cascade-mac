@@ -3,8 +3,7 @@ import SwiftUI
 
 /// Projects' home. A tab bar (`PillTabs`) at the top of the page picks what the page lists: Overview,
 /// the totals across every project and a table with one row per project, whose name opens that
-/// project's page; Pull Requests, every pull request a section per project; Tickets, every ticket;
-/// Board, the picked project's Jira sprint board.
+/// project's page; Tickets, every ticket; Board, the picked project's Jira sprint board.
 struct ProjectsHomeView: View {
     @Bindable var model: ProjectsHomeViewModel
     let shell: ShellStore
@@ -30,14 +29,11 @@ struct ProjectsHomeView: View {
                         if model.tab == .tickets {
                             DashboardTicketsPage(model: model)
                         } else {
-                            if model.tab == .pullRequests { header.padding(.bottom, 24) }
                             if let error = model.prs.error { warning(error, retry: true) }
                             if model.prs.unreachable { warning(String(localized: "GitHub is not answering. Showing saved pull requests.")) }
                             ForEach(Array(model.prs.warnings.enumerated()), id: \.offset) { _, value in warning(value) }
                             if model.prs.updated == nil {
                                 Text(model.prs.loading ? String(localized: "Loading pull requests…") : String(localized: "Connect to load pull requests.")).foregroundStyle(.secondary)
-                            } else if model.tab == .pullRequests {
-                                pullRequestsPage
                             } else {
                                 overview
                             }
@@ -102,47 +98,6 @@ struct ProjectsHomeView: View {
         }
     }
 
-    // MARK: Header
-
-    /// The Pull Requests tab's one row of controls: whose, then the filters that matter, then how
-    /// old the list is and Refresh. The age is drawn again each minute: nothing else redraws it
-    /// while nobody is looking, and what it says grows older all the same.
-    private var header: some View {
-        let prs = model.prs
-        return HStack(alignment: .top, spacing: 12) {
-            FlowRow(spacing: 4, lineSpacing: 6) {
-                ForEach(DashboardPullRequestsModel.Author.allCases) { author in
-                    DashboardChip(title: author.title, count: prs.count(author), active: prs.author == author,
-                                  id: "dashboard-pr-author-\(author.id)") { prs.author = author }
-                }
-                DashboardChipDivider()
-                ForEach(DashboardPullRequestsModel.Filter.shown(with: prs.filter)) { filter in
-                    DashboardChip(title: filter.title, count: prs.counts[filter] ?? 0, active: prs.filter == filter,
-                                  id: "dashboard-pr-filter-\(filter.id)") { prs.filter = filter }
-                }
-            }
-            HStack(spacing: 10) {
-                TimelineView(.periodic(from: .now, by: 60)) { _ in
-                    Text(updatedLabel).font(.system(size: 12)).foregroundStyle(Theme.ink3)
-                }
-                DashboardRefreshButton(name: String(localized: "Pull requests"), id: "prs",
-                                       busy: prs.loading || prs.syncing, action: { prs.sync() })
-            }
-            .fixedSize()
-        }
-    }
-
-    /// How old the pull requests shown are, read again whenever the model reads: the page
-    /// refreshes behind a look, so what it shows says how long ago that was.
-    private var updatedLabel: String {
-        guard let synced = model.prs.synced else { return "" }
-        let now = Date()
-        guard now.timeIntervalSince(synced) >= 60 else { return String(localized: "Updated just now") }
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .abbreviated
-        return String(localized: "Updated \(formatter.localizedString(for: synced, relativeTo: now))")
-    }
-
     // MARK: Overview
 
     /// Every project at a glance: the totals across them, then one row each.
@@ -171,11 +126,11 @@ struct ProjectsHomeView: View {
         let mine = model.prs.mine.filter { model.project == nil || $0.projectID == model.project }
         var cells = [
             DashboardTotal(title: String(localized: "Your open pull requests"), value: mine.count, critical: false,
-                           id: "dashboard-total-open") { model.showPullRequests(.mine) },
+                           id: "dashboard-total-open") { model.showPullRequests(.authored) },
             DashboardTotal(title: String(localized: "Waiting on you"), value: model.prs.count(.review), critical: false, waiting: true,
-                           id: "dashboard-total-waiting") { model.showPullRequests(.review) },
+                           id: "dashboard-total-waiting") { model.showPullRequests(.reviewRequested) },
             DashboardTotal(title: String(localized: "Your failing checks"), value: mine.filter { $0.checks == .failing }.count,
-                           critical: true, id: "dashboard-total-failing") { model.showPullRequests(.mine, filter: .failing) },
+                           critical: true, id: "dashboard-total-failing") { model.showPullRequests(.authored) },
         ]
         if model.tickets.available {
             cells.append(DashboardTotal(title: String(localized: "Tickets assigned"),
@@ -207,23 +162,6 @@ struct ProjectsHomeView: View {
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
     }
 
-    // MARK: Pull requests
-
-    private func prRows(_ rows: [DashboardRow], author: Bool = false) -> some View {
-        ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-            prRow(row, first: index == 0, author: author)
-        }
-    }
-
-    private func prRow(_ row: DashboardRow, first: Bool, author: Bool) -> some View {
-        let mark = model.sessionMark(row)
-        return DashboardPRRow(row: row, mark: mark, opening: model.navigation.opening == row.url.absoluteString,
-                              first: first, showsAuthor: author, open: { model.open(row) })
-            .contextMenu {
-                PageRowMenu(hasSession: mark != nil, url: row.url, open: { model.open(row) })
-            }
-    }
-
     private var noProjects: some View {
         VStack(spacing: 5) {
             Image(systemName: "folder").imageScale(.large).foregroundStyle(Theme.ink2)
@@ -240,36 +178,7 @@ struct ProjectsHomeView: View {
         .padding(.vertical, 40)
     }
 
-    // MARK: Pull Requests tab
-
-    /// The user's own, their review queue's, or everyone else's open pull requests, one ruled
-    /// section per project, narrowed by a tag and optionally to one project.
-    private var pullRequestsPage: some View {
-        let groups = model.prs.groups
-        return VStack(alignment: .leading, spacing: 0) {
-            if model.prs.projects.isEmpty {
-                noProjects
-            } else if groups.isEmpty {
-                placeholder(String(localized: "No pull requests here."))
-            } else {
-                VStack(alignment: .leading, spacing: 44) {
-                    ForEach(groups, id: \.id) { group in
-                        VStack(alignment: .leading, spacing: 0) {
-                            DashboardSectionHeader(title: group.project.name, detail: group.project.repo,
-                                                   busy: model.prs.loading || model.prs.syncing, id: "prs")
-                            prRows(group.rows, author: model.prs.author != .mine)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     // MARK: States
-
-    private func placeholder(_ text: String) -> some View {
-        Text(text).font(.system(size: 13)).foregroundStyle(Theme.ink3).padding(.vertical, 12)
-    }
 
     private func warning(_ text: String, retry: Bool = false) -> some View {
         // Needs you's amber, as the tags draw it, rather than the system's orange.
@@ -456,83 +365,6 @@ struct DashboardHoverRow: ViewModifier {
 
     private var rule: some View {
         Rectangle().fill(Theme.hairline).frame(height: 1).accessibilityHidden(true)
-    }
-}
-
-/// One pull request: checks, number, title, then the ticket it names, its review state, the agent
-/// working on it and its age.
-struct DashboardPRRow: View {
-    let row: DashboardRow
-    let mark: PageSessionMark?
-    let opening: Bool
-    let first: Bool
-    /// Others' and review requests name who opened them.
-    var showsAuthor = false
-    let open: () -> Void
-    var body: some View {
-        Button(action: open) {
-            HStack(spacing: 10) {
-                ChecksIcon(row: row)
-                Text(row.number).font(.system(size: 12, weight: .medium).monospacedDigit())
-                    .foregroundStyle(Theme.ink3).frame(width: 40, alignment: .leading)
-                Text(row.title).font(.system(size: 13.5)).lineLimit(1).truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if let key = row.pr.ticketLabels.first {
-                    Text(key).font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.link)
-                        .padding(.horizontal, 8).padding(.vertical, 2)
-                        .background(Theme.accentBackground, in: Capsule())
-                }
-                reviewState
-                if let mark { AgentChip(mark: mark) }
-                if showsAuthor, !row.author.isEmpty {
-                    Text(row.author).font(.system(size: 12)).foregroundStyle(Theme.ink3).lineLimit(1)
-                }
-                Text(row.ageLabel)
-                    .font(.system(size: 12).monospacedDigit()).foregroundStyle(Theme.ink3)
-                    .fixedSize().frame(minWidth: 30, alignment: .trailing)
-            }
-            .modifier(DashboardHoverRow(first: first))
-        }
-        .buttonStyle(.plain)
-        .disabled(opening)
-        .accessibilityIdentifier("dashboard-pr-\(row.pr.number ?? 0)")
-        .help(row.detail)
-    }
-
-    @ViewBuilder private var reviewState: some View {
-        if let status = row.reviewLabel {
-            if row.pr.isDraft == true {
-                Text(status.uppercased()).font(.system(size: 10, weight: .semibold)).tracking(0.3)
-                    .foregroundStyle(Theme.ink3)
-                    .padding(.horizontal, 5).padding(.vertical, 2)
-                    .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Theme.buttonBorder, lineWidth: 1))
-            } else {
-                let approved = row.pr.reviewDecision == "APPROVED"
-                Label(status, systemImage: approved ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                    .font(.system(size: 11, weight: .semibold)).lineLimit(1).fixedSize()
-                    .foregroundStyle(approved ? ProjectsHomePalette.pill(.pendingRelease).text : ProjectsHomePalette.pill(.inProgress).text)
-            }
-        }
-    }
-}
-
-/// The CI state as a single glyph ahead of the pull request's number. It had a column of its own
-/// and did not earn one: the shapes already separate the four states, so the word was repetition
-/// across every row. The state stays readable through the tooltip and VoiceOver.
-private struct ChecksIcon: View {
-    let row: DashboardRow
-    var body: some View {
-        Image(systemName: row.ciSymbol).font(.system(size: 11, weight: .bold))
-            .foregroundStyle(tint).frame(width: 13)
-            .help(row.ciLabel).accessibilityLabel(row.ciLabel)
-    }
-    private var tint: Color {
-        switch row.checks {
-        case .passing: return Theme.success
-        case .failing: return Theme.danger
-        case .running: return Theme.warn
-        case .unknown: return Theme.textTertiary
-        }
     }
 }
 

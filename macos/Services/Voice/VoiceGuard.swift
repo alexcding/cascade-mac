@@ -4,7 +4,8 @@ import AppKit
 /// `cascade-control` — never answers a permission prompt. The words on a button say too little
 /// (a "Yes" may approve, and the app speaks other languages), so the prompts are known by what
 /// they are: an agent's tool approval in a chat page is refused where the page sends it to the
-/// app, and anything in a dialog or a sheet is not pressed (`AppControl.inDialog`).
+/// app, and anything in a dialog or a sheet is not pressed (`AppControl.inDialog`). Nor does it
+/// change a pull request: that page's merge, approval, comment or rename goes out under your name.
 @MainActor enum VoiceGuard {
     /// Until when an unattended action counts as being done: for as long as it runs, and a moment
     /// after, for a page that answers a press a little later.
@@ -52,8 +53,16 @@ import AppKit
     /// while voice control acts on its own: a terminal agent's questions are answered through its
     /// permission hook, and both are the person's to answer.
     static func check(_ method: String, _ params: JSONValue) throws {
-        guard actingUnattended, clock().timeIntervalSince(personAt) > yours, isApproval(method, params) else { return }
+        guard actingUnattended, clock().timeIntervalSince(personAt) > yours else { return }
+        if changesPullRequest(method) {
+            throw ChatRPCError(message: String(localized: "Only you can change a pull request; voice control did not."))
+        }
+        guard isApproval(method, params) else { return }
         throw ChatRPCError(message: String(localized: "Only you can answer a permission prompt; voice control did not."))
+    }
+
+    static func changesPullRequest(_ method: String) -> Bool {
+        ["pullRequests.action", "pullRequests.comment", "pullRequests.editTitle"].contains(method)
     }
 
     static func isApproval(_ method: String, _ params: JSONValue) -> Bool {

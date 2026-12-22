@@ -29,6 +29,8 @@ CREATE TABLE IF NOT EXISTS tasks (
   made_sim TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS review_state (key TEXT PRIMARY KEY, requested_at TEXT, viewed_at TEXT);
+-- The pull requests pinned to the top of the Pull Requests page.
+CREATE TABLE IF NOT EXISTS pr_pins (project_id TEXT NOT NULL, number INTEGER NOT NULL, PRIMARY KEY (project_id, number));
 CREATE TABLE IF NOT EXISTS automations (
   id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', mode TEXT NOT NULL DEFAULT 'off', armed_at TEXT,
   trigger TEXT NOT NULL DEFAULT '{}', steps TEXT NOT NULL DEFAULT '[]', position INTEGER NOT NULL DEFAULT 0,

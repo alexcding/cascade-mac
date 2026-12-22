@@ -92,10 +92,6 @@ private func ticketRow(_ key: String) -> DashboardTicketRow {
     // An Overview total opens the list it counts, in the project picked.
     model.selectTab(.overview); model.tickets.author = .others; model.showTickets(.urgent)
     #expect(model.tickets.project?.id == "ops" && model.tickets.author == .mine && model.tickets.filter == .urgent && model.tab == .tickets)
-    model.selectTab(.overview); model.showPullRequests(.mine, filter: .failing)
-    #expect(model.tab == .pullRequests && model.prs.author == .mine && model.prs.filter == .failing && model.prs.project == "ops")
-    model.showPullRequests(.review)
-    #expect(model.prs.author == .review && model.prs.filter == .all && model.project == "ops")
 }
 
 // MARK: - Projects' Board tab

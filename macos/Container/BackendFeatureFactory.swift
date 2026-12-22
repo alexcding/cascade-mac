@@ -5,6 +5,7 @@ import Foundation
 @MainActor protocol BackendFeatureFactory {
     func projects(api: APIClient) -> any ProjectService
     func automation(api: APIClient) -> any AutomationService
+    func pullRequests(api: APIClient) -> any PullRequestsBackend
     func dashboard(api: APIClient) -> any DashboardService
     func logs(api: APIClient) -> any LogService
     func settings(api: APIClient) -> any SettingsService
@@ -30,6 +31,7 @@ import Foundation
 extension BackendFeatureFactory {
     func projects(api: APIClient) -> any ProjectService { APIProjectService(api: api) }
     func automation(api: APIClient) -> any AutomationService { APIAutomationService(api: api) }
+    func pullRequests(api: APIClient) -> any PullRequestsBackend { APIPullRequestsBackend(api: api) }
     func dashboard(api: APIClient) -> any DashboardService { APIDashboardService(api: api) }
     func logs(api: APIClient) -> any LogService { APILogService(api: api) }
     func settings(api: APIClient) -> any SettingsService { APISettingsService(api: api) }
