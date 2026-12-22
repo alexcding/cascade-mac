@@ -150,11 +150,23 @@ function Inbox() {
           if (oneColumn) setSearch((previous) => mergeGitHubInboxSearch(previous, CLEARED_GITHUB_INBOX_SELECTION));
           return;
         }
+        if (note.kind === "tab") return;
         const read = () => queryClient.invalidateQueries({ queryKey: githubInboxQueryKeys.all });
         void (note.kind === "synced" ? asEcho(read) : read());
       }),
     [oneColumn, updateSettings],
   );
+  // The app's tabs stand over the list's column (styles.css leaves the room), and go with it.
+  const reading = search.number !== undefined;
+  useEffect(() => {
+    const list = document.querySelector(".\\@container\\/list")?.closest("section");
+    if (!list) return emit("list", { width: 0 });
+    const tell = () => emit("list", { width: list.getBoundingClientRect().width });
+    const size = new ResizeObserver(tell);
+    size.observe(list);
+    tell();
+    return () => size.disconnect();
+  }, [oneColumn, reading]);
   return <GitHubInbox search={search} onSearchChange={(patch) => setSearch((previous) => mergeGitHubInboxSearch(previous, patch))} />;
 }
 

@@ -61,6 +61,13 @@ import AppKit
         throw ChatRPCError(message: String(localized: "Only you can answer a permission prompt; voice control did not."))
     }
 
+    /// GitHub's own pages of a pull request, in its tabs: what is pressed or typed there goes
+    /// straight to GitHub, so an unattended action does neither.
+    static func check(_ page: NSView) throws {
+        guard actingUnattended, page.accessibilityIdentifier() == PullRequestsViewModel.gitHubPageID else { return }
+        throw ChatRPCError(message: String(localized: "Only you can change a pull request; voice control did not."))
+    }
+
     static func changesPullRequest(_ method: String) -> Bool {
         ["pullRequests.action", "pullRequests.comment", "pullRequests.editTitle"].contains(method)
     }

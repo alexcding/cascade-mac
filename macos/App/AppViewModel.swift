@@ -254,7 +254,7 @@ public final class AppViewModel {
             guard let self else { throw BackendError.operation(String(localized: "The workspace has closed.")) }
             try await self.openPage(request)
         }, session: { [weak self] request in self?.pageSessionMark(request) }), shell: shell)
-        coordinator.makePullRequests(factory: NativePullRequestsFeatureFactory(), runtime: self)
+        coordinator.makePullRequests(factory: NativePullRequestsFeatureFactory(pages: BrowserPageFactory(dialogs: browserDialogs, adBlocker: .shared)), runtime: self)
         _ = coordinator.makeAutomation(factory: NativeAutomationFeatureFactory())
         _ = coordinator.makeNewSession(factory: NativeNewSessionFeatureFactory(), runtime: self)
         // Activity lives in the Settings window: what a row opened is in the main window, so it comes up.
@@ -431,7 +431,7 @@ public final class AppViewModel {
         sidebarStates = states
         return SidebarEntry.make(projects: projects, sessions: sessions, status: status, order: order ?? sidebarOrder,
                                  chats: chats.visible(excludingWorktrees: sessionChatWorktrees),
-                                 remote: remoteSections())
+                                 remote: remoteSections(), pullRequests: dashboard?.prs.listed(pullRequests?.filter ?? .everything) ?? 0)
     }
     var activeTerminalKey: String? {
         switch selection {

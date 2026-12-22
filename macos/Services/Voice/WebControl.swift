@@ -41,6 +41,7 @@ import WebKit
     /// Clicks it as a pointer would: down, up and click, which React's handlers all answer.
     func press(_ id: String) async throws {
         guard let target = found[id], let view = target.view else { throw AppControl.Failure.unknown(id) }
+        try VoiceGuard.check(view)
         let done = try? await view.evaluateJavaScript(Self.press(target.mark), in: nil, contentWorld: .defaultClient) as? Bool
         guard done == true else { throw AppControl.Failure.unknown(id) }
     }
@@ -48,6 +49,7 @@ import WebKit
     /// Types into it as if typed, replacing what it held; `submit` presses Return.
     func type(_ text: String, into id: String, submit: Bool) async throws {
         guard let target = found[id], let view = target.view else { throw AppControl.Failure.unknown(id) }
+        try VoiceGuard.check(view)
         view.window?.makeKeyAndOrderFront(nil)
         view.window?.makeFirstResponder(view)
         let script = Self.type(target.mark, text: text, submit: submit)

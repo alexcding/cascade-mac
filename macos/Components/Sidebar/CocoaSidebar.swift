@@ -1267,6 +1267,7 @@ enum SidebarMetrics {
             setAccessibilityLabel(status.working || status.needsInput ? "\(named), \(dot.statusLabel)" : named)
         case .nav:
             icon.image = SidebarIcons.rowSymbol(entry.symbol)
+            if entry.badge > 0 { setAccessibilityLabel("\(entry.title), \(entry.badge)") }
         case .project:
             icon.image = SidebarIcons.rowSymbol(entry.symbol)
             accessory.image = SidebarIcons.projectActionSymbol("newSession")
@@ -1349,6 +1350,7 @@ enum SidebarMetrics {
         // the Archived heading always says how many projects it holds.
         count.isHidden = entry.disclosure == nil ? expanded != false || !accessory.isHidden : entry.detail.isEmpty
         count.stringValue = entry.disclosure == nil ? "\(entry.children.count)" : entry.detail
+        if entry.badge > 0 { count.isHidden = false; count.stringValue = "\(entry.badge)" }
         // VoiceOver hears the count whenever the folder is closed, under the pointer or not.
         if case .project = entry.role {
             setAccessibilityLabel(expanded == false ? String(localized: "\(entry.title), \(entry.children.count) sessions") : entry.title)
@@ -1476,7 +1478,8 @@ enum SidebarMetrics {
         let accessorySlot: CGFloat = 18
         // A session's pin sits nearer the edge than a heading's "+", as it is smaller: its slot ends at the cell's own edge, where the pin can still be clicked.
         // A folder's New Task takes the same slot, so it stands in line with the pins under it.
-        let slotX = (session || project ? bounds.width : right) - accessorySlot
+        // A row's own number stands in line with the closed folders' counts.
+        let slotX = (session || project || entry.badge > 0 ? bounds.width : right) - accessorySlot
         accessory.frame = centered(slotX, accessorySlot)
         // A folder's gear stands before its New Task, a little apart, so neither is clicked for the other.
         settings.frame = centered(slotX - accessorySlot - 4, accessorySlot)

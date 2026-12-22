@@ -26,8 +26,8 @@ const list = () => ({
   repositoryBatches: [{ repository: REPO, projectIds: [PROJECT.id], truncatedPullRequests: false, truncatedIssues: false, fetchedAt: "2026-12-02T10:00:00Z" }],
 });
 const { kind: _kind, isPinned: _pinned, projectContexts: _contexts, viewerReviewRequested: _asked, commentCount: _count, assignees: _assignees, viewerInvolvement: _involvement, ...shared } = items[0];
-const detail = () => ({
-  ...shared, workspaceRoot: PROJECT.cwd, body: "The hinge **squeaks**.", mergeable: "MERGEABLE", mergeStateStatus: "CLEAN",
+const detail = ({ number } = {}) => ({
+  ...shared, ...(number === 8 ? { number, title: "Paint the door", author: actor("ann"), url: `https://github.com/${REPO}/pull/8` } : {}), workspaceRoot: PROJECT.cwd, body: "The hinge **squeaks**.", mergeable: "MERGEABLE", mergeStateStatus: "CLEAN",
   changedFiles: 1, mergedAt: null, closedAt: null, maintainerCanModify: true, reviewers: [],
   checks: [{ name: "build", status: "failure", description: null, url: null, startedAt: null, completedAt: null }],
   comments: [{ id: "c", kind: "issue-comment", author: actor("bob"), body: "Needs oil", createdAt: "2026-12-01T11:00:00Z", updatedAt: null, url: null, path: null, reviewState: null }],
@@ -121,6 +121,8 @@ test("the counts go while the list the filters ask for is not there", async () =
   await waitFor(() => answer && counts() === "{}", "no counts for a list not read yet");
   answer();
   await waitFor(() => counts() === '{"everything":0,"authored":0,"assigned":0}', "the closed list's");
+  document.activeElement.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  await waitFor(() => !document.querySelector('[data-slot="menu-popup"]'), "the menu closed");
   page.answerWith("githubInbox.list", list);
   page.push("pullRequests", { kind: "show", involvement: "authored" });
   page.push("pullRequests", { kind: "involve", involvement: "everything" });
@@ -148,11 +150,22 @@ test("an empty list speaks of pull requests alone", async () => {
   await waitFor(() => text().includes("Mend the hinge"), "the list back");
 });
 
-test("a pull request opens with its description, checks and comments", async () => {
+const gaps = () => events("gap").map((event) => event.payload);
+const tabs = () => [...document.querySelectorAll("[role=radio]")];
+const tab = (name) => tabs().find((element) => element.textContent.trim().startsWith(name));
+
+test("a pull request opens on GitHub's own page of it, under its title", async () => {
+  assert.equal(events("list").at(-1).payload.width, document.querySelector(".\\@container\\/list").closest("section").getBoundingClientRect().width);
   [...document.querySelectorAll("button, [role=button], a")].find((element) => element.textContent.includes("Mend the hinge")).click();
   const read = await waitFor(() => page.requests.find((request) => request.method === "pullRequests.detail"), "a detail request");
   assert.deepEqual(read.params, { projectId: PROJECT.id, repository: REPO, number: 7 });
-  await waitFor(() => text().includes("squeaks") && text().includes("Needs oil"), "the description and the comment");
+  await waitFor(() => document.querySelector("[data-github-gap=summary]") && gaps().length > 0, "the gap");
+  assert.equal(gaps().at(-1).tab, "summary");
+  assert.equal(gaps().at(-1).url, `https://github.com/${REPO}/pull/7`);
+  assert.ok([...document.querySelectorAll("h1")].some((title) => title.textContent === "Mend the hinge"));
+  // What GitHub's page says is not said twice, and it has the timeline.
+  assert.ok(!text().includes("squeaks") && !text().includes("Needs oil"));
+  assert.deepEqual(tabs().map((element) => element.textContent.trim().replace(/[^a-z].*$/i, "")), ["Summary", "Changes"]);
 });
 
 test("Send to agent goes to the app, which owns sessions", async () => {
@@ -163,5 +176,31 @@ test("Send to agent goes to the app, which owns sessions", async () => {
   assert.equal(payload.projectId, PROJECT.id);
   assert.equal(payload.url, `https://github.com/${REPO}/pull/7`);
   assert.equal("prompt" in payload, false);
+  assert.equal(events("error").length, 0, JSON.stringify(events("error")));
+});
+
+test("each tab is a gap for GitHub's own page, which the app is told the place of", async () => {
+  tab("Changes").click();
+  await waitFor(() => document.querySelector("[data-github-gap=changes]") && gaps().at(-1).tab === "changes", "the other gap");
+  assert.equal(gaps().at(-1).url, `https://github.com/${REPO}/pull/7`);
+  assert.equal(gaps().at(-1).covered, false);
+  assert.equal(page.requests.some((request) => request.method === "pullRequests.diff"), false, "GitHub's page shows the diff");
+  // A menu of the page opens over GitHub's, and takes the clicks until it closes.
+  const menu = document.createElement("div");
+  menu.dataset.slot = "menu-popup";
+  document.body.append(menu);
+  await waitFor(() => gaps().at(-1).covered === true, "covered by a menu");
+  menu.remove();
+  await waitFor(() => gaps().at(-1).covered === false, "the menu closed");
+  // A link in GitHub's page leads to the other tab; what was done there shows in the title and the buttons.
+  const details = () => page.requests.filter((request) => request.method === "pullRequests.detail").length;
+  const before = details(), reads = page.requests.filter((request) => request.method === "githubInbox.list").length;
+  page.push("pullRequests", { kind: "tab", tab: "summary" });
+  await waitFor(() => gaps().at(-1).tab === "summary", "Summary");
+  assert.deepEqual(gaps().at(-2), {}, "one is left before the other");
+  await waitFor(() => details() > before, "the detail read again");
+  page.push("pullRequests", { kind: "tab", tab: "changes" });
+  await waitFor(() => gaps().at(-1).tab === "changes", "Changes");
+  assert.equal(page.requests.filter((request) => request.method === "githubInbox.list").length, reads, "a tab reads no list");
   assert.equal(events("error").length, 0, JSON.stringify(events("error")));
 });

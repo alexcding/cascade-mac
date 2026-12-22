@@ -622,6 +622,24 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     #expect(cell.accessibilityLabel() == project.title)
 }
 
+/// The Pull Requests row says how many the page lists, and nothing when there are none.
+@MainActor @Test func thePullRequestsRowCountsThem() throws {
+    _ = NSApplication.shared
+    let cell = SidebarCellView(frame: NSRect(x: 0, y: 0, width: 240, height: SidebarMetrics.rowHeight))
+    func shown(_ number: Int) throws -> NSTextField? {
+        let row = try #require(SidebarEntry.make(projects: [], sessions: [], pullRequests: number).first { $0.id == "pull-requests" })
+        cell.configure(row, nested: false)
+        cell.setExpanded(nil)
+        cell.layoutSubtreeIfNeeded()
+        return cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "\(number)" && !$0.isHidden }
+    }
+    let count = try #require(try shown(12))
+    #expect(count.frame.maxX == cell.bounds.width, "in line with the closed folders' counts")
+    #expect(cell.accessibilityLabel()?.hasSuffix(", 12") == true)
+    #expect(try shown(0) == nil)
+    #expect(cell.accessibilityLabel()?.contains("0") == false)
+}
+
 /// A session running an agent offers Fork Session, which names the session and asks nothing.
 @MainActor @Test func onlyAnAgentsSessionOffersForkSession() throws {
     _ = NSApplication.shared

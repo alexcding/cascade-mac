@@ -62,9 +62,23 @@ body {
 .cascade-pull-requests section > .\@container\/list {
   padding: 4px 16px 40px 28px;
 }
-/* The open pull request beside it, its own bar's pills on the search field's line. */
+/* The app's own tabs stand over the top of the list's column (PullRequestsView.swift): 12pt, their 36,
+   and 13 under them. The column is never narrower than they are. */
+.cascade-pull-requests section:has(> .\@container\/list) {
+  min-width: 19rem;
+  padding-top: 61px;
+}
+/* The open pull request beside it starts at the top, its tabs on the line of the app's and the rule under
+   them running from the divider to the window's edge. */
 .cascade-pull-requests section:has(> .\@container\/list) + section {
-  padding-top: 0;
+  padding: 0;
+}
+.cascade-pull-requests .\@container\/topbar > div {
+  padding: 12px 24px 13px;
+}
+/* GitHub's pages show through the open pull request's tabs, from under this one (GitHubGap.tsx). */
+.cascade-pull-requests .app-content-surface:has([data-github-gap]) {
+  background: transparent;
 }
 /* The open pull request's tabs, drawn as the app's own are (PillTabs, SegmentPill in
    macos/Components/Tabs/SegmentedPicker.swift): one grey pill, and a raised thumb that slides to the

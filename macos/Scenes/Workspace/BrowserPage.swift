@@ -122,6 +122,8 @@ final class BrowserWebView: WKWebView {
     @ObservationIgnored var openPopup: ((URL, WKWebViewConfiguration, _ openedLink: Bool) -> WKWebView?)?
     /// Set by the page factory: attaches the shared web-extension controller (ad blocking).
     @ObservationIgnored var configureWebView: (WKWebViewConfiguration) -> Void = { _ in }
+    /// Asked before the page itself goes somewhere, with whether a link was clicked: false keeps it where it is.
+    @ObservationIgnored var mayGo: (URL, _ link: Bool) -> Bool = { _, _ in true }
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored lazy var controls = BrowserControlsViewModel(page: self)
 
@@ -427,6 +429,8 @@ final class BrowserWebView: WKWebView {
         let allowed = safeWebURL(raw) != nil || raw == "about:blank"
             || (subframe && ["about", "data", "blob"].contains(scheme))
         if !allowed { error = String(localized: "This page tried to open an unsupported address.") }
+        if allowed, action.targetFrame?.isMainFrame == true, let target = action.request.url,
+           !mayGo(target, action.navigationType == .linkActivated) { decisionHandler(.cancel); return }
         decisionHandler(allowed ? .allow : .cancel)
     }
     /// A response the page cannot display, or one the server marked as an attachment, is saved.

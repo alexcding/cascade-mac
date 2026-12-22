@@ -343,6 +343,7 @@ private func makeTicketRow(_ ticket: Ticket) -> DashboardTicketRow {
     #expect(model.prs.distinct(model.prs.mine) == 1)
     model.prs.project = "twin"
     #expect(model.prs.waiting == 1 && model.prs.distinct(model.prs.mine) == 1)
+    #expect(PullRequestsFilter.allCases.map(model.prs.listed) == [3, 1, 2], "The sidebar's number is every project's, whichever is chosen here")
     model.prs.project = nil
     let summaries = model.projectSummaries
     #expect(summaries.map(\.id) == ["p", "q", "twin"])

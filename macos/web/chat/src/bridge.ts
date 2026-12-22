@@ -41,16 +41,21 @@
 //   events  ready {}, openLink { url }, copy { text }
 //           startSession { action: "send"|"findings"|"conflicts", projectId, url, title, prompt? }
 //                      Synara's "Send to agent", "Fix findings" and "Resolve conflicts"
+//           gap { tab, url, x, y, width, height, covered } an open pull request's tab, "summary" or
+//                      "changes": the app shows GitHub's page of it there, under this one; `covered`
+//                      while a menu or dialog is open. {} once the tab is left
+//           list { width } how wide the list's column is, which the app's tabs stand over; 0 while an
+//                      open pull request has its place
 //           involvement { involvement } the choice the app's tabs show, when it comes up and on a change
 //           involvementCounts { everything, authored, assigned } how many each tab lists; {} while unread
 //   push    "context"       PullRequestsContext
 //           "pullRequests"  PullRequestsNote: { kind: "look" } someone is looking: read the list again;
 //                      { kind: "synced" } the backend synced: read it, which must start no sync;
 //                      { kind: "show", involvement, projectId? } the list under this filter alone;
-//                      { kind: "involve", involvement } one of the app's tabs, the other filters as they are
+//                      { kind: "involve", involvement } one of the app's tabs, the other filters as they are;
+//                      { kind: "tab", tab } a link in GitHub's page leads to the pull request's other tab
 //   requests  githubInbox.list and pullRequests.<name> (detail, diff, action, comment, editTitle,
-//                      setPinned): Synara's input as params, its result as the reply. The list's
-//                      params also say whether the read is a look (`look`).
+//                      setPinned): Synara's input as params, its result as the reply. The list's params also say whether the read is a look (`look`).
 //
 // RPC methods: Synara's WebSocket method names and contract shapes, plus attachments.save;
 // the list the app serves is FORWARDED in shims/web/nativeApi.ts, documented in SYNARA.md.
@@ -104,7 +109,11 @@ export interface PullRequestsContext {
   projects: ReadonlyArray<{ id: string; name: string; cwd: string }>;
 }
 
+/** The open pull request's tabs, each a page of GitHub's. */
+export type PullRequestTab = "summary" | "changes";
+
 export type PullRequestsNote =
+  | { kind: "tab"; tab: PullRequestTab }
   | { kind: "look" }
   | { kind: "synced" }
   | { kind: "involve"; involvement: "everything" | "authored" | "assigned" }

@@ -225,6 +225,9 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
 - **Child processes get their own process group** (`cli.rs`). The backend runs inside the
   app, so a child left in the app's group can take the app down with it, and a timeout
   kills the whole group rather than leaving a helper holding the output pipe.
+- **What Xcode loads into the app stays with the app.** A build run or previewed from Xcode is launched
+  with `DYLD_` settings, which a child would inherit and dyld end it for (`__preview.dylib`). The app drops
+  them as it launches (`LaunchEnvironment`), so no place that starts a program has to.
 - **Installed agent hooks keep themselves current.** At startup the backend brings up to date the
   hooks a person installed (`integrations::ensure_hooks`); it never installs hooks nobody
   installed, and removing them in Settings takes them out for good. Each hook reports to the app
@@ -400,7 +403,8 @@ The sidebar row after Dashboard (`SidebarDestination.pullRequests`, `Scenes/Pull
 is first shown and kept. It lists the pull requests of the projects with a repository that the person opened,
 is assigned or is asked to review (nobody else's: `pull_requests.rs` leaves them out), and opens one with
 its checks, comments, commits and diff. Pull requests only: no issues. All, Created and Assigned over
-the page are the app's own tabs, the Dashboard's `PillTabs`; the page keeps the choice and counts each.
+the list are the app's own tabs, the Dashboard's `PillTabs`; the page leaves them the room and says how wide the
+list is (its `list` event), keeps the choice and counts each. An open pull request starts at the top beside them.
 
 - **Its requests** go as they are to `POST /api/pull-requests/rpc` (`pull_requests.rs`), which answers in
   Synara's shapes. The list is read from the stored snapshots; one pull request's detail and diff, and
@@ -414,6 +418,20 @@ the page are the app's own tabs, the Dashboard's `PillTabs`; the page keeps the 
   Return would answer; with no session, New Task opens on the pull request.
 - **Voice control changes no pull request.** `VoiceGuard.check` refuses the page's actions, comments and
   renames while an unattended action runs, as it refuses a chat's approvals.
+- **An open pull request's tabs are GitHub's own pages**: Summary its Conversation, Changes its "Files changed",
+  so descriptions with their pictures, comments, checks, reviews and suggestions are all GitHub's, and there is no
+  Timeline tab. Synara's page keeps the list, the title and state over Summary, and the top bar's actions. GitHub
+  lets no page frame it, so each is a `BrowserPage` the model owns (`PullRequestsViewModel.gitHub`), the last two
+  pull requests' kept, under Synara's page and seen through the gap the tab leaves (`PullRequestsSurface`); the page
+  tells where the gap is and when a menu covers it (its `gap` event). They are signed in as the panel's web pages
+  are, not as `gh` is: signed out, they open on GitHub's sign-in and go on. Both are loaded when a pull request is
+  opened; loaded again when it has new commits, by Refresh in the list's menu and by ⌘R in one, the first two never
+  over something being written. Each is kept to the pull request (`GitHubPullPage`): GitHub's header, the title and
+  the tabs are not drawn, by a style of the app's own run apart from the page's scripts; a link to the pull request's
+  other page turns the tab, and any other opens in the browser. An unattended action
+  neither presses nor types there (`VoiceGuard`).
+- Its sidebar row counts what the chosen tab lists, All, Created or Assigned, from the Dashboard's snapshot
+  (`DashboardPullRequestsModel.listed`, `SidebarEntry.badge`); it asks GitHub for nothing of its own.
 - The Dashboard has no pull requests tab: an Overview total opens this page (`PullRequestsFilter`).
 
 ## Chat sessions

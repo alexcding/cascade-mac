@@ -121,6 +121,8 @@ struct SidebarEntry: Equatable {
     var subtitle = ""
     /// A heading that opens and closes what is under it: whether it is open. Nil for every other row.
     var disclosure: Bool?
+    /// A number at the row's trailing edge, not shown at zero: how many pull requests the page lists.
+    var badge = 0
 
     /// Every destination this entry can take the selection to: a row is its own destination.
     var destinations: [SidebarDestination] { destination.map { [$0] } ?? [] }
@@ -151,7 +153,8 @@ struct SidebarEntry: Equatable {
     /// its sessions, which run there and are listed only, then its chats, which open read-only.
     static func make(projects: [Project], sessions: [WorkspaceSession],
                      status: [String: SidebarSessionStatus] = [:], order: SidebarOrder = .init(),
-                     chats: [ChatThreadShell] = [], remote: [SidebarRemoteSection] = []) -> [Self] {
+                     chats: [ChatThreadShell] = [], remote: [SidebarRemoteSection] = [],
+                     pullRequests: Int = 0) -> [Self] {
         let ordered = displayOrder(sessions.filter { !$0.pinned }, dragged: order.sessions)
         let projects = displayOrder(projects, dragged: order.projects)
         func row(_ session: WorkspaceSession, pinned: Bool = false) -> Self {
@@ -186,7 +189,8 @@ struct SidebarEntry: Equatable {
         let projectIDs = Set(projects.map(\.id))
         var result: [Self] = [
             .init(id: "overview", title: String(localized: "Dashboard"), symbol: "dashboard", destination: .overview),
-            .init(id: "pull-requests", title: String(localized: "Pull Requests"), symbol: "pullRequests", destination: .pullRequests),
+            .init(id: "pull-requests", title: String(localized: "Pull Requests"), symbol: "pullRequests",
+                  destination: .pullRequests, badge: pullRequests),
             .init(id: "automation", title: String(localized: "Automation"), symbol: "automation", destination: .automation)
         ]
         // Pinned lists across projects and has an order of its own: a drag inside one project

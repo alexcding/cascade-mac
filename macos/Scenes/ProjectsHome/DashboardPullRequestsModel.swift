@@ -155,6 +155,13 @@ import Observation
     /// everyone else's assigned to them. What the Pull Requests page lists as Assigned.
     var waiting: Int { distinct(reviews + others.filter { $0.pr.assignedToMe == true }) }
 
+    /// How many the Pull Requests page lists under one of its tabs, in every project whichever is
+    /// chosen here. The number on its sidebar row.
+    func listed(_ filter: PullRequestsFilter) -> Int {
+        let assigned = filter == .authored ? [] : reviews + others.filter { $0.pr.assignedToMe == true }
+        return Set(((filter == .assigned ? [] : mine) + assigned).lazy.map(\.url)).count
+    }
+
     /// How many pull requests `rows` stand for in the chosen project, or in every project: one that
     /// two projects of the same repository both show is one, as the Pull Requests page lists it.
     func distinct(_ rows: [DashboardRow]) -> Int {
