@@ -13,7 +13,12 @@ enum ResourceGroup: String, Sendable {
         }
     }
 }
-struct ResourceRoot: Sendable { let pid: Int32; let group: ResourceGroup }
+struct ResourceRoot: Sendable {
+    let pid: Int32
+    let group: ResourceGroup
+    /// What the processes it started count as, when not as itself.
+    var descendants: ResourceGroup?
+}
 struct ProcessResourceCounter: Sendable, Identifiable {
     let pid: Int32
     let startedSeconds: UInt64
@@ -107,7 +112,7 @@ actor NativeProcessResourceSampler {
             if count >= limit { truncated = true }
             for pid in children.prefix(min(limit, Int(count))) where pid > 1 && !seen.contains(pid) {
                 guard queue.count < limit else { truncated = true; break }
-                queue.append((ResourceRoot(pid: pid, group: item.root.group), item.root.pid))
+                queue.append((ResourceRoot(pid: pid, group: item.root.descendants ?? item.root.group), item.root.pid))
             }
         }
         if !truncated, roots.contains(where: { $0.pid == getpid() }) {
@@ -133,10 +138,16 @@ struct NativeResourceUsageService: ResourceUsageService {
         try Task.checkCancellation()
         // Explicit roots precede the app so a child backend/daemon keeps its own
         // category even when also reachable through the app's descendants.
-        let roots = discoveries.compactMap(\.root) + [ResourceRoot(pid: getpid(), group: .app)]
-        var result = try await sampler.sample(roots: roots)
+        var result = try await sampler.sample(roots: Self.roots(discovered: discoveries.compactMap(\.root), app: getpid()))
         result.notes += discoveries.compactMap(\.note)
         return result
+    }
+
+    /// The embedded backend answers with the app's own process: that row is the app's, and the
+    /// programs it starts (`gh`, a chat's agent, a build) are the backend's.
+    static func roots(discovered: [ResourceRoot], app: Int32) -> [ResourceRoot] {
+        discovered.filter { $0.pid != app }
+            + [ResourceRoot(pid: app, group: .app, descendants: discovered.first { $0.pid == app }?.group)]
     }
 
     private func backendRoot() async -> (root: ResourceRoot?, note: String?) {

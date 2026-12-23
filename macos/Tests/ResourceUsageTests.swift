@@ -37,6 +37,23 @@ private func resourceCounter(pid: Int32 = 20, start: UInt64 = 1, cpu: UInt64, ti
     #expect(cpu > 1 && cpu < 150) // A real single-threaded busy child, in Mach units.
 }
 
+@Test(.timeLimit(.minutes(1))) func embeddedBackendIsCountedAsTheAppAndASeparateOneAsItself() async throws {
+    let app = getpid()
+    let embedded = NativeResourceUsageService.roots(discovered: [ResourceRoot(pid: app, group: .backend), ResourceRoot(pid: 20, group: .terminals)], app: app)
+    #expect(embedded.map(\.pid) == [20, app] && embedded.map(\.group) == [.terminals, .app])
+    let separate = NativeResourceUsageService.roots(discovered: [ResourceRoot(pid: 30, group: .backend)], app: app)
+    #expect(separate.map(\.pid) == [30, app] && separate.map(\.group) == [.backend, .app])
+    let child = Process()
+    child.executableURL = URL(fileURLWithPath: "/bin/sleep"); child.arguments = ["30"]
+    try child.run()
+    defer { if child.isRunning { child.terminate(); child.waitUntilExit() } }
+    let own = try await NativeProcessResourceSampler().sample(roots: NativeResourceUsageService.roots(discovered: [ResourceRoot(pid: app, group: .backend)], app: app))
+    #expect(own.processes.filter { $0.pid == app }.map(\.group) == [.app])
+    #expect(own.processes.filter { $0.pid == child.processIdentifier }.map(\.group) == [.backend], "What the embedded backend starts is its own")
+    let apart = try await NativeProcessResourceSampler().sample(roots: NativeResourceUsageService.roots(discovered: [], app: app))
+    #expect(apart.processes.filter { $0.pid == child.processIdentifier }.map(\.group) == [.app])
+}
+
 @Test func nativeResourceReadDoesNotStartMissingDaemon() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("resources-\(UUID().uuidString)")
     let socket = "/tmp/resource-\(UUID().uuidString).sock"
