@@ -804,14 +804,12 @@ enum SidebarPalette {
     /// darker than `text3`; in dark rgb(180, 184, 191). No one system colour is both: secondary label
     /// resolves well dimmer than Finder in dark.
     static let icon = dynamic(0x7a808b, 0xb4b8bf)
-    /// An idle session's dot. A solid dot reads darker than a line icon of the same colour, whose thin
-    /// strokes blend into the sidebar, so in light mode it is a step lighter than `icon`, to look the folder's grey.
+    /// An idle or stopped session's ring: a step lighter than `icon`, so it stays behind the folders.
     static let idle = dynamic(0xb3b7bf, 0x6e6e6e)
     static let success = dynamic(0x16a34a, 0x4ade80)
     static let warn = dynamic(0xd97706, 0xfbbf24)
-    /// A session whose turn finished unseen: emerald in Display P3, one colour in both appearances. An
-    /// sRGB green reads dull on a dot this small, as the wide-gamut one does not.
-    static let done = NSColor(displayP3Red: 0.267, green: 0.727, blue: 0.508, alpha: 1)
+    /// A session whose turn finished unseen: emerald, deeper on a light sidebar, where a small dot would fade.
+    static let done = dynamic(0x1f9d68, 0x44ba82)
     /// A session waiting on a person: a strong yellow, which no one takes for Claude's orange beside
     /// it; a shade deeper on a light sidebar, where full yellow fades into the white.
     static let waiting = dynamic(0xf5c000, 0xffd60a)
@@ -931,19 +929,23 @@ enum SidebarMetrics {
 
 // MARK: - Views
 
-/// A session's status, a small solid dot leading the row, always there: grey while nothing
-/// is happening, in the agent's own colour while it works (Claude's orange, Codex's purple), yellow
-/// while it waits on a person, green when a turn finished that nobody has looked at. Working, the dot
-/// blinks softly, dimming and coming back; it never changes size, and it holds steady when the
-/// system asks for reduced motion. Every other state is steady.
+/// A session's status, a small round sign leading the row, always there, with a shape of its own for
+/// each state so none is told by colour alone: a ring while nothing is happening, a dotted ring once
+/// stopped, an arc going round in the agent's own colour while it works (Claude's orange, Codex's
+/// purple), a yellow ring with a dot at its centre while it waits on a person, and a solid green dot
+/// when a turn finished that nobody has looked at. Only the arc moves, and it holds still when the
+/// system asks for reduced motion.
 @MainActor final class SidebarStatusDot: NSView {
     enum State: Equatable {
-        case idle, done, needsInput
+        case stopped, idle, done, needsInput
         case working(cli: String?)
     }
-    static let size: CGFloat = 7
-    private let dot = CALayer()
-    private(set) var state = State.idle
+    static let size: CGFloat = 9
+    private static let line: CGFloat = 1.5
+    /// The ring, and what is drawn on it: the arc, or the dot at its centre.
+    private let ground = CAShapeLayer()
+    private let sign = CAShapeLayer()
+    private(set) var state: State?
     /// The system's Reduce Motion setting; a test answers it for itself.
     var reducesMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion } {
         didSet { animate() }
@@ -952,44 +954,52 @@ enum SidebarMetrics {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        dot.cornerRadius = Self.size / 2
-        layer?.addSublayer(dot)
+        for shape in [ground, sign] {
+            shape.fillColor = nil; shape.lineWidth = Self.line
+            layer?.addSublayer(shape)
+        }
+        sign.lineCap = .round
         // Reduce Motion turned on or off while a session works takes effect at once.
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(displayOptionsChanged),
                                                           name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func set(_ status: SidebarSessionStatus) {
+    /// `animated`: the same session's state changed, so one sign fades into the next; a cell given
+    /// another row is simply that row's.
+    func set(_ status: SidebarSessionStatus, animated: Bool = false) {
         let next: State = status.needsInput ? .needsInput : status.busy ? .working(cli: status.cli)
-            : status.done ? .done : .idle
-        guard next != state || dot.backgroundColor == nil else { return }
+            : status.done ? .done : status.live ? .idle : .stopped
+        guard next != state else { return }
         state = next
+        if animated, window != nil, !reducesMotion() {
+            let fade = CATransition()
+            fade.duration = 0.25
+            layer?.add(fade, forKey: kCATransition)
+        }
         paint()
         animate()
     }
 
-    private static let blinkKey = "blink"
-    /// Whether the working blink is running.
-    var isBlinking: Bool { dot.animation(forKey: Self.blinkKey) != nil }
+    private static let spinKey = "spin"
+    /// Whether the working arc is going round.
+    var isSpinning: Bool { sign.animation(forKey: Self.spinKey) != nil }
 
-    /// Starts or stops the working blink: only while the dot is in a window and shown, and Reduce
+    /// Starts or stops the working arc: only while the sign is in a window and shown, and Reduce
     /// Motion is off. A layer's animation does not survive the view leaving its
     /// window, so it is started again on the way back in.
     private func animate() {
         guard case .working = state, window != nil, !isHiddenOrHasHiddenAncestor, !reducesMotion() else {
-            dot.removeAnimation(forKey: Self.blinkKey)
+            sign.removeAnimation(forKey: Self.spinKey)
             return
         }
-        guard !isBlinking else { return }
-        let blink = CABasicAnimation(keyPath: "opacity")
-        blink.fromValue = 1
-        blink.toValue = 0.6
-        blink.duration = 1.2
-        blink.autoreverses = true
-        blink.repeatCount = .infinity
-        blink.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        dot.add(blink, forKey: Self.blinkKey)
+        guard !isSpinning else { return }
+        let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+        spin.fromValue = 0
+        spin.toValue = -2 * CGFloat.pi // Clockwise.
+        spin.duration = 1.6
+        spin.repeatCount = .infinity
+        sign.add(spin, forKey: Self.spinKey)
     }
 
     override func viewDidMoveToWindow() {
@@ -1012,7 +1022,8 @@ enum SidebarMetrics {
     /// The state in words. The dot is not an accessibility element; its row reads this after its title.
     var statusLabel: String {
         switch state {
-        case .idle: String(localized: "Idle")
+        case .idle, nil: String(localized: "Idle")
+        case .stopped: String(localized: "Stopped")
         case .done: String(localized: "Done")
         case .needsInput: String(localized: "Needs input")
         case .working: String(localized: "Working")
@@ -1021,11 +1032,10 @@ enum SidebarMetrics {
 
     var color: NSColor {
         switch state {
-        case .idle: SidebarPalette.idle
+        case .idle, .stopped, nil: SidebarPalette.idle
         case .done: SidebarPalette.done
         case .needsInput: SidebarPalette.waiting
-        // An agent with no driver has no colour of its own: a darker grey than idle's, so it still
-        // reads as working when Reduce Motion holds the blink.
+        // An agent with no driver has no colour of its own: a darker grey than idle's.
         case .working(let cli): AgentDrivers.of(cli)?.sidebarTint ?? SidebarPalette.text2
         }
     }
@@ -1033,10 +1043,31 @@ enum SidebarMetrics {
     /// A layer takes a resolved colour, so it is resolved again when the appearance changes.
     private func paint() {
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            dot.backgroundColor = color.cgColor
+        defer { CATransaction.commit() }
+        var tint = CGColor.clear
+        effectiveAppearance.performAsCurrentDrawingAppearance { tint = color.cgColor }
+        let centre = CGPoint(x: Self.size / 2, y: Self.size / 2), radius = (Self.size - Self.line) / 2
+        func circle(_ radius: CGFloat) -> CGPath {
+            CGPath(ellipseIn: CGRect(x: centre.x - radius, y: centre.y - radius, width: radius * 2, height: radius * 2), transform: nil)
         }
-        CATransaction.commit()
+        ground.path = circle(radius)
+        ground.strokeColor = tint; ground.fillColor = nil; ground.lineDashPattern = nil
+        sign.path = nil; sign.strokeColor = nil; sign.fillColor = nil
+        switch state {
+        case .idle, nil: break
+        case .stopped:
+            // Eight dashes to the turn, each as long as the gap after it.
+            ground.lineDashPattern = [NSNumber(value: Double.pi * radius / 8)]
+        case .working:
+            ground.strokeColor = tint.copy(alpha: 0.28)
+            let arc = CGMutablePath()
+            arc.addArc(center: centre, radius: radius, startAngle: .pi / 2, endAngle: 0, clockwise: true)
+            sign.path = arc; sign.strokeColor = tint
+        case .needsInput:
+            sign.path = circle(1.6); sign.fillColor = tint
+        case .done:
+            ground.fillColor = tint
+        }
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -1044,12 +1075,19 @@ enum SidebarMetrics {
         paint()
     }
 
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        needsLayout = true
+    }
+
     override func layout() {
         super.layout()
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        let box = NSRect(x: ((bounds.width - Self.size) / 2 * 2).rounded() / 2, y: ((bounds.height - Self.size) / 2 * 2).rounded() / 2,
-                         width: Self.size, height: Self.size)
-        dot.frame = box
+        for shape in [ground, sign] {
+            shape.contentsScale = window?.backingScaleFactor ?? 2
+            shape.bounds = CGRect(x: 0, y: 0, width: Self.size, height: Self.size)
+            shape.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        }
         CATransaction.commit()
     }
 }
@@ -1221,6 +1259,7 @@ enum SidebarMetrics {
         // The same heading opened or closed turns its chevron; a cell given another row sets it.
         let turned = entry.id == self.entry.id && entry.disclosure != nil && self.entry.disclosure != nil
             && entry.disclosure != self.entry.disclosure
+        let sameRow = entry.id == self.entry.id
         self.entry = entry
         chevron.isHidden = entry.disclosure == nil
         if let open = entry.disclosure { chevron.set(open: open, animated: turned) }
@@ -1241,7 +1280,7 @@ enum SidebarMetrics {
         toolTip = entry.tooltip ?? (entry.detail.isEmpty ? entry.title : entry.detail)
         setAccessibilityIdentifier(entry.id)
         // The dot is shown or hidden once, in `applyState`: hiding it here and showing it again there
-        // would restart a working dot's blink on every refresh.
+        // would restart a working arc on every refresh.
         icon.isHidden = false; accessory.isHidden = true; settings.isHidden = true
         forkMark.isHidden = !entry.forked
         icon.layer?.cornerRadius = 0
@@ -1269,7 +1308,7 @@ enum SidebarMetrics {
             // Its bubble stands where a project's folder does, at a folder's size, and gives way to
             // the dot while the agent works or waits on the person.
             icon.image = SidebarIcons.rowSymbol(entry.symbol)
-            dot.set(status.session)
+            dot.set(status.session, animated: sameRow)
             let named = entry.subtitle.isEmpty ? entry.title : "\(entry.title), \(entry.subtitle)"
             setAccessibilityLabel(status.working || status.needsInput ? "\(named), \(dot.statusLabel)" : named)
         case .nav:
@@ -1283,7 +1322,7 @@ enum SidebarMetrics {
         case .session(let status, let pinned):
             // A session has no icon: its status dot stands where one would be.
             icon.isHidden = true
-            dot.set(status)
+            dot.set(status, animated: sameRow)
             setAccessibilityLabel("\(entry.title), \(dot.statusLabel)")
             alphaValue = status.live || status.busy ? 1 : 0.82
             accessory.image = SidebarIcons.pinSymbol(pinned ? "pinFilled" : "pin")
@@ -1308,7 +1347,7 @@ enum SidebarMetrics {
         guard subtitleShown > 0, subtitleShown >= min(subtitle, subtitleMinimum) else { return (titleShown, 0) }
         return (titleShown, subtitleShown)
     }
-    /// The box a session's status dot is centred in, before its name: about as wide as a row symbol's glyph.
+    /// The box a session's status dot is centred in, before its name.
     static let statusSlot: CGFloat = 15
 
     private var stopped: Bool {

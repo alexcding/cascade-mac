@@ -791,42 +791,44 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
 }
 
 /// A session's dot: waiting on a person outranks working, working outranks a finished turn, and
-/// only working blinks — once the dot is in a window and shown, again after it leaves and comes
+/// only working moves — once the dot is in a window and shown, again after it leaves and comes
 /// back, and never while Reduce Motion is on.
 @MainActor @Test func aSessionDotShowsTheAgentsState() {
     let dot = SidebarStatusDot()
     dot.reducesMotion = { false }
-    let blinking = { dot.isBlinking }
+    let spinning = { dot.isSpinning }
     dot.set(SidebarSessionStatus(live: true, cli: "claude"))
     #expect(dot.state == .idle)
-    #expect(dot.color == SidebarPalette.idle, "an idle session keeps a grey dot")
-    #expect(dot.layer?.sublayers?.contains { !$0.isHidden && $0.backgroundColor != nil } == true, "drawn, not hidden")
+    #expect(dot.color == SidebarPalette.idle, "an idle session keeps a grey ring")
+    #expect(dot.layer?.sublayers?.contains { !$0.isHidden && ($0 as? CAShapeLayer)?.strokeColor != nil } == true, "drawn, not hidden")
+    dot.set(SidebarSessionStatus(cli: "claude"))
+    #expect(dot.state == .stopped && dot.statusLabel == "Stopped", "a stopped session is told from an idle one")
     dot.set(SidebarSessionStatus(live: true, busy: true, cli: "unknown-cli"))
     #expect(dot.color != SidebarPalette.idle, "an agent with no colour of its own still differs from idle")
     dot.set(SidebarSessionStatus(live: true, done: true, cli: "claude"))
     #expect(dot.state == .done)
     dot.set(SidebarSessionStatus(live: true, busy: true, done: true, cli: "codex"))
     #expect(dot.state == .working(cli: "codex"))
-    #expect(!blinking(), "out of a window")
+    #expect(!spinning(), "out of a window")
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 40, height: 40), styleMask: [], backing: .buffered, defer: true)
     window.contentView?.addSubview(dot)
-    #expect(blinking(), "working, in a window")
+    #expect(spinning(), "working, in a window")
     dot.removeFromSuperview()
     window.contentView?.addSubview(dot)
-    #expect(blinking(), "back in a window")
+    #expect(spinning(), "back in a window")
     dot.isHidden = true
-    #expect(!blinking(), "hidden behind the hover pin")
+    #expect(!spinning(), "hidden behind the hover pin")
     dot.isHidden = false
-    #expect(blinking(), "shown again")
+    #expect(spinning(), "shown again")
     var reduced = true
     dot.reducesMotion = { reduced }
-    #expect(!blinking(), "Reduce Motion on")
+    #expect(!spinning(), "Reduce Motion on")
     reduced = false
     NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
-    #expect(blinking(), "Reduce Motion turned off while working")
+    #expect(spinning(), "Reduce Motion turned off while working")
     dot.set(SidebarSessionStatus(live: true, busy: true, needsInput: true, cli: "claude"))
     #expect(dot.state == .needsInput && dot.statusLabel == "Needs input")
-    #expect(!blinking(), "waiting is steady")
+    #expect(!spinning(), "waiting is steady")
 }
 
 /// Every row's icon covers about the same area, however its glyph is shaped, but none is wider than
