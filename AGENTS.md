@@ -424,7 +424,7 @@ list is (its `list` event), keeps the choice and counts each. An open pull reque
   so descriptions with their pictures, comments, checks, reviews and suggestions are all GitHub's, and there is no
   Timeline tab. Synara's page keeps the list, the title and state over Summary, and the top bar's actions. GitHub
   lets no page frame it, so each is a `BrowserPage` the model owns (`PullRequestsViewModel.gitHub`), the last two
-  pull requests' kept, under Synara's page and seen through the gap the tab leaves (`PullRequestsSurface`); the page
+  pull requests' kept (four pages, one with something unsent in it keeping its place among them), under Synara's page and seen through the gap the tab leaves (`PullRequestsSurface`); the page
   tells where the gap is and when a menu covers it (its `gap` event). They share the
   panel's web pages' sign-in, which is not `gh`'s: GitHub's `user_session` cookie says there is one
   (`webSession`), and a page of the pull request's that names no reader says it has ended. Signed out, the tabs are

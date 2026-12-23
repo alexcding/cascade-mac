@@ -82,7 +82,8 @@ struct PullRequestAgentRequest: Equatable, Sendable {
     /// GitHub's page in the tab last opened.
     private(set) var gitHub: BrowserPage?
     /// The pages of the pull requests last opened, the latest last, each as it was left with what is
-    /// being written in it: a process each, so only the last two's.
+    /// being written in it: a process each, so only `keptPages`, the last two's, one with something unsent
+    /// in it keeping its place among them.
     private var kept: [KeptPage] = []
     private struct KeptPage {
         let url: URL
@@ -99,6 +100,7 @@ struct PullRequestAgentRequest: Equatable, Sendable {
     /// Every page kept: those not on screen are laid out behind it, ready.
     var gitHubViews: [WKWebView] { kept.compactMap(\.page.webView) }
     @ObservationIgnored private var preparing: Task<Void, Never>?
+    @ObservationIgnored private var dropping: Task<Void, Never>?
     /// Where the pull requests are. A test, whose model has no page of its own, says elsewhere, and
     /// has GitHub's page prepared all the same.
     @ObservationIgnored var gitHubOrigin = "https://github.com" { didSet { preparesPage = true } }
@@ -365,10 +367,15 @@ struct PullRequestAgentRequest: Equatable, Sendable {
         reloadStale()
     }
 
+    /// One being written in stays stale, and is asked again the next time a page is left.
     private func reloadStale() {
-        for index in kept.indices where kept[index].stale && (gap == nil || kept[index].page !== gitHub) {
-            kept[index].stale = false
-            reload(kept[index].page)
+        func due(_ each: KeptPage) -> Bool { each.stale && (gap == nil || each.page !== gitHub) }
+        for page in kept.filter(due).map(\.page) {
+            Task {
+                guard await !isWriting(page), let index = kept.firstIndex(where: { $0.page === page }), due(kept[index]) else { return }
+                kept[index].stale = false
+                if page.webView != nil { page.reload() }
+            }
         }
     }
 
@@ -380,7 +387,11 @@ struct PullRequestAgentRequest: Equatable, Sendable {
     private func isWriting(_ page: BrowserPage) async -> Bool {
         (try? await page.webView?.evaluateJavaScript(Self.writing, in: nil, contentWorld: .defaultClient) as? Bool) == true
     }
-    private static let writing = "[...document.querySelectorAll('textarea')].some((text) => text.offsetParent !== null && text.value.trim() !== '')"
+    /// A box put away, as a review's is when its panel is closed, counts once its text is not what GitHub filled it with.
+    private static let writing = """
+        [...document.querySelectorAll('textarea')].some((text) => text.value.trim() !== ''
+          && (text.offsetParent !== null || text.value !== text.defaultValue))
+        """
 
     /// A pull request was opened: GitHub's pages of it are loaded, Summary's at once and Changes' behind
     /// it, unless another was opened by then. Not while signed out.
@@ -407,13 +418,14 @@ struct PullRequestAgentRequest: Equatable, Sendable {
             let there = page.webView.map { $0.url.map(GitHubPullPage(pull: url, tab: tab).holds) == true } ?? true
             if page.error == nil, there {
                 kept.append(known)
+                dropOldest()
                 return page
             }
             page.evict()
         }
         let page = make(url, tab)
         kept.append(KeptPage(url: url, tab: tab, page: page))
-        while kept.count > Self.keptPages { kept.removeFirst().page.evict() }
+        dropOldest()
         Task { [weak self] in
             guard let self else { return }
             await checkSignIn()
@@ -425,6 +437,23 @@ struct PullRequestAgentRequest: Equatable, Sendable {
             page.navigate(Self.address(of: url, tab, signedIn: signedIn).absoluteString)
         }
         return page
+    }
+
+    /// Past `keptPages` the oldest go, but for one something is being written in: it stays until that is
+    /// sent or cleared, and the next oldest goes. Never one of the pull request last opened.
+    private func dropOldest() {
+        dropping?.cancel()
+        guard kept.count > Self.keptPages else { return }
+        dropping = Task { [weak self] in
+            for page in self?.kept.map(\.page) ?? [] {
+                guard let self, !Task.isCancelled, kept.count > Self.keptPages else { return }
+                let writing = await isWriting(page)
+                guard !Task.isCancelled, !retired, kept.count > Self.keptPages, let last = kept.last else { return }
+                guard !writing, page !== gitHub, let index = kept.firstIndex(where: { $0.page === page }),
+                      key(kept[index].url) != key(last.url) else { continue }
+                kept.remove(at: index).page.evict()
+            }
+        }
     }
 
     private func make(_ url: URL, _ tab: Tab) -> BrowserPage {

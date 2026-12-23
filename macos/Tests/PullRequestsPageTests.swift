@@ -205,13 +205,62 @@ private func project(_ id: String, repo: String = "o/r") -> Project {
     gap(model, 8)
     #expect(model.gitHub !== page && page.webView != nil, "the last few are kept, with what is written in them")
     gap(model, 9); gap(model, 10); gap(model, 11)
+    await eventually("and no more than that") { page.webView == nil }
     show()
-    #expect(page.webView == nil && gitHub.superview == nil, "and no more than that")
+    #expect(gitHub.superview == nil)
     let last = try #require(model.gitHub)
     model.retire()
     #expect(model.gitHub == nil && model.gap == nil && model.gitHubViews.isEmpty && last.webView == nil)
     gap(model, 9)
     #expect(model.gitHub == nil)
+}
+
+/// Only the pages last opened are kept, but one with a comment begun in it stays, and the next oldest goes
+/// in its place. Sent or cleared, it goes as any other.
+@MainActor @Test(.timeLimit(.minutes(1))) func aPullRequestsPageBeingWrittenInIsNotDroppedToMakeRoom() async throws {
+    let model = PullRequestsViewModel(session: { _ in .distantFuture }, output: { _ in })
+    ready(model)
+    model.shown = true
+    func opened(_ number: Int) async throws -> BrowserPage {
+        gap(model, number)
+        let page = try #require(model.gitHub)
+        await eventually("\(number)'s page made") { page.webView != nil }
+        return page
+    }
+    /// GitHub's page as it stands, with `text` in its comment box, and one put away that GitHub filled.
+    func stands(with text: String, in page: BrowserPage, _ number: Int) async throws {
+        let view = try #require(page.webView)
+        page.mayGo = { _, _ in true }
+        view.stopLoading()
+        view.loadHTMLString("<textarea>\(text)</textarea><textarea hidden>As it was</textarea>", baseURL: URL(string: "https://github.invalid/o/r/pull/\(number)"))
+        for _ in 0..<200 {
+            if try await view.evaluateJavaScript("document.querySelector('textarea')?.value ?? 'none'") as? String == text, !view.isLoading { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+    }
+    let draft = try await opened(7), view = try #require(draft.webView)
+    try await stands(with: "Half a thought", in: draft, 7)
+    let empty = try await opened(8)
+    try await stands(with: "", in: empty, 8)
+    for number in 9...11 { _ = try await opened(number) }
+    await eventually("the oldest with nothing begun in it gone") { empty.webView == nil }
+    #expect(draft.webView === view && model.gitHubViews.count == PullRequestsViewModel.keptPages)
+    #expect(try await view.evaluateJavaScript("document.querySelector('textarea').value") as? String == "Half a thought")
+
+    gap(model, 7)
+    #expect(model.gitHub === draft, "come back to, it is the same page")
+    // Its box put away with what was typed in it.
+    _ = try await view.evaluateJavaScript("{ const box = document.querySelector('textarea'); box.value += ', and more'; box.hidden = true }")
+    let next = try await opened(12)
+    for number in 13...15 { _ = try await opened(number) }
+    await eventually("the next oldest gone") { next.webView == nil }
+    #expect(draft.webView === view, "what is in a box put away is not lost either")
+
+    _ = try await view.evaluateJavaScript("document.querySelector('textarea').value = ''")
+    for number in 16...19 { _ = try await opened(number) }
+    await eventually("nothing in it, it goes in its turn") { draft.webView == nil }
+    #expect(model.gitHubViews.count == PullRequestsViewModel.keptPages)
+    model.retire()
 }
 
 /// The page says where an open pull request's tab is; no number, that none is open.
@@ -431,6 +480,14 @@ private func project(_ id: String, repo: String = "o/r") -> Project {
     try await stands(with: "Half a thought")
     detail("c"); ask("githubInbox.list", ["forceRefresh": true]); try await settle()
     #expect(loads == 0, "something is being written")
+    gap(model, 7)
+    _ = try await view.evaluateJavaScript("document.querySelector('textarea').value = ''")
+    try await settle()
+    #expect(loads == 0 && model.gitHub === page, "nor under someone's eyes once it is sent")
+    gap(model, nil)
+    await eventually("loaded again once it is left with nothing in it") { loads == 1 }
+    gap(model, 7); gap(model, nil); try await settle()
+    #expect(loads == 1, "and only once")
     model.retire()
 }
 
