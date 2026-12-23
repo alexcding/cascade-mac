@@ -1007,6 +1007,10 @@ private enum VoiceRecordingFixture {
         for label in ["Settings", "New Tab", "Run", "Deny", "Pull Requests", "Allowance", "Okayama", "Copy message", "设置"] {
             #expect(!AppControl.needsPerson(label), "\(label)")
         }
+        // A new tab's cards, which are read with what each is for.
+        for tool in WorkspaceTool.allCases {
+            #expect(!AppControl.needsPerson("\(tool.title), \(tool.detail)"), "\(tool)")
+        }
     }
 
     /// The app's own buttons are a person's in every language it ships, not only the ones whose words
@@ -1032,7 +1036,7 @@ private enum VoiceRecordingFixture {
             }
             let named = String(format: try #require(table["Delete “%@”?"]), "payments")
             #expect(AppControl.needsPerson(named, own: own), "\(language): \(named)")
-            for key in ["Settings", "New Tab", "Pull Requests", "Show Code", "Next session"] {
+            for key in ["Settings", "New Tab", "Pull Requests", "Show Code", "Next session"] + WorkspaceTool.allCases.map(\.detail) + ["Open an address"] {
                 #expect(!AppControl.needsPerson(try #require(table[key]), own: own), "\(language): \(key)")
             }
         }

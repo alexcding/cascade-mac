@@ -234,8 +234,8 @@ private struct TrackNewTabButton: View {
     }
 }
 
-/// What a track's "+" and a new tab both offer, as Raycast's dropdown and new tab list them: a symbol
-/// and a name per row, grey under the pointer or the keyboard's highlight.
+/// A row of a track's "+" menu, as Raycast's dropdown draws it: a symbol and a name, grey
+/// under the pointer or the keyboard's highlight.
 struct CompactTabChoiceRow: View {
     let choice: CompactTabNewItem
     var highlighted = false

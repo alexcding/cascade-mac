@@ -208,7 +208,7 @@ struct BrowserPane: View {
                     // address row appearing with the field ready to type in.
                     BrowserStartPage(choices: workspace.newTabChoices { model.setEditingAddress(true) }).id(page.id)
                 } else if page.webView == nil {
-                    ContentUnavailableView(String(localized: "Page suspended"), systemImage: "globe", description: Text(String(localized: "Select this tab to reload it.")))
+                    ContentUnavailableView(String(localized: "Page not loaded"), systemImage: "globe", description: Text(String(localized: "Select this tab to reload it.")))
                 }
             }
         }

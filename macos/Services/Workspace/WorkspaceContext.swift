@@ -45,10 +45,11 @@ enum WorkspaceTool: String, Codable, CaseIterable {
         case .chat: String(localized: "Chat")
         }
     }
-    /// A few words on what it is for, on a new tab's card.
+    /// A few words on what it is for, on a new tab's card. None a word `AppControl.needsPerson` knows,
+    /// or voice tasks and `cascade-control` could not press the card.
     var detail: String {
         switch self {
-        case .changes: String(localized: "Review and commit")
+        case .changes: String(localized: "Review your changes")
         case .simulator: String(localized: "Run and watch the app")
         case .files: String(localized: "Browse the worktree")
         case .terminal: String(localized: "A shell in this worktree")
