@@ -206,7 +206,7 @@ Proposed, not built (each needs the person's go-ahead):
 Plan allowance: a day of voice testing and benchmarks used about a third of a weekly ChatGPT plan
 allowance. A phrase reads
 15–21K tokens, mostly cached; Fast answers spends more allowance; a timer task spends a turn every wake.
-The microphone's card shows the share used.
+The microphone's card shows the tokens used since voice control was switched on, and the rate an hour.
 
 Known gaps:
 

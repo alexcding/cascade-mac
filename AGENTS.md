@@ -666,11 +666,11 @@ phrase's recording goes to GPT-6.3 Astra through the Codex CLI, signed in as the
 - **A right click on the microphone opens its card; a click only switches voice control** (`VoiceCard`): Liquid
   Glass over the sidebar's foot, never wider than the sidebar, that grows out of the button and goes back into it.
   It shows the status and the microphone's level, the last three phrases with what came of each
-  (`VoiceControl.exchanges`; of dictation only that it was), the open tasks with a Stop each, and the share of the
-  ChatGPT plan's allowance used (Codex tells it with every turn, `account/rateLimits/updated`; it counts all Codex use
-  on the account). Another right click, or a click on it or anywhere else, closes it, and still does what it was for;
+  (`VoiceControl.exchanges`; of dictation only that it was, and only while it is the last), the open tasks with a Stop
+  each, and voice control's own tokens since it was switched on with what that comes to an hour (`VoiceControl.Tally`);
+  never the plan's share, which counts all Codex use on the account. Switched off, it says only that. Another right click, or a click on it or anywhere else, closes it, and still does what it was for;
   one on the button or the card is no taking over (`VoiceCardRegion`). What is on the card is
-  never offered to voice or `cascade-control` (`VoiceCard.identifier`). Times, tokens and each `cascade-control`
+  never offered to voice or `cascade-control` (`VoiceCard.identifier`). Times, each phrase's tokens and each `cascade-control`
   request are in the log alone (`cascade-control log`).
 - **While it listens, the sidebar shows each session's key** (⌘1 to ⌘0, as with ⌘ held:
   `CocoaSidebar.keepsSessionShortcuts`, from `VoiceControl.listens`), and each turn tells them (`VoiceTargets.Named.key`),

@@ -102,7 +102,8 @@ private struct VoiceCardOverlay: ViewModifier {
 }
 
 /// What voice control hears and did last, on glass over the microphone: how loud it hears, the last
-/// phrase with what came of it, the two before, what it works on by itself, and the plan's use.
+/// phrase with what came of it, the two before, what it works on by itself, and the tokens it has used.
+/// Switched off, only that it is.
 struct VoiceCard: View {
     let voice: VoiceControl
     nonisolated static let identifier = "voice-card"
@@ -115,39 +116,8 @@ struct VoiceCard: View {
                 Spacer(minLength: 0)
                 if voice.enabled, !failed { VoiceLevelBars(voice: voice) }
             }
-            if let last = voice.exchanges.last {
-                line(last, size: 14, weight: .semibold, lines: 2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 12).padding(.vertical, 10)
-                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .padding(.horizontal, -4)
-            } else {
-                Text("Say what to show or do.").font(.system(size: 12)).foregroundStyle(.secondary)
-            }
-            ForEach(voice.exchanges.dropLast().reversed()) { line($0, size: 12, weight: .medium, lines: 1) }
-            if !voice.tasks.open.isEmpty {
-                Divider()
-                ForEach(voice.tasks.open) { task in
-                    HStack(spacing: 8) {
-                        Text(task.title).font(.system(size: 12, weight: .medium)).lineLimit(2).help(task.title)
-                        Spacer(minLength: 0)
-                        Button("Stop") { voice.stopTask(task.id) }.controlSize(.small)
-                    }
-                }
-            }
-            if let limits = voice.limits {
-                Divider()
-                VStack(spacing: 6) {
-                    HStack {
-                        Text("ChatGPT plan").foregroundStyle(.secondary)
-                        Spacer(minLength: 0)
-                        Text("\(Int(limits.used.rounded()))% used").fontWeight(.semibold)
-                    }
-                    .font(.system(size: 12)).lineLimit(1)
-                    ProgressView(value: min(max(limits.used, 0), 100), total: 100).controlSize(.small)
-                        .tint(Theme.accent).labelsHidden()
-                }
-            }
+            // Switched off, it says only that.
+            if voice.enabled { activity }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -156,6 +126,47 @@ struct VoiceCard: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text("Voice Control"))
         .accessibilityIdentifier(Self.identifier)
+    }
+
+    @ViewBuilder private var activity: some View {
+        if let last = voice.exchanges.last {
+            line(last, size: 14, weight: .semibold, lines: 2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12).padding(.vertical, 10)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.horizontal, -4)
+        } else {
+            Text("Say what to show or do.").font(.system(size: 12)).foregroundStyle(.secondary)
+        }
+        ForEach(voice.exchanges.dropLast().reversed()) { line($0, size: 12, weight: .medium, lines: 1) }
+        if !voice.tasks.open.isEmpty {
+            Divider()
+            ForEach(voice.tasks.open) { task in
+                HStack(spacing: 8) {
+                    Text(task.title).font(.system(size: 12, weight: .medium)).lineLimit(2).help(task.title)
+                    Spacer(minLength: 0)
+                    Button("Stop") { voice.stopTask(task.id) }.controlSize(.small)
+                }
+            }
+        }
+        // Voice control's own, since it was switched on: the plan's share counts every use of Codex.
+        if voice.tally.totalTokens > 0 {
+            Divider()
+            VStack(spacing: 4) {
+                usage(String(localized: "Voice usage"), String(localized: "\(UsageStats.compact(Double(voice.tally.totalTokens))) tokens"))
+                usage(String(localized: "At this rate"), String(localized: "\(UsageStats.compact(voice.tally.perHour())) an hour"))
+            }
+        }
+    }
+
+    private func usage(_ title: String, _ value: String) -> some View {
+        HStack {
+            Text(title).foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+            Text(value).fontWeight(.semibold)
+        }
+        .font(.system(size: 12)).lineLimit(1)
+        .accessibilityElement(children: .combine)
     }
 
     private var failed: Bool { if case .failed = voice.status { true } else { false } }

@@ -355,8 +355,6 @@ pub struct Listening {
     /// Told at once, without waiting for a turn that holds a conversation, so a stop the app gave
     /// up waiting for still ends every conversation.
     stopped: std::sync::atomic::AtomicBool,
-    /// The plan's weekly allowance, as the last turn was told it; null until a turn has been.
-    limits: std::sync::Mutex<Value>,
     /// What sessions and tabs are called to the model.
     short: std::sync::Mutex<Short>,
 }
@@ -485,23 +483,6 @@ impl Listening {
     fn take_late(&self) -> Value {
         std::mem::take(&mut *self.late.lock().unwrap_or_else(|poison| poison.into_inner())).json()
     }
-
-    /// The plan's weekly allowance as the app shows it: `{used, resets, window}` (percent, Unix
-    /// seconds, minutes), from what the last turn was told.
-    fn set_limits(&self, limits: Value) {
-        let primary = &limits["primary"];
-        let Some(used) = primary["usedPercent"].as_f64() else { return };
-        *self.limits.lock().unwrap_or_else(|poison| poison.into_inner()) = json!({
-            "used": used,
-            "resets": primary["resetsAt"].as_i64(),
-            "window": primary["windowDurationMins"].as_i64(),
-            "plan": limits["planType"].as_str(),
-        });
-    }
-
-    fn limits(&self) -> Value {
-        self.limits.lock().unwrap_or_else(|poison| poison.into_inner()).clone()
-    }
 }
 
 /// How long a conversation may sit unused before it is replaced with a fresh one, opened in the
@@ -542,9 +523,6 @@ pub async fn start(State(app): State<AppState>, headers: HeaderMap, Json(request
         let mut live = app.voice.listening.live.lock().await;
         if let Some(current) = live.as_mut().filter(|live| !live.warm) {
             let usage = current.warm_up().await;
-            if let Some(limits) = current.limits.take() {
-                app.voice.listening.set_limits(limits);
-            }
             drop(live);
             app.voice.listening.late(usage);
         }
@@ -674,9 +652,6 @@ pub async fn intent(State(app): State<AppState>, headers: HeaderMap, Json(mut re
             prepare_spare(&app_now, &cli, model.clone(), fast);
         }
         let usage = current.usage.take();
-        if let Some(limits) = current.limits.take() {
-            app_now.voice.listening.set_limits(limits);
-        }
         // A conversation that failed is not trusted with the next phrase, and none is kept once
         // voice control was switched off while this turn held it.
         if result.is_err() || app_now.voice.listening.stopped() {
@@ -721,8 +696,6 @@ pub async fn intent(State(app): State<AppState>, headers: HeaderMap, Json(mut re
     // with the next answer, with any warm-up's.
     answer["usage"] = usage.unwrap_or(Value::Null);
     answer["earlier_usage"] = app.voice.listening.take_late();
-    // One turn behind when answered early: what the turn before was told.
-    answer["limits"] = app.voice.listening.limits();
     Ok(Json(answer))
 }
 
@@ -1079,8 +1052,6 @@ struct Live {
     turns: u32,
     /// The last turn's tokens: `{input, cached, output}`.
     usage: Option<Value>,
-    /// The plan's usage limits as Codex last told them with a turn (`account/rateLimits/updated`).
-    limits: Option<Value>,
     /// Whether it has had a turn, warm-up or phrase, so what it reads every turn is cached.
     warm: bool,
 }
@@ -1130,7 +1101,6 @@ impl Live {
             _folder: folder,
             turns: 0,
             usage: None,
-            limits: None,
             warm: false,
         };
         if live.cli == "codex" {
@@ -1266,10 +1236,6 @@ heard and understood empty.)";
                     // Numbers always, so a field Codex leaves out never fails the app's reading.
                     let count = |key: &str| last[key].as_u64().unwrap_or(0);
                     self.usage = Some(json!({ "input": count("inputTokens"), "cached": count("cachedInputTokens"), "output": count("outputTokens") }));
-                }
-                // Told with every turn: how much of the plan's allowance is used, and when it resets.
-                Some("account/rateLimits/updated") => {
-                    self.limits = Some(line["params"]["rateLimits"].clone());
                 }
                 Some("item/completed") if line["params"]["item"]["type"] == "agentMessage" => {
                     answer = line["params"]["item"]["text"].as_str().unwrap_or_default().to_owned();

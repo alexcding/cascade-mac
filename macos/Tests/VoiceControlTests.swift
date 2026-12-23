@@ -348,13 +348,13 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         #expect(VoiceWire.intent(try JSONDecoder().decode(VoiceWire.Reply.self, from: reply)).commands == [.look, .click("c1 10 20", words: "docs")])
     }
 
-    @Test func thePlansAllowanceIsShownWithWhenItStartsAgain() throws {
-        let reply = try JSONDecoder().decode(VoiceWire.Reply.self, from: Data(#"""
-        {"for_app":true,"actions":[],"understood":"","limits":{"used":35,"resets":1797969991,"window":10080,"plan":"pro"}}
-        """#.utf8))
-        let limits = try #require(VoiceWire.intent(reply).limits)
-        #expect(limits.used == 35 && limits.window == 10080)
-        #expect(limits.resetDate == Date(timeIntervalSince1970: 1797969991))
+    @Test func theUsageEstimateCountsTheFirstTenMinutesAsTen() {
+        var tally = VoiceControl.Tally()
+        tally.tokens = VoiceUsage(input: 18_000, cached: 15_000, output: 2_000)
+        // What is read from the cache is in the input already.
+        #expect(tally.totalTokens == 20_000)
+        #expect(Int(tally.perHour(now: tally.since.addingTimeInterval(5)).rounded()) == 120_000)
+        #expect(Int(tally.perHour(now: tally.since.addingTimeInterval(7200)).rounded()) == 10_000)
     }
 
     @Test func theCardKeepsTheLastThreePhrasesAndWhatCameOfEach() async {
@@ -380,11 +380,16 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         #expect(voice.exchanges.map(\.detail) == ["Went to payments", "the row was gone"])
         #expect(voice.exchanges.map(\.state) == [.done, .failed])
 
-        for heard in ["my secret", "sing"] { listener.say(.heard([heard])) }
-        await settle { voice.exchanges.last?.state == .nothing }
-        #expect(voice.exchanges.count == 3)
-        #expect(voice.exchanges[1].title == "Dictated" && voice.exchanges[1].state == .done)
+        // Dictation shows once however much of it there is, and only until the next phrase.
+        for turn in 1...2 {
+            listener.say(.heard(["my secret"]))
+            await settle { voice.tally.acted == 2 + turn && voice.exchanges.last?.state == .done }
+            #expect(voice.exchanges.map(\.title) == ["“payments”", "“rename it”", "Dictated"])
+        }
         #expect(!voice.exchanges.contains { "\($0)".contains("secret") })
+        listener.say(.heard(["sing"]))
+        await settle { voice.exchanges.last?.state == .nothing }
+        #expect(voice.exchanges.map(\.title) == ["“payments”", "“rename it”", "“sing”"])
     }
 
     /// An answer given early has no words yet: they are filled in when the turn ends.

@@ -117,23 +117,6 @@ struct VoiceIntent: Equatable, Sendable {
     var tasks: [VoiceTaskChange] = []
     /// The phrase broke off mid-request: nothing is done, and the next phrase finishes it.
     var unfinished = false
-    /// The plan's allowance as the last turn was told it.
-    var limits: VoiceLimits?
-}
-
-/// How much of the ChatGPT plan's allowance is used, as Codex tells it with each turn: the share of
-/// its window (a week) and when it starts again. Every use of Codex on the account counts, not only
-/// voice control's.
-struct VoiceLimits: Decodable, Equatable, Sendable {
-    /// Percent of the window's allowance used.
-    let used: Double
-    /// When it starts again, in Unix seconds.
-    var resets: Double?
-    /// The window's length, in minutes.
-    var window: Double?
-    var plan: String?
-
-    var resetDate: Date? { resets.map { Date(timeIntervalSince1970: $0) } }
 }
 
 /// A phrase's tokens, as the CLI reported them: all it read (the cached part included) and wrote.
@@ -221,7 +204,6 @@ enum VoiceWire {
         var more: Bool? = nil
         var tasks: [VoiceTaskChange]? = nil
         var unfinished: Bool? = nil
-        var limits: VoiceLimits? = nil
         let for_app: Bool?
         let actions: [Action]
         let understood: String
@@ -299,6 +281,6 @@ enum VoiceWire {
         return VoiceIntent(forApp: reply.for_app ?? !commands.isEmpty, commands: commands, understood: reply.understood,
                            heard: reply.heard ?? "", usage: reply.usage, more: reply.more ?? false,
                            earlierUsage: reply.earlier_usage, tasks: reply.tasks ?? [],
-                           unfinished: (reply.unfinished ?? false) && commands.isEmpty, limits: reply.limits)
+                           unfinished: (reply.unfinished ?? false) && commands.isEmpty)
     }
 }

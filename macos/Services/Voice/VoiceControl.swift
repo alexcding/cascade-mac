@@ -55,6 +55,8 @@ import Observation
         var heard: String
         var result: String
         var state: State
+        /// Written where the person was typing. Shown only while it is the last: a run of them says nothing.
+        var dictated = false
         /// The words heard; until the model has written them, what it took them to mean.
         var title: String { heard.isEmpty ? (result.isEmpty ? "…" : result) : "“\(heard)”" }
         var detail: String { heard.isEmpty ? "" : result }
@@ -63,9 +65,10 @@ import Observation
     private(set) var exchanges: [Exchange] = []
     @ObservationIgnored private var exchanged = 0
     /// A phrase answered early has no words yet: it is kept without them, for `heardLate` to fill in.
-    private func exchange(_ heard: String, _ result: String, _ state: Exchange.State) {
+    private func exchange(_ heard: String, _ result: String, _ state: Exchange.State, dictated: Bool = false) {
         exchanged += 1
-        exchanges.append(Exchange(id: exchanged, heard: heard, result: result, state: state))
+        exchanges.removeAll(where: \.dictated)
+        exchanges.append(Exchange(id: exchanged, heard: heard, result: result, state: state, dictated: dictated))
         if exchanges.count > 3 { exchanges.removeFirst(exchanges.count - 3) }
     }
     /// How the phrase being done ended; one that failed says why.
@@ -98,15 +101,14 @@ import Observation
         var lastToAction: Double?
         var toActionTotal = 0.0
         var toActionCount = 0
-        /// Tokens an hour at this rate, and over an eight-hour day.
-        var perHour: Double {
-            let hours = max(Date().timeIntervalSince(since) / 3600, 1.0 / 60)
-            return Double(tokens.input + tokens.output) / hours
+        var totalTokens: Int { tokens.input + tokens.output }
+        /// Tokens an hour at this rate. The first ten minutes count as ten, or one phrase just after
+        /// switching on would read as dozens an hour.
+        func perHour(now: Date = Date()) -> Double {
+            Double(totalTokens) / max(now.timeIntervalSince(since) / 3600, 1.0 / 6)
         }
     }
     private(set) var tally = Tally()
-    /// The plan's allowance, as the last turn was told it.
-    private(set) var limits: VoiceLimits?
     /// How loud the microphone is, 0 to 1, while listening: the button's meter.
     private(set) var level: Float = 0
     /// How the last phrase ended, shown at the button for a moment.
@@ -572,7 +574,7 @@ import Observation
                 let dictated = intent.commands.compactMap { if case .dictate(let text) = $0 { text.count } else { nil } }.reduce(0, +)
                 remember(dictated > 0 ? "(dictated \(dictated) characters where the person types)"
                          : "\(Self.brief(heard.first ?? "")) → \(intent.understood.isEmpty ? intent.commands.map(\.logged).joined(separator: ", ") : intent.understood)")
-                exchange(dictated > 0 ? "" : heard.first ?? "", dictated > 0 ? String(localized: "Dictated") : intent.understood, .doing)
+                exchange(dictated > 0 ? "" : heard.first ?? "", dictated > 0 ? String(localized: "Dictated") : intent.understood, .doing, dictated: dictated > 0)
                 miss = nil
                 lastCommand = dictated > 0 ? String(localized: "Dictated") : intent.understood.isEmpty ? heard.first : intent.understood
             }
@@ -660,7 +662,6 @@ import Observation
     /// Tokens of an answer, and those of turns that ended after theirs, added to the tally; what it
     /// cost, for the log.
     private func count(_ intent: VoiceIntent) -> String {
-        if let limits = intent.limits { self.limits = limits }
         for usage in [intent.usage, intent.earlierUsage].compactMap({ $0 }) {
             tally.tokens.input += usage.input; tally.tokens.cached += usage.cached; tally.tokens.output += usage.output
         }
