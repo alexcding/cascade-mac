@@ -1,4 +1,5 @@
 import AppKit
+import WebKit
 
 /// Something on screen a person could click, pick or type into, as the app's own accessibility
 /// tree describes it: what VoiceOver reads. `id` names it until the next look.
@@ -47,6 +48,10 @@ struct UIElement: Equatable, Sendable, Encodable {
     private var found: [String: NSObject] = [:]
     /// The pages in web views, which the accessibility tree does not reach into: ids `w1.3`.
     private let web = WebControl()
+    /// What is inside the terminals on screen: ids `c1.3`.
+    private let terminals = TerminalControl()
+    /// The pictures the model was last sent, which `click` names places in.
+    private var pictures: [VoicePicture] = []
     private static var treeOn = false
 
     /// Asks SwiftUI for its tree, which it builds over the next moments: done when voice control
@@ -149,17 +154,75 @@ struct UIElement: Equatable, Sendable, Encodable {
     /// The window an element of the last look is in.
     func window(of id: String) -> NSWindow? {
         if let page = web.found[id] { return page.view?.window }
+        if let terminal = terminals.found[id] { return terminal.view?.window }
         guard let element = found[id] else { return nil }
         return Self.view(of: element)?.window ?? (element.accessibilityAttributeValue(.window) as? NSWindow)
     }
 
     /// The interactive elements of the app's visible windows, the main one first, at most `limit`.
-    func look(limit: Int = 300) async -> [UIElement] {
+    /// `terminals`: what is inside the terminals too, for what a person asks aloud.
+    func look(limit: Int = 300, terminals inside: Bool = false) async -> [UIElement] {
         let native = lookNative(limit: limit)
+        pictures = []
         // The pages shown in the windows: the chat and its questions, the diff, web pages.
-        let pages = await web.look(in: Self.windows(), limit: max(0, limit - native.count))
-        lastLook = Dictionary((native + pages).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return native + pages
+        async let shown = web.look(in: Self.windows(), limit: max(0, limit - native.count))
+        var elements = native
+        if inside { elements += await terminals.look(in: Self.windows()) } else { terminals.forget() }
+        elements += await shown
+        lastLook = Dictionary(elements.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return elements
+    }
+
+    /// The terminals and chats of the last look, which the model may be sent pictures of.
+    var views: [VoiceTargets.Named] {
+        terminals.views.map { .init(id: $0.id, name: "a terminal") } + web.chats.map { .init(id: $0.id, name: "a chat") }
+    }
+
+    func takePictures() async -> [VoicePicture] {
+        pictures = await VoicePictures.take(terminals.views.map { ($0.id, $0.view) } + web.chats.map { ($0.id, $0.view) })
+        return pictures
+    }
+
+    /// The terminal or chat a place in a picture is in, and where, from 0 to 1 from its left and top.
+    private func place(_ target: String) -> (view: NSView, id: String, x: Double, y: Double)? {
+        let parts = target.split(separator: " ")
+        guard parts.count == 3, let x = Double(parts[1]), let y = Double(parts[2]),
+              let picture = pictures.first(where: { $0.id == parts[0] }), picture.width > 0, picture.height > 0,
+              let view = terminals.views.first(where: { $0.id == picture.id })?.view ?? web.chats.first(where: { $0.id == picture.id })?.view else { return nil }
+        return (view, picture.id, min(1, max(0, x / Double(picture.width))), min(1, max(0, y / Double(picture.height))))
+    }
+
+    /// Clicks a place in a picture, at `words` when they are written near it.
+    func click(_ target: String, words: String) async throws {
+        guard let place = place(target) else { throw Failure.unknown(target) }
+        if place.view is WKWebView { try await web.click(place.id, x: place.x, y: place.y, words: words) }
+        else { try await terminals.click(place.id, x: place.x, y: place.y, words: words) }
+    }
+
+    /// Where a place in a picture is on screen, and its window.
+    func spot(_ target: String) -> (frame: NSRect, window: NSWindow)? {
+        guard let place = place(target), let window = place.view.window else { return nil }
+        let bounds = place.view.bounds
+        let point = NSPoint(x: bounds.minX + place.x * bounds.width, y: place.view.isFlipped ? place.y * bounds.height : bounds.height - place.y * bounds.height)
+        return (window.convertToScreen(place.view.convert(NSRect(x: point.x - 1, y: point.y - 1, width: 2, height: 2), to: nil)), window)
+    }
+
+    /// Whether it acts inside a terminal: a link, a picture or a choice there, or a place in its picture.
+    func inTerminal(_ command: VoiceCommand) -> Bool {
+        switch command {
+        case .press(let id): terminals.found[id] != nil
+        case .click(let target, _): place(target).map { !($0.view is WKWebView) } ?? false
+        default: false
+        }
+    }
+
+    /// Whether it may answer an agent's prompt in the terminal it acts in.
+    func mayAnswer(_ command: VoiceCommand) -> Bool {
+        switch command {
+        case .press(let id): terminals.found[id] != nil && terminals.mayAnswer(id)
+        case .click(let target, _): place(target).map { !($0.view is WKWebView) && terminals.mayAnswer($0.id) } ?? false
+        default: false
+        }
     }
 
     static func windows() -> [NSWindow] {
@@ -271,6 +334,7 @@ struct UIElement: Equatable, Sendable, Encodable {
     /// click selects it.
     func press(_ id: String) async throws {
         if web.found[id] != nil { return try await web.press(id) }
+        if terminals.found[id] != nil { return try await terminals.press(id) }
         guard let element = found[id] else { throw Failure.unknown(id) }
         let role = Self.role(element)
         if role == NSAccessibility.Role.row.rawValue || role == NSAccessibility.Role.cell.rawValue,
@@ -377,6 +441,7 @@ struct UIElement: Equatable, Sendable, Encodable {
     /// Where it is on screen, in AppKit's screen coordinates, for the AI's pointer to go to.
     func frame(of id: String) async -> NSRect? {
         if web.found[id] != nil { return await web.frame(of: id) }
+        if terminals.found[id] != nil { return await terminals.frame(of: id) }
         return found[id].flatMap(Self.frame)
     }
 

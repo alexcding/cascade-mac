@@ -16,20 +16,23 @@ extension AppViewModel: VoiceHosting {
         return (context, model)
     }
 
-    func voiceTargets(phrase: Bool) async -> VoiceTargets { await targets(on: AppControl.voice, phrase: phrase) }
+    func voiceTargets(_ look: VoiceLook) async -> VoiceTargets { await targets(on: AppControl.voice, for: look) }
 
     /// What can be named now, with the elements as `control` sees them.
-    /// `phrase`: for a spoken phrase, the one thing that may be dictated.
-    func targets(on control: AppControl, phrase: Bool = false) async -> VoiceTargets {
+    func targets(on control: AppControl, for look: VoiceLook = .task) async -> VoiceTargets {
         var targets = VoiceTargets()
         let keys = root.sessionShortcuts
         targets.sessions = sidebarSessions.compactMap { id in
             sessions.first { $0.id == id }.map { .init(id: id, name: $0.label, key: keys[id]) }
         }
         targets.commands = ShellCommand.allCases.filter { VoiceWire.offered($0) && canPerform($0) }
-        targets.elements = await control.look()
+        targets.elements = await control.look(terminals: look != .task)
+        if look != .task, VoicePictures.allowed {
+            targets.views = control.views
+            if look == .step(pictures: true) { targets.pictures = await control.takePictures() }
+        }
         // Dictation is a spoken phrase's alone: never offered to a task or a program.
-        let dictation = phrase ? await VoiceDictation.offer() : nil
+        let dictation = look == .phrase ? await VoiceDictation.offer() : nil
         targets.dictation = dictation != nil
         targets.screen = screenSummary(dictation: dictation)
         guard let (context, model) = voiceWorkspace else { return targets }
@@ -85,7 +88,8 @@ extension AppViewModel: VoiceHosting {
         // This copy of the app comes forward first, so what it acts on is its own window, on top,
         // and never another app's (another copy of Cascade's included) drawn over it.
         // The window it acts in: an element's own (Settings' fields are in Settings), else the main one.
-        let window = Self.elementID(command).flatMap { control.window(of: $0) } ?? AppControl.windows().first
+        var window = Self.elementID(command).flatMap { control.window(of: $0) } ?? AppControl.windows().first
+        if case .click(let target, _) = command, let spot = control.spot(target) { window = spot.window }
         if !NSApp.isActive || !(window?.isKeyWindow ?? false) {
             NSApp.activate()
             window?.makeKeyAndOrderFront(nil)
@@ -114,7 +118,10 @@ extension AppViewModel: VoiceHosting {
             try await control.type(text, into: id, submit: submit)
             VoiceDictation.forget()
         case .menu(let id, let item): try await control.choose(item, inMenuOf: id, pointer: FakeCursor.shared)
-        case .say, .dictate: break
+        case .click(let target, let words):
+            try await control.click(target, words: words)
+            VoiceDictation.forget()
+        case .say, .dictate, .look: break
         case .tool(let tool):
             guard let (context, model) = voiceWorkspace else { throw refuse(String(localized: "No session is on screen.")) }
             // Its tab when it has one; else opened as the blank tab's row for it would.
@@ -141,13 +148,23 @@ extension AppViewModel: VoiceHosting {
     func refuseUnseen(_ command: VoiceCommand, on control: AppControl) throws {
         // Dictation is the phrase's first step's: a later one acts on what no one said to be written.
         if case .dictate = command { throw BackendError.operation(String(localized: "Only a phrase's first step is dictated.")) }
+        // A choice in a terminal may let its agent do something, and nobody has seen this one yet.
+        if control.mayAnswer(command) {
+            throw BackendError.operation(String(localized: "An agent waits for a permission answer: only you can give it."))
+        }
+        // The same words in a picture of a chat are its approval's button.
+        if case .click(_, let words) = command, AppControl.needsPerson(words) {
+            throw BackendError.operation(String(localized: "Say “yes” to press “\(words)”."))
+        }
         guard case .press(let id) = command, let element = control.element(id), control.inDialog(id),
               AppControl.needsPerson(element.label) else { return }
         throw BackendError.operation(String(localized: "Say “yes” to press “\(element.label)”."))
     }
 
     func refuseForAPerson(_ command: VoiceCommand, on control: AppControl) throws {
+        if control.inTerminal(command) { throw BackendError.operation(String(localized: "Only you can click in a terminal.")) }
         switch command {
+        case .click, .look: throw BackendError.operation(String(localized: "Only a spoken phrase looks at a terminal or a chat."))
         case .press(let id):
             // The words count on what presses (a row or a tab names a session, a chat, a page).
             if let element = control.element(id),
@@ -193,6 +210,7 @@ extension AppViewModel: VoiceHosting {
         case .press(let id): await control.frame(of: id)
         case .type(_, let id?, _): await control.frame(of: id)
         case .menu(let id, _): await control.frame(of: id)
+        case .click(let target, _): control.spot(target)?.frame
         case .session(let id): sessions.first { $0.id == id }.flatMap { control.frame(labelled: $0.label) }
         case .tab(let id): viewer.active?.tab(id).flatMap { control.frame(labelled: $0.title) }
         case .tool(let tool): control.frame(labelled: tool.title)
@@ -275,6 +293,8 @@ extension AppViewModel: VoiceHosting {
             id.flatMap(name).map { String(localized: "Type “\(text)” into “\($0)”") } ?? String(localized: "Type “\(text)”")
         // The menu itself shows what is chosen.
         case .menu(let id, _): name(id).map { String(localized: "Right-click “\($0)”") } ?? String(localized: "Right-click")
+        case .click(_, let words): words.isEmpty ? String(localized: "Click") : String(localized: "Click “\(words)”")
+        case .look: ""
         case .say(let text): text
         case .dictate(let text): text
         }

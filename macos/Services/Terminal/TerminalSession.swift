@@ -168,7 +168,7 @@ final class TerminalSession: Identifiable {
                 self.presentation?.surfaceChanged()
             }
             self?.platformView = view
-            VoiceTerminals.register(view) { [weak self] in try await self?.writeAgentInput($0) }
+            VoiceTerminals.register(view, text: { [weak self] in await self?.viewportText() }, asking: { [weak self] in self?.agentTurns.mayBeAsking ?? false }) { [weak self] in try await self?.writeAgentInput($0) }
             return view
         }
         surface.onClose = { [weak self] _ in

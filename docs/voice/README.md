@@ -20,7 +20,9 @@ Branch: `i-want-to-use-voice-control-to-reontrol`. **Nothing is committed yet** 
 - **Requires Codex signed in with ChatGPT, offering GPT-6.3 Astra** (the one model there that
   hears audio). No API key. The Claude path in the code is no longer reachable from the UI:
   `VoiceControl.init` always picks Codex and the recording.
-- Pictures of the screen, if ever added, are of Cascade's own window only.
+- **No picture goes with a phrase.** One is taken only when Astra asks to see (`look`), of the terminals
+  and chats on screen alone, never of the window or another app.
+- No faster service tier as a way to be quicker: the pipeline is what is made shorter.
 
 ## Files
 
@@ -37,7 +39,10 @@ Voice control's own (all new):
 | `macos/Services/Voice/VoiceTasks.swift` | Tasks: what they wait on, matching, wakes an hour, timers |
 | `macos/Services/Voice/AppControl.swift` | The accessibility look and press/type; each element's place; a row's right-click menu read and chosen from (`choose`); `needsPerson`, `inDialog`, `isTerminal`; hides secret field values |
 | `macos/Services/Voice/VoiceGuard.swift` | Refuses a chat page's tool approval while voice acts on its own |
-| `macos/Services/Voice/VoiceTerminals.swift` | Each terminal's view with its shell writer: typing into a terminal |
+| `macos/Services/Voice/VoiceTerminals.swift` | Each terminal's view with its shell writer and the text it shows: typing into a terminal |
+| `macos/Services/Voice/TerminalText.swift` | What can be clicked in a terminal's text: links, files, `[Image #1]`, a prompt's choices; words found near a place |
+| `macos/Services/Voice/TerminalControl.swift` | The terminals on screen: their elements (`c1.3`), clicks, and choices picked with keys |
+| `macos/Services/Voice/VoicePictures.swift` | A picture of a terminal or a chat, taken when Astra asks |
 | `macos/Services/Voice/WebControl.swift` | The same inside web views, by a script in the app's own world |
 | `macos/Services/Voice/FakeCursor.swift` | The AI pointer: real pointer warped, or an arrow of its own; captions; `say` |
 | `macos/Services/Voice/UserInputWatch.swift` | Your clicks, keys and scrolls in the app, to take over |
@@ -47,7 +52,7 @@ Voice control's own (all new):
 | `macos/App/Voice/AppViewModel+Control.swift` | `cascade-control`'s side; startup (sweeps old recordings) |
 | `macos/Components/Voice/` | The sidebar button, its card, the Settings section |
 | `macos/Resources/AppControl/cascade-control` | The CLI, installed into `~/.cascade/bin` |
-| `macos/Tests/VoiceControlTests.swift` | All the app's voice tests |
+| `macos/Tests/VoiceControlTests.swift`, `VoiceTerminalTests.swift` | All the app's voice tests; the second clicks in a real Ghostty terminal and a real page |
 | `docs/voice/bench/` | The benchmarks below |
 
 One-line hooks in shared files: `lib.rs` (`mod voice`, the `voice` field with `Voice::new`, `.merge(voice::routes())`),
@@ -73,13 +78,28 @@ changed, restore it with `git checkout macos/Cascade.xcodeproj/project.pbxproj` 
 4. The backend sends one turn to the warm Codex conversation; it answers the app as soon as the
    `actions` array is closed in the stream (`early`), and the rest of the turn finishes behind.
 5. The app does each action with the pointer gliding to it, waiting for your hands to be still,
-   stopping if you take over or an action fails. `more` asks for another step (at most five).
+   stopping if you take over or an action fails. `more` asks for another step (at most five), and so
+   does `look`, whose next step brings the pictures (`localImage`), deleted once it is answered.
 
 Tasks: an answer's `tasks` open/note/close them; `AppViewModel+VoiceTasks` turns agent hooks,
 Activity and Run changes into `VoiceWake`s; matching ones are asked in the backend's second
 conversation (`background`) and acted on unattended (see AGENTS.md for the guards).
 
-## Measured (all through `codex app-server`, GPT-6.3 Astra, fast tier, effort low)
+## Measured (all through `codex app-server`, GPT-6.3 Astra, effort low; fast tier unless said)
+
+Where a phrase's time goes, on the standard tier (`latency-bench.py`, 7–8 turns each, medians, until the
+actions are closed and the app can act, 2026-12-22):
+
+| What | Result |
+| --- | --- |
+| 0.4.5's answer: an object an action, UUID session ids | 3.66 s, 99 tokens written |
+| **An action as a short list, session and tab ids of a letter or two** (now) | **2.71 s, 64 tokens written** |
+| The first word written | about 2.1–2.3 s: the service's own, nothing of ours shortens it |
+| A shorter screen; a third of the instructions; the recording after the screen | no gain (3.70, 4.26, 4.11 against 3.66 s) |
+| Words sent instead of the recording | 3.49 s: hearing costs about 0.2 s |
+
+So what costs time is each token written before the actions close: a new action is a word or two,
+never a new property, and no long id is ever given to the model (`Short` in `intent.rs`).
 
 | What | Result |
 | --- | --- |
@@ -91,7 +111,7 @@ conversation (`background`) and acted on unattended (see AGENTS.md for the guard
 | Actions read early from the stream | ~0.25–0.3 s before the turn ends |
 | Codex hooks | ~0.01 s a turn: not worth touching |
 | A window picture pushed with the phrase | +0.0–0.15 s, within noise (8 alternating runs); ~500–700 tokens |
-| A picture pulled by the model (tool) | +1.5 s or more each; never do this |
+| A picture pulled by the model (tool) | +1.5 s or more each: only when a phrase cannot be done without |
 | Picture size that reads reliably | 0.5 px per window point (768 px for a ~1,500 pt window); JPEG |
 | A picture from an earlier turn | not reliably read (answered #442 for #642): send the current one |
 | Tasks in the prompt | +0.07 s median on an ordinary phrase, within noise |
@@ -107,6 +127,26 @@ needs an API key.
 
 ## Decided, and why
 
+- **What is in a terminal is named, not seen** (`TerminalText`). Its links, files, `[Image #1]`s and the
+  choices of the prompt it shows are elements like any other (`c1.3`), read from its text in the look,
+  so "open that link" or "pick the third" is one quick step. A chat's links, buttons and pictures come
+  from its page the same way. Only what is not among them costs a `look`: a second step, with a JPEG
+  at a pixel a point (1,280 at most) of each terminal and chat on screen. Astra then names a place and
+  the words there, and the app clicks those words where they are nearest to it, since a place read off a
+  picture is a little off. Settings → Voice → Send pictures when asked turns pictures off.
+- **A terminal is clicked as a person clicks it.** A link or picture is ⌘-clicked (⇧⌘ where the program
+  takes the mouse), handed to the view, no event posted. A program that takes the mouse is clicked;
+  a numbered prompt is answered with its keys: the marker is moved an arrow at a time, looked at after
+  each, and Return is pressed only once it was seen to come to the choice. A list the person is writing
+  looks the same, but its marker never moves. No other row is sent a key: an arrow at a shell's prompt
+  brings back an old command.
+- **What was seen is what is clicked.** A choice is picked only of the prompt that was looked at (the same
+  choices under the same lines, `TerminalText.Menu`), since the next one's first is "Yes" too. A place in a
+  picture is clicked only at the words read there; if they are gone, nothing is.
+- **Only a person clicks in a terminal.** Tasks and `cascade-control` are never told what is in one and
+  may not `look` or `click`; a phrase's later step, the one after a `look` included, picks nothing in a
+  terminal whose agent may be asking for a permission (`refuseUnseen`); `look` is dropped by the backend
+  for a woken task.
 - **Astra hears the recording itself.** Apple's speech recogniser failed system-wide for hours,
   needs one recogniser per language, and mixes English and Chinese badly.
 - **One conversation while listening, a spare after 8 turns, replaced after 10 idle minutes.**
@@ -159,10 +199,6 @@ Proposed, not built (each needs the person's go-ahead):
 
 - **Screen text with each phrase**, gathered while speaking: what the mouse is over, the
   selection, the visible lines of the focused terminal, chat, page or file. Costs no wait.
-- **Window pictures pushed with each phrase**: own window only, JPEG, 0.5 px per point clamped
-  512–1,024, the mouse drawn in, overlays left out; plus up to three timestamped frames that
-  changed since the last phrase. First a spike proving the capture includes Metal (Ghostty) and
-  WebKit content. Push measured as free in time; pull is not.
 - **A realtime mode** with an OpenAI API key (gpt-realtime, ~0.5 s), as Skydive does.
 - **Local speech-to-text** (SenseVoice through sherpa-onnx: 30–50 ms a phrase, good English and
   Chinese apart, weak on mixed phrases) plus a text model: not measured end to end.
@@ -174,6 +210,10 @@ The microphone's card shows the share used.
 
 Known gaps:
 
+- Clicking in a terminal and a chat is tested against real views and Astra's answers were checked with
+  `click-bench.py`, but it was not yet tried by voice in front of a running Claude or Codex.
+- A path or address wrapped onto a second row is listed with its first row's part only; clicking it
+  opens the whole, as Ghostty reads it.
 - Not yet tried end to end with a real voice since: early answers, warm-up, AAC, the live speech
   check, replies under the pointer, the real pointer, tasks, `say`, and the review fixes.
 - The prompt-injection guard is in code and unit-tested (`VoiceGuard`, `inDialog`, `isTerminal`,
@@ -225,21 +265,28 @@ xcodebuild test -project macos/Cascade.xcodeproj -scheme Cascade -derivedDataPat
   -only-testing:CascadeTests/VoiceControlTests -only-testing:CascadeTests/VoiceTasksTests \
   -only-testing:CascadeTests/VoiceControlTaskTests -only-testing:CascadeTests/VoiceWireTests \
   -only-testing:CascadeTests/VoiceGateTests -only-testing:CascadeTests/VoiceRecordingTests \
-  -only-testing:CascadeTests/FakeCursorCaptionTests -only-testing:CascadeTests/VoiceMenuTests
+  -only-testing:CascadeTests/FakeCursorCaptionTests -only-testing:CascadeTests/VoiceMenuTests \
+  -only-testing:CascadeTests/VoiceTerminalTests
 ```
 
-Last run: 46 app voice tests (`VoiceMenuTests` too), all 814 backend tests (plus its integration suites) and the 30 PTY
-daemon tests passed. Check the `Executed`/`Test run with N tests` line: a wrong `-only-testing`
+Last run (2026-12-22): all 854 backend tests (plus its integration suites) and 1,006 app tests passed, 3 live
+ones skipped. `testNativeWindowShowsBackendFailure` failed there: with another app in full screen on the main
+display the window it clicks is in a Space behind, so leave full screen before running it. Check the `Executed`/`Test run with N tests` line: a wrong `-only-testing`
 name runs nothing and still says it succeeded.
 
 ## Benchmarks (`docs/voice/bench/`)
 
-Each talks to `codex app-server` directly, signed in as you, and spends plan allowance. Arguments:
+Each talks to `codex app-server` directly, signed in as you, and spends plan allowance. The first four
+run on the standard tier. Arguments:
 a folder of audio clips (`aac32k.m4a` and WAVs of one spoken phrase, made with `say -o` and
 `afconvert`), an empty folder for Codex to run in, and rounds. Run with `python3 -I`.
 
 | Script | Question it answers |
 | --- | --- |
+| `latency-bench.py INTENT.RS RECORDING CWD [rounds] [variants…]` | Where a phrase's time goes; with `OLD=<another intent.rs>`, that version against this one ("older source") |
+| `click-bench.py INTENT.RS PICTURE WIDTHxHEIGHT CWD` | What Astra does with a terminal's elements, when it asks for a picture, and where it clicks in one |
+| `tasks-bench.py INTENT.RS CWD` | What Astra opens, notes and closes for tasks; a phrase cut at a pause |
+| `menu-bench.py INTENT.RS CWD [rounds]` | Prompt cost of the menu line and the right-click menus' section (`0` rounds skips it); what Astra chooses for rename, pin, remove, fork |
 | `audiofmt-bench.py AUDIO CWD [rounds]` | Which audio format is fastest |
 | `idle-bench.py AUDIO CWD` | Does the cache survive idle gaps |
 | `tools-bench.py AUDIO CWD` | Codex's tools on against off; when actions close in the stream |
@@ -248,13 +295,12 @@ a folder of audio clips (`aac32k.m4a` and WAVs of one spoken phrase, made with `
 | `img-bench-small.py`, `img-bench-history.py`, `img-bench-tool.py` | Small windows; timestamped history; pull against push |
 | `push-bench.py AUDIO HISTORY CWD [rounds]` | Push cost, precisely, alternating in one conversation |
 | `pull-trace.py AUDIO PICTURE CWD` | Event-by-event trace of a pulled picture |
-| `tasks-bench.py crates/cascade-backend/src/voice/intent.rs CWD [rounds]` | Prompt cost of tasks (old vs new); what Astra opens and does; `0` rounds skips the timing |
-| `menu-bench.py crates/cascade-backend/src/voice/intent.rs CWD [rounds]` | Prompt cost of the menu line and the right-click menus' section; what Astra chooses for rename, pin, remove, fork |
 | `frames.swift` | Makes the history frames (one with an error banner) |
 | `sensevoice-test.py MODEL CLIPS`, `sensevoice-mic.py [seconds] [MODEL]` | Local SenseVoice through sherpa-onnx |
 
-`tasks-bench.py` reads `INSTRUCTIONS` and `SCHEMA` from `intent.rs` itself, so rerun it after any
-prompt change: it is the check that a change neither slows a phrase nor changes what Astra does.
+Those four read `INSTRUCTIONS` and `SCHEMA` from `intent.rs` itself (`INTENT.RS` is
+`crates/cascade-backend/src/voice/intent.rs`), so rerun them after any prompt change: they are the
+check that a change neither slows a phrase nor changes what Astra does.
 
 ## Reference
 

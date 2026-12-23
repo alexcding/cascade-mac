@@ -4,8 +4,7 @@ import Observation
 /// What voice control asks of the app: what can be done now, the model's reading of a phrase, and
 /// doing what it read.
 @MainActor protocol VoiceHosting: AnyObject {
-    /// `phrase`: for a spoken phrase, which alone may be dictated; false for a woken task.
-    func voiceTargets(phrase: Bool) async -> VoiceTargets
+    func voiceTargets(_ look: VoiceLook) async -> VoiceTargets
     /// Does it; nil when done, or why it could not be. `unattended`: nobody asked for it just then
     /// (a woken task), so what only a person may do is refused. `followUp`: a step after a phrase's
     /// first, on what its own actions opened, so no one has seen it yet: a dialog's button that
@@ -477,11 +476,20 @@ import Observation
         var done: [String] = []
         // Why the last step that acted could not; a later one that could clears it.
         var failed: String?
+        // The model asked to see the terminals and chats; whether anything has been done yet.
+        var pictures = false, acted = false
         let began = Date()
         for step in 1...Self.steps {
             guard run == self.run, !Task.isCancelled, let host else { return }
             let looking = Date()
-            var targets = await host.voiceTargets(phrase: step == 1)
+            var targets = await host.voiceTargets(step == 1 ? .phrase : .step(pictures: pictures))
+            defer { VoicePictures.remove(targets.pictures) }
+            if pictures, targets.pictures.isEmpty {
+                note("No picture could be taken")
+                end(String(localized: "The terminal or chat could not be looked at."))
+                return
+            }
+            pictures = false
             targets.recent = recent
             targets.tasks = named(targets)
             // A phrase that broke off a moment ago is finished by this one.
@@ -544,6 +552,14 @@ import Observation
                         show(VoiceMiss(heard: heard.first ?? "", suggestion: intent.understood))
                     }
                     finish(.nothing)
+                } else if !acted, failed == nil {
+                    // It looked, and there was nothing to do: said, and never shown as done.
+                    note("Nothing done after looking")
+                    if !intent.understood.isEmpty, let last = recent.indices.last { recent[last] = "\(Self.brief(heard.first ?? "")) → \(intent.understood)" }
+                    lastCommand = nil
+                    endExchange(.nothing, intent.understood)
+                    show(VoiceMiss(heard: heard.first ?? "", suggestion: intent.understood))
+                    finish(.nothing)
                 } else {
                     end(failed)
                 }
@@ -565,6 +581,13 @@ import Observation
             failed = nil
             defer { note(String(format: "Acted in %.2f s; %.1f s since the recording was ready", Date().timeIntervalSince(acting), Date().timeIntervalSince(began))) }
             for (index, command) in intent.commands.enumerated() {
+                // Nothing on screen is touched: the next step brings the pictures.
+                if command == .look {
+                    note("Asked to see the terminals and chats on screen")
+                    pictures = true
+                    done.append("looked: the pictures come with this message")
+                    continue
+                }
                 // A moment between actions, for what the one before opens (a tab, a field) to be there.
                 if index > 0 { try? await Task.sleep(for: .milliseconds(150)) }
                 guard run == self.run else { return }
@@ -593,7 +616,7 @@ import Observation
                     break
                 } else {
                     note("Did \(command.logged)")
-                    if done.isEmpty {
+                    if !acted {
                         let seconds = Date().timeIntervalSince(ended)
                         tally.lastToAction = seconds
                         tally.toActionTotal += seconds
@@ -601,15 +624,16 @@ import Observation
                         note(String(format: "Speech to first action: %.1f s", seconds))
                     }
                     done.append(command.logged)
+                    acted = true
                 }
             }
-            guard intent.more else {
+            guard intent.more || pictures else {
                 // What could not be done is said under the pointer, and the button shows no check.
                 end(failed)
                 return
             }
-            // What the actions opened is drawn before the next look.
-            try? await Task.sleep(for: .milliseconds(500))
+            // What the actions opened is drawn before the next look; only asking to see changes nothing.
+            if intent.commands != [.look] { try? await Task.sleep(for: .milliseconds(500)) }
             guard !tookOver(since: began) else {
                 note("Stopped: you took over")
                 endExchange(.nothing)
@@ -727,7 +751,10 @@ import Observation
         var done: [String] = []
         for step in 1...Self.steps {
             guard run == self.run, !Task.isCancelled, stopped.isDisjoint(with: ids) else { return }
-            var targets = await host.voiceTargets(phrase: false)
+            // Nor does a look of its own take from a phrase what it is about to act on.
+            while pending > 0, run == self.run { try? await Task.sleep(for: .milliseconds(200)) }
+            guard run == self.run, stopped.isDisjoint(with: ids) else { return }
+            var targets = await host.voiceTargets(.task)
             targets.tasks = named(targets)
             let started = Date()
             let intent: VoiceIntent

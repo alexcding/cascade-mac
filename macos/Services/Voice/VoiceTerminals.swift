@@ -9,11 +9,18 @@ import AppKit
 
     final class Writer {
         let write: (String) async throws -> Void
-        init(_ write: @escaping (String) async throws -> Void) { self.write = write }
+        /// The rows it shows, one a line.
+        let text: () async -> String?
+        /// Whether its agent is asking for a permission, or may be.
+        let asking: () -> Bool
+        init(text: @escaping () async -> String?, asking: @escaping () -> Bool, write: @escaping (String) async throws -> Void) {
+            self.text = text; self.asking = asking; self.write = write
+        }
     }
 
-    static func register(_ view: NSView, write: @escaping (String) async throws -> Void) {
-        writers.setObject(Writer(write), forKey: view)
+    static func register(_ view: NSView, text: @escaping () async -> String? = { nil }, asking: @escaping () -> Bool = { false },
+                         write: @escaping (String) async throws -> Void) {
+        writers.setObject(Writer(text: text, asking: asking, write: write), forKey: view)
     }
 
     /// The writer of the terminal this view is, or is inside.

@@ -64206,6 +64206,82 @@
         }
       }
     },
+    "Links, pictures and choices in a terminal or chat are clicked by name. For anything else, Astra may ask for a picture of the terminals and chats on screen, sent to OpenAI with all they show. Off, none is sent." : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "টার্মিনাল বা চ্যাটের লিংক, ছবি ও বিকল্প নাম ধরে ক্লিক করা হয়। অন্য কিছুর জন্য Astra স্ক্রিনে থাকা টার্মিনাল ও চ্যাটের ছবি চাইতে পারে, যা তাতে দেখানো সবকিছুসহ OpenAI-তে পাঠানো হয়। বন্ধ থাকলে কোনো ছবি পাঠানো হয় না।"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los enlaces, las imágenes y las opciones de un terminal o chat se pulsan por su nombre. Para lo demás, Astra puede pedir una imagen de los terminales y chats en pantalla, que se envía a OpenAI con todo lo que muestran. Si está desactivado, no se envía ninguna."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les liens, images et choix d’un terminal ou d’un chat sont cliqués par leur nom. Pour le reste, Astra peut demander une image des terminaux et chats à l’écran, envoyée à OpenAI avec tout ce qu’ils affichent. Désactivé, aucune n’est envoyée."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "टर्मिनल या चैट के लिंक, चित्र और विकल्प नाम से क्लिक किए जाते हैं। बाकी किसी चीज़ के लिए Astra स्क्रीन पर दिख रहे टर्मिनल और चैट का चित्र माँग सकता है, जो उनमें दिख रही हर चीज़ के साथ OpenAI को भेजा जाता है। बंद होने पर कोई चित्र नहीं भेजा जाता।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Link, immagini e scelte in un terminale o in una chat vengono cliccati per nome. Per il resto, Astra può chiedere un’immagine dei terminali e delle chat sullo schermo, inviata a OpenAI con tutto ciò che mostrano. Se disattivato, non ne viene inviata nessuna."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ターミナルやチャットのリンク、画像、選択肢は名前でクリックされます。それ以外の場合、Astraが画面上のターミナルとチャットの画像を求めることがあり、表示内容すべてを含めてOpenAIに送信されます。オフにすると送信されません。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "터미널이나 채팅의 링크, 이미지, 선택지는 이름으로 클릭합니다. 그 밖의 경우 Astra가 화면에 있는 터미널과 채팅의 이미지를 요청할 수 있으며, 표시된 모든 내용과 함께 OpenAI로 전송됩니다. 끄면 전송되지 않습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Links, imagens e opções em um terminal ou chat são clicados pelo nome. Para o restante, o Astra pode pedir uma imagem dos terminais e chats na tela, enviada à OpenAI com tudo o que eles mostram. Desativado, nenhuma é enviada."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ссылки, изображения и варианты в терминале или чате нажимаются по названию. Для остального Astra может запросить снимок терминалов и чатов на экране: он отправляется в OpenAI со всем, что на них видно. Если выключено, снимки не отправляются."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Länkar, bilder och val i en terminal eller chatt klickas efter namn. För annat kan Astra be om en bild av terminalerna och chattarna på skärmen, som skickas till OpenAI med allt de visar. Avstängt skickas ingen."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "终端或聊天中的链接、图片和选项可按名称点击。对于其他内容，Astra 可能会请求屏幕上终端和聊天的图片，图片会连同其中显示的所有内容发送给 OpenAI。关闭后不会发送任何图片。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "終端機或聊天中的連結、圖片和選項可依名稱點按。對於其他內容，Astra 可能會要求螢幕上終端機和聊天的圖片，圖片會連同其中顯示的所有內容傳送給 OpenAI。關閉後不會傳送任何圖片。"
+          }
+        }
+      }
+    },
     "List" : {
       "localizations" : {
         "bn" : {
@@ -81772,6 +81848,82 @@
         }
       }
     },
+    "Nothing opens there in the terminal." : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "টার্মিনালের ওই জায়গায় কিছুই খোলে না।"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se abre nada en ese punto del terminal."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rien ne s’ouvre à cet endroit du terminal."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "टर्मिनल में वहाँ कुछ नहीं खुलता।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In quel punto del terminale non si apre nulla."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ターミナルのその場所には開けるものがありません。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "터미널의 그 위치에는 열 수 있는 항목이 없습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nada se abre nesse ponto do terminal."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "В этом месте терминала нечего открыть."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inget öppnas där i terminalen."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "终端中该处没有可打开的内容。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "終端機中該處沒有可開啟的內容。"
+          }
+        }
+      }
+    },
     "Nothing that takes text has the focus." : {
       "localizations" : {
         "bn" : {
@@ -83841,6 +83993,82 @@
         }
       }
     },
+    "Only a spoken phrase looks at a terminal or a chat." : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "শুধু মুখে বলা বাক্যই টার্মিনাল বা চ্যাট দেখতে পারে।"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solo una frase hablada puede ver un terminal o un chat."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seule une phrase prononcée permet de voir un terminal ou un chat."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "केवल बोला गया वाक्य ही टर्मिनल या चैट को देखता है।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solo una frase pronunciata può vedere un terminale o una chat."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ターミナルやチャットを確認できるのは、話したフレーズだけです。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "말한 문장으로만 터미널이나 채팅을 볼 수 있습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Só uma frase falada pode ver um terminal ou um chat."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Смотреть терминал или чат можно только по произнесённой фразе."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bara en talad fras kan titta på en terminal eller chatt."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只有说出的话语才能查看终端或聊天。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只有說出的話語才能檢視終端機或聊天。"
+          }
+        }
+      }
+    },
     "Only if" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -84450,6 +84678,82 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "只有你本人能選擇「%@」。"
+          }
+        }
+      }
+    },
+    "Only you can click in a terminal." : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "টার্মিনালে শুধু আপনিই ক্লিক করতে পারেন।"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solo tú puedes hacer clic en un terminal."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vous seul pouvez cliquer dans un terminal."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "टर्मिनल में केवल आप क्लिक कर सकते हैं।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solo tu puoi fare clic in un terminale."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ターミナル内をクリックできるのはあなただけです。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "터미널에서는 사용자만 클릭할 수 있습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Só você pode clicar em um terminal."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нажимать в терминале можете только вы."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bara du kan klicka i en terminal."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只有你可以在终端中点击。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只有你可以在終端機中點按。"
           }
         }
       }
@@ -110329,6 +110633,82 @@
         }
       }
     },
+    "Send pictures when asked" : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "চাইলে ছবি পাঠান"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enviar imágenes cuando se pidan"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Envoyer des images sur demande"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "माँगने पर चित्र भेजें"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Invia immagini su richiesta"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "求められたときに画像を送信"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "요청 시 이미지 보내기"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enviar imagens quando solicitado"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Отправлять снимки по запросу"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skicka bilder på begäran"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要时发送图片"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要時傳送圖片"
+          }
+        }
+      }
+    },
     "Send the event as JSON to an HTTPS URL (Slack, Teams, your own service)." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -119676,6 +120056,82 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "終端機 / 聊天"
+          }
+        }
+      }
+    },
+    "Terminal and chat" : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "টার্মিনাল ও চ্যাট"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Terminal y chat"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Terminal et chat"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "टर्मिनल और चैट"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Terminale e chat"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ターミナルとチャット"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "터미널 및 채팅"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Terminal e chat"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Терминал и чат"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Terminal och chatt"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "终端和聊天"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "終端機與聊天"
           }
         }
       }
@@ -131512,6 +131968,82 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "終端機未開啟。"
+          }
+        }
+      }
+    },
+    "The terminal or chat could not be looked at." : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "টার্মিনাল বা চ্যাট দেখা যায়নি।"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo ver el terminal ni el chat."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de voir le terminal ou le chat."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "टर्मिनल या चैट को देखा नहीं जा सका।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossibile vedere il terminale o la chat."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ターミナルまたはチャットを確認できませんでした。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "터미널이나 채팅을 볼 수 없었습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não foi possível ver o terminal nem o chat."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось посмотреть терминал или чат."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Det gick inte att titta på terminalen eller chatten."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法查看终端或聊天。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法檢視終端機或聊天。"
           }
         }
       }

@@ -9,6 +9,7 @@ struct VoiceSettingsSection: View {
     @AppStorage(VoiceControl.buttonKey) private var showsButton = true
     @AppStorage(VoiceControl.fastKey) private var fast = true
     @AppStorage(FakeCursor.realPointerKey) private var realPointer = true
+    @AppStorage(VoicePictures.key) private var pictures = true
     @State private var rejection: String?
 
     private let command = ShellCommand.voiceControl
@@ -49,6 +50,13 @@ struct VoiceSettingsSection: View {
             SettingsRow(title: String(localized: "Fast answers"),
                         caption: String(localized: "Asks Astra on Codex's fast tier: about half a second sooner each phrase, and it uses more of your ChatGPT plan's allowance.")) {
                 Toggle("", isOn: $fast).labelsHidden().toggleStyle(.switch)
+            }
+        }
+        Section("Terminal and chat") {
+            SettingsRow(title: String(localized: "Send pictures when asked"),
+                        caption: String(localized: "Links, pictures and choices in a terminal or chat are clicked by name. For anything else, Astra may ask for a picture of the terminals and chats on screen, sent to OpenAI with all they show. Off, none is sent.")) {
+                Toggle("", isOn: $pictures).labelsHidden().toggleStyle(.switch)
+                    .accessibilityIdentifier("settings-voice-pictures")
             }
         }
         Section("Pointer") {

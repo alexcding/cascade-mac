@@ -22,6 +22,10 @@ enum VoiceCommand: Equatable, Sendable {
     /// Writes what was said at the caret of what has the keyboard focus (`VoiceDictation`): a phrase
     /// that is no request, said while the person types. Only a spoken phrase's.
     case dictate(String)
+    /// The model asks to see the terminals and chats on screen: the next step brings their pictures.
+    case look
+    /// Clicks a place in a picture it was sent ("c1 120 64"), at `words` when they are written there.
+    case click(String, words: String)
 
     /// As the logs and the model's account of what was done tell it: what was dictated is the
     /// person's own text (a message, perhaps a secret said aloud), so only its length is told.
@@ -77,6 +81,20 @@ struct VoiceTargets: Equatable, Sendable {
     var tasks: [Named] = []
     /// What has the keyboard focus takes dictation (`VoiceDictation.target`).
     var dictation = false
+    /// The terminals and chats on screen, which the model may ask to see.
+    var views: [Named] = []
+    /// Their pictures, once it has.
+    var pictures: [VoicePicture] = []
+}
+
+/// Why the app is looked at.
+enum VoiceLook: Equatable, Sendable {
+    /// A phrase was said: it alone may be dictated.
+    case phrase
+    /// A later step of it. `pictures`: the model asked to see the terminals and chats.
+    case step(pictures: Bool)
+    /// A task woke on its own: what is inside a terminal is left out, as only a person clicks there.
+    case task
 }
 
 /// What the model made of a phrase.
@@ -169,6 +187,9 @@ enum VoiceWire {
         var continues: String? = nil
         /// What has the keyboard focus takes dictation: the backend keeps a `dictate` only then.
         var dictation = false
+        var views: [VoiceTargets.Named] = []
+        var pictures: [Picture] = []
+        struct Picture: Encodable { let id: String, path: String, width: Int, height: Int }
     }
     /// `POST /api/voice/start`'s body.
     struct Start: Encodable {
@@ -225,7 +246,8 @@ enum VoiceWire {
                 commands: targets.commands.map { .init(id: $0.rawValue, name: $0.title.replacingOccurrences(of: "…", with: "")) },
                 elements: targets.elements.map { .init(id: $0.id, name: describe($0)) }, menus: menus(targets.elements),
                 recent: targets.recent,
-                screen: targets.screen, tasks: targets.tasks, continues: targets.continues, dictation: targets.dictation)
+                screen: targets.screen, tasks: targets.tasks, continues: targets.continues, dictation: targets.dictation,
+                views: targets.views, pictures: targets.pictures.map { .init(id: $0.id, path: $0.file.path, width: $0.width, height: $0.height) })
     }
 
     /// `button — Settings`, `text field — Address = github.com`, `row — payments (selected) [Settings]`.
@@ -269,6 +291,8 @@ enum VoiceWire {
             case "menu": action.target.isEmpty ? nil : .menu(action.target, item: action.text ?? "")
             case "say": (action.text ?? "").trimmingCharacters(in: .whitespaces).isEmpty ? nil : .say(action.text ?? "")
             case "dictate": (action.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : .dictate(action.text ?? "")
+            case "look": .look
+            case "click": action.target.isEmpty ? nil : .click(action.target, words: action.text ?? "")
             default: nil
             }
         }

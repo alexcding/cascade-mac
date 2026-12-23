@@ -155,7 +155,15 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
     var audios: [URL?] = []
     var answer: ([String]) throws -> VoiceIntent = { _ in VoiceIntent(forApp: false, commands: [], understood: "") }
     var opening: Error?
-    func voiceTargets(phrase: Bool) async -> VoiceTargets { targets }
+    var looks: [VoiceLook] = []
+    /// Pictures there are to send, once asked for.
+    var pictures: [VoicePicture] = []
+    func voiceTargets(_ look: VoiceLook) async -> VoiceTargets {
+        looks.append(look)
+        var targets = targets
+        if look == .step(pictures: true) { targets.pictures = pictures }
+        return targets
+    }
     var unattended: [Bool] = []
     var refuse: (VoiceCommand) -> String? = { _ in nil }
     var followUps: [Bool] = []
@@ -275,6 +283,69 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         listener.say(.heard(["next tab"]))
         await settle { host.asked.count == 3 }
         #expect(host.continued.last == .some(nil))
+    }
+
+    @Test func aPictureIsSentOnlyWhenTheModelAsksForOne() async throws {
+        let listener = ScriptedListener(), host = Host()
+        let voice = VoiceControl(listener: listener, defaults: defaults())
+        voice.host = host
+        voice.setEnabled(true)
+        await settle { voice.status == .listening }
+        // Most phrases never ask: one step, no picture.
+        host.answer = { _ in VoiceIntent(forApp: true, commands: [.press("c1.1")], understood: "Opened the link") }
+        listener.say(.heard(["open that link"]))
+        await settle { host.performed.count == 1 && voice.status == .listening }
+        #expect(host.looks == [.phrase])
+
+        // Asked for: the next step brings it, and what it was sent is gone once answered.
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).jpg")
+        try Data([1]).write(to: file)
+        host.pictures = [VoicePicture(id: "c1", file: file, width: 640, height: 400)]
+        host.looks = []
+        host.answer = { _ in
+            host.looks.count == 1 ? VoiceIntent(forApp: true, commands: [.look], understood: "Looking", more: true)
+                : VoiceIntent(forApp: true, commands: [.click("c1 10 20", words: "docs")], understood: "Clicked docs")
+        }
+        listener.say(.heard(["click the red error"]))
+        await settle { host.performed.count == 2 && voice.status == .listening }
+        #expect(host.looks == [.phrase, .step(pictures: true)])
+        // Asking to see is no action: nothing was performed for it. The click is a later step's all the same,
+        // as what is on screen may have changed while the picture was read.
+        #expect(host.performed == [.press("c1.1"), .click("c1 10 20", words: "docs")])
+        #expect(host.followUps == [false, true])
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+
+        // It looked and there was no such thing: said, and never shown as done.
+        try Data([1]).write(to: file)
+        host.looks = []
+        #expect(voice.miss == nil)
+        host.answer = { _ in
+            host.looks.count == 1 ? VoiceIntent(forApp: true, commands: [.look], understood: "Looking", more: true)
+                : VoiceIntent(forApp: true, commands: [], understood: "There is no red error")
+        }
+        listener.say(.heard(["click the red error"]))
+        await settle { voice.miss != nil && voice.status == .listening }
+        #expect(voice.miss == VoiceMiss(heard: "click the red error", suggestion: "There is no red error"))
+        #expect(voice.exchanges.last?.state == .nothing && voice.exchanges.last?.result == "There is no red error")
+        #expect(host.performed.count == 2)
+
+        // None could be taken: said, and nothing is guessed at.
+        (host.pictures, host.looks) = ([], [])
+        listener.say(.heard(["click the red error"]))
+        await settle { host.looks.count == 2 && voice.status == .listening }
+        #expect(host.performed.count == 2)
+    }
+
+    @Test func viewsAndPicturesGoOverTheWireAndLookAndClickComeBack() throws {
+        var targets = VoiceTargets(sessions: [], tools: [])
+        targets.views = [.init(id: "c1", name: "a terminal")]
+        targets.pictures = [VoicePicture(id: "c1", file: URL(fileURLWithPath: "/tmp/a.jpg"), width: 640, height: 400)]
+        let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(VoiceWire.request(cli: .codex, heard: ["x"], targets: targets))) as! [String: Any]
+        #expect((json["views"] as? [[String: Any]])?.first?["id"] as? String == "c1")
+        let picture = try #require((json["pictures"] as? [[String: Any]])?.first)
+        #expect(picture["path"] as? String == "/tmp/a.jpg" && picture["width"] as? Int == 640 && picture["height"] as? Int == 400)
+        let reply = Data(#"{"for_app":true,"more":true,"actions":[{"action":"look","target":"","text":"","submit":false},{"action":"click","target":"c1 10 20","text":"docs","submit":false},{"action":"click","target":"","text":"","submit":false}],"understood":""}"#.utf8)
+        #expect(VoiceWire.intent(try JSONDecoder().decode(VoiceWire.Reply.self, from: reply)).commands == [.look, .click("c1 10 20", words: "docs")])
     }
 
     @Test func thePlansAllowanceIsShownWithWhenItStartsAgain() throws {

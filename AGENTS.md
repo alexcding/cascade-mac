@@ -569,6 +569,14 @@ phrase's recording goes to GPT-6.3 Astra through the Codex CLI, signed in as the
   the open menu's own loop, where no Swift task runs); rows that share a menu are one line of the turn.
   Anything on screen may be right-clicked: with no item ("open the menu of …") the menu is left open for
   the person, and closes when they speak, so the phrase can be read.
+- **What a terminal or a chat shows can be clicked** (`TerminalText`, `TerminalControl`). The links, files,
+  `[Image #1]` pictures and prompt choices in the terminals on screen are elements of the turn (`c1.3`), read from
+  their text; a chat's come from its page, pictures included. A link is ⌘-clicked through the terminal's own mouse
+  handling, and a choice picked with the prompt's keys, its marker looked at after each and Return pressed only once
+  it was seen to come there, and only while the prompt is the one that was looked at. **No picture goes with a phrase**: only when what is asked for is not listed does the model answer
+  `look`, and the next step brings a JPEG of each terminal and chat on screen (`VoicePictures`, never the window;
+  Settings → Voice → Send pictures when asked), in which it names a place and the words there (`click`). Only a spoken
+  phrase does any of it: a task and `cascade-control` are not told what is in a terminal.
 - **A step no one has seen does not confirm** (`AppViewModel.refuseUnseen`): in a step after a phrase's first, a
   dialog's button that removes, deletes, merges or pushes is not pressed; the pointer says "Say “yes” …", and the
   person's next phrase presses it. A voice running past 12 seconds is dictation or a call and is dropped to the next
@@ -613,6 +621,9 @@ phrase's recording goes to GPT-6.3 Astra through the Codex CLI, signed in as the
     about a quarter of a second before the turn ends, which finishes in the background (the next phrase
     waits for it). A phrase with no actions is answered whole, to say what to say instead. Its tokens, and a
     warm-up's, come with the next answer (`earlier_usage`).
+  - An answer's actions are short lists (`["session","sb"]`) and sessions and tabs go by short names (`Short`), never
+    their UUIDs: each token written before the actions close is waited for, and this took 0.9 s of 3.7 off a phrase on
+    the standard tier (`docs/voice/bench/latency-bench.py`). A new action adds a word, never a property.
   - Codex's own tools are off (`codex_tools_off`): the model only answers, and each turn reads 2,000 tokens fewer.
   - The speech check runs while the phrase is said (`LiveSpeech`), so at its end only the last window is left.
 - **`cascade-control` works the app from a program or an agent** (`Resources/AppControl/cascade-control`,

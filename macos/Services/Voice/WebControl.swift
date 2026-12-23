@@ -13,12 +13,16 @@ import WebKit
     }
     /// What the last look found in pages, by id.
     private(set) var found: [String: Found] = [:]
+    /// The chats among the pages looked at, by the id their elements begin with ("w2").
+    private(set) var chats: [(id: String, view: WKWebView)] = []
 
     /// The interactive elements of every web view on screen, at most `limit` across them.
     func look(in windows: [NSWindow], limit: Int) async -> [UIElement] {
         found = [:]
+        let views = Self.webViews(in: windows)
+        chats = views.enumerated().filter { $0.element.url == ChatPageAssets.pageURL }.map { ("w\($0.offset + 1)", $0.element) }
         var elements: [UIElement] = []
-        for (number, view) in Self.webViews(in: windows).enumerated() where elements.count < limit {
+        for (number, view) in views.enumerated() where elements.count < limit {
             guard let json = try? await view.evaluateJavaScript(Self.collect(limit: limit - elements.count), in: nil, contentWorld: .defaultClient) as? String,
                   let items = try? JSONDecoder().decode([Item].self, from: Data(json.utf8)) else { continue }
             let window = view.window.flatMap { $0.title == Self.appName ? nil : $0.title }
@@ -44,6 +48,15 @@ import WebKit
         try VoiceGuard.check(view)
         let done = try? await view.evaluateJavaScript(Self.press(target.mark), in: nil, contentWorld: .defaultClient) as? Bool
         guard done == true else { throw AppControl.Failure.unknown(id) }
+    }
+
+    /// Clicks a place in a chat, `x` and `y` from 0 to 1 from its left and top: what is there, or what
+    /// holds `words` nearest to it.
+    func click(_ id: String, x: Double, y: Double, words: String) async throws {
+        guard let view = chats.first(where: { $0.id == id })?.view else { throw AppControl.Failure.unknown(id) }
+        try VoiceGuard.check(view)
+        let done = try? await view.evaluateJavaScript(Self.click(x: x, y: y, words: words), in: nil, contentWorld: .defaultClient) as? Bool
+        guard done == true else { throw AppControl.Failure.unknown(words.isEmpty ? id : words) }
     }
 
     /// Types into it as if typed, replacing what it held; `submit` presses Return.
@@ -115,18 +128,25 @@ import WebKit
             '[contenteditable=""],[contenteditable=true],[onclick]';
           const out = [];
           let n = 0;
-          for (const el of document.querySelectorAll(selector)) {
+          // A chat's pictures too: pressing one opens it. One in a button is the button's.
+          const chat = location.href === \(quoted(ChatPageAssets.pageURL.absoluteString));
+          for (const el of document.querySelectorAll(selector + (chat ? ',img' : ''))) {
+            const picture = el.tagName === 'IMG';
+            if (picture && el.closest(selector)) continue;
             const r = el.getBoundingClientRect();
             if (r.width < 2 || r.height < 2 || r.bottom < 0 || r.right < 0 || r.top > innerHeight || r.left > innerWidth) continue;
             const style = getComputedStyle(el);
             if (style.visibility === 'hidden' || style.display === 'none' || el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
             const tag = el.tagName.toLowerCase();
+            // An icon is not a picture.
+            if (picture && (r.width < 40 || r.height < 40)) continue;
             const typable = tag === 'textarea' || el.isContentEditable || (tag === 'input' && !['checkbox', 'radio', 'button', 'submit'].includes(el.type));
-            let role = el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'select' ? 'pop-up' : typable ? (tag === 'input' ? 'text field' : 'text area')
+            let role = el.getAttribute('role') || (tag === 'a' ? 'link' : picture ? 'picture' : tag === 'select' ? 'pop-up' : typable ? (tag === 'input' ? 'text field' : 'text area')
               : tag === 'input' ? el.type : 'button');
             if (typable && role === 'textbox') role = 'text area';
             const text = s => (s || '').replace(/\\s+/g, ' ').trim();
             let label = text(el.getAttribute('aria-label')) || (typable ? '' : text(el.innerText)) || text(el.title) || text(el.placeholder || el.getAttribute('aria-placeholder') || el.dataset.placeholder);
+            if (picture) label = text(el.alt) || 'picture';
             if (!label && typable) label = 'text box';
             if (!label) continue;
             const id = String(++n);
@@ -169,15 +189,56 @@ import WebKit
           if (!el) return false;
           el.scrollIntoView({ block: 'nearest' });
           const r = el.getBoundingClientRect();
-          const at = { bubbles: true, cancelable: true, composed: true, view: window, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, button: 0 };
+          \(clicked(x: "r.left + r.width / 2", y: "r.top + r.height / 2"))
+          return true;
+        })()
+        """
+    }
+
+    /// Clicks what is at a place of the page: the control there when it holds the words named, or the one
+    /// nearest to it that does, since a place read off a picture is a little off. Never the place alone,
+    /// since the page may have changed since the picture: with no words, only what shows none there.
+    static func click(x: Double, y: Double, words: String) -> String {
+        """
+        (() => {
+          const x = \(x) * innerWidth, y = \(y) * innerHeight;
+          const plain = s => (s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+          const words = plain(\(quoted(words)));
+          const holds = el => plain(el.innerText || el.getAttribute('aria-label') || el.alt).includes(words);
+          const control = 'button,a[href],input,textarea,select,summary,img,[role=button],[role=option],[role=radio],[role=checkbox],' +
+            '[role=tab],[role=menuitem],[role=link],[role=switch],[onclick]';
+          const there = document.elementFromPoint(x, y);
+          let el = there?.closest(control);
+          if (!words) {
+            if (!el || plain(el.innerText)) return false;
+          } else if (!el || !holds(el)) {
+            // What is there and is no control may still answer a click.
+            el = there && there !== document.body && there !== document.documentElement && holds(there) ? there : null;
+            let best = Infinity;
+            for (const one of document.querySelectorAll(control)) {
+              const r = one.getBoundingClientRect();
+              if (r.width < 2 || r.height < 2 || r.bottom < 0 || r.top > innerHeight || !holds(one)) continue;
+              const far = Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom));
+              if (far < best) { best = far; el = one; }
+            }
+          }
+          if (!el) return false;
+          \(clicked(x: "x", y: "y"))
+          return true;
+        })()
+        """
+    }
+
+    /// Down, up and click on `el`.
+    private static func clicked(x: String, y: String) -> String {
+        """
+          const at = { bubbles: true, cancelable: true, composed: true, view: window, clientX: \(x), clientY: \(y), button: 0 };
           el.dispatchEvent(new PointerEvent('pointerdown', { ...at, pointerType: 'mouse', isPrimary: true }));
           el.dispatchEvent(new MouseEvent('mousedown', at));
           el.focus?.();
           el.dispatchEvent(new PointerEvent('pointerup', { ...at, pointerType: 'mouse', isPrimary: true }));
           el.dispatchEvent(new MouseEvent('mouseup', at));
           el.click();
-          return true;
-        })()
         """
     }
 
