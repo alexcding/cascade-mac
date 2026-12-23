@@ -194,12 +194,14 @@ struct CompactTabBar<Leading: View, Pill: View, Trailing: View, Suggestions: Vie
 struct CompactTabNewItem: Identifiable {
     let id: String
     let title: String
+    /// A few words on what it is for, shown on a new tab's card and not in the menu.
+    var detail = ""
     let symbol: String
     let action: () -> Void
 }
 
 /// A track's "+": a circle as tall as a tab at its end, grey under the pointer and while its list is open. It
-/// opens Raycast Agents' dropdown (`DropdownMenu`): the list a new tab shows, hung under the "+" and
+/// opens Raycast Agents' dropdown (`DropdownMenu`): what a new tab offers, hung under the "+" and
 /// lined up with its trailing edge, 204 points wide; with nothing listed it is New Tab itself.
 private struct TrackNewTabButton: View {
     let title: String
@@ -237,21 +239,18 @@ private struct TrackNewTabButton: View {
 struct CompactTabChoiceRow: View {
     let choice: CompactTabNewItem
     var highlighted = false
-    /// The "+" menu's rows: larger, in the label colour, on glass. The new tab's list is Raycast's
-    /// quieter chooser.
-    var menu = false
     @State private var hovering = false
 
     var body: some View {
-        let lit = hovering || highlighted, shape = RoundedRectangle(cornerRadius: menu ? 12 : 6, style: .continuous)
+        let lit = hovering || highlighted, shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         Button(action: choice.action) {
-            HStack(spacing: menu ? 12 : 8) {
-                Image(systemName: choice.symbol).font(.system(size: menu ? 15 : 13, weight: menu ? .medium : .regular)).frame(width: menu ? 20 : 16)
-                Text(choice.title).font(.system(size: menu ? 14 : 13)).lineLimit(1).truncationMode(.tail)
+            HStack(spacing: 12) {
+                Image(systemName: choice.symbol).font(.system(size: 15, weight: .medium)).frame(width: 20)
+                Text(choice.title).font(.system(size: 14)).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 0)
             }
-            .foregroundStyle(menu || lit ? Color.primary : Theme.textSecondary)
-            .padding(.horizontal, menu ? 12 : 8).frame(minHeight: menu ? 36 : 32)
+            .foregroundStyle(Color.primary)
+            .padding(.horizontal, 12).frame(minHeight: 36)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(lit ? Theme.surfaceHover : .clear, in: shape)
             .contentShape(shape)
@@ -346,7 +345,7 @@ private struct CompactTabChoiceMenu: View {
             ForEach(Array(choices.enumerated()), id: \.element.id) { index, choice in
                 CompactTabChoiceRow(choice: CompactTabNewItem(id: choice.id, title: choice.title, symbol: choice.symbol) {
                     close(); choice.action()
-                }, highlighted: highlighted == index, menu: true)
+                }, highlighted: highlighted == index)
             }
         }
         .padding(8)

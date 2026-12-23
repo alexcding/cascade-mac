@@ -409,19 +409,19 @@ extension WorkspaceServing {
         // offered every time: each pick opens another tab of it, as a web page gets another.
         let open = Set(context.tools)
         func reselect(_ tool: WorkspaceToolTab) -> StartPageTool {
-            .init(id: tool.tool.rawValue, title: tool.tool.title, symbol: tool.tool.symbol) { [weak self] in self?.selectTab(.tool(tool)) }
+            .init(id: tool.tool.rawValue, title: tool.tool.title, detail: tool.tool.detail, symbol: tool.tool.symbol) { [weak self] in self?.selectTab(.tool(tool)) }
         }
         var tools: [StartPageTool] = []
-        tools.append(.init(id: "files", title: String(localized: "Files"), symbol: "folder") { [weak context] in
+        tools.append(.init(id: "files", title: String(localized: "Files"), detail: WorkspaceTool.files.detail, symbol: "folder") { [weak context] in
             context?.openTool(.files, replacingBlank: true, another: true)
         })
         // Offered every time too: each pick opens another shell in the worktree.
-        tools.append(.init(id: "terminal", title: WorkspaceTool.terminal.title, symbol: WorkspaceTool.terminal.symbol) { [weak context] in
+        tools.append(.init(id: "terminal", title: WorkspaceTool.terminal.title, detail: WorkspaceTool.terminal.detail, symbol: WorkspaceTool.terminal.symbol) { [weak context] in
             context?.openTool(.terminal, replacingBlank: true, another: true)
         })
         if canShowChanges, open.contains(.changes), includingOpen { tools.append(reselect(.changes)) }
         if canShowChanges, !open.contains(.changes) {
-            tools.append(.init(id: "diff", title: WorkspaceTool.changes.title, symbol: WorkspaceTool.changes.symbol) { [weak self, weak context] in
+            tools.append(.init(id: "diff", title: WorkspaceTool.changes.title, detail: WorkspaceTool.changes.detail, symbol: WorkspaceTool.changes.symbol) { [weak self, weak context] in
                 // As the other tools do, Diff takes the blank tab's place once it opens.
                 guard let context else { return }
                 let blank = context.replaceableBlank
@@ -432,14 +432,14 @@ extension WorkspaceServing {
             })
         }
         // As Files, offered every time: each pick opens another Chat tab, with a chat of its own.
-        tools.append(.init(id: "chat", title: WorkspaceTool.chat.title, symbol: WorkspaceTool.chat.symbol) { [weak context] in
+        tools.append(.init(id: "chat", title: WorkspaceTool.chat.title, detail: WorkspaceTool.chat.detail, symbol: WorkspaceTool.chat.symbol) { [weak context] in
             context?.openChat(replacingBlank: true)
         })
         if let simulator, state.project?.ide == "xcode" || simulator.attachedDeviceUdid != nil,
            open.contains(.simulator), includingOpen { tools.append(reselect(.simulator)) }
         else if let simulator, state.project?.ide == "xcode" || simulator.attachedDeviceUdid != nil,
            !open.contains(.simulator) {
-            tools.append(.init(id: "simulator", title: WorkspaceTool.simulator.title, symbol: WorkspaceTool.simulator.symbol) { [weak context] in
+            tools.append(.init(id: "simulator", title: WorkspaceTool.simulator.title, detail: WorkspaceTool.simulator.detail, symbol: WorkspaceTool.simulator.symbol) { [weak context] in
                 context?.openTool(.simulator, replacingBlank: true)
             })
         }
@@ -461,8 +461,8 @@ extension WorkspaceServing {
     /// what both the "+" and a new tab offer.
     func newTabChoices(webPage: @escaping () -> Void) -> [CompactTabNewItem] {
         Self.newTabOrder(startPageTools(includingOpen: true).map {
-            CompactTabNewItem(id: $0.id, title: $0.title, symbol: $0.symbol, action: $0.perform)
-        } + [CompactTabNewItem(id: "page", title: String(localized: "Web Page"), symbol: "globe", action: webPage)])
+            CompactTabNewItem(id: $0.id, title: $0.title, detail: $0.detail, symbol: $0.symbol, action: $0.perform)
+        } + [CompactTabNewItem(id: "page", title: String(localized: "Web Page"), detail: String(localized: "Open an address"), symbol: "globe", action: webPage)])
     }
     /// The "+" menu's and a New Tab's order, fixed: Diff, Files, a web page, Terminal, Chat, and
     /// the Simulator last. An open tool picked again ("changes") goes as Diff.

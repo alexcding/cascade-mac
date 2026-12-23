@@ -45,6 +45,16 @@ enum WorkspaceTool: String, Codable, CaseIterable {
         case .chat: String(localized: "Chat")
         }
     }
+    /// A few words on what it is for, on a new tab's card.
+    var detail: String {
+        switch self {
+        case .changes: String(localized: "Review and commit")
+        case .simulator: String(localized: "Run and watch the app")
+        case .files: String(localized: "Browse the worktree")
+        case .terminal: String(localized: "A shell in this worktree")
+        case .chat: String(localized: "Ask an agent here")
+        }
+    }
     var symbol: String {
         switch self { case .changes: "plus.forwardslash.minus"; case .simulator: "iphone"; case .files: "doc";
         case .terminal: "terminal"; case .chat: "bubble.left.and.bubble.right" }

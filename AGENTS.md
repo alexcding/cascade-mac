@@ -777,7 +777,7 @@ user collapses from the divider is told back to the workspace.
   changed files' toggle); over a web page that row is its navigation and address (`.address`),
   whose suggestions hang under it. The Simulator has no such row: Synara's panel draws its own header; a simulator Run, or an agent's
   `device-open-pane`, opens the Simulator's tab (see "The Simulator pane"). A blank page is a New Tab in the strip, as Raycast Agents' panel has: no address row, only
-  a centred list of what it can become (`BrowserStartPage`), the same list the toolbar's "+" drops down;
+  a centred grid of cards for what it can become (`BrowserStartPage`), what the toolbar's "+" lists;
   a tool picked replaces it, and Web Page brings its address row. A pane with no tab opens a New Tab
   for itself, so the strip is never empty, and New Tab takes that one rather than opening a second. The
   Files explorer is a Files tab that stays

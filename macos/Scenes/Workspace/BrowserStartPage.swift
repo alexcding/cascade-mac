@@ -1,20 +1,19 @@
 import SwiftUI
 
-/// What a new tab shows in place of a web view, as Raycast Agents' panel does: one narrow column in
-/// the middle of the pane listing what the tab can become, each a plain row, grey under the pointer.
-/// A tool picked opens in this tab's place; Web Page makes the tab a web page.
+/// What a new tab shows in place of a web view: a grid of cards in the middle of the pane, two
+/// across, for what the tab can become, each with a line on what it is for. A tool picked opens in
+/// this tab's place; Web Page makes the tab a web page.
 struct BrowserStartPage: View {
     let choices: [CompactTabNewItem]
 
-    /// Raycast's: 208 points wide, rows 32 tall and 4 apart, inside a 16-point margin.
-    static let columnWidth: CGFloat = 208
+    static let cardWidth: CGFloat = 176, spacing: CGFloat = 10
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 4) {
-                ForEach(choices) { CompactTabChoiceRow(choice: $0) }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Self.spacing), count: 2), spacing: Self.spacing) {
+                ForEach(choices) { StartPageCard(choice: $0) }
             }
-            .frame(width: Self.columnWidth)
+            .frame(maxWidth: Self.cardWidth * 2 + Self.spacing)
             .padding(16)
             .frame(maxWidth: .infinity, minHeight: 0)
             .containerRelativeFrame(.vertical, alignment: .center)
@@ -26,10 +25,46 @@ struct BrowserStartPage: View {
     }
 }
 
+/// One thing a new tab can become: its icon over its name and what it is for, filled under the pointer.
+private struct StartPageCard: View {
+    let choice: CompactTabNewItem
+    @State private var hovering = false
+
+    /// Room for a description on two lines, which a narrow pane or a longer language needs.
+    static let height: CGFloat = 108
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        Button(action: choice.action) {
+            VStack(alignment: .leading, spacing: 2) {
+                Image(systemName: choice.symbol).font(.system(size: 17)).frame(height: 22)
+                    .foregroundStyle(hovering ? Color.primary : Theme.textSecondary)
+                    .accessibilityHidden(true)
+                Spacer(minLength: 0)
+                Text(choice.title).font(.system(size: 13, weight: .medium)).foregroundStyle(Color.primary).lineLimit(1)
+                Text(choice.detail).font(.system(size: 11)).foregroundStyle(Theme.textTertiary)
+                    .lineLimit(2).multilineTextAlignment(.leading)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: Self.height)
+            .background(hovering ? Theme.surfaceHover : .clear, in: shape)
+            .overlay { shape.strokeBorder(Theme.border) }
+            .contentShape(shape)
+            .animation(.easeOut(duration: 0.12), value: hovering)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityIdentifier("start-tool-\(choice.id)")
+    }
+}
+
 /// Something a blank tab can open in its place.
 struct StartPageTool: Identifiable {
     let id: String
     let title: String
+    /// A few words on what it is for.
+    let detail: String
     let symbol: String
     let perform: () -> Void
 }
