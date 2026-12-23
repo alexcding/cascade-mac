@@ -68,8 +68,6 @@ public final class AppViewModel {
     @ObservationIgnored public private(set) var refreshInterval: TimeInterval = 60
     @ObservationIgnored let platformFactory: any AppPlatformFactory
     @ObservationIgnored private let terminalControl: any TerminalRuntimeControlling
-    @ObservationIgnored private let processes: any ProcessSampling
-    @ObservationIgnored private let sessionPool: SessionPool
     public private(set) var projects: [Project] = [] {
         didSet {
             guard oldValue != projects else { return }
@@ -118,9 +116,6 @@ public final class AppViewModel {
     private(set) var changingSessions: Set<String> = []
     /// Pane Terminal tabs' shells being ended, by key.
     @ObservationIgnored private var closingShells: [String: Task<Void, Never>] = [:]
-    /// Sessions the pool stopped with a finished turn nobody had looked at: their terminal, and the
-    /// tracker that knew it, are gone, but the row stays done until the session is shown.
-    private var finishedUnseenStopped: Set<String> = []
     /// First prompts for sessions the project composer created, by session id, until their agent launches.
     @ObservationIgnored private var launchPrompts: [String: String] = [:]
     /// The model and effort Start chose for a session's agent, by session id, until it launches.
@@ -207,9 +202,6 @@ public final class AppViewModel {
         self.shellFactory = shellFactory
         let shell = shellFactory.shell(notifications: notificationFactory.notifications())
         self.shell = shell
-        let processes = platformFactory.processSampler()
-        self.processes = processes
-        sessionPool = SessionPool(control: terminalControl, memory: processes, limit: shell.sessionMemoryLimit)
         self.shellCoordinator = shellFactory.coordinator(model: shell)
         self.desktop = desktop
         self.workspaceFactory = workspaceFactory
@@ -242,14 +234,6 @@ public final class AppViewModel {
             guard let self else { return }
             coordinator.windowBackdrop = shell.windowBackdrop
         }
-        shell.memoryLimitsChanged = { [weak self] in
-            guard let self else { return }
-            sessionPool.limit = shell.sessionMemoryLimit
-            viewer.pageMemoryLimit = shell.pageMemoryLimit
-        }
-        viewer.pageMemoryLimit = shell.pageMemoryLimit
-        sessionPool.sessions = { [weak self] in self?.poolSessions() ?? [] }
-        sessionPool.stop = { [weak self] id in await self?.stopPooledSession(id) ?? false }
         _ = coordinator.makeProjectsHome(factory: projectsHomeFactory, pageActions: platformFactory.pageActions(open: { [weak self] request in
             guard let self else { throw BackendError.operation(String(localized: "The workspace has closed.")) }
             try await self.openPage(request)
@@ -376,7 +360,7 @@ public final class AppViewModel {
             let state: DashboardSession.State =
                 turns?.needsInput == true ? .needsYou
                 : terminal?.agentBusy == true ? .working
-                : turns?.finishedUnseen == true || finishedUnseenStopped.contains(session.id) ? .finished
+                : turns?.finishedUnseen == true ? .finished
                 : live ? .idle : .stopped
             // The current conversation's: after /clear or /resume, not the last one's.
             let call = turns.flatMap { $0.tools.heard(in: $0.sessionID).last }.map {
@@ -418,7 +402,7 @@ public final class AppViewModel {
             let turns = terminal?.agentTurns
             let state = SidebarSessionStatus(
                 live: terminal?.isLive ?? false, busy: terminal?.agentBusy == true,
-                needsInput: turns?.needsInput == true, done: turns?.finishedUnseen == true || finishedUnseenStopped.contains(session.id),
+                needsInput: turns?.needsInput == true, done: turns?.finishedUnseen == true,
                 cli: turns?.cli ?? session.cli)
             status[session.id] = state
             // For paired Macs: the row's state, and what their Chat mode reads the session by.
@@ -1112,15 +1096,12 @@ public final class AppViewModel {
         composingFromProject = false
         showSelectedContext()
         acknowledgeShownSession()
-        // A switch hides the session it leaves, which the pool may now stop.
-        sessionPool.trim()
     }
     /// The session on screen has been seen: its finished turn is no news, now or once it is left.
     /// Called on every navigation and before each sidebar load, so the rows never read the selection.
     private func acknowledgeShownSession() {
         guard case .session(let id) = selection else { return }
         terminals["task:\(id)"]?.agentTurns.acknowledge()
-        if finishedUnseenStopped.contains(id) { finishedUnseenStopped.remove(id) }
     }
     /// For the area extensions: `error` is only settable from this file.
     func reportRootError(_ message: String) { error = message }
@@ -1138,7 +1119,6 @@ public final class AppViewModel {
             // where a paired Mac started it.
             unseenTerminals.release("task:\(id)")
             if let session = sessions.first(where: { $0.id == id }) {
-                sessionPool.shown(id)
                 let context = viewer.select(id: "task:\(id)", url: session.url, title: session.title)
                 warmIDE(for: session)
                 buildModel(for: session, context: context)?.warmDestinations()
@@ -1384,7 +1364,6 @@ public final class AppViewModel {
 
     private func makeTerminal(_ record: WorkspaceSession, fresh: Bool = false, afresh: Bool = false) -> TerminalSession {
         let terminal = platformFactory.terminal(.init(key: record.id, directory: record.worktree, paired: true))
-        sessionPool.started(record.id)
         terminal.agentTurns.setStreamAvailable(connection == "Connected")
         wireLinks(terminal, contextID: "task:\(record.id)")
         // Worked out before the shell exists, so the shell starts the agent itself once its
@@ -1823,8 +1802,8 @@ public final class AppViewModel {
         }
     }
 
-    /// Sidebar right-click Reattach Session, on a row that has gone grey: its terminal failed, its
-    /// shell ended, or the memory pool stopped it. Unlike Restart it stops nothing: a shell the
+    /// Sidebar right-click Reattach Session, on a row that has gone grey: its terminal failed, or
+    /// its shell ended. Unlike Restart it stops nothing: a shell the
     /// daemon still runs is attached to as it is, and only one that is gone is started again, its
     /// agent resuming as a stopped session's does when opened. The session is shown, since a
     /// terminal attaches from its pane.
@@ -1854,65 +1833,10 @@ public final class AppViewModel {
         }
     }
 
-    /// A turn's hooks run as children of its agent, each in a group of its own, and are still
-    /// exiting when their event lands: the pool looks once they have gone, as anything the agent
-    /// still runs then is work in progress.
-    private func trimAfterTurnHooks() {
-        Task { [weak self] in
-            try? await Task.sleep(for: .seconds(1))
-            self?.sessionPool.trim()
-        }
-    }
-
-    /// The sessions as the memory pool sees them.
-    private func poolSessions() -> [SessionPool.Session] {
-        sessions.map { record in
-            .init(id: record.id, agent: record.agent != .shell, shown: selection == .session(record.id),
-                  idle: !changingSessions.contains(record.id) && agentIdle(record))
-        }
-    }
-
     /// Hidden, its agent at its prompt by the agent's own hooks, and nothing else under way on it.
     private func agentIdle(_ record: WorkspaceSession) -> Bool {
         record.agent != .shell && selection != .session(record.id) && terminals["task:\(record.id)"]?.agentIdle == true
             && !isRemoving(record.id)
-    }
-
-    /// Stops a session the pool picked, as Restart does, without starting it again: opening it
-    /// does that. Only the agent Cascade launched goes, still in the terminal's foreground, with
-    /// nothing it started still running in a group of its own: once the user quits it, what runs
-    /// there is theirs, and a job it left in the background, a dev server or a build, is work in
-    /// progress. Each step can take a moment, so one opened or busy meanwhile is attached again and
-    /// left running. One whose stop fails stays detached, as a stopped one does, and quietly: the
-    /// user asked for nothing. Attaching it again would start its agent unseen had the stop gone
-    /// through after all, and opening it attaches to whatever still runs there, or starts it.
-    private func stopPooledSession(_ id: String) async -> Bool {
-        let key = "task:\(id)"
-        guard let terminal = terminals[key], let agent = terminal.launchedAgentForeground?.pgid,
-              changingSessions.insert(id).inserted else { return false }
-        func stillIdle() -> Bool { terminals[key] === terminal && sessions.first { $0.id == id }.map(agentIdle) == true }
-        guard let foreground = try? await terminal.foregroundProcess(), !foreground.atShell, foreground.pgid == agent,
-              await processes.processGroups(of: agent) == [agent], stillIdle() else {
-            changingSessions.remove(id)
-            return false
-        }
-        await terminal.stopConnecting()
-        let stopping = stillIdle()
-        if stopping { try? await terminalControl.stopPaired(keys: [id]) }
-        let owned = terminals[key] === terminal
-        if owned {
-            if terminal.agentTurns.finishedUnseen { finishedUnseenStopped.insert(id) }
-            terminals.removeValue(forKey: key)
-        }
-        changingSessions.remove(id)
-        if selection == .session(id) {
-            // Opened meanwhile: its pane attaches to the shell left running, or starts it again.
-            openTerminal()
-        } else if !stopping, owned, let record = sessions.first(where: { $0.id == id }) {
-            // Busy meanwhile: attached again at once, so its turn is followed.
-            terminals[key] = makeTerminal(record)
-        }
-        return stopping
     }
 
     /// Pins or unpins a session, or a project, in the sidebar's Pinned section. A project's pin is
@@ -2127,8 +2051,6 @@ public final class AppViewModel {
             }
             terminal = makeTerminal(record, fresh: fresh)
             terminals[key] = terminal
-            // Recent to the memory pool, as one just opened is: a paired Mac is using it.
-            sessionPool.shown(id)
         }
         // On screen here, it starts as a session shown here does; otherwise in a window never shown.
         if selection != .session(id) {
@@ -2205,8 +2127,7 @@ public final class AppViewModel {
         for record in sessions {
             let key = "task:\(record.id)"
             _ = viewer.restore(id: key, url: record.url, title: record.title)
-            // One the memory pool stopped stays stopped until it is opened.
-            if terminals[key] == nil, !sessionPool.stopped.contains(record.id) { terminals[key] = makeTerminal(record) }
+            if terminals[key] == nil { terminals[key] = makeTerminal(record) }
         }
     }
 
@@ -2344,8 +2265,6 @@ public final class AppViewModel {
                             workspaceLaunch.cancel(sessionID: session.id)
                         }
                         sessions = sessionSnapshot
-                        finishedUnseenStopped.formIntersection(retained)
-                        sessionPool.retain(retained)
                     }
                     restoreSessionTerminals()
                     showSelectedContext()
@@ -2521,8 +2440,6 @@ public final class AppViewModel {
            let session = sessions.first(where: { $0.id == terminal.pairKey }), event.cli == session.cli,
            terminal.agentTurns.receive(event) {
             if let id = event.sessionId, !id.isEmpty, id != session.sessionId { saveConversation(id, for: session) }
-            // An agent that finished its turn may be the one the pool has been waiting to stop.
-            if event.type == "agent-turn-done" { trimAfterTurnHooks() }
         }
         // Claude's SessionStart: the conversation changed under a running agent (`/resume`,
         // `/clear`, a compaction), or the user started one by hand, so the next resume must follow

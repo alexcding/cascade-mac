@@ -34,8 +34,6 @@ struct NativeTerminalRuntimeControl: TerminalRuntimeControlling {
     func terminal(_ request: AppTerminalRequest) -> TerminalSession
     func detachedShell(_ request: AppTerminalRequest) -> DetachedShell
     func terminalControl() -> any TerminalRuntimeControlling
-    /// Reads the process table for the session and page memory pools.
-    func processSampler() -> any ProcessSampling
     func resources(api: APIClient?) -> any ResourceUsageService
     func pageActions(open: @escaping (OpenPageRequest) async throws -> Void,
                      session: @escaping (OpenPageRequest) -> PageSessionMark?) -> any PageActionServing
@@ -62,7 +60,7 @@ extension AppPlatformFactory {
                     browserHistory: BrowserHistoryStore(fileURL: directory?.appendingPathComponent("browser-history.json")),
                     browserBookmarks: BrowserBookmarkStore(fileURL: directory?.appendingPathComponent("browser-bookmarks.json")),
                     pageFactory: BrowserPageFactory(dialogs: dialogs, adBlocker: .shared),
-                    documentFactory: documents, closeCoordinator: close, memory: processSampler())
+                    documentFactory: documents, closeCoordinator: close)
     }
     func workspaceLauncher() -> WorkspaceLaunchViewModel { WorkspaceLaunchViewModel(launcher: launcher) }
     func terminalDaemonSocket() -> String? { try? configuration().socketPath }
@@ -73,7 +71,6 @@ extension AppPlatformFactory {
         DetachedShell(pairKey: request.key, cwd: request.directory, configurationProvider: configuration)
     }
     func terminalControl() -> any TerminalRuntimeControlling { NativeTerminalRuntimeControl(configuration: configuration) }
-    func processSampler() -> any ProcessSampling { NativeProcessResourceSampler() }
     func resources(api: APIClient?) -> any ResourceUsageService {
         NativeResourceUsageService(api: api, pty: try? configuration())
     }

@@ -63,20 +63,9 @@ import Observation
     private(set) var editorStyle: EditorStyle {
         didSet { if oldValue != editorStyle { documentStyleChanged() } }
     }
-    /// Settings → Terminal: what the sessions' agents may hold before the least recently used idle
-    /// one is stopped.
-    private(set) var sessionMemoryLimit: MemoryLimit {
-        didSet { if oldValue != sessionMemoryLimit { memoryLimitsChanged() } }
-    }
-    /// Settings → Browser: what web pages may hold before the least recently viewed hidden one is
-    /// suspended.
-    private(set) var pageMemoryLimit: MemoryLimit {
-        didSet { if oldValue != pageMemoryLimit { memoryLimitsChanged() } }
-    }
     @ObservationIgnored var documentStyleChanged: () -> Void = {}
     @ObservationIgnored var terminalStyleChanged: () -> Void = {}
     @ObservationIgnored var windowBackgroundChanged: () -> Void = {}
-    @ObservationIgnored var memoryLimitsChanged: () -> Void = {}
     private(set) var settingsError: String?
     private(set) var acknowledging: Set<String> = []
     @ObservationIgnored private var service: (any ShellDataServing)?
@@ -97,6 +86,9 @@ import Observation
         self.fileIcons = fileIcons
         // The code minimap's switch, from before the editor dropped it.
         preferences.removeObject(forKey: "native.editorMinimap")
+        // The memory limits, from before sessions and pages were left to hold what they need.
+        preferences.removeObject(forKey: "native.sessionMemoryLimit")
+        preferences.removeObject(forKey: "native.pageMemoryLimit")
         let saved = SavedPreferences(preferences)
         appearance = saved.appearance
         windowBackdrop = saved.windowBackdrop
@@ -113,8 +105,6 @@ import Observation
         terminalDarkTheme = saved.terminalDarkTheme
         terminalLightTheme = saved.terminalLightTheme
         terminalKeybinds = saved.terminalKeybinds
-        sessionMemoryLimit = saved.sessionMemoryLimit
-        pageMemoryLimit = saved.pageMemoryLimit
         editorStyle = saved.editorStyle
         fileIcons?.select(fileIconTheme)
     }
@@ -137,8 +127,6 @@ import Observation
         let terminalDarkTheme: String
         let terminalLightTheme: String
         let terminalKeybinds: [String]
-        let sessionMemoryLimit: MemoryLimit
-        let pageMemoryLimit: MemoryLimit
         let editorStyle: EditorStyle
 
         init(_ preferences: UserDefaults) {
@@ -166,8 +154,6 @@ import Observation
             terminalDarkTheme = preferences.string(forKey: "native.terminalThemeDark") ?? ""
             terminalLightTheme = preferences.string(forKey: "native.terminalThemeLight") ?? ""
             terminalKeybinds = TerminalStyle.keybinds(fromSetting: preferences.string(forKey: "native.terminalKeybinds"))
-            sessionMemoryLimit = MemoryLimit(setting: preferences.string(forKey: "native.sessionMemoryLimit"))
-            pageMemoryLimit = MemoryLimit(setting: preferences.string(forKey: "native.pageMemoryLimit"))
             // A saved name this build has no theme for reads as Default, as it does when synced.
             func savedTheme(_ key: String, dark: Bool) -> String {
                 let name = preferences.string(forKey: "native.\(key)") ?? ""
@@ -392,18 +378,6 @@ import Observation
         preferences.set(value, forKey: "native.terminalKeybinds")
         settingsError = nil
         return true
-    }
-    func setSessionMemoryLimit(_ value: MemoryLimit) {
-        guard value != sessionMemoryLimit else { return }
-        sessionMemoryLimit = value
-        preferences.set(value.rawValue, forKey: "native.sessionMemoryLimit")
-        settingsError = nil
-    }
-    func setPageMemoryLimit(_ value: MemoryLimit) {
-        guard value != pageMemoryLimit else { return }
-        pageMemoryLimit = value
-        preferences.set(value.rawValue, forKey: "native.pageMemoryLimit")
-        settingsError = nil
     }
     func setTerminalFontThicken(_ enabled: Bool) {
         guard enabled != terminalFontThicken else { return }

@@ -152,11 +152,6 @@ struct SettingsView: View {
         } message: { scope in
             Text(scope.confirmationMessage)
         }
-        Section("Memory") {
-            MemoryLimitRow(title: String(localized: "Page memory"),
-                           caption: String(localized: "Suspend the least recently used hidden page when browser memory exceeds this limit. Pages playing audio, using the camera or microphone, or downloading stay active."),
-                           identifier: "settings-page-memory", limit: shell.pageMemoryLimit, set: shell.setPageMemoryLimit)
-        }
     }
 
     // MARK: - Integrations

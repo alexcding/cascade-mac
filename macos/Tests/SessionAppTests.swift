@@ -1,0 +1,320 @@
+import AppKit
+import Foundation
+import Testing
+
+// Sessions end to end: real shells in an isolated daemon, with stub agents.
+
+private actor SessionBackend: BackendTransport {
+    let worktree: String
+    let ids: [String]
+    /// Sessions with no conversation id yet, which a Claude launch reserves one for.
+    let unreserved: Set<String>
+    /// Conversations that are not on disk, by id. The first look at one still finds it, as a look
+    /// made just before its transcript went would.
+    let missing: Set<String>
+    private var looked: Set<String> = []
+    private(set) var paths: [String] = []
+    /// Each PATCH's path and body.
+    private(set) var patches: [(path: String, body: String)] = []
+    init(worktree: String, ids: [String], unreserved: Set<String> = [], missing: Set<String> = []) {
+        self.worktree = worktree; self.ids = ids; self.unreserved = unreserved; self.missing = missing
+    }
+
+    func perform(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        let url = request.url!
+        paths.append(url.path)
+        if request.httpMethod == "PATCH" { patches.append((url.path, String(decoding: request.httpBody ?? Data(), as: UTF8.self))) }
+        let body: String
+        switch url.path {
+        case Routes.PROJECTS: body = #"[{"id":"p","name":"Project","repo":"example/repo","workspace":"\#(worktree)"}]"#
+        case Routes.TASKS:
+            body = "[" + ids.map { id in
+                #"{"id":"\#(id)","projectId":"p","workspace":"\#(worktree)","worktree":"\#(worktree)","title":"\#(id)","branch":"\#(id)","url":"","pinned":false,"cli":"claude","sessionId":"\#(unreserved.contains(id) ? "" : "conversation-\(id)")"}"#
+            }.joined(separator: ",") + "]"
+        case Routes.AGENT_CONVERSATION:
+            let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "id" }?.value ?? ""
+            body = #"{"exists":\#(!missing.contains(id) || looked.insert(id).inserted)}"#
+        case Routes.DASHBOARD, Routes.PRS_TRAY: body = "[]"
+        default: body = "{}"
+        }
+        return (Data(body.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+    }
+}
+
+@MainActor private final class SessionRuntime: BackendRuntimeServing {
+    var onEvent: (BackendRuntimeEvent) -> Void = { _ in }
+    let transport: SessionBackend
+    init(worktree: String, ids: [String], unreserved: Set<String> = [], missing: Set<String> = []) {
+        transport = SessionBackend(worktree: worktree, ids: ids, unreserved: unreserved, missing: missing)
+    }
+    func start() throws -> APIClient { try APIClient(baseURL: URL(string: "http://127.0.0.1:43188")!, transport: transport) }
+    func startEvents() { onEvent(.connected) }
+    func stopEvents() {}
+    func stop() {}
+    /// What the `BROWSER` a terminal's programs have sends when one opens a link.
+    func openURL(_ url: String, terminal: String) {
+        var event = ServerEvent(type: "terminal-open-url", projectId: nil, id: nil, runId: terminal)
+        event.url = url
+        onEvent(.message(event))
+    }
+}
+
+/// Every terminal in the fixture's daemon and shell.
+@MainActor private struct SessionPlatform: AppPlatformFactory {
+    let fixture: DaemonFixture
+    /// A shell the daemon will not start an agent in, so creating a session's terminal fails.
+    var refusedShell = false
+    var homeDirectory: String { fixture.directory.path }
+    private var native: NativeAppPlatformFactory {
+        let config = fixture.config
+        return NativeAppPlatformFactory(homeDirectory: homeDirectory, configuration: { config })
+    }
+    func viewer(dialogs: BrowserDialogCoordinator, documents: any DocumentFeatureFactory, close: EditorCloseCoordinator) -> ViewerStore {
+        native.viewer(dialogs: dialogs, documents: documents, close: close)
+    }
+    func workspaceLauncher() -> WorkspaceLaunchViewModel { native.workspaceLauncher() }
+    func terminal(_ request: AppTerminalRequest) -> TerminalSession {
+        TerminalSession(pairKey: request.key, cwd: request.directory, paired: request.paired, configuration: fixture.config,
+                        shellPath: refusedShell ? "/bin/sh" : fixture.shell)
+    }
+    func detachedShell(_ request: AppTerminalRequest) -> DetachedShell {
+        let config = fixture.config
+        return DetachedShell(pairKey: request.key, cwd: request.directory, shellPath: fixture.shell, configurationProvider: { config })
+    }
+    func terminalControl() -> any TerminalRuntimeControlling { native.terminalControl() }
+    func resources(api: APIClient?) -> any ResourceUsageService { native.resources(api: api) }
+    func pageActions(open: @escaping (OpenPageRequest) async throws -> Void,
+                     session: @escaping (OpenPageRequest) -> PageSessionMark?) -> any PageActionServing {
+        native.pageActions(open: open, session: session)
+    }
+}
+
+@MainActor private func sessionEventually(timeout: Duration = .seconds(15), _ condition: () async throws -> Bool) async throws {
+    let deadline = ContinuousClock.now + timeout
+    while !(try await condition()) {
+        guard ContinuousClock.now < deadline else { throw BackendError.operation("The sessions did not settle") }
+        try await Task.sleep(for: .milliseconds(20))
+    }
+}
+
+/// Cascade over its own daemon, with a Claude session per id, each resuming
+/// `conversation-<id>` in a stub agent.
+@MainActor private final class SessionHarness {
+    let fixture: DaemonFixture
+    let runtime: SessionRuntime
+    let model: AppViewModel
+    private let ids: [String]
+    private let suite = "session-app-\(UUID().uuidString)"
+    private let control = PtydClient(onEvent: { _ in })
+    private var daemon: Int32?
+    private var opened: [(TerminalSession, NSWindow)] = []
+
+    init(sessions ids: [String], unreserved: Set<String> = [], refusedShell: Bool = false, missing: [String] = [], missingOnDisk: Set<String> = []) throws {
+        _ = NSApplication.shared
+        let preferences = try #require(UserDefaults(suiteName: suite))
+        fixture = try DaemonFixture()
+        try missing.map { "conversation-\($0)\n" }.joined().write(to: fixture.missingConversations, atomically: true, encoding: .utf8)
+        self.ids = ids
+        runtime = SessionRuntime(worktree: fixture.directory.path, ids: ids, unreserved: unreserved, missing: missingOnDisk)
+        model = AppViewModel(creationFactory: NativeCreationFlowFactory(chooseFolder: { nil }), backendRuntime: runtime,
+            shellFactory: NativeShellFeatureFactory(preferences: preferences, fileIcons: nil), platformFactory: SessionPlatform(fixture: fixture, refusedShell: refusedShell),
+            welcomeStore: TransientWelcomeStore(shown: true),
+            selectionStore: TransientSidebarSelectionStore(.overview), orderStore: TransientSidebarOrderStore())
+    }
+
+    /// Starts the daemon, then Cascade, and waits for the sidebar to list the sessions.
+    func start() async throws {
+        daemon = try await PtydHost(configuration: fixture.config).connect(client: control).pid
+        await model.start()
+        try await sessionEventually { Set(self.model.sessions.map(\.id)) == Set(self.ids) }
+    }
+
+    /// Opens each session in turn, the next once the one before has its agent up.
+    func openAll() async throws {
+        for id in ids {
+            try await open(id)
+            try await sessionEventually { self.terminal(id)?.launchedAgentForeground != nil }
+        }
+        try await sessionEventually { self.launches().count == self.ids.count }
+    }
+
+    func terminal(_ id: String) -> TerminalSession? { model.terminals["task:\(id)"] }
+
+    /// Selects session `id` and mounts its pane offscreen, which starts its shell if it has none.
+    func open(_ id: String) async throws {
+        model.select(.session(id))
+        let terminal = try #require(terminal(id))
+        opened.append((terminal, mountOffscreen(terminal)))
+        await terminal.start()
+    }
+
+    /// One line per stub agent launch: its name and arguments.
+    func launches() -> [String] {
+        ((try? String(contentsOf: fixture.launches, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+    }
+
+    /// Stops Cascade, then the daemon and every shell in it.
+    func finish() async throws {
+        for (terminal, _) in opened { terminal.disconnect() }
+        await model.stop()
+        try await PtydHost(configuration: fixture.config).stopExisting()
+    }
+
+    /// Removes what the test made, however far it got.
+    func tearDown() {
+        for (_, window) in opened { window.close() }
+        control.close()
+        if let daemon { kill(daemon, SIGTERM) }
+        fixture.remove()
+        UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+    }
+}
+
+/// The shell starts the agent itself once its startup files have run, so it is never typed ahead of
+/// the prompt, where it would echo twice, and it starts once.
+@MainActor @Test(.timeLimit(.minutes(1))) func theShellStartsTheAgentItselfOnce() async throws {
+    let app = try SessionHarness(sessions: ["a"])
+    defer { app.tearDown() }
+    try await app.start()
+    try await app.open("a")
+    try await sessionEventually { app.launches() == ["claude --resume conversation-a"] }
+    try await sessionEventually { app.terminal("a")?.launchedAgentForeground != nil }
+    try await Task.sleep(for: .milliseconds(1500))
+    #expect(app.launches().count == 1)
+    try await app.finish()
+}
+
+/// ⌘1–9 and ⌘0 go to the sidebar's sessions in its order, past the end do nothing, and ⌘[ ] step.
+@MainActor @Test(.timeLimit(.minutes(1))) func numberShortcutsSelectSessionsInSidebarOrder() async throws {
+    let app = try SessionHarness(sessions: ["a", "b", "c"])
+    defer { app.tearDown() }
+    try await app.start()
+    let order = app.model.root.entries.flatMap(\.descendants).compactMap(\.sessionID)
+    #expect(order.count == 3)
+    // What the sidebar shows beside them while ⌘ is held.
+    #expect(app.model.root.sessionShortcuts == [order[0]: "⌘1", order[1]: "⌘2", order[2]: "⌘3"])
+    app.model.perform(.session2)
+    #expect(app.model.selection == .session(order[1]))
+    app.model.perform(.session3)
+    #expect(app.model.selection == .session(order[2]))
+    #expect(!app.model.canPerform(.session4) && !app.model.canPerform(.session10))
+    app.model.perform(.session10)
+    #expect(app.model.selection == .session(order[2]))
+    app.model.perform(.session1)
+    #expect(app.model.selection == .session(order[0]))
+    // ⌘[ ] step through them and wrap; from anything but a session they start at either end.
+    app.model.perform(.previousSession)
+    #expect(app.model.selection == .session(order[2]))
+    app.model.perform(.nextSession)
+    #expect(app.model.selection == .session(order[0]))
+    app.model.perform(.nextSession)
+    #expect(app.model.selection == .session(order[1]))
+    app.model.select(.overview)
+    app.model.perform(.previousSession)
+    #expect(app.model.selection == .session(order[2]))
+
+    // Folding the sessions' section keeps their keys; going to one opens its section again, once.
+    var heading: String?, found: String?
+    for entry in app.model.root.entries where found == nil {
+        if entry.isHeading { heading = entry.id }
+        if entry.descendants.contains(where: { $0.sessionID == order[0] }) { found = heading }
+    }
+    let section = try #require(found)
+    func listed() -> Bool { app.model.root.entries.flatMap(\.descendants).contains { $0.sessionID == order[0] } }
+    func wait(_ step: Comment, _ condition: @escaping () -> Bool) async throws {
+        do { try await sessionEventually { condition() } } catch { Issue.record(step); throw error }
+    }
+    app.model.select(.overview)
+    app.model.toggleSection(section)
+    try await wait("folding hides its sessions") { !listed() }
+    #expect(app.model.root.sessionShortcuts == [order[0]: "⌘1", order[1]: "⌘2", order[2]: "⌘3"])
+    #expect(app.model.canPerform(.session3))
+    app.model.perform(.session1)
+    #expect(app.model.selection == .session(order[0]))
+    try await wait("going to a folded session opens its section") { listed() }
+    // Folding it again with that session still shown keeps it folded.
+    app.model.toggleSection(section)
+    try await wait("folding again hides it") { !listed() }
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(!listed())
+    app.model.toggleSection(section)
+    try await app.finish()
+}
+
+/// A new Claude session's conversation id goes on its record once its shell exists and starts the
+/// agent under it; a shell that is never created leaves the record as it was.
+@MainActor @Test(.timeLimit(.minutes(1))) func aNewConversationIdIsSavedOnlyOnceItsShellExists() async throws {
+    let app = try SessionHarness(sessions: ["a"], unreserved: ["a"])
+    defer { app.tearDown() }
+    try await app.start()
+    try await app.open("a")
+    try await sessionEventually { app.launches().count == 1 }
+    let words = app.launches()[0].split(separator: " ").map(String.init)
+    #expect(words.prefix(2) == ["claude", "--session-id"])
+    let id = try #require(words.dropFirst(2).first)
+    try await sessionEventually { await app.runtime.transport.patches.contains { $0.path == Routes.task("a") && $0.body.contains(id) } }
+    #expect(app.model.sessions.first { $0.id == "a" }?.sessionId == id)
+    try await app.finish()
+
+    let refused = try SessionHarness(sessions: ["b"], unreserved: ["b"], refusedShell: true)
+    defer { refused.tearDown() }
+    try await refused.start()
+    try await refused.open("b")
+    try await sessionEventually { refused.terminal("b")?.error != nil }
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(await refused.runtime.transport.patches.isEmpty)
+    #expect(refused.model.sessions.first { $0.id == "b" }?.sessionId?.isEmpty != false)
+    #expect(refused.launches().isEmpty)
+    try await refused.finish()
+}
+
+/// A conversation Claude cannot find ends its resume at the shell, and is gone from disk. The session
+/// starts a new one under a new id, keeps that id, and follows the new agent, with nothing reported.
+/// One quit at once, its conversation still on disk, is left at the shell.
+@MainActor @Test(.timeLimit(.minutes(1))) func aResumeClaudeCannotFindStartsANewConversation() async throws {
+    let app = try SessionHarness(sessions: ["a"], missing: ["a"], missingOnDisk: ["conversation-a"])
+    defer { app.tearDown() }
+    try await app.start()
+    try await app.open("a")
+    // Recovery first exhausts 500 foreground checks, then waits for the exited agent.
+    // Leave room for daemon round trips as well as those deliberate waits.
+    try await sessionEventually(timeout: .seconds(30)) { app.launches().count == 2 }
+    #expect(app.launches()[0] == "claude --resume conversation-a")
+    let words = app.launches()[1].split(separator: " ").map(String.init)
+    #expect(words.prefix(2) == ["claude", "--session-id"])
+    let id = try #require(words.dropFirst(2).first)
+    #expect(id != "conversation-a")
+    try await sessionEventually { await app.runtime.transport.patches.contains { $0.path == Routes.task("a") && $0.body.contains(id) } }
+    try await sessionEventually { try await app.terminal("a")?.atShell() == false }
+    try await Task.sleep(for: .seconds(3.5))
+    #expect(app.launches().count == 2, "a new conversation that starts is not started again")
+    #expect(app.model.error == nil)
+    #expect(app.model.sessions.first { $0.id == "a" }?.sessionId == id)
+    try await app.finish()
+}
+
+/// A link a background session's CLI opens goes in that session's own panel, and the person stays in
+/// the session they are working in. A link they click still shows the session it is in.
+@MainActor @Test(.timeLimit(.minutes(1))) func aLinkABackgroundSessionOpensDoesNotSwitchToIt() async throws {
+    let app = try SessionHarness(sessions: ["a", "b"])
+    defer { app.tearDown() }
+    try await app.start()
+    try await app.openAll()
+    let behind = try #require(app.model.viewer.contexts["task:a"]), shown = try #require(app.model.viewer.contexts["task:b"])
+    let terminal = try #require(app.terminal("a")), link = "http://127.0.0.1:1/login"
+    #expect(app.model.selection == .session("b"))
+
+    app.runtime.openURL(link, terminal: try #require(terminal.termID))
+    #expect(app.model.selection == .session("b") && app.model.viewer.activeContextID == "task:b")
+    #expect(behind.activePage?.url == link && behind.pane == .term, "waiting in its own session's panel")
+    #expect(!shown.pages.contains { $0.url == link })
+
+    // Nor away from a page that is no session at all.
+    app.model.select(.overview)
+    app.runtime.openURL("http://127.0.0.1:1/again", terminal: try #require(terminal.termID))
+    #expect(app.model.selection == .overview && behind.activePage?.url == "http://127.0.0.1:1/again")
+
+    terminal.openLink(link, terminal.cwd, false)
+    #expect(app.model.selection == .session("a") && behind.activePage?.url == link)
+    try await app.finish()
+}

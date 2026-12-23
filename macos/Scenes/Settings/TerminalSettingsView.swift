@@ -4,7 +4,7 @@ import SwiftUI
 /// Settings → Terminal: the font, the glyph rendering and the colour theme of the Ghostty
 /// surface. These settings are the whole of its configuration; nothing is read from a Ghostty
 /// config file or inherited from an installed Ghostty app. Ordered as Text Editor is: preview, font,
-/// theme, then what only this surface has. Last, the memory the sessions' agents may hold.
+/// theme, then what only this surface has.
 struct TerminalSettingsView: View {
     let fonts: FontSettingsViewModel
     let shell: ShellStore
@@ -17,11 +17,6 @@ struct TerminalSettingsView: View {
         theme
         rendering
         TerminalKeybindsSection(shell: shell)
-        Section("Memory") {
-            MemoryLimitRow(title: String(localized: "Session memory"),
-                           caption: String(localized: "Stop the least recently used idle agent when session memory exceeds this limit. Reopening resumes the conversation. Agents are only stopped after their hooks confirm a turn has ended and their child processes have stopped."),
-                           identifier: "settings-session-memory", limit: shell.sessionMemoryLimit, set: shell.setSessionMemoryLimit)
-        }
         if let error = shell.settingsError {
             Section { Text(error).foregroundStyle(Theme.danger) }
         }

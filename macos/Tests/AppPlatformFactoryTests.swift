@@ -30,7 +30,6 @@ private actor RecordingTerminalControl: TerminalRuntimeControlling {
     func terminal(_ request: AppTerminalRequest) -> TerminalSession { requests.append(request); return native.terminal(request) }
     func detachedShell(_ request: AppTerminalRequest) -> DetachedShell { native.detachedShell(request) }
     func terminalControl() -> any TerminalRuntimeControlling { control }
-    func processSampler() -> any ProcessSampling { native.processSampler() }
     func resources(api: APIClient?) -> any ResourceUsageService { native.resources(api: api) }
     func pageActions(open: @escaping (OpenPageRequest) async throws -> Void,
                      session: @escaping (OpenPageRequest) -> PageSessionMark?) -> any PageActionServing {

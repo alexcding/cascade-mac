@@ -94,7 +94,7 @@ final class BrowserWebView: WKWebView {
     private(set) var error: String?
     private(set) var webView: WKWebView?
     private(set) var found: Bool?
-    /// Mute is a property of the tab, not the document: it outlives navigation and suspension.
+    /// Mute is a property of the tab, not the document: it outlives navigation.
     private(set) var muted = false
     /// WebKit's word on whether the page is producing sound right now.
     private(set) var playingAudio = false
@@ -103,21 +103,13 @@ final class BrowserWebView: WKWebView {
     /// Set while the start page is shown over a loaded site: Back from the first real page. The
     /// site stays loaded behind it so Forward can return. WebKit never sees this entry.
     @ObservationIgnored private var parkedURL: URL?
-    /// What the page was showing when it was suspended, as WebKit saves it: its history, and where
-    /// each entry was scrolled to. Handed back when it next loads.
-    @ObservationIgnored private var suspendedState: Any?
     /// Set when the web view came from a popup configuration: its about:blank has a live document.
     private(set) var hasPopupDocument = false
-    /// The page whose script opened this one as a popup. An opener handshake, such as an OAuth or
-    /// payment flow, needs both documents alive while the popup is open.
-    @ObservationIgnored weak var opener: BrowserPage?
     let dialogs = BrowserDialogViewModel()
     @ObservationIgnored var isOwned: () -> Bool = { false }
     @ObservationIgnored var changed: () -> Void = {}
     /// A page has loaded whole, the same one loaded again included, which `changed` says nothing of.
     @ObservationIgnored var finished: () -> Void = {}
-    /// Called when this page creates its web view, and with it a content process.
-    @ObservationIgnored var materialized: () -> Void = {}
     /// `openedLink` is true where the user opened a link — a click on a target=_blank link, or the
     /// page menu's Open Link in New Window — and false for a scripted `window.open` or a popup that
     /// asked for window features, both of which need the child web view back for their opener.
@@ -163,24 +155,10 @@ final class BrowserWebView: WKWebView {
         }, view.observe(\.isLoading, options: [.new]) { [weak self] _, _ in
             Task { @MainActor in self?.update() }
         }]
-        // A suspended page gets its history back, and WebKit loads the entry it was on. One that
-        // had not yet arrived where it was going, or never loaded at all, goes there now.
-        if let state = suspendedState { suspendedState = nil; view.interactionState = state }
         if load, view.backForwardList.currentItem?.url.absoluteString != url, let address = safeWebURL(url) {
             view.load(URLRequest(url: address))
         }
-        materialized()
         return view
-    }
-
-    /// Suspending it would lose nothing it cannot get back: it is not making sound, recording or
-    /// downloading, it is not a popup whose opener is waiting on it, and it is not parked on its
-    /// start page, where Forward returns to the site behind it as it was. A dialog needs no check:
-    /// only the page on screen can hold one, and that page is never suspended.
-    var canSuspend: Bool {
-        guard let webView, !hasPopupDocument, parkedURL == nil, !playingAudio,
-              !downloads.contains(where: \.running) else { return false }
-        return webView.cameraCaptureState == .none && webView.microphoneCaptureState == .none
     }
 
     /// The Safari suffix WebKit appends to its default user agent: the latest Safari, or this
@@ -192,19 +170,6 @@ final class BrowserWebView: WKWebView {
 
     /// Closes the page's web view for good: nothing it was showing is kept.
     func evict() {
-        suspendedState = nil
-        closeWebView()
-    }
-
-    /// Ends the page's content process to free its memory. Its history, with where each entry was
-    /// scrolled to, is kept: shown again, it loads back where it was.
-    func suspend() {
-        let state = webView?.interactionState
-        closeWebView()
-        suspendedState = state
-    }
-
-    private func closeWebView() {
         dialogs.cancel()
         // The download delegate is weak: a transfer outliving its page would finish unseen.
         for download in downloads { download.cancel() }
@@ -321,17 +286,6 @@ final class BrowserWebView: WKWebView {
         let kill = NSSelectorFromString("_killWebContentProcessAndResetState")
         if webView.responds(to: kill) { _ = webView.perform(kill) }
     }
-
-    /// The content process the page runs in. WebKit names it only through a private property,
-    /// looked up at runtime: nil without a web view, before its first load, or where it is absent.
-    var contentProcess: Int32? {
-        guard let webView, webView.responds(to: Self.webProcessIdentifier),
-              let method = webView.method(for: Self.webProcessIdentifier) else { return nil }
-        typealias Getter = @convention(c) (AnyObject, Selector) -> Int32
-        let process = unsafeBitCast(method, to: Getter.self)(webView, Self.webProcessIdentifier)
-        return process > 0 ? process : nil
-    }
-    private static let webProcessIdentifier = NSSelectorFromString("_webProcessIdentifier")
 
     func navigate(_ address: String) {
         guard let destination = webAddress(address) else { error = String(localized: "Enter a web address, like example.com."); return }

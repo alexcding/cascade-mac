@@ -250,7 +250,7 @@ import Testing
         context.activatePage = { activated.append($0.id) }
         context.openTool(.changes)
         context.setPane(.term)
-        #expect(context.activePage === page && activated == [page.id], "a suspended page is loaded again")
+        #expect(context.activePage === page && activated == [page.id], "a page not loaded yet is loaded")
     }
 
     @Test func toolTabsAreSavedAndRestoredInTheirPlaces() throws {

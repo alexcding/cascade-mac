@@ -142,8 +142,6 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
     }
     @ObservationIgnored var activateDocument: (EditorDocumentViewModel) -> Void = { _ in }
     @ObservationIgnored var activatePage: (BrowserPage) -> Void = { _ in }
-    /// Called when one of its pages creates its web view.
-    @ObservationIgnored var pageMaterialized: (BrowserPage) -> Void = { _ in }
     @ObservationIgnored var isOwned: () -> Bool = { true }
     /// Called when a tool's tab closes, so what the app keeps for it (a Terminal tab's shell) goes too.
     @ObservationIgnored var toolClosed: (WorkspaceToolTab) -> Void = { _ in }
@@ -305,7 +303,7 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
         case .simulator: openTool(.simulator)
         case .term:
             // The page or file shown last, else the last in the order. Selected as a click would
-            // select it, so a page the pool suspended is loaded again.
+            // select it, so a page not loaded yet is loaded.
             if activeID == nil || (activeTool.map { $0.pane != .term } ?? false),
                let id = lastShownID.flatMap({ tabOrder.contains($0) ? $0 : nil }) ?? tabOrder.last(where: { WorkspaceTool(id: $0) == nil }),
                let tab = tab(id) {
@@ -580,22 +578,16 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
             guard let self, let page else { return false }
             return isOwned() && pages.contains { $0 === page }
         }
-        page.materialized = { [weak self, weak page] in
-            guard let self, let page else { return }
-            pageMaterialized(page)
-        }
         page.changed = { [weak self, weak page] in
             guard let self, let page else { return }
             noteHistory(page.record); changed()
         }
-        page.openPopup = { [weak self, weak page] url, configuration, openedLink in
+        page.openPopup = { [weak self] url, configuration, openedLink in
             guard let self else { return nil }
             // Scripted popups (window.open, OAuth and payment flows, about:blank) need the child
             // web view back so the opener handshake completes, whatever panel they are in.
             guard openedLink, url.absoluteString != "about:blank" else {
-                let popup = open(url.absoluteString, configuration: configuration)
-                popup?.opener = page
-                return popup?.webView
+                return open(url.absoluteString, configuration: configuration)?.webView
             }
             // The user opening a link into a new window is a page they asked for: it opens as
             // another of this panel's pages.
@@ -637,12 +629,6 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
     @ObservationIgnored private var recoveryNotice: String?
     @ObservationIgnored private let pageFactory: BrowserPageFactory
     @ObservationIgnored private let documentFactory: any DocumentFeatureFactory
-    @ObservationIgnored private let pagePool: PagePool
-    /// Settings → Browser: what the pages may hold before hidden, idle ones are suspended.
-    var pageMemoryLimit: MemoryLimit {
-        get { pagePool.limit }
-        set { pagePool.limit = newValue }
-    }
     /// Shared by every context: pages visited anywhere, for the start page and address bar.
     let browserHistory: BrowserHistoryStore
     /// Shared by every context: the pages bookmarked from any panel.
@@ -656,10 +642,8 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
          browserBookmarks: BrowserBookmarkStore = BrowserBookmarkStore(),
          pageFactory: BrowserPageFactory = BrowserPageFactory(),
          documentFactory: any DocumentFeatureFactory = NativeDocumentFeatureFactory(),
-         closeCoordinator: EditorCloseCoordinator? = nil,
-         memory: any ProcessSampling = NativeProcessResourceSampler()) {
+         closeCoordinator: EditorCloseCoordinator? = nil) {
         self.cacheURL = cacheURL
-        pagePool = PagePool(memory: memory)
         self.browserHistory = browserHistory
         self.browserBookmarks = browserBookmarks
         self.pageFactory = pageFactory
@@ -668,8 +652,6 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
         fileOpen = documentFactory.fileOpen()
         fileOpenCoordinator = documentFactory.fileOpenCoordinator()
         fileOpenCoordinator.bind(fileOpen, activeContext: { [weak self] in self?.active })
-        pagePool.pages = { [weak self] in self?.contexts.values.flatMap(\.pages) ?? [] }
-        pagePool.shown = { [weak self] in self?.active?.activePage }
         guard let cacheURL, FileManager.default.fileExists(atPath: cacheURL.path) else {
             // No file: nothing saved on this Mac yet.
             readFromDisk = true
@@ -788,11 +770,6 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
             if let context { self?.save(context) }
         }
         context.activatePage = { [weak self] in self?.activate($0) }
-        context.pageMaterialized = { [weak self] page in
-            guard let self else { return }
-            pagePool.used(page)
-            pagePool.trim()
-        }
         context.activateDocument = { [weak self] in self?.configure($0) }
         context.documents.forEach(configure)
         return context
@@ -822,11 +799,10 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
         saved.removeValue(forKey: id)
         cache()
     }
-    // Each page is its own content process. With no memory limit, the default, macOS alone
-    // reclaims them under pressure; with one, the page pool suspends the least recently used.
+    // Each page is its own content process, kept for as long as the page is open: macOS alone
+    // reclaims them under pressure.
     private func activate(_ page: BrowserPage) {
         page.materialize()
-        pagePool.used(page)
     }
     /// Clears the shared history and every context's page visits, live or only saved, so no
     /// snapshot can seed the cleared entries back on restore.
