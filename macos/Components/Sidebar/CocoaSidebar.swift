@@ -1128,7 +1128,7 @@ enum SidebarMetrics {
     /// The Chats heading's "+".
     var onNewChat: () -> Void = {}
     var hovered = false { didSet { if oldValue != hovered { applyState() } } }
-    /// Under the pointer, whether or not the row lights: what shows a heading's "+".
+    /// Under the pointer, whether or not the row is `hoverable`: what shows a heading's "+".
     var pointed = false { didSet { if oldValue != pointed { applyState() } } }
     /// A heading's disclosure chevron, turned rather than swapped as its section opens and closes.
     private let chevron = SidebarChevron()
@@ -1564,7 +1564,7 @@ enum SidebarMetrics {
 }
 
 /// The hover pin / "+": invisible until the row is hovered (the cell hides it), a muted glyph
-/// that darkens under the pointer — no plate of its own inside the row's highlight.
+/// that darkens under the pointer — no plate of its own.
 @MainActor final class SidebarAccessoryButton: NSButton {
     private var tracking: NSTrackingArea?
     private var pointed = false { didSet { contentTintColor = pointed ? SidebarPalette.text : restTint } }
@@ -1713,7 +1713,7 @@ enum SidebarMetrics {
               NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0) == window.windowNumber else { return -1 }
         return row(at: point)
     }
-    /// Lights the row under the pointer and no other, for rows that moved under a still pointer.
+    /// Shows the hover buttons of the row under the pointer and no other's, for rows that moved under a still pointer.
     func syncHover() { syncHover(pointedRow: pointedRow) }
     func syncHover(pointedRow: Int) {
         enumerateAvailableRowViews { view, row in (view as? SidebarRowView)?.setPointed(row == pointedRow) }

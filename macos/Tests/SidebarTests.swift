@@ -439,7 +439,7 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
         }
     }
     let a = try rowView("session:a"), b = try rowView("session:b"), heading = try rowView("label:projects")
-    // Each row heard the pointer arrive and neither heard it leave: both lit, the glitch.
+    // Each row heard the pointer arrive and neither heard it leave: both hovered, the glitch.
     a.setPointed(true); b.setPointed(true)
     #expect(lit().sorted() == ["session:a", "session:b"])
 
@@ -1054,9 +1054,10 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
             return color.greenComponent
         }
         let rest = try luminance("project:p1"), selected = try luminance("overview"), hovered = try luminance("automation")
-        // The plate stops short of the row below.
-        let seam = outline.convert(outline.rect(ofRow: try index("automation")), to: nil).maxY
-        let between = try #require(bitmap.colorAt(x: Int(240 * scale), y: bitmap.pixelsHigh - Int((seam * scale).rounded()))?.usingColorSpace(.sRGB))
+        // The plate stops short of its row's edge: the row's last line of pixels is the sidebar's.
+        let shown = try #require(outline.rowView(atRow: try index("overview"), makeIfNecessary: false))
+        let edge = shown.convert(shown.bounds, to: nil).minY
+        let between = try #require(bitmap.colorAt(x: Int(240 * scale), y: bitmap.pixelsHigh - Int((edge * scale).rounded()) - 1)?.usingColorSpace(.sRGB))
         #expect(abs(between.greenComponent - rest) < 0.004, "dark=\(dark): a gap under the plate: \(between.greenComponent) against \(rest)")
         #expect(abs(selected - rest) > 0.015, "dark=\(dark): the selection shows: \(selected) against \(rest)")
         #expect(abs(hovered - rest) < 0.004, "dark=\(dark): no plate under the pointer: \(hovered) against \(rest)")
@@ -1337,5 +1338,5 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
     #expect(!AppViewModel.inventoryLists(.project("gone"), projects: projects, sessions: sessions))
     #expect(AppViewModel.inventoryLists(.automation, projects: [], sessions: []))
     #expect(SidebarEntry.make(projects: projects, sessions: sessions, order: .init(archivedProjects: ["p1"])).last?.hoverable == false,
-            "the Archived heading opens on a click but shows no hover plate")
+            "the Archived heading opens on a click but has nothing to show under the pointer")
 }
