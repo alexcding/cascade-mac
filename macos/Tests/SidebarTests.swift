@@ -406,8 +406,8 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
 }
 
 /// A row that moved out from under a still pointer, or whose exit a menu or a drag swallowed,
-/// stayed lit beside the row the pointer went to. The list decides: one row lit, never a heading.
-@MainActor @Test func onlyTheRowUnderThePointerShowsTheHoverPlate() throws {
+/// kept its hover buttons beside the row the pointer went to. The list decides: one row, never a heading.
+@MainActor @Test func onlyTheRowUnderThePointerIsHovered() throws {
     _ = NSApplication.shared
     let suite = "cascade-sidebar-test-\(UUID().uuidString)"
     let preferences = try #require(UserDefaults(suiteName: suite))
@@ -446,11 +446,11 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     outline.syncHover(pointedRow: try index("session:b"))
     #expect(lit() == ["session:b"], "the row under the pointer, and no other")
     outline.syncHover(pointedRow: try index("label:projects"))
-    #expect(lit().isEmpty && !heading.hovered, "a heading with nothing to hover shows no plate")
+    #expect(lit().isEmpty && !heading.hovered, "a heading with nothing to hover is not hovered")
     outline.syncHover(pointedRow: -1)
     #expect(lit().isEmpty, "the pointer is off the list")
 
-    // The pointer moving over a row lights it, wherever the plate was.
+    // The pointer moving over a row hovers it, whichever row was.
     b.setPointed(true)
     let point = outline.convert(NSPoint(x: 40, y: outline.rect(ofRow: try index("session:a")).midY), to: nil)
     outline.mouseMoved(with: try #require(NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: [], timestamp: 0,
@@ -1010,10 +1010,10 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
 
 private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
 
-/// A hovered row shows a plate a step under the selection's, in both appearances. Drawn in a
-/// real source list on screen and read back composited: inside a table the system draws no selection
-/// for a row that is not selected, and an offscreen render shows only the plate's vibrancy mask.
-@MainActor @Test func aHoveredRowShowsALighterSelectionPlate() async throws {
+/// A hovered row shows its buttons and no plate, and the selected row its plate, in both appearances.
+/// Drawn in a real source list on screen and read back composited: an offscreen render shows only the
+/// plate's vibrancy mask.
+@MainActor @Test func aHoveredRowShowsItsButtonsAndNoPlate() async throws {
     _ = NSApplication.shared
     let capture = unsafeBitCast(try #require(dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage")), to: WindowCapture.self)
     for dark in [false, true] {
@@ -1041,7 +1041,7 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
             try #require((0..<outline.numberOfRows).first { (outline.item(atRow: $0) as? CocoaSidebar.Node)?.entry.id == id })
         }
         let row = try #require(outline.rowView(atRow: try index("automation"), makeIfNecessary: true) as? SidebarRowView)
-        // As the list lights the row under the pointer (`syncHover`); the real pointer is elsewhere.
+        // As the list hovers the row under the pointer (`syncHover`); the real pointer is elsewhere.
         row.setPointed(true)
         window.displayIfNeeded()
         try await Task.sleep(for: .milliseconds(300))
@@ -1054,13 +1054,19 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
             return color.greenComponent
         }
         let rest = try luminance("project:p1"), selected = try luminance("overview"), hovered = try luminance("automation")
-        // Where the selected row meets the hovered one below it, the sidebar shows between the plates.
+        // The plate stops short of the row below.
         let seam = outline.convert(outline.rect(ofRow: try index("automation")), to: nil).maxY
         let between = try #require(bitmap.colorAt(x: Int(240 * scale), y: bitmap.pixelsHigh - Int((seam * scale).rounded()))?.usingColorSpace(.sRGB))
-        #expect(abs(between.greenComponent - rest) < 0.004, "dark=\(dark): a gap between the plates: \(between.greenComponent) against \(rest)")
-        let step = (hovered - rest) / (selected - rest)
+        #expect(abs(between.greenComponent - rest) < 0.004, "dark=\(dark): a gap under the plate: \(between.greenComponent) against \(rest)")
         #expect(abs(selected - rest) > 0.015, "dark=\(dark): the selection shows: \(selected) against \(rest)")
-        #expect(step > 0.6 && step < 0.9, "dark=\(dark): hover \(hovered) a step under the selection \(selected), over \(rest)")
+        #expect(abs(hovered - rest) < 0.004, "dark=\(dark): no plate under the pointer: \(hovered) against \(rest)")
+
+        let project = try #require(outline.rowView(atRow: try index("project:p1"), makeIfNecessary: true) as? SidebarRowView)
+        let cell = try #require(project.view(atColumn: 0) as? SidebarCellView)
+        func buttons() -> Int { cell.subviews.count { $0 is SidebarAccessoryButton && !$0.isHidden } }
+        #expect(buttons() == 0)
+        project.setPointed(true)
+        #expect(buttons() == 2, "Settings and New Task")
     }
 }
 

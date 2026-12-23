@@ -446,7 +446,7 @@ struct CocoaSidebar: NSViewRepresentable {
             row.hoverable = (item as? Node).map { $0.entry.hoverable } ?? false
             return row
         }
-        /// A row comes in lit or not as the pointer says: after a reload, a folder opening, a scroll.
+        /// A row comes in with its hover buttons or not as the pointer says: after a reload, a folder opening, a scroll.
         func outlineView(_ outlineView: NSOutlineView, didAdd rowView: NSTableRowView, forRow row: Int) {
             guard let outline = outlineView as? SidebarOutlineView, let rowView = rowView as? SidebarRowView else { return }
             rowView.setPointed(row == outline.pointedRow)
@@ -789,12 +789,11 @@ enum SidebarPalette {
         NSColor(srgbRed: CGFloat(hex >> 16 & 0xff) / 255, green: CGFloat(hex >> 8 & 0xff) / 255,
                 blue: CGFloat(hex & 0xff) / 255, alpha: alpha)
     }
-    /// The selected and hovered rows' plates: a near-black wash in light and a near-white one in dark,
-    /// hover three-quarters of the selection (Grok's list rows: 7.8% and 5.9% of #1c1c1c, 8% and 6% of #f0f0f0).
+    /// The selected row's plate: a near-black wash in light and a near-white one in dark (Grok's list
+    /// rows: 7.8% of #1c1c1c, 8% of #f0f0f0). A hovered row has none, only its buttons.
     static let selection = dynamic(0x1c1c1c, 0xf0f0f0, alpha: 0x14 / 255)
-    static let hover = dynamic(0x1c1c1c, 0xf0f0f0, alpha: 0x0f / 255)
     /// The hairline under the fixed rows while the list beneath them is scrolled: fainter than the
-    /// hover wash, so it reads as an edge and no more.
+    /// selection, so it reads as an edge and no more.
     static let scrollEdge = dynamic(0x1c1c1c, 0xf0f0f0, alpha: 0.06)
     static let text = dynamic(0x16181d, 0xe8e8e8)      // --text
     static let text2 = dynamic(0x565d68, 0xa2a2a2)     // --text-2
@@ -1055,21 +1054,18 @@ enum SidebarMetrics {
     }
 }
 
-/// The system draws the selection. The row only tracks the pointer, for the cell's hover accessory.
+/// The row draws its selection, and tracks the pointer for the cell's hover buttons alone.
 @MainActor final class SidebarRowView: NSTableRowView {
-    /// Rows that react to the pointer: anything selectable. Headings never light up, Archived included.
+    /// Rows that react to the pointer: anything selectable. Headings never do, Archived included.
     var hoverable = true
     private(set) var hovered = false {
         didSet {
             guard oldValue != hovered else { return }
             (numberOfColumns > 0 ? view(atColumn: 0) as? SidebarCellView : nil)?.hovered = hovered
-            needsDisplay = true
         }
     }
     /// The plate's shape, as the source list draws its selection: in from each side and rounded, but
-    /// a point short of the row at top and bottom, so neighbouring plates (a selection and the
-    /// hover beside it) keep two points between them. Ours rather than the list's, so the hover plate can share it: a table draws no
-    /// selection for a row that is not selected.
+    /// a point short of the row at top and bottom.
     static let plateInset: CGFloat = 10
     static let plateRadius: CGFloat = 8
     static let plateGap: CGFloat = 1
@@ -1079,7 +1075,7 @@ enum SidebarMetrics {
     }
 
     /// The source list puts its selection in as a material view in the row. It is hidden here, and
-    /// the row draws both plates itself, so the selection and hover are measured against each other.
+    /// the row draws the plate itself.
     /// Hidden again on each selection change too, so a list that shows it again never doubles the plate.
     override func didAddSubview(_ subview: NSView) {
         super.didAddSubview(subview)
@@ -1090,7 +1086,7 @@ enum SidebarMetrics {
     }
     override func drawBackground(in dirtyRect: NSRect) {
         super.drawBackground(in: dirtyRect)
-        if isSelected { fillPlate(SidebarPalette.selection) } else if hovered { fillPlate(SidebarPalette.hover) }
+        if isSelected { fillPlate(SidebarPalette.selection) }
     }
 
     /// A sidebar selection says where the detail pane is, not where the keyboard is: it stays the
@@ -1104,13 +1100,13 @@ enum SidebarMetrics {
         }
     }
 
-    /// Lights the row or puts it out. Which row is under the pointer is the list's to say
-    /// (`SidebarOutlineView.syncHover`), so no two rows show the hover plate at once.
+    /// Shows the row's hover buttons or hides them. Which row is under the pointer is the list's to say
+    /// (`SidebarOutlineView.syncHover`), so no two rows show theirs at once.
     func setPointed(_ pointed: Bool) {
         hovered = pointed && hoverable
         self.pointed = pointed
     }
-    /// Under the pointer, plate or not: a heading lights no plate but shows its "+".
+    /// Under the pointer, hoverable or not: a heading is not, but shows its "+".
     private(set) var pointed = false {
         didSet { if oldValue != pointed { (numberOfColumns > 0 ? view(atColumn: 0) as? SidebarCellView : nil)?.pointed = pointed } }
     }
@@ -1681,11 +1677,11 @@ enum SidebarMetrics {
 
     // MARK: Hover
 
-    // One row, the one under the pointer, shows the hover plate, and the list says which. Rows
-    // tracking the pointer each for themselves could each keep the plate: AppKit tells a row
+    // One row, the one under the pointer, shows its hover buttons, and the list says which. Rows
+    // tracking the pointer each for themselves could each keep theirs: AppKit tells a row
     // nothing when it moves out from under a still pointer (a reload, a folder sliding open or
     // shut, a scroll), nor of an edge crossed while a menu or a drag held the events. So the list
-    // follows the pointer over all of it, and settles the plate again when rows move under it.
+    // follows the pointer over all of it, and settles it again when rows move under it.
     private var pointerTracking: NSTrackingArea?
     override func updateTrackingAreas() {
         // Made once: `.inVisibleRect` follows the list's visible part by itself.
@@ -1735,7 +1731,7 @@ enum SidebarMetrics {
         }
     }
     // While a closed menu or an ended drag's image is still on screen it is the window under the
-    // pointer, so this puts the plate out, and the pointer's next move puts it back.
+    // pointer, so this hides the hover buttons, and the pointer's next move brings them back.
     override func didCloseMenu(_ menu: NSMenu, with event: NSEvent?) {
         super.didCloseMenu(menu, with: event)
         syncHover()
