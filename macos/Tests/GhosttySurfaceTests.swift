@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import GhosttyTerminal
 import GhosttyKit
+import IOSurface
 import Testing
 
 private final class InputBytes: @unchecked Sendable {
@@ -403,6 +404,137 @@ private final class LinkMetrics: @unchecked Sendable {
     container.isHidden = false
     #expect(calls == 2 && !view.isHiddenOrHasHiddenAncestor)
     window.contentView = nil; window.close()
+}
+
+/// Whether a terminal's layer holds a frame with its pixels: Ghostty empties the one it lets go of.
+@MainActor private func holdsFrame(_ view: NSView) -> Bool {
+    guard let contents = view.layer?.contents, CFGetTypeID(contents as CFTypeRef) == IOSurfaceGetTypeID() else { return false }
+    var state: UInt32 = 0
+    let keepCurrent: UInt32 = 3, empty: UInt32 = 2
+    return IOSurfaceSetPurgeable(contents as! IOSurfaceRef, keepCurrent, &state) == KERN_SUCCESS && state != empty
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func aTerminalInNoWindowLetsItsFramesGoAndComesBackDrawn() async throws {
+    _ = NSApplication.shared
+    let memory = InMemoryTerminalSession(write: { _ in }, resize: { _ in })
+    let state = TerminalViewState()
+    let view = WorkspaceTerminalView(frame: NSRect(x: 0, y: 0, width: 640, height: 320))
+    view.delegate = state
+    view.controller = state.controller
+    view.configuration = .init(backend: .inMemory(memory), fontSize: 13)
+    view.detachedLifetime = .milliseconds(200)
+    let container = NSView(frame: view.frame)
+    container.addSubview(view)
+    let window = NSWindow(contentRect: container.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false; window.contentView = container
+    defer { window.contentView = nil; window.close() }
+    window.orderFrontRegardless()
+    memory.receive("KEPT_TEXT")
+    for _ in 0..<100 where !holdsFrame(view) { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(holdsFrame(view))
+
+    // Out and back in one update, as SwiftUI does it: nothing is let go.
+    view.removeFromSuperview(); container.addSubview(view)
+    try await Task.sleep(for: .milliseconds(400))
+    #expect(holdsFrame(view))
+
+    view.removeFromSuperview()
+    for _ in 0..<100 where holdsFrame(view) { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(!holdsFrame(view), "A terminal in no window must not keep its frames")
+    memory.receive("MORE"); memory.waitForPendingOutput()
+    #expect(memory.readViewportText()?.contains("KEPT_TEXTMORE") == true, "It goes on running")
+
+    // No turn of the run loop between: it is drawn in the update that puts it back.
+    container.addSubview(view)
+    #expect(holdsFrame(view))
+
+    // What the host said while it was out is what it comes back to.
+    view.removeFromSuperview()
+    for _ in 0..<100 where holdsFrame(view) { try await Task.sleep(for: .milliseconds(20)) }
+    view.setSurfaceVisible(false)
+    container.addSubview(view)
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(!holdsFrame(view))
+    view.setSurfaceVisible(true)
+    for _ in 0..<100 where !holdsFrame(view) { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(holdsFrame(view), "Shown again, it draws")
+}
+
+/// The blue and red in the middle of the frame a terminal's layer holds.
+@MainActor private func middle(_ view: NSView) -> (red: UInt8, blue: UInt8)? {
+    guard holdsFrame(view), let contents = view.layer?.contents else { return nil }
+    let surface = contents as! IOSurfaceRef
+    IOSurfaceLock(surface, .readOnly, nil); defer { IOSurfaceUnlock(surface, .readOnly, nil) }
+    let offset = IOSurfaceGetBytesPerRow(surface) * (IOSurfaceGetHeight(surface) / 2) + 4 * (IOSurfaceGetWidth(surface) / 2)
+    let pixel = IOSurfaceGetBaseAddress(surface).advanced(by: offset).assumingMemoryBound(to: UInt8.self)
+    return (pixel[2], pixel[0])
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func aHiddenTerminalIsDrawnInTheUpdateThatShowsIt() async throws {
+    _ = NSApplication.shared
+    let memory = InMemoryTerminalSession(write: { _ in }, resize: { _ in })
+    let state = TerminalViewState()
+    let view = WorkspaceTerminalView(frame: NSRect(x: 0, y: 0, width: 640, height: 320))
+    view.delegate = state
+    view.controller = state.controller
+    view.configuration = .init(backend: .inMemory(memory), fontSize: 13)
+    var onScreen = true
+    view.isOnScreen = { _ in onScreen }
+    let page = NSView(frame: view.frame)
+    page.addSubview(view)
+    let window = NSWindow(contentRect: page.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false; window.contentView = page
+    defer { window.contentView = nil; window.close() }
+    window.orderFrontRegardless()
+    memory.receive("KEPT_TEXT")
+    for _ in 0..<100 where !holdsFrame(view) { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(holdsFrame(view))
+    func hidden() async throws {
+        for _ in 0..<100 where holdsFrame(view) { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(!holdsFrame(view), "Hidden, it holds no frame")
+    }
+
+    // The session is switched away from, the host saying so after the update, and back to.
+    page.isHidden = true; view.setSurfaceVisible(false)
+    try await hidden()
+    page.isHidden = false
+    #expect(holdsFrame(view), "Drawn before the update ends, ahead of the host")
+    view.setSurfaceVisible(true)
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(holdsFrame(view))
+
+    // Written to while hidden, it comes back with what it says now, never what it said then.
+    for round in 0..<20 {
+        let blue = round.isMultiple(of: 2)
+        page.isHidden = true; view.setSurfaceVisible(false)
+        try await hidden()
+        memory.receive("\u{1b}[H\u{1b}[48;2;\(blue ? "20;20;220" : "220;20;20")m\u{1b}[2J"); memory.waitForPendingOutput()
+        page.isHidden = false
+        let shown = try #require(middle(view))
+        #expect(blue == (shown.blue > shown.red), "Round \(round) came back with old text: \(shown)")
+        view.setSurfaceVisible(true)
+    }
+
+    // Shown and hidden again before the host speaks, which then has no change to tell.
+    page.isHidden = true; view.setSurfaceVisible(false)
+    try await hidden()
+    page.isHidden = false; page.isHidden = true
+    try await hidden()
+
+    // Taken out of a hidden page, which AppKit also calls unhiding: nobody sees it, so it is not drawn.
+    let drawn = try #require(state.surface?.submittedFrameCount)
+    view.removeFromSuperview()
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(state.surface?.submittedFrameCount == drawn && !holdsFrame(view))
+    page.addSubview(view)
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(!holdsFrame(view), "Back in the hidden page, it holds no frame")
+
+    // In a window nobody can see the host never says it is visible, so it is not drawn early.
+    onScreen = false
+    page.isHidden = false
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(!holdsFrame(view))
 }
 
 @MainActor @Test func aTerminalUnderTheChatNeverTakesTheKeyboard() {
