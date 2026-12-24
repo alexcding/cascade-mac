@@ -173,7 +173,8 @@ pairs or is revoked, `remote-peers` when this Mac pairs with or forgets one.
 - Commands (`remote/commands.rs`, `AppViewModel.performRemoteCommand`): a paired Mac may rename, start, remove,
   fork and create sessions here, and make a project: `folders` lists one of this Mac's folders, `detect` reads
   what one holds, and `create-project` makes it from the fields New Project asks for
-  (`RemoteProjectService.fields`), never a worktree setup script. A project made, changed or deleted here is told
+  (`RemoteProjectService.fields`), never a command it would run (a worktree
+  setup script, a custom IDE's). A project made, changed or deleted here is told
   as a `sync` with no scope, which the stream carries so the other Mac's section follows.
 - Settings → Remote (`RemoteSettingsViewModel`): allow other Macs, show a pairing code (with this
   Mac's address for Pair by address), the Macs that can see this

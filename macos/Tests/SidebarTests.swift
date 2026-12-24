@@ -1347,6 +1347,22 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
     #expect(started == 1)
 }
 
+/// A filter does not keep Tasks' menu button on show: it waits for the pointer, and is in the accent colour there.
+@MainActor @Test func aFilteredHeadingShowsItsButtonsOnlyUnderThePointer() throws {
+    var order = SidebarOrder()
+    order.list.cli = "codex"
+    let heading = try #require(SidebarEntry.make(projects: [sidebarProject], sessions: [], order: order).first { $0.id == SidebarEntry.projectsID })
+    #expect(heading.filtering)
+    let cell = SidebarCellView(frame: NSRect(x: 0, y: 0, width: 240, height: SidebarMetrics.rowHeight))
+    cell.configure(heading)
+    let buttons = cell.subviews.compactMap { $0 as? SidebarAccessoryButton }
+    #expect(buttons.count == 2 && buttons.allSatisfy { $0.isHidden })
+    cell.pointed = true
+    #expect(buttons.allSatisfy { !$0.isHidden } && buttons.contains { $0.restTint == .controlAccentColor })
+    cell.pointed = false
+    #expect(buttons.allSatisfy { $0.isHidden })
+}
+
 @MainActor @Test func aSelectionInAClosedSectionStillCountsAsListed() {
     let projects = [sidebarProject]
     let sessions = [workspaceSession("a", created: "2026-01")]

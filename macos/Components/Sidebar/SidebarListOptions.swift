@@ -7,7 +7,7 @@ struct SidebarListOptions: Codable, Equatable {
     enum Sort: String, Codable, CaseIterable {
         /// As dragged, then as created.
         case manual
-        /// Waiting on the person, then finished and not looked at, then at work, then the rest.
+        /// Waiting on the person, then at work, then the rest by when they were last active.
         case priority
         case activity, created
     }

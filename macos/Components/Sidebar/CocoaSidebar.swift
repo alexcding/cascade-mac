@@ -1580,11 +1580,11 @@ final class SidebarRowIcon: NSImageView {
         case .session, .chat:
             accessory.isHidden = true
             dot.isHidden = !showsDot || keyReplacesDot
-        // Tasks, and a paired Mac's section, offers its menu and New Project under the pointer, at its trailing edge; the menu's button stays,
-        // in the accent colour, while its filters may leave some out.
+        // Tasks, and a paired Mac's section, offers its menu and New Project under the pointer, at its trailing edge. The menu's button
+        // is in the accent colour while its filters may leave some out.
         case .label:
             accessory.isHidden = !pointed || !entry.offersAdd; dot.isHidden = true
-            settings.isHidden = !entry.filtering && accessory.isHidden
+            settings.isHidden = accessory.isHidden
             // Any heading that opens and closes has its chevron under the pointer.
             chevron.isHidden = !pointed || entry.disclosure == nil
         default: accessory.isHidden = true; dot.isHidden = true
@@ -1660,6 +1660,7 @@ final class SidebarRowIcon: NSImageView {
             })
         }
         if entry.offersAdd {
+            actions.append(.init(name: String(localized: "New Project")) { [weak self] in self?.onNewProject(); return true })
             actions.append(.init(name: String(localized: "Sort and Filter")) { [weak self] in
                 guard let self else { return false }
                 onListMenu(self); return true

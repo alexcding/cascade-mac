@@ -132,7 +132,8 @@ import Observation
         remote?.finish(nil)
     }
     var ideChoices: [IDEChoice] {
-        IDEChoice.choices(keeping: draft.ide)
+        // A paired Mac takes no command from here (`RemoteProjectService.fields`).
+        IDEChoice.choices(keeping: draft.ide).filter { remote == nil || $0.id != "custom" }
     }
     func update(_ project: Project) {
         guard active && !dirty && !busy else { return }

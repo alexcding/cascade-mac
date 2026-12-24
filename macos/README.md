@@ -133,7 +133,7 @@ Under the pointer, the Tasks heading shows New Project and a menu
 or Chats folders, sorted by priority, activity or date, only some projects, one agent or
 the last days, without empty projects, and in one line, the default, or two. Rows are
 dragged only in Manual Order. Priority lists those waiting on you, those
-running, then the rest by when they were last active: a finished one is as an idle one, so seeing it never moves it. While a filter is on, the menu's button stays, in the accent colour.
+running, then the rest by when they were last active: a finished one is as an idle one, so seeing it never moves it. While a filter is on, the menu's button is in the accent colour; it shows under the pointer only, as without one.
 
 A paired Mac's section, headed by its name, has the same rows and folders, built by the
 same code; its folders have no buttons. Its heading has the same menu, which is one for them all but for the

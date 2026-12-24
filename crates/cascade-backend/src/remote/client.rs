@@ -36,6 +36,18 @@ impl std::fmt::Display for CertificateChanged {
 
 impl std::error::Error for CertificateChanged {}
 
+/// The request went out and no whole answer came: the other Mac may have done what it asked.
+#[derive(Debug)]
+pub(crate) struct Unanswered;
+
+impl std::fmt::Display for Unanswered {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("the other Mac's answer did not come")
+    }
+}
+
+impl std::error::Error for Unanswered {}
+
 fn not_pinned(error: &std::io::Error) -> bool {
     matches!(
         error.get_ref().and_then(|inner| inner.downcast_ref::<rustls::Error>()),
@@ -102,7 +114,9 @@ pub(crate) async fn open(
         Ok(Open { response, connection: Connection(connection) })
     })
     .await
-    .context("the other Mac stopped answering")?
+    .context("the other Mac stopped answering")
+    .and_then(|opened| opened)
+    .context(Unanswered)
 }
 
 /// One request, read whole: the status and the body as JSON (`Null` when it is not). `address`
@@ -122,9 +136,9 @@ pub(crate) async fn request(
     let mut bytes = Vec::new();
     loop {
         let frame = match tokio::time::timeout(EXCHANGE, body.frame()).await {
-            Err(_) => anyhow::bail!("the other Mac stopped answering"),
+            Err(_) => return Err(anyhow::anyhow!("the other Mac stopped answering").context(Unanswered)),
             Ok(None) => break,
-            Ok(Some(frame)) => frame.context("the other Mac's answer")?,
+            Ok(Some(frame)) => frame.context("the other Mac's answer").context(Unanswered)?,
         };
         if let Ok(data) = frame.into_data() {
             if bytes.len() + data.len() > limit {

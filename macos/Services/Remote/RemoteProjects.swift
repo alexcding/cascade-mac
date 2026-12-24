@@ -41,8 +41,9 @@ struct RemoteProjectService: ProjectService {
         guard id == nil else { throw unsupported }
         return try await ask("create-project", (JSONValue.from(draft).object ?? [:]).filter { Self.fields.contains($0.key) }).decode()
     }
-    /// What New Project asks for, and all of a draft that Mac takes from here: no script it runs in worktrees.
-    static let fields: Set<String> = ["name", "icon", "workspace", "createFolder", "initGit", "repo", "jiraProjectKey", "ide", "ideCmd",
+    /// What New Project asks for, and all of a draft that Mac takes from here: no command it would run, a worktree
+    /// setup script or a custom IDE's.
+    static let fields: Set<String> = ["name", "icon", "workspace", "createFolder", "initGit", "repo", "jiraProjectKey", "ide",
                                       "forwardWebhooks", "issuesEnabled", "boardEnabled"]
     // Its projects are only made from here: their settings are that Mac's.
     func load(_ id: String) async throws -> Project { throw unsupported }
@@ -93,6 +94,7 @@ struct RemoteProjectService: ProjectService {
     }
     /// The folder chosen, or nil once the browser is closed without one.
     func finish(_ path: String?) {
+        if let home = browser?.shown?.home { self.home = home }
         browser = nil
         let answer = answer
         self.answer = nil

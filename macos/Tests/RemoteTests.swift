@@ -284,6 +284,10 @@ private func event(_ json: String) throws -> ServerEvent {
     #expect(ids { $0.cli = "claude" } == [p, s1])
     #expect(ids { $0.days = 1 } == [p, s2])
     #expect(ids { $0.only = ["r"] } == ["remote-project:ab:r"])
+    // One just made there is listed until it has a session, whatever is left out.
+    section.made = ["r"]
+    #expect(ids { $0.hidesEmptyProjects = true; $0.days = 1 } == [p, s2, "remote-project:ab:r"])
+    section.made = []
     let loose = rows { $0.groupsProjects = false }
     #expect(loose.map(\.id) == [s1, s2] && loose.first?.subtitle == "cascade-mac")
     #expect(rows { $0.twoLines = true }.flatMap(\.children).allSatisfy { $0.twoLines && $0.previewKey == $0.id })
@@ -340,6 +344,7 @@ private func event(_ json: String) throws -> ServerEvent {
     let sent = try #require(asked.commands.last)
     #expect(sent.op == "create-project" && sent.args["createFolder"] == true && sent.args["workspace"] == "/Users/other/Code/site/My-Site")
     #expect(sent.args["worktreeSetup"] == nil, "no script that Mac would run")
+    #expect(!model.ideChoices.contains { $0.id == "custom" } && sent.args["ideCmd"] == nil)
     #expect(saved?.id == "new")
 
     // An older Cascade there cannot be asked.
@@ -378,7 +383,7 @@ private func event(_ json: String) throws -> ServerEvent {
     store.onRead = { seen.append(store.projects["ab"]?.map(\.id) ?? []) }
     store.receive(ServerEvent(type: "remote", projectId: nil, id: nil, peer: "ab", relayed: ["type": "tasks"]))
     store.made(new, on: "ab")
-    #expect(store.projects["ab"] == [old, new])
+    #expect(store.projects["ab"] == [old, new] && store.made["ab"] == ["new"])
     // The read under way ends without it; the one after it, begun since, is the Mac's word.
     await store.settle()
     #expect(seen == [["p", "new"], ["p"]])

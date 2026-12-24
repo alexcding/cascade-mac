@@ -164,7 +164,7 @@ extension AppViewModel {
     func remoteSections() -> [SidebarRemoteSection] {
         remotePeers.peers.map { peer in
             SidebarRemoteSection(peer: peer, sessions: remotePeers.sessions[peer.id] ?? [],
-                                 projects: remotePeers.projects[peer.id] ?? [],
+                                 projects: remotePeers.projects[peer.id] ?? [], made: remotePeers.made[peer.id] ?? [],
                                  states: remotePeers.states[peer.id],
                                  chats: remotePeers.visibleChats(peer.id))
         }

@@ -85,6 +85,8 @@ struct SidebarRemoteSection: Equatable {
     let peer: RemotePeer
     var sessions: [WorkspaceSession] = []
     var projects: [RemoteProject] = []
+    /// Those just made from here (`RemotePeersStore.made`).
+    var made: Set<String> = []
     /// Its sessions' agent states by id; nil from a Mac that does not report them, whose sessions
     /// are drawn live, as opening one is how to find out.
     var states: [String: RemoteSessionStatus]? = nil
@@ -282,7 +284,7 @@ struct SidebarEntry: Equatable {
     /// What a heading has under it, this Mac's Tasks or a paired Mac's, as `list` says: the projects' folders, then
     /// what is listed without one, then the chats' folder. `strays`: sessions of no project in `folders` are listed too.
     private static func listing(_ folders: [Folder], sessions: [Row], chats: [Row], chatsID: String, by list: SidebarListOptions,
-                                since: Date?, kept: SidebarDestination?, strays: Bool = false) -> [Self] {
+                                since: Date?, kept: SidebarDestination?, strays: Bool = false, made: Set<String> = []) -> [Self] {
         func listed(_ row: Row) -> Bool { row.listed(by: list, since: since, kept: kept) }
         let names = Dictionary(folders.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         var result: [Self] = [], folders = folders
@@ -298,6 +300,7 @@ struct SidebarEntry: Equatable {
             let rows = Dictionary(grouping: sessions.filter(listed), by: \.project)
             for folder in folders {
                 let shown = kept != nil && folder.row.destination == kept
+                    || made.contains(folder.id) && !sessions.contains { $0.project == folder.id }
                 // A folder with nothing in it says nothing of what an agent or a time is asked for.
                 guard rows[folder.id] != nil || shown
                         || list.allows(folder.id) && !list.hidesEmptyProjects && list.cli == nil && list.days == nil else { continue }
@@ -362,7 +365,7 @@ struct SidebarEntry: Equatable {
                    row: folder("remote-project:\(peer.id):\(project.id)", project.name, symbol: Project.symbol(for: project.icon), []))
         }
         return listing(folders, sessions: section.sessions.map { row($0) }, chats: section.chats.map { row($0) },
-                       chatsID: "remote-chats:\(peer.id)", by: list, since: list.since(now), kept: kept, strays: true)
+                       chatsID: "remote-chats:\(peer.id)", by: list, since: list.since(now), kept: kept, strays: true, made: section.made)
     }
 
     /// The Chats folder's id.

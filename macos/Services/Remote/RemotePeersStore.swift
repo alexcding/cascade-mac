@@ -11,6 +11,8 @@ import Observation
     private(set) var peers: [RemotePeer] = []
     private(set) var sessions: [String: [WorkspaceSession]] = [:]
     private(set) var projects: [String: [RemoteProject]] = [:]
+    /// Those made from here since launch, by Mac: listed while they have no session, whatever is left out.
+    private(set) var made: [String: Set<String>] = [:]
     /// Each Mac's sessions' agent states, by session id; none for a Mac that does not report them
     /// (an older Cascade: its read fails, as one that cannot be reached does, and nothing is kept).
     private(set) var states: [String: [String: RemoteSessionStatus]] = [:]
@@ -43,7 +45,7 @@ import Observation
         let waiters = commandWaiters; commandWaiters = [:]; commandsDone = [:]
         for waiter in waiters.values { waiter.resume(throwing: CancellationError()) }
         if service == nil {
-            peers = []; sessions = [:]; projects = [:]; states = [:]; chats = [:]
+            peers = []; sessions = [:]; projects = [:]; made = [:]; states = [:]; chats = [:]
             return
         }
         reload()
@@ -74,6 +76,7 @@ import Observation
     func made(_ project: RemoteProject, on id: String) {
         guard peer(id) != nil else { return }
         madeProjects[id, default: []].append(project)
+        made[id, default: []].insert(project.id)
         if projects[id]?.contains(where: { $0.id == project.id }) != true { projects[id, default: []].append(project) }
         read(id)
     }
