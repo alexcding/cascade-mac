@@ -199,6 +199,8 @@ const HANDOFF_WINDOW: u64 = 64 * 1024 * 1024;
 pub(crate) const HANDOFF_TAG: &str = "<handoff_context id=\"";
 /// What closes it. Text after it is a request sent along with it: a scheduled run's, say.
 pub(crate) const HANDOFF_END: &str = "</handoff_context>";
+/// Its last heading, what to do on reading it: of no use to anyone told of it later.
+pub(crate) const HANDOFF_NOW: &str = "# Now\n";
 
 /// The turns of a conversation since the handoff `since` was given to it, or all of them when it
 /// was given none or that one is not in what is read. A handoff it holds otherwise (a fork of a
@@ -255,15 +257,18 @@ struct Builder<'a> {
     detailed: bool,
     /// Set for `turns_since`: handoffs are kept, and the one with this id drops all before it.
     handoffs: Option<&'a str>,
+    /// The next thing the agent says opens a turn, whatever the last one was.
+    apart: bool,
 }
 
 impl<'a> Builder<'a> {
     fn new(worktree: &'a str) -> Self {
-        Self { worktree, turns: Vec::new(), calls: HashMap::new(), at_prompt: Value::Null, question: None, detailed: false, handoffs: None }
+        Self { worktree, turns: Vec::new(), calls: HashMap::new(), at_prompt: Value::Null, question: None, detailed: false, handoffs: None, apart: false }
     }
 
     fn user(&mut self, id: String, timestamp: &Value, text: &str) {
         self.at_prompt = Value::Null;
+        self.apart = false;
         self.turns.push(json!({
             "id": id, "role": "user", "timestamp": timestamp,
             "blocks": [{"type": "text", "text": text.trim()}],
@@ -272,7 +277,7 @@ impl<'a> Builder<'a> {
 
     /// The open assistant turn, or a new one when the last turn was a prompt.
     fn assistant(&mut self, id: &str, timestamp: &Value, model: &Value) -> &mut Vec<Value> {
-        if self.turns.last().is_none_or(|turn| turn["role"] != "assistant") {
+        if std::mem::take(&mut self.apart) || self.turns.last().is_none_or(|turn| turn["role"] != "assistant") {
             self.turns.push(json!({
                 "id": id, "role": "assistant", "timestamp": timestamp, "model": model, "blocks": [],
             }));
@@ -431,10 +436,16 @@ impl<'a> Builder<'a> {
                     self.calls.clear();
                 }
                 Some(_) => {
+                    let told = told.rsplit_once(HANDOFF_NOW).map_or(told, |(told, _)| told);
                     self.user(format!("{id}-handoff"), timestamp, told);
                     self.turns.last_mut().expect("pushed above")["handoff"] = json!(true);
                 }
-                None => {}
+                // Not shown, but what the agent answers is a turn of its own, not the end of the
+                // one it left off at.
+                None => {
+                    self.at_prompt = Value::Null;
+                    self.apart = true;
+                }
             }
             if !request.trim().is_empty() {
                 self.user(id, timestamp, request.trim());

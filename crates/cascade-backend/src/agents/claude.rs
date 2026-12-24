@@ -316,6 +316,21 @@ pub(super) fn newest_transcript(home: &Path, worktree: &str) -> Option<PathBuf> 
     newest_jsonl(&project_dir(home, worktree))
 }
 
+/// The newest of the worktree's conversations that is not in `except`.
+pub(super) fn newest_conversation(home: &Path, worktree: &str, except: &std::collections::HashSet<String>) -> Option<String> {
+    fs::read_dir(project_dir(home, worktree))
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().extension().is_some_and(|extension| extension == "jsonl"))
+        .filter_map(|entry| {
+            let id = entry.path().file_stem()?.to_str()?.to_owned();
+            Some((entry.metadata().ok()?.modified().ok()?, id))
+        })
+        .filter(|(_, id)| !except.contains(id))
+        .max()
+        .map(|(_, id)| id)
+}
+
 /// One conversation's transcript, which Claude writes only once its first message is sent: until
 /// then there is none, whatever older conversations the worktree has.
 pub(super) fn conversation_file(home: &Path, worktree: &str, id: &str) -> Option<PathBuf> {

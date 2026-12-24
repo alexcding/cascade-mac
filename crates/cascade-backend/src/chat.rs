@@ -10,7 +10,7 @@
 //! `git` through `cli` itself.
 
 mod flight;
-mod knowledge;
+pub(crate) mod knowledge;
 pub(crate) mod titles;
 mod transcript;
 mod workspace;

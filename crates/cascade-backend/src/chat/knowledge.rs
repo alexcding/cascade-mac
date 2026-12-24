@@ -45,8 +45,8 @@ pub(crate) fn find(
     }
     let path = agents::conversation_in(home, agent, worktree, conversation)
         .ok_or_else(|| "The session's agent's conversation is not on disk in this worktree.".to_owned())?;
-    let read = transcript::read_file(&path, agent, worktree, None, false);
-    let turns = read["turns"].as_array().map(Vec::as_slice).unwrap_or_default();
+    // With any handoff it was given, which is all it knows of the agents before it.
+    let turns = &transcript::turns_since(&path, agent, worktree, None);
     let model = turns
         .iter()
         .rev()

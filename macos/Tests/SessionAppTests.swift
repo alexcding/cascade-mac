@@ -25,6 +25,9 @@ private actor SessionBackend: BackendTransport {
     private var refusesMove = false
     func tell(_ file: String?) { handoff = file }
     func refuseMove(_ refuse: Bool) { refusesMove = refuse }
+    /// Moves wait while this is set.
+    private var holdsMove = false
+    func holdMove(_ hold: Bool) { holdsMove = hold }
     init(worktree: String, ids: [String], unreserved: Set<String> = [], missing: Set<String> = []) {
         self.worktree = worktree; self.ids = ids; self.unreserved = unreserved; self.missing = missing
     }
@@ -39,6 +42,7 @@ private actor SessionBackend: BackendTransport {
             return #"{"id":"\#(id)","projectId":"p","workspace":"\#(worktree)","worktree":"\#(worktree)","title":"\#(id)","branch":"\#(id)","url":"","cli":"\#(agent.0)","sessionId":"\#(agent.1)"}"#
         }
         if let id = ids.first(where: { url.path == Routes.taskContinue($0) }) {
+            while holdsMove { try await Task.sleep(for: .milliseconds(20)) }
             if refusesMove {
                 return (Data(#"{"error":"Codex is not installed"}"#.utf8), HTTPURLResponse(url: url, statusCode: 400, httpVersion: nil, headerFields: nil)!)
             }
@@ -355,6 +359,57 @@ private actor SessionBackend: BackendTransport {
     #expect(stayed.hasPrefix("claude --resume conversation-a"), "\(stayed)")
     #expect(app.model.sessions.first?.cli == "claude")
     #expect(app.model.error?.contains("Codex is not installed") == true, "\(app.model.error ?? "none")")
+    try await app.finish()
+}
+
+/// A refresh while a session is moving makes it no terminal, which would start the agent that is
+/// leaving in the shell the one that comes is to have.
+@MainActor @Test(.timeLimit(.minutes(1))) func aRefreshDuringAMoveDoesNotBringTheOldAgentBack() async throws {
+    let app = try SessionHarness(sessions: ["a"])
+    defer { app.tearDown() }
+    try await app.start()
+    try await app.open("a")
+    try await sessionEventually { app.terminal("a")?.launchedAgentForeground != nil }
+    let backend = app.runtime.transport
+    await backend.holdMove(true)
+    app.model.continueSession("a", in: "codex")
+    try await sessionEventually { await backend.paths.contains(Routes.taskContinue("a")) }
+    let reads = await backend.paths.filter { $0 == Routes.TASKS }.count
+    app.model.refresh()
+    try await sessionEventually { await backend.paths.filter { $0 == Routes.TASKS }.count > reads }
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(app.terminal("a") == nil)
+    await backend.holdMove(false)
+    try await sessionEventually { app.terminal("a") != nil }
+    try await app.open("a")
+    try await sessionEventually { app.launches().count == 2 }
+    #expect(app.launches()[1].hasPrefix("codex"))
+    try await app.finish()
+}
+
+/// A shell that outlived a relaunch, in a session not opened since, may have its agent mid-turn:
+/// the session is shown, and nothing is ended or moved.
+@MainActor @Test(.timeLimit(.minutes(1))) func aSurvivingShellNotOpenedYetIsShownRatherThanEnded() async throws {
+    let app = try SessionHarness(sessions: ["a"])
+    defer { app.tearDown() }
+    try await app.start()
+    let before = TerminalSession(pairKey: "a", cwd: app.fixture.directory.path, paired: true, configuration: app.fixture.config,
+                                 shellPath: app.fixture.shell)
+    let window = mountOffscreen(before)
+    defer { window.close() }
+    await before.start()
+    try await sessionEventually { before.termID != nil }
+    before.disconnect()
+    let host = PtydHost(configuration: app.fixture.config)
+    let shell = try #require(try await host.pairedShells()["a"])
+    #expect(app.terminal("a")?.termID == nil)
+    app.model.continueSession("a", in: "codex")
+    try await sessionEventually { app.model.error != nil }
+    #expect(app.model.error?.contains("may still be working") == true, "\(app.model.error ?? "none")")
+    #expect(app.model.selection == .session("a"))
+    #expect(app.model.sessions.first?.cli == "claude")
+    #expect(try await host.pairedShells()["a"] == shell)
+    #expect(await !app.runtime.transport.paths.contains(Routes.taskContinue("a")))
     try await app.finish()
 }
 

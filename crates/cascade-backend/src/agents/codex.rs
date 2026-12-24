@@ -304,6 +304,43 @@ pub(super) fn session_file(home: &Path, worktree: &str) -> Option<PathBuf> {
     newest_session(home, worktree, |_| true).map(|(path, _)| path)
 }
 
+/// The newest of the worktree's conversations, a subagent's left out, that is not in `except`.
+pub(super) fn newest_conversation(home: &Path, worktree: &str, except: &std::collections::HashSet<String>) -> Option<String> {
+    let own = |meta: &Value| {
+        let id = meta["payload"]["id"].as_str().unwrap_or_default();
+        meta["payload"]["parent_thread_id"].is_null() && !id.is_empty() && !except.contains(id)
+    };
+    newest_session(home, worktree, own)?.1["payload"]["id"].as_str().map(str::to_owned)
+}
+
+/// The shell commands in one of Codex's scripts (`tools.exec_command({cmd: "…"})`), a line each.
+/// None when it has none, or is no script.
+pub(super) fn script_commands(script: &str) -> Option<String> {
+    let mut commands = Vec::new();
+    let mut rest = script;
+    while let Some(at) = rest.find("exec_command(") {
+        rest = &rest[at + "exec_command(".len()..];
+        let Some(start) = rest.find("cmd").map(|at| at + 3) else { break };
+        let value = rest[start..].trim_start_matches(['"', '\'']).trim_start();
+        let Some(value) = value.strip_prefix(':').map(str::trim_start) else { continue };
+        let Some(quote) = value.chars().next().filter(|c| matches!(c, '"' | '\'' | '`')) else { continue };
+        let (mut command, mut escaped) = (String::new(), false);
+        for c in value.chars().skip(1) {
+            match c {
+                _ if escaped => {
+                    command.push(if c == 'n' { '\n' } else { c });
+                    escaped = false;
+                }
+                '\\' => escaped = true,
+                _ if c == quote => break,
+                _ => command.push(c),
+            }
+        }
+        commands.push(command);
+    }
+    (!commands.is_empty()).then(|| commands.join("\n"))
+}
+
 /// The newest session file for this worktree whose opening `session_meta` `accept`s.
 fn newest_session(home: &Path, worktree: &str, accept: impl Fn(&Value) -> bool) -> Option<(PathBuf, Value)> {
     let mut files: Vec<(SystemTime, PathBuf)> = Vec::new();

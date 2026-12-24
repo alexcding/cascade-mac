@@ -229,6 +229,23 @@ impl Agent {
         }
     }
 
+    /// The worktree's newest conversation of the agent's own that is not in `except`.
+    fn newest_conversation(self, home: &Path, worktree: &str, except: &std::collections::HashSet<String>) -> Option<String> {
+        match self {
+            Agent::Claude => claude::newest_conversation(home, worktree, except),
+            Agent::Codex => codex::newest_conversation(home, worktree, except),
+        }
+    }
+
+    /// A shell tool's command as a person reads it: Codex runs its shell from small scripts, whose
+    /// commands these are.
+    pub(crate) fn shell_command(self, command: &str) -> String {
+        match self {
+            Agent::Claude => command.to_owned(),
+            Agent::Codex => codex::script_commands(command).unwrap_or_else(|| command.to_owned()),
+        }
+    }
+
     fn fork_source(self, home: &Path, worktree: &str, conversation: Option<&str>) -> Option<String> {
         match self {
             Agent::Claude => claude::Claude::fork_source(home, worktree, conversation),
@@ -525,8 +542,8 @@ pub(crate) fn conversation_in(home: &Path, agent: Agent, worktree: &str, convers
 }
 
 /// The conversation a session's agent is in, and its transcript: `conversation` when the app knows
-/// it, else the worktree's newest, which must not be one of `chats`' (a pane's chat works in the
-/// same folder). None when there is none on disk.
+/// it, else the worktree's newest that is none of `chats`' (a pane's chat works in the same
+/// folder). None when there is none on disk.
 pub(crate) fn current_conversation(
     home: &Path,
     agent: Agent,
@@ -535,8 +552,7 @@ pub(crate) fn current_conversation(
     chats: &std::collections::HashSet<String>,
 ) -> Option<(String, PathBuf)> {
     let id = if conversation.is_empty() {
-        let source = agent.fork_source(home, worktree, None)?;
-        Path::new(&source).file_stem()?.to_str()?.to_owned()
+        agent.newest_conversation(home, worktree, chats)?
     } else {
         conversation.to_owned()
     };

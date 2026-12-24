@@ -112,6 +112,9 @@ public final class AppViewModel {
     @ObservationIgnored var prunedRemoteSessions: [String: Set<String>] = [:]
     var projectModels: [String: ProjectPageViewModel] { coordinator.projectModels }
     private(set) var changingSessions: Set<String> = []
+    /// Sessions being moved to another agent (`continueSession`): they have no terminal until they
+    /// have moved, and one made meanwhile would start the agent that is leaving.
+    @ObservationIgnored private var continuingSessions: Set<String> = []
     /// Pane Terminal tabs' shells being ended, by key.
     @ObservationIgnored private var closingShells: [String: Task<Void, Never>] = [:]
     /// First prompts for sessions the project composer created, by session id, until their agent launches.
@@ -1607,6 +1610,8 @@ public final class AppViewModel {
         let (taskID, prompt, fresh, automation) = (launch.taskID, launch.prompt, launch.fresh, launch.automation)
         Task {
             defer { pruneRunSessions(launch.prune, keeping: taskID) }
+            // The agent the session is moving to runs it.
+            while continuingSessions.contains(taskID) { try? await Task.sleep(for: .milliseconds(100)) }
             var record = sessions.first { $0.id == taskID }
             if record == nil, let listed: [WorkspaceSession] = try? await api.get(Routes.TASKS),
                let found = listed.first(where: { $0.id == taskID }) {
@@ -1801,13 +1806,13 @@ public final class AppViewModel {
             error = String(localized: "\(leaving.shortName) is still working. Wait for it to finish, or stop it, then continue in \(target.shortName).")
             return
         }
-        changingSessions.insert(id)
+        changingSessions.insert(id); continuingSessions.insert(id)
         Task {
-            defer { changingSessions.remove(id) }
+            defer { changingSessions.remove(id); continuingSessions.remove(id) }
             do {
                 // A shell that outlived a relaunch, not opened since: whether its agent is mid-turn is
                 // not known here, so it is shown rather than ended.
-                if terminals[key] == nil, try await terminalControl.pairedShells()[id] != nil {
+                if terminals[key]?.termID == nil, try await terminalControl.pairedShells()[id] != nil {
                     select(.session(id))
                     self.error = String(localized: "\(leaving.shortName) may still be working in this session. Check its terminal, then continue in \(target.shortName).")
                     return
@@ -1827,6 +1832,8 @@ public final class AppViewModel {
                 inventoryGenerations[.sessions] = UUID()
                 // A model of the agent that left; a prompt still waiting for its launch goes to the one that comes.
                 launchChoices[id] = nil
+                // The agent that left said it.
+                latestSaid["session:\(id)"] = nil
                 if let index = sessions.firstIndex(where: { $0.id == id }) { sessions[index] = moved }
             } catch {
                 self.error = String(localized: "Could not continue in \(target.shortName): \(error.localizedDescription)")
@@ -2155,7 +2162,7 @@ public final class AppViewModel {
         for record in sessions {
             let key = "task:\(record.id)"
             _ = viewer.restore(id: key, url: record.url, title: record.title)
-            if terminals[key] == nil { terminals[key] = makeTerminal(record) }
+            if terminals[key] == nil, !continuingSessions.contains(record.id) { terminals[key] = makeTerminal(record) }
         }
     }
 

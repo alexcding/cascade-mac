@@ -235,7 +235,7 @@ async fn removing_a_session_takes_its_stays_and_its_handoff() {
 #[test]
 fn a_stay_keeps_the_plan_and_why_a_command_failed() {
     let tool = |kind: &str, command: &str, output: &str| json!({"type":"tool","kind":kind,"command":command,"output":output});
-    let content = said(&[
+    let content = said(Agent::Codex, &[
         json!({"id":"a","role":"user","blocks":[{"type":"text","text":"go"}]}),
         json!({"id":"b","role":"assistant","blocks":[
             {"type":"thinking","text":"hidden"},
@@ -243,11 +243,12 @@ fn a_stay_keeps_the_plan_and_why_a_command_failed() {
             tool("run", "ls", "{\"exit_code\":0,\"output\":\"a\"}"),
             {"type":"tool","kind":"plan","input":{"todos":[{"content":"old","status":"pending"}]}},
             {"type":"tool","kind":"plan","input":{"plan":[{"step":"Ship it","status":"in_progress"}]}},
+            tool("run", "text(await tools.exec_command({cmd:`cargo build`,workdir:\"/w\"}))", "Script failed\nWall time 0.1 seconds\nOutput:\nno such crate"),
             {"type":"text","text":"Working on it"}]}),
     ]);
     assert_eq!(content.last, "b");
     assert_eq!(content.plan, ["[in_progress] Ship it"]);
-    assert_eq!(content.commands.iter().map(|c| (c.line.as_str(), c.failed)).collect::<Vec<_>>(), [("cargo test", true), ("ls", false)]);
+    assert_eq!(content.commands.iter().map(|c| (c.line.as_str(), c.failed)).collect::<Vec<_>>(), [("cargo test", true), ("ls", false), ("cargo build", true)]);
     assert!(content.commands[0].output.contains("assertion failed") && content.commands[1].output.is_empty());
     assert!(!serde_json::to_string(&content).unwrap().contains("hidden"));
 }
@@ -286,4 +287,44 @@ async fn a_request_sent_along_with_a_handoff_is_told_on() {
     let told = bench.pending().await.unwrap();
     assert!(told.contains("User: TWO-ASK, from the schedule") && told.contains("TWO-DONE"), "{told}");
     assert!(!told.contains("ONE-DONE"), "{told}");
+}
+
+#[test]
+fn what_a_codex_script_ran_is_told_as_its_commands() {
+    let command = |script: &str| Agent::Codex.shell_command(script);
+    assert_eq!(command(r#"await Promise.all([tools.exec_command({"cmd":"echo \"a\"\nls"}), tools.exec_command({ cmd: 'pwd' })])"#), "echo \"a\"\nls\npwd");
+    assert_eq!(command("cargo test cmd"), "cargo test cmd");
+    assert_eq!(Agent::Claude.shell_command("ls"), "ls");
+}
+
+#[tokio::test]
+async fn a_chat_beside_a_session_not_yet_named_is_never_taken_for_it() {
+    let bench = Bench::new("codex", "").await;
+    bench.codex(CODEX, "Fix the login", "ONE-DONE");
+    std::thread::sleep(Duration::from_millis(20));
+    bench.codex("chat-1", "In a pane's chat", "CHAT-DONE");
+    let chats = HashSet::from(["chat-1".to_owned()]);
+    let found = |agent, chats: &HashSet<String>| agents::current_conversation(bench.home.path(), agent, &bench.worktree(), "", chats).map(|(id, _)| id);
+    assert_eq!(found(Agent::Codex, &chats).as_deref(), Some(CODEX));
+    bench.claude("own", "a", "b");
+    std::thread::sleep(Duration::from_millis(20));
+    bench.claude("chat-1", "c", "d");
+    assert_eq!(found(Agent::Claude, &chats).as_deref(), Some("own"));
+    assert_eq!(found(Agent::Claude, &HashSet::from(["chat-1".to_owned(), "own".to_owned()])), None);
+}
+
+#[tokio::test]
+async fn the_answer_to_a_handoff_is_a_turn_of_its_own_and_a_chat_is_told_of_it() {
+    let bench = Bench::new("codex", CODEX).await;
+    bench.codex(CODEX, "Fix the login", "ONE-DONE");
+    bench.go("claude").await;
+    let told = bench.pending().await.unwrap();
+    bench.claude("claude-1", "Before", "BEFORE-DONE");
+    bench.claude("claude-1", &told, "It stands at ONE.");
+    let shown = transcript::read_file(&bench.claude_file("claude-1"), Agent::Claude, &bench.worktree(), None, false);
+    let roles: Vec<&str> = shown["turns"].as_array().unwrap().iter().filter_map(|turn| turn["role"].as_str()).collect();
+    assert_eq!(roles, ["user", "assistant", "assistant"]);
+    let found = crate::chat::knowledge::find(bench.home.path(), "claudeAgent", &bench.worktree(), "claude-1", &HashSet::new()).unwrap();
+    let recap = found.recap.unwrap();
+    assert!(recap.contains("ONE-DONE") && !recap.contains("change nothing"), "{recap}");
 }

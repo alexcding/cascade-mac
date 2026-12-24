@@ -312,7 +312,7 @@ fn prepare(
         if let Some(at) = before.and_then(|last| turns.iter().position(|turn| turn["id"] == last.as_str())) {
             turns.drain(..=at);
         }
-        content = said(&turns);
+        content = said(leaving, &turns);
         if content.last.is_empty() {
             // Nothing new: a later stay in it still begins where the one before this ended.
             content.last = stays.iter().rev().find(|stay| stay.conversation == conversation).map(|stay| read(stay).last).unwrap_or_default();
@@ -360,7 +360,7 @@ fn read(stay: &Stay) -> Content {
 
 /// A stay's turns as what is kept of it: the messages without the agent's thinking, the last
 /// commands with how they ended, and the plan as it last stood.
-fn said(turns: &[Value]) -> Content {
+fn said(agent: Agent, turns: &[Value]) -> Content {
     let mut content = Content { last: turns.last().and_then(|turn| turn["id"].as_str()).unwrap_or_default().to_owned(), ..Content::default() };
     for turn in turns {
         let blocks = turn["blocks"].as_array().map(Vec::as_slice).unwrap_or_default();
@@ -384,9 +384,9 @@ fn said(turns: &[Value]) -> Content {
             match tool["kind"].as_str() {
                 Some("run") => {
                     let output = tool["output"].as_str().unwrap_or("");
-                    let failed = tool["isError"] == true || exit_code(output).is_some_and(|code| code != 0);
+                    let failed = tool["isError"] == true || failed(output);
                     content.commands.push(Command {
-                        line: clip(tool["command"].as_str().unwrap_or("").trim(), 300),
+                        line: clip(agent.shell_command(tool["command"].as_str().unwrap_or("")).trim(), 300),
                         failed,
                         // Why it failed is at its end; what worked can be run again.
                         output: if failed { tail(output.trim(), 500) } else { String::new() },
@@ -410,15 +410,20 @@ fn said(turns: &[Value]) -> Content {
     content
 }
 
-/// The exit code a shell tool's output states: `Exit code: 1`, `exited with code 1`,
-/// `"exit_code":1`. None when it states none.
-fn exit_code(output: &str) -> Option<i64> {
+/// Whether a shell tool's output says it failed, as either CLI writes it: `Script failed` before a
+/// script's, `"exit_code":1` for any command of one, `Exit code: 1`, `exited with code 1`.
+fn failed(output: &str) -> bool {
     let lower = output.to_ascii_lowercase();
-    ["exit_code\":", "exited with code ", "exit code: ", "exit code "].iter().find_map(|mark| {
-        let rest = lower[lower.find(mark)? + mark.len()..].trim_start();
-        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '-').collect();
-        digits.parse().ok()
-    })
+    let code = |rest: &str| {
+        let digits: String = rest.trim_start().chars().take_while(|c| c.is_ascii_digit() || *c == '-').collect();
+        digits.parse::<i64>().is_ok_and(|code| code != 0)
+    };
+    lower.trim_start().starts_with("script failed")
+        || lower.split("exit_code\":").skip(1).any(code)
+        || ["exited with code ", "exit code: ", "exit code "]
+            .iter()
+            .find_map(|mark| lower.split_once(mark))
+            .is_some_and(|(_, rest)| code(rest))
 }
 
 /// A plan tool's steps, `[status] step`, in either CLI's spelling.
@@ -520,10 +525,10 @@ fn compose(task: &Session, id: &str, missed: &[(&Stay, Content)], resumed: bool,
     }
     // Inside the tag, so that whatever follows the tag is a request the launch sent along.
     parts.push(
-        "# Now\nIf a request follows this block, do it. Otherwise say in two or three sentences, in the language the \
+        transcript::HANDOFF_NOW.to_owned()
+            + "If a request follows this block, do it. Otherwise say in two or three sentences, in the language the \
          user writes in, where the work stands and what is next, then wait for the user: change nothing and run \
-         nothing yet."
-            .to_owned(),
+         nothing yet.",
     );
     let body = parts.join("\n\n").replace("</handoff_context", "<\\/handoff_context");
     format!("{}{id}\">\n{body}\n{}", transcript::HANDOFF_TAG, transcript::HANDOFF_END)

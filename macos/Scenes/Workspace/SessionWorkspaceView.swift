@@ -283,6 +283,8 @@ struct SessionWorkspaceView: View {
                                               asking: terminal.agentTurns.mayBeAsking,
                                               startedAt: terminal.agentStartedAt, active: model.isActive,
                                               placeholder: model.session?.agent.chatPlaceholder ?? "")
+                            // A session continued in another agent has another chat, which must appear itself.
+                            .id(ObjectIdentifier(chat))
                     }
                 }
                 .overlay(alignment: .bottom) {
