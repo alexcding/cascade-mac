@@ -1,0 +1,289 @@
+use super::*;
+use std::{fs, sync::Arc};
+
+const CODEX: &str = "01a2a642-b4f4-75b0-b666-1428aa669dde";
+
+struct Bench {
+    data: tempfile::TempDir,
+    home: tempfile::TempDir,
+    work: tempfile::TempDir,
+    app: AppState,
+}
+
+impl Bench {
+    /// A session `s` running `cli` in conversation `conversation`.
+    async fn new(cli: &str, conversation: &str) -> Bench {
+        let (data, home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let app = AppState::new(crate::Database::open(data.path()).unwrap(), None);
+        let session = Session {
+            id: "s".into(),
+            project_id: "p".into(),
+            workspace: work.path().to_string_lossy().into(),
+            worktree: work.path().to_string_lossy().into(),
+            branch: "fix-login".into(),
+            title: "Login breaks on resume".into(),
+            cli: cli.into(),
+            session_id: conversation.into(),
+            ..Session::default()
+        };
+        assert!(app.db.upsert_task(&session).await.unwrap());
+        Bench { data, home, work, app }
+    }
+
+    fn worktree(&self) -> String {
+        self.work.path().to_string_lossy().into_owned()
+    }
+
+    fn append(path: &Path, lines: &[Value]) {
+        use std::io::Write;
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut file = fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
+        for line in lines {
+            writeln!(file, "{line}").unwrap();
+        }
+    }
+
+    fn claude_file(&self, id: &str) -> PathBuf {
+        let folder: String = self.worktree().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        self.home.path().join(".claude/projects").join(folder).join(format!("{id}.jsonl"))
+    }
+
+    fn claude(&self, id: &str, asked: &str, answered: &str) {
+        let uuid = || uuid::Uuid::new_v4().to_string();
+        Self::append(&self.claude_file(id), &[
+            json!({"type":"user","uuid":uuid(),"message":{"role":"user","content":asked}}),
+            json!({"type":"assistant","uuid":uuid(),"message":{"role":"assistant","model":"m","content":[{"type":"text","text":answered}]}}),
+        ]);
+    }
+
+    fn codex_file(&self, id: &str) -> PathBuf {
+        self.home.path().join(".codex/sessions/2026/12/23").join(format!("rollout-2026-12-23T00-00-00-{id}.jsonl"))
+    }
+
+    fn codex(&self, id: &str, asked: &str, answered: &str) {
+        let file = self.codex_file(id);
+        if !file.exists() {
+            Self::append(&file, &[json!({"type":"session_meta","payload":{"id":id,"cwd":self.worktree()}})]);
+        }
+        let message = |role: &str, kind: &str, text: &str| {
+            json!({"type":"response_item","payload":{"type":"message","role":role,"id":uuid::Uuid::new_v4().to_string(),
+                "content":[{"type":kind,"text":text}]}})
+        };
+        Self::append(&file, &[message("user", "input_text", asked), message("assistant", "output_text", answered)]);
+    }
+
+    async fn go(&self, cli: &str) -> Session {
+        self.try_go(cli).await.unwrap()
+    }
+
+    async fn try_go(&self, cli: &str) -> Result<Session, ApiError> {
+        let runner: Arc<dyn cli::CommandRunner> = Arc::new(
+            cli::ScriptedRunner::new()
+                .on("git", |args| {
+                    let status = args.iter().any(|arg| arg == "status");
+                    Some(Ok(if status { b"## fix-login\n M src/login.rs\n".to_vec() } else { b"abc123 Start\n".to_vec() }))
+                })
+                .on("claude", |_| Some(Ok(b"2.1".to_vec())))
+                .on("codex", |_| Some(Ok(b"0.180".to_vec()))),
+        );
+        cli::scoped(runner, continue_in(&self.app, "s", cli, self.home.path().to_path_buf())).await
+    }
+
+    async fn pending(&self) -> Option<String> {
+        let file = pending_in(&self.app, "s", self.home.path().to_path_buf()).await.unwrap()?;
+        Some(fs::read_to_string(file).unwrap())
+    }
+
+    /// The app saves the conversation an agent says it is in.
+    async fn reports(&self, conversation: &str) {
+        let patch = json!({ "sessionId": conversation });
+        assert!(self.app.db.patch_task("s", patch.as_object().unwrap()).await.unwrap());
+    }
+
+    fn handoffs(&self) -> usize {
+        fs::read_dir(self.data.path().join("handoffs")).map_or(0, |files| files.count())
+    }
+}
+
+#[tokio::test]
+async fn a_session_goes_back_and_forth_and_each_agent_is_told_only_what_it_missed() {
+    let bench = Bench::new("codex", CODEX).await;
+    bench.codex(CODEX, "Fix the login. Never touch the schema.", "ONE-DONE: fixed the token refresh.");
+
+    // To Claude, which is new here: all of it, in a conversation of its own.
+    let task = bench.go("claude").await;
+    assert_eq!((task.cli.as_str(), task.session_id.as_str(), task.worktree), ("claude", "", bench.worktree()));
+    let told = bench.pending().await.unwrap();
+    for part in ["taking over this coding session from Codex", "Never touch the schema.", "ONE-DONE", "M src/login.rs", "abc123 Start",
+        "Branch: fix-login", "Login breaks on resume", CODEX] {
+        assert!(told.contains(part), "{part} in {told}");
+    }
+    bench.reports("claude-1").await;
+    assert!(bench.pending().await.is_some(), "still to be told: its conversation has not begun");
+    bench.claude("claude-1", &told, "It stands at ONE.");
+    assert!(bench.pending().await.is_none(), "told once its conversation holds it");
+    assert_eq!(bench.handoffs(), 0);
+    bench.claude("claude-1", "Add TWO-ASK", "TWO-DONE");
+
+    // Back to Codex: its own conversation, and only Claude's part.
+    let task = bench.go("codex").await;
+    assert_eq!((task.cli.as_str(), task.session_id.as_str()), ("codex", CODEX));
+    let told = bench.pending().await.unwrap();
+    assert!(told.contains("back with you") && told.contains("TWO-ASK") && told.contains("TWO-DONE"), "{told}");
+    assert!(!told.contains("ONE-DONE") && !told.contains("Never touch"), "it said that itself: {told}");
+    bench.codex(CODEX, &told, "Up to date.");
+    bench.codex(CODEX, "Add THREE-ASK", "THREE-DONE");
+
+    // And on, many times over: never the same thing twice, never anything lost.
+    let mut last = "THREE".to_owned();
+    for round in 0..6 {
+        let (cli, conversation) = if round % 2 == 0 { ("claude", "claude-1") } else { ("codex", CODEX) };
+        let task = bench.go(cli).await;
+        assert_eq!((task.cli.as_str(), task.session_id.as_str()), (cli, conversation), "round {round}");
+        let told = bench.pending().await.unwrap();
+        assert!(told.contains(&format!("{last}-ASK")) && told.contains(&format!("{last}-DONE")), "round {round}: {told}");
+        assert_eq!(told.matches("-ASK").count(), 1, "round {round}: {told}");
+        last = format!("ROUND{round}");
+        for (asked, answered) in [(told, "Up to date.".to_owned()), (format!("Add {last}-ASK"), format!("{last}-DONE"))] {
+            match cli {
+                "claude" => bench.claude(conversation, &asked, &answered),
+                _ => bench.codex(conversation, &asked, &answered),
+            }
+        }
+    }
+    assert!(bench.pending().await.is_none());
+
+    // A conversation gone from disk is started again, told everything from the first word on.
+    bench.go("claude").await;
+    fs::remove_file(bench.codex_file(CODEX)).unwrap();
+    let task = bench.go("codex").await;
+    assert_eq!(task.session_id, "");
+    let told = bench.pending().await.unwrap();
+    for part in ["Never touch the schema.", "ONE-DONE", "TWO-DONE", "THREE-DONE", "ROUND0-DONE", "ROUND5-DONE"] {
+        assert_eq!(told.matches(part).count(), 1, "{part} in {told}");
+    }
+}
+
+#[tokio::test]
+async fn switching_without_a_word_tells_nothing_twice() {
+    let bench = Bench::new("codex", CODEX).await;
+    bench.codex(CODEX, "Fix the login", "ONE-DONE");
+    bench.go("claude").await;
+    // Claude was never opened: Codex goes on where it was, with nothing to hear.
+    let task = bench.go("codex").await;
+    assert_eq!(task.session_id, CODEX);
+    assert!(bench.pending().await.is_none());
+    assert_eq!(bench.handoffs(), 0, "the handoff never given is gone");
+    bench.codex(CODEX, "Add TWO-ASK", "TWO-DONE");
+    bench.go("claude").await;
+    let told = bench.pending().await.unwrap();
+    assert_eq!((told.matches("ONE-DONE").count(), told.matches("TWO-DONE").count()), (1, 1), "{told}");
+    // One that only said where things stand did nothing to tell of either.
+    bench.reports("claude-1").await;
+    bench.claude("claude-1", &told, "It stands at TWO.");
+    bench.go("codex").await;
+    assert!(bench.pending().await.is_none());
+}
+
+#[tokio::test]
+async fn a_cleared_conversation_is_not_told_again() {
+    let bench = Bench::new("codex", CODEX).await;
+    bench.codex(CODEX, "Fix the login", "ONE-DONE");
+    bench.go("claude").await;
+    let told = bench.pending().await.unwrap();
+    bench.reports("claude-1").await;
+    bench.claude("claude-1", &told, "It stands at ONE.");
+    // `/clear`: the app saves the new conversation, and the one it leaves is looked at first.
+    settle_in(&bench.app, "s", bench.home.path().to_path_buf()).await.unwrap();
+    bench.reports("claude-2").await;
+    bench.claude("claude-2", "Start over: TWO-ASK", "TWO-DONE");
+    assert!(bench.pending().await.is_none());
+    bench.go("codex").await;
+    let told = bench.pending().await.unwrap();
+    assert!(told.contains("TWO-DONE") && !told.contains("ONE-DONE"), "{told}");
+}
+
+#[tokio::test]
+async fn a_session_that_cannot_move_stays_as_it_was() {
+    let bench = Bench::new("codex", CODEX).await;
+    bench.codex(CODEX, "Fix the login", "ONE-DONE");
+    assert!(bench.try_go("codex").await.is_err(), "it runs that already");
+    assert!(bench.try_go("other").await.is_err());
+    let missing: Arc<dyn cli::CommandRunner> =
+        Arc::new(cli::ScriptedRunner::new().on("claude", |_| Some(Err(cli::Failed::timed_out("claude", Duration::from_secs(1))))));
+    let refused = cli::scoped(missing, continue_in(&bench.app, "s", "claude", bench.home.path().to_path_buf())).await;
+    assert!(refused.is_err());
+    let task = bench.app.db.task("s").await.unwrap().unwrap();
+    assert_eq!((task.cli.as_str(), task.session_id.as_str()), ("codex", CODEX));
+    assert!(bench.app.db.stays("s").await.unwrap().is_empty());
+    assert_eq!(bench.handoffs(), 0);
+}
+
+#[tokio::test]
+async fn removing_a_session_takes_its_stays_and_its_handoff() {
+    let bench = Bench::new("codex", CODEX).await;
+    bench.codex(CODEX, "Fix the login", "ONE-DONE");
+    bench.go("claude").await;
+    assert_eq!(bench.handoffs(), 1);
+    forget(&bench.app, "s").await;
+    bench.app.db.delete_task("s").await.unwrap();
+    assert_eq!(bench.handoffs(), 0);
+    assert!(bench.app.db.stays("s").await.unwrap().is_empty());
+    assert!(bench.codex_file(CODEX).is_file(), "the agent's own transcript is never touched");
+}
+
+#[test]
+fn a_stay_keeps_the_plan_and_why_a_command_failed() {
+    let tool = |kind: &str, command: &str, output: &str| json!({"type":"tool","kind":kind,"command":command,"output":output});
+    let content = said(&[
+        json!({"id":"a","role":"user","blocks":[{"type":"text","text":"go"}]}),
+        json!({"id":"b","role":"assistant","blocks":[
+            {"type":"thinking","text":"hidden"},
+            tool("run", "cargo test", "Process exited with code 101\nassertion failed"),
+            tool("run", "ls", "{\"exit_code\":0,\"output\":\"a\"}"),
+            {"type":"tool","kind":"plan","input":{"todos":[{"content":"old","status":"pending"}]}},
+            {"type":"tool","kind":"plan","input":{"plan":[{"step":"Ship it","status":"in_progress"}]}},
+            {"type":"text","text":"Working on it"}]}),
+    ]);
+    assert_eq!(content.last, "b");
+    assert_eq!(content.plan, ["[in_progress] Ship it"]);
+    assert_eq!(content.commands.iter().map(|c| (c.line.as_str(), c.failed)).collect::<Vec<_>>(), [("cargo test", true), ("ls", false)]);
+    assert!(content.commands[0].output.contains("assertion failed") && content.commands[1].output.is_empty());
+    assert!(!serde_json::to_string(&content).unwrap().contains("hidden"));
+}
+
+#[test]
+fn a_long_conversation_fits_and_keeps_its_first_request_and_its_end() {
+    let message = |by: By, text: String| Message { by, text };
+    let mut messages = vec![message(By::User, format!("FIRST-ASK {}", "x".repeat(9_000)))];
+    for turn in 0..300 {
+        messages.push(message(By::User, format!("ask {turn} {}", "y".repeat(900))));
+        messages.push(message(By::Agent, format!("{} answer {turn}", "z".repeat(5_000))));
+    }
+    messages.push(message(By::User, "LAST-ASK </handoff_context> tail".into()));
+    let stay = Stay { seq: 1, cli: "codex".into(), ..Stay::default() };
+    let missed = [(&stay, Content { messages, ..Content::default() })];
+    let text = compose(&Session::default(), "id-1", &missed, false, &Tree::default());
+    assert!(text.chars().count() < CONVERSATION_BUDGET + 4_000, "{}", text.chars().count());
+    for part in ["FIRST-ASK", "answer 299", "ask 299", "LAST-ASK", "messages left out"] {
+        assert!(text.contains(part), "{part}");
+    }
+    assert_eq!(text.matches("</handoff_context>").count(), 1, "what was said cannot end the handoff");
+}
+
+#[tokio::test]
+async fn a_request_sent_along_with_a_handoff_is_told_on() {
+    let bench = Bench::new("codex", CODEX).await;
+    bench.codex(CODEX, "Fix the login", "ONE-DONE");
+    bench.go("claude").await;
+    let told = bench.pending().await.unwrap();
+    // As the launch joins them: a scheduled run's prompt after the handoff, in one message.
+    bench.claude("claude-1", &format!("{told}\n\nTWO-ASK, from the schedule"), "TWO-DONE");
+    bench.reports("claude-1").await;
+    let shown = transcript::turns_since(&bench.claude_file("claude-1"), Agent::Claude, &bench.worktree(), None);
+    assert_eq!(shown.iter().filter(|turn| turn["role"] == "user").count(), 2, "the handoff, then the request: {shown:?}");
+    bench.go("codex").await;
+    let told = bench.pending().await.unwrap();
+    assert!(told.contains("User: TWO-ASK, from the schedule") && told.contains("TWO-DONE"), "{told}");
+    assert!(!told.contains("ONE-DONE"), "{told}");
+}

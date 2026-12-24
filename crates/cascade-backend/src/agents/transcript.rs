@@ -153,6 +153,39 @@ pub fn read_file(path: &Path, agent: Agent, worktree: &str, since: Option<&str>,
     json!({"revision": revision, "turns": turns.split_off(skip), "atPrompt": builder.at_prompt, "asking": builder.question.is_some(), "activity": activity})
 }
 
+/// How much of a transcript a handoff reads: far more than the chat shows, since what the person
+/// asked for first is at its start and tool output fills the rest.
+const HANDOFF_WINDOW: u64 = 64 * 1024 * 1024;
+
+/// The tag Cascade's handoff prompt opens with (`handoff`), its id after it.
+pub(crate) const HANDOFF_TAG: &str = "<handoff_context id=\"";
+/// What closes it. Text after it is a request sent along with it: a scheduled run's, say.
+pub(crate) const HANDOFF_END: &str = "</handoff_context>";
+
+/// The turns of a conversation since the handoff `since` was given to it, or all of them when it
+/// was given none or that one is not in what is read. A handoff it holds otherwise (a fork of a
+/// session that had one) is kept as a turn marked `handoff`: it is all that conversation knows
+/// of what came before it.
+pub(crate) fn turns_since(path: &Path, agent: Agent, worktree: &str, since: Option<&str>) -> Vec<Value> {
+    let Some(mut text) = super::tail_window(path, HANDOFF_WINDOW) else { return Vec::new() };
+    let left = HANDOFF_WINDOW.saturating_sub(text.len() as u64);
+    if left > 0 {
+        text.insert_str(0, &agent.inherited_transcript(path, left));
+    }
+    let mut builder = Builder::new(worktree);
+    builder.detailed = true;
+    builder.handoffs = Some(since.unwrap_or_default());
+    for line in text.lines() {
+        if let Ok(value) = serde_json::from_str::<Value>(line) {
+            match agent {
+                Agent::Claude => builder.claude(&value, line_id(line)),
+                Agent::Codex => builder.codex(&value, line_id(line)),
+            }
+        }
+    }
+    builder.turns
+}
+
 /// What the agent is doing, as its last turn shows it: the latest tool it called that has not
 /// answered yet, which calls made together can leave behind a later one that has, or thinking. The
 /// same for every CLI, so the app draws it without knowing which one it has; it shows it only
@@ -182,11 +215,13 @@ struct Builder<'a> {
     question: Option<Value>,
     /// Blocks carry their time and a tool's input (`read_with`).
     detailed: bool,
+    /// Set for `turns_since`: handoffs are kept, and the one with this id drops all before it.
+    handoffs: Option<&'a str>,
 }
 
 impl<'a> Builder<'a> {
     fn new(worktree: &'a str) -> Self {
-        Self { worktree, turns: Vec::new(), calls: HashMap::new(), at_prompt: Value::Null, question: None, detailed: false }
+        Self { worktree, turns: Vec::new(), calls: HashMap::new(), at_prompt: Value::Null, question: None, detailed: false, handoffs: None }
     }
 
     fn user(&mut self, id: String, timestamp: &Value, text: &str) {
@@ -348,6 +383,24 @@ impl<'a> Builder<'a> {
         // Claude's record of an interrupt, which versions before `turn_duration` write alone.
         if text.trim_start().starts_with("[Request interrupted by user") {
             self.at_prompt = timestamp.clone();
+            return;
+        }
+        if let Some(rest) = text.trim_start().strip_prefix(HANDOFF_TAG) {
+            let (told, request) = text.split_once(HANDOFF_END).unwrap_or((text, ""));
+            match self.handoffs {
+                Some(since) if !since.is_empty() && rest.starts_with(since) => {
+                    self.turns.clear();
+                    self.calls.clear();
+                }
+                Some(_) => {
+                    self.user(format!("{id}-handoff"), timestamp, told);
+                    self.turns.last_mut().expect("pushed above")["handoff"] = json!(true);
+                }
+                None => {}
+            }
+            if !request.trim().is_empty() {
+                self.user(id, timestamp, request.trim());
+            }
             return;
         }
         if let Some(command) = slash_command(text) {

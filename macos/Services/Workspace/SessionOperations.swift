@@ -17,11 +17,13 @@ enum SessionAgent: String, CaseIterable, Identifiable, Sendable {
     /// `prompt` is the new conversation's first message: both CLIs take it as their last argument.
     /// `forking` is a fork's source, as the backend gave it, and the fork's worktree: the conversation
     /// starts as a copy of the source's, working in that worktree.
+    /// `handoff` is a file whose text the conversation is given first, before `prompt`: the shell
+    /// reads it, since it is far too long to type.
     /// `launch` is the model and effort a new conversation starts on; a resumed one keeps its own.
     /// `gatewayProxy` is the app's `cascade-mcp-proxy.sh`: the agent is given the app's MCP server.
     func command(sessionID: String?, fresh: Bool = false, statusLine: AgentStatusLine? = nil, prompt: String? = nil,
                  forking: (source: String, directory: String)? = nil, launch: AgentLaunchChoice? = nil,
-                 gatewayProxy: String? = nil) -> String? {
+                 gatewayProxy: String? = nil, handoff: String? = nil) -> String? {
         guard let driver else { return nil }
         var command = if let forking {
             driver.forkCommand(from: forking.source, in: forking.directory, sessionID: sessionID, statusLine: statusLine)
@@ -29,7 +31,13 @@ enum SessionAgent: String, CaseIterable, Identifiable, Sendable {
             driver.launchCommand(sessionID: sessionID, fresh: fresh, selection: launch?.model, effort: launch?.effort, statusLine: statusLine)
         }
         if let gatewayProxy { command += " " + driver.gatewayArguments(proxy: gatewayProxy) }
-        guard let prompt = Self.launchPrompt(prompt) else { return command }
+        let prompt = Self.launchPrompt(prompt)
+        if let handoff {
+            command += " \"$(cat \(Self.quote(handoff)))\""
+            // One argument still: the shell joins what stands side by side.
+            return prompt.map { command + Self.quotePrompt("\n\n" + $0) } ?? command
+        }
+        guard let prompt else { return command }
         return command + " " + Self.quotePrompt(prompt)
     }
     static func quote(_ value: String) -> String { AgentDrivers.quote(value) }
@@ -132,6 +140,12 @@ protocol SessionServing: SessionCreating {
     func fork(_ session: WorkspaceSession) async throws -> ForkedSession
     /// Forgets what a fork's agent started from, once its own conversation exists.
     func clearFork(_ session: WorkspaceSession) async throws
+    /// Moves the session to the agent `cli` in the same worktree, and answers with its record: its
+    /// `sessionId` is the conversation to resume, or empty for a new one.
+    func continueSession(_ session: WorkspaceSession, in cli: String) async throws -> WorkspaceSession
+    /// The file holding what the session's agent has yet to be told of its stay in another; nil
+    /// when there is nothing.
+    func pendingHandoff(_ session: WorkspaceSession) async throws -> String?
 }
 
 /// A session the backend forked: its record, whose `forkFrom` its agent starts from, and what of
@@ -246,6 +260,18 @@ struct SessionOperations: SessionServing {
     func clearFork(_ session: WorkspaceSession) async throws {
         struct Payload: Encodable, Sendable { let forkFrom = "" }
         let _: OperationOK = try await api.request(Routes.task(session.id), method: "PATCH", body: Payload())
+    }
+    func continueSession(_ session: WorkspaceSession, in cli: String) async throws -> WorkspaceSession {
+        struct Payload: Encodable, Sendable { let cli: String }
+        struct Continued: Decodable, Sendable { let task: WorkspaceSession }
+        // Long conversations are read whole, and the CLI is asked whether it starts.
+        let continued: Continued = try await api.request(Routes.taskContinue(session.id), method: "POST", body: Payload(cli: cli), timeout: 60)
+        return continued.task
+    }
+    func pendingHandoff(_ session: WorkspaceSession) async throws -> String? {
+        struct Pending: Decodable, Sendable { let prompt: String? }
+        let pending: Pending = try await api.get(Routes.taskHandoff(session.id))
+        return pending.prompt
     }
     func saveAgentID(_ id: String, session: WorkspaceSession) async throws {
         struct Payload: Encodable, Sendable { let sessionId: String }

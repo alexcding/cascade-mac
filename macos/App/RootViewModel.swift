@@ -58,6 +58,8 @@ struct SessionNameUnavailable: LocalizedError {
         case reconnect, openTerminal, removeSession(String), openGitClient(String)
         case renameSession(String, name: String), forkSession(String), focusSession(String)
         case reattachSession(String)
+        /// A session row's Continue in …, with the agent's CLI.
+        case continueSession(String, cli: String)
         /// A project row's hover New Task.
         case newTask(String)
         /// A paired Mac's folder's New Task, with what its form asked.
@@ -132,6 +134,8 @@ struct SessionNameUnavailable: LocalizedError {
     }
     /// A session row's right-click Fork Session.
     func forkSession(_ id: String) { onAction(.forkSession(id)) }
+    /// A session row's right-click Continue in …: the same session, with the agent `cli`.
+    func continueSession(_ id: String, in cli: String) { onAction(.continueSession(id, cli: cli)) }
     /// A stopped session row's right-click Reattach Session.
     func reattachSession(_ id: String) { onAction(.reattachSession(id)) }
     /// A session row clicked: the keyboard goes to its terminal or chat.

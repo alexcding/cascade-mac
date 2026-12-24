@@ -150,6 +150,11 @@ import Testing
                 == "codex fork -C '/r/b 2' '019a-old'\(CodexDriver.readsYolo() ? " --yolo" : "") 'go on'")
         #expect(SessionAgent.claude.command(sessionID: "new", fresh: true, forking: nil) == "claude --session-id 'new'")
         #expect(SessionAgent.shell.command(sessionID: nil, forking: ("old", "/r/b")) == nil)
+        // A handoff is read from its file by the shell, as one argument with any prompt after it.
+        #expect(SessionAgent.claude.command(sessionID: "own", handoff: "/d/it's.md")
+            == #"claude --resume 'own' "$(cat '/d/it'"'"'s.md')""#)
+        #expect(SessionAgent.claude.command(sessionID: "new", fresh: true, prompt: "go on", handoff: "/d/h.md")
+            == #"claude --session-id 'new' "$(cat '/d/h.md')"$'\n\ngo on'"#)
         // Whether the source is still there is asked of the conversation it names.
         #expect(ClaudeDriver().forkedConversation("/h/.claude/projects/-r-a/0f3c-old.jsonl") == "0f3c-old")
         #expect(CodexDriver().forkedConversation("019a-old") == "019a-old")

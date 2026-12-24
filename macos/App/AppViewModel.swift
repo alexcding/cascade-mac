@@ -1453,8 +1453,11 @@ public final class AppViewModel {
         }
         // Start's model and effort hold for the conversation it opens, never one resumed or forked.
         let choice = !resuming && forking == nil ? launchChoices[latest.id] : nil
+        // What happened while another agent had the session, until this one has heard it. A new
+        // conversation asked for by name starts without it.
+        let handoff = afresh ? nil : try await sessionOperations?.pendingHandoff(latest)
         return agent.command(sessionID: id, fresh: firstLaunch, statusLine: statusLine, prompt: prompt, forking: forking,
-                             launch: choice, gatewayProxy: gatewayProxy).map {
+                             launch: choice, gatewayProxy: gatewayProxy, handoff: handoff).map {
             AgentLaunch(command: $0, agent: agent, resuming: resuming, reservedID: reservedID, prompted: prompt != nil)
         }
     }
@@ -1779,6 +1782,55 @@ public final class AppViewModel {
             } catch {
                 self.error = String(localized: "Could not fork session: \(error.localizedDescription)")
             }
+        }
+    }
+
+    /// Sidebar right-click Continue in …: the session goes on in the agent `cli`, in the same
+    /// worktree with the code as it stands. Its shell is ended first, so the agent that leaves has
+    /// written all it said and none of its hooks speak for the one that comes; a move that fails
+    /// brings it back where it was.
+    func continueSession(_ id: String, in cli: String) {
+        guard let operations = sessionOperations, let record = sessions.first(where: { $0.id == id }),
+              let leaving = record.agent.driver, let target = AgentDrivers.of(cli), target.cli != leaving.cli,
+              !forkingSessions.contains(id), !changingSessions.contains(id) else { return }
+        let key = "task:\(id)"
+        guard terminals[key]?.agentBusy != true else {
+            error = String(localized: "\(leaving.shortName) is still working. Wait for it to finish, or stop it, then continue in \(target.shortName).")
+            return
+        }
+        changingSessions.insert(id)
+        Task {
+            defer { changingSessions.remove(id) }
+            do {
+                // A shell that outlived a relaunch, not opened since: whether its agent is mid-turn is
+                // not known here, so it is shown rather than ended.
+                if terminals[key] == nil, try await terminalControl.pairedShells()[id] != nil {
+                    select(.session(id))
+                    self.error = String(localized: "\(leaving.shortName) may still be working in this session. Check its terminal, then continue in \(target.shortName).")
+                    return
+                }
+                await terminals[key]?.stopConnecting()
+                try await terminalControl.stopPaired(keys: [id])
+            } catch {
+                self.error = String(localized: "Could not continue in \(target.shortName): \(error.localizedDescription)")
+                // One told to stop connecting never does again.
+                if terminals[key] != nil { terminals[key] = makeTerminal(record) }
+                return
+            }
+            terminals[key] = nil
+            do {
+                let moved = try await operations.continueSession(record, in: target.cli)
+                // A reload already in flight read the record before, and would bring the old agent back.
+                inventoryGenerations[.sessions] = UUID()
+                // A model of the agent that left; a prompt still waiting for its launch goes to the one that comes.
+                launchChoices[id] = nil
+                if let index = sessions.firstIndex(where: { $0.id == id }) { sessions[index] = moved }
+            } catch {
+                self.error = String(localized: "Could not continue in \(target.shortName): \(error.localizedDescription)")
+            }
+            guard let latest = sessions.first(where: { $0.id == id }) else { return }
+            terminals[key] = makeTerminal(latest)
+            select(.session(id))
         }
     }
 
@@ -2402,6 +2454,8 @@ public final class AppViewModel {
     private func saveConversation(_ id: String, for session: WorkspaceSession) {
         guard let operations = sessionOperations else { return }
         Task {
+            // A session moved to another agent since: this is the conversation of the one that left.
+            guard sessions.first(where: { $0.id == session.id })?.cli == session.cli else { return }
             do {
                 try await operations.saveAgentID(id, session: session)
                 if let index = sessions.firstIndex(where: { $0.id == session.id }) { sessions[index].sessionId = id }

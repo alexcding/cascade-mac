@@ -8,6 +8,7 @@ mod domain;
 mod error;
 pub mod event;
 mod fork;
+mod handoff;
 pub mod gateway;
 pub mod ffi;
 mod github;
@@ -171,6 +172,8 @@ pub fn build_app(state: AppState) -> Router {
         )
         .route("/api/tasks/{id}/pin", patch(routes::pin_task))
         .route("/api/tasks/{id}/fork", post(fork::fork_task))
+        .route("/api/tasks/{id}/continue", post(handoff::continue_task))
+        .route("/api/tasks/{id}/handoff", get(handoff::pending))
         .route("/api/tasks/{id}/name", post(session_names::suggest))
         .route("/api/tasks/{id}", patch(routes::patch_task))
         .route(

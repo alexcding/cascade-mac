@@ -23,6 +23,16 @@ public enum Routes {
     public static func taskFork(_ value: String) -> String {
         "/api/tasks/\(encodeComponent(value))/fork"
     }
+    /// Moves the session to another agent, which is told what happened so far.
+    public static let TASK_CONTINUE = "/api/tasks/:id/continue"
+    public static func taskContinue(_ value: String) -> String {
+        "/api/tasks/\(encodeComponent(value))/continue"
+    }
+    /// The handoff the session's agent has yet to be given.
+    public static let TASK_HANDOFF = "/api/tasks/:id/handoff"
+    public static func taskHandoff(_ value: String) -> String {
+        "/api/tasks/\(encodeComponent(value))/handoff"
+    }
     /// A name for the session from what it is about now, by its own CLI; not saved.
     public static let TASK_NAME = "/api/tasks/:id/name"
     public static func taskName(_ value: String) -> String {

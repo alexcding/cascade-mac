@@ -28,6 +28,14 @@ CREATE TABLE IF NOT EXISTS tasks (
   -- The simulator made for the session, deleted with it.
   made_sim TEXT NOT NULL DEFAULT ''
 );
+-- Each stay of an agent in a session that was continued in another (`handoff.rs`), in order: the
+-- conversation it was in, the handoff it was given, whether that reached it (`told`), and what was
+-- said in it (`content`, empty while the stay goes on). A session never continued has none.
+CREATE TABLE IF NOT EXISTS session_stays (
+  task_id TEXT NOT NULL, seq INTEGER NOT NULL, cli TEXT NOT NULL, conversation_id TEXT NOT NULL DEFAULT '',
+  transcript TEXT NOT NULL DEFAULT '', handoff_id TEXT NOT NULL DEFAULT '', told INTEGER NOT NULL DEFAULT 0,
+  content TEXT NOT NULL DEFAULT '', PRIMARY KEY (task_id, seq)
+);
 CREATE TABLE IF NOT EXISTS review_state (key TEXT PRIMARY KEY, requested_at TEXT, viewed_at TEXT);
 -- The pull requests pinned to the top of the Pull Requests page.
 CREATE TABLE IF NOT EXISTS pr_pins (project_id TEXT NOT NULL, number INTEGER NOT NULL, PRIMARY KEY (project_id, number));

@@ -270,6 +270,17 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
 - **A session is one task record per worktree** — the agent running on a worktree, live or
   stopped, linked to its context and titled by the page it was started from. A git worktree
   with no session is invisible to the app.
+- **A session can go on in another agent, any number of times** (`handoff.rs`; a session's right-click
+  Continue in …, `AppViewModel.continueSession`): the same record, worktree and code, uncommitted work
+  included, never through Remove, which deletes the worktree. Each stay of an agent is kept in
+  `session_stays` with what was said in it. An agent that comes back resumes its own conversation and is
+  told only the stays it missed; a new one is told them all. What it is told is a file under
+  `<data>/handoffs`, given as the launch's first prompt (`"$(cat …)"`) and offered at each launch until its
+  id shows in the agent's own transcript. It is made from the messages, never from an earlier handoff,
+  within 32,000 characters: the first request and the latest messages, then the rest, the plan, the last
+  commands and why one failed, git's status, and the transcripts' paths. Transcripts are never deleted. The
+  app ends the session's shell before it asks, so the agent that leaves saves nothing over the move, and
+  refuses while the agent is working. Not offered for a paired Mac's session.
 - **CLI differences live in the agent adapters and drivers, nowhere else.** In the backend each
   CLI implements `AgentProbe` (`crates/cascade-backend/src/agents/`: its profile, hooks, tools,
   commands, usage, transcript), and `Agent::of(cli)` is the one place that tells them apart by

@@ -16,6 +16,15 @@ private actor SessionBackend: BackendTransport {
     private(set) var paths: [String] = []
     /// Each PATCH's path and body.
     private(set) var patches: [(path: String, body: String)] = []
+    /// Where a session moved to another agent stands: its CLI and the conversation to resume.
+    private var moved: [String: (cli: String, conversation: String)] = [:]
+    /// The conversation each agent has of its own to come back to.
+    private let own = ["claude": "conversation-a", "codex": ""]
+    /// The file a session's agent has yet to be told, and whether the next move is refused.
+    private var handoff: String?
+    private var refusesMove = false
+    func tell(_ file: String?) { handoff = file }
+    func refuseMove(_ refuse: Bool) { refusesMove = refuse }
     init(worktree: String, ids: [String], unreserved: Set<String> = [], missing: Set<String> = []) {
         self.worktree = worktree; self.ids = ids; self.unreserved = unreserved; self.missing = missing
     }
@@ -25,12 +34,26 @@ private actor SessionBackend: BackendTransport {
         paths.append(url.path)
         if request.httpMethod == "PATCH" { patches.append((url.path, String(decoding: request.httpBody ?? Data(), as: UTF8.self))) }
         let body: String
+        func task(_ id: String) -> String {
+            let agent = moved[id] ?? ("claude", unreserved.contains(id) ? "" : "conversation-\(id)")
+            return #"{"id":"\#(id)","projectId":"p","workspace":"\#(worktree)","worktree":"\#(worktree)","title":"\#(id)","branch":"\#(id)","url":"","pinned":false,"cli":"\#(agent.0)","sessionId":"\#(agent.1)"}"#
+        }
+        if let id = ids.first(where: { url.path == Routes.taskContinue($0) }) {
+            if refusesMove {
+                return (Data(#"{"error":"Codex is not installed"}"#.utf8), HTTPURLResponse(url: url, statusCode: 400, httpVersion: nil, headerFields: nil)!)
+            }
+            let asked = try JSONDecoder().decode([String: String].self, from: request.httpBody ?? Data())["cli"] ?? ""
+            moved[id] = (asked, own[asked] ?? "")
+            return (Data(#"{"task":\#(task(id))}"#.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        if ids.contains(where: { url.path == Routes.taskHandoff($0) }) {
+            let prompt = handoff.map { "\"\($0)\"" } ?? "null"
+            return (Data(#"{"prompt":\#(prompt)}"#.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
         switch url.path {
         case Routes.PROJECTS: body = #"[{"id":"p","name":"Project","repo":"example/repo","workspace":"\#(worktree)"}]"#
         case Routes.TASKS:
-            body = "[" + ids.map { id in
-                #"{"id":"\#(id)","projectId":"p","workspace":"\#(worktree)","worktree":"\#(worktree)","title":"\#(id)","branch":"\#(id)","url":"","pinned":false,"cli":"claude","sessionId":"\#(unreserved.contains(id) ? "" : "conversation-\(id)")"}"#
-            }.joined(separator: ",") + "]"
+            body = "[" + ids.map(task).joined(separator: ",") + "]"
         case Routes.AGENT_CONVERSATION:
             let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "id" }?.value ?? ""
             body = #"{"exists":\#(!missing.contains(id) || looked.insert(id).inserted)}"#
@@ -290,6 +313,48 @@ private actor SessionBackend: BackendTransport {
     #expect(app.launches().count == 2, "a new conversation that starts is not started again")
     #expect(app.model.error == nil)
     #expect(app.model.sessions.first { $0.id == "a" }?.sessionId == id)
+    try await app.finish()
+}
+
+/// A session goes on in the other agent and back, any number of times: its shell is ended and a new
+/// one starts that agent in the same worktree, in its own conversation if it has one, told what it
+/// missed. A move that fails brings the agent it had back where it was.
+@MainActor @Test(.timeLimit(.minutes(1))) func aSessionGoesOnInTheOtherAgentAndBack() async throws {
+    let app = try SessionHarness(sessions: ["a"])
+    defer { app.tearDown() }
+    try await app.start()
+    try await app.open("a")
+    try await sessionEventually { app.launches().count == 1 }
+    let backend = app.runtime.transport
+    let file = app.fixture.directory.appendingPathComponent("handoff.md")
+    func go(_ cli: String, telling text: String) async throws -> String {
+        try text.write(to: file, atomically: true, encoding: .utf8)
+        await backend.tell(file.path)
+        let (before, launched) = (app.terminal("a"), app.launches().count)
+        try await sessionEventually { before?.launchedAgentForeground != nil }
+        app.model.continueSession("a", in: cli)
+        try await sessionEventually { app.terminal("a") != nil && app.terminal("a") !== before }
+        #expect(app.model.selection == .session("a"))
+        try await app.open("a")
+        try await sessionEventually { app.launches().count == launched + 1 }
+        return try #require(app.launches().last)
+    }
+    let codex = try await go("codex", telling: "TOLD-1")
+    #expect(codex.hasPrefix("codex ") && codex.hasSuffix(" TOLD-1") && !codex.contains("resume"), "\(codex)")
+    #expect(app.model.sessions.first?.cli == "codex")
+    #expect(app.model.sessions.first?.worktree == app.fixture.directory.path)
+    let claude = try await go("claude", telling: "TOLD-2")
+    #expect(claude.hasPrefix("claude --resume conversation-a") && claude.hasSuffix(" TOLD-2"), "\(claude)")
+    _ = try await go("codex", telling: "TOLD-3")
+    let back = try await go("claude", telling: "TOLD-4")
+    #expect(back.hasPrefix("claude --resume conversation-a") && back.hasSuffix(" TOLD-4"), "\(back)")
+    #expect(app.model.error == nil)
+
+    await backend.refuseMove(true)
+    let stayed = try await go("codex", telling: "TOLD-5")
+    #expect(stayed.hasPrefix("claude --resume conversation-a"), "\(stayed)")
+    #expect(app.model.sessions.first?.cli == "claude")
+    #expect(app.model.error?.contains("Codex is not installed") == true, "\(app.model.error ?? "none")")
     try await app.finish()
 }
 

@@ -11,7 +11,7 @@ struct CocoaSidebar: NSViewRepresentable {
     let entries: [SidebarEntry]
     let selection: SidebarDestination
     let pinnedIDs: Set<String>
-    /// The sessions whose menu offers Fork Session.
+    /// The sessions whose menu offers Fork, and Continue in each other agent.
     var forkableIDs: Set<String> = []
     /// Shown in place of each session's status, at its trailing edge, while ⌘ alone is held, then gone once it is let go.
     var sessionShortcuts: [String: String] = [:]
@@ -40,6 +40,8 @@ struct CocoaSidebar: NSViewRepresentable {
     /// can be asked (a paired Mac's session).
     var onSuggestSessionName: ((String) async throws -> String)?
     var onForkSession: (String) -> Void = { _ in }
+    /// A session moved to another agent, by its CLI.
+    var onContinueSession: (String, String) -> Void = { _, _ in }
     var onReattachSession: (String) -> Void = { _ in }
     /// A session clicked in the sidebar hands the keyboard to its agent; the arrow keys leave it here.
     var onFocusSession: (String) -> Void = { _ in }
@@ -598,6 +600,12 @@ struct CocoaSidebar: NSViewRepresentable {
                 if parent.forkableIDs.contains(id) {
                     menu.addItem(.separator())
                     add("Fork", action: #selector(forkSession(_:)))
+                    if case .session(let status, _) = node.entry.role {
+                        for driver in AgentDrivers.all where driver.cli != status.cli {
+                            add(String(localized: "Continue in \(driver.shortName)"), action: #selector(continueSession(_:)))
+                            menu.items.last?.identifier = NSUserInterfaceItemIdentifier(driver.cli)
+                        }
+                    }
                 }
             }
             if case .chat = destination {
@@ -703,6 +711,10 @@ struct CocoaSidebar: NSViewRepresentable {
         @objc private func forkSession(_ sender: NSMenuItem) {
             guard let node = sender.representedObject as? Node, let id = node.entry.sessionKey else { return }
             parent.onForkSession(id)
+        }
+        @objc private func continueSession(_ sender: NSMenuItem) {
+            guard let node = sender.representedObject as? Node, let id = node.entry.sessionKey, let cli = sender.identifier?.rawValue else { return }
+            parent.onContinueSession(id, cli)
         }
         @objc private func reattachSession(_ sender: NSMenuItem) {
             guard let node = sender.representedObject as? Node, let id = node.entry.sessionKey else { return }

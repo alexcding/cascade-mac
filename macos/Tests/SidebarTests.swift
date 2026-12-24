@@ -696,7 +696,8 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     defer { preferences.removePersistentDomain(forName: suite) }
     let projects = [Project(id: "p1", name: "First", repo: "o/f", color: nil, workspace: "/tmp")]
     var child = workspaceSession("agent (2)", created: "2026-03"); child.forkedFrom = "agent"
-    let sessions = [workspaceSession("agent", created: "2026-01"), workspaceSession("shell", created: "2026-02"), child]
+    var agent = workspaceSession("agent", created: "2026-01"); agent.cli = "claude"
+    let sessions = [agent, workspaceSession("shell", created: "2026-02"), child]
     // A fork is marked after its name; the rest are not.
     let marked = SidebarEntry.make(projects: projects, sessions: sessions).flatMap(\.descendants).filter(\.forked).map(\.id)
     #expect(marked == ["session:agent (2)"])
@@ -705,6 +706,8 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
                              selection: .overview, pinnedIDs: [], onSelect: { _ in }, onTogglePin: { _ in })
     value.forkableIDs = ["agent"]
     value.onForkSession = { forked.append($0) }
+    var continued: [String] = []
+    value.onContinueSession = { continued.append("\($0) in \($1)") }
     let coordinator = CocoaSidebar.Coordinator(parent: value, preferences: preferences)
     let outline = NSOutlineView(frame: NSRect(x: 0, y: 0, width: 260, height: 600))
     let column = NSTableColumn(identifier: .init("name"))
@@ -716,11 +719,16 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
         try #require((0..<outline.numberOfRows).compactMap { outline.item(atRow: $0) as? CocoaSidebar.Node }.first { $0.entry.id == id })
     }
     let titles = coordinator.menu(for: try node("session:agent"))?.items.map(\.title) ?? []
-    #expect(Array(titles.suffix(5)) == ["Rename…", "Pin", "Remove…", "", "Fork"], "\(titles)")
+    #expect(Array(titles.suffix(6)) == ["Rename…", "Pin", "Remove…", "", "Fork", "Continue in Codex"], "\(titles)")
     let fork = try #require(coordinator.menu(for: try node("session:agent"))?.items.first { $0.title == "Fork" })
     #expect(coordinator.menu(for: try node("session:shell"))?.items.contains { $0.title == "Fork" } == false)
     _ = (fork.target as? NSObject)?.perform(try #require(fork.action), with: fork)
     #expect(forked == ["agent"])
+    // The agent it does not run, by its CLI; a shell has none to leave.
+    let goOn = try #require(coordinator.menu(for: try node("session:agent"))?.items.first { $0.title == "Continue in Codex" })
+    #expect(coordinator.menu(for: try node("session:shell"))?.items.contains { $0.title.hasPrefix("Continue in") } == false)
+    _ = (goOn.target as? NSObject)?.perform(try #require(goOn.action), with: goOn)
+    #expect(continued == ["agent in codex"])
 }
 
 /// A stopped session offers Reattach Session, first among its session items; a live or busy one does not.

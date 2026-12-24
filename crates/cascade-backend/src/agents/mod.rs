@@ -517,6 +517,29 @@ pub(crate) fn conversation_in(home: &Path, agent: Agent, worktree: &str, convers
     agent.conversation_in_worktree(home, worktree, conversation)
 }
 
+/// The conversation a session's agent is in, and its transcript: `conversation` when the app knows
+/// it, else the worktree's newest, which must not be one of `chats`' (a pane's chat works in the
+/// same folder). None when there is none on disk.
+pub(crate) fn current_conversation(
+    home: &Path,
+    agent: Agent,
+    worktree: &str,
+    conversation: &str,
+    chats: &std::collections::HashSet<String>,
+) -> Option<(String, PathBuf)> {
+    let id = if conversation.is_empty() {
+        let source = agent.fork_source(home, worktree, None)?;
+        Path::new(&source).file_stem()?.to_str()?.to_owned()
+    } else {
+        conversation.to_owned()
+    };
+    if chats.contains(&id) {
+        return None;
+    }
+    let path = conversation_in(home, agent, worktree, &id)?;
+    Some((id, path))
+}
+
 fn is_name(value: &str) -> bool {
     value
         .chars()

@@ -39,6 +39,7 @@ struct SidebarView: View {
                          onRemoveSession: viewModel.removeSession,
                          onRenameSession: viewModel.renameSession, onSuggestSessionName: viewModel.suggestSessionName,
                          onForkSession: viewModel.forkSession,
+                         onContinueSession: viewModel.continueSession,
                          onReattachSession: viewModel.reattachSession,
                          onFocusSession: viewModel.focusSession,
                          gitClientLabel: viewModel.gitClientLabel, onOpenGitClient: viewModel.openGitClient,

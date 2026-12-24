@@ -235,6 +235,8 @@ extension WorkspaceServing {
     var agentDriver: (any AgentDriver)? { session.flatMap { SessionAgent(rawValue: $0.cli ?? "")?.driver } }
     var canSendAgentCommand: Bool { terminal?.ready == true && terminal?.agentBusy == false }
     private(set) var agentCatalog = AgentCatalog()
+    /// The CLI `agentCatalog` is of: a session continued in another agent has another's models.
+    @ObservationIgnored private var catalogCLI: String?
     private(set) var agentStatus: AgentStatus?
     private(set) var agentCommandError: String?
     /// What the footer last asked for, shown until the agent's own status says otherwise: Claude
@@ -263,12 +265,18 @@ extension WorkspaceServing {
     /// after every step of a turn, so a busy agent is read every couple of seconds. An idle one
     /// still gets a slow look, for a turn no hook reported.
     func watchAgentStatus() async {
-        if agentCatalog.models.isEmpty, let driver = agentDriver, let value = await service?.agentCatalog(cli: driver.cli),
-           context != nil { agentCatalog = value }
         while !Task.isCancelled, context != nil {
+            await loadAgentCatalog()
             await refreshAgentStatus()
             do { try await Task.sleep(for: .seconds(terminal?.agentBusy == true ? 2 : 5)) } catch { return }
         }
+    }
+    private func loadAgentCatalog() async {
+        guard let driver = agentDriver, agentCatalog.models.isEmpty || catalogCLI != driver.cli else { return }
+        if catalogCLI != driver.cli { agentCatalog = AgentCatalog(); agentStatus = nil; pendingSelection = nil }
+        guard let value = await service?.agentCatalog(cli: driver.cli), context != nil, agentDriver?.cli == driver.cli else { return }
+        agentCatalog = value
+        catalogCLI = driver.cli
     }
     private func refreshAgentStatus() async {
         guard context != nil, let service, let driver = agentDriver, let session else { agentStatus = nil; return }
@@ -632,6 +640,8 @@ extension WorkspaceServing {
 
     /// The chat drawn over the terminal, made on first show and kept while the workspace lives.
     private(set) var chat: TranscriptChatModel?
+    /// The CLI `chat` was made for, whose transcript and commands it reads.
+    @ObservationIgnored private var chatCLI: String?
     private(set) var showsChat = false
     var canShowChat: Bool { session?.cli != nil && terminal != nil }
     /// In Chat: the chat is what is on screen, over the terminal.
@@ -669,6 +679,7 @@ extension WorkspaceServing {
         // The switcher is the terminal's; leaving it dismisses it, and a dismissed switcher switches.
         commitPresetChoice()
         UserDefaults.standard.set(shown, forKey: Self.chatModeKey(session.id))
+        if chatCLI != cli { chat?.retire(); chat = nil; chatCLI = cli }
         if shown, chat == nil {
             let worktree = session.worktree
             chat = TranscriptChatModel(

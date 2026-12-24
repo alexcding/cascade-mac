@@ -1016,6 +1016,160 @@
         }
       }
     },
+    "%@ is still working. Wait for it to finish, or stop it, then continue in %@." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ এখনও কাজ করছে। শেষ হওয়া পর্যন্ত অপেক্ষা করুন বা থামান, তারপর %2$@-এ চালিয়ে যান।"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ sigue trabajando. Espera a que termine o detenlo y luego continúa en %2$@."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ travaille encore. Attendez qu’il ait fini ou arrêtez-le, puis continuez dans %2$@."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ अभी काम कर रहा है। उसके पूरा होने तक रुकें या उसे रोकें, फिर %2$@ में जारी रखें।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ sta ancora lavorando. Attendi che finisca o interrompilo, poi continua in %2$@."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@はまだ作業中です。終わるのを待つか停止してから、%2$@で続けてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@이(가) 아직 작업 중입니다. 끝날 때까지 기다리거나 중지한 다음 %2$@에서 계속하세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ ainda está trabalhando. Aguarde terminar ou interrompa-o e depois continue no %2$@."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ ещё работает. Дождитесь завершения или остановите его, затем продолжите в %2$@."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ arbetar fortfarande. Vänta tills det är klart eller stoppa det och fortsätt sedan i %2$@."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ 仍在工作。请等待其完成或将其停止，然后在 %2$@ 中继续。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ 仍在工作。請等待其完成或將其停止，然後在 %2$@ 中繼續。"
+          }
+        }
+      }
+    },
+    "%@ may still be working in this session. Check its terminal, then continue in %@." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ এই সেশনে এখনও কাজ করতে পারে। এর টার্মিনাল দেখুন, তারপর %2$@-এ চালিয়ে যান।"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Es posible que %1$@ siga trabajando en esta sesión. Revisa su terminal y luego continúa en %2$@."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ travaille peut-être encore dans cette session. Vérifiez son terminal, puis continuez dans %2$@."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ शायद इस सत्र में अभी काम कर रहा है। उसका टर्मिनल देखें, फिर %2$@ में जारी रखें।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ potrebbe essere ancora al lavoro in questa sessione. Controlla il suo terminale, poi continua in %2$@."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@がこのセッションでまだ作業中の可能性があります。ターミナルを確認してから、%2$@で続けてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@이(가) 이 세션에서 아직 작업 중일 수 있습니다. 터미널을 확인한 다음 %2$@에서 계속하세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ ainda pode estar trabalhando nesta sessão. Verifique o terminal e depois continue no %2$@."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Возможно, %1$@ ещё работает в этом сеансе. Проверьте терминал, затем продолжите в %2$@."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ kan fortfarande arbeta i den här sessionen. Kontrollera terminalen och fortsätt sedan i %2$@."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ 可能仍在此会话中工作。请查看其终端，然后在 %2$@ 中继续。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ 可能仍在此工作階段中工作。請查看其終端機，然後在 %2$@ 中繼續。"
+          }
+        }
+      }
+    },
     "%@ · %@" : {
       "comment" : "Layout of already localized labels or verbatim values; contains no app-owned words.",
       "extractionState" : "manual",
@@ -36709,6 +36863,83 @@
         }
       }
     },
+    "Continue in %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@-এ চালিয়ে যান"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Continuar en %@"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Continuer dans %@"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ में जारी रखें"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Continua in %@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@で続ける"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@에서 계속"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Continuar no %@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Продолжить в %@"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fortsätt i %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 %@ 中继续"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 %@ 中繼續"
+          }
+        }
+      }
+    },
     "Cookies and site data" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -37781,6 +38012,83 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "無法關閉分頁：%@"
+          }
+        }
+      }
+    },
+    "Could not continue in %@: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@-এ চালিয়ে যাওয়া যায়নি: %2$@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo continuar en %1$@: %2$@"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de continuer dans %1$@ : %2$@"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ में जारी नहीं रख सके: %2$@"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossibile continuare in %1$@: %2$@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@で続けられませんでした：%2$@"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@에서 계속하지 못했습니다: %2$@"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não foi possível continuar no %1$@: %2$@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось продолжить в %1$@: %2$@"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Det gick inte att fortsätta i %1$@: %2$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法在 %1$@ 中继续：%2$@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法在 %1$@ 中繼續：%2$@"
           }
         }
       }

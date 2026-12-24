@@ -347,8 +347,70 @@ impl Database {
         let id = id.to_owned();
         self.durable
             .call(move |conn| {
-                conn.execute("DELETE FROM tasks WHERE id=?1", [id])?;
+                conn.execute("DELETE FROM tasks WHERE id=?1", [&id])?;
+                conn.execute("DELETE FROM session_stays WHERE task_id=?1", [&id])?;
                 Ok(())
+            })
+            .await
+    }
+
+    /// A session's stays, in order (`handoff.rs`).
+    pub async fn stays(&self, task: &str) -> rusqlite::Result<Vec<crate::handoff::Stay>> {
+        let task = task.to_owned();
+        self.durable
+            .call(move |conn| {
+                let mut statement = conn.prepare(
+                    "SELECT seq,cli,conversation_id,transcript,handoff_id,told,content FROM session_stays WHERE task_id=?1 ORDER BY seq",
+                )?;
+                let rows = statement.query_map([task], |row| {
+                    Ok(crate::handoff::Stay {
+                        seq: row.get(0)?,
+                        cli: row.get(1)?,
+                        conversation: row.get(2)?,
+                        transcript: row.get(3)?,
+                        handoff: row.get(4)?,
+                        told: row.get(5)?,
+                        content: row.get(6)?,
+                    })
+                })?;
+                rows.collect()
+            })
+            .await
+    }
+
+    /// The handoff reached its agent.
+    pub async fn stay_told(&self, task: &str, seq: i64) -> rusqlite::Result<()> {
+        let task = task.to_owned();
+        self.durable
+            .call(move |conn| {
+                conn.execute("UPDATE session_stays SET told=1 WHERE task_id=?1 AND seq=?2", params![task, seq])?;
+                Ok(())
+            })
+            .await
+    }
+
+    /// Moves a session from the stay `closed` to the stay `opened`, its record with it, at once:
+    /// `false`, and nothing changed, when the session is gone or no longer runs `closed`'s agent.
+    pub async fn continue_task(&self, task: &str, closed: crate::handoff::Stay, opened: crate::handoff::Stay) -> rusqlite::Result<bool> {
+        let task = task.to_owned();
+        self.durable
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                let moved = tx.execute(
+                    "UPDATE tasks SET cli=?1, session_id=?2, fork_from='' WHERE id=?3 AND cli=?4",
+                    params![opened.cli, opened.conversation, task, closed.cli],
+                )?;
+                if moved == 0 {
+                    return Ok(false);
+                }
+                for stay in [&closed, &opened] {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO session_stays (task_id,seq,cli,conversation_id,transcript,handoff_id,told,content) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                        params![task, stay.seq, stay.cli, stay.conversation, stay.transcript, stay.handoff, stay.told, stay.content],
+                    )?;
+                }
+                tx.commit()?;
+                Ok(true)
             })
             .await
     }

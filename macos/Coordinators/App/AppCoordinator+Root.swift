@@ -21,6 +21,7 @@ import Foundation
     func remoteTerminal(peer: String, session: String) -> RemoteTerminalModel?
     func renameSession(_ id: String, to name: String)
     func forkSession(_ id: String)
+    func continueSession(_ id: String, in cli: String)
     func reattachSession(_ id: String)
     func focusSession(_ id: String)
     /// Shows the session in Chat, its conversation, rather than its terminal.
@@ -47,6 +48,7 @@ extension RootCoordinating {
     func openGitClient(_ id: String) {}
     func renameSession(_ id: String, to name: String) {}
     func forkSession(_ id: String) {}
+    func continueSession(_ id: String, in cli: String) {}
     func reattachSession(_ id: String) {}
     func focusSession(_ id: String) {}
     func showSessionInChat(_ id: String) {}
@@ -96,6 +98,7 @@ extension AppCoordinator {
         case .openGitClient(let id): rootRuntime?.openGitClient(id)
         case .renameSession(let id, let name): rootRuntime?.renameSession(id, to: name)
         case .forkSession(let id): rootRuntime?.forkSession(id)
+        case .continueSession(let id, let cli): rootRuntime?.continueSession(id, in: cli)
         case .reattachSession(let id): rootRuntime?.reattachSession(id)
         case .focusSession(let id): rootRuntime?.focusSession(id)
         case .newTask(let id): rootRuntime?.newTask(in: id)

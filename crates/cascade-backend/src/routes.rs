@@ -115,6 +115,7 @@ pub async fn delete_task(
     if let Some(id) = query.id {
         // Read before it goes; a read that fails only keeps the chats and the simulator.
         let task = state.db.task(&id).await.ok().flatten();
+        crate::handoff::forget(&state, &id).await;
         state.db.delete_task(&id).await?;
         let (worktree, made_sim) = task.map(|task| (task.worktree, task.made_sim)).unwrap_or_default();
         // A pane's chats are the worktree's, so they go once no session works there.
@@ -200,6 +201,11 @@ pub async fn patch_task(
         if !crate::agents::Agent::allowed_cli(cli) {
             return Err(ApiError::bad_request("Unsupported agent"));
         }
+    }
+    // The agent moves to another conversation (`/clear`): a handoff the one it leaves took in is
+    // told, so the next launch does not give it again.
+    if patch.contains_key("sessionId") {
+        crate::handoff::settle(&state, &id).await;
     }
     if !state.db.patch_task(&id, patch).await? {
         return Err(ApiError::not_found("Session not found"));
