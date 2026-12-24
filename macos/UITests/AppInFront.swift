@@ -21,10 +21,4 @@ extension XCUIApplication {
         } while Date() < end
         return false
     }
-
-    /// Presses a key in the app, in front.
-    @MainActor func press(_ key: String, _ modifiers: XCUIElement.KeyModifierFlags) {
-        bringToFront()
-        typeKey(key, modifierFlags: modifiers)
-    }
 }
