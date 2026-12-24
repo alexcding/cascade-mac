@@ -841,7 +841,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
     var forked: [String] = []
     var value = CocoaSidebar(entries: SidebarEntry.make(projects: projects, sessions: sessions),
                              selection: .overview, onSelect: { _ in })
-    value.forkableIDs = ["agent"]
+    value.agentCLIs = ["agent": "claude"]
     value.onForkSession = { forked.append($0) }
     var continued: [String] = []
     value.onContinueSession = { continued.append("\($0) in \($1)") }
@@ -866,6 +866,13 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
     #expect(coordinator.menu(for: try node("session:shell"))?.items.contains { $0.title.hasPrefix("Continue in") } == false)
     _ = (goOn.target as? NSObject)?.perform(try #require(goOn.action), with: goOn)
     #expect(continued == ["agent in codex"])
+    // Codex started by hand in its terminal: the session is still Claude's, and leaves it for Codex.
+    value = CocoaSidebar(entries: SidebarEntry.make(projects: projects, sessions: sessions, status: ["agent": .init(live: true, cli: "codex")]),
+                         selection: .overview, onSelect: { _ in })
+    value.agentCLIs = ["agent": "claude"]
+    coordinator.update(value)
+    let offered = coordinator.menu(for: try node("session:agent"))?.items.map(\.title).filter { $0.hasPrefix("Continue in") }
+    #expect(offered == ["Continue in Codex"])
 }
 
 /// A stopped session offers Reattach Session, first among its session items; a live or busy one does not.

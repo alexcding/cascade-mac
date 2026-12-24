@@ -1803,29 +1803,31 @@ public final class AppViewModel {
               !forkingSessions.contains(id), !changingSessions.contains(id) else { return }
         let key = "task:\(id)"
         guard terminals[key]?.agentBusy != true else {
-            error = String(localized: "\(leaving.shortName) is still working. Wait for it to finish, or stop it, then continue in \(target.shortName).")
+            showSession(id, saying: String(localized: "\(leaving.shortName) is still working. Wait for it to finish, or stop it, then continue in \(target.shortName)."), briefly: true)
             return
         }
         changingSessions.insert(id); continuingSessions.insert(id)
+        // What the last try said.
+        viewer.contexts[key]?.error = nil
         Task {
             defer { changingSessions.remove(id); continuingSessions.remove(id) }
             do {
                 // A shell that outlived a relaunch, not opened since: whether its agent is mid-turn is
                 // not known here, so it is shown rather than ended.
                 if terminals[key]?.termID == nil, try await terminalControl.pairedShells()[id] != nil {
-                    select(.session(id))
-                    self.error = String(localized: "\(leaving.shortName) may still be working in this session. Check its terminal, then continue in \(target.shortName).")
+                    showSession(id, saying: String(localized: "\(leaving.shortName) may still be working in this session. Check its terminal, then continue in \(target.shortName)."), briefly: true)
                     return
                 }
                 await terminals[key]?.stopConnecting()
                 try await terminalControl.stopPaired(keys: [id])
             } catch {
-                self.error = String(localized: "Could not continue in \(target.shortName): \(error.localizedDescription)")
                 // One told to stop connecting never does again.
                 if terminals[key] != nil { terminals[key] = makeTerminal(record) }
+                showSession(id, saying: String(localized: "Could not continue in \(target.shortName): \(error.localizedDescription)"))
                 return
             }
             terminals[key] = nil
+            var problem: String?
             do {
                 let moved = try await operations.continueSession(record, in: target.cli)
                 // A reload already in flight read the record before, and would bring the old agent back.
@@ -1836,13 +1838,29 @@ public final class AppViewModel {
                 latestSaid["session:\(id)"] = nil
                 if let index = sessions.firstIndex(where: { $0.id == id }) { sessions[index] = moved }
             } catch {
-                self.error = String(localized: "Could not continue in \(target.shortName): \(error.localizedDescription)")
+                problem = String(localized: "Could not continue in \(target.shortName): \(error.localizedDescription)")
             }
             guard let latest = sessions.first(where: { $0.id == id }) else { return }
             terminals[key] = makeTerminal(latest)
-            select(.session(id))
+            showSession(id, saying: problem)
         }
     }
+
+    /// Shows the session, with `problem` over it: its screen draws its own context's error, never `error`.
+    /// `briefly` is for what is soon no longer so: that its agent is working.
+    private func showSession(_ id: String, saying problem: String?, briefly: Bool = false) {
+        select(.session(id))
+        guard let problem else { return }
+        guard let context = viewer.contexts["task:\(id)"] else { error = problem; return }
+        context.error = problem
+        guard briefly else { return }
+        Task { [weak context, briefNotice] in
+            try? await Task.sleep(for: briefNotice)
+            if context?.error == problem { context?.error = nil }
+        }
+    }
+    /// How long such a notice stays.
+    @ObservationIgnored var briefNotice = Duration.seconds(15)
 
     func createdSession(_ session: WorkspaceSession) {
         if !sessions.contains(where: { $0.id == session.id }) { sessions.append(session) }

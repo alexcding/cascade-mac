@@ -16,8 +16,9 @@ struct CocoaSidebar: NSViewRepresentable {
     /// The same of each paired Mac's section, by the Mac's id, which a choice made there comes with.
     var remoteLists: [String: SidebarRemoteList] = [:]
     var onList: (SidebarListOptions, String?) -> Void = { _, _ in }
-    /// The sessions whose menu offers Fork, and Continue in each other agent.
-    var forkableIDs: Set<String> = []
+    /// The agent each session is recorded with, whatever runs in its terminal now: its menu offers
+    /// Fork, and Continue in each other agent. None for a session of no agent.
+    var agentCLIs: [String: String] = [:]
     /// The second line of each session's and chat's row, by `SidebarEntry.previewKey`.
     var previews: [String: SidebarPreview] = [:]
     /// Shown in place of each session's dot while ⌘ alone is held, then gone once it is let go.
@@ -761,14 +762,12 @@ struct CocoaSidebar: NSViewRepresentable {
                 }
                 add("Rename…", action: #selector(renameSession(_:)))
                 add("Remove…", action: #selector(removeSession(_:)))
-                if parent.forkableIDs.contains(id) {
+                if let cli = parent.agentCLIs[id] {
                     menu.addItem(.separator())
                     add("Fork", action: #selector(forkSession(_:)))
-                    if case .session(let status) = node.entry.role {
-                        for driver in AgentDrivers.all where driver.cli != status.cli {
-                            add(String(localized: "Continue in \(driver.shortName)"), action: #selector(continueSession(_:)))
-                            menu.items.last?.identifier = NSUserInterfaceItemIdentifier(driver.cli)
-                        }
+                    for driver in AgentDrivers.all where driver.cli != cli {
+                        add(String(localized: "Continue in \(driver.shortName)"), action: #selector(continueSession(_:)))
+                        menu.items.last?.identifier = NSUserInterfaceItemIdentifier(driver.cli)
                     }
                 }
             }

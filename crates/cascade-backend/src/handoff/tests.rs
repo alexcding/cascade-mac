@@ -328,3 +328,98 @@ async fn the_answer_to_a_handoff_is_a_turn_of_its_own_and_a_chat_is_told_of_it()
     let recap = found.recap.unwrap();
     assert!(recap.contains("ONE-DONE") && !recap.contains("change nothing"), "{recap}");
 }
+
+#[tokio::test]
+async fn a_chat_is_told_of_the_agents_before_however_much_was_said_since() {
+    let bench = Bench::new("codex", CODEX).await;
+    bench.codex(CODEX, "FIRST-ASK fix the login", "Looking.");
+    for i in 0..30 {
+        bench.codex(CODEX, &format!("ask {i} {}", "é".repeat(900)), &format!("did {i} {}", "y".repeat(2_500)));
+    }
+    bench.codex(CODEX, "LAST-ASK keep the old cookie", "LAST-ANSWER kept.");
+    bench.go("claude").await;
+    let told = bench.pending().await.unwrap();
+    assert!(told.chars().count() > 20_000);
+    bench.claude("claude-1", &told, "It stands there.");
+    let recap = || {
+        let found = crate::chat::knowledge::find(bench.home.path(), "claudeAgent", &bench.worktree(), "claude-1", &HashSet::new());
+        found.unwrap().recap.unwrap()
+    };
+    let budget = cascade_chat::orchestration::handoff::BOOTSTRAP_TRANSCRIPT_CHAR_BUDGET;
+    for since in [0, 12] {
+        for i in 0..since {
+            bench.claude("claude-1", &format!("since {i} {}", "z".repeat(3_000)), &format!("SINCE-{i} {}", "w".repeat(3_000)));
+        }
+        let recap = recap();
+        assert!(recap.chars().count() <= budget);
+        for word in ["FIRST-ASK", "LAST-ASK", "LAST-ANSWER"] {
+            assert!(recap.contains(word), "{word} after {since} more");
+        }
+        assert!(since == 0 || recap.contains("SINCE-11"), "and of what was said since");
+        assert!(!recap.contains("<handoff_context") && !recap.contains("change nothing"));
+    }
+}
+
+#[tokio::test]
+async fn a_chat_is_told_where_among_the_messages_another_agent_worked() {
+    let bench = Bench::new("claude", "claude-1").await;
+    bench.claude("claude-1", "Plan it", "OLD-PLAN");
+    bench.go("codex").await;
+    bench.codex(CODEX, "Change the plan", "NEW-PLAN");
+    bench.go("claude").await;
+    let told = bench.pending().await.unwrap();
+    bench.claude("claude-1", &told, "It stands there.");
+    let found = crate::chat::knowledge::find(bench.home.path(), "claudeAgent", &bench.worktree(), "claude-1", &HashSet::new());
+    let recap = found.unwrap().recap.unwrap();
+    let at = |word: &str| recap.rfind(word).unwrap_or_else(|| panic!("{word}: {recap}"));
+    assert!(at("NEW-PLAN") < at("End of the handovers"), "{recap}");
+    assert!(at("OLD-PLAN") < at("[Handover 1 of those above came here.]"), "{recap}");
+    assert!(at("[Handover 1 of those above came here.]") < at("It stands there."), "{recap}");
+}
+
+#[test]
+fn a_handoff_told_of_later_gives_up_what_the_disk_can_say_before_the_latest_words() {
+    let message = |by, text: String| Message { by, text };
+    let content = Content {
+        messages: (0..40)
+            .flat_map(|i| [message(By::User, format!("ASK-{i} {}", "a".repeat(900))), message(By::Agent, format!("{} DID-{i}", "b".repeat(900)))])
+            .collect(),
+        plan: vec!["[pending] THE-PLAN".into()],
+        commands: (0..12).map(|i| Command { line: format!("cmd {i}"), failed: true, output: "é".repeat(800) }).collect(),
+        ..Content::default()
+    };
+    let stay = Stay { cli: "codex".into(), transcript: "/t/THE-TRANSCRIPT".into(), ..Stay::default() };
+    let tree = Tree { status: " M some/changed/file.rs\n".repeat(60), commits: "abc123 A commit\n".repeat(8) };
+    let whole = compose(&Session::default(), "id", &[(&stay, content)], false, &tree);
+    assert!(whole.contains(COMMANDS_HEADING) && whole.contains(TREE_HEADING) && whole.contains(COMMITS_HEADING));
+    let kept = fit(&whole, 16_000);
+    assert!(kept.chars().count() <= 16_003, "the limit, and the marks of a cut: {}", kept.chars().count());
+    for word in ["ASK-0 ", "ASK-39 ", "DID-39", "THE-PLAN", "THE-TRANSCRIPT"] {
+        assert!(kept.contains(word), "{word}");
+    }
+    assert!(!kept.contains(TREE_HEADING) && !kept.contains(COMMANDS_HEADING));
+    assert_eq!(fit(&whole, 100_000), whole, "one that fits is whole");
+}
+
+#[tokio::test]
+async fn a_fork_of_a_session_that_moved_passes_on_what_it_was_told_nearly_whole() {
+    let first = Bench::new("codex", CODEX).await;
+    first.codex(CODEX, "FIRST-ASK", "Looking.");
+    for i in 0..12 {
+        first.codex(CODEX, &format!("ask {i}"), &format!("{} DECISION-{i}.", "é".repeat(2_500)));
+    }
+    first.go("claude").await;
+    let told = first.pending().await.unwrap();
+
+    // The fork: a record with no stays, whose conversation begins with the handoff it copied.
+    let fork = Bench::new("claude", "claude-2").await;
+    fork.claude("claude-2", &told, "It stands there.");
+    fork.claude("claude-2", "Go on", "FORK-DONE");
+    fork.go("codex").await;
+    let passed = fork.pending().await.unwrap();
+    for i in 0..12 {
+        assert!(passed.contains(&format!("DECISION-{i}.")), "DECISION-{i}: {passed}");
+    }
+    assert!(passed.contains("FIRST-ASK") && passed.contains("FORK-DONE"));
+    assert!(passed.chars().count() < CONVERSATION_BUDGET + 8_000);
+}

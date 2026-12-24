@@ -17,7 +17,10 @@ use cascade_chat::{
 };
 use serde_json::{json, Value};
 
-use crate::agents::{self, transcript, Agent};
+use crate::{
+    agents::{self, transcript, Agent},
+    handoff,
+};
 
 /// What a session's agent holds that a chat can start from: its conversation's id, the model it
 /// last ran, and its transcript as a recap. None when it has no conversation on disk yet.
@@ -57,37 +60,79 @@ pub(crate) fn find(
 }
 
 /// Synara's handoff recap of a transcript's turns: what the person wrote and what the agent
-/// answered, its thinking and tool calls left out; bounded by Synara's bootstrap budget.
+/// answered, its thinking and tool calls left out; bounded by Synara's bootstrap budget. What the
+/// agent was told of the agents before it goes ahead of the messages, since as one of them it would
+/// be cut to a line, and a line among them says where it came.
 pub(crate) fn recap(agent: Agent, worktree: &str, turns: &[Value]) -> Option<String> {
-    let messages: Vec<RecapMessage> = turns
-        .iter()
-        .filter_map(|turn| {
-            let role = match turn["role"].as_str()? {
-                "user" => RecapRole::User,
-                "assistant" => RecapRole::Assistant,
-                _ => return None,
+    let said = |turn: &Value| Some(text_of(turn)).filter(|text| !text.trim().is_empty());
+    let length: usize = turns.iter().filter(|turn| turn["handoff"] != true).filter_map(said).map(|text| text.chars().count()).sum();
+    let half = BOOTSTRAP_TRANSCRIPT_CHAR_BUDGET / 2;
+    let mut handovers = handovers(turns, (half * 2).saturating_sub(length + 2_000).max(half)).into_iter();
+    let (mut messages, mut earlier) = (Vec::new(), Vec::new());
+    for turn in turns {
+        if turn["handoff"] == true {
+            let told = handovers.next().flatten();
+            let line = match &told {
+                Some(_) => format!("[Handover {} of those above came here.]", earlier.len() + 1),
+                None => "[Another agent had the session here. What it did is left out.]".to_owned(),
             };
-            let text = turn["blocks"]
-                .as_array()?
-                .iter()
-                .filter(|block| block["type"] == "text")
-                .filter_map(|block| block["text"].as_str())
-                .collect::<Vec<_>>()
-                .join("\n\n");
-            (!text.trim().is_empty()).then_some(RecapMessage { role, text })
-        })
-        .collect();
+            earlier.extend(told.map(|told| format!("## Handover {}\n\n{told}", earlier.len() + 1)));
+            messages.push(RecapMessage { role: RecapRole::User, text: line });
+            continue;
+        }
+        let role = match turn["role"].as_str() {
+            Some("user") => RecapRole::User,
+            Some("assistant") => RecapRole::Assistant,
+            _ => continue,
+        };
+        messages.extend(said(turn).map(|text| RecapMessage { role, text }));
+    }
     let thread = RecapThread {
         title: "Terminal session".to_owned(),
         branch: None,
         worktree_path: Some(worktree.to_owned()),
     };
-    let intro = format!(
+    let mut intro = format!(
         "This chat starts with what the {} agent of a terminal session in the same worktree knew. \
          That session goes on by itself; this is its conversation so far.",
         agent.profile().display_name
     );
+    if !earlier.is_empty() {
+        intro.push_str(&format!(
+            "\n\nOther agents had the session at times. This is what that agent was told of their work; a line among its \
+             messages below says where each came, and the messages before that line are older than the work.\n\n{}\n\n\
+             End of the handovers.",
+            earlier.join("\n\n")
+        ));
+    }
     build_imported_messages_bootstrap_text(&thread, &messages, &intro, BOOTSTRAP_TRANSCRIPT_CHAR_BUDGET)
+}
+
+/// Each handoff among the turns, in order, all within `room`: the latest is given its room first,
+/// and there is none for one that would have too little to tell anything.
+fn handovers(turns: &[Value], mut room: usize) -> Vec<Option<String>> {
+    let mut told: Vec<Option<String>> = turns
+        .iter()
+        .rev()
+        .filter(|turn| turn["handoff"] == true)
+        .map(|turn| {
+            if room < 1_000 {
+                return None;
+            }
+            let text = text_of(turn);
+            // Without the tag it opens with, which is on a line of its own.
+            let body = handoff::fit(text.split_once('\n')?.1, room - 30);
+            room = room.saturating_sub(body.chars().count() + 30);
+            Some(body)
+        })
+        .collect();
+    told.reverse();
+    told
+}
+
+fn text_of(turn: &Value) -> String {
+    let blocks = turn["blocks"].as_array().into_iter().flatten();
+    blocks.filter(|block| block["type"] == "text").filter_map(|block| block["text"].as_str()).collect::<Vec<_>>().join("\n\n")
 }
 
 /// The `knowledgeSource` of a `thread.create`, made whole for the engine: the conversation it

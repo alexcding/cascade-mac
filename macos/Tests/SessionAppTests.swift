@@ -358,7 +358,12 @@ private actor SessionBackend: BackendTransport {
     let stayed = try await go("codex", telling: "TOLD-5")
     #expect(stayed.hasPrefix("claude --resume conversation-a"), "\(stayed)")
     #expect(app.model.sessions.first?.cli == "claude")
-    #expect(app.model.error?.contains("Codex is not installed") == true, "\(app.model.error ?? "none")")
+    // Said on the session's own screen, the only place a person looking at it can read it.
+    func said() -> String? { app.model.viewer.contexts["task:a"]?.error }
+    #expect(said()?.contains("Codex is not installed") == true, "\(said() ?? "none")")
+    await backend.refuseMove(false)
+    _ = try await go("codex", telling: "TOLD-6")
+    #expect(said() == nil, "what a failed try said goes with the next")
     try await app.finish()
 }
 
@@ -403,13 +408,16 @@ private actor SessionBackend: BackendTransport {
     let host = PtydHost(configuration: app.fixture.config)
     let shell = try #require(try await host.pairedShells()["a"])
     #expect(app.terminal("a")?.termID == nil)
+    app.model.briefNotice = .seconds(2)
     app.model.continueSession("a", in: "codex")
-    try await sessionEventually { app.model.error != nil }
-    #expect(app.model.error?.contains("may still be working") == true, "\(app.model.error ?? "none")")
+    func said() -> String? { app.model.viewer.contexts["task:a"]?.error }
+    try await sessionEventually { said() != nil }
+    #expect(said()?.contains("may still be working") == true, "\(said() ?? "none")")
     #expect(app.model.selection == .session("a"))
     #expect(app.model.sessions.first?.cli == "claude")
     #expect(try await host.pairedShells()["a"] == shell)
     #expect(await !app.runtime.transport.paths.contains(Routes.taskContinue("a")))
+    try await sessionEventually { said() == nil }
     try await app.finish()
 }
 

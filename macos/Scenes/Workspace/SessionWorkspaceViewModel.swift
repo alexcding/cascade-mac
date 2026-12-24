@@ -679,8 +679,11 @@ extension WorkspaceServing {
         // The switcher is the terminal's; leaving it dismisses it, and a dismissed switcher switches.
         commitPresetChoice()
         UserDefaults.standard.set(shown, forKey: Self.chatModeKey(session.id))
-        if chatCLI != cli { chat?.retire(); chat = nil; chatCLI = cli }
-        if shown, chat == nil {
+        // Another agent's chat: what was written in it and not sent is for the one that came.
+        var left: TranscriptChatModel?
+        if chatCLI != cli { left = chat; chat = nil; chatCLI = cli }
+        defer { left?.retire() }
+        if shown || left?.hasUnsent == true, chat == nil {
             let worktree = session.worktree
             chat = TranscriptChatModel(
                 agentName: SessionAgent(rawValue: cli)?.label ?? cli.capitalized,
@@ -731,6 +734,7 @@ extension WorkspaceServing {
                 openLink: { [weak self] url in self?.openInBrowser(url) ?? false },
                 openFile: { [weak self] path, line in self?.openFileFromChat(path, line: line) },
                 fork: { [weak self] in self?.fork() })
+            if let left { chat?.takeUnsent(from: left) }
         }
         defer {
             // Set on every call: a restarted session's terminal is a new one, and must be covered too.

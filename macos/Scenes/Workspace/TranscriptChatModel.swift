@@ -617,11 +617,24 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     /// Takes the held message back into the field.
     private func restoreQueued(_ text: String) {
         queuedPrompt = nil
-        // Its files go back where they were, ahead of anything written since.
+        // It goes back with its files where they were, ahead of anything written since.
         attachments = queuedAttachments + attachments
-        draft = String(repeating: ChatCompletion.fileMark, count: queuedAttachments.count) + (draft.isEmpty ? text : draft)
+        draft = String(repeating: ChatCompletion.fileMark, count: queuedAttachments.count)
+            + [text, draft].filter { !$0.isEmpty }.joined(separator: "\n")
         caret = (draft as NSString).length
         queuedAttachments = []
+    }
+
+    /// Whether a message is written or held here that the agent has not been given.
+    var hasUnsent: Bool { queuedPrompt != nil || !draft.isEmpty }
+
+    /// Takes over the message `other` never sent, into the field, to be read again before it is sent.
+    func takeUnsent(from other: TranscriptChatModel) {
+        guard !retired, other.hasUnsent else { return }
+        (attachments, draft) = (other.attachments, other.draft)
+        queuedAttachments = other.queuedAttachments
+        if let text = other.queuedPrompt { restoreQueued(text) }
+        caret = (draft as NSString).length
     }
 
     private struct TypingStopped: Error {}

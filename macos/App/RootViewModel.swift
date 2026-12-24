@@ -97,8 +97,11 @@ struct SessionNameUnavailable: LocalizedError {
     var list: SidebarListOptions { state.list }
     var listProjects: [Project] { state.listProjects }
     var remoteLists: [String: SidebarRemoteList] { state.remoteLists }
-    /// The sessions whose agent can fork its conversation: every one running an agent.
-    var forkableIDs: Set<String> { Set(state.sessions.filter { $0.agent.driver != nil }.map(\.id)) }
+    /// The agent each session is recorded with, for those that have one: it can fork its conversation,
+    /// and go on in another agent.
+    var agentCLIs: [String: String] {
+        Dictionary(state.sessions.compactMap { session in session.agent.driver.map { (session.id, $0.cli) } }, uniquingKeysWith: { first, _ in first })
+    }
     /// The key that selects each of the first ten sessions, by session id, in the sidebar's order:
     /// what it shows beside them while ⌘ is held.
     var sessionShortcuts: [String: String] {

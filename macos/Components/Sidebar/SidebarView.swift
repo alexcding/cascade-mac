@@ -30,7 +30,7 @@ struct SidebarView: View {
                 .animation(.easeOut(duration: 0.15), value: scrolled)
             CocoaSidebar(entries: Array(entries.dropFirst(top.count)), selection: viewModel.sidebarSelection,
                          list: viewModel.list, listProjects: viewModel.listProjects, remoteLists: viewModel.remoteLists, onList: viewModel.setList(_:on:),
-                         forkableIDs: viewModel.forkableIDs, previews: viewModel.previews,
+                         agentCLIs: viewModel.agentCLIs, previews: viewModel.previews,
                          sessionShortcuts: viewModel.sessionShortcuts,
                          keepsSessionShortcuts: viewModel.voice?.listens ?? false,
                          onSelect: viewModel.select,

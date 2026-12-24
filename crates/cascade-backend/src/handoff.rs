@@ -99,6 +99,12 @@ const RECENT_LIMIT: usize = 3_000;
 const FIRST_LIMIT: usize = 4_000;
 const EARLIER_USER_LIMIT: usize = 1_000;
 const EARLIER_AGENT_LIMIT: usize = 400;
+/// A handoff the conversation itself began from (a fork's): all it knows of the agents before it.
+const EARLIER_HANDOFF_LIMIT: usize = CONVERSATION_BUDGET / 2;
+/// The parts a handoff told of later can do without ([`fit`]).
+const COMMANDS_HEADING: &str = "# Last commands";
+const TREE_HEADING: &str = "# Working tree now (git status)";
+const COMMITS_HEADING: &str = "# Latest commits";
 
 #[derive(Deserialize)]
 pub struct ContinueBody {
@@ -378,7 +384,8 @@ fn said(agent: Agent, turns: &[Value]) -> Content {
             By::Agent
         };
         if !text.trim().is_empty() {
-            content.messages.push(Message { by, text: shorten(&text, KEPT_MESSAGE, by) });
+            let limit = if by == By::Earlier { EARLIER_HANDOFF_LIMIT } else { KEPT_MESSAGE };
+            content.messages.push(Message { by, text: shorten(&text, limit, by) });
         }
         for tool in blocks.iter().filter(|block| block["type"] == "tool") {
             match tool["kind"].as_str() {
@@ -456,14 +463,36 @@ fn tail(text: &str, limit: usize) -> String {
 /// A person's message keeps both its ends, where the ask is; an agent's its end, where it says
 /// what came of the turn.
 fn shorten(text: &str, limit: usize, by: By) -> String {
+    match by {
+        By::Agent => tail(text.trim(), limit),
+        By::User => both_ends(text, limit),
+        By::Earlier => fit(text, limit),
+    }
+}
+
+/// A handoff within the limit, for someone told of it later: too long, it gives up what the disk
+/// can still say, then the middle of its conversation, never the first request or the latest work.
+pub(crate) fn fit(handoff: &str, limit: usize) -> String {
+    let mut text = handoff.trim().to_owned();
+    for heading in [TREE_HEADING, COMMITS_HEADING, COMMANDS_HEADING] {
+        if text.chars().count() <= limit {
+            break;
+        }
+        if let Some(start) = text.rfind(&format!("\n\n{heading}\n")) {
+            let end = text[start + 2..].find("\n\n# ").map_or(text.len(), |at| start + 2 + at);
+            text.replace_range(start..end, "");
+        }
+    }
+    both_ends(&text, limit)
+}
+
+/// `text` within the limit, what is cut taken from its middle.
+fn both_ends(text: &str, limit: usize) -> String {
     let text = text.trim();
     if text.chars().count() <= limit {
         return text.to_owned();
     }
-    match by {
-        By::Agent => tail(text, limit),
-        By::User | By::Earlier => format!("{}\n{}", clip(text, limit / 2), tail(text, limit / 2)),
-    }
+    format!("{}\n{}", clip(text, limit / 2), tail(text, limit / 2))
 }
 
 /// The handoff's text. It names what it was made from, so what was left out can be looked up.
@@ -506,13 +535,13 @@ fn compose(task: &Session, id: &str, missed: &[(&Stay, Content)], resumed: bool,
                 (true, false) => format!("- FAILED: {line}\n  {}", command.output.replace('\n', "\n  ")),
             }
         });
-        parts.push(format!("# Last commands\n{}", lines.collect::<Vec<_>>().join("\n")));
+        parts.push(format!("{COMMANDS_HEADING}\n{}", lines.collect::<Vec<_>>().join("\n")));
     }
     if !tree.status.trim().is_empty() {
-        parts.push(format!("# Working tree now (git status)\n{}", lines(&tree.status, 60)));
+        parts.push(format!("{TREE_HEADING}\n{}", lines(&tree.status, 60)));
     }
     if !tree.commits.trim().is_empty() {
-        parts.push(format!("# Latest commits\n{}", lines(&tree.commits, 8)));
+        parts.push(format!("{COMMITS_HEADING}\n{}", lines(&tree.commits, 8)));
     }
     let mut seen = HashSet::new();
     let sources: Vec<String> = missed
@@ -559,8 +588,8 @@ fn conversation(missed: &[(&Stay, Content)], name: impl Fn(&Stay) -> &'static st
         }
         let by = all[at].1.by;
         let limit = match by {
+            By::Earlier => EARLIER_HANDOFF_LIMIT,
             _ if Some(at) == first => FIRST_LIMIT,
-            By::Earlier => FIRST_LIMIT * 2,
             _ if at >= recent => RECENT_LIMIT,
             By::User => EARLIER_USER_LIMIT,
             By::Agent => EARLIER_AGENT_LIMIT,

@@ -123,6 +123,36 @@ private func prompt(_ id: String, at date: Date) -> TranscriptTurn {
     #expect(chat.queuedPrompt == nil && chat.draft == "second" && fixture.typed == ["first"])
 }
 
+/// A session that goes on in another agent has a chat of that agent's: a message written or held in
+/// the one before is in its field, with its files, and is not sent by itself.
+@MainActor @Test func aMessageNeverSentGoesToTheChatOfTheAgentThatComes() async {
+    let shot = ChatAttachment(path: "/tmp/shot.png", name: "shot.png"), mark = String(ChatCompletion.fileMark)
+    let before = ChatFixture().model(), fixture = ChatFixture(), after = fixture.model()
+    #expect(!before.hasUnsent)
+    before.draft = "look at "
+    before.attach([shot])
+    await before.send()
+    #expect(before.queuedPrompt != nil && before.hasUnsent)
+    after.takeUnsent(from: before)
+    #expect(after.draft == mark + "look at" && after.attachments == [shot], "\(after.draft)")
+    #expect(after.queuedPrompt == nil && after.canSend && fixture.typed.isEmpty)
+
+    let written = ChatFixture().model(), next = ChatFixture().model()
+    written.draft = "half a thou"
+    next.takeUnsent(from: written)
+    #expect(next.draft == "half a thou" && next.attachments.isEmpty)
+
+    // One held and another written since: both, in the order they were written, each with its file.
+    let other = ChatAttachment(path: "/tmp/other.png", name: "other.png")
+    let both = ChatFixture().model(), last = ChatFixture().model()
+    both.draft = "first"
+    both.attach([shot])
+    await both.send()
+    both.edit("second " + mark, files: [other], caret: 8)
+    last.takeUnsent(from: both)
+    #expect(last.draft == mark + "first\nsecond " + mark && last.attachments == [shot, other], "\(last.draft)")
+}
+
 @MainActor @Test func theSentBubbleClearsOnAPromptWrittenAfterItNotOnTheCount() async {
     let fixture = ChatFixture(), chat = fixture.model()
     let old = Date().addingTimeInterval(-600)
