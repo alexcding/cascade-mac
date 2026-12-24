@@ -48,7 +48,9 @@ final class SessionSwitchUITests: XCTestCase {
         app.menuBars.menuBarItems["Go"].click()
         app.menuBars.menuItems["Previous Tab"].click()
         XCTAssertTrue(waitFor(.red, in: .pane, timeout: 2), "The pane's terminal is back as it was:\n\(sample(.pane))")
-        XCTAssertTrue(sample(.column).mostly(.red), "The session's own terminal beside it")
+        // The pane narrowed it, so each of its rows wraps and only every other line is full.
+        let beside = sample(.column)
+        XCTAssertGreaterThan(beside.share[.red, default: 0], 0.4, "The session's own terminal beside it: \(beside)")
 
         let report = "\(pictures) pictures over 9 switches, \(glitches.count) empty\n" + glitches.joined(separator: "\n")
         print("SESSIONSWITCH \(report)")
@@ -89,11 +91,14 @@ final class SessionSwitchUITests: XCTestCase {
         app.launchArguments = ["--backend-root", root, "--data-dir", data, "-voiceControlEnabled", "NO", "-native.welcomeShown", "YES",
                                // The menus are found by name.
                                "-AppleLanguages", "(en)",
+                               // macOS puts a window back where the last run left it, over the frame asked for here.
+                               "-ApplePersistenceIgnoreState", "YES",
                                "-NSWindow Frame CascadeNativeMain", "80 120 1600 900 0 0 1920 1050 "]
         app.launchEnvironment = ["CASCADE_WORKTREES_DIR": folder.appendingPathComponent("worktrees").path,
                                  "ZDOTDIR": folder.appendingPathComponent("zsh").path, "SHELL": "/bin/zsh"]
         app.launch()
         XCTAssertTrue(app.outlines["workspace-sidebar"].waitForExistence(timeout: 20))
+        moveToMainDisplay()
         let project = try post("/api/projects", ["name": "Switching", "workspace": folder.appendingPathComponent("repo").path,
                                                  "initGit": true, "forwardWebhooks": false])
         let id = try XCTUnwrap(project["id"] as? String, "\(project)")
@@ -101,6 +106,16 @@ final class SessionSwitchUITests: XCTestCase {
             let made = try post("/api/sessions", ["projectId": id, "branch": "switch-\(colour)", "createBranch": true, "title": "switch-\(colour)"])
             XCTAssertNotNil(made["worktree"], "\(made)")
         }
+    }
+
+    /// The window opens on the display in use, and the test can click only the main one.
+    @MainActor
+    private func moveToMainDisplay() {
+        let window = app.windows["main"].firstMatch, frame = window.frame
+        guard let main = NSScreen.screens.first?.frame.size, !CGRect(origin: .zero, size: main).contains(frame) else { return }
+        let bar = window.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0)).withOffset(CGVector(dx: 0, dy: 20))
+        bar.click(forDuration: 0.3, thenDragTo: bar.withOffset(CGVector(dx: 80 - frame.minX, dy: 60 - frame.minY)))
+        XCTAssertTrue(CGRect(origin: .zero, size: main).contains(window.frame), "On the main display: \(window.frame)")
     }
 
     private func post(_ path: String, _ body: [String: Any]) throws -> [String: Any] {
