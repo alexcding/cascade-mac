@@ -125,16 +125,20 @@ while a project's Settings page is open.
 A session's or chat's row is its name, with its status dot at the end: an arc going
 round in the agent's colour while it works, yellow while it waits on you, green when it
 finished something you have not looked at, none otherwise. With Two Lines chosen it also
-says how long ago it was last active and, under the name, what its agent is at or last said.
+says how long ago it was last active and, under the name, the last message of its conversation, or what
+its agent asks: never the commands it runs.
 
 Under the pointer, the Tasks heading shows New Project and a menu
 (`SidebarListOptions`, kept with `SidebarOrder`) of how it is listed: without the project
 or Chats folders, sorted by priority, activity or date, only some projects, one agent or
 the last days, without empty projects, and in one line, the default, or two. Rows are
-dragged only in Manual Order. While a filter is on, the menu's button stays, in the accent colour.
+dragged only in Manual Order. Priority lists those waiting on you, those
+running, then the rest by when they were last active: a finished one is as an idle one, so seeing it never moves it. While a filter is on, the menu's button stays, in the accent colour.
 
 A paired Mac's section, headed by its name, has the same rows and folders, built by the
-same code; its folders have no buttons, as nothing is started in them from here.
+same code; its folders have no buttons. Its heading has the same menu, which is one for them all but for the
+projects picked, each Mac's own (`SidebarOrder.remoteOnly`), and New Project, which makes one on that Mac: the
+same sheet, with that Mac's folders to choose from (`RemoteProjectService`, `RemoteFolderPicker`).
 
 Tasks, Sessions and each paired Mac's section fold from their heading, and stay folded
 across launches (`SidebarOrder.hiddenSections`). A row selected in a folded section, such

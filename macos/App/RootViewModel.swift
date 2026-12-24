@@ -12,6 +12,8 @@ import Observation
     /// How the sidebar lists Tasks, and the projects its menu can leave out.
     var list = SidebarListOptions()
     var listProjects: [Project] = []
+    /// The same of each paired Mac's section, by the Mac's id.
+    var remoteLists: [String: SidebarRemoteList] = [:]
     var projects: [Project] = []
     var sessions: [WorkspaceSession] = []
     var projectModels: [String: ProjectPageViewModel] = [:]
@@ -55,7 +57,9 @@ struct SessionNameUnavailable: LocalizedError {
 
 @MainActor @Observable final class RootViewModel {
     enum Action: Equatable {
-        case select(SidebarDestination), command(ShellCommand), setList(SidebarListOptions)
+        case select(SidebarDestination), command(ShellCommand), setList(SidebarListOptions, on: String?)
+        /// A paired Mac's heading's New Project, by the Mac's id.
+        case newRemoteProject(String)
         /// A sidebar heading clicked: its section shown or hidden.
         case toggleSection(String)
         /// The Chats folder's New Chat: New Task, on its Chat side.
@@ -90,6 +94,7 @@ struct SessionNameUnavailable: LocalizedError {
     var entries: [SidebarEntry] { state.entries }
     var list: SidebarListOptions { state.list }
     var listProjects: [Project] { state.listProjects }
+    var remoteLists: [String: SidebarRemoteList] { state.remoteLists }
     /// The sessions whose agent can fork its conversation: every one running an agent.
     var forkableIDs: Set<String> { Set(state.sessions.filter { $0.agent.driver != nil }.map(\.id)) }
     /// The key that selects each of the first ten sessions, by session id, in the sidebar's order:
@@ -126,8 +131,8 @@ struct SessionNameUnavailable: LocalizedError {
     }
     func session(_ id: String) -> WorkspaceSession? { state.sessions.first { $0.id == id } }
     func select(_ destination: SidebarDestination) { onAction(.select(destination)) }
-    /// A choice made in the menu beside Tasks.
-    func setList(_ list: SidebarListOptions) { onAction(.setList(list)) }
+    /// A choice made in the menu beside Tasks, or beside a paired Mac's name.
+    func setList(_ list: SidebarListOptions, on peer: String?) { onAction(.setList(list, on: peer)) }
     func toggleSection(_ id: String) { onAction(.toggleSection(id)) }
     /// A session row's right-click Remove Session: the confirmation sheet is the coordinator's.
     func removeSession(_ id: String) { onAction(.removeSession(id)) }
@@ -155,8 +160,11 @@ struct SessionNameUnavailable: LocalizedError {
     func openSettings() { onAction(.command(.settings)) }
     func newSession() { if canCreateSession { onAction(.command(.newSession)) } }
     func newChat() { if canCreateSession { onAction(.newChat) } }
-    /// The Tasks heading's hover New Project.
-    func newProject() { if state.canCreateProject { onAction(.command(.newProject)) } }
+    /// The Tasks heading's hover New Project, or a paired Mac's, made there.
+    func newProject(on peer: String?) {
+        if let peer { onAction(.newRemoteProject(peer)); return }
+        if state.canCreateProject { onAction(.command(.newProject)) }
+    }
     /// A project row's hover pencil: New Task on that project, wherever the window is.
     func newTask(in projectID: String) { onAction(.newTask(projectID)) }
     func newRemoteTask(_ key: String, _ task: RemoteNewTask) { onAction(.newRemoteTask(key, task)) }

@@ -3,12 +3,14 @@ import AppKit
 
 /// The second line of the sidebar's session and chat rows: `SidebarPreview`.
 extension AppViewModel {
-    /// In a loop of its own, as Projects' lanes are, so a tool call does not rebuild the sidebar.
+    /// In a loop of its own, as Projects' lanes are, so a message does not rebuild the sidebar.
     func followSidebarPreviews() {
         let previews = withObservationTracking { makeSidebarPreviews() } onChange: { [weak self] in
             Task { @MainActor [weak self] in self?.followSidebarPreviews() }
         }
         if sidebarPreviews != previews { sidebarPreviews = previews }
+        // A paired Mac shows what was last said too.
+        reportSessionStates()
         followWorking()
     }
 
@@ -19,13 +21,16 @@ extension AppViewModel {
             let turns = terminals["task:\(session.id)"]?.agentTurns
             previews[key] = if let turns, turns.needsInput { .asking(turns.asked, since: turns.heardAt) }
                 else if let turns, turns.busy {
-                    .working(call: turns.tools.heard(in: turns.sessionID).last, said: said, since: turns.turnStarted)
+                    .working(said: said, since: turns.turnStarted)
                 } else { said ?? .unheard }
         }
         for chat in chats.visible(excludingWorktrees: sessionChatWorktrees) {
             let key = "chat:\(chat.id)", said = latestSaid[key], since = chat.updatedAt.flatMap(backendTimestamp)
             previews[key] = chat.needsInput ? .asking(nil, since: since)
                 : said ?? (chat.working ? .init(text: String(localized: "Thinking"), at: since) : .unheard)
+        }
+        for (peer, states) in remotePeers.states {
+            for (id, state) in states { previews["remote-session:\(peer):\(id)"] = state.preview }
         }
         return previews
     }
@@ -70,26 +75,25 @@ extension AppViewModel {
         }
     }
 
-    /// Agents at work that report no calls, Codex's and the chats': while any is and someone is at the
-    /// app, what they say as they go is read every few seconds.
+    /// Agents at work: while any is and someone is at the app, what they say as they go is read every few
+    /// seconds, as no hook tells it. The sessions' are read in the background too while other Macs may connect,
+    /// as someone may be watching them from one.
     private func followWorking() {
-        guard workingTask == nil, !unreported().isEmpty else { return }
+        guard workingTask == nil, !working().isEmpty else { return }
         workingTask = Task { [weak self] in
             defer { self?.workingTask = nil }
             while let self {
-                let working = unreported()
+                let working = working()
                 guard !working.isEmpty else { return }
                 if NSApplication.shared.isActive { readLatest(sessions: working.sessions, chats: working.chats) }
+                else if hostAdvertiser != nil, !working.sessions.isEmpty { readLatest(sessions: working.sessions, chats: []) }
                 do { try await Task.sleep(for: .seconds(4)) } catch { return }
             }
         }
     }
 
     private struct Working { var sessions: [String], chats: [String]; var isEmpty: Bool { sessions.isEmpty && chats.isEmpty } }
-    private func unreported() -> Working {
-        Working(sessions: sessions.map(\.id).filter { id in
-            guard let turns = terminals["task:\(id)"]?.agentTurns else { return false }
-            return turns.busy && turns.tools.calls.isEmpty
-        }, chats: chats.visible(excludingWorktrees: sessionChatWorktrees).filter(\.working).map(\.id))
+    private func working() -> Working {
+        Working(sessions: sessions.map(\.id).filter { terminals["task:\($0)"]?.agentTurns.busy == true }, chats: chats.visible(excludingWorktrees: sessionChatWorktrees).filter(\.working).map(\.id))
     }
 }

@@ -46,7 +46,7 @@ public struct BackendHealth: Decodable, Sendable {
     }
 }
 
-public struct Project: Decodable, Identifiable, Equatable, Sendable {
+public struct Project: Codable, Identifiable, Equatable, Sendable {
     public let id: String
     public let name: String
     public let repo: String

@@ -102,7 +102,7 @@ struct NewProjectSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            SheetTitle(String(localized: "New Project"))
+            SheetTitle(model.remote.map { String(localized: "New Project on \($0.macName)") } ?? String(localized: "New Project"))
             SheetField(String(localized: "Project Name")) {
                 HStack(spacing: 8) {
                     ProjectIconButton(icon: $model.draft.icon)
@@ -169,6 +169,10 @@ struct NewProjectSheet: View {
         .padding(24).frame(width: 440)
         .interactiveDismissDisabled(model.busy)
         .onAppear { nameFocused = true }
+        .task { await model.prepareRemote() }
+        .sheet(item: Binding(get: { model.remote?.browser }, set: { if $0 == nil { model.remote?.finish(nil) } })) { browser in
+            RemoteFolderBrowserView(model: browser) { model.remote?.finish($0) }
+        }
     }
 
     @ViewBuilder private var existingFolder: some View {
@@ -202,7 +206,7 @@ struct NewProjectSheet: View {
                 .controlSize(.small)
         }
         if let folder = model.newFolder {
-            SheetHint(Text("Creates \(sheetCode((folder as NSString).abbreviatingWithTildeInPath)) as a git repository with a first commit."))
+            SheetHint(Text("Creates \(sheetCode(model.abbreviate(folder))) as a git repository with a first commit."))
         } else {
             SheetHint(String(localized: "Creates a folder named after the project, as a git repository with a first commit."))
         }

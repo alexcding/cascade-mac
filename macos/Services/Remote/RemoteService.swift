@@ -210,8 +210,13 @@ struct RemoteSessionStatus: Codable, Equatable, Sendable {
     /// transcript by them (`listener::session_transcript`).
     var conversation: String?
     var runID: String?
+    /// What it asks, or last said, empty when that is nothing yet; and when it was last active, or since when
+    /// it works, in whole seconds. Both absent from an older Mac.
+    var said: String?
+    var active: Double?
+    var lastActive: Date? { active.map { Date(timeIntervalSince1970: $0) } }
 
-    enum CodingKeys: String, CodingKey { case live, busy, needsInput, asking, idle, cli, conversation, runID = "runId" }
+    enum CodingKeys: String, CodingKey { case live, busy, needsInput, asking, idle, cli, conversation, runID = "runId", said, active }
 }
 
 /// A paired Mac's project, as it shows one to this Mac: no path, repository or Jira.

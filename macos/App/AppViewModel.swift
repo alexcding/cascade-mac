@@ -425,7 +425,7 @@ public final class AppViewModel {
         }
         return SidebarEntry.make(projects: projects, sessions: sessions, status: status, order: order, chats: talks,
                                  remote: remoteSections(), pullRequests: dashboard?.prs.listed(pullRequests?.filter ?? .everything) ?? 0,
-                                 activity: activity, kept: order.list.leavesOut ? sidebarSelection : nil)
+                                 activity: activity, kept: order.leavesOut ? sidebarSelection : nil)
     }
     var activeTerminalKey: String? {
         switch selection {
@@ -1842,8 +1842,17 @@ public final class AppViewModel {
             && !isRemoving(record.id)
     }
 
-    /// How the sidebar lists Tasks: the menu beside its heading.
-    func setSidebarList(_ list: SidebarListOptions) { sidebarOrder.list = list }
+    /// How the sidebar lists Tasks, or a paired Mac's section: the menu beside its heading.
+    func setSidebarList(_ list: SidebarListOptions, on peer: String?) { sidebarOrder.setList(list, on: peer) }
+    func pruneRemoteLists(paired: Set<String>) {
+        let order = sidebarOrder.pruned(paired: paired) { peer in remotePeers.projects[peer].map { Set($0.map(\.id)) } }
+        if order != sidebarOrder { sidebarOrder = order }
+    }
+    /// A project just made on a paired Mac is listed, though only some of that Mac's were picked.
+    func listRemoteProject(_ id: String, on peer: String) {
+        if sidebarOrder.remoteOnly[peer] != nil { sidebarOrder.remoteOnly[peer]?.insert(id) }
+        sidebarOrder.hiddenSections.remove(SidebarEntry.remotePrefix + peer)
+    }
 
     /// A sidebar heading clicked: its section hides or shows.
     func toggleSection(_ id: String) {
@@ -1989,6 +1998,19 @@ public final class AppViewModel {
             // As this Mac's New Task starts it, but with no screen here showing it.
             try await startUnseen(made.id, fresh: true)
             return ["task": .string(made.id)]
+        // New Project, asked for on a paired Mac: where to make it, what a folder there holds, and the project
+        // itself, made and stored as this Mac's own New Project does.
+        case "folders":
+            let asked = args["path"]?.string ?? ProjectEditorViewModel.location(beside: projects.map(\.workspace))
+            return try await .from(RemoteFolders.read(asked))
+        case "detect":
+            guard let path = args["path"]?.string, let api else { break }
+            return try await .from(backendFactory.projects(api: api).detect(path))
+        case "create-project":
+            guard let api else { break }
+            let made: Project = try await api.request(Routes.PROJECTS, method: "POST", body: (args.object ?? [:]).filter { RemoteProjectService.fields.contains($0.key) })
+            applyProjectSave(made, source: .configuration)
+            return try .from(made)
         default: break
         }
         throw BackendError.operation(String(localized: "This Mac's Cascade cannot do that."))

@@ -62,7 +62,7 @@ import AppKit
     /// same size, but no wider than `SidebarMetrics.glyphMaxWidth`: a
     /// flat glyph such as a list's lines would otherwise grow to cover the area and read as the wider.
     static func rowSymbol(_ name: String) -> NSImage? { rowSymbol(name, scale: 1) }
-    /// A folder's icon in Tasks, a project's or the chats': a little larger.
+    /// A folder's icon in Tasks, a project's or the chats', at its own scale.
     static func folderSymbol(_ name: String) -> NSImage? { rowSymbol(name, scale: SidebarMetrics.folderScale) }
     private static func rowSymbol(_ name: String, scale: CGFloat) -> NSImage? {
         let key = "\(name)@row\(scale)"

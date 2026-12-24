@@ -46,7 +46,8 @@ pub(crate) const CHAT_METHODS: &[&str] = &[
     "chat.providerStatuses",
 ];
 
-/// The events a paired Mac's stream carries (`Event`'s `type`s).
+/// The events a paired Mac's stream carries (`Event`'s `type`s), and a `sync` that names no scope: a project
+/// was made, changed or deleted.
 pub(crate) const EVENTS: &[&str] = &["tasks", "session-status", "session-command-done", "chat-thread", "chat-shell", "chat-removed", "reload"];
 
 /// How often an idle stream says it is alive; a paired Mac drops one silent for three times as
@@ -266,7 +267,7 @@ async fn projects(State(state): State<AppState>) -> Result<Json<Value>, ApiError
     Ok(Json(projects.iter().map(|project| json!({ "id": project.id, "name": project.name, "icon": project.icon })).collect()))
 }
 
-/// The loopback stream's events, only those in `EVENTS`, until this client is revoked.
+/// The loopback stream's events, only those a paired Mac may hear (`EVENTS`), until this client is revoked.
 async fn stream(State(state): State<AppState>, Extension(Client(id)): Extension<Client>) -> Response {
     let listener = id.clone();
     // Listening before looking again: a revoke between `authorize` and here is seen either way.
@@ -304,8 +305,8 @@ async fn stream(State(state): State<AppState>, Extension(Client(id)): Extension<
                 if let Some(fields) = value.as_object_mut() { fields.remove("client"); }
                 Ok(Event::default().data(value.to_string()))
             }),
-            Ok(value) => EVENTS
-                .contains(&value["type"].as_str().unwrap_or_default())
+            Ok(value) => (EVENTS.contains(&value["type"].as_str().unwrap_or_default())
+                || value["type"] == "sync" && value.get("scope").is_none())
                 .then(|| Ok(Event::default().data(value.to_string()))),
             Err(_) => Some(Ok(Event::default().data(crate::Event::lagged()))),
         }

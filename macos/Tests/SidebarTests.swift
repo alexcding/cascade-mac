@@ -51,6 +51,8 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
     // Sorted within each folder, or across them all without the folders.
     #expect(ids { $0.sort = .created }.prefix(3) == ["project:p1", "session:b", "session:a"])
     #expect(ids { $0.sort = .priority }.prefix(3) == ["project:p1", "session:b", "session:a"], "one that waits on the person first")
+    #expect(ids { $0.groupsProjects = false; $0.groupsChats = false; $0.sort = .priority } == ["session:b", "session:x", "chat:c", "session:a"],
+            "then one at work, then the latest")
     #expect(ids { $0.groupsProjects = false; $0.groupsChats = false; $0.sort = .activity } == ["session:x", "chat:c", "session:a", "session:b"],
             "one at work is as recent as any")
     let loose = tasks { $0.groupsProjects = false }
@@ -70,6 +72,13 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
     var order = SidebarOrder(projects: ["p2", "p1"])
     order.list.only = ["p1"]
     #expect(order.removing(project: "p1") == SidebarOrder(projects: ["p2"]), "a deleted project is no filter")
+
+    // A paired Mac's section is listed the same but for its projects, which are its own.
+    order.setList(order.list(on: "mac").with { $0.sort = .created; $0.only = ["r1", "r2"] }, on: "mac")
+    #expect(order.list.only == ["p1"] && order.list.sort == .created && order.list(on: "mac").only == ["r1", "r2"] && order.leavesOut)
+    #expect(order.pruned(paired: ["mac"]) { _ in nil } == order, "its projects not read yet")
+    #expect(order.pruned(paired: ["mac"]) { _ in ["r2"] }.remoteOnly == ["mac": ["r2"]])
+    #expect(order.pruned(paired: []) { _ in nil }.remoteOnly.isEmpty, "a Mac no longer paired")
 }
 
 /// Each item of the Tasks menu chooses the options it names.
@@ -92,6 +101,23 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
     #expect(try pick(["Filter", "Past Day"])?.days == 1)
     #expect(try pick(["Filter", "Clear Filters"]) == nil, "nothing to clear")
     #expect(try pick(["Filter", "Clear Filters"], from: .init(cli: "codex", days: 7)) == .init())
+}
+
+/// Sorted by priority: waiting on the person, running, then the rest, where a finished one stays as it is seen.
+@Test func seeingAFinishedSessionKeepsItsPlaceByPriority() {
+    let sessions = ["a", "b", "c", "d"].map { workspaceSession($0, created: "2026-01-01T00:00:00Z") }
+    let now = Date(timeIntervalSince1970: 1_768_000_000)
+    let activity = ["session:a": now.addingTimeInterval(-300), "session:b": now.addingTimeInterval(-60)]
+    var order = SidebarOrder()
+    order.list.sort = .priority
+    func ids(b: SidebarSessionStatus) -> [String] {
+        let status = ["a": SidebarSessionStatus(live: true, done: true), "b": b, "c": SidebarSessionStatus(live: true, busy: true),
+                      "d": SidebarSessionStatus(live: true, busy: true, needsInput: true)]
+        return SidebarEntry.make(projects: [sidebarProject], sessions: sessions, status: status, order: order, activity: activity, now: now)
+            .first { $0.id == "project:p1" }?.children.compactMap(\.sessionID) ?? []
+    }
+    #expect(ids(b: SidebarSessionStatus(live: true, done: true)) == ["d", "c", "b", "a"])
+    #expect(ids(b: SidebarSessionStatus(live: true)) == ["d", "c", "b", "a"])
 }
 
 /// While voice control listens each session's key shows with no ⌘ held, and goes when it stops.
@@ -671,11 +697,12 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
     #expect(folder.color == SidebarPalette.icon && cell.icon.contentTintColor == folder.color)
     let one = try name(session, height: SidebarMetrics.listHeight)
     #expect(label("5m") == nil && label("Done") == nil)
+    #expect(folder.y == one.y, "a folder's name is as far from its first session as two sessions are")
     session.twoLines = true
     let two = try name(session, height: SidebarMetrics.twoLineHeight)
     #expect(label("5m") != nil && label("Done") != nil)
     #expect(label("Done")?.textColor == .labelColor)
-    #expect(one == two && folder.font == .systemFont(ofSize: SidebarMetrics.nameSize) && one.font == .systemFont(ofSize: SidebarMetrics.threadSize))
+    #expect(one == two && folder.font == .systemFont(ofSize: SidebarMetrics.folderSize) && one.font == .systemFont(ofSize: SidebarMetrics.threadSize))
 }
 
 /// What a row's second line says of an agent, and how long ago.
@@ -686,18 +713,10 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
     #expect(ages.map(age) == ["now", "1m", "1m", "1h", "3d", "2w"])
     #expect(SidebarPreview.unheard.age().isEmpty)
 
-    func call(_ kind: String, _ label: String, about: String? = nil, tool: String? = nil, at: Date = now) -> AgentToolFeed.Call {
-        .init(id: "t", kind: kind, label: label, tool: tool, about: about, started: at)
-    }
-    #expect(call("run", "npm test", about: "Run the tests").sentence == "Run the tests", "the agent's own words first")
-    #expect(call("run", "npm test").sentence == "npm test")
-    #expect(call("edit", "/w/docs/start.md").sentence == "Editing start.md")
-    #expect(call("other", "{}", tool: "mcp__site__open_page").sentence == "Using open page")
     let said = SidebarPreview(text: "Looking", at: now.addingTimeInterval(5))
     let old = SidebarPreview(text: "Done", at: now.addingTimeInterval(-500))
-    #expect(SidebarPreview.working(call: call("run", "ls"), said: said, since: now).text == "ls")
-    #expect(SidebarPreview.working(call: call("run", "ls", at: now.addingTimeInterval(-9)), said: said, since: now) == said, "a call of the last turn is over")
-    #expect(SidebarPreview.working(call: nil, said: old, since: now).text == "Thinking", "so is what it said then")
+    #expect(SidebarPreview.working(said: said, since: now) == said, "at work, the last message of its turn")
+    #expect(SidebarPreview.working(said: old, since: now) == .init(text: "Thinking", at: now), "the last turn's is over")
 
     func asks(_ kind: String, _ detail: String, prompt: AgentPrompt? = nil) -> String {
         AgentPermissionPrompt.Details(tool: "Bash", kind: kind, detail: detail, reason: "", prompt: prompt).summary
@@ -769,25 +788,20 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
     }
 }
 
-/// A closed folder shows how many sessions it holds; an open one, or one under the pointer, does not.
-@MainActor @Test func aClosedFolderCountsItsSessions() throws {
+/// A closed folder shows no count of its sessions, which only VoiceOver is told.
+@MainActor @Test func aClosedFolderShowsNoCount() throws {
     _ = NSApplication.shared
     let project = try #require(SidebarEntry.make(projects: [sidebarProject], sessions: [workspaceSession("a", created: "2026-01"), workspaceSession("b", created: "2026-02")])
         .flatMap(\.descendants).first { $0.id.hasPrefix("project:") })
     let cell = SidebarCellView(frame: NSRect(x: 0, y: 0, width: 240, height: SidebarMetrics.rowHeight))
     cell.configure(project)
-    func shown() -> NSTextField? { cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "2" && !$0.isHidden } }
+    func shown() -> [String] { cell.subviews.compactMap { $0 as? NSTextField }.filter { !$0.isHidden }.map(\.stringValue) }
     cell.setExpanded(false)
     cell.layoutSubtreeIfNeeded()
-    let count = try #require(shown(), "a closed folder counts its sessions")
-    let name = try #require(cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == project.title })
-    #expect(name.frame.maxX <= count.frame.minX, "the name ends before the count")
-    #expect(cell.accessibilityLabel() == "\(project.title), 2 sessions", "VoiceOver hears the count")
-    cell.hovered = true
-    #expect(shown() == nil, "the count gives way to the folder's buttons")
-    cell.hovered = false
+    #expect(shown() == [project.title])
+    #expect(cell.accessibilityLabel() == "\(project.title), 2 sessions")
     cell.setExpanded(true)
-    #expect(shown() == nil, "an open folder shows its sessions instead")
+    #expect(shown() == [project.title])
     #expect(cell.accessibilityLabel() == project.title)
 }
 
@@ -803,7 +817,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
         return cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "\(number)" && !$0.isHidden }
     }
     let count = try #require(try shown(12))
-    #expect(count.frame.maxX == cell.bounds.width, "in line with the closed folders' counts")
+    #expect(count.frame.maxX == cell.bounds.width, "at the row's trailing edge")
     #expect(cell.accessibilityLabel()?.hasSuffix(", 12") == true)
     let name = try #require(cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "Pull Requests" })
     #expect(name.font == .systemFont(ofSize: SidebarMetrics.nameSize) && cell.icon.contentTintColor == name.textColor, "its icon is its name's colour")

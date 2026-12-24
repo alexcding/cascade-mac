@@ -1,7 +1,7 @@
 import Foundation
 
-/// The second line of a session's or chat's row: what its agent is doing or asking, else the last
-/// thing said, and when. Kept apart from `SidebarEntry`, so a tool call redraws one row and never
+/// The second line of a session's or chat's row: what its agent asks, else the last message of its
+/// conversation, and when. Kept apart from `SidebarEntry`, so a message redraws one row and never
 /// rebuilds the list.
 struct SidebarPreview: Equatable, Sendable {
     var text: String
@@ -14,13 +14,14 @@ struct SidebarPreview: Equatable, Sendable {
         .init(text: what ?? String(localized: "Waiting for your answer"), at: since, asks: true)
     }
 
-    /// While the agent works: its latest call this turn, else what it has said since the turn began.
-    /// A call that has ended stands until the next one, so the line does not flicker between them.
-    static func working(call: AgentToolFeed.Call?, said: Self?, since start: Date?) -> Self {
-        if let call, start.map({ call.started >= $0 }) ?? true { return .init(text: call.sentence, at: call.started) }
-        // The prompt that began the turn is written about when its hook is heard.
-        if let said, let at = said.at, let start, at >= start.addingTimeInterval(-2) { return said }
-        return .init(text: String(localized: "Thinking"), at: start)
+    /// While the agent works: the last message of the turn, as the chat shows it, never the tools it runs.
+    static func working(said: Self?, since start: Date?) -> Self {
+        said.flatMap { $0.isSaid(since: start) ? $0 : nil } ?? .init(text: String(localized: "Thinking"), at: start)
+    }
+    /// Said in the turn that began at `start`. The prompt that began it is written about when its hook is heard.
+    func isSaid(since start: Date?) -> Bool {
+        guard let at, let start else { return false }
+        return at >= start.addingTimeInterval(-2)
     }
 
     /// How long ago, in its largest unit: "now", then 5m, 3h, 2d, 6w.
@@ -34,25 +35,17 @@ struct SidebarPreview: Equatable, Sendable {
 }
 
 extension SidebarEntry {
-    /// What names its second line; nil for a row of one line. A paired Mac tells none of its own.
-    var previewKey: String? { sessionID.map { "session:\($0)" } ?? chatID.map { "chat:\($0)" } }
+    /// What names its second line; nil for a row of one line. Of a paired Mac's, its sessions' alone.
+    var previewKey: String? { sessionID.map { "session:\($0)" } ?? chatID.map { "chat:\($0)" } ?? (id.hasPrefix("remote-session:") ? id : nil) }
 }
 
-extension AgentToolFeed.Call {
-    /// The call as the sidebar tells it: in the agent's own words when it gave any.
-    var sentence: String {
-        if let about, !about.isEmpty { return about }
-        let file = (label as NSString).lastPathComponent
-        switch kind {
-        case "run", "delegate": return label
-        case "edit", "create": return String(localized: "Editing \(file)")
-        case "patch": return String(localized: "Editing files")
-        case "read": return String(localized: "Reading \(file)")
-        case "fetch": return String(localized: "Reading \(URL(string: label)?.host() ?? label)")
-        case "search", "web": return String(localized: "Searching for \(label)")
-        case "plan": return String(localized: "Planning")
-        default: return String(localized: "Using \(AgentPermissionPrompt.Details.name(ofTool: tool ?? label))")
-        }
+extension RemoteSessionStatus {
+    /// The second line of a paired Mac's session, as that Mac's own row has it.
+    var preview: SidebarPreview? {
+        guard let said else { return nil }
+        if needsInput { return .asking(said.isEmpty ? nil : said, since: lastActive) }
+        if said.isEmpty { return busy ? .working(said: nil, since: lastActive) : .unheard }
+        return .init(text: said, at: lastActive)
     }
 }
 

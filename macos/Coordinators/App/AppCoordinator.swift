@@ -266,10 +266,20 @@ import Observation
     /// `workspaces`: the projects' own folders, newest last; a new project's folder is offered beside them.
     func presentNewProject(service: any ProjectService, workspaces: [String] = [], didSave: @escaping (Project) -> Void) {
         guard canPresent else { return }
-        cancelPageActions()
-        let id = UUID()
         let model = factory.projectEditor(project: nil, service: service)
         model.location = ProjectEditorViewModel.location(beside: workspaces)
+        presentNewProject(model, didSave: didSave)
+    }
+
+    /// New Project on a paired Mac, which says itself where the folder is offered.
+    func presentNewRemoteProject(service: RemoteProjectService, didSave: @escaping (Project) -> Void) {
+        guard canPresent else { return }
+        presentNewProject(factory.remoteProjectEditor(service: service), didSave: didSave)
+    }
+
+    private func presentNewProject(_ model: ProjectEditorViewModel, didSave: @escaping (Project) -> Void) {
+        cancelPageActions()
+        let id = UUID()
         model.onAction = { [weak self] action in
             guard case .saved(let project) = action, self?.complete(id) == true else { return }
             didSave(project)

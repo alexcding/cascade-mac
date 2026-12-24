@@ -34,14 +34,30 @@ import Observation
     private let chooseFolder: () async -> String?
     private let chooseFile: (String) async -> String?
     private let chooseLocation: (String) async -> String?
+    /// The paired Mac a new project is made on, and its folders; nil for this Mac.
+    let remote: RemoteFolderPicker?
 
     init(project: Project?, service: any ProjectService, chooseFolder: @escaping () async -> String?,
          chooseFile: @escaping (String) async -> String? = { _ in nil },
-         chooseLocation: @escaping (String) async -> String? = { _ in nil }) {
+         chooseLocation: @escaping (String) async -> String? = { _ in nil }, remote: RemoteFolderPicker? = nil) {
         id = project?.id; draft = ProjectDraft(project); baseline = ProjectDraft(project)
         self.service = service; self.chooseFolder = chooseFolder; self.chooseFile = chooseFile
-        self.chooseLocation = chooseLocation
+        self.chooseLocation = chooseLocation; self.remote = remote
     }
+    /// Asks the paired Mac where its new projects go, and says at once when it cannot make one.
+    func prepareRemote() async {
+        guard active, let remote, location.isEmpty else { return }
+        let generation = generation
+        do {
+            let offered = try await remote.offered()
+            if active, self.generation == generation, location.isEmpty { location = offered }
+        } catch {
+            if active, !Task.isCancelled, self.generation == generation { self.error = error.localizedDescription }
+        }
+    }
+    private func expand(_ path: String) -> String { remote?.expand(path) ?? (path as NSString).expandingTildeInPath }
+    /// A path as it is shown, its home as `~`.
+    func abbreviate(_ path: String) -> String { remote?.abbreviate(path) ?? (path as NSString).abbreviatingWithTildeInPath }
     var dirty: Bool { draft != baseline }
     private var active: Bool { !retired && !completedCreation }
     var canSave: Bool {
@@ -59,7 +75,7 @@ import Observation
     /// The folder that will be made: in `location`, named after the project. nil until there is a
     /// name and a place for it.
     var newFolder: String? {
-        let parent = (location.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
+        let parent = expand(location.trimmingCharacters(in: .whitespacesAndNewlines))
         let name = Self.folderName(for: draft.name)
         guard parent.hasPrefix("/"), !name.isEmpty else { return nil }
         return (parent as NSString).appendingPathComponent(name)
@@ -113,6 +129,7 @@ import Observation
     func retire() {
         retired = true; service = nil; generation = UUID()
         onAction = { _ in }
+        remote?.finish(nil)
     }
     var ideChoices: [IDEChoice] {
         IDEChoice.choices(keeping: draft.ide)
@@ -142,7 +159,7 @@ import Observation
         let generation = generation
         busy = true
         defer { busy = false }
-        if let path = await chooseLocation((location as NSString).expandingTildeInPath), active, !Task.isCancelled,
+        if let path = await chooseLocation(expand(location)), active, !Task.isCancelled,
            self.generation == generation { location = path }
     }
     /// The setup script's Choose…: a file inside the project, kept as a path relative to it. The

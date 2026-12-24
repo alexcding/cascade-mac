@@ -6,8 +6,10 @@ import Foundation
     /// Whether `command` can run now, without building the whole `RootState`.
     func canPerform(_ command: ShellCommand) -> Bool
     func reconnect() async
-    /// How the sidebar lists Tasks, as chosen in the menu beside its heading.
-    func setSidebarList(_ list: SidebarListOptions)
+    /// How the sidebar lists Tasks, or a paired Mac's section, as chosen in the menu beside its heading.
+    func setSidebarList(_ list: SidebarListOptions, on peer: String?)
+    /// New Project on a paired Mac, from its heading.
+    func newRemoteProject(on peer: String)
     /// Shows or hides a sidebar section, by its heading's id.
     func toggleSection(_ id: String)
     func openTerminal()
@@ -39,7 +41,8 @@ extension RootCoordinating {
     func toggleSection(_ id: String) {}
     func moveProject(_ id: String, before: String?) {}
     func moveSession(_ id: String, before: String?) {}
-    func setSidebarList(_ list: SidebarListOptions) {}
+    func setSidebarList(_ list: SidebarListOptions, on peer: String?) {}
+    func newRemoteProject(on peer: String) {}
     func makeSessionRemoval(_ id: String) -> SessionRemovalViewModel? { nil }
     func openGitClient(_ id: String) {}
     func renameSession(_ id: String, to name: String) {}
@@ -81,7 +84,8 @@ extension AppCoordinator {
         switch action {
         case .select(let destination): discardQueuedDeepLink(); navigate(to: destination)
         case .command(let command): rootRuntime?.performRootCommand(command)
-        case .setList(let list): rootRuntime?.setSidebarList(list)
+        case .setList(let list, let peer): rootRuntime?.setSidebarList(list, on: peer)
+        case .newRemoteProject(let peer): rootRuntime?.newRemoteProject(on: peer)
         case .toggleSection(let id): rootRuntime?.toggleSection(id)
         case .moveProject(let id, let before): rootRuntime?.moveProject(id, before: before)
         case .moveSession(let id, let before): rootRuntime?.moveSession(id, before: before)

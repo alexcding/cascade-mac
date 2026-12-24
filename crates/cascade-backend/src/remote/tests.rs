@@ -513,7 +513,8 @@ async fn a_paired_mac_hears_the_hosts_allowed_events() {
     let mut events = other.events.subscribe();
 
     host.publish(Event::Config);
-    host.publish(Event::Tasks);
+    host.publish(Event::Sync { scope: Some("prs"), project_id: Some("p".into()) });
+    host.publish(Event::Sync { scope: None, project_id: Some("p".into()) });
     let relayed = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let event = events.recv().await.unwrap();
@@ -524,8 +525,8 @@ async fn a_paired_mac_hears_the_hosts_allowed_events() {
     })
     .await
     .unwrap();
-    // `config` is not on the host's list, so the first event relayed is `tasks`.
-    assert_eq!(relayed, json!({ "type": "remote", "peer": id, "relayed": { "type": "tasks" } }));
+    // Neither `config` nor a snapshot's sync is on the host's list: the first event relayed is the project's edit.
+    assert_eq!(relayed, json!({ "type": "remote", "peer": id, "relayed": { "type": "sync", "projectId": "p" } }));
 }
 
 #[tokio::test]
@@ -635,6 +636,11 @@ async fn a_peer_renames_a_session_here_and_asks_the_app_for_the_rest() {
     let done = events.recv().await.unwrap();
     assert_eq!((done["type"].as_str(), done["key"].as_str(), done["ok"].as_bool()), (Some("session-command-done"), Some(key.as_str()), Some(true)));
     assert!(done["client"].as_str().is_some_and(|client| !client.is_empty()), "kept for the asking Mac's stream alone: {done}");
+    // A project there is asked for by no session or project: the app is told, with what it is given.
+    let (code, accepted) = post(router.clone(), command.clone(), json!({ "op": "folders", "args": { "path": "/w" } })).await;
+    assert_eq!(code, 202);
+    let asked = events.recv().await.unwrap();
+    assert_eq!((asked["op"].as_str(), asked["key"].as_str(), asked["args"]["path"].as_str()), (Some("folders"), accepted["key"].as_str(), Some("/w")));
     // An answer to nothing asked, or answered twice, is told to nobody.
     assert_eq!(post(crate::build_app(host.clone()), "/api/remote/command-result".into(), json!({ "key": key, "ok": true })).await.0, 200);
     assert!(events.try_recv().is_err());

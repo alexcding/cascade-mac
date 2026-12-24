@@ -1,6 +1,7 @@
 import AppKit
 
-/// How Tasks lists its sessions and chats, chosen in the menu beside its heading. The window's own
+/// How Tasks and each paired Mac's section list their sessions and chats, chosen in the menu beside a heading.
+/// One for them all, but for the projects picked, which are each Mac's own (`SidebarOrder.remoteOnly`). The window's own
 /// arrangement, kept with `SidebarOrder`; the backend is not told.
 struct SidebarListOptions: Codable, Equatable {
     enum Sort: String, Codable, CaseIterable {
@@ -33,6 +34,8 @@ struct SidebarListOptions: Codable, Equatable {
     /// Whether when each was last active is needed to list them.
     var readsActivity: Bool { sort == .activity || sort == .priority || projectsByActivity || days != nil }
 
+    /// The earliest activity `days` lists.
+    func since(_ now: Date) -> Date? { days.map { now.addingTimeInterval(-Double($0) * 86_400) } }
     func allows(_ id: String) -> Bool { only?.contains(id) ?? true }
 
     /// With `id` picked or let go: the first picked leaves the others out, and with none left all are listed.
@@ -47,7 +50,7 @@ struct SidebarListOptions: Codable, Equatable {
     func with(_ change: (inout Self) -> Void) -> Self { var next = self; change(&next); return next }
 }
 
-/// The menu beside the Tasks heading. Each item holds the options as they are once it is chosen.
+/// The menu beside the Tasks heading, or a paired Mac's. Each item holds the options as they are once it is chosen.
 @MainActor final class SidebarListMenu: NSObject {
     private let options: SidebarListOptions
     private let onChoose: (SidebarListOptions) -> Void
@@ -57,7 +60,7 @@ struct SidebarListOptions: Codable, Equatable {
         self.onChoose = onChoose
     }
 
-    /// `projects`: those Tasks can list. The menu keeps its maker, which its items report to.
+    /// `projects`: those the section can list. The menu keeps its maker, which its items report to.
     func menu(projects: [(id: String, name: String)]) -> NSMenu {
         let menu = NSMenu()
         submenu(String(localized: "Group By"), "folder", in: menu) { group in
@@ -69,7 +72,7 @@ struct SidebarListOptions: Codable, Equatable {
             for (value, title) in [(SidebarListOptions.Sort.manual, String(localized: "Manual Order")), (.priority, String(localized: "Priority")),
                                    (.activity, String(localized: "Last Activity")), (.created, String(localized: "Date Created"))] {
                 let item = add(title, options.sort == value, to: sort) { $0.sort = value }
-                if value == .priority { item.subtitle = String(localized: "Waiting for you, finished, then working") }
+                if value == .priority { item.subtitle = String(localized: "Waiting for you, working, then the most recent") }
             }
             if options.groupsProjects {
                 sort.addItem(.sectionHeader(title: String(localized: "Projects")))
