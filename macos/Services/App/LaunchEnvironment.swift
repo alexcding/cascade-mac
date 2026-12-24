@@ -7,8 +7,14 @@ import Foundation
 /// `git`, the agents, a terminal's shell.
 enum LaunchEnvironment {
     /// Takes them out of the app's own environment, which every child process is given. Called once,
-    /// before the app starts any program or thread of its own.
+    /// before the app starts any program or thread of its own, and before its first terminal: Ghostty keeps
+    /// the length of the environment it started with, and reads past the end of one that has shrunk since.
     static func dropLoaderSettings() {
-        for name in ProcessInfo.processInfo.environment.keys where name.hasPrefix("DYLD_") { unsetenv(name) }
+        for name in loaderSettings(in: ProcessInfo.processInfo.environment) { unsetenv(name) }
+    }
+
+    /// The names of those settings in an environment.
+    static func loaderSettings(in environment: [String: String]) -> [String] {
+        environment.keys.filter { $0.hasPrefix("DYLD_") }
     }
 }
