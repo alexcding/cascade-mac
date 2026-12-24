@@ -112,10 +112,15 @@ final class SessionSwitchUITests: XCTestCase {
     @MainActor
     private func moveToMainDisplay() {
         let window = app.windows["main"].firstMatch, frame = window.frame
-        guard let main = NSScreen.screens.first?.frame.size, !CGRect(origin: .zero, size: main).contains(frame) else { return }
+        guard let size = NSScreen.screens.first?.frame.size else { return }
+        // As far as the test looks and clicks (`Part`); the window's far edge may hang off a small display.
+        let reached = { (frame: CGRect) in
+            CGRect(origin: .zero, size: size).contains(CGRect(x: frame.minX, y: frame.minY, width: frame.width * 0.96, height: frame.height * 0.85))
+        }
+        if reached(frame) { return }
         let bar = window.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0)).withOffset(CGVector(dx: 0, dy: 20))
-        bar.click(forDuration: 0.3, thenDragTo: bar.withOffset(CGVector(dx: 80 - frame.minX, dy: 60 - frame.minY)))
-        XCTAssertTrue(CGRect(origin: .zero, size: main).contains(window.frame), "On the main display: \(window.frame)")
+        bar.click(forDuration: 0.3, thenDragTo: bar.withOffset(CGVector(dx: min(80, max(0, size.width - frame.width)) - frame.minX, dy: 60 - frame.minY)))
+        XCTAssertTrue(reached(window.frame), "On the main display: \(window.frame)")
     }
 
     private func post(_ path: String, _ body: [String: Any]) throws -> [String: Any] {
