@@ -1,0 +1,26 @@
+{
+  "configurations": [
+    {
+      "id": "5D0B6A0E-6C0B-4E0B-9C57-2F3B1B0E7A41",
+      "name": "Test Scheme Action",
+      "options": {}
+    }
+  ],
+  "defaultOptions": {
+    "targetForVariableExpansion": {
+      "containerPath": "container:Cascade.xcodeproj",
+      "identifier": "8BC2655B2DEDD3F400F279A4",
+      "name": "Cascade"
+    }
+  },
+  "testTargets": [
+    {
+      "target": {
+        "containerPath": "container:Cascade.xcodeproj",
+        "identifier": "8BC265732DEDD3F500F279A4",
+        "name": "CascadeUITests"
+      }
+    }
+  ],
+  "version": 1
+}

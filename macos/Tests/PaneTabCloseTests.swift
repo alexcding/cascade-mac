@@ -49,11 +49,12 @@ private struct Probe: View {
     }
 }
 
+/// Hues far enough apart to be told from each other as a display gives them back: green comes back yellower.
 private let probeColors: [String: NSColor] = [
     "A": NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1), "B": NSColor(srgbRed: 0, green: 0.8, blue: 0, alpha: 1),
     "C": NSColor(srgbRed: 0, green: 0, blue: 1, alpha: 1), "D": NSColor(srgbRed: 1, green: 0.8, blue: 0, alpha: 1),
     "E": NSColor(srgbRed: 0.8, green: 0, blue: 0.8, alpha: 1), "F": NSColor(srgbRed: 0, green: 0.8, blue: 0.8, alpha: 1),
-    "G": NSColor(srgbRed: 0.5, green: 1, blue: 0, alpha: 1), "H": NSColor(srgbRed: 0, green: 0.5, blue: 1, alpha: 1),
+    "G": NSColor(srgbRed: 0.75, green: 1, blue: 0, alpha: 1), "H": NSColor(srgbRed: 0, green: 0.5, blue: 1, alpha: 1),
     "I": NSColor(srgbRed: 1, green: 0, blue: 0.5, alpha: 1),
 ]
 
@@ -121,7 +122,7 @@ private func describe(_ runs: [Run]) -> String { runs.map { "\($0.name)\($0.star
     window.isReleasedWhenClosed = false
     window.appearance = NSAppearance(named: .aqua)
     window.contentView = NSHostingView(rootView: StripHost(tabs: tabs, log: log))
-    window.orderFrontRegardless()
+    window.showAside()
     defer { window.close() }
     func frame() throws -> [Run] {
         let image = try #require(capture(.null, 1 << 3, UInt32(window.windowNumber), 1 | 8)?.takeRetainedValue())
@@ -284,7 +285,7 @@ private struct TrackStripHost: View {
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         window.contentView = NSHostingView(rootView: TrackStripHost(dark: dark))
-        window.orderFrontRegardless()
+        window.showAside()
         defer { window.close() }
         try await Task.sleep(for: .milliseconds(400))
         let image = try #require(capture(.null, CGWindowListOption.optionIncludingWindow.rawValue, UInt32(window.windowNumber), 1 << 0)?.takeRetainedValue())

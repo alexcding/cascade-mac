@@ -19,7 +19,7 @@ final class NativeBrowserDialogPresenterTests: XCTestCase {
         presenter.present(request, in: window) { responses.append($0) }()
         XCTAssertEqual(responses, [.cancel], "A hidden window cannot open a sheet")
         responses = []
-        window.orderFront(nil)
+        window.moveAside(); window.orderFront(nil)
         let cancelPrompt = presenter.present(request, in: window) { responses.append($0) }
         defer { cancelPrompt() }
         let sheet = try XCTUnwrap(window.attachedSheet)

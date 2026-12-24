@@ -86,7 +86,7 @@ cargo build   --manifest-path crates/cascade-backend/Cargo.toml
 cargo test    --manifest-path crates/cascade-backend/Cargo.toml
 cargo build   --manifest-path crates/cascade-ptyd/Cargo.toml --features terminal-snapshots
 
-# Native app unit tests (the shared plan also includes CascadeUITests)
+# Native app unit tests
 xcodebuild test -project macos/Cascade.xcodeproj -scheme Cascade \
   -derivedDataPath macos/.build/xcode -only-testing:CascadeTests
 ```
@@ -851,8 +851,10 @@ and `macos/scripts/bootstrap.sh` — they must agree.
 ## Tests
 
 - **`macos/Tests/`** is the `CascadeTests` target and `macos/UITests/` is
-  `CascadeUITests`; the shared test plan runs both. `GhosttySnapshotTests/` is a separate
-  SPM package and is not in the plan.
+  `CascadeUITests`. The shared test plan runs the first alone. The UI tests move the real pointer and
+  bring the app to the front, so they are a plan of their own, `CascadeUI`, run when nobody is
+  working at the Mac. A unit test that needs its window drawn shows it with `showAside`, on
+  another monitor where there is one. `GhosttySnapshotTests/` is a separate SPM package and is in no plan.
 - Rust: `cargo test --manifest-path crates/cascade-backend/Cargo.toml`. `route_contract`
   keeps `Routes.swift` honest; `cli.rs`'s tests cover process-group teardown.
 - After bootstrap has prepared Ghostty, run terminal tests with

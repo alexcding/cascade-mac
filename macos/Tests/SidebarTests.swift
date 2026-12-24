@@ -1121,7 +1121,7 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         window.contentView = effect
-        window.orderFrontRegardless()
+        window.showAside()
         defer { window.close() }
         coordinator.outline = outline
         coordinator.update(value)
@@ -1182,7 +1182,7 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
     let window = NSWindow(contentRect: scroll.frame, styleMask: [.borderless], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     window.contentView = scroll
-    window.orderFrontRegardless()
+    window.showAside()
     defer { window.close() }
     coordinator.outline = outline
     var shown = 0
@@ -1262,7 +1262,7 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
     #expect(scrolled == [false, true, false])
 
     // The arrow keys go on from one list into the other: down past Automation, up past the list's first row.
-    window.makeKeyAndOrderFront(nil)
+    window.moveAside(); window.makeKeyAndOrderFront(nil)
     func arrow(_ code: UInt16, in outline: NSOutlineView) {
         let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
                                      context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code)!

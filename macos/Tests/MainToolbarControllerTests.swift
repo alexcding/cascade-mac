@@ -174,7 +174,7 @@ import Testing
                           trailing: [WindowToolbarItem("mode") { Color.clear.frame(width: 40, height: 20) }])
         }
         controller.window = window
-        window.orderFront(nil)
+        window.moveAside(); window.orderFront(nil)
         let column = try #require(Self.column(of: window))
         func offset() -> CGFloat? {
             guard let agent = Self.view("agent", in: window), agent.frame.width > 0 else { return nil }
@@ -208,7 +208,7 @@ import Testing
                                              selected: fixture.selected) { fixture.selected = $0 }])
         }
         controller.window = window
-        window.orderFront(nil)
+        window.moveAside(); window.orderFront(nil)
         try await settle { controller.room.afterLeading > 0 }
         // The column is 1000 wide; the title and the picker take a few hundred of it at most.
         #expect(controller.room.afterLeading > 500)
@@ -224,7 +224,7 @@ import Testing
                           leading: [WindowToolbarItem("title", style: .plain) { Color.clear.frame(width: 100, height: 20) }])
         }
         controller.window = window
-        window.orderFront(nil)
+        window.moveAside(); window.orderFront(nil)
         let ids = window.toolbar?.items.map(\.itemIdentifier.rawValue) ?? []
         #expect(Array(ids.prefix(5)) == ["sidebar-toggle", NSToolbarItem.Identifier.flexibleSpace.rawValue, "new-task",
                                          NSToolbarItem.Identifier.sidebarTrackingSeparator.rawValue, "title"])
@@ -241,7 +241,7 @@ import Testing
                           leading: [WindowToolbarItem("title", style: .plain) { Color.clear.frame(width: 100, height: 20) }])
         }
         controller.window = window
-        window.orderFront(nil)
+        window.moveAside(); window.orderFront(nil)
         let toolbar = try #require(window.toolbar)
         func ids() -> [String] { toolbar.items.map(\.itemIdentifier.rawValue) }
         #expect(Array(ids().prefix(4)) == ["sidebar-toggle", NSToolbarItem.Identifier.flexibleSpace.rawValue,
@@ -270,7 +270,7 @@ import Testing
                             : [WindowToolbarItem("pane-toggle") { Color.clear.frame(width: 20, height: 20) }])
         }
         controller.window = window
-        window.orderFront(nil)
+        window.moveAside(); window.orderFront(nil)
         let toolbar = try #require(window.toolbar)
         let title = try #require(Self.view("title", in: window))
         func ids() -> [String] { window.toolbar?.items.map(\.itemIdentifier.rawValue) ?? [] }

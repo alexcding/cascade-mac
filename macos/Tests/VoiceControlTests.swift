@@ -488,7 +488,7 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
             List(0..<14, id: \.self) { Text("session \($0)") }.listStyle(.sidebar)
             HStack(spacing: 0) { Spacer(); VoiceFooterButton(voice: voice, card: card) }
         }.voiceCard(voice, card))
-        window.orderFrontRegardless()
+        window.showAside()
         defer { card.close(); window.close() }
         try await Task.sleep(for: .milliseconds(300))
         func event(_ type: NSEvent.EventType, _ point: NSPoint) throws -> NSEvent {
@@ -1259,7 +1259,7 @@ private enum VoiceRecordingFixture {
         scroll.documentView = list
         window.contentView = scroll
         list.reloadData()
-        window.orderFront(nil)
+        window.moveAside(); window.orderFront(nil)
         window.layoutIfNeeded(); list.layoutSubtreeIfNeeded()
         return (window, list)
     }

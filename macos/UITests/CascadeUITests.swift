@@ -18,7 +18,7 @@ final class CascadeUITests: XCTestCase {
         addTeardownBlock { try? FileManager.default.removeItem(at: data) }
         app.launchArguments = ["--backend-url", "http://127.0.0.1:1", "--data-dir", data.path,
                                // Voice control left on in a debug build would listen to the microphone here.
-                               "-voiceControlEnabled", "NO"] + XCUIApplication.freshSidebar
+                               "-voiceControlEnabled", "NO"] + XCUIApplication.freshSidebar + XCUIApplication.besideTheMainScreen
         app.launch()
 
         XCTAssertTrue(app.shows(app.outlines["workspace-sidebar"], timeout: 5))

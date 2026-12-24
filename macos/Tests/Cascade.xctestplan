@@ -17,13 +17,6 @@
     {
       "target": {
         "containerPath": "container:Cascade.xcodeproj",
-        "identifier": "8BC265732DEDD3F500F279A4",
-        "name": "CascadeUITests"
-      }
-    },
-    {
-      "target": {
-        "containerPath": "container:Cascade.xcodeproj",
         "identifier": "F7381EC033A0950860B176B2",
         "name": "CascadeTests"
       }

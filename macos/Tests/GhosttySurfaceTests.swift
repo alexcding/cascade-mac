@@ -291,7 +291,7 @@ private final class LinkMetrics: @unchecked Sendable {
     }
     let measuredSurface = try #require(state.surface)
     let beforeDraw = try #require(measuredSurface.submittedFrameCount)
-    window.makeKeyAndOrderFront(nil)
+    window.moveAside(); window.makeKeyAndOrderFront(nil)
     view.setSurfaceVisible(true)
     memory.receive("RENDER_COUNTER_CONTROL")
     for _ in 0..<100 {
@@ -428,7 +428,7 @@ private final class LinkMetrics: @unchecked Sendable {
     let window = NSWindow(contentRect: container.frame, styleMask: [.borderless], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false; window.contentView = container
     defer { window.contentView = nil; window.close() }
-    window.orderFrontRegardless()
+    window.showAside()
     memory.receive("KEPT_TEXT")
     for _ in 0..<100 where !holdsFrame(view) { try await Task.sleep(for: .milliseconds(20)) }
     #expect(holdsFrame(view))
@@ -485,7 +485,7 @@ private final class LinkMetrics: @unchecked Sendable {
     let window = NSWindow(contentRect: page.frame, styleMask: [.borderless], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false; window.contentView = page
     defer { window.contentView = nil; window.close() }
-    window.orderFrontRegardless()
+    window.showAside()
     memory.receive("KEPT_TEXT")
     for _ in 0..<100 where !holdsFrame(view) { try await Task.sleep(for: .milliseconds(20)) }
     #expect(holdsFrame(view))

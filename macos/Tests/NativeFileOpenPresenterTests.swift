@@ -15,7 +15,7 @@ final class NativeFileOpenPresenterTests: XCTestCase {
         presenter.present(in: window, directory: nil) { responses.append($0) }()
         XCTAssertEqual(responses.count, 2)
         XCTAssertTrue(responses.allSatisfy { $0 == nil })
-        window.orderFront(nil)
+        window.moveAside(); window.orderFront(nil)
         let cancel = presenter.present(in: window, directory: nil) { responses.append($0) }
         defer { cancel() }
         let panel = try XCTUnwrap(window.attachedSheet as? NSOpenPanel)

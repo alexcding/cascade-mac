@@ -53,7 +53,7 @@ macos/
   Theme/                 Appearance, fonts, and design tokens
   Utilities/             Deep-link routing
   Resources/             Assets, build settings, status-line script, and diff page
-  Tests/                 CascadeTests and the shared test plan
+  Tests/                 CascadeTests and the two test plans
   UITests/               CascadeUITests
   GhosttySnapshotTests/   Separate package for terminal bridge tests
   Tools/TerminalStress/  Optional terminal benchmark
@@ -63,7 +63,7 @@ macos/
 Unit tests compile the application source folders with the app entry point and
 delegate excluded; they have no application test host. The stress target uses a
 separate scheme. `GhosttySnapshotTests` is a separate Swift package outside the
-shared test plan.
+test plans.
 
 The app's direct package dependencies are GhosttyTerminal, CodeEditSourceEditor,
 Sparkle, and SFSymbolsPickerForSwiftUI with SFSafeSymbols (the project icon picker). Their versions are pinned in the Xcode project and resolved package
@@ -327,12 +327,13 @@ Swift Testing does not select individual functions through
 success. Check the executed test count. The backend's `route_contract` test checks
 the Swift API paths; terminal tests exercise isolated sockets and fixture shells.
 
-The UI target can be selected separately:
+The UI tests move the real pointer and bring the app to the front, so they are a test plan
+of their own, `CascadeUI`, and not part of an everyday run:
 
 ```bash
 xcodebuild test -project macos/Cascade.xcodeproj -scheme Cascade \
   -destination 'platform=macOS,arch=arm64' -derivedDataPath macos/.build/ui-tests \
-  -only-testing:CascadeUITests
+  -testPlan CascadeUI
 ```
 
 [`CascadeUITests.swift`](UITests/CascadeUITests.swift) needs nothing set up. The

@@ -484,7 +484,7 @@ private actor RefreshTransport: BackendTransport {
     let view = try #require(page.webView)
     // The real main window draws it, so a screen SwiftUI made again would put the page in a new host.
     let window = MainWindowController(model: model)
-    window.window?.orderBack(nil)
+    window.window?.moveAside(); window.window?.orderBack(nil)
     defer { window.window?.orderOut(nil) }
     try await refreshEventually { view.window === window.window }
     let host = try #require(view.superview)
@@ -551,7 +551,7 @@ private actor RefreshTransport: BackendTransport {
     defer { preferences.removePersistentDomain(forName: suite) }
     let model = refreshApp(RefreshRuntime(), preferences: preferences)
     let window = MainWindowController(model: model)
-    window.window?.orderBack(nil)
+    window.window?.moveAside(); window.window?.orderBack(nil)
     defer { window.window?.orderOut(nil) }
     let split = try #require(window.window?.contentViewController as? MainSplitViewController)
     // The widths AppKit saved for the real window may have the sidebar shut: open it here.

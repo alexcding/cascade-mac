@@ -68,6 +68,7 @@
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				Cascade.xctestplan,
+				CascadeUI.xctestplan,
 			);
 			target = F7381EC033A0950860B176B2 /* CascadeTests */;
 		};
