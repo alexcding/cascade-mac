@@ -63,7 +63,6 @@ private struct TestRouteHandler: DeepLinkRouteHandling {
     }
     func performRootCommand(_ command: ShellCommand) {}
     func reconnect() async {}
-    func togglePin(_ id: String) {}
     func openTerminal() { terminals += 1 }
 }
 
@@ -187,7 +186,7 @@ func deepLinksWaitForDocumentCloseAndResumeAfterSaveOrCancel(save: Bool) async t
     let coordinator = AppCoordinator(factory: NativeCreationFlowFactory(chooseFolder: { nil }), canOpenExternalRoute: { !presentationOpen })
     let runtime = DeepLinkRuntime(); runtime.coordinator = coordinator; coordinator.rootRuntime = runtime
     runtime.state.sessions = [WorkspaceSession(id: "s", projectId: "p", workspace: "/tmp", worktree: "/tmp/worktree", title: "Title",
-        branch: "feature", url: "", createdAt: nil, pinned: false)]
+        branch: "feature", url: "", createdAt: nil)]
     coordinator.handle(url: URL(string: "cascade://app/terminal")!)
     coordinator.handle(url: URL(string: "cascade://app/sessions/s")!)
     #expect(!coordinator.handle(url: URL(string: "https://example.test/terminal")!))

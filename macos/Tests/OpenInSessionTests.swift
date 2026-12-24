@@ -13,7 +13,7 @@ private struct SessionRowService: DashboardService {
 
 private func session(_ id: String, project: String = "w", branch: String = "", url: String? = nil, jiraKey: String? = nil) -> WorkspaceSession {
     WorkspaceSession(id: id, projectId: project, workspace: "/tmp/widgets", worktree: "/tmp/widgets/\(id)", title: id, branch: branch,
-                     url: url ?? "session:\(id)", createdAt: nil, pinned: false, jiraKey: jiraKey)
+                     url: url ?? "session:\(id)", createdAt: nil, jiraKey: jiraKey)
 }
 
 @MainActor @Test func dashboardRowOpenNamesItsProjectAndSaysWhatFailed() async throws {
@@ -107,7 +107,7 @@ private func session(_ id: String, project: String = "w", branch: String = "", u
     #expect(find(ticket, [keyOnly]) == "key-only")
     #expect(find(pr, [session("stranger", branch: "other", jiraKey: "WID-9")]) == nil)
     // Equal evidence: the newest session wins.
-    let older = WorkspaceSession(id: "older", projectId: "w", workspace: "/tmp/widgets", worktree: "/tmp/a", title: "a", branch: "", url: ticketURL, createdAt: "2026-01-01T00:00:00Z", pinned: false, jiraKey: "WID-3")
-    let newer = WorkspaceSession(id: "newer", projectId: "w", workspace: "/tmp/widgets", worktree: "/tmp/b", title: "b", branch: "", url: ticketURL, createdAt: "2026-02-01T00:00:00Z", pinned: false, jiraKey: "WID-3")
+    let older = WorkspaceSession(id: "older", projectId: "w", workspace: "/tmp/widgets", worktree: "/tmp/a", title: "a", branch: "", url: ticketURL, createdAt: "2026-01-01T00:00:00Z", jiraKey: "WID-3")
+    let newer = WorkspaceSession(id: "newer", projectId: "w", workspace: "/tmp/widgets", worktree: "/tmp/b", title: "b", branch: "", url: ticketURL, createdAt: "2026-02-01T00:00:00Z", jiraKey: "WID-3")
     #expect(find(ticket, [older, newer]) == "newer")
 }

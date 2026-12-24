@@ -27,3 +27,21 @@ struct ContentSearchResult: Decodable, Sendable {
     }
     var hits: [Hit] = []
 }
+
+struct LatestRequest: Encodable, Sendable {
+    let sessions: [ContentSearchSession]
+    let chats: [String]
+}
+
+/// What `POST /api/latest` answers: the last thing said in each, on one line. One nothing was said in
+/// yet is left out.
+struct LatestResult: Decodable, Sendable {
+    struct Said: Decodable, Sendable {
+        /// `chat` or `session`.
+        let kind: String
+        let id: String
+        let text: String
+        var at: String?
+    }
+    var latest: [Said] = []
+}

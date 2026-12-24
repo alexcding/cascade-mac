@@ -15,6 +15,8 @@ struct ProjectDraft: Encodable, Equatable, Sendable {
     var boardEnabled = false
     /// A new project's folder that is no git repository is made one, its files in a first commit.
     var initGit = false
+    /// A new project's folder, `workspace`, is made: always a git repository with a first commit.
+    var createFolder = false
 
     /// The SF Symbol the sidebar draws the project with; empty is `defaultIcon`.
     var icon = ""

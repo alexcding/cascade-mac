@@ -122,7 +122,7 @@ private final class BuildHTTPFixtureLaunch: URLProtocol, @unchecked Sendable {
     configuration.protocolClasses = [BuildHTTPFixture.self]
     let api = try APIClient(baseURL: URL(string: "http://127.0.0.1:12345")!, session: URLSession(configuration: configuration))
     let project = Project(id: "fixture", name: "Fixture", repo: "", color: nil, workspace: "/tmp", ide: "xcode")
-    let session = WorkspaceSession(id: "task", projectId: "fixture", workspace: "/tmp", worktree: "/tmp", title: "", branch: "", url: "session:task", createdAt: nil, pinned: false)
+    let session = WorkspaceSession(id: "task", projectId: "fixture", workspace: "/tmp", worktree: "/tmp", title: "", branch: "", url: "session:task", createdAt: nil)
     let build = BuildTerminalRecorder()
     build.holdReady = true // Keep startup observable even when the HTTP fixture answers immediately.
     var factories = 0
@@ -167,7 +167,7 @@ private final class BuildHTTPFixtureLaunch: URLProtocol, @unchecked Sendable {
     configuration.protocolClasses = [BuildHTTPFixture.self]
     let api = try APIClient(baseURL: URL(string: "http://127.0.0.1:12345")!, session: URLSession(configuration: configuration))
     let project = Project(id: "fixture", name: "Fixture", repo: "", color: nil, workspace: "/tmp", ide: "xcode")
-    let session = WorkspaceSession(id: "task", projectId: "fixture", workspace: "/tmp", worktree: "/tmp", title: "", branch: "", url: "", createdAt: nil, pinned: false)
+    let session = WorkspaceSession(id: "task", projectId: "fixture", workspace: "/tmp", worktree: "/tmp", title: "", branch: "", url: "", createdAt: nil)
     let model = NativeWorkspaceFeatureFactory().build(api: api, project: project, session: session,
         terminalFactory: { throw BackendError.operation("Runtime closed") })
     await model.loadDestinations() // Its own fixture's lists, not another test's cached ones.
@@ -185,7 +185,7 @@ private final class BuildHTTPFixtureLaunch: URLProtocol, @unchecked Sendable {
     configuration.protocolClasses = [BuildHTTPFixtureSimulator.self]
     let api = try APIClient(baseURL: URL(string: "http://127.0.0.1:12345")!, session: URLSession(configuration: configuration))
     let project = Project(id: "fixture", name: "Fixture", repo: "", color: nil, workspace: "/tmp", ide: "xcode")
-    let session = WorkspaceSession(id: "task", projectId: "fixture", workspace: "/tmp", worktree: "/tmp", title: "", branch: "", url: "session:task", createdAt: nil, pinned: false)
+    let session = WorkspaceSession(id: "task", projectId: "fixture", workspace: "/tmp", worktree: "/tmp", title: "", branch: "", url: "session:task", createdAt: nil)
     let build = BuildTerminalRecorder()
     var simulatorRuns: [String] = []
     let model = BuildWorkspaceViewModel(service: XcodeBuildService(api: api), project: project, session: session,
@@ -203,7 +203,7 @@ private final class BuildHTTPFixtureLaunch: URLProtocol, @unchecked Sendable {
     configuration.protocolClasses = [BuildHTTPFixtureSimulator.self]
     let api = try APIClient(baseURL: URL(string: "http://127.0.0.1:12345")!, session: URLSession(configuration: configuration))
     let project = Project(id: "fixture", name: "Fixture", repo: "", color: nil, workspace: "/tmp", ide: "xcode")
-    let session = WorkspaceSession(id: "task", projectId: "fixture", workspace: "/tmp", worktree: "/tmp", title: "", branch: "", url: "session:task", createdAt: nil, pinned: false)
+    let session = WorkspaceSession(id: "task", projectId: "fixture", workspace: "/tmp", worktree: "/tmp", title: "", branch: "", url: "session:task", createdAt: nil)
     // A build from before a reconnect still holds the terminal: Run adopts it and sends nothing,
     // so the destination picked now says nothing about what is running.
     let build = BuildTerminalRecorder()
@@ -225,7 +225,7 @@ private final class BuildHTTPFixtureLaunch: URLProtocol, @unchecked Sendable {
     configuration.protocolClasses = [BuildHTTPFixtureMac.self]
     let api = try APIClient(baseURL: URL(string: "http://127.0.0.1:12345")!, session: URLSession(configuration: configuration))
     let project = Project(id: "fixture", name: "Fixture", repo: "", color: nil, workspace: "/tmp", ide: "xcode")
-    let session = WorkspaceSession(id: "task", projectId: "fixture", workspace: "/tmp", worktree: "/tmp", title: "", branch: "", url: "session:task", createdAt: nil, pinned: false)
+    let session = WorkspaceSession(id: "task", projectId: "fixture", workspace: "/tmp", worktree: "/tmp", title: "", branch: "", url: "session:task", createdAt: nil)
     let build = BuildTerminalRecorder()
     var simulatorRuns: [String] = []
     let model = BuildWorkspaceViewModel(service: XcodeBuildService(api: api), project: project, session: session,
@@ -247,7 +247,7 @@ private final class BuildHTTPFixtureLaunch: URLProtocol, @unchecked Sendable {
     let api = try APIClient(baseURL: URL(string: "http://127.0.0.1:12345")!, session: URLSession(configuration: configuration))
     let project = Project(id: "fixture", name: "Fixture", repo: "", color: nil, workspace: "/tmp", ide: "xcode")
     func typed(worktree: String) async throws -> String {
-        let session = WorkspaceSession(id: "task", projectId: "fixture", workspace: "/tmp", worktree: worktree, title: "", branch: "", url: "session:task", createdAt: nil, pinned: false)
+        let session = WorkspaceSession(id: "task", projectId: "fixture", workspace: "/tmp", worktree: worktree, title: "", branch: "", url: "session:task", createdAt: nil)
         let build = BuildTerminalRecorder()
         let model = BuildWorkspaceViewModel(service: XcodeBuildService(api: api), project: project, session: session, terminalFactory: { build })
         await model.loadDestinations() // Its own fixture's lists, not another test's cached ones.
@@ -330,7 +330,7 @@ private final class TwoSimulatorService: BuildServing, @unchecked Sendable {
     var project = Project(id: "shared-simulators", name: "Fixture", repo: "", color: nil, workspace: "/tmp", ide: "xcode")
     project.runScheme = "Fixture"; project.runSim = "sim-a"
     func session(_ id: String) -> WorkspaceSession {
-        WorkspaceSession(id: id, projectId: project.id, workspace: "/tmp", worktree: "/tmp/\(id)", title: "", branch: "", url: "session:\(id)", createdAt: nil, pinned: false)
+        WorkspaceSession(id: id, projectId: project.id, workspace: "/tmp", worktree: "/tmp/\(id)", title: "", branch: "", url: "session:\(id)", createdAt: nil)
     }
     let firstBuild = BuildTerminalRecorder()
     let first = BuildWorkspaceViewModel(service: service, project: project, session: session("first"), terminalFactory: { firstBuild })
@@ -352,7 +352,7 @@ private final class TwoSimulatorService: BuildServing, @unchecked Sendable {
     var project = Project(id: "forked-scheme", name: "Fixture", repo: "", color: nil, workspace: "/tmp", ide: "xcode")
     project.runScheme = "Fixture"; project.runSim = "sim-a"
     var session = WorkspaceSession(id: "fork", projectId: project.id, workspace: "/tmp", worktree: "/tmp/fork", title: "", branch: "",
-                                   url: "session:fork", createdAt: nil, pinned: false)
+                                   url: "session:fork", createdAt: nil)
     session.runScheme = "Other"
     let model = BuildWorkspaceViewModel(service: TwoSimulatorService(), project: project, session: session, terminalFactory: { BuildTerminalRecorder() })
     #expect(model.scheme == "Other" && model.simulator == "sim-a")

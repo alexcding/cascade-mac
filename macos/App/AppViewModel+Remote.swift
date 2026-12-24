@@ -61,7 +61,7 @@ extension AppViewModel {
                                         didRemove: { _ in }, finished: {})
     }
 
-    /// What this Mac keeps of paired Macs' sessions and folders, pins and Chat or Terminal, goes
+    /// What this Mac keeps of paired Macs' sessions and folders, Chat or Terminal, goes
     /// with them: a Mac forgotten takes all of its, a list read takes those of what it no longer has.
     private func pruneRemoteChoices() {
         let paired = Set(remotePeers.peers.map(\.id))
@@ -70,14 +70,8 @@ extension AppViewModel {
                 guard paired.contains(peer) else { return false }
                 return remotePeers.sessions[peer].map { $0.contains { $0.id == id } } ?? true
             }
-            if let (peer, id) = Self.remoteRow(key, kind: "remote-project") {
-                guard paired.contains(peer) else { return false }
-                return remotePeers.projects[peer].map { $0.contains { $0.id == id } } ?? true
-            }
             return false
         }
-        let kept = remotePins.filter(listed)
-        if kept != remotePins { remotePins = kept; UserDefaults.standard.set(kept.sorted(), forKey: Self.remotePinsKey) }
         // Chat or Terminal choices are looked through only when a Mac's sessions changed.
         var sessions = remotePeers.sessions.mapValues { Set($0.map(\.id)) }.filter { paired.contains($0.key) }
         // The paired Macs count too: one forgotten unread changes nothing else.
@@ -91,14 +85,6 @@ extension AppViewModel {
             defaults.removeObject(forKey: key)
         }
     }
-
-    /// Pins or unpins a paired Mac's session or folder, on this Mac only: it stays in that Mac's
-    /// section, at its top.
-    func toggleRemotePin(_ key: String) {
-        if remotePins.remove(key) == nil { remotePins.insert(key) }
-        UserDefaults.standard.set(remotePins.sorted(), forKey: Self.remotePinsKey)
-    }
-    static let remotePinsKey = "remote.pins"
 
     /// Tells the backend this Mac's sessions' agent states, as the sidebar draws them, when they
     /// changed: a paired Mac draws its row of each session the same. One report at a time, so they
@@ -138,8 +124,7 @@ extension AppViewModel {
             SidebarRemoteSection(peer: peer, sessions: remotePeers.sessions[peer.id] ?? [],
                                  projects: remotePeers.projects[peer.id] ?? [],
                                  states: remotePeers.states[peer.id],
-                                 chats: remotePeers.visibleChats(peer.id),
-                                 pinned: remotePins.filter { $0.contains(":\(peer.id):") })
+                                 chats: remotePeers.visibleChats(peer.id))
         }
     }
 

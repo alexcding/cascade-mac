@@ -93,10 +93,9 @@ pub fn path(home: &Path, agent: Agent, worktree: &str, conversation: Option<&str
     locate(home, agent, worktree, conversation)
 }
 
-/// The text of each message in whole transcript lines, oldest first: what the person asked and
-/// what the agent answered, without thinking or tools. For the sidebar's Search index, which
-/// reads a transcript a piece at a time as it grows.
-pub fn messages(agent: Agent, worktree: &str, lines: &str) -> Vec<String> {
+/// The turns in transcript lines. A piece that starts mid-line has that fragment skipped, as any
+/// line that does not parse is.
+fn turns_of(agent: Agent, worktree: &str, lines: &str) -> Vec<Value> {
     let mut builder = Builder::new(worktree);
     for line in lines.lines() {
         if let Ok(value) = serde_json::from_str::<Value>(line) {
@@ -106,8 +105,47 @@ pub fn messages(agent: Agent, worktree: &str, lines: &str) -> Vec<String> {
             }
         }
     }
-    builder
-        .turns
+    builder.turns
+}
+
+/// The most of a message told on one line: more than a sidebar row has room for.
+const LINE_LIMIT: usize = 200;
+
+/// A message as one line without its Markdown: a heading's or list's mark, bold and code quotes.
+pub fn one_line(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(|line| line.trim().trim_start_matches(['#', '>']).trim_start())
+        .map(|line| line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")).unwrap_or(line))
+        .filter(|line| !line.is_empty() && !line.starts_with("```"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    line.replace("**", "").replace('`', "").chars().take(LINE_LIMIT).collect()
+}
+
+/// The last thing said in the transcript at `path`, by the agent or the person, and when. The end
+/// of the file is nearly always enough; one that ends in long tool output is read further back.
+pub fn latest(path: &Path, agent: Agent, worktree: &str) -> Option<(String, Value)> {
+    let size = fs::metadata(path).ok()?.len();
+    for window in [WINDOW / 16, WINDOW] {
+        let turns = turns_of(agent, worktree, &super::tail_window(path, window)?);
+        let said = turns.iter().rev().find_map(|turn| {
+            let text = turn["blocks"].as_array()?.iter().rev().find(|block| block["type"] == "text")?["text"].as_str()?;
+            let at = if turn["ended"].is_null() { &turn["timestamp"] } else { &turn["ended"] };
+            (!text.is_empty()).then(|| (text.to_owned(), at.clone()))
+        });
+        if said.is_some() || size <= window {
+            return said;
+        }
+    }
+    None
+}
+
+/// The text of each message in whole transcript lines, oldest first: what the person asked and
+/// what the agent answered, without thinking or tools. For the sidebar's Search index, which
+/// reads a transcript a piece at a time as it grows.
+pub fn messages(agent: Agent, worktree: &str, lines: &str) -> Vec<String> {
+    turns_of(agent, worktree, lines)
         .iter()
         .flat_map(|turn| turn["blocks"].as_array().cloned().unwrap_or_default())
         .filter(|block| block["type"] == "text")

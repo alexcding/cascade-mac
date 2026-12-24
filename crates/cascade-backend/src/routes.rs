@@ -147,27 +147,6 @@ async fn discard_simulators(state: &AppState, made: Vec<String>) {
     }
 }
 
-#[derive(Deserialize)]
-pub struct PinBody {
-    pinned: Value,
-}
-
-pub async fn pin_task(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Json(body): Json<PinBody>,
-) -> ApiResult<Value> {
-    let pinned = body
-        .pinned
-        .as_bool()
-        .ok_or_else(|| ApiError::bad_request("pinned must be a boolean"))?;
-    if !state.db.pin_task(&id, pinned).await? {
-        return Err(ApiError::not_found("Session not found"));
-    }
-    state.publish(crate::Event::Tasks);
-    Ok(Json(json!({ "ok": true })))
-}
-
 pub async fn patch_task(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -265,10 +244,44 @@ pub async fn create_project(
         return Err(ApiError::bad_request("name required"));
     }
     let workspace = patch.get("workspace").and_then(Value::as_str).unwrap_or_default();
-    ensure_git(workspace, &body).await?;
+    if body.get("createFolder") == Some(&Value::Bool(true)) {
+        make_project_folder(workspace).await?;
+    } else {
+        ensure_git(workspace, &body).await?;
+    }
     let project = state.db.add_project(&patch).await?;
     state.publish(crate::Event::Sync { scope: None, project_id: Some(project.id.clone()) });
     Ok(Json(project))
+}
+
+/// Makes a new project's folder (`createFolder`), always a git repository with a first commit, so a
+/// session can start in it at once. Only a folder that is not there yet is made, in one that is: what
+/// a folder already holds is never taken for new. A failure leaves nothing behind.
+async fn make_project_folder(workspace: &str) -> Result<(), ApiError> {
+    let refused = |message: String| ApiError::status(axum::http::StatusCode::UNPROCESSABLE_ENTITY, message);
+    let folder = std::path::Path::new(workspace);
+    let (true, Some(name), Some(parent)) = (folder.is_absolute(), folder.file_name(), folder.parent()) else {
+        return Err(ApiError::bad_request("Choose where to create the project folder."));
+    };
+    let made = folder.to_owned();
+    let created = tokio::task::spawn_blocking(move || std::fs::create_dir(made)).await;
+    created.unwrap_or_else(|error| Err(std::io::Error::other(error))).map_err(|error| {
+        refused(match error.kind() {
+            std::io::ErrorKind::AlreadyExists => format!(
+                "\u{201c}{}\u{201d} is already in that folder. To use it, choose Existing Folder.",
+                name.to_string_lossy()
+            ),
+            std::io::ErrorKind::NotFound => format!("The folder {} doesn\u{2019}t exist.", parent.display()),
+            _ => format!("The project folder couldn\u{2019}t be created: {error}"),
+        })
+    })?;
+    if let Err(error) = crate::local::init_git(workspace).await {
+        // `init_git` took its `.git` away, so the folder goes only if nothing else came into it.
+        let made = folder.to_owned();
+        let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir(made)).await;
+        return Err(refused(error));
+    }
+    Ok(())
 }
 
 /// Sessions run in worktrees, so a project folder must be a git repository. One that is not is made

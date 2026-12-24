@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// New Task: the picked project's Start, whose project chip switches between projects, or on its
-/// Chat side a chat's composer. A Task | Chat switch leads the composer's tray on either side.
+/// Chat side a chat's composer. A Project | Chat switch leads the composer's tray on either side.
 struct NewSessionView: View {
     let model: NewSessionViewModel
 
@@ -36,7 +36,7 @@ struct NewSessionView: View {
     }
 }
 
-/// New Task's Task side with no project to start a session in: Start's composer as it is with one,
+/// New Task's Project side with no project to start a session in: Start's composer as it is with one,
 /// whose project chip opens the projects (none yet) and New Project. Nothing starts until one is made.
 private struct NewTaskNoProjectComposer: View {
     let model: NewSessionViewModel
@@ -80,7 +80,7 @@ private struct NewTaskNoProjectComposer: View {
     }
 }
 
-/// Task | Chat, at the head of the composer's tray: the pages' own switch (`PillSwitch`), as tall as the
+/// Project | Chat, at the head of the composer's tray: the pages' own switch (`PillSwitch`), as tall as the
 /// tray's chips and on their hover fill, since the tray is the pages' track grey itself. Each side has
 /// a switch of its own, so the one coming up starts where the other's thumb stood and slides from there.
 struct NewTaskModeControl: View {
@@ -104,7 +104,7 @@ struct NewTaskModeControl: View {
     }
 }
 
-/// New Task's Chat side: the question, and Start's composer — the Task | Chat switch and the chat's
+/// New Task's Chat side: the question, and Start's composer — the Project | Chat switch and the chat's
 /// project on its tray, the agent and model by Start. The chat works in the picked project's folder,
 /// or, of no project, in a scratch folder of its own; never on a branch or worktree of its own. Start makes the chat, sends what is typed as its first message, and goes to it.
 private struct NewTaskChatComposer: View {

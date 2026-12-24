@@ -1210,7 +1210,7 @@ private enum VoiceRecordingFixture {
         var opened = 0
         func menuWillOpen(_ menu: NSMenu) { opened += 1 }
         @objc func rename(_ sender: NSMenuItem) { picked.append("rename") }
-        @objc func pin(_ sender: NSMenuItem) { picked.append("pin") }
+        @objc func fork(_ sender: NSMenuItem) { picked.append("fork") }
         @objc func reveal(_ sender: NSMenuItem) { picked.append("reveal") }
     }
     /// A list whose rows give a menu for a right click, as `SidebarOutlineView` does.
@@ -1244,7 +1244,7 @@ private enum VoiceRecordingFixture {
         list.make = { row in
             let menu = NSMenu()
             menu.delegate = picks
-            for (title, action) in [("Rename…", #selector(Picks.rename(_:))), ("Pin", #selector(Picks.pin(_:)))] {
+            for (title, action) in [("Rename…", #selector(Picks.rename(_:))), ("Fork", #selector(Picks.fork(_:)))] {
                 let item = NSMenuItem(title: title, action: action, keyEquivalent: ""); item.target = picks; menu.addItem(item)
             }
             // Nothing does it: not offered.
@@ -1271,7 +1271,7 @@ private enum VoiceRecordingFixture {
         let control = AppControl()
         let elements = await control.look()
         let payments = try #require(elements.first { $0.kind == "row" && $0.label.contains("payments") && $0.window == window.title })
-        #expect(payments.menu == ["Rename…", "Pin", "More › Reveal in Finder"])
+        #expect(payments.menu == ["Rename…", "Fork", "More › Reveal in Finder"])
         // A row whose list gives no menu has none.
         let billing = try #require(elements.first { $0.kind == "row" && $0.label.contains("billing") && $0.window == window.title })
         #expect(billing.menu == nil)
@@ -1300,17 +1300,17 @@ private enum VoiceRecordingFixture {
         #expect(Date().timeIntervalSince(opened) < 5)
         #expect(picks.picked == ["rename", "reveal"])
         await #expect(throws: AppControl.Failure.self) { try await control.choose("Reattach", inMenuOf: payments.id) }
-        await #expect(throws: AppControl.Failure.self) { try await control.choose("Pin", inMenuOf: billing.id) }
+        await #expect(throws: AppControl.Failure.self) { try await control.choose("Fork", inMenuOf: billing.id) }
         #expect(picks.picked == ["rename", "reveal"])
     }
 
     @Test func rowsThatShareAMenuAreOneLineAndTheReplyChoosesFromIt() throws {
-        let rows = [UIElement(id: "e1", kind: "row", label: "a", value: nil, window: nil, menu: ["Rename…", "Pin"]),
-                    UIElement(id: "e2", kind: "row", label: "b", value: nil, window: nil, menu: ["Rename…", "Unpin"]),
-                    UIElement(id: "e3", kind: "row", label: "c", value: nil, window: nil, menu: ["Rename…", "Pin"]),
+        let rows = [UIElement(id: "e1", kind: "row", label: "a", value: nil, window: nil, menu: ["Rename…", "Fork"]),
+                    UIElement(id: "e2", kind: "row", label: "b", value: nil, window: nil, menu: ["Rename…", "Reattach"]),
+                    UIElement(id: "e3", kind: "row", label: "c", value: nil, window: nil, menu: ["Rename…", "Fork"]),
                     UIElement(id: "e4", kind: "button", label: "d", value: nil, window: nil)]
-        #expect(VoiceWire.menus(rows) == [.init(id: "e1 e3", name: "Rename… | Pin"), .init(id: "e2", name: "Rename… | Unpin")])
-        let data = Data(#"{"for_app":true,"understood":"rename","actions":[{"action":"menu","target":"e1","text":"Rename…"},{"action":"menu","target":"e1","text":""},{"action":"menu","target":"","text":"Pin"}]}"#.utf8)
+        #expect(VoiceWire.menus(rows) == [.init(id: "e1 e3", name: "Rename… | Fork"), .init(id: "e2", name: "Rename… | Reattach")])
+        let data = Data(#"{"for_app":true,"understood":"rename","actions":[{"action":"menu","target":"e1","text":"Rename…"},{"action":"menu","target":"e1","text":""},{"action":"menu","target":"","text":"Fork"}]}"#.utf8)
         let intent = VoiceWire.intent(try JSONDecoder().decode(VoiceWire.Reply.self, from: data))
         // No item opens the menu for the person; no element is nothing.
         #expect(intent.commands == [.menu("e1", item: "Rename…"), .menu("e1", item: "")])

@@ -569,29 +569,29 @@ private actor CommandLog {
     #expect(runtime.performed.count == 1)
 }
 
-@MainActor @Test func sidebarListsEveryChatUnderChatsNewestFirstByTitle() {
+@MainActor @Test func sidebarListsEveryChatInItsFolderNewestFirstByTitle() {
     let project = Project(id: "p", name: "Project", repo: "o/r", color: nil, workspace: "/tmp")
-    // No chat: no Chats heading, and the project holds no chat rows.
+    // No chat: no Chats folder, and the project holds no chat rows.
     let none = SidebarEntry.make(projects: [project], sessions: [workspaceSessionForChats("s")])
     #expect(!none.map(\.id).contains(SidebarEntry.chatsID))
     #expect(none.first { $0.id == "project:p" }?.children.map(\.id) == ["session:s"])
 
-    // The first chat brings the heading and its row.
+    // The first chat brings the folder and its row.
     var working = shell("busy", project: "p", created: "2026-02-01")
     working.latestTurn = .init(state: "running")
     let first = SidebarEntry.make(projects: [project], sessions: [workspaceSessionForChats("s")], chats: [working])
-    #expect(Array(first.map(\.id).suffix(2)) == [SidebarEntry.chatsID, "chat:busy"])
+    #expect(Array(first.map(\.id).suffix(2)) == ["project:p", SidebarEntry.chatsID])
+    #expect(first.last?.children.map(\.id) == ["chat:busy"])
     #expect(first.first { $0.id == SidebarEntry.chatsID }?.title == "Chats")
-    #expect(first.first { $0.id == SidebarEntry.chatsID }?.hoverable == false, "a heading with no +")
     #expect(first.first { $0.id == "project:p" }?.children.map(\.id) == ["session:s"], "project rows show only their sessions")
 
     // Every chat, a project's or not, in the order given (the store's, newest first), named by its title alone.
     let loose = shell("loose", project: ChatProject.standalone, created: "2026-01-01")
     let gone = shell("gone", project: "deleted", created: "2025-12-01")
     let entries = SidebarEntry.make(projects: [project], sessions: [], chats: [working, loose, gone])
-    let chats = entries.filter { $0.chatID != nil }
+    let chats = entries.flatMap(\.descendants).filter { $0.chatID != nil }
     #expect(chats.map(\.id) == ["chat:busy", "chat:loose", "chat:gone"])
-    #expect(chats.map(\.subtitle) == ["", "", ""], "the Chats section names no project or folder")
+    #expect(chats.map(\.subtitle) == ["", "", ""], "the Chats folder names no project or folder")
     // A New Task chat works in the folder the backend made for it.
     var scratch = shell("scratch", project: ChatProject.standalone, created: "2026-01-02")
     scratch.workingDirectory = "/Users/me/Library/Application Support/Cascade/chat/workspaces/scratch"
@@ -604,12 +604,11 @@ private actor CommandLog {
     if case .chat(let status) = chats.first?.role { #expect(status.working && status.cli == "claude") }
     else { Issue.record("not a chat row") }
     #expect(!entries.contains { $0.id == "label:other-chats" })
-    #expect(entries.flatMap(\.children).allSatisfy { $0.chatID == nil })
 }
 
 private func workspaceSessionForChats(_ id: String) -> WorkspaceSession {
     WorkspaceSession(id: id, projectId: "p", workspace: "/tmp", worktree: "/tmp/wt/\(id)", title: id, branch: id, url: "",
-                     createdAt: "2026-01-01", pinned: false)
+                     createdAt: "2026-01-01")
 }
 
 /// A project's menu starts a task, never a chat, and the Chats heading has no menu.
@@ -621,7 +620,7 @@ private func workspaceSessionForChats(_ id: String) -> WorkspaceSession {
     let project = Project(id: "p", name: "Project", repo: "o/r", color: nil, workspace: "/tmp")
     let live = shell("live", project: "p", created: "2026-02-01")
     let value = CocoaSidebar(entries: SidebarEntry.make(projects: [project], sessions: [], chats: [live]),
-                             selection: .overview, pinnedIDs: [], onSelect: { _ in }, onTogglePin: { _ in })
+                             selection: .overview, onSelect: { _ in })
     let coordinator = CocoaSidebar.Coordinator(parent: value, preferences: preferences)
     let outline = NSOutlineView(frame: NSRect(x: 0, y: 0, width: 260, height: 600))
     let column = NSTableColumn(identifier: .init("name"))

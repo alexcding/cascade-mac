@@ -20,7 +20,7 @@ import Testing
     let context = WorkspaceContext(id: "task:fixture", sourceURL: "", title: "Fixture")
     let runtime = WorkspaceCoordinatorFixture()
     runtime.state.session = WorkspaceSession(id: "fixture", projectId: "p", workspace: "/tmp", worktree: "/tmp/fixture",
-        title: "Fixture", branch: "fixture", url: "", createdAt: nil, pinned: false)
+        title: "Fixture", branch: "fixture", url: "", createdAt: nil)
     runtime.state.project = Project(id: "p", name: "Project", repo: "", color: nil, workspace: "/tmp", ide: "xcode")
     runtime.state.canPresent = true; runtime.state.connected = true
     let model = SessionWorkspaceViewModel(context: context, service: runtime)

@@ -27,9 +27,9 @@ import Testing
     #expect(!table.allowsTypeSelect, "a typed letter does not jump to a row, as in the main sidebar")
     #expect(table.rect(ofRow: 0).height == SidebarMetrics.rowHeight)
     let cell = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? SidebarCellView)
-    #expect(cell.icon.contentTintColor == SidebarPalette.icon)
+    #expect(cell.icon.contentTintColor == .labelColor)
     let title = try #require(cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == SettingsSection.general.entry.title })
-    #expect(title.font == .systemFont(ofSize: NSFont.systemFontSize))
+    #expect(title.font == .systemFont(ofSize: SidebarMetrics.nameSize))
 
     table.selectRowIndexes(IndexSet(integer: try #require(sections.firstIndex(of: .clis))), byExtendingSelection: false)
     #expect(section == .clis)

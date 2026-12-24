@@ -21,7 +21,7 @@ private actor OperationGate<Value: Sendable> {
 
 private let operationProject = Project(id: "operation", name: "Operation", repo: "", color: nil, workspace: "/tmp/fixture", ide: "xcode")
 private let operationSession = WorkspaceSession(id: "operation-session", projectId: "operation", workspace: "/tmp/fixture",
-    worktree: "/tmp/fixture/session", title: "Operation", branch: "feature", url: "", createdAt: nil, pinned: false)
+    worktree: "/tmp/fixture/session", title: "Operation", branch: "feature", url: "", createdAt: nil)
 private let operationDestinations = (BuildSchemes(target: "/tmp/Fixture.xcodeproj", schemes: ["Fixture"]),
     [BuildSimulator(udid: "fixture-simulator", name: "Fixture", runtime: "Fixture OS")])
 /// Two destinations, for a pick in the menu that moves.
@@ -343,7 +343,7 @@ func aPluggedInDeviceIsNeverTheDefaultDestination(alone: Bool) async throws {
 
 private func operationSession(_ id: String, scheme: String? = nil, simulator: String? = nil) -> WorkspaceSession {
     WorkspaceSession(id: id, projectId: "operation", workspace: "/tmp/fixture", worktree: "/tmp/fixture/\(id)",
-        title: id, branch: id, url: "", createdAt: nil, pinned: false, runScheme: scheme, runSim: simulator)
+        title: id, branch: id, url: "", createdAt: nil, runScheme: scheme, runSim: simulator)
 }
 
 @MainActor @Test(.timeLimit(.minutes(1))) func runWithASavedDestinationStartsWithoutTheSheet() async throws {

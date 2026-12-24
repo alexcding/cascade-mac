@@ -38,7 +38,7 @@ private actor RefreshTransport: BackendTransport {
         case Routes.PROJECTS:
             body = includesProject ? #"[{"id":"p","name":"Project","repo":"example/repo","workspace":"/fixture","jiraProjectKey":"REC","boardEnabled":true}]"# : "[]"
         case Routes.TASKS:
-            body = includesSession ? #"[{"id":"s","projectId":"p","workspace":"/fixture","worktree":"/fixture/work","title":"Session","branch":"feature","url":"","pinned":true}]"# : "[]"
+            body = includesSession ? #"[{"id":"s","projectId":"p","workspace":"/fixture","worktree":"/fixture/work","title":"Session","branch":"feature","url":""}]"# : "[]"
         case Routes.DASHBOARD:
             body = includesProject ? #"[{"id":"p","name":"Project","repo":"example/repo","jiraProjectKey":"REC","prs":[],"lastSynced":null,"syncError":null}]"# : "[]"
         case Routes.PRS_TRAY: body = "[]"
@@ -128,6 +128,20 @@ private actor RefreshTransport: BackendTransport {
     #expect(list.numberOfRows == 3 && rest.numberOfRows == 1)
     #expect((list.item(atRow: 0) as? CocoaSidebar.Node)?.entry.id == "overview")
     #expect((rest.item(atRow: 0) as? CocoaSidebar.Node)?.entry.id == "label:projects")
+}
+
+/// A session or chat nobody has said anything in says so: its second line is never empty.
+@MainActor @Test func aSessionWithNothingSaidYetSaysSo() async throws {
+    let suite = "refresh-unheard-\(UUID().uuidString)"
+    let preferences = try #require(UserDefaults(suiteName: suite))
+    defer { preferences.removePersistentDomain(forName: suite) }
+    let runtime = RefreshRuntime()
+    await runtime.transport.addSession()
+    let model = refreshApp(runtime, preferences: preferences)
+    await model.start()
+    try await refreshEventually { model.sidebarPreviews["session:s"] != nil }
+    #expect(model.sidebarPreviews["session:s"]?.text == "No messages yet")
+    await model.stop()
 }
 
 @MainActor @Test func snapshotEventsBatchWithoutReloadingInventoryAndLegacyEventsStillReload() async throws {
@@ -232,14 +246,13 @@ private actor RefreshTransport: BackendTransport {
     await runtime.transport.addSession()
     let model = refreshApp(runtime, preferences: preferences)
     await model.start()
-    try await refreshEventually { model.lastUpdate != nil && model.root.pinnedIDs == ["s"] }
-    #expect(model.root.entries.flatMap(\.descendants).contains { $0.id == "pin:s" })
+    try await refreshEventually { model.lastUpdate != nil && model.root.entries.flatMap(\.descendants).contains { $0.id == "session:s" } }
     let terminal = try #require(model.terminals["task:s"])
     terminal.agentTurns.bind(terminalID: "sidebar-test")
     terminal.agentTurns.setStreamAvailable(true)
     func busy() -> Bool {
-        guard let entry = model.root.entries.flatMap(\.descendants).first(where: { $0.id == "pin:s" }),
-              case .session(let status, _) = entry.role else { return false }
+        guard let entry = model.root.entries.flatMap(\.descendants).first(where: { $0.id == "session:s" }),
+              case .session(let status) = entry.role else { return false }
         return status.busy && status.cli == "claude"
     }
     #expect(!model.hasRunningSessions, "Quit is silent with nothing at work")
@@ -251,8 +264,8 @@ private actor RefreshTransport: BackendTransport {
     #expect(!model.hasRunningSessions)
     // Finished shows until the session is opened, and is not news again once it is left.
     func done() -> Bool {
-        guard let entry = model.root.entries.flatMap(\.descendants).first(where: { $0.id == "pin:s" }),
-              case .session(let status, _) = entry.role else { return false }
+        guard let entry = model.root.entries.flatMap(\.descendants).first(where: { $0.id == "session:s" }),
+              case .session(let status) = entry.role else { return false }
         return status.done
     }
     try await refreshEventually { done() }
@@ -502,28 +515,15 @@ private actor RefreshTransport: BackendTransport {
     await model.stop()
 }
 
-@MainActor @Test func aPinnedProjectJoinsPinnedAndItsNewTaskShowsItsRowSelected() async throws {
-    let suite = "pinned-project-\(UUID().uuidString)"
+@MainActor @Test func aProjectsNewTaskShowsItsRowSelected() async throws {
+    let suite = "project-new-task-\(UUID().uuidString)"
     let preferences = try #require(UserDefaults(suiteName: suite))
     defer { preferences.removePersistentDomain(forName: suite) }
     let runtime = RefreshRuntime()
     await runtime.transport.addSession()
     let model = refreshApp(runtime, preferences: preferences)
     await model.start()
-    try await refreshEventually { model.projects.contains { $0.id == "p" } && model.root.pinnedIDs == ["s"] }
-    func pinnedRows() -> [String] { model.root.entries.map(\.id).filter { $0.hasPrefix("pin:") } }
-
-    // A project pins after the pinned session, takes its place in one order with it, and unpins.
-    model.togglePin("p")
-    try await refreshEventually { model.root.pinnedIDs == ["s", "p"] }
-    #expect(pinnedRows() == ["pin:s", "pin:p"])
-    #expect(!model.root.entries.contains { $0.id == "label:projects" })
-    model.movePinned("p", before: "s")
-    try await refreshEventually { pinnedRows() == ["pin:p", "pin:s"] }
-    model.togglePin("p")
-    try await refreshEventually { model.root.pinnedIDs == ["s"] }
-    #expect(model.root.entries.contains { $0.id == "project:p" })
-
+    try await refreshEventually { model.root.entries.contains { $0.id == "project:p" } }
     // The project row's New Task shows that row selected until anything else is chosen,
     // New Task's own row included; its Settings shows it selected too.
     model.newTask(in: "p")

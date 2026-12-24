@@ -36,7 +36,7 @@ private actor SessionBackend: BackendTransport {
         let body: String
         func task(_ id: String) -> String {
             let agent = moved[id] ?? ("claude", unreserved.contains(id) ? "" : "conversation-\(id)")
-            return #"{"id":"\#(id)","projectId":"p","workspace":"\#(worktree)","worktree":"\#(worktree)","title":"\#(id)","branch":"\#(id)","url":"","pinned":false,"cli":"\#(agent.0)","sessionId":"\#(agent.1)"}"#
+            return #"{"id":"\#(id)","projectId":"p","workspace":"\#(worktree)","worktree":"\#(worktree)","title":"\#(id)","branch":"\#(id)","url":"","cli":"\#(agent.0)","sessionId":"\#(agent.1)"}"#
         }
         if let id = ids.first(where: { url.path == Routes.taskContinue($0) }) {
             if refusesMove {

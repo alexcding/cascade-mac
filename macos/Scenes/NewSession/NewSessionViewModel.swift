@@ -23,7 +23,7 @@ import Observation
         var id: String { rawValue }
         var title: String {
             switch self {
-            case .task: String(localized: "Task")
+            case .task: String(localized: "Project")
             case .chat: String(localized: "Chat")
             }
         }
@@ -35,7 +35,7 @@ import Observation
     /// The picked project's Start composer; nil until the backend is there to build it.
     private(set) var composer: ProjectComposerModel?
     private(set) var mode: Mode
-    /// Where the Task | Chat switch's thumb stands: on `mode`, but for the moment after a click, when
+    /// Where the Project | Chat switch's thumb stands: on `mode`, but for the moment after a click, when
     /// it is still on the side left. Each side draws a switch of its own, which slides it over
     /// (`settleSwitch`).
     private(set) var switchThumb: Mode
@@ -50,7 +50,7 @@ import Observation
     /// The Chat side's form, starting on `agent` when it is usable.
     @ObservationIgnored var chatFor: (_ agent: String?) -> NewChatViewModel? = { _ in nil }
 
-    /// The Task side's New Project.
+    /// The Project side's New Project.
     func newProject() { if !retired { onAction(.newProject(forChat: false)) } }
     /// The Chat side's New Project: the chat starts in it once it is made.
     func newChatProject() { if !retired { onAction(.newProject(forChat: true)) } }
@@ -104,7 +104,7 @@ import Observation
         chat?.place(in: chatProject)
     }
 
-    /// The segmented Task | Chat: the person's choice, kept for the next launch.
+    /// The segmented Project | Chat: the person's choice, kept for the next launch.
     func setMode(_ next: Mode) {
         guard !retired else { return }
         UserDefaults.standard.set(next.rawValue, forKey: Self.modeKey)
@@ -112,10 +112,10 @@ import Observation
     }
 
     /// Opened to start something: in `projectID` when one is given, with what Start is to hold.
-    /// Something to hold is a task's, so it shows the Task side.
+    /// Something to hold is a task's, so it shows the Project side.
     func start(in projectID: String?, text: String? = nil, jiraKey: String? = nil, agent: SessionAgent? = nil) {
         guard !retired else { return }
-        // The Task side's project only: the chat stays where the person put it.
+        // The Project side's project only: the chat stays where the person put it.
         if let projectID { choose(projectID) }
         if text != nil || jiraKey != nil || agent != nil { switchMode(.task); settleSwitch() }
         composer?.prepare(text: text, jiraKey: jiraKey, agent: agent)

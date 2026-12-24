@@ -25,6 +25,11 @@ import Observation
     private var handedToTerminal = false
     /// A turn ended and nobody has looked at the session since (`acknowledge`).
     private(set) var finishedUnseen = false
+    /// What it last asked, while `needsInput`, in the sidebar's words (`SidebarPreview`).
+    private(set) var asked: String?
+    /// When it was last heard to ask, or to begin or end a turn, and when this turn began.
+    private(set) var heardAt: Date?
+    private(set) var turnStarted: Date?
     @ObservationIgnored private var terminalID: String?
     /// The agent's calls as its tool hooks report them (`AgentToolFeed`).
     let tools = AgentToolFeed()
@@ -34,7 +39,7 @@ import Observation
         invalidate()
         tools.reset()
         self.terminalID = terminalID; cli = nil; sessionID = nil; busy = false; betweenTurns = false
-        finishedUnseen = false
+        finishedUnseen = false; heardAt = nil; turnStarted = nil
         closePrompts()
     }
 
@@ -82,9 +87,10 @@ import Observation
         sessionID = id; revision &+= 1
     }
 
+    // `heard` is when, for one told again after a relaunch.
     // Returns true only for a recognized hook addressed to this PTY. The caller
     // still checks its durable session's CLI before persisting conversation IDs.
-    @discardableResult func receive(_ event: ServerEvent) -> Bool {
+    @discardableResult func receive(_ event: ServerEvent, at heard: Date = Date()) -> Bool {
         guard streamAvailable, let terminalID, event.runId == terminalID,
               let incomingCLI = AgentDrivers.of(event.cli)?.cli,
               ["agent-turn-start", "agent-turn-done"].contains(event.type) else { return false }
@@ -100,6 +106,8 @@ import Observation
         } else {
             busy = false; betweenTurns = true; finishedUnseen = true
         }
+        heardAt = heard
+        turnStarted = busy ? heardAt : nil
         // A turn begins only from the prompt, and one that ends leaves nothing asked.
         closePrompts()
         return true
@@ -111,7 +119,10 @@ import Observation
     @discardableResult func receivePermission(_ event: ServerEvent) -> Bool {
         guard let terminalID, event.runId == terminalID, let id = event.id else { return false }
         switch event.type {
-        case "agent-permission": asking.insert(id)
+        case "agent-permission":
+            asking.insert(id)
+            asked = event.request?.summary
+            heardAt = Date()
         case "agent-permission-done":
             asking.remove(id)
             if event.outcome == "terminal" { askingInTerminal = true; handedToTerminal = true }
@@ -124,6 +135,7 @@ import Observation
         if !asking.isEmpty { asking = [] }
         if askingInTerminal { askingInTerminal = false }
         if handedToTerminal { handedToTerminal = false }
+        if asked != nil { asked = nil }
     }
 
     func invalidate() {

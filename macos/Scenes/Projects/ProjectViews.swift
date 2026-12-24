@@ -113,24 +113,16 @@ struct NewProjectSheet: View {
                 }
             }
             SheetField(String(localized: "Project Folder"), last: true) {
-                HStack(spacing: 8) {
-                    TextField("", text: $model.draft.workspace)
-                        .textFieldStyle(.roundedBorder)
-                        .accessibilityLabel("Project Folder")
-                        .accessibilityIdentifier("project-workspace")
-                        .onSubmit { Task { await model.detectRepository() } }
-                    Button("Choose…") { Task { await model.chooseWorkspace() } }
-                        .controlSize(.small)
+                Picker("Project Folder", selection: $model.createsFolder) {
+                    Text("Existing Folder").tag(false)
+                    Text("New Folder").tag(true)
                 }
-                SheetHint(model.draft.repo.isEmpty
-                    ? Text("Sets the terminal's working directory; the GitHub repo is auto-detected from its \(sheetCode("git")) origin.")
-                    : Text("GitHub repo: \(sheetCode(model.draft.repo))"))
-                if model.needsGit {
-                    SheetHint(String(localized: "This folder isn’t a git repository. Sessions run in git worktrees."), isError: true)
-                    Toggle("Initialize a git repository and commit the folder’s files", isOn: $model.draft.initGit)
-                        .accessibilityIdentifier("project-init-git")
-                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+                .accessibilityIdentifier("project-folder-source")
+                .padding(.bottom, 3)
+                if model.createsFolder { newFolder } else { existingFolder }
             }
+            .disabled(model.busy)
             SheetSection(String(localized: "Jira")) {
                 SheetField(String(localized: "Project Key"), last: true) {
                     TextField("", text: Binding(get: { model.draft.jiraProjectKey },
@@ -178,6 +170,43 @@ struct NewProjectSheet: View {
         .interactiveDismissDisabled(model.busy)
         .onAppear { nameFocused = true }
     }
+
+    @ViewBuilder private var existingFolder: some View {
+        HStack(spacing: 8) {
+            TextField("", text: $model.draft.workspace)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("Project Folder")
+                .accessibilityIdentifier("project-workspace")
+                .onSubmit { Task { await model.detectRepository() } }
+            Button("Choose…") { Task { await model.chooseWorkspace() } }
+                .controlSize(.small)
+        }
+        SheetHint(model.draft.repo.isEmpty
+            ? Text("Sets the terminal's working directory; the GitHub repo is auto-detected from its \(sheetCode("git")) origin.")
+            : Text("GitHub repo: \(sheetCode(model.draft.repo))"))
+        if model.needsGit {
+            SheetHint(String(localized: "This folder isn’t a git repository. Sessions run in git worktrees."), isError: true)
+            Toggle("Initialize a git repository and commit the folder’s files", isOn: $model.draft.initGit)
+                .accessibilityIdentifier("project-init-git")
+        }
+    }
+
+    /// Where the folder is made, and the folder itself, named after the project.
+    @ViewBuilder private var newFolder: some View {
+        HStack(spacing: 8) {
+            TextField("", text: $model.location)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("Location")
+                .accessibilityIdentifier("project-location")
+            Button("Choose…") { Task { await model.pickLocation() } }
+                .controlSize(.small)
+        }
+        if let folder = model.newFolder {
+            SheetHint(Text("Creates \(sheetCode((folder as NSString).abbreviatingWithTildeInPath)) as a git repository with a first commit."))
+        } else {
+            SheetHint(String(localized: "Creates a folder named after the project, as a git repository with a first commit."))
+        }
+    }
 }
 
 /// A project's screen: its Settings.
@@ -201,7 +230,7 @@ struct ProjectComposerView: View {
     var onChooseProject: ((String) -> Void)?
     /// New Project, offered under the projects when Start can switch between them.
     var onNewProject: (() -> Void)?
-    /// New Task's Task | Chat switch, leading the tray; nil on a project's own page.
+    /// New Task's Project | Chat switch, leading the tray; nil on a project's own page.
     var modeControl: AnyView?
     @FocusState private var focused: Bool
     @State private var choosingBranch = false

@@ -79,7 +79,7 @@ import Testing
     #expect(remote.error?.contains("not running on Mac mini") == true, "\(remote.error ?? "no error")")
     // Over, so the app attaches afresh on the next look or Reconnect rather than keep this one.
     let session = WorkspaceSession(id: "not-running", projectId: "p", workspace: "/w", worktree: "/elsewhere",
-                                   title: "Gone", branch: "b", url: "", createdAt: nil, pinned: false)
+                                   title: "Gone", branch: "b", url: "", createdAt: nil)
     #expect(RemoteTerminalModel(peer: "ab", session: session, macName: "Mac mini", terminal: remote).isOver)
     let terminals: [PtyInfo] = try await control.request(.init(op: "list"))
     #expect(terminals.isEmpty, "nothing was created")

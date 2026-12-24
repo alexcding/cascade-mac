@@ -142,3 +142,12 @@ private func permission(_ type: String, _ id: String, outcome: String? = nil, te
     tracker.promptsUnheard()
     #expect(!tracker.needsInput, "a prompt that may have come unheard is not known to wait")
 }
+
+/// A hook told again after a relaunch counts from when it was heard, not from the relaunch.
+@MainActor @Test func agentTurnsToldAgainKeepTheirTime() {
+    let tracker = connectedTurns(), then = Date(timeIntervalSinceNow: -259_200)
+    tracker.receive(hook("agent-turn-start"), at: then)
+    #expect(tracker.heardAt == then && tracker.turnStarted == then)
+    tracker.receive(hook("agent-turn-done"), at: then)
+    #expect(tracker.heardAt == then && tracker.turnStarted == nil)
+}

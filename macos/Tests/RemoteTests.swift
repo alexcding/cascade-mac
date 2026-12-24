@@ -108,7 +108,7 @@ private struct RemoteChat: ChatServing {
 
 private func session(_ id: String, title: String) -> WorkspaceSession {
     WorkspaceSession(id: id, projectId: "p", workspace: "/Users/other/repo", worktree: "/Users/other/repo-\(id)",
-                     title: title, branch: "b", url: "", createdAt: nil, pinned: false)
+                     title: title, branch: "b", url: "", createdAt: nil)
 }
 
 private func shell(_ id: String, title: String, subagentOf parent: String? = nil, worktree: String? = nil) -> JSONValue {
@@ -162,12 +162,16 @@ private func event(_ json: String) throws -> ServerEvent {
         SidebarRemoteSection(peer: peer, sessions: [session("s1", title: "Build")], chats: [chat])
     ])
     let tail = entries.suffix(3)
-    #expect(tail.map(\.id) == ["label:remote:ab", "remote-session:ab:s1", "remote-chat:ab:t1"])
-    #expect(tail.map(\.title) == ["Mac mini", "repo-s1", "Fix it"], "a session by its label, as this Mac's are")
+    #expect(tail.map(\.id) == ["label:remote:ab", "remote-session:ab:s1", "remote-chats:ab"])
+    #expect(tail.map(\.title) == ["Mac mini", "repo-s1", "Chats"], "a session by its label, as this Mac's are")
     // A session opens its terminal on the other Mac; a chat opens read-only.
-    #expect(tail.map(\.destination) == [nil, .remoteSession(peer: "ab", session: "s1"), .remoteChat(peer: "ab", thread: "t1")])
+    let chats = try #require(tail.last)
+    #expect(tail.map(\.destination) == [nil, .remoteSession(peer: "ab", session: "s1"), nil])
+    #expect(chats.children.map(\.title) == ["Fix it"] && chats.children.map(\.destination) == [.remoteChat(peer: "ab", thread: "t1")])
+    // The folder is this Mac's in all but its button, as nothing is started in it from here.
+    #expect(chats.symbol == "chat" && chats.role == .project && chats.folds && chats.hoverable && !chats.starts)
     // Nothing names a path of this Mac's, so nothing offers Finder.
-    #expect(tail.allSatisfy { $0.detail.isEmpty })
+    #expect(tail.flatMap(\.descendants).allSatisfy { $0.detail.isEmpty })
 
     // Only while it is there: a Mac in any other state lists nothing, its sessions and chats included.
     for reach in [RemotePeer.Reach.offline, .connecting, .revoked, .changed] {
@@ -176,14 +180,13 @@ private func event(_ json: String) throws -> ServerEvent {
         ])
         #expect(!away.contains { $0.id.contains(":ab") }, "\(reach)")
         #expect(away.map(\.id) == SidebarEntry.make(projects: [], sessions: []).map(\.id), "\(reach)")
-        #expect(SidebarEntry.remoteSection(SidebarRemoteSection(peer: RemotePeer(id: "ab", name: "Mac mini", reach: reach))).isEmpty)
     }
 }
 
 @MainActor @Test func aPairedMacsSessionsAreListedUnderItsProjects() {
     let peer = RemotePeer(id: "ab", name: "Mac mini", reach: .online)
     let orphan = WorkspaceSession(id: "s3", projectId: "gone", workspace: "/Users/other/old", worktree: "/Users/other/old-s3",
-                                  title: "Old", branch: "b", url: "", createdAt: nil, pinned: false)
+                                  title: "Old", branch: "b", url: "", createdAt: nil)
     let entries = SidebarEntry.make(projects: [], sessions: [], remote: [
         SidebarRemoteSection(peer: peer, sessions: [session("s1", title: "Build"), session("s2", title: "Test"), orphan],
                              projects: [RemoteProject(id: "p", name: "cascade-mac"), RemoteProject(id: "empty", name: "Nothing open")])
@@ -208,8 +211,8 @@ private func event(_ json: String) throws -> ServerEvent {
     func states() -> [String: SidebarSessionStatus] {
         let section = SidebarRemoteSection(peer: peer, sessions: store.sessions["ab"] ?? [], states: store.states["ab"])
         var drawn: [String: SidebarSessionStatus] = [:]
-        for entry in SidebarEntry.remoteSection(section) {
-            if case .session(let state, _) = entry.role, case .remoteSession(_, let id)? = entry.destination { drawn[id] = state }
+        for entry in SidebarEntry.remoteRows(section) {
+            if case .session(let state) = entry.role, case .remoteSession(_, let id)? = entry.destination { drawn[id] = state }
         }
         return drawn
     }
@@ -225,8 +228,8 @@ private func event(_ json: String) throws -> ServerEvent {
 
     // An older Cascade there reports none: drawn live, as opening one is how to find out.
     let older = SidebarRemoteSection(peer: peer, sessions: [session("s1", title: "Build")])
-    let row = try #require(SidebarEntry.remoteSection(older).first { $0.destination == .remoteSession(peer: "ab", session: "s1") })
-    guard case .session(let state, _) = row.role else { Issue.record("not a session row"); return }
+    let row = try #require(SidebarEntry.remoteRows(older).first { $0.destination == .remoteSession(peer: "ab", session: "s1") })
+    guard case .session(let state) = row.role else { Issue.record("not a session row"); return }
     #expect(state.live && !state.busy)
 }
 
@@ -252,23 +255,16 @@ private func event(_ json: String) throws -> ServerEvent {
     #expect(!model.showsChat && !terminal.coveredByChat && !model.chosenChat)
 }
 
-@MainActor @Test func aPairedMacsRowsPinnedHereStayFirstInItsSection() {
+@MainActor @Test func aPairedMacsSessionsAreInItsProjectsFolders() {
     let peer = RemotePeer(id: "ab", name: "Mac mini", reach: .online)
     let other = WorkspaceSession(id: "s3", projectId: "q", workspace: "/q", worktree: "/q-s3",
-                                 title: "Docs", branch: "b", url: "", createdAt: nil, pinned: false)
+                                 title: "Docs", branch: "b", url: "", createdAt: nil)
     let section = SidebarRemoteSection(
         peer: peer, sessions: [session("s1", title: "Build"), session("s2", title: "Test"), other],
-        projects: [RemoteProject(id: "p", name: "cascade-mac"), RemoteProject(id: "q", name: "docs")],
-        pinned: ["remote-session:ab:s2", "remote-project:ab:q"])
-    let entries = SidebarEntry.make(projects: [], sessions: [], remote: [section])
-    let rows = Array(entries.drop { $0.id != "label:remote:ab" }.dropFirst())
-    // Within the Mac's section: the pinned session, then the pinned folder, then the rest.
-    #expect(rows.map(\.id) == ["remote-session:ab:s2", "remote-project:ab:q", "remote-project:ab:p"])
-    guard case .session(_, let pinned) = rows[0].role else { Issue.record("not a session"); return }
-    #expect(pinned)
-    #expect(rows[2].children.map(\.id) == ["remote-session:ab:s1"], "a pinned session leaves its folder")
-    #expect(rows.map(\.pinKey) == ["remote-session:ab:s2", "remote-project:ab:q", "remote-project:ab:p"])
-    #expect(!entries.contains { $0.id == "label:pinned" }, "nothing moves to this Mac's Pinned")
+        projects: [RemoteProject(id: "p", name: "cascade-mac"), RemoteProject(id: "q", name: "docs"), RemoteProject(id: "r", name: "empty")])
+    let rows = Array(SidebarEntry.make(projects: [], sessions: [], remote: [section]).drop { $0.id != "label:remote:ab" }.dropFirst())
+    #expect(rows.map(\.id) == ["remote-project:ab:p", "remote-project:ab:q"], "a project with no session there is left out")
+    #expect(rows.map { $0.children.map(\.id) } == [["remote-session:ab:s1", "remote-session:ab:s2"], ["remote-session:ab:s3"]])
 }
 
 @MainActor @Test func aCommandToAPairedMacWaitsForItsAppsAnswerByItsKey() async throws {

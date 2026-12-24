@@ -574,7 +574,7 @@ phrase's recording goes to GPT-6.3 Astra through the Codex CLI, signed in as the
   sessions, tabs, tools and commands, each turn lists the interactive elements of the app's windows
   (buttons, sidebar rows, tabs, fields, menus) read from the app's own accessibility tree, as
   VoiceOver reads it; the model answers `press` or `type` on their ids. A row's right-click menu (a
-  session's Rename…, Pin, Remove…, Fork) is read with it, made as a right click there makes it and not
+  session's Rename…, Remove…, Fork) is read with it, made as a right click there makes it and not
   shown, and the model answers `menu` with the row's id and the item (`AppControl.choose`): the menu then
   opens on the row, the pointer glides onto the item and picks it (`VoiceMenuPick`, driven by a timer in
   the open menu's own loop, where no Swift task runs); rows that share a menu are one line of the turn.
@@ -685,7 +685,7 @@ phrase's recording goes to GPT-6.3 Astra through the Codex CLI, signed in as the
   request are in the log alone (`cascade-control log`).
 - **While it listens, the sidebar shows each session's key** (⌘1 to ⌘0, as with ⌘ held:
   `CocoaSidebar.keepsSessionShortcuts`, from `VoiceControl.listens`), and each turn tells them (`VoiceTargets.Named.key`),
-  so "session two" is the one marked ⌘2. The key stands before the row's status; with ⌘ held it takes that place.
+  so "session two" is the one marked ⌘2. The key takes the time's place, and the status stays; with ⌘ held it takes the status's.
 
 ## The layers, and who owns what
 
@@ -751,7 +751,7 @@ user collapses from the divider is told back to the workspace.
 - **The toolbar is described, not declared.** Screens do not use SwiftUI `.toolbar` in the
   main window. Each destination returns a `WindowToolbar` (`Destination.windowToolbar`,
   `SessionWorkspaceToolbar`) of items built from its models — leading, centre, trailing, and
-  the pane's section; the sidebar's section is its toggle after the traffic lights, Search in one capsule with it (`WindowToolbar.sidebarLeading`) and, alone at its trailing edge against the divider, New Task's compose button (`WindowToolbar.sidebar`); the toggle alone while the sidebar is collapsed, on every screen. Short of room, Search goes to the toolbar's overflow before New Task. Search floats a glass panel over the window (`ThreadSearchPanel`, a child `NSPanel` kept by `ThreadSearchPanelController` while the coordinator holds its model; it closes when it loses the keyboard) of every session and chat, with All, Sessions and Chats chips, as Raycast Agents' Search Threads lists them: pinned first, then by date, or one ranked list of what matches the words typed; picking one goes to it as its sidebar row does — and `MainToolbarController` draws it as `NSToolbarItem`s hosting the
+  the pane's section; the sidebar's section is its toggle after the traffic lights, Search in one capsule with it (`WindowToolbar.sidebarLeading`) and, alone at its trailing edge against the divider, New Task's compose button (`WindowToolbar.sidebar`); the toggle alone while the sidebar is collapsed, on every screen. Short of room, Search goes to the toolbar's overflow before New Task. Search floats a glass panel over the window (`ThreadSearchPanel`, a child `NSPanel` kept by `ThreadSearchPanelController` while the coordinator holds its model; it closes when it loses the keyboard) of every session and chat, with All, Sessions and Chats chips, as Raycast Agents' Search Threads lists them: by date, or one ranked list of what matches the words typed; picking one goes to it as its sidebar row does — and `MainToolbarController` draws it as `NSToolbarItem`s hosting the
   SwiftUI content, split by the sidebar and inspector tracking separators. It reads the
   description under observation, so what it reads redraws the toolbar.
 - **The pane draws its own bar, under the toolbar.** The pane column runs the window's full height,

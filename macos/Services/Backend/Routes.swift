@@ -11,13 +11,9 @@ public enum Routes {
     /// held the branch, record written last.
     public static let SESSIONS = "/api/sessions"
     public static let TASKS = "/api/tasks"
-    public static let TASK_PIN = "/api/tasks/:id/pin"
     public static let TASK = "/api/tasks/:id"
     public static func task(_ value: String) -> String {
         "/api/tasks/\(encodeComponent(value))"
-    }
-    public static func taskPin(_ value: String) -> String {
-        "/api/tasks/\(encodeComponent(value))/pin"
     }
     public static let TASK_FORK = "/api/tasks/:id/fork"
     public static func taskFork(_ value: String) -> String {
@@ -97,6 +93,7 @@ public enum Routes {
     public static let AGENT_CONVERSATION = "/api/agent/conversation"
     public static let AGENT_TRANSCRIPT = "/api/agent/transcript"
     public static let SEARCH = "/api/search"
+    public static let LATEST = "/api/latest"
     public static let AGENT_COMMANDS = "/api/agent/commands"
     public static let AGENT_LAST_HOOK = "/api/agent/last-hook"
     public static let AGENT_PERMISSION = "/api/agent/permission"

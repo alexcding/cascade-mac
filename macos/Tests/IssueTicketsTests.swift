@@ -43,7 +43,7 @@ import Testing
 @Test func issuePageInheritsThePullRequestThatClosesIt() throws {
     func session(_ id: String, branch: String, url: String, createdAt: String) -> WorkspaceSession {
         WorkspaceSession(id: id, projectId: "p", workspace: "/tmp/r", worktree: "/tmp/r/\(id)", title: id, branch: branch,
-                         url: url, createdAt: createdAt, pinned: false, jiraKey: "o/r#12")
+                         url: url, createdAt: createdAt, jiraKey: "o/r#12")
     }
     let fromIssue = session("issue", branch: "12-crash", url: "https://github.com/o/r/issues/12", createdAt: "2026-09-02")
     let withPR = session("pr", branch: "fix-crash", url: "session:pr", createdAt: "2026-09-01")

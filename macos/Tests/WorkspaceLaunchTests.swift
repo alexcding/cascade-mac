@@ -46,7 +46,7 @@ private actor LaunchTargetFixture: WorkspaceTargetService {
     let model = WorkspaceLaunchViewModel(launcher: launcher)
     model.connect(targets)
     let project = Project(id: "p", name: "P", repo: "", color: nil, workspace: "/tmp/main", ide: "xcode", ideTarget: "App.xcworkspace")
-    let session = WorkspaceSession(id: "s", projectId: "p", workspace: "/tmp/main", worktree: "/tmp/branch", title: "", branch: "", url: "session:s", createdAt: nil, pinned: false)
+    let session = WorkspaceSession(id: "s", projectId: "p", workspace: "/tmp/main", worktree: "/tmp/branch", title: "", branch: "", url: "session:s", createdAt: nil)
     let first = Task { await model.openEditor(session: session, project: project) }
     while await targets.requests.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
     await model.openEditor(session: session, project: project)

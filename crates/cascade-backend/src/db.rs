@@ -335,8 +335,8 @@ impl Database {
                     session.created_at.clone()
                 };
                 conn.execute(
-                    "INSERT INTO tasks (id,project_id,workspace,worktree,branch,title,kind,url,jira_key,cli,session_id,created_at,pinned) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id,workspace=excluded.workspace,worktree=excluded.worktree,branch=excluded.branch,title=excluded.title,kind=excluded.kind,url=excluded.url,jira_key=excluded.jira_key,cli=excluded.cli,session_id=excluded.session_id,pinned=excluded.pinned",
-                    params![session.id, session.project_id, session.workspace, session.worktree, session.branch, session.title, session.kind, session.url, session.jira_key, session.cli, session.session_id, created_at, i64::from(session.pinned)],
+                    "INSERT INTO tasks (id,project_id,workspace,worktree,branch,title,kind,url,jira_key,cli,session_id,created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id,workspace=excluded.workspace,worktree=excluded.worktree,branch=excluded.branch,title=excluded.title,kind=excluded.kind,url=excluded.url,jira_key=excluded.jira_key,cli=excluded.cli,session_id=excluded.session_id",
+                    params![session.id, session.project_id, session.workspace, session.worktree, session.branch, session.title, session.kind, session.url, session.jira_key, session.cli, session.session_id, created_at],
                 )?;
                 Ok(true)
             })
@@ -411,18 +411,6 @@ impl Database {
                 }
                 tx.commit()?;
                 Ok(true)
-            })
-            .await
-    }
-
-    pub async fn pin_task(&self, id: &str, pinned: bool) -> rusqlite::Result<bool> {
-        let id = id.to_owned();
-        self.durable
-            .call(move |conn| {
-                Ok(conn.execute(
-                    "UPDATE tasks SET pinned=?1 WHERE id=?2",
-                    params![i64::from(pinned), id],
-                )? > 0)
             })
             .await
     }
@@ -696,18 +684,18 @@ impl Database {
     }
 
     /// The last turn hook the agent in terminal `run_id` sent.
-    pub async fn agent_hook(&self, run_id: &str) -> rusqlite::Result<Option<Value>> {
+    pub async fn agent_hook(&self, run_id: &str) -> rusqlite::Result<Option<(Value, i64)>> {
         let run_id = run_id.to_owned();
         self.cache
             .call(move |conn| {
-                let raw: Option<String> = conn
+                let kept: Option<(String, i64)> = conn
                     .query_row(
-                        "SELECT event FROM agent_hooks WHERE run_id=?1",
+                        "SELECT event,at FROM agent_hooks WHERE run_id=?1",
                         [run_id],
-                        |row| row.get(0),
+                        |row| Ok((row.get(0)?, row.get(1)?)),
                     )
                     .optional()?;
-                Ok(raw.and_then(|raw| serde_json::from_str(&raw).ok()))
+                Ok(kept.and_then(|(raw, at)| Some((serde_json::from_str(&raw).ok()?, at))))
             })
             .await
     }
@@ -1150,7 +1138,6 @@ fn task_row(row: &Row<'_>) -> rusqlite::Result<Session> {
         cli: text(row, "cli")?,
         session_id: text(row, "session_id")?,
         created_at: row.get("created_at")?,
-        pinned: row.get::<_, i64>("pinned")? != 0,
         run_scheme: text(row, "run_scheme")?,
         run_sim: text(row, "run_sim")?,
         made_sim: text(row, "made_sim")?,
@@ -1194,8 +1181,10 @@ mod tests {
         opened.set_agent_hook("pty1-1", &json!({"type": "agent-turn-start"})).await.unwrap();
         opened.set_agent_hook("pty1-1", &json!({"type": "agent-turn-done"})).await.unwrap();
         opened.set_agent_hook("pty1-2", &json!({"type": "agent-session"})).await.unwrap();
-        assert_eq!(opened.agent_hook("pty1-1").await.unwrap(), Some(json!({"type": "agent-turn-done"})));
-        assert_eq!(opened.agent_hook("pty1-2").await.unwrap(), Some(json!({"type": "agent-session"})));
+        let (event, at) = opened.agent_hook("pty1-1").await.unwrap().unwrap();
+        assert_eq!(event, json!({"type": "agent-turn-done"}));
+        assert!((0..60).contains(&(Utc::now().timestamp() - at)), "told with when it was heard");
+        assert_eq!(opened.agent_hook("pty1-2").await.unwrap().unwrap().0, json!({"type": "agent-session"}));
     }
 
     #[tokio::test]

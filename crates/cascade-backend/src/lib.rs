@@ -17,6 +17,7 @@ mod integrations;
 mod issues;
 mod jira;
 mod kept;
+mod latest;
 mod local;
 mod poller;
 mod pull_requests;
@@ -170,7 +171,6 @@ pub fn build_app(state: AppState) -> Router {
                 .post(routes::upsert_task)
                 .delete(routes::delete_task),
         )
-        .route("/api/tasks/{id}/pin", patch(routes::pin_task))
         .route("/api/tasks/{id}/fork", post(fork::fork_task))
         .route("/api/tasks/{id}/continue", post(handoff::continue_task))
         .route("/api/tasks/{id}/handoff", get(handoff::pending))
@@ -269,6 +269,7 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/agent/conversation", get(agents::conversation))
         .route("/api/agent/transcript", get(routes::agent_transcript))
         .route("/api/search", post(search::search))
+        .route("/api/latest", post(latest::latest))
         // Its own limit, past the router's: an attachment comes as base64 (`chat::RPC_BODY_LIMIT`).
         .route("/api/chat/rpc", post(chat::rpc).layer(DefaultBodyLimit::max(chat::RPC_BODY_LIMIT)))
         .route("/api/device/rpc", post(device::rpc::rpc))

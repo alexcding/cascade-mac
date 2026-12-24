@@ -93,7 +93,7 @@ private let local = Project(id: "p", name: "P", repo: "", color: nil, workspace:
         let model = root.makeNewSession(factory: NativeNewSessionFeatureFactory(), runtime: runtime)
         #expect(model.mode == .task, "Task until Chat is chosen")
         model.update(projects: [local])
-        #expect(model.chat == nil && runtime.chatsMade == 0, "the Task side builds no chat")
+        #expect(model.chat == nil && runtime.chatsMade == 0, "the Project side builds no chat")
         model.setMode(.chat)
         #expect(model.mode == .chat && runtime.chatsMade == 1)
         #expect(model.chat?.projectID == nil && model.chat?.standalone == true, "a chat belongs to no project")
@@ -101,7 +101,7 @@ private let local = Project(id: "p", name: "P", repo: "", color: nil, workspace:
         model.setMode(.task)
         #expect(NewSessionViewModel().mode == .task)
 
-        // A Start link holds a task: it shows the Task side, and remembers nothing.
+        // A Start link holds a task: it shows the Project side, and remembers nothing.
         model.setMode(.chat)
         model.start(in: "p", text: "https://example.com/pull/1")
         #expect(model.mode == .task && NewSessionViewModel().mode == .chat)

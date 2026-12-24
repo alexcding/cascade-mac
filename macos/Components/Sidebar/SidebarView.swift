@@ -19,8 +19,8 @@ struct SidebarView: View {
         let entries = viewModel.entries
         let top = Array(entries.prefix { Self.fixedIDs.contains($0.id) })
         VStack(spacing: 0) {
-            CocoaSidebar(entries: top, selection: viewModel.sidebarSelection, pinnedIDs: [],
-                         onSelect: viewModel.select, onTogglePin: { _ in }, fixed: true)
+            CocoaSidebar(entries: top, selection: viewModel.sidebarSelection,
+                         onSelect: viewModel.select, fixed: true)
                 .fixedSize(horizontal: false, vertical: true)
             // A hairline, edge to edge, only while rows pass under the fixed ones.
             Rectangle()
@@ -29,13 +29,15 @@ struct SidebarView: View {
                 .opacity(scrolled ? 1 : 0)
                 .animation(.easeOut(duration: 0.15), value: scrolled)
             CocoaSidebar(entries: Array(entries.dropFirst(top.count)), selection: viewModel.sidebarSelection,
-                         pinnedIDs: viewModel.pinnedIDs, forkableIDs: viewModel.forkableIDs, sessionShortcuts: viewModel.sessionShortcuts,
+                         list: viewModel.list, listProjects: viewModel.listProjects, onList: viewModel.setList,
+                         forkableIDs: viewModel.forkableIDs, previews: viewModel.previews,
+                         sessionShortcuts: viewModel.sessionShortcuts,
                          keepsSessionShortcuts: viewModel.voice?.listens ?? false,
-                         onSelect: viewModel.select, onTogglePin: viewModel.togglePin,
-                         onToggleArchive: viewModel.toggleArchive, onToggleSection: viewModel.toggleSection, onNewProject: viewModel.newProject, onNewChat: viewModel.newChat,
+                         onSelect: viewModel.select,
+                         onToggleSection: viewModel.toggleSection, onNewProject: viewModel.newProject, onNewChat: viewModel.newChat,
                          onNewTask: viewModel.newTask(in:),
                          onNewRemoteTask: viewModel.newRemoteTask,
-                         onMoveProject: viewModel.moveProject, onMoveSession: viewModel.moveSession, onMovePinned: viewModel.movePinned,
+                         onMoveProject: viewModel.moveProject, onMoveSession: viewModel.moveSession,
                          onRemoveSession: viewModel.removeSession,
                          onRenameSession: viewModel.renameSession, onSuggestSessionName: viewModel.suggestSessionName,
                          onForkSession: viewModel.forkSession,
@@ -63,15 +65,17 @@ private struct SettingsFooterButton: View {
 
     var body: some View {
         Button(action: action) {
-            Label("Settings", systemImage: "gearshape")
-                .labelStyle(.titleAndIcon)
-                .font(.system(size: 13))
+            // In the fixed rows' columns and sizes: the gear under their icons, the name under theirs.
+            HStack(spacing: SidebarMetrics.iconGap + 2) {
+                Image(systemName: "gearshape").frame(width: SidebarMetrics.iconSlot)
+                Text("Settings")
+            }
+                .font(.system(size: SidebarMetrics.nameSize))
                 .foregroundStyle(Color(nsColor: SidebarPalette.text2))
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 10)
                 .frame(height: 30)
                 // The whole footer takes the click, edge to edge.
-                .padding(.horizontal, 10).padding(.vertical, 6)
+                .padding(.leading, 18).padding(.vertical, 6)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

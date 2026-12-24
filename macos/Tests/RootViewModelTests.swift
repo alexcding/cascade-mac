@@ -5,7 +5,6 @@ import Testing
 @MainActor @Observable private final class RootRuntimeFixture: RootCoordinating, WorkspaceCoordinating {
     var state = RootState()
     var commands: [ShellCommand] = []
-    var pins: [String] = []
     var selections: [SidebarDestination] = []
     var terminals = 0
     var reconnects = 0
@@ -34,7 +33,6 @@ import Testing
     func restartWorkspaceSession(_ id: String, in context: WorkspaceContext) {}
     func performRootCommand(_ command: ShellCommand) { commands.append(command) }
     func reconnect() async { reconnects += 1 }
-    func togglePin(_ id: String) { pins.append(id) }
     func renameSession(_ id: String, to name: String) { renames.append("\(id)=\(name)") }
     func focusSession(_ id: String) { focuses.append(id) }
     func openTerminal() { terminals += 1 }
@@ -77,9 +75,9 @@ private struct InertRemovalService: SessionRemoving {
     model.select(.session("session"))
     #expect(coordinator.selection == .session("session") && store.load() == .session("session"))
     #expect(runtime.selections == [.session("session")])
-    model.togglePin("session"); model.openTerminal(); model.reconnect()
+    model.openTerminal(); model.reconnect()
     await Task.yield()
-    #expect(runtime.pins == ["session"] && runtime.terminals == 1 && runtime.reconnects == 1)
+    #expect(runtime.terminals == 1 && runtime.reconnects == 1)
     let replacement = coordinator.makeRoot(factory: factory, runtime: runtime, shell: shell, viewer: viewer)
     model.select(.overview)
     #expect(coordinator.selection == .session("session") && factory.creations == 2)
@@ -126,10 +124,9 @@ private struct InertRemovalService: SessionRemoving {
     runtime.state.selection = .project("p")
     #expect(model.title == "Native Project")
     runtime.state.sessions = [WorkspaceSession(id: "s", projectId: "p", workspace: "/tmp", worktree: "/tmp/worktree", title: "Title",
-        branch: "feature", url: "", createdAt: nil, pinned: true)]
+        branch: "feature", url: "", createdAt: nil)]
     runtime.state.selection = .session("s")
-    runtime.state.pinnedIDs = ["s"]
-    #expect(model.title == "worktree" && model.pinnedIDs == ["s"])
+    #expect(model.title == "worktree")
     #expect(model.session("s")?.id == "s")
     runtime.state.sessions = []
     #expect(model.session("s") == nil)
@@ -161,7 +158,7 @@ private struct InertRemovalService: SessionRemoving {
                                      selectionStore: TransientSidebarSelectionStore(.overview))
     let runtime = RootRuntimeFixture(); runtime.coordinator = coordinator
     runtime.state.sessions = [WorkspaceSession(id: "s", projectId: "p", workspace: "/tmp", worktree: "/tmp/worktree",
-        title: "Title", branch: "feature", url: "", createdAt: nil, pinned: false)]
+        title: "Title", branch: "feature", url: "", createdAt: nil)]
     let model = coordinator.makeRoot(factory: RecordingRootFactory(), runtime: runtime, shell: shell, viewer: viewer)
     model.removeSession("missing")
     #expect(runtime.removalRequests == ["missing"] && coordinator.removal == nil)
@@ -224,7 +221,7 @@ private struct InertRemovalService: SessionRemoving {
 /// whitespace, the session is still shown by its worktree folder, never by its page title.
 @Test func aSessionIsLabelledByItsGivenNameOrElseItsFolder() {
     var session = WorkspaceSession(id: "s", projectId: "p", workspace: "/tmp", worktree: "/tmp/feature-x",
-        title: "Page title", branch: "feature", url: "", createdAt: nil, pinned: false)
+        title: "Page title", branch: "feature", url: "", createdAt: nil)
     #expect(session.label == "feature-x")
     session.name = "  "
     #expect(session.label == "feature-x")

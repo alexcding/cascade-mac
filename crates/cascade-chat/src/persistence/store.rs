@@ -167,6 +167,21 @@ impl ChatStore {
         .await
     }
 
+    /// Cascade's own, for its sidebar: the last message with any text in each of `threads`, and
+    /// when it was last written to.
+    pub async fn latest_messages(&self, threads: Vec<String>) -> Result<Vec<(String, String, Option<String>)>> {
+        self.call(move |connection| {
+            let mut statement = connection.prepare(
+                "SELECT t.id, m.json ->> 'text', m.json ->> 'updatedAt' FROM threads t JOIN messages m ON m.thread_id = t.id
+                 WHERE t.deleted = 0 AND t.id IN (SELECT value FROM json_each(?1)) AND m.ordinal =
+                   (SELECT max(ordinal) FROM messages WHERE thread_id = t.id AND trim(json ->> 'text') <> '')",
+            )?;
+            let rows = statement.query_map([serde_json::to_string(&threads)?], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await
+    }
+
     /// The whole thread, or `None` for one never made or deleted.
     pub async fn load_thread(&self, id: ThreadId) -> Result<Option<OrchestrationThread>> {
         self.call(move |connection| load_thread(connection, id.as_str())).await
@@ -671,6 +686,10 @@ mod tests {
         assert_eq!(search("", &["%好%"]).await, ["new"], "a short word, Chinese");
         assert_eq!(search(r#""uberprufung" "cafe""#, &[]).await, ["old"], "accents folded");
         assert_eq!(store.search_messages(r#""sync""#.into(), vec![], threads(), 1).await.unwrap().len(), 1, "limit");
+
+        let mut latest = store.latest_messages(threads()).await.unwrap();
+        latest.sort();
+        assert_eq!(latest, [("new".into(), "你好世界".into(), None), ("old".into(), "Überprüfung im Café".into(), None)], "each thread's last");
 
         // An edit and a removal reach the index.
         write(r#"UPDATE messages SET json = '{"text": "renamed"}' WHERE thread_id = 'old' AND id = 'm1'"#).await.unwrap();

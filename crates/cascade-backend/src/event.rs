@@ -128,6 +128,8 @@ pub enum Event {
         tool: Option<String>,
         kind: Option<&'static str>,
         label: Option<String>,
+        /// The agent's own words for the call, when it gave any (Claude's `description`).
+        about: Option<String>,
         #[serde(rename = "agentId")]
         agent_id: Option<String>,
         #[serde(rename = "agentType")]
@@ -141,8 +143,7 @@ pub enum Event {
         thread_id: String,
         events: Value,
     },
-    /// A chat's list-level fields changed (`OrchestrationThreadShell`): its title, status or
-    /// archive.
+    /// A chat's list-level fields changed (`OrchestrationThreadShell`): its title or status.
     ChatShell { shell: Value },
     /// A chat was deleted.
     ChatRemoved {
@@ -285,11 +286,12 @@ mod tests {
                 tool: Some("Bash".into()),
                 kind: Some("run"),
                 label: Some("ls".into()),
+                about: Some("List the files".into()),
                 agent_id: None,
                 agent_type: None
             }),
             json!({"type":"agent-tool","runId":"r","cli":"claude","sessionId":"s","phase":"start","toolUseId":"t",
-                   "tool":"Bash","kind":"run","label":"ls","agentId":null,"agentType":null})
+                   "tool":"Bash","kind":"run","label":"ls","about":"List the files","agentId":null,"agentType":null})
         );
         assert_eq!(
             Value::from(Event::ChatThread { thread_id: "t".into(), events: json!([{"sequence": 1}]) }),

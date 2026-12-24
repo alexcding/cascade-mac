@@ -442,6 +442,13 @@ pub(crate) fn transcript_messages(agent: Agent, worktree: &str, lines: &str) -> 
     transcript::messages(agent, worktree, lines)
 }
 
+pub(crate) use transcript::one_line;
+
+/// The last thing said in a transcript, and when (`transcript::latest`).
+pub(crate) fn transcript_latest(path: &Path, agent: Agent, worktree: &str) -> Option<(String, Value)> {
+    transcript::latest(path, agent, worktree)
+}
+
 /// `transcript` under `home`. With `format=thread`, `changed` is when the terminal's waiting
 /// approvals last changed: a `since` naming it and the transcript's current revision answers
 /// `{"revision"}` alone, as an unchanged plain read does.

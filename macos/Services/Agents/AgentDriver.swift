@@ -94,8 +94,6 @@ protocol AgentDriver: Sendable {
     /// context, its sidebar dot while it works. Not a palette colour, so it does not swap with the theme; it reads on
     /// light and dark.
     var brandColor: UInt32 { get }
-    /// How its sessions' box moves in the sidebar while it works.
-    var sidebarMotion: SidebarMotion { get }
     /// Its mark as a character, and a list row's face for it.
     var restingGlyph: String { get }
     var markGlyphFont: Font { get }
@@ -171,7 +169,6 @@ struct ClaudeDriver: AgentDriver {
     let asset = "AgentClaude"
     let chatProvider = "claudeAgent"
     let brandColor: UInt32 = 0xd97757
-    let sidebarMotion = SidebarMotion.bloom
     /// Claude Code's own asterisk in full bloom.
     let restingGlyph = "✻"
     var markGlyphFont: Font { .system(size: 14, weight: .ultraLight) }
@@ -244,7 +241,6 @@ struct CodexDriver: AgentDriver {
     let asset = "AgentCodex"
     let chatProvider = "codex"
     let brandColor: UInt32 = 0x707af0
-    let sidebarMotion = SidebarMotion.puff
     let restingGlyph = "⠿"
     var markGlyphFont: Font { .system(size: 16) }
     let installationGuide = URL(string: "https://github.com/openai/codex")!

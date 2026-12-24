@@ -2,7 +2,8 @@ import Foundation
 
 extension AppViewModel: RootCoordinating, ProjectCoordinating, NewSessionCoordinating {
     func rootState() -> RootState {
-        RootState(selection: selection, sidebarSelection: sidebarSelection, entries: sidebarEntries, sessionOrder: sidebarSessions, pinnedIDs: sidebarPinnedIDs, projects: projects, sessions: sessions,
+        RootState(selection: selection, sidebarSelection: sidebarSelection, entries: sidebarEntries, sessionOrder: sidebarSessions, list: sidebarOrder.list,
+                  listProjects: SidebarEntry.displayOrder(projects, dragged: sidebarOrder.projects), projects: projects, sessions: sessions,
                   projectModels: projectModels, dashboard: dashboard, logs: logs, settings: settings, error: coordinator.routingError ?? error,
                   canCreateProject: canPerform(.newProject),
                   canCreateSession: canPerform(.newSession), canRefresh: canPerform(.refresh),

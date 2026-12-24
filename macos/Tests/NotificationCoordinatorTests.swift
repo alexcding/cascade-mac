@@ -17,7 +17,6 @@ import Testing
     func activateRootDestination() { activations += 1 }
     func performRootCommand(_ command: ShellCommand) {}
     func reconnect() async {}
-    func togglePin(_ id: String) {}
     func openTerminal() {}
 }
 

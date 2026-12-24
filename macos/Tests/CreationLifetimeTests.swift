@@ -61,7 +61,7 @@ private actor LifetimeSessionService: SessionCreating {
             return try await creation.value()
         }
         return WorkspaceSession(id: "created", projectId: project.id, workspace: project.workspace,
-            worktree: "/tmp/fixture/worktree", title: draft.title, branch: draft.branch, url: draft.url, createdAt: nil, pinned: false)
+            worktree: "/tmp/fixture/worktree", title: draft.title, branch: draft.branch, url: draft.url, createdAt: nil)
     }
 }
 
@@ -202,7 +202,7 @@ func creationLifetimeInputChangeDuringResolutionCannotCreateWorktree(failing: Bo
     // Start is opened on a link while the first session is still being made.
     model.prepare(text: "https://github.com/fixture/repo/pull/43", agent: nil)
     await gate.finish(.success(WorkspaceSession(id: "one", projectId: lifetimeProject.id, workspace: lifetimeProject.workspace,
-        worktree: "/tmp/one", title: "", branch: "first-branch", url: "", createdAt: nil, pinned: false)))
+        worktree: "/tmp/one", title: "", branch: "first-branch", url: "", createdAt: nil)))
     await creating.value
     #expect(created == 1)
     #expect(model.text == "https://github.com/fixture/repo/pull/43")

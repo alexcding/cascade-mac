@@ -107,11 +107,6 @@ public actor APIClient {
         return value
     }
 
-    func setPinned(_ pinned: Bool, for sessionID: String) async throws {
-        struct Payload: Encodable, Sendable { let pinned: Bool }
-        try await send(Routes.taskPin(sessionID), method: "PATCH", body: Payload(pinned: pinned))
-    }
-
     func acknowledgeReview(repo: String, number: Int) async throws {
         struct Payload: Encodable, Sendable { let repo: String; let number: Int }
         try await send(Routes.PRS_VIEWED, method: "POST", body: Payload(repo: repo, number: number))
@@ -169,6 +164,11 @@ public actor APIClient {
     /// in context: the sidebar's Search by content (`search.rs`).
     func searchContent(_ query: String, sessions: [ContentSearchSession], chats: [String]) async throws -> ContentSearchResult {
         try await request(Routes.SEARCH, method: "POST", body: ContentSearchRequest(q: query, sessions: sessions, chats: chats), timeout: 20)
+    }
+
+    /// What was last said in each session and chat, for their rows in the sidebar (`latest.rs`).
+    func latest(sessions: [ContentSearchSession], chats: [String]) async throws -> LatestResult {
+        try await request(Routes.LATEST, method: "POST", body: LatestRequest(sessions: sessions, chats: chats), timeout: 20)
     }
 
     /// A JSON body posted as it is, answered with the body and status as they came: for a route

@@ -9,26 +9,25 @@ private var gregorian: Calendar {
     return calendar
 }
 private func ago(days: Int) -> Date { now.addingTimeInterval(-Double(days) * 86_400) }
-private func item(_ id: String, _ title: String, project: String = "Cascade", days: Int?, pinned: Bool = false,
+private func item(_ id: String, _ title: String, project: String = "Cascade", days: Int?,
                   kind: ThreadSearchItem.Kind = .session, branch: String = "") -> ThreadSearchItem {
     ThreadSearchItem(destination: kind == .chat ? .chat(id) : .session(id), kind: kind, title: title, project: project,
-                     branch: branch, date: days.map(ago(days:)), pinned: pinned)
+                     branch: branch, date: days.map(ago(days:)))
 }
 
-// With nothing typed, the pinned first, then by when each last changed, as Raycast Agents' Search
+// With nothing typed, by when each last changed, as Raycast Agents' Search
 // Threads groups them; newest first in each group.
-@MainActor @Test func searchListsThePinnedThenByDate() {
+@MainActor @Test func searchListsByDate() {
     let model = ThreadSearchViewModel(items: [
         item("old", "Old work", days: 400),
         item("today", "Fix login", days: 0),
-        item("pin", "Pinned one", days: 30, pinned: true),
         item("yesterday", "Release notes", days: 1, kind: .chat),
         item("week", "Toolbar", days: 3),
         item("undated", "Undated", days: nil),
     ], now: { now }, calendar: gregorian)
-    #expect(model.sections.map(\.id) == ["pinned", "today", "yesterday", "week", "older"])
+    #expect(model.sections.map(\.id) == ["today", "yesterday", "week", "older"])
     #expect(model.sections.last?.items.map(\.title) == ["Old work", "Undated"])
-    #expect(model.highlighted == .session("pin"), "the first row is ready for Return")
+    #expect(model.highlighted == .session("today"), "the first row is ready for Return")
 }
 
 // Typed, one list of what matches every word, in the title, the project or the branch, the title
