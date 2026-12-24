@@ -9,8 +9,10 @@ import Foundation
 @MainActor struct NativeCreationFlowFactory: CreationFlowFactory {
     var chooseFolder: () async -> String? = NativeFolderPicker.choose
     var chooseFile: (String) async -> String? = NativeFolderPicker.chooseFile(in:)
+    var chooseLocation: (String) async -> String? = NativeFolderPicker.chooseLocation(in:)
 
     func projectEditor(project: Project?, service: any ProjectService) -> ProjectEditorViewModel {
-        ProjectEditorViewModel(project: project, service: service, chooseFolder: chooseFolder, chooseFile: chooseFile)
+        ProjectEditorViewModel(project: project, service: service, chooseFolder: chooseFolder, chooseFile: chooseFile,
+                               chooseLocation: chooseLocation)
     }
 }

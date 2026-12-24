@@ -634,6 +634,39 @@ async fn a_folder_without_git_becomes_a_repository_only_when_asked() {
     assert!(PathBuf::from(made["path"].as_str().unwrap()).join("todo.md").exists());
 }
 
+/// A new project can have its folder made: a git repository with a first commit, ready for a session.
+/// One that is there already, or whose parent is not, is refused, and nothing is made.
+#[tokio::test]
+async fn a_new_projects_folder_is_made_a_repository() {
+    let (app, _data) = app().await;
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().canonicalize().unwrap();
+    let make = |path: PathBuf| json!({"name":"Fresh","workspace":path.to_str().unwrap(),"createFolder":true});
+
+    let dir = root.join("fresh");
+    let (status, project) = post(&app, "/api/projects", make(dir.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{project}");
+    assert_eq!(project["workspace"], dir.to_str().unwrap());
+    git(&dir, &["rev-parse", "--verify", "HEAD"]);
+    let (status, made) = post(&app, "/api/worktree", json!({"path":dir.to_str().unwrap(),"branch":"first","create":true})).await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+
+    let taken = root.join("taken");
+    fs::create_dir(&taken).unwrap();
+    fs::write(taken.join("a.txt"), "a").unwrap();
+    let (status, refused) = post(&app, "/api/projects", make(taken.clone())).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    assert!(!taken.join(".git").exists(), "a folder that was there is left as it was");
+
+    let (status, refused) = post(&app, "/api/projects", make(root.join("nowhere/fresh"))).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    assert!(!root.join("nowhere").exists());
+    let (status, _) = post(&app, "/api/projects", json!({"name":"Fresh","workspace":"fresh","createFolder":true})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, projects) = get(&app, "/api/projects").await;
+    assert_eq!(projects.as_array().unwrap().len(), 1, "no project is left without its folder");
+}
+
 /// A repository with no commit yet has nothing to make a worktree from, and may be one still being
 /// set up: it is not taken for a project folder until it has its first commit.
 #[tokio::test]

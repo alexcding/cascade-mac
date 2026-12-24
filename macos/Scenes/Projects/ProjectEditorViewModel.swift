@@ -20,9 +20,11 @@ import Observation
     private var gitAnswer: (workspace: String, git: Bool?)?
     /// The chosen folder is no git repository: a new project, or one moved to another folder, needs
     /// `draft.initGit` to be saved. A project left in its folder is not asked again.
-    var needsGit: Bool { movesFolder && gitAnswer?.workspace == draft.workspace && gitAnswer?.git == false }
+    var needsGit: Bool { !draft.createFolder && movesFolder && gitAnswer?.workspace == draft.workspace && gitAnswer?.git == false }
     /// Whether saving sets the project's folder: a new project's, or a folder changed.
     private var movesFolder: Bool { id == nil || draft.workspace != baseline.workspace }
+    /// The folder a new project's own is made in, when it is to be made (`draft.createFolder`).
+    var location = ""
     private(set) var retired = false
     private var completedCreation = false
     private var suggestedName = ""
@@ -31,17 +33,60 @@ import Observation
     private var service: (any ProjectService)?
     private let chooseFolder: () async -> String?
     private let chooseFile: (String) async -> String?
+    private let chooseLocation: (String) async -> String?
 
     init(project: Project?, service: any ProjectService, chooseFolder: @escaping () async -> String?,
-         chooseFile: @escaping (String) async -> String? = { _ in nil }) {
+         chooseFile: @escaping (String) async -> String? = { _ in nil },
+         chooseLocation: @escaping (String) async -> String? = { _ in nil }) {
         id = project?.id; draft = ProjectDraft(project); baseline = ProjectDraft(project)
         self.service = service; self.chooseFolder = chooseFolder; self.chooseFile = chooseFile
+        self.chooseLocation = chooseLocation
     }
     var dirty: Bool { draft != baseline }
     private var active: Bool { !retired && !completedCreation }
     var canSave: Bool {
-        active && service != nil && !busy && draft.validationError == nil && (id == nil || dirty)
+        active && service != nil && !busy && outgoing.map { $0.validationError == nil } == true && (id == nil || dirty)
             && (!needsGit || draft.initGit)
+    }
+    /// Whether a new project's folder is made, rather than one already there chosen.
+    var createsFolder: Bool {
+        get { draft.createFolder }
+        set {
+            guard active, id == nil, !busy, newValue != draft.createFolder else { return }
+            draft.createFolder = newValue; error = nil
+        }
+    }
+    /// The folder that will be made: in `location`, named after the project. nil until there is a
+    /// name and a place for it.
+    var newFolder: String? {
+        let parent = (location.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
+        let name = Self.folderName(for: draft.name)
+        guard parent.hasPrefix("/"), !name.isEmpty else { return nil }
+        return (parent as NSString).appendingPathComponent(name)
+    }
+    /// A project's name as a folder's: its spaces, slashes and colons are hyphens, and it starts with
+    /// neither a dot, which hides a folder, nor a hyphen, which a command reads as an option.
+    static func folderName(for name: String) -> String {
+        let parts = name.components(separatedBy: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "/:")))
+        return String(parts.filter { !$0.isEmpty }.joined(separator: "-").drop { ".-".contains($0) })
+    }
+    /// Where a new project's folder is offered: beside the newest project's, else in Developer or home.
+    static func location(beside workspaces: [String]) -> String {
+        let home = NSHomeDirectory()
+        let parents = workspaces.reversed().filter { !$0.isEmpty }.map { ($0 as NSString).deletingLastPathComponent }
+        return (parents + [(home as NSString).appendingPathComponent("Developer")]).first {
+            var folder: ObjCBool = false
+            return FileManager.default.fileExists(atPath: $0, isDirectory: &folder) && folder.boolValue
+        } ?? home
+    }
+    /// What is saved: the draft, or, for a folder to be made, the draft with that folder and none of
+    /// what was read from one chosen before. nil while the folder to be made has no name or place.
+    private var outgoing: ProjectDraft? {
+        guard draft.createFolder else { return draft }
+        guard let newFolder else { return nil }
+        var draft = draft
+        draft.workspace = newFolder; draft.repo = ""; draft.initGit = false
+        return draft
     }
     var canDelete: Bool { active && id != nil && service != nil && !busy }
     func makeDeletionRequest() -> DeletionRequest? {
@@ -90,6 +135,15 @@ import Observation
         if let path = await chooseFolder(), active, !Task.isCancelled, self.generation == generation {
             draft.workspace = path; saved = false
         }
+    }
+    /// The new folder's Choose…: where it is made.
+    func pickLocation() async {
+        guard active, !Task.isCancelled, !busy else { return }
+        let generation = generation
+        busy = true
+        defer { busy = false }
+        if let path = await chooseLocation((location as NSString).expandingTildeInPath), active, !Task.isCancelled,
+           self.generation == generation { location = path }
     }
     /// The setup script's Choose…: a file inside the project, kept as a path relative to it. The
     /// script runs with the NEW worktree as its folder, so the path names that worktree's copy —
@@ -182,10 +236,11 @@ import Observation
     }
     func save() async {
         guard active, !Task.isCancelled, !busy, let service else { return }
-        if let message = draft.validationError { error = message; return }
+        guard outgoing != nil else { return }
+        if let message = outgoing?.validationError { error = message; return }
         // A folder not yet detected is detected first: one without git waits for the box. A project
         // moved to another folder only asks about git: the repository it names is the person's.
-        if movesFolder, !draft.workspace.isEmpty, gitAnswer?.workspace != draft.workspace {
+        if !draft.createFolder, movesFolder, !draft.workspace.isEmpty, gitAnswer?.workspace != draft.workspace {
             let before = generation
             await detectRepository(git: id != nil)
             // A detection that failed keeps its error on screen rather than saving blind.
@@ -193,11 +248,12 @@ import Observation
         }
         // The box was ticked for the folder detected; a folder never detected has not been agreed to.
         if gitAnswer?.workspace != draft.workspace { draft.initGit = false }
+        guard let outgoing else { return }
         let generation = generation
         busy = true; error = nil; saved = false
         defer { busy = false }
         do {
-            let project = try await service.save(draft, id: id)
+            let project = try await service.save(outgoing, id: id)
             guard active, self.generation == generation else { return }
             draft = ProjectDraft(project); baseline = draft; saved = true
             completedCreation = id == nil

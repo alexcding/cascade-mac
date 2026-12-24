@@ -726,7 +726,7 @@ public final class AppViewModel {
     /// The New Project sheet, and what follows its save.
     private func presentNewProject(didSave: @escaping (Project) -> Void) {
         guard canPerform(.newProject), let api else { return }
-        coordinator.presentNewProject(service: backendFactory.projects(api: api), didSave: didSave)
+        coordinator.presentNewProject(service: backendFactory.projects(api: api), workspaces: projects.map(\.workspace), didSave: didSave)
     }
 
     /// A project's name on Projects: the project's page, on its Settings.

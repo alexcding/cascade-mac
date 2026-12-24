@@ -263,11 +263,13 @@ import Observation
         logsCoordinator?.model.cancelActions()
     }
 
-    func presentNewProject(service: any ProjectService, didSave: @escaping (Project) -> Void) {
+    /// `workspaces`: the projects' own folders, newest last; a new project's folder is offered beside them.
+    func presentNewProject(service: any ProjectService, workspaces: [String] = [], didSave: @escaping (Project) -> Void) {
         guard canPresent else { return }
         cancelPageActions()
         let id = UUID()
         let model = factory.projectEditor(project: nil, service: service)
+        model.location = ProjectEditorViewModel.location(beside: workspaces)
         model.onAction = { [weak self] action in
             guard case .saved(let project) = action, self?.complete(id) == true else { return }
             didSave(project)

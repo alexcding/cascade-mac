@@ -221,6 +221,48 @@ private actor GitlessFixture: ProjectService {
     #expect(typed.needsGit && !typed.draft.initGit && !typed.canSave)
 }
 
+/// New Folder makes a folder named after the project where the person says, always with git, and
+/// takes nothing from a folder chosen before it.
+@MainActor @Test func aNewProjectsFolderIsMadeNamedAfterIt() async {
+    let service = GitlessFixture()
+    let editor = ProjectEditorViewModel(project: nil, service: service, chooseFolder: { "/tmp/notes" },
+                                        chooseLocation: { $0 == "/tmp/work" ? "/tmp/else" : nil })
+    await editor.chooseWorkspace()
+    #expect(editor.needsGit && !editor.canSave)
+    editor.draft.name = ""
+    editor.createsFolder = true
+    #expect(editor.newFolder == nil && !editor.needsGit && !editor.canSave, "a folder needs a name")
+    editor.draft.name = "My App"
+    #expect(!editor.canSave, "and a place")
+    editor.location = "/tmp/work"
+    #expect(editor.newFolder == "/tmp/work/My-App" && editor.canSave)
+    await editor.pickLocation()
+    #expect(editor.location == "/tmp/else")
+    await editor.pickLocation()
+    #expect(editor.location == "/tmp/else", "a pick cancelled changes nothing")
+    await editor.save()
+    let saved = await service.saved
+    #expect(saved.map(\.workspace) == ["/tmp/else/My-App"] && saved.map(\.createFolder) == [true] && saved.map(\.repo) == [""])
+
+    // Back on Existing Folder, the one chosen is as it was, and is still asked about.
+    let back = ProjectEditorViewModel(project: nil, service: service, chooseFolder: { "/tmp/notes" })
+    await back.chooseWorkspace()
+    back.createsFolder = true; back.createsFolder = false
+    #expect(back.draft.workspace == "/tmp/notes" && back.needsGit && !back.canSave)
+}
+
+@MainActor @Test func aFolderIsNamedSafelyAfterItsProjectAndOfferedBesideTheNewestOne() throws {
+    #expect(ProjectEditorViewModel.folderName(for: "  My  new/app: two ") == "My-new-app-two")
+    #expect(ProjectEditorViewModel.folderName(for: "..-hidden") == "hidden")
+    #expect(ProjectEditorViewModel.folderName(for: " / ").isEmpty && ProjectEditorViewModel.folderName(for: "..").isEmpty)
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("cascade-location-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let here = root.appendingPathComponent("app").path
+    #expect(ProjectEditorViewModel.location(beside: ["/tmp/old/app", here, "/gone/away/app", ""]) == root.path)
+    #expect(ProjectEditorViewModel.location(beside: []).hasPrefix(NSHomeDirectory()))
+}
+
 /// A project moved in Settings to a folder without git waits for the box as a new one does, and
 /// its repository is left as the person set it. Saving anything else asks nothing.
 @MainActor @Test func aProjectMovedToAFolderWithoutGitSavesOnlyOnceGitIsToBeSetUp() async {
