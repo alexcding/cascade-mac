@@ -13,7 +13,9 @@ struct CocoaSidebar: NSViewRepresentable {
     /// How Tasks lists them, what its menu may leave out, and a choice made there.
     var list = SidebarListOptions()
     var listProjects: [Project] = []
-    var onList: (SidebarListOptions) -> Void = { _ in }
+    /// The same of each paired Mac's section, by the Mac's id, which a choice made there comes with.
+    var remoteLists: [String: SidebarRemoteList] = [:]
+    var onList: (SidebarListOptions, String?) -> Void = { _, _ in }
     /// The sessions whose menu offers Fork, and Continue in each other agent.
     var forkableIDs: Set<String> = []
     /// The second line of each session's and chat's row, by `SidebarEntry.previewKey`.
@@ -25,8 +27,8 @@ struct CocoaSidebar: NSViewRepresentable {
     let onSelect: (SidebarDestination) -> Void
     /// A heading clicked: its section shown or hidden, by the heading's id.
     var onToggleSection: (String) -> Void = { _ in }
-    /// The Tasks heading's hover New Project.
-    var onNewProject: () -> Void = {}
+    /// The Tasks heading's hover New Project, or a paired Mac's, with the Mac's id.
+    var onNewProject: (String?) -> Void = { _ in }
     /// The Chats folder's hover New Chat.
     var onNewChat: () -> Void = {}
     /// A project row's hover New Task, at the trailing edge.
@@ -616,12 +618,14 @@ struct CocoaSidebar: NSViewRepresentable {
             return cell
         }
 
-        private func showListMenu(under button: NSView) {
-            listMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: button.isFlipped ? button.bounds.maxY + 4 : -4), in: button)
+        private func showListMenu(on peer: String?, under button: NSView) {
+            listMenu(on: peer).popUp(positioning: nil, at: NSPoint(x: 0, y: button.isFlipped ? button.bounds.maxY + 4 : -4), in: button)
         }
-        func listMenu() -> NSMenu {
-            SidebarListMenu(parent.list) { [weak self] in self?.parent.onList($0) }
-                .menu(projects: parent.listProjects.map { ($0.id, $0.name) })
+        /// Tasks' menu, or a paired Mac's section's.
+        func listMenu(on peer: String?) -> NSMenu {
+            let remote = peer.map { parent.remoteLists[$0] ?? .init() }
+            return SidebarListMenu(remote?.options ?? parent.list) { [weak self] in self?.parent.onList($0, peer) }
+                .menu(projects: remote?.projects.map { ($0.id, $0.name) } ?? parent.listProjects.map { ($0.id, $0.name) })
         }
 
         /// Reconfigures the row's cell.
@@ -636,9 +640,9 @@ struct CocoaSidebar: NSViewRepresentable {
             cell.onProjectSettings = { [weak self] id in self?.parent.onSelect(.project(id)) }
             cell.onToggleExpanded = { [weak self, weak node] in if let node { self?.reselected(node) } }
             cell.onToggleDisclosure = { [weak self, id = node.entry.id] in self?.parent.onToggleSection(id) }
-            cell.onNewProject = { [weak self] in self?.parent.onNewProject() }
+            cell.onNewProject = { [weak self, peer = node.entry.remotePeer] in self?.parent.onNewProject(peer) }
             cell.onNewChat = { [weak self] in self?.parent.onNewChat() }
-            cell.onListMenu = { [weak self] button in self?.showListMenu(under: button) }
+            cell.onListMenu = { [weak self, peer = node.entry.remotePeer] button in self?.showListMenu(on: peer, under: button) }
             cell.nested = outline.parent(forItem: node) != nil
             cell.configure(node.entry, shortcut: node.entry.sessionID.flatMap { shownShortcuts[$0] }, keepsDot: !holdingCommand,
                            preview: node.entry.previewKey.flatMap { parent.previews[$0] })
@@ -1104,7 +1108,8 @@ enum SidebarMetrics {
     static let headingMiddle: CGFloat = 11   // its middle over its row's bottom edge
     /// The toolbar's New Task button's centre from the sidebar's trailing edge, where the Tasks heading's New Project stands.
     static let composeCenterInset: CGFloat = 25
-    static let nameSize: CGFloat = 14        // a menu row's or a folder's name
+    static let nameSize: CGFloat = 14        // a menu row's name
+    static let folderSize: CGFloat = 13      // a folder's name
     static let threadSize: CGFloat = 13      // a session's or a chat's name
     nonisolated(unsafe) static let headingFont = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize + 1, weight: .medium)
     nonisolated(unsafe) static let lineFont = between(lineSize)
@@ -1118,7 +1123,7 @@ enum SidebarMetrics {
     static let symbolSize: CGFloat = 17      // a row symbol's point size: a glyph a little under what the list drew at 14
     static let glyphSide: CGFloat = 14       // a row glyph covers this square's area
     static let glyphMaxWidth: CGFloat = 15   // and is no wider than this, so a flat glyph does not stretch past the others
-    static let folderScale: CGFloat = 1.1    // a folder's icon to a menu row's
+    static let folderScale: CGFloat = 1      // a folder's icon to a menu row's
     static let leading: CGFloat = 2          // cell edge to the icon slot
     static let gap: CGFloat = 6              // title to accessory
     static let iconGap: CGFloat = 3          // icon slot to title: the glyph sits inside its slot, so less reads as close
@@ -1334,11 +1339,11 @@ final class SidebarRowIcon: NSImageView {
     var onToggleExpanded: () -> Void = {}
     /// Opens or closes a heading's section, as a click on it does.
     var onToggleDisclosure: () -> Void = {}
-    /// The Tasks heading's New Project.
+    /// The Tasks heading's New Project, or a paired Mac's.
     var onNewProject: () -> Void = {}
     /// The Chats folder's New Chat.
     var onNewChat: () -> Void = {}
-    /// The Tasks heading's menu button, for its menu to hang under.
+    /// The same heading's menu button, for its menu to hang under.
     var onListMenu: (NSView) -> Void = { _ in }
     var hovered = false { didSet { if oldValue != hovered { applyState() } } }
     /// Under the pointer, whether or not the row is `hoverable`: what shows a heading's buttons and chevron.
@@ -1351,6 +1356,8 @@ final class SidebarRowIcon: NSImageView {
     /// The row's leading icon. Not the cell's `imageView`: the source list restyles that one, at its own
     /// point size and in its own grey whatever its tint, so the icon would match neither the cell's size nor its title.
     let icon = SidebarRowIcon()
+    /// A row's own number (`SidebarEntry.badge`), at its trailing edge: how many Pull Requests lists.
+    private let count = NSTextField(labelWithString: "")
     private let dot = SidebarStatusDot()
     /// The session's key: in its dot's place while ⌘ is held, in its time's while voice control listens.
     private let shortcut = NSTextField(labelWithString: "")
@@ -1362,8 +1369,6 @@ final class SidebarRowIcon: NSImageView {
     private let line = NSTextField(labelWithString: "")
     private let age = NSTextField(labelWithString: "")
     private var preview: SidebarPreview?
-    /// A closed folder's count of the sessions it holds, in its New Task's slot.
-    private let count = NSTextField(labelWithString: "")
     /// Whether the folder is open, as `setExpanded` was last told; nil for a row with nothing to open.
     private var expanded: Bool?
     /// The folder the chevron was last turned for, and how.
@@ -1486,7 +1491,8 @@ final class SidebarRowIcon: NSImageView {
         textField = nil
         title.font = switch entry.role {
         case .label: SidebarMetrics.headingFont
-        case .nav, .project: .systemFont(ofSize: SidebarMetrics.nameSize)
+        case .nav: .systemFont(ofSize: SidebarMetrics.nameSize)
+        case .project: .systemFont(ofSize: SidebarMetrics.folderSize)
         case .session, .chat: .systemFont(ofSize: SidebarMetrics.threadSize)
         }
         setAccessibilityLabel(entry.subtitle.isEmpty ? entry.title : "\(entry.title), \(entry.subtitle)")
@@ -1586,11 +1592,11 @@ final class SidebarRowIcon: NSImageView {
         case .session, .chat:
             accessory.isHidden = true
             dot.isHidden = !showsDot || keyReplacesDot
-        // Tasks offers its menu and New Project under the pointer, at its trailing edge; the menu's button stays,
-        // in the accent colour, while its filters may leave some out.
+        // Tasks, and a paired Mac's section, offers its menu and New Project under the pointer, at its trailing edge. The menu's button
+        // is in the accent colour while its filters may leave some out.
         case .label:
             accessory.isHidden = !pointed || !entry.offersAdd; dot.isHidden = true
-            settings.isHidden = !entry.filtering && accessory.isHidden
+            settings.isHidden = accessory.isHidden
             // Any heading that opens and closes has its chevron under the pointer.
             chevron.isHidden = !pointed || entry.disclosure == nil
         default: accessory.isHidden = true; dot.isHidden = true
@@ -1598,11 +1604,9 @@ final class SidebarRowIcon: NSImageView {
         if !folder && !entry.isHeading { settings.isHidden = true }
         // The time is a row of two lines' only, and gives way to a key that leaves the dot its place.
         age.isHidden = !entry.twoLines || !shortcut.isHidden && !keyReplacesDot
-        // A closed folder says how many sessions it holds, and gives way to its buttons under the pointer.
-        count.isHidden = expanded != false || !accessory.isHidden
-        count.stringValue = "\(entry.children.count)"
-        if entry.badge > 0 { count.isHidden = false; count.stringValue = "\(entry.badge)" }
-        // VoiceOver hears the count whenever the folder is closed, under the pointer or not.
+        count.isHidden = entry.badge == 0
+        count.stringValue = "\(entry.badge)"
+        // Only VoiceOver is told how many sessions a closed folder holds: to the eye its icon says it is closed.
         if case .project = entry.role {
             setAccessibilityLabel(expanded != false ? entry.title : entry.id == SidebarEntry.chatsID ? "\(entry.title), \(entry.children.count)"
                                   : String(localized: "\(entry.title), \(entry.children.count) sessions"))
@@ -1611,13 +1615,13 @@ final class SidebarRowIcon: NSImageView {
     }
 
     @objc private func accessoryPressed() {
-        if entry.id == SidebarEntry.projectsID { onNewProject(); return }
+        if entry.offersAdd { onNewProject(); return }
         if entry.id == SidebarEntry.chatsID { onNewChat(); return }
         if let id = entry.projectID { onNewTask(id) }
     }
 
     @objc private func settingsPressed() {
-        if entry.id == SidebarEntry.projectsID { onListMenu(settings); return }
+        if entry.offersAdd { onListMenu(settings); return }
         if let id = entry.projectID { onProjectSettings(id) }
     }
 
@@ -1667,7 +1671,8 @@ final class SidebarRowIcon: NSImageView {
                 self?.onNewTask(id); return true
             })
         }
-        if entry.id == SidebarEntry.projectsID {
+        if entry.offersAdd {
+            actions.append(.init(name: String(localized: "New Project")) { [weak self] in self?.onNewProject(); return true })
             actions.append(.init(name: String(localized: "Sort and Filter")) { [weak self] in
                 guard let self else { return false }
                 onListMenu(self); return true
@@ -1728,7 +1733,7 @@ final class SidebarRowIcon: NSImageView {
         icon.frame = centered(left, slot)
         let accessorySlot: CGFloat = 18
         // A folder's New Task has the slot a session's dot has, ending at the cell's own edge, so the dots stand in
-        // line under it. A row's own number stands in line with the closed folders' counts.
+        // line under it.
         let slotX = (project || entry.badge > 0 ? bounds.width : right) - accessorySlot
         accessory.frame = centered(slotX, accessorySlot)
         // A folder's gear stands before its New Task, a little apart, so neither is clicked for the other.
@@ -1747,7 +1752,7 @@ final class SidebarRowIcon: NSImageView {
         }
         var titleWidth = max(0, titleRight - titleX)
         if !count.isHidden {
-            // At the end of New Task's slot, on the name's baseline; a long name ends a gap before it.
+            // At the row's trailing edge, on the name's baseline; a long name ends a gap before it.
             count.sizeToFit()
             let font = title.font ?? .systemFont(ofSize: NSFont.systemFontSize)
             let size = count.frame.size

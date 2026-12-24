@@ -1,5 +1,5 @@
 //! What a paired Mac asks this Mac to do with its sessions, from its sidebar's menu: rename one
-//! (done here), or start, remove, fork or create one, which this Mac's app does as its own menu
+//! (done here), or start, remove, fork or create one, or a project, which this Mac's app does as its own menu
 //! does (`Event::RemoteCommand`). The app's answer is told as `session-command-done`, which the
 //! Mac that asked hears on its stream: a create or a remove can take longer than a request waits.
 
@@ -10,8 +10,13 @@ use serde_json::{json, Value};
 use crate::{error::ApiError, AppState};
 
 /// What this Mac's app does when a paired Mac asks: start a stopped session's agent (off screen),
-/// say what removing one would lose (`removal`), remove it, fork it, create one in a project.
-pub(crate) const APP_OPS: &[&str] = &["start", "removal", "remove", "fork", "create"];
+/// say what removing one would lose (`removal`), remove it, fork it, create one in a project, and
+/// make a project (`PROJECT_OPS`).
+pub(crate) const APP_OPS: &[&str] = &["start", "removal", "remove", "fork", "create", "folders", "detect", "create-project"];
+
+/// Of those, the ones about no session or project here yet: New Project on this Mac, which lists its
+/// folders, reads what one holds and makes the project.
+const PROJECT_OPS: &[&str] = &["folders", "detect", "create-project"];
 const NAME: usize = 200;
 /// Longer than a paired Mac waits for an answer (`RemotePeersStore.perform`).
 const FORGET: std::time::Duration = std::time::Duration::from_secs(240);
@@ -33,7 +38,9 @@ pub async fn run(state: &AppState, client: &str, command: Command) -> Response {
     if command.op != "rename" && !APP_OPS.contains(&command.op.as_str()) {
         return ApiError::status(StatusCode::FORBIDDEN, "Not something a paired Mac may ask").into_response();
     }
-    let known = if command.op == "create" {
+    let known = if PROJECT_OPS.contains(&command.op.as_str()) {
+        Ok(true)
+    } else if command.op == "create" {
         let Some(project) = &command.project else { return ApiError::bad_request("A project to create the session in").into_response() };
         state.db.project(project).await.map(|found| found.is_some())
     } else {

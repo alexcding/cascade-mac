@@ -6,6 +6,15 @@ import Foundation
     func projectEditor(project: Project?, service: any ProjectService) -> ProjectEditorViewModel
 }
 
+extension CreationFlowFactory {
+    /// New Project on a paired Mac: its folders are chosen in a browser of our own.
+    func remoteProjectEditor(service: RemoteProjectService) -> ProjectEditorViewModel {
+        let folders = RemoteFolderPicker(service: service)
+        return ProjectEditorViewModel(project: nil, service: service, chooseFolder: { await folders.choose(from: "") },
+                                      chooseLocation: { await folders.choose(from: $0) }, remote: folders)
+    }
+}
+
 @MainActor struct NativeCreationFlowFactory: CreationFlowFactory {
     var chooseFolder: () async -> String? = NativeFolderPicker.choose
     var chooseFile: (String) async -> String? = NativeFolderPicker.chooseFile(in:)

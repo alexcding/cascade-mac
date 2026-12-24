@@ -45,6 +45,26 @@ extension AppViewModel {
         select(.remoteSession(peer: peer, session: session))
     }
 
+    /// New Project on a paired Mac: this Mac's sheet, its folders and the project that Mac's own.
+    func newRemoteProject(on peer: String) {
+        guard remotePeers.service != nil, let mac = remotePeers.peer(peer), mac.reach == .online else { return }
+        let store = remotePeers
+        let service = RemoteProjectService(macName: mac.name, perform: { command in
+            // Setting git up in a folder commits all its files, which can take as long as it does here.
+            try await store.perform(peer: peer, command, wait: .seconds(command.op == "create-project" ? 180 : 30))
+        })
+        coordinator.presentNewRemoteProject(service: service) { [weak self] project in
+            store.made(RemoteProject(id: project.id, name: project.name, icon: project.icon), on: peer)
+            self?.listRemoteProject(project.id, on: peer)
+        }
+    }
+
+    func remoteLists() -> [String: SidebarRemoteList] {
+        Dictionary(uniqueKeysWithValues: Set(remotePeers.peers.map(\.id)).map {
+            ($0, SidebarRemoteList(options: sidebarOrder.list(on: $0), projects: remotePeers.projects[$0] ?? []))
+        })
+    }
+
     /// Asks a paired Mac to start a session's terminal and agent there, off its screen.
     func startRemoteSession(peer: String, session: String) async throws {
         _ = try await remotePeers.perform(peer: peer, RemoteCommand(op: "start", task: session), wait: .seconds(40))
@@ -61,10 +81,11 @@ extension AppViewModel {
                                         didRemove: { _ in }, finished: {})
     }
 
-    /// What this Mac keeps of paired Macs' sessions and folders, Chat or Terminal, goes
+    /// What this Mac keeps of paired Macs' sessions and folders, Chat or Terminal and the projects listed, goes
     /// with them: a Mac forgotten takes all of its, a list read takes those of what it no longer has.
     private func pruneRemoteChoices() {
         let paired = Set(remotePeers.peers.map(\.id))
+        pruneRemoteLists(paired: paired)
         func listed(_ key: String) -> Bool {
             if let (peer, id) = Self.remoteRow(key, kind: "remote-session") {
                 guard paired.contains(peer) else { return false }
@@ -91,8 +112,9 @@ extension AppViewModel {
     /// arrive in order; a change made meanwhile is told when it is done. One that fails is told
     /// again with the next change.
     func reportSessionStates() {
-        guard reportingStates == nil, let service = remotePeers.service, reportedStates != sidebarStates else { return }
-        let states = sidebarStates
+        guard reportingStates == nil, let service = remotePeers.service else { return }
+        let states = toldStates()
+        guard reportedStates != states else { return }
         reportedStates = states
         reportingStates = Task { [weak self] in
             let told = (try? await service.setSessionStatus(states)) != nil
@@ -102,6 +124,26 @@ extension AppViewModel {
             if !told, reportedStates == states { reportedStates = nil; return }
             reportSessionStates()
         }
+    }
+
+    /// The states with what each agent asks or last said, for the row's second line there, and when.
+    private func toldStates() -> [String: RemoteSessionStatus] {
+        var states = sidebarStates
+        for id in states.keys {
+            let turns = terminals["task:\(id)"]?.agentTurns, said = latestSaid["session:\(id)"]
+            let text: String?, at: Date?
+            if states[id]?.needsInput == true {
+                (text, at) = (turns?.asked, turns?.heardAt)
+            } else if states[id]?.busy == true {
+                let now = said.flatMap { $0.isSaid(since: turns?.turnStarted) ? $0 : nil }
+                (text, at) = (now?.text, now?.at ?? turns?.turnStarted)
+            } else {
+                (text, at) = (said?.text, [turns?.heardAt, said?.at].compactMap { $0 }.max())
+            }
+            states[id]?.said = String((text ?? "").prefix(200))
+            states[id]?.active = at?.timeIntervalSince1970.rounded(.down)
+        }
+        return states
     }
 
     /// This Mac is on Bonjour for as long as other Macs may connect: a Mac paired with it finds it
@@ -122,7 +164,7 @@ extension AppViewModel {
     func remoteSections() -> [SidebarRemoteSection] {
         remotePeers.peers.map { peer in
             SidebarRemoteSection(peer: peer, sessions: remotePeers.sessions[peer.id] ?? [],
-                                 projects: remotePeers.projects[peer.id] ?? [],
+                                 projects: remotePeers.projects[peer.id] ?? [], made: remotePeers.made[peer.id] ?? [],
                                  states: remotePeers.states[peer.id],
                                  chats: remotePeers.visibleChats(peer.id))
         }

@@ -85,10 +85,18 @@ struct SidebarRemoteSection: Equatable {
     let peer: RemotePeer
     var sessions: [WorkspaceSession] = []
     var projects: [RemoteProject] = []
+    /// Those just made from here (`RemotePeersStore.made`).
+    var made: Set<String> = []
     /// Its sessions' agent states by id; nil from a Mac that does not report them, whose sessions
     /// are drawn live, as opening one is how to find out.
     var states: [String: RemoteSessionStatus]? = nil
     var chats: [ChatThreadShell] = []
+}
+
+/// What a paired Mac's heading's menu starts from: how its section is listed, and the projects it can leave out.
+struct SidebarRemoteList: Equatable {
+    var options = SidebarListOptions()
+    var projects: [RemoteProject] = []
 }
 
 struct SidebarEntry: Equatable {
@@ -97,8 +105,11 @@ struct SidebarEntry: Equatable {
     }
     /// A row with a destination. Headings don't react to the pointer.
     var hoverable: Bool { destination != nil || folds }
-    /// A heading with New Project under the pointer: Tasks.
-    var offersAdd: Bool { id == Self.projectsID }
+    /// A heading with New Project and the list's menu under the pointer: Tasks, and a paired Mac's.
+    var offersAdd: Bool { id == Self.projectsID || remotePeer != nil }
+    /// The paired Mac whose section this heads.
+    var remotePeer: String? { id.hasPrefix(Self.remotePrefix) ? String(id.dropFirst(Self.remotePrefix.count)) : nil }
+    static let remotePrefix = "label:remote:"
     /// A folder, a project's or the chats', which a click opens and closes.
     var folds: Bool { role == .project }
     /// A folder with a button that starts something in it: a paired Mac's has none here.
@@ -133,7 +144,7 @@ struct SidebarEntry: Equatable {
     var badge = 0
     /// A session's or chat's row of two lines: its name, and what it is at (`SidebarPreview`).
     var twoLines = false
-    /// The Tasks heading while its list leaves some out (`SidebarListOptions.filters`).
+    /// Tasks' or a paired Mac's heading while its list leaves some out (`SidebarListOptions.filters`).
     var filtering = false
 
     /// Every destination this entry can take the selection to: a row is its own destination.
@@ -157,7 +168,8 @@ struct SidebarEntry: Equatable {
     /// some. `activity` is when each session and chat was last active, by `previewKey`; `kept`, the row
     /// selected, is listed whatever the filters say.
     ///
-    /// Each paired Mac follows in a section of its own, headed by its name, of the same rows (`remoteRows`).
+    /// Each paired Mac follows in a section of its own, headed by its name, of the same rows (`remoteRows`),
+    /// listed as Tasks is but for which of its projects are (`order.list(on:)`).
     /// Only while the Mac is there: offline, still connecting or no longer paired, it has nothing to
     /// open, and lists nothing; Settings → Remote says which.
     static func make(projects: [Project], sessions: [WorkspaceSession],
@@ -167,24 +179,7 @@ struct SidebarEntry: Equatable {
                      now: Date = Date()) -> [Self] {
         let list = order.list
         let projects = displayOrder(projects, dragged: order.projects)
-        let since = list.days.map { now.addingTimeInterval(-Double($0) * 86_400) }
-        /// A row with what it is sorted and filtered by.
-        struct Row { let entry: SidebarEntry, project: String, cli: String?, rank: Int, active: Date, created: Date }
-        func sorted(_ rows: [Row]) -> [Self] {
-            func before(_ a: Row, _ b: Row) -> Bool? {
-                switch list.sort {
-                case .manual: nil
-                case .created: a.created == b.created ? nil : a.created > b.created
-                case .activity: a.active == b.active ? nil : a.active > b.active
-                case .priority: a.rank != b.rank ? a.rank < b.rank : a.active == b.active ? nil : a.active > b.active
-                }
-            }
-            return rows.enumerated().sorted { before($0.element, $1.element) ?? ($0.offset < $1.offset) }.map(\.element.entry)
-        }
-        func listed(_ row: Row) -> Bool {
-            if let kept, row.entry.destination == kept { return true }
-            return list.allows(row.project) && (list.cli == nil || row.cli == list.cli) && since.map { row.active >= $0 } ?? true
-        }
+        let since = list.since(now)
         func moments(_ entry: Self, created: String?, updated: String? = nil, working: Bool) -> (active: Date, created: Date) {
             let created = created.flatMap(backendTimestamp) ?? .distantPast
             let last = entry.previewKey.flatMap { activity[$0] } ?? updated.flatMap(backendTimestamp) ?? created
@@ -202,7 +197,7 @@ struct SidebarEntry: Equatable {
             // Date.now would differ at each build: one at work is as recent as any, and equal to the others.
             let when = moments(entry, created: session.createdAt, working: state.busy)
             return Row(entry: entry, project: session.projectId, cli: state.cli ?? session.cli,
-                       rank: state.needsInput ? 0 : state.done ? 1 : state.busy ? 2 : 3, active: when.active, created: when.created)
+                       rank: state.needsInput ? 0 : state.busy ? 1 : 2, active: when.active, created: when.created)
         }
         func row(_ chat: ChatThreadShell) -> Row {
             // Not a project's: a row is its title alone.
@@ -210,7 +205,7 @@ struct SidebarEntry: Equatable {
                              role: .chat(.init(chat))).withTip(chat.cwd)
             entry.twoLines = list.twoLines
             let when = moments(entry, created: chat.createdAt, updated: chat.updatedAt, working: chat.working)
-            return Row(entry: entry, project: chatsID, cli: chat.cli, rank: chat.needsInput ? 0 : chat.working ? 2 : 3,
+            return Row(entry: entry, project: chatsID, cli: chat.cli, rank: chat.needsInput ? 0 : chat.working ? 1 : 2,
                        active: when.active, created: when.created)
         }
         let open = { (id: String) in !order.hiddenSections.contains(id) }
@@ -220,7 +215,6 @@ struct SidebarEntry: Equatable {
             return heading
         }
         let every = displayOrder(sessions, dragged: order.sessions).map { row($0) }
-        let rows = Dictionary(grouping: every.filter(listed), by: \.project)
         let projectIDs = Set(projects.map(\.id))
         var result: [Self] = [
             .init(id: "overview", title: String(localized: "Dashboard"), symbol: "dashboard", destination: .overview),
@@ -228,55 +222,104 @@ struct SidebarEntry: Equatable {
                   destination: .pullRequests, badge: pullRequests),
             .init(id: "automation", title: String(localized: "Automation"), symbol: "automation", destination: .automation)
         ]
-        var shown = projects
         // Always there: with filters that leave nothing, its menu is the way back.
         var heading = label(projectsID, String(localized: "Tasks"))
         heading.filtering = list.filters
         result.append(heading)
         if open(projectsID) {
-            var loose: [Row] = []
-            if list.groupsProjects {
-                if list.projectsByActivity {
-                    let last = Dictionary(every.map { ($0.project, $0.active) }, uniquingKeysWith: max)
-                    shown = shown.enumerated().sorted {
-                        let a = last[$0.element.id] ?? .distantPast, b = last[$1.element.id] ?? .distantPast
-                        return a != b ? a > b : $0.offset < $1.offset
-                    }.map(\.element)
-                }
-                result += shown.filter { project in
-                    if rows[project.id] != nil || kept == .project(project.id) { return true }
-                    // A folder with nothing in it says nothing of what an agent or a time is asked for.
-                    return list.allows(project.id) && !list.hidesEmptyProjects && list.cli == nil && list.days == nil
-                }.map { project in
-                    folder("project:\(project.id)", project.name, symbol: project.symbol, detail: project.workspace,
-                           destination: .project(project.id), sorted(rows[project.id] ?? []))
-                }
-            } else {
-                // Without its folder, a session says its project after its name.
-                let names = Dictionary(shown.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
-                loose = every.filter { names[$0.project] != nil && listed($0) }.map { row in
-                    var entry = row.entry
-                    entry.subtitle = names[row.project] ?? ""
-                    return Row(entry: entry, project: row.project, cli: row.cli, rank: row.rank, active: row.active, created: row.created)
-                }
+            let folders = projects.map { project in
+                Folder(id: project.id, name: project.name, row: folder("project:\(project.id)", project.name, symbol: project.symbol, detail: project.workspace,
+                                                                       destination: .project(project.id), []))
             }
-            let talks = chats.map { row($0) }.filter(listed)
-            if !list.groupsChats { loose += talks }
-            result += sorted(loose)
-            if list.groupsChats, !talks.isEmpty { result.append(chatsFolder(chatsID, sorted(talks))) }
+            result += listing(folders, sessions: every, chats: chats.map { row($0) }, chatsID: chatsID, by: list, since: since, kept: kept)
         }
         // Sessions whose project was deleted stay, under a heading of their own: listed bare after the
         // projects they read as the last project's.
-        let orphans = every.filter { !projectIDs.contains($0.project) && listed($0) }
+        let orphans = every.filter { !projectIDs.contains($0.project) && $0.listed(by: list, since: since, kept: kept) }
         if !orphans.isEmpty {
             result.append(label("label:sessions", String(localized: "Sessions")))
-            if open("label:sessions") { result += sorted(orphans) }
+            if open("label:sessions") { result += sorted(orphans, by: list.sort) }
         }
         for section in remote where section.peer.reach == .online {
-            let heading = label("label:remote:\(section.peer.id)", section.peer.name)
+            let list = order.list(on: section.peer.id)
+            var heading = label(remotePrefix + section.peer.id, section.peer.name)
+            heading.filtering = list.filters
             result.append(heading)
-            if open(heading.id) { result += remoteRows(section) }
+            if open(heading.id) { result += remoteRows(section, list: list, kept: kept, now: now) }
         }
+        return result
+    }
+
+    /// A session's or chat's row, with what it is sorted and filtered by.
+    private struct Row {
+        var entry: SidebarEntry
+        let project: String, cli: String?
+        /// Waiting on the person, running, then the rest: a finished one is as an idle one, so seeing it never moves it.
+        let rank: Int
+        let active: Date, created: Date
+        /// Whether when it was last active is known. An older paired Mac does not say, and no number of days
+        /// leaves out what may have been active in them.
+        var dated = true
+
+        func listed(by list: SidebarListOptions, since: Date?, kept: SidebarDestination?) -> Bool {
+            if let kept, entry.destination == kept { return true }
+            return list.allows(project) && (list.cli == nil || cli == list.cli) && (!dated || since.map { active >= $0 } ?? true)
+        }
+    }
+    /// A project as its section lists it: its folder's row, with nothing in it yet.
+    private struct Folder { let id: String, name: String, row: SidebarEntry }
+
+    private static func sorted(_ rows: [Row], by sort: SidebarListOptions.Sort) -> [Self] {
+        func before(_ a: Row, _ b: Row) -> Bool? {
+            switch sort {
+            case .manual: nil
+            case .created: a.created == b.created ? nil : a.created > b.created
+            case .activity: a.active == b.active ? nil : a.active > b.active
+            case .priority: a.rank != b.rank ? a.rank < b.rank : a.active == b.active ? nil : a.active > b.active
+            }
+        }
+        return rows.enumerated().sorted { before($0.element, $1.element) ?? ($0.offset < $1.offset) }.map(\.element.entry)
+    }
+
+    /// What a heading has under it, this Mac's Tasks or a paired Mac's, as `list` says: the projects' folders, then
+    /// what is listed without one, then the chats' folder. `strays`: sessions of no project in `folders` are listed too.
+    private static func listing(_ folders: [Folder], sessions: [Row], chats: [Row], chatsID: String, by list: SidebarListOptions,
+                                since: Date?, kept: SidebarDestination?, strays: Bool = false, made: Set<String> = []) -> [Self] {
+        func listed(_ row: Row) -> Bool { row.listed(by: list, since: since, kept: kept) }
+        let names = Dictionary(folders.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        var result: [Self] = [], folders = folders
+        var loose = strays ? sessions.filter { names[$0.project] == nil && listed($0) } : []
+        if list.groupsProjects {
+            if list.projectsByActivity {
+                let last = Dictionary(sessions.map { ($0.project, $0.active) }, uniquingKeysWith: max)
+                folders = folders.enumerated().sorted {
+                    let a = last[$0.element.id] ?? .distantPast, b = last[$1.element.id] ?? .distantPast
+                    return a != b ? a > b : $0.offset < $1.offset
+                }.map(\.element)
+            }
+            let rows = Dictionary(grouping: sessions.filter(listed), by: \.project)
+            for folder in folders {
+                let shown = kept != nil && folder.row.destination == kept
+                    || made.contains(folder.id) && !sessions.contains { $0.project == folder.id }
+                // A folder with nothing in it says nothing of what an agent or a time is asked for.
+                guard rows[folder.id] != nil || shown
+                        || list.allows(folder.id) && !list.hidesEmptyProjects && list.cli == nil && list.days == nil else { continue }
+                var entry = folder.row
+                entry.children = sorted(rows[folder.id] ?? [], by: list.sort)
+                result.append(entry)
+            }
+        } else {
+            // Without its folder, a session says its project after its name.
+            loose = sessions.filter { (strays || names[$0.project] != nil) && listed($0) }.map { row in
+                var row = row
+                row.entry.subtitle = names[row.project] ?? ""
+                return row
+            }
+        }
+        let talks = chats.filter(listed)
+        if !list.groupsChats { loose += talks }
+        result += sorted(loose, by: list.sort)
+        if list.groupsChats, !talks.isEmpty { result.append(chatsFolder(chatsID, sorted(talks, by: list.sort))) }
         return result
     }
 
@@ -289,36 +332,40 @@ struct SidebarEntry: Equatable {
         folder(id, String(localized: "Chats"), symbol: "chat", chats)
     }
 
-    /// A paired Mac's rows, as this Mac's are: a folder for each project with a session there, sessions of no
-    /// project it listed, then its chats in theirs. No row names a path of this Mac's, so none offers Finder;
-    /// a session opens its terminal there, and a chat opens read-only.
-    static func remoteRows(_ section: SidebarRemoteSection) -> [Self] {
+    /// A paired Mac's rows, as this Mac's are: a folder for each project there, sessions of no project it
+    /// listed, then its chats in theirs, listed as `list` says. No row names a path of this Mac's, so none
+    /// offers Finder; a session opens its terminal there, and a chat opens read-only.
+    static func remoteRows(_ section: SidebarRemoteSection, list: SidebarListOptions = .init(),
+                           kept: SidebarDestination? = nil, now: Date = Date()) -> [Self] {
         let peer = section.peer
-        func row(_ session: WorkspaceSession) -> Self {
-            let state = section.states.map { states in
-                let state = states[session.id] ?? RemoteSessionStatus()
-                return SidebarSessionStatus(live: state.live, busy: state.busy, needsInput: state.needsInput,
-                                            cli: state.cli ?? session.cli)
-            } ?? SidebarSessionStatus(live: true, cli: session.cli)
-            return Self(id: "remote-session:\(peer.id):\(session.id)", title: session.label, symbol: "",
-                        destination: .remoteSession(peer: peer.id, session: session.id), role: .session(state))
+        func row(_ session: WorkspaceSession) -> Row {
+            let told = section.states.map { $0[session.id] ?? RemoteSessionStatus() }
+            let state = told.map { SidebarSessionStatus(live: $0.live, busy: $0.busy, needsInput: $0.needsInput, cli: $0.cli ?? session.cli) }
+                ?? SidebarSessionStatus(live: true, cli: session.cli)
+            var entry = Self(id: "remote-session:\(peer.id):\(session.id)", title: session.label, symbol: "",
+                             destination: .remoteSession(peer: peer.id, session: session.id), role: .session(state))
                 .withTip(String(localized: "Runs on \(peer.name): \(session.worktree)"))
+            // A Mac that does not say what its agents are at has nothing for a second line.
+            entry.twoLines = list.twoLines && told?.said != nil
+            let created = session.createdAt.flatMap(backendTimestamp) ?? .distantPast, last = told?.lastActive
+            return Row(entry: entry, project: session.projectId, cli: state.cli, rank: state.needsInput ? 0 : state.busy ? 1 : 2,
+                       active: state.busy ? now : max(last ?? created, created), created: created, dated: state.busy || last != nil || told?.said != nil)
         }
-        let sessions = Dictionary(grouping: section.sessions, by: \.projectId)
-        var result = section.projects.compactMap { project in
-            sessions[project.id].map {
-                folder("remote-project:\(peer.id):\(project.id)", project.name, symbol: Project.symbol(for: project.icon), $0.map(row))
-            }
-        }
-        let listed = Set(section.projects.map(\.id))
-        result += section.sessions.filter { !listed.contains($0.projectId) }.map(row)
-        let chats = section.chats.map { chat in
-            Self(id: "remote-chat:\(peer.id):\(chat.id)", title: chat.label, symbol: "chat",
-                 destination: .remoteChat(peer: peer.id, thread: chat.id), role: .chat(.init(chat)))
+        func row(_ chat: ChatThreadShell) -> Row {
+            let entry = Self(id: "remote-chat:\(peer.id):\(chat.id)", title: chat.label, symbol: "chat",
+                             destination: .remoteChat(peer: peer.id, thread: chat.id), role: .chat(.init(chat)))
                 .withTip(String(localized: "On \(peer.name), read only"))
+            let created = chat.createdAt.flatMap(backendTimestamp) ?? .distantPast
+            let last = chat.updatedAt.flatMap(backendTimestamp) ?? created
+            return Row(entry: entry, project: chatsID, cli: chat.cli, rank: chat.needsInput ? 0 : chat.working ? 1 : 2,
+                       active: chat.working ? now : max(last, created), created: created)
         }
-        if !chats.isEmpty { result.append(chatsFolder("remote-chats:\(peer.id)", chats)) }
-        return result
+        let folders = section.projects.map { project in
+            Folder(id: project.id, name: project.name,
+                   row: folder("remote-project:\(peer.id):\(project.id)", project.name, symbol: Project.symbol(for: project.icon), []))
+        }
+        return listing(folders, sessions: section.sessions.map { row($0) }, chats: section.chats.map { row($0) },
+                       chatsID: "remote-chats:\(peer.id)", by: list, since: list.since(now), kept: kept, strays: true, made: section.made)
     }
 
     /// The Chats folder's id.

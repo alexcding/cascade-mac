@@ -170,6 +170,12 @@ pairs or is revoked, `remote-peers` when this Mac pairs with or forgets one.
   chats open read-only (`.remoteChat(peer:thread:)`), on the chat screen's page, through a
   `ChatServiceBackend` on `POST /api/remote/peers/{id}/chat/rpc`; only a web link the page names
   is followed, never a file.
+- Commands (`remote/commands.rs`, `AppViewModel.performRemoteCommand`): a paired Mac may rename, start, remove,
+  fork and create sessions here, and make a project: `folders` lists one of this Mac's folders, `detect` reads
+  what one holds, and `create-project` makes it from the fields New Project asks for
+  (`RemoteProjectService.fields`), never a command it would run (a worktree
+  setup script, a custom IDE's). A project made, changed or deleted here is told
+  as a `sync` with no scope, which the stream carries so the other Mac's section follows.
 - Settings → Remote (`RemoteSettingsViewModel`): allow other Macs, show a pairing code (with this
   Mac's address for Pair by address), the Macs that can see this
   one with Remove, the Macs this one shows with Forget, and nearby Macs not paired with Pair….

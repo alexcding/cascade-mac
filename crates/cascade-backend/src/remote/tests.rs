@@ -513,7 +513,8 @@ async fn a_paired_mac_hears_the_hosts_allowed_events() {
     let mut events = other.events.subscribe();
 
     host.publish(Event::Config);
-    host.publish(Event::Tasks);
+    host.publish(Event::Sync { scope: Some("prs"), project_id: Some("p".into()) });
+    host.publish(Event::Sync { scope: None, project_id: Some("p".into()) });
     let relayed = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let event = events.recv().await.unwrap();
@@ -524,8 +525,8 @@ async fn a_paired_mac_hears_the_hosts_allowed_events() {
     })
     .await
     .unwrap();
-    // `config` is not on the host's list, so the first event relayed is `tasks`.
-    assert_eq!(relayed, json!({ "type": "remote", "peer": id, "relayed": { "type": "tasks" } }));
+    // Neither `config` nor a snapshot's sync is on the host's list: the first event relayed is the project's edit.
+    assert_eq!(relayed, json!({ "type": "remote", "peer": id, "relayed": { "type": "sync", "projectId": "p" } }));
 }
 
 #[tokio::test]
@@ -596,6 +597,58 @@ async fn a_peer_reads_a_sessions_transcript_named_by_the_session_alone() {
 }
 
 #[tokio::test]
+async fn a_command_whose_answer_is_lost_is_not_asked_again_at_another_address() {
+    let (host_dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (host, status, other, id) = paired(host_dir.path(), client_dir.path()).await;
+    reaches(&other, &id, Reach::Online).await;
+
+    // An address that passes the handshake and the request on, and loses the answer.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let lossy = listener.local_addr().unwrap().to_string();
+    let (lost, mut losing) = tokio::sync::watch::channel(false);
+    let direct = address(&status);
+    let upstream = direct.clone();
+    tokio::spawn(async move {
+        let (near, _) = listener.accept().await.unwrap();
+        let (mut near_read, mut near_write) = near.into_split();
+        let (mut far_read, mut far_write) = TcpStream::connect(upstream).await.unwrap().into_split();
+        let (mut asked, mut answered) = ([0u8; 4096], [0u8; 4096]);
+        let mut sent = 0;
+        loop {
+            tokio::select! {
+                read = near_read.read(&mut asked) => {
+                    let Ok(read @ 1..) = read else { return };
+                    sent += 1;
+                    far_write.write_all(&asked[..read]).await.unwrap();
+                }
+                read = far_read.read(&mut answered) => {
+                    let Ok(read @ 1..) = read else { return };
+                    // The client's second piece ends the handshake: what comes after it is the answer.
+                    if sent < 2 { near_write.write_all(&answered[..read]).await.unwrap(); }
+                }
+                _ = losing.changed() => return,
+            }
+        }
+    });
+    store::set_addresses(&other.db, &id, &[lossy, direct]).await.unwrap();
+
+    let mut events = host.events.subscribe();
+    let body = json!({ "op": "folders", "args": {} });
+    let asking = links::forward(&other, &id, Method::POST, "/api/session-command", Some(&body));
+    let losing_it = async {
+        while events.recv().await.unwrap()["type"] != "remote-command" {}
+        lost.send(true).unwrap();
+    };
+    let (answer, ()) = tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(asking, losing_it) }).await.unwrap();
+    assert!(answer.unwrap_err().is::<client::Unanswered>());
+    while let Ok(event) = events.try_recv() {
+        assert_ne!(event["type"], "remote-command", "asked once");
+    }
+    // A read is asked again at the next address.
+    assert_eq!(links::forward(&other, &id, Method::GET, "/api/tasks", None).await.unwrap().unwrap().0, 200);
+}
+
+#[tokio::test]
 async fn a_peer_renames_a_session_here_and_asks_the_app_for_the_rest() {
     use axum::{body::Body, http::Request};
     use tower::ServiceExt;
@@ -635,6 +688,11 @@ async fn a_peer_renames_a_session_here_and_asks_the_app_for_the_rest() {
     let done = events.recv().await.unwrap();
     assert_eq!((done["type"].as_str(), done["key"].as_str(), done["ok"].as_bool()), (Some("session-command-done"), Some(key.as_str()), Some(true)));
     assert!(done["client"].as_str().is_some_and(|client| !client.is_empty()), "kept for the asking Mac's stream alone: {done}");
+    // A project there is asked for by no session or project: the app is told, with what it is given.
+    let (code, accepted) = post(router.clone(), command.clone(), json!({ "op": "folders", "args": { "path": "/w" } })).await;
+    assert_eq!(code, 202);
+    let asked = events.recv().await.unwrap();
+    assert_eq!((asked["op"].as_str(), asked["key"].as_str(), asked["args"]["path"].as_str()), (Some("folders"), accepted["key"].as_str(), Some("/w")));
     // An answer to nothing asked, or answered twice, is told to nobody.
     assert_eq!(post(crate::build_app(host.clone()), "/api/remote/command-result".into(), json!({ "key": key, "ok": true })).await.0, 200);
     assert!(events.try_recv().is_err());

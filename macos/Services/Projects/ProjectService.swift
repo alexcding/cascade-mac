@@ -54,7 +54,7 @@ protocol ProjectService: Sendable {
     func detect(_ path: String) async throws -> DetectedWorkspace
 }
 
-struct DetectedWorkspace: Decodable, Equatable, Sendable {
+struct DetectedWorkspace: Codable, Equatable, Sendable {
     let repo: String
     let ide: String
     /// Whether the folder is a git repository; nil when the backend did not say.

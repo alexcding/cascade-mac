@@ -15,7 +15,7 @@ struct RemoteSettingsView: View {
         Group {
             Section {
                 SettingsRow(title: String(localized: "Allow other Macs to connect"),
-                            caption: String(localized: "Macs you pair with can see this Mac's sessions and read its chats. They cannot type into them.")) {
+                            caption: String(localized: "Macs you pair with can read this Mac's chats, work in its sessions, browse its folders and create projects.")) {
                     Toggle("Allow other Macs to connect", isOn: Binding(get: { model.enabled }, set: { value in Task { await model.setEnabled(value) } }))
                         .labelsHidden().toggleStyle(.switch).disabled(model.saving || model.status == nil)
                         .accessibilityIdentifier("settings-remote-enabled")

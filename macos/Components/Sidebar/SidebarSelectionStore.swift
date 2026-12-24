@@ -35,6 +35,31 @@ struct SidebarOrder: Equatable {
     var hiddenSections: Set<String> = []
     /// How Tasks lists them: grouped, sorted, filtered, in one line or two.
     var list = SidebarListOptions()
+    /// The projects listed of each paired Mac, by its id, as `list.only` is for this one; none for all of them.
+    var remoteOnly: [String: Set<String>] = [:]
+
+    /// How a paired Mac's section is listed, or Tasks for nil: the same but for the projects picked.
+    func list(on peer: String?) -> SidebarListOptions {
+        guard let peer else { return list }
+        return list.with { $0.only = remoteOnly[peer] }
+    }
+    mutating func setList(_ next: SidebarListOptions, on peer: String?) {
+        guard let peer else { list = next; return }
+        remoteOnly[peer] = next.only
+        list = next.with { $0.only = list.only }
+    }
+    /// Whether anything may be missing from the sidebar, which the row shown never is.
+    var leavesOut: Bool { list.leavesOut || !remoteOnly.isEmpty }
+    /// Without the picks of Macs no longer paired, and of projects a Mac no longer has; `projects` are those
+    /// read of each Mac, nil for one not read yet.
+    func pruned(paired: Set<String>, projects: (String) -> Set<String>?) -> Self {
+        var next = self
+        for (peer, only) in remoteOnly {
+            let known = paired.contains(peer) ? projects(peer).map { only.intersection($0.union([SidebarEntry.chatsID])) } ?? only : []
+            next.remoteOnly[peer] = known.isEmpty ? nil : known
+        }
+        return next
+    }
 
     /// Without a deleted project, so its place is not kept for good.
     func removing(project id: String) -> Self {
@@ -64,12 +89,14 @@ struct SidebarOrder: Equatable {
         .init(projects: preferences.stringArray(forKey: "sidebar.projectOrder") ?? [],
               sessions: preferences.stringArray(forKey: "sidebar.sessionOrder") ?? [],
               hiddenSections: Set(preferences.stringArray(forKey: "sidebar.hiddenSections") ?? []),
-              list: preferences.data(forKey: "sidebar.list").flatMap { try? JSONDecoder().decode(SidebarListOptions.self, from: $0) } ?? .init())
+              list: preferences.data(forKey: "sidebar.list").flatMap { try? JSONDecoder().decode(SidebarListOptions.self, from: $0) } ?? .init(),
+              remoteOnly: (preferences.dictionary(forKey: "sidebar.remoteOnly") as? [String: [String]] ?? [:]).mapValues(Set.init))
     }
     func save(_ order: SidebarOrder) {
         preferences.set(order.projects, forKey: "sidebar.projectOrder")
         preferences.set(order.sessions, forKey: "sidebar.sessionOrder")
         preferences.set(order.hiddenSections.sorted(), forKey: "sidebar.hiddenSections")
         if let list = try? JSONEncoder().encode(order.list) { preferences.set(list, forKey: "sidebar.list") }
+        preferences.set(order.remoteOnly.mapValues { $0.sorted() }, forKey: "sidebar.remoteOnly")
     }
 }

@@ -29,12 +29,12 @@ struct SidebarView: View {
                 .opacity(scrolled ? 1 : 0)
                 .animation(.easeOut(duration: 0.15), value: scrolled)
             CocoaSidebar(entries: Array(entries.dropFirst(top.count)), selection: viewModel.sidebarSelection,
-                         list: viewModel.list, listProjects: viewModel.listProjects, onList: viewModel.setList,
+                         list: viewModel.list, listProjects: viewModel.listProjects, remoteLists: viewModel.remoteLists, onList: viewModel.setList(_:on:),
                          forkableIDs: viewModel.forkableIDs, previews: viewModel.previews,
                          sessionShortcuts: viewModel.sessionShortcuts,
                          keepsSessionShortcuts: viewModel.voice?.listens ?? false,
                          onSelect: viewModel.select,
-                         onToggleSection: viewModel.toggleSection, onNewProject: viewModel.newProject, onNewChat: viewModel.newChat,
+                         onToggleSection: viewModel.toggleSection, onNewProject: viewModel.newProject(on:), onNewChat: viewModel.newChat,
                          onNewTask: viewModel.newTask(in:),
                          onNewRemoteTask: viewModel.newRemoteTask,
                          onMoveProject: viewModel.moveProject, onMoveSession: viewModel.moveSession,

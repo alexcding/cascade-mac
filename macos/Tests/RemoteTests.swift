@@ -192,8 +192,8 @@ private func event(_ json: String) throws -> ServerEvent {
                              projects: [RemoteProject(id: "p", name: "cascade-mac"), RemoteProject(id: "empty", name: "Nothing open")])
     ])
     let section = Array(entries.drop { $0.id != "label:remote:ab" })
-    // A project with no session there is not listed; a session of no listed project follows the folders.
-    #expect(section.map(\.id) == ["label:remote:ab", "remote-project:ab:p", "remote-session:ab:s3"])
+    // A project with no session there is listed as this Mac's is; a session of no listed project follows the folders.
+    #expect(section.map(\.id) == ["label:remote:ab", "remote-project:ab:p", "remote-project:ab:empty", "remote-session:ab:s3"])
     let folder = section[1]
     #expect(folder.title == "cascade-mac" && folder.role == .project && folder.destination == nil)
     #expect(folder.children.map(\.destination) == [.remoteSession(peer: "ab", session: "s1"), .remoteSession(peer: "ab", session: "s2")])
@@ -263,8 +263,135 @@ private func event(_ json: String) throws -> ServerEvent {
         peer: peer, sessions: [session("s1", title: "Build"), session("s2", title: "Test"), other],
         projects: [RemoteProject(id: "p", name: "cascade-mac"), RemoteProject(id: "q", name: "docs"), RemoteProject(id: "r", name: "empty")])
     let rows = Array(SidebarEntry.make(projects: [], sessions: [], remote: [section]).drop { $0.id != "label:remote:ab" }.dropFirst())
-    #expect(rows.map(\.id) == ["remote-project:ab:p", "remote-project:ab:q"], "a project with no session there is left out")
-    #expect(rows.map { $0.children.map(\.id) } == [["remote-session:ab:s1", "remote-session:ab:s2"], ["remote-session:ab:s3"]])
+    #expect(rows.map(\.id) == ["remote-project:ab:p", "remote-project:ab:q", "remote-project:ab:r"])
+    #expect(rows.map { $0.children.map(\.id) } == [["remote-session:ab:s1", "remote-session:ab:s2"], ["remote-session:ab:s3"], []])
+}
+
+/// A paired Mac's section goes by the menu Tasks does, with its own projects picked.
+@MainActor @Test func aPairedMacsSectionIsListedAsTasksIs() throws {
+    let now = Date(timeIntervalSince1970: 1_768_000_000)
+    var section = SidebarRemoteSection(
+        peer: RemotePeer(id: "ab", name: "Mac mini", reach: .online), sessions: [session("s1", title: "Build"), session("s2", title: "Test")],
+        projects: [RemoteProject(id: "p", name: "cascade-mac"), RemoteProject(id: "r", name: "empty")],
+        states: ["s1": RemoteSessionStatus(live: true, cli: "claude", said: "Done", active: now.timeIntervalSince1970 - 5 * 86_400),
+                 "s2": RemoteSessionStatus(live: true, needsInput: true, cli: "codex", said: "", active: now.timeIntervalSince1970 - 60)])
+    func rows(_ change: (inout SidebarListOptions) -> Void) -> [SidebarEntry] {
+        SidebarEntry.remoteRows(section, list: SidebarListOptions().with(change), now: now)
+    }
+    func ids(_ change: (inout SidebarListOptions) -> Void) -> [String] { rows(change).flatMap(\.descendants).map(\.id) }
+    let p = "remote-project:ab:p", s1 = "remote-session:ab:s1", s2 = "remote-session:ab:s2"
+    #expect(ids { $0.sort = .priority; $0.hidesEmptyProjects = true } == [p, s2, s1])
+    #expect(ids { $0.cli = "claude" } == [p, s1])
+    #expect(ids { $0.days = 1 } == [p, s2])
+    #expect(ids { $0.only = ["r"] } == ["remote-project:ab:r"])
+    // One just made there is listed until it has a session, whatever is left out.
+    section.made = ["r"]
+    #expect(ids { $0.hidesEmptyProjects = true; $0.days = 1 } == [p, s2, "remote-project:ab:r"])
+    section.made = []
+    let loose = rows { $0.groupsProjects = false }
+    #expect(loose.map(\.id) == [s1, s2] && loose.first?.subtitle == "cascade-mac")
+    #expect(rows { $0.twoLines = true }.flatMap(\.children).allSatisfy { $0.twoLines && $0.previewKey == $0.id })
+    #expect(section.states?["s1"]?.preview?.text == "Done" && section.states?["s2"]?.preview?.asks == true)
+    // An older Mac tells no more than the state: one line, and no number of days leaves its sessions out.
+    section.states = ["s1": RemoteSessionStatus(live: true), "s2": RemoteSessionStatus(live: true)]
+    #expect(ids { $0.days = 1; $0.twoLines = true } == [p, s1, s2])
+    #expect(rows { $0.twoLines = true }.flatMap(\.children).allSatisfy { !$0.twoLines })
+
+    // Its heading says so, and offers New Project and the menu.
+    var order = SidebarOrder()
+    order.remoteOnly = ["ab": ["p"]]
+    let heading = try #require(SidebarEntry.make(projects: [], sessions: [], order: order, remote: [section]).first { $0.remotePeer == "ab" })
+    #expect(heading.offersAdd && heading.filtering)
+}
+
+/// New Project on a paired Mac: where it goes, its folders and the project are that Mac's.
+@MainActor @Test func aProjectIsMadeOnAPairedMac() async throws {
+    final class Asked: @unchecked Sendable { var commands: [RemoteCommand] = [] }
+    let asked = Asked()
+    let service = RemoteProjectService(macName: "Mac mini") { command in
+        asked.commands.append(command)
+        switch command.op {
+        case "folders":
+            let path = command.args["path"]?.string ?? "/Users/other/Developer"
+            return try .from(RemoteFolders(path: path, parent: "/Users/other", home: "/Users/other", folders: ["site"]))
+        case "create-project":
+            return ["id": "new", "name": command.args["name"] ?? .null, "repo": "", "workspace": command.args["workspace"] ?? .null]
+        default: throw BackendError.operation(RemoteProjectService.refused)
+        }
+    }
+    let model = NativeCreationFlowFactory(chooseFolder: { nil }).remoteProjectEditor(service: service)
+    var saved: Project?
+    model.onAction = { if case .saved(let project) = $0 { saved = project } }
+    await model.prepareRemote()
+    #expect(model.location == "/Users/other/Developer")
+    model.location = "~/Code"
+    model.createsFolder = true
+    model.draft.name = "My Site"
+    #expect(model.newFolder == "/Users/other/Code/My-Site", "that Mac's home, not this one's")
+
+    // Choose… opens that Mac's folders.
+    let picking = Task { await model.pickLocation() }
+    try await waitUntil { model.remote?.browser != nil }
+    let browser = try #require(model.remote?.browser)
+    await browser.start()
+    browser.selected = "site"
+    #expect(browser.chosen == "/Users/other/Code/site")
+    model.remote?.finish(browser.chosen)
+    await picking.value
+    #expect(model.location == "/Users/other/Code/site" && model.remote?.browser == nil)
+
+    await model.save()
+    let sent = try #require(asked.commands.last)
+    #expect(sent.op == "create-project" && sent.args["createFolder"] == true && sent.args["workspace"] == "/Users/other/Code/site/My-Site")
+    #expect(sent.args["worktreeSetup"] == nil, "no script that Mac would run")
+    #expect(!model.ideChoices.contains { $0.id == "custom" } && sent.args["ideCmd"] == nil)
+    #expect(saved?.id == "new")
+
+    // An older Cascade there cannot be asked.
+    await #expect { try await service.detect("/w") } throws: { $0.localizedDescription == "Update Cascade on Mac mini to create projects there." }
+}
+
+/// What a paired Mac is told of a folder here: the folders in it, by name.
+@Test func aFolderListsTheFoldersInIt() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("cascade-folders-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    for name in ["b10", "b2", ".hidden", "Some.app"] {
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent(name), withIntermediateDirectories: true)
+    }
+    try Data().write(to: folder.appendingPathComponent("file.txt"))
+    let read = try await RemoteFolders.read(folder.path)
+    #expect(read.folders == ["b2", "b10"] && read.parent == (read.path as NSString).deletingLastPathComponent)
+    #expect(try await RemoteFolders.read("/").parent == nil)
+    // A link to a folder opens as one, by its own path.
+    let link = folder.appendingPathComponent("link")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: folder.appendingPathComponent("b2"))
+    try FileManager.default.createDirectory(at: folder.appendingPathComponent("b2/inside"), withIntermediateDirectories: true)
+    #expect(try await RemoteFolders.read(folder.path).folders == ["b2", "b10", "link"])
+    let linked = try await RemoteFolders.read(link.path)
+    #expect(linked.folders == ["inside"] && linked.path.hasSuffix("/link"))
+}
+
+/// A project made on a paired Mac is listed at once, and a read begun before it was made does not take it away.
+@MainActor @Test func aProjectJustMadeOnAPairedMacStaysListed() async throws {
+    let remote = FakeRemote(), old = RemoteProject(id: "p", name: "Old"), new = RemoteProject(id: "new", name: "New")
+    remote.set(peers: [RemotePeer(id: "ab", name: "Mac mini", reach: .online)])
+    remote.set(projects: [old], for: "ab")
+    let store = RemotePeersStore()
+    store.connect(remote)
+    await store.settle()
+    var seen: [[String]] = []
+    store.onRead = { seen.append(store.projects["ab"]?.map(\.id) ?? []) }
+    store.receive(ServerEvent(type: "remote", projectId: nil, id: nil, peer: "ab", relayed: ["type": "tasks"]))
+    store.made(new, on: "ab")
+    #expect(store.projects["ab"] == [old, new] && store.made["ab"] == ["new"])
+    // The read under way ends without it; the one after it, begun since, is the Mac's word.
+    await store.settle()
+    #expect(seen == [["p", "new"], ["p"]])
+    // An edit there is told, and read.
+    remote.set(projects: [old, new], for: "ab")
+    store.receive(ServerEvent(type: "remote", projectId: nil, id: nil, peer: "ab", relayed: ["type": "sync"]))
+    await store.settle()
+    #expect(store.projects["ab"] == [old, new])
 }
 
 @MainActor @Test func aCommandToAPairedMacWaitsForItsAppsAnswerByItsKey() async throws {

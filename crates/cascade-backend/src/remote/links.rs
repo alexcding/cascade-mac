@@ -383,8 +383,13 @@ pub async fn forward(
             }
             // A changed certificate is the failure told, over an address that did not answer.
             Err(error) => {
-                if failure.as_ref().is_none_or(|failure: &anyhow::Error| !failure.is::<client::CertificateChanged>()) {
+                // A command may have been done though its answer was lost: asked again it would be done twice.
+                let asked = path == "/api/session-command" && error.is::<client::Unanswered>();
+                if asked || failure.as_ref().is_none_or(|failure: &anyhow::Error| !failure.is::<client::CertificateChanged>()) {
                     failure = Some(error);
+                }
+                if asked {
+                    break;
                 }
             }
         }

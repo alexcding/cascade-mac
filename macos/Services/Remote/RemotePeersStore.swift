@@ -11,6 +11,8 @@ import Observation
     private(set) var peers: [RemotePeer] = []
     private(set) var sessions: [String: [WorkspaceSession]] = [:]
     private(set) var projects: [String: [RemoteProject]] = [:]
+    /// Those made from here since launch, by Mac: listed while they have no session, whatever is left out.
+    private(set) var made: [String: Set<String>] = [:]
     /// Each Mac's sessions' agent states, by session id; none for a Mac that does not report them
     /// (an older Cascade: its read fails, as one that cannot be reached does, and nothing is kept).
     private(set) var states: [String: [String: RemoteSessionStatus]] = [:]
@@ -20,6 +22,8 @@ import Observation
     /// Reads under way, by peer, and the peers asked for again while theirs was: read once more after.
     @ObservationIgnored private var reading: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var again: Set<String> = []
+    /// Projects made from here that no read begun since has answered for: one under way may not have them.
+    @ObservationIgnored private var madeProjects: [String: [RemoteProject]] = [:]
     @ObservationIgnored private var peersTask: Task<Void, Never>?
     /// Commands handed to a Mac's app, waiting on its answer; and answers heard before their
     /// command's own answer came back, which can happen when the app is quick. A Mac tells every
@@ -36,12 +40,12 @@ import Observation
         self.service = service
         generation = UUID()
         peersTask?.cancel(); peersTask = nil
-        reading.values.forEach { $0.cancel() }; reading = [:]; again = []
+        reading.values.forEach { $0.cancel() }; reading = [:]; again = []; madeProjects = [:]
         readingStates.values.forEach { $0.cancel() }; readingStates = [:]; statesAgain = []
         let waiters = commandWaiters; commandWaiters = [:]; commandsDone = [:]
         for waiter in waiters.values { waiter.resume(throwing: CancellationError()) }
         if service == nil {
-            peers = []; sessions = [:]; projects = [:]; states = [:]; chats = [:]
+            peers = []; sessions = [:]; projects = [:]; made = [:]; states = [:]; chats = [:]
             return
         }
         reload()
@@ -66,6 +70,15 @@ import Observation
             for peer in listed where peer.reach == .online { read(peer.id) }
             onRead()
         }
+    }
+
+    /// A project just made on a Mac: listed at once, and read with the rest.
+    func made(_ project: RemoteProject, on id: String) {
+        guard peer(id) != nil else { return }
+        madeProjects[id, default: []].append(project)
+        made[id, default: []].insert(project.id)
+        if projects[id]?.contains(where: { $0.id == project.id }) != true { projects[id, default: []].append(project) }
+        read(id)
     }
 
     func peer(_ id: String) -> RemotePeer? { peers.first { $0.id == id } }
@@ -98,7 +111,7 @@ import Observation
         case "remote":
             guard let id = event.peer, let relayed = event.relayed, peer(id) != nil else { return true }
             switch relayed["type"]?.string {
-            case "tasks", "reload":
+            case "tasks", "sync", "reload":
                 read(id)
             case "session-status":
                 readStates(id)
@@ -134,7 +147,7 @@ import Observation
         // The states by their own reads, one at a time: answered with the lists, a slow list
         // could set an older answer over a newer one.
         readStates(id)
-        let generation = self.generation
+        let generation = self.generation, asked = Set((madeProjects[id] ?? []).map(\.id))
         reading[id] = Task { [weak self] in
             async let listedSessions = try? service.sessions(peer: id)
             async let listedProjects = try? service.projects(peer: id)
@@ -144,7 +157,11 @@ import Observation
             reading[id] = nil
             if peer(id) != nil {
                 if let newSessions, sessions[id] != newSessions { sessions[id] = newSessions }
-                if let newProjects, projects[id] != newProjects { projects[id] = newProjects }
+                if let newProjects {
+                    madeProjects[id]?.removeAll { asked.contains($0.id) }
+                    let listed = newProjects + (madeProjects[id] ?? []).filter { made in !newProjects.contains { $0.id == made.id } }
+                    if projects[id] != listed { projects[id] = listed }
+                }
                 if let newChats {
                     let byID = Dictionary(newChats.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
                     if chats[id] != byID { chats[id] = byID }
