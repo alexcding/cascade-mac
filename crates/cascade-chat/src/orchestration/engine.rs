@@ -246,6 +246,11 @@ impl ChatEngine {
         self.store.search_messages(fts, likes, threads, limit).await
     }
 
+    /// The last message in each chat, for Cascade's sidebar (`ChatStore::latest_messages`).
+    pub async fn latest_messages(&self, threads: Vec<String>) -> Result<Vec<(String, String, Option<String>)>> {
+        self.store.latest_messages(threads).await
+    }
+
     async fn ask<T>(&self, request: impl FnOnce(oneshot::Sender<T>) -> Request) -> Result<T> {
         let (reply, answer) = oneshot::channel();
         self.requests.send(request(reply)).map_err(|_| anyhow!("the chat engine has stopped"))?;

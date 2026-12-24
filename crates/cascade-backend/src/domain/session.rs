@@ -23,7 +23,6 @@ pub struct Session {
     /// The agent's own conversation ID, once it has one.
     pub session_id: String,
     pub created_at: String,
-    pub pinned: bool,
     pub run_scheme: String,
     pub run_sim: String,
     /// The simulator an earlier version made for this session, deleted with it; none is made now.
@@ -88,7 +87,6 @@ mod tests {
             cli: "claude".into(),
             session_id: "conv".into(),
             created_at: "2026-01-01T00:00:00Z".into(),
-            pinned: true,
             run_scheme: "App".into(),
             run_sim: "iPhone".into(),
             made_sim: "".into(),
@@ -103,12 +101,12 @@ mod tests {
                 "id": "t", "projectId": "p", "workspace": "/w", "worktree": "/w/.worktrees/t",
                 "branch": "fix", "title": "Page", "kind": "pr", "url": "https://github.com/o/r/pull/1",
                 "jiraKey": "ABC-1", "cli": "claude", "sessionId": "conv",
-                "createdAt": "2026-01-01T00:00:00Z", "pinned": true,
+                "createdAt": "2026-01-01T00:00:00Z",
                 "runScheme": "App", "runSim": "iPhone", "madeSim": "", "name": "Mine", "forkFrom": "",
                 "forkedFrom": "s",
             })
         );
-        assert_eq!(value.as_object().unwrap().len(), 19);
+        assert_eq!(value.as_object().unwrap().len(), 18);
     }
 
     #[test]
@@ -118,7 +116,6 @@ mod tests {
                 .unwrap();
         assert!(session.is_complete());
         assert_eq!(session.created_at, "");
-        assert!(!session.pinned);
         assert_eq!(session.name, "");
         let short: Session = serde_json::from_value(json!({"id": "t", "projectId": "p"})).unwrap();
         assert!(!short.is_complete());

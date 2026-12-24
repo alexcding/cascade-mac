@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Placeholder screens for sidebar selections whose workspace is not active yet. They read
-/// live state from the root model so pins and titles stay current, and own their own
+/// live state from the root model so titles stay current, and own their own
 /// insets like every other screen; their title is in the toolbar (`Destination.windowToolbar`).
 
 struct RootTerminalPlaceholderView: View {
@@ -31,7 +31,6 @@ struct RootSessionPlaceholderView: View {
                 HStack {
                     Button("Open Terminal", systemImage: "terminal", action: model.openTerminal)
                         .buttonStyle(.borderedProminent)
-                    Button(session.pinned ? String(localized: "Unpin Session") : String(localized: "Pin Session"), systemImage: "pin") { model.togglePin(session.id) }
                 }
             }.textSelection(.enabled)
             .padding(28)

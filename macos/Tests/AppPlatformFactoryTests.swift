@@ -52,7 +52,7 @@ private actor RecordingTerminalControl: TerminalRuntimeControlling {
     #expect(platform.requests == [.init(key: "native-terminal-spike", directory: platform.homeDirectory, paired: false)])
     let scratch = try #require(model.terminal)
     let record = WorkspaceSession(id: "injected-session", projectId: "project", workspace: "/tmp",
-        worktree: "/tmp/cascade-injected-worktree", title: "Injected session", branch: "", url: "", createdAt: nil, pinned: false)
+        worktree: "/tmp/cascade-injected-worktree", title: "Injected session", branch: "", url: "", createdAt: nil)
     model.createdSession(record)
     let original = try #require(model.terminal)
     #expect(platform.requests.last == .init(key: record.id, directory: record.worktree, paired: true))
@@ -80,7 +80,7 @@ private actor RecordingTerminalControl: TerminalRuntimeControlling {
                             shellFactory: NativeShellFeatureFactory(preferences: preferences, fileIcons: nil), platformFactory: platform,
                             selectionStore: TransientSidebarSelectionStore(.overview), orderStore: TransientSidebarOrderStore())
     let record = WorkspaceSession(id: "injected-session", projectId: "project", workspace: "/tmp",
-        worktree: "/tmp/cascade-injected-worktree", title: "Injected session", branch: "", url: "", createdAt: nil, pinned: false)
+        worktree: "/tmp/cascade-injected-worktree", title: "Injected session", branch: "", url: "", createdAt: nil)
     model.createdSession(record)
     let original = try #require(model.terminal)
     model.reattachSession(record.id)
@@ -144,7 +144,7 @@ private actor RecordingTerminalControl: TerminalRuntimeControlling {
                             shellFactory: NativeShellFeatureFactory(preferences: preferences, fileIcons: nil), platformFactory: platform,
                             selectionStore: TransientSidebarSelectionStore(.overview), orderStore: TransientSidebarOrderStore())
     let record = WorkspaceSession(id: "shell-session", projectId: "project", workspace: "/tmp",
-        worktree: "/tmp/cascade-shell-worktree", title: "Shell session", branch: "", url: "", createdAt: nil, pinned: false)
+        worktree: "/tmp/cascade-shell-worktree", title: "Shell session", branch: "", url: "", createdAt: nil)
     model.createdSession(record)
     let context = try #require(model.viewer.contexts["task:\(record.id)"])
     context.openTool(.terminal, another: true)
@@ -186,7 +186,7 @@ private actor RecordingTerminalControl: TerminalRuntimeControlling {
                             shellFactory: NativeShellFeatureFactory(preferences: preferences, fileIcons: nil), platformFactory: RecordingAppPlatform(),
                             selectionStore: TransientSidebarSelectionStore(.overview), orderStore: TransientSidebarOrderStore())
     let record = WorkspaceSession(id: "close-session", projectId: "project", workspace: "/tmp",
-        worktree: "/tmp/cascade-close-worktree", title: "Close session", branch: "", url: "", createdAt: nil, pinned: false)
+        worktree: "/tmp/cascade-close-worktree", title: "Close session", branch: "", url: "", createdAt: nil)
     model.createdSession(record)
     let context = try #require(model.viewer.contexts["task:\(record.id)"])
     for _ in 0..<4 { context.openTool(.terminal, another: true) }

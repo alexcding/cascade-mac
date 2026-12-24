@@ -754,6 +754,10 @@ async fn relay(app: AppState, query: HookQuery, body: Value, kind: &str) -> Stat
     // after two seconds, and a handler cancelled at an await must not lose the broadcast.
     let run = event["runId"].as_str().filter(|run| is_run_id(run)).map(str::to_owned);
     let stored = event.clone();
+    // What the agent said as its turn ended, for the session's row in the sidebar.
+    if let Some(said) = body["last_assistant_message"].as_str() {
+        event["message"] = json!(crate::agents::one_line(said));
+    }
     event["payload"] = body;
     tokio::spawn(async move {
         if let Some(run) = run {
@@ -836,7 +840,7 @@ fn tool_event_of(query: HookQuery, body: &Value) -> Option<crate::event::Event> 
     }
     // One line of a log, not the call's whole input: its first line with anything on it, cut short;
     // none at all leaves the app to name the call by its tool.
-    .and_then(|label| label.lines().map(str::trim).find(|line| !line.is_empty()).map(|line| line.chars().take(LABEL_LIMIT).collect::<String>()));
+    .and_then(|label| first_line(&label));
     Some(crate::event::Event::AgentTool {
         run_id,
         cli: agent.profile().id.to_owned(),
@@ -846,6 +850,7 @@ fn tool_event_of(query: HookQuery, body: &Value) -> Option<crate::event::Event> 
         kind,
         tool,
         label,
+        about: input["description"].as_str().and_then(first_line),
         agent_id: text("agent_id"),
         // A subagent call names the kind of subagent it asks for, which its SubagentStart names
         // again: how the app tells which call started which. Its own ask wins over whoever made it.
@@ -855,6 +860,11 @@ fn tool_event_of(query: HookQuery, body: &Value) -> Option<crate::event::Event> 
             .map(str::to_owned)
             .or_else(|| text("agent_type")),
     })
+}
+
+/// The first line of `text` with anything on it, cut short.
+fn first_line(text: &str) -> Option<String> {
+    text.lines().map(str::trim).find(|line| !line.is_empty()).map(|line| line.chars().take(LABEL_LIMIT).collect())
 }
 
 /// A terminal id as cascade-ptyd makes them. Anything else posting here keeps nothing.
@@ -869,10 +879,12 @@ pub struct LastHookQuery {
 }
 
 /// The last turn hook a terminal's agent sent, as it was relayed: `{"event": …}`, null when none
-/// was heard. For an app that has just attached again to a shell it did not see the hook of.
+/// was heard, and `at`, when, in Unix seconds. For an app that has just attached again to a shell it
+/// did not see the hook of.
 pub async fn last_hook(State(app): State<AppState>, Query(query): Query<LastHookQuery>) -> Json<Value> {
-    let event = if is_run_id(&query.run_id) { app.db.agent_hook(&query.run_id).await.ok().flatten() } else { None };
-    Json(json!({ "event": event }))
+    let kept = if is_run_id(&query.run_id) { app.db.agent_hook(&query.run_id).await.ok().flatten() } else { None };
+    let (event, at) = kept.unzip();
+    Json(json!({ "event": event, "at": at }))
 }
 #[derive(Deserialize)]
 pub struct OpenUrlQuery {
@@ -1386,7 +1398,10 @@ mod forwarder_tests {
                            "tool_input":{"command":"cargo test"}});
         let event = Value::from(tool_event_of(query("claude"), &start).unwrap());
         assert_eq!(event, json!({"type":"agent-tool","runId":"pty9","cli":"claude","sessionId":"s1","phase":"start",
-            "toolUseId":"toolu_1","tool":"Bash","kind":"run","label":"cargo test","agentId":null,"agentType":null}));
+            "toolUseId":"toolu_1","tool":"Bash","kind":"run","label":"cargo test","about":null,"agentId":null,"agentType":null}));
+        let mut told = start.clone();
+        told["tool_input"]["description"] = json!("Run the tests");
+        assert_eq!(Value::from(tool_event_of(query("claude"), &told).unwrap())["about"], "Run the tests", "the agent's own words, beside the command");
         let nested = json!({"hook_event_name":"PostToolUseFailure","tool_name":"Read","tool_use_id":"toolu_2",
                             "tool_input":{"file_path":"/w/a.swift"},"agent_id":"a1","agent_type":"Explore"});
         let event = Value::from(tool_event_of(query("claude"), &nested).unwrap());

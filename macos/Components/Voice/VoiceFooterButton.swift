@@ -77,19 +77,19 @@ private struct VoiceGlyph: View {
         Group {
             if let outcome = voice.outcome, voice.status != .off {
                 Image(systemName: outcome == .acted ? "checkmark.circle.fill" : "minus.circle")
-                    .font(.system(size: 14))
+                    .font(.system(size: SidebarMetrics.nameSize))
                     .foregroundStyle(outcome == .acted ? Theme.accent : Color(nsColor: SidebarPalette.text2))
                     .transition(.scale.combined(with: .opacity))
             } else {
                 switch voice.status {
                 case .off:
-                    Image(systemName: "mic").font(.system(size: 13)).foregroundStyle(Color(nsColor: SidebarPalette.text2))
+                    Image(systemName: "mic").font(.system(size: SidebarMetrics.nameSize)).foregroundStyle(Color(nsColor: SidebarPalette.text2))
                 case .starting:
                     ProgressView().controlSize(.mini)
                 case .listening, .speaking, .thinking:
                     VoiceMeterMic(status: voice.status, level: voice.level)
                 case .failed:
-                    Image(systemName: "mic.slash").font(.system(size: 13)).foregroundStyle(Theme.danger)
+                    Image(systemName: "mic.slash").font(.system(size: SidebarMetrics.nameSize)).foregroundStyle(Theme.danger)
                 }
             }
         }
@@ -106,7 +106,7 @@ struct VoiceMeterMic: View {
     @State private var pulsing = false
     private let size: CGFloat = 18
     /// Where the symbol's capsule is in that square, measured: only it is filled, never the stand.
-    private let capsule = CGRect(x: 6.2, y: 1.9, width: 5.6, height: 9.3)
+    private let capsule = CGRect(x: 6.3, y: 1.6, width: 5.9, height: 10)
 
     private var fill: CGFloat {
         switch status {
@@ -130,7 +130,7 @@ struct VoiceMeterMic: View {
                         .offset(x: capsule.minX, y: capsule.minY)
                 }
         }
-        .font(.system(size: 13))
+        .font(.system(size: SidebarMetrics.nameSize))
         .frame(width: size, height: size)
         .animation(.easeOut(duration: 0.1), value: level)
         .animation(.easeOut(duration: 0.2), value: status)

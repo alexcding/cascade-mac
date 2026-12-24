@@ -3,32 +3,95 @@ import SwiftUI
 import Testing
 
 private let sidebarProject = Project(id: "p1", name: "Project", repo: "o/r", color: nil, workspace: "/tmp")
-private func workspaceSession(_ id: String, created: String?, pinned: Bool = false, project: String = "p1", url: String = "") -> WorkspaceSession {
+private func workspaceSession(_ id: String, created: String?, project: String = "p1", url: String = "") -> WorkspaceSession {
     .init(id: id, projectId: project, workspace: "/tmp", worktree: "/tmp/\(id)", title: id,
-          branch: id, url: url, createdAt: created, pinned: pinned)
+          branch: id, url: url, createdAt: created)
 }
 
-@Test func sidebarPinsLeaveProjectsAndOrphans() {
-    let sessions = [workspaceSession("new", created: "2026-02", pinned: true, url: "https://example.com/task"),
+@Test func theSidebarListsProjectsWithTheirSessionsThenOrphans() {
+    let sessions = [workspaceSession("new", created: "2026-02", url: "https://example.com/task"),
                     workspaceSession("old", created: nil),
-                    workspaceSession("orphan", created: "2026-01", project: "deleted"),
-                    workspaceSession("pinned-orphan", created: "2026-03", pinned: true, project: "deleted")]
+                    workspaceSession("orphan", created: "2026-01", project: "deleted")]
     let entries = SidebarEntry.make(projects: [sidebarProject], sessions: sessions)
-    // Sidebar order: Dashboard, Pinned, Projects (sessions nested), Sessions (orphans); no chat, no Chats.
-    #expect(entries.map(\.id) == ["overview", "pull-requests", "automation", "label:pinned", "pin:new", "pin:pinned-orphan", "label:projects", "project:p1",
-                                   "label:sessions", "session:orphan"])
-    let project = entries.first { $0.id == "project:p1" }
-    #expect(project?.children.map(\.id) == ["session:old"])
+    // Dashboard, Pull Requests, Automation, Tasks (sessions nested), Sessions (orphans); no chat, no Chats.
+    #expect(entries.map(\.id) == ["overview", "pull-requests", "automation", "label:projects", "project:p1", "label:sessions", "session:orphan"])
+    #expect(entries.first { $0.id == "project:p1" }?.children.map(\.id) == ["session:old", "session:new"])
     for session in sessions {
         #expect(entries.flatMap(\.descendants).filter { $0.destination == .session(session.id) }.count == 1)
     }
     #expect(entries.filter { $0.role == .label }.allSatisfy { $0.destination == nil && $0.children.isEmpty })
     #expect(Set(entries.flatMap(\.descendants).map(\.id)).count == entries.flatMap(\.descendants).count)
-    let unpinned = sessions.map { session in var value = session; value.pinned = false; return value }
-    let restored = SidebarEntry.make(projects: [sidebarProject], sessions: unpinned)
-    #expect(!restored.contains { $0.id == "label:pinned" })
-    #expect(restored.first { $0.id == "project:p1" }?.children.map(\.id) == ["session:old", "session:new"])
-    #expect(restored.contains { $0.id == "session:pinned-orphan" })
+}
+
+/// What the menu beside Tasks chooses: the folders, the order, what is left out, and rows of one line or two.
+@Test func theTasksMenuDecidesHowTheyAreListed() {
+    let projects = [sidebarProject, Project(id: "p2", name: "Second", repo: "o/s", color: nil, workspace: "/tmp"),
+                    Project(id: "p3", name: "Empty", repo: "o/t", color: nil, workspace: "/tmp")]
+    let sessions = [workspaceSession("a", created: "2026-01-01T00:00:00Z"), workspaceSession("b", created: "2026-01-02T00:00:00Z"),
+                    workspaceSession("x", created: "2026-01-03T00:00:00Z", project: "p2")]
+    let chat = ChatThreadShell(id: "c", projectId: ChatProject.standalone, title: "Chat", workingDirectory: "/tmp")
+    let now = Date(timeIntervalSince1970: 1_768_000_000) // 2026-01-09
+    let activity = ["session:a": now.addingTimeInterval(-3_600), "session:b": now.addingTimeInterval(-5 * 86_400),
+                    "session:x": now.addingTimeInterval(-7_200), "chat:c": now.addingTimeInterval(-60)]
+    let status = ["a": SidebarSessionStatus(live: true, cli: "claude"), "b": SidebarSessionStatus(live: true, needsInput: true, cli: "codex"),
+                  "x": SidebarSessionStatus(live: true, busy: true, cli: "claude")]
+    func tasks(kept: SidebarDestination? = nil, _ change: (inout SidebarListOptions) -> Void) -> [SidebarEntry] {
+        var order = SidebarOrder()
+        change(&order.list)
+        return Array(SidebarEntry.make(projects: projects, sessions: sessions, status: status, order: order, chats: [chat],
+                                       activity: activity, kept: kept, now: now).drop { $0.id != SidebarEntry.projectsID })
+    }
+    func ids(kept: SidebarDestination? = nil, _ change: (inout SidebarListOptions) -> Void) -> [String] {
+        tasks(kept: kept, change).dropFirst().flatMap { [$0.id] + $0.children.map(\.id) }
+    }
+    #expect(ids { _ in } == ["project:p1", "session:a", "session:b", "project:p2", "session:x", "project:p3", "chats", "chat:c"])
+    #expect(ids { $0.hidesEmptyProjects = true }.contains("project:p3") == false)
+    #expect(ids(kept: .project("p3")) { $0.hidesEmptyProjects = true }.contains("project:p3"), "but the one shown, as one just made is")
+    #expect(SidebarListOptions().with { $0.hidesEmptyProjects = true }.leavesOut && !SidebarListOptions().leavesOut)
+    // Sorted within each folder, or across them all without the folders.
+    #expect(ids { $0.sort = .created }.prefix(3) == ["project:p1", "session:b", "session:a"])
+    #expect(ids { $0.sort = .priority }.prefix(3) == ["project:p1", "session:b", "session:a"], "one that waits on the person first")
+    #expect(ids { $0.groupsProjects = false; $0.groupsChats = false; $0.sort = .activity } == ["session:x", "chat:c", "session:a", "session:b"],
+            "one at work is as recent as any")
+    let loose = tasks { $0.groupsProjects = false }
+    #expect(loose.first { $0.id == "session:x" }?.subtitle == "Second", "without its folder a session says its project")
+    #expect(ids { $0.projectsByActivity = true }.filter { $0.hasPrefix("project:") } == ["project:p2", "project:p1", "project:p3"])
+    // Left out, but never the one shown; the heading says that some are.
+    #expect(ids { $0.only = ["p2"] } == ["project:p2", "session:x"])
+    #expect(ids { $0.cli = "codex" } == ["project:p1", "session:b"])
+    #expect(ids { $0.days = 3 } == ["project:p1", "session:a", "project:p2", "session:x", "chats", "chat:c"])
+    #expect(ids(kept: .session("b")) { $0.only = ["p2"] } == ["project:p1", "session:b", "project:p2", "session:x"])
+    #expect(tasks { $0.cli = "codex" }.first?.filtering == true && tasks { _ in }.first?.filtering == false)
+    #expect(tasks { $0.twoLines = true }.flatMap(\.descendants).filter { $0.previewKey != nil }.allSatisfy { $0.twoLines })
+    #expect(tasks { _ in }.flatMap(\.descendants).allSatisfy { !$0.twoLines })
+
+    #expect(SidebarListOptions().toggling("p1").only == ["p1"])
+    #expect(SidebarListOptions().toggling("p1").toggling("p1").only == nil, "with none left all are listed")
+    var order = SidebarOrder(projects: ["p2", "p1"])
+    order.list.only = ["p1"]
+    #expect(order.removing(project: "p1") == SidebarOrder(projects: ["p2"]), "a deleted project is no filter")
+}
+
+/// Each item of the Tasks menu chooses the options it names.
+@MainActor @Test func theTasksMenuTellsWhatWasChosen() throws {
+    var chosen: SidebarListOptions?
+    func pick(_ path: [String], from options: SidebarListOptions = .init()) throws -> SidebarListOptions? {
+        chosen = nil
+        var menu: NSMenu? = SidebarListMenu(options) { chosen = $0 }.menu(projects: [("p1", "Project")])
+        for title in path.dropLast() { menu = try #require(menu?.items.first { $0.title == title }?.submenu) }
+        let item = try #require(menu?.items.last { $0.title == path.last })
+        if let action = item.action { _ = (item.target as? NSObject)?.perform(action, with: item) }
+        return chosen
+    }
+    #expect(try pick(["Two Lines"])?.twoLines == true)
+    #expect(try pick(["Single Line"]) == nil, "chosen already")
+    #expect(try pick(["Group By", "Chats"])?.groupsChats == false)
+    #expect(try pick(["Sort By", "Priority"])?.sort == .priority)
+    #expect(try pick(["Sort By", "Last Activity"])?.projectsByActivity == true)
+    #expect(try pick(["Filter", "Project", "Project"])?.only == ["p1"])
+    #expect(try pick(["Filter", "Past Day"])?.days == 1)
+    #expect(try pick(["Filter", "Clear Filters"]) == nil, "nothing to clear")
+    #expect(try pick(["Filter", "Clear Filters"], from: .init(cli: "codex", days: 7)) == .init())
 }
 
 /// While voice control listens each session's key shows with no ⌘ held, and goes when it stops.
@@ -39,8 +102,8 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     defer { preferences.removePersistentDomain(forName: suite) }
     func sidebar(listens: Bool) -> CocoaSidebar {
         .init(entries: SidebarEntry.make(projects: [sidebarProject], sessions: [workspaceSession("first", created: "2026-01")]),
-              selection: .overview, pinnedIDs: [], sessionShortcuts: ["first": "⌘1"], keepsSessionShortcuts: listens,
-              onSelect: { _ in }, onTogglePin: { _ in })
+              selection: .overview, sessionShortcuts: ["first": "⌘1"], keepsSessionShortcuts: listens,
+              onSelect: { _ in })
     }
     let coordinator = CocoaSidebar.Coordinator(parent: sidebar(listens: false), preferences: preferences)
     defer { coordinator.stopShortcutHints() }
@@ -73,8 +136,7 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     var selected: SidebarDestination = .overview
     func sidebar(_ sessions: [WorkspaceSession], selection: SidebarDestination) -> CocoaSidebar {
         .init(entries: SidebarEntry.make(projects: [sidebarProject], sessions: sessions),
-              selection: selection, pinnedIDs: Set(sessions.filter(\.pinned).map(\.id)),
-              onSelect: { selected = $0 }, onTogglePin: { _ in })
+              selection: selection, onSelect: { selected = $0 })
     }
     let first = workspaceSession("first", created: "2026-01")
     let value = sidebar([first], selection: .overview)
@@ -95,15 +157,12 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     coordinator.update(sidebar([first, second], selection: selected))
     #expect(try node("session:first") === original)
     #expect(outline.item(atRow: outline.selectedRow) as? CocoaSidebar.Node === original)
-    var pinned = first; pinned.pinned = true
-    coordinator.update(sidebar([pinned, second], selection: selected))
-    let pin = try node("pin:first")
-    #expect(outline.item(atRow: outline.selectedRow) as? CocoaSidebar.Node === pin)
     let project = try node("project:p1")
-    #expect(project.children.map(\.entry.id) == ["session:second"])
+    #expect(project.children.map(\.entry.id) == ["session:first", "session:second"])
+    coordinator.update(sidebar([first, second], selection: .overview))
     outline.collapseItem(project)
-    coordinator.update(sidebar([first, second], selection: selected))
-    #expect(outline.isItemExpanded(project))
+    coordinator.update(sidebar([first, second], selection: .session("first")))
+    #expect(outline.isItemExpanded(project), "a session chosen elsewhere opens its folder")
     #expect((outline.item(atRow: outline.selectedRow) as? CocoaSidebar.Node)?.entry.id == "session:first")
     outline.collapseItem(project)
     coordinator.update(sidebar([first], selection: .project("p1")))
@@ -118,8 +177,8 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     let entries = SidebarEntry.make(projects: [sidebarProject], sessions: sessions,
                                     status: ["busy": .init(live: true, busy: true, cli: "claude")])
     let rows = entries.flatMap(\.descendants)
-    #expect(rows.first { $0.id == "session:busy" }?.role == .session(.init(live: true, busy: true, cli: "claude"), pinned: false))
-    #expect(rows.first { $0.id == "session:stopped" }?.role == .session(.init(), pinned: false))
+    #expect(rows.first { $0.id == "session:busy" }?.role == .session(.init(live: true, busy: true, cli: "claude")))
+    #expect(rows.first { $0.id == "session:stopped" }?.role == .session(.init()))
     #expect(rows.first { $0.id == "session:stopped" }?.tooltip?.contains("Stopped") == true)
     #expect(rows.first { $0.id == "project:p1" }?.role == .project)
 }
@@ -138,8 +197,8 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     let suite = "cascade-sidebar-heading-\(UUID().uuidString)"
     let preferences = try #require(UserDefaults(suiteName: suite))
     defer { preferences.removePersistentDomain(forName: suite) }
-    let value = CocoaSidebar(entries: SidebarEntry.make(projects: [sidebarProject], sessions: [workspaceSession("pinned", created: nil, pinned: true)]),
-                             selection: .overview, pinnedIDs: ["pinned"], onSelect: { _ in }, onTogglePin: { _ in })
+    let value = CocoaSidebar(entries: SidebarEntry.make(projects: [sidebarProject], sessions: [workspaceSession("orphan", created: nil, project: "deleted")]),
+                             selection: .overview, onSelect: { _ in })
     let coordinator = CocoaSidebar.Coordinator(parent: value, preferences: preferences)
     let outline = NSOutlineView(frame: NSRect(x: 0, y: 0, width: 260, height: 400))
     let column = NSTableColumn(identifier: .init("name"))
@@ -170,17 +229,17 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     window.close()
 }
 
-/// One column of icons and one of names: a session, pinned or under its project, has its name under the
-/// project's, and its dot at the trailing edge, in line with every other.
+/// A session in its project's folder has its name under the project's, and one in no folder where the icon is;
+/// each has its dot at the trailing edge, in line with every other.
 @MainActor @Test func aSessionsNameLinesUpWithItsProjectsAndItsDotEndsTheRow() throws {
     _ = NSApplication.shared
-    let suite = "cascade-sidebar-pinned-\(UUID().uuidString)"
+    let suite = "cascade-sidebar-columns-\(UUID().uuidString)"
     let preferences = try #require(UserDefaults(suiteName: suite))
     defer { preferences.removePersistentDomain(forName: suite) }
-    let value = CocoaSidebar(entries: SidebarEntry.make(projects: [sidebarProject], sessions: [workspaceSession("pinned", created: nil, pinned: true),
+    let value = CocoaSidebar(entries: SidebarEntry.make(projects: [sidebarProject], sessions: [workspaceSession("loose", created: nil, project: "deleted"),
                                                                                                workspaceSession("nested", created: nil)],
-                                                                 status: ["pinned": .init(live: true, done: true), "nested": .init(live: true, done: true)]),
-                             selection: .overview, pinnedIDs: ["pinned"], onSelect: { _ in }, onTogglePin: { _ in })
+                                                                 status: ["loose": .init(live: true, done: true), "nested": .init(live: true, done: true)]),
+                             selection: .overview, onSelect: { _ in })
     let coordinator = CocoaSidebar.Coordinator(parent: value, preferences: preferences)
     let outline = NSOutlineView(frame: NSRect(x: 0, y: 0, width: 260, height: 400))
     let column = NSTableColumn(identifier: .init("name"))
@@ -212,12 +271,11 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
         if case .project = node.entry.role { rowEnd = cell.convert(cell.bounds, to: outline).maxX }
     }
     window.close()
-    let pinned = try #require(titleX["pin:pinned"])
+    let loose = try #require(titleX["session:loose"])
     let project = try #require(titleX["project:p1"]), nested = try #require(titleX["session:nested"])
-    #expect(pinned == project, "a pinned session's name where a project's is")
-    #expect(nested == project, "and so is a nested one's")
-    let pinnedDot = try #require(dotX["pin:pinned"]), nestedDot = try #require(dotX["session:nested"])
-    #expect(pinnedDot == nestedDot && nestedDot < rowEnd && nestedDot > rowEnd - 18, "the dots in one line at the rows' end")
+    #expect(nested == project && loose < project, "a session in a folder is under its name, one in none where its icon would be")
+    let looseDot = try #require(dotX["session:loose"]), nestedDot = try #require(dotX["session:nested"])
+    #expect(looseDot == nestedDot && nestedDot < rowEnd && nestedDot > rowEnd - 18, "the dots in one line at the rows' end")
 }
 
 @MainActor @Test func sessionReorderStaysInsideItsProjectAndTheDraggedOrderIsTheApps() throws {
@@ -241,27 +299,15 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     let entries = SidebarEntry.make(projects: projects, sessions: sessions, order: .init(projects: ["p2"], sessions: dragged))
     #expect(entries.filter { $0.projectID != nil }.map(\.id) == ["project:p2", "project:p1", "project:p3"])
     #expect(entries.first { $0.id == "project:p1" }?.children.map(\.id) == ["session:c", "session:a", "session:b"])
-    // Pinned mirrors span projects and keep an order of their own, whatever was dragged inside one.
-    let everyPinned = sessions.map { session in var pinned = session; pinned.pinned = true; return pinned }
-    func pins(_ order: SidebarOrder) -> [String] {
-        SidebarEntry.make(projects: projects, sessions: everyPinned, order: order).filter { $0.id.hasPrefix("pin:") }.map(\.id)
-    }
-    #expect(pins(.init(sessions: dragged)) == ["pin:a", "pin:x", "pin:b", "pin:c"])
-    #expect(pins(.init(sessions: dragged, pinned: ["c", "a"])) == ["pin:c", "pin:a", "pin:x", "pin:b"])
-    // Unpinning forgets the place; pinning again joins the end.
-    let arranged = SidebarOrder(pinned: ["c", "a", "x", "b"])
-    let unpinned = arranged.pinning("c", pinned: false, shown: arranged.pinned)
-    #expect(unpinned.pinned == ["a", "x", "b"])
-    #expect(unpinned.pinning("c", pinned: true, shown: unpinned.pinned).pinned == ["a", "x", "b", "c"])
-    #expect(SidebarOrder().pinning("b", pinned: true, shown: ["a", "x"]).pinned == ["a", "x", "b"])
-
     // It survives a relaunch through the app's own preferences.
     let suite = "cascade-sidebar-order-test-\(UUID().uuidString)"
     let preferences = try #require(UserDefaults(suiteName: suite))
     defer { preferences.removePersistentDomain(forName: suite) }
     #expect(UserDefaultsSidebarOrderStore(preferences: preferences).load() == SidebarOrder())
-    UserDefaultsSidebarOrderStore(preferences: preferences).save(.init(projects: ["p2"], sessions: dragged, pinned: ["x"]))
-    #expect(UserDefaultsSidebarOrderStore(preferences: preferences).load() == .init(projects: ["p2"], sessions: dragged, pinned: ["x"]))
+    let arranged = SidebarOrder(projects: ["p2"], sessions: dragged, hiddenSections: ["label:sessions"],
+                                list: .init(groupsChats: false, sort: .priority, only: ["p2"], days: 7, twoLines: true))
+    UserDefaultsSidebarOrderStore(preferences: preferences).save(arranged)
+    #expect(UserDefaultsSidebarOrderStore(preferences: preferences).load() == arranged)
 }
 
 /// A project row is a folder until an icon is chosen for it in the project's forms, and the
@@ -315,12 +361,10 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
                     Project(id: "p3", name: "Third", repo: "o/t", color: nil, workspace: "/tmp")]
     let sessions = [workspaceSession("a", created: "2026-01"), workspaceSession("b", created: "2026-02"),
                     workspaceSession("c", created: "2026-03"), workspaceSession("x", created: "2026-04", project: "p2"),
-                    workspaceSession("pa", created: "2026-01", pinned: true),
-                    workspaceSession("px", created: "2026-04", pinned: true, project: "p2"),
                     workspaceSession("orphan", created: "2026-05", project: "deleted")]
     var moves: [String] = []
     var value = CocoaSidebar(entries: SidebarEntry.make(projects: projects, sessions: sessions),
-                             selection: .overview, pinnedIDs: ["pa", "px"], onSelect: { _ in }, onTogglePin: { _ in })
+                             selection: .overview, onSelect: { _ in })
     value.onMoveProject = { moves.append("project \($0) before \($1 ?? "end")") }
     value.onMoveSession = { moves.append("session \($0) before \($1 ?? "end")") }
     let coordinator = CocoaSidebar.Coordinator(parent: value, preferences: preferences)
@@ -344,9 +388,6 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     let before = rows()
 
     // Rows that must not move, and drops that leave a row's own list.
-    #expect(coordinator.outlineView(outline, pasteboardWriterForItem: try node("pin:pa")) != nil)
-    #expect(!drop("pin:pa", on: nil, at: try root("project:p2")))
-    #expect(!drop("pin:pa", on: try node("project:p1"), at: 0))
     #expect(coordinator.outlineView(outline, pasteboardWriterForItem: try node("session:orphan")) == nil)
     #expect(coordinator.outlineView(outline, pasteboardWriterForItem: try node("label:projects")) == nil)
     #expect(coordinator.outlineView(outline, pasteboardWriterForItem: try node("session:b")) != nil)
@@ -377,10 +418,9 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     let answer = ["p3", "p2", "p1"]
     value = CocoaSidebar(entries: SidebarEntry.make(projects: projects, sessions: sessions,
                                                     order: .init(projects: answer, sessions: ["a", "c", "b"])),
-                         selection: .overview, pinnedIDs: ["pa", "px"], onSelect: { _ in }, onTogglePin: { _ in })
+                         selection: .overview, onSelect: { _ in })
     value.onMoveProject = { moves.append("project \($0) before \($1 ?? "end")") }
     value.onMoveSession = { moves.append("session \($0) before \($1 ?? "end")") }
-    value.onMovePinned = { moves.append("pinned \($0) before \($1 ?? "end")") }
     let shown = rows()
     coordinator.update(value)
     #expect(rows() == shown)
@@ -397,14 +437,16 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     #expect(!drop("session:c", on: try node("project:p1"), at: -1))
     #expect(drop("session:b", on: try node("project:p1"), at: -1))
     #expect(drop("session:b", on: try node("project:p1"), at: 3))
-    // Pinned sessions reorder independently of the unpinned project sessions.
-    #expect(drop("pin:pa", on: try node("pin:px"), at: -1))
-    #expect(drop("pin:pa", on: nil, at: try root("pin:px")))
     #expect(moves == ["project p3 before p1", "project p1 before p2", "project p1 before p3",
-                      "session a before b", "session b before c", "session b before end",
-                      "pinned pa before end", "pinned pa before px"])
+                      "session a before b", "session b before c", "session b before end"])
     #expect(try node("project:p1").children.map(\.entry.id) == ["session:c", "session:a", "session:b"])
     #expect(rows().sorted() == before.sorted())
+
+    // Sorted by anything else, the order is not the person's to drag.
+    value.list.sort = .activity
+    value.list.projectsByActivity = true
+    coordinator.update(value)
+    #expect(try !coordinator.canDrag(node("session:b")) && !coordinator.canDrag(node("project:p1")))
 }
 
 /// A row that moved out from under a still pointer, or whose exit a menu or a drag swallowed,
@@ -416,7 +458,7 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     defer { preferences.removePersistentDomain(forName: suite) }
     let sessions = [workspaceSession("a", created: "2026-01"), workspaceSession("b", created: "2026-02")]
     let value = CocoaSidebar(entries: SidebarEntry.make(projects: [sidebarProject], sessions: sessions),
-                             selection: .overview, pinnedIDs: [], onSelect: { _ in }, onTogglePin: { _ in })
+                             selection: .overview, onSelect: { _ in })
     let coordinator = CocoaSidebar.Coordinator(parent: value, preferences: preferences)
     let outline = SidebarOutlineView(frame: NSRect(x: 0, y: 0, width: 260, height: 600))
     let column = NSTableColumn(identifier: .init("name"))
@@ -473,10 +515,10 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     let suite = "cascade-sidebar-test-\(UUID().uuidString)"
     let preferences = try #require(UserDefaults(suiteName: suite))
     defer { preferences.removePersistentDomain(forName: suite) }
-    let sessions = [workspaceSession("a", created: "2026-01"), workspaceSession("pa", created: "2026-02", pinned: true),
+    let sessions = [workspaceSession("a", created: "2026-01"),
                     workspaceSession("orphan", created: "2026-05", project: "deleted")]
     let value = CocoaSidebar(entries: SidebarEntry.make(projects: [sidebarProject], sessions: sessions),
-                             selection: .overview, pinnedIDs: ["pa"], onSelect: { _ in }, onTogglePin: { _ in })
+                             selection: .overview, onSelect: { _ in })
     let coordinator = CocoaSidebar.Coordinator(parent: value, preferences: preferences)
     let outline = SidebarOutlineView(frame: NSRect(x: 0, y: 0, width: 260, height: 600))
     let column = NSTableColumn(identifier: .init("name"))
@@ -495,10 +537,10 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
         return outline.canDragRows(with: [row], at: NSPoint(x: 40, y: outline.rect(ofRow: row).midY))
     }
 
-    for id in ["overview", "pull-requests", "automation", "label:pinned", "label:projects", "session:orphan"] {
+    for id in ["overview", "pull-requests", "automation", "label:projects", "session:orphan"] {
         #expect(try !canDrag(id), "\(id)")
     }
-    for id in ["pin:pa", "project:p1", "session:a"] { #expect(try canDrag(id), "\(id)") }
+    for id in ["project:p1", "session:a"] { #expect(try canDrag(id), "\(id)") }
     window.close()
 }
 
@@ -519,27 +561,24 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     #expect(inked)
 }
 
-/// A session has no icon: its name starts under its project's, and its status dot ends the row, under
-/// the pointer too. While ⌘ is held the key that selects the session takes the dot's place, with no
-/// plate; the name does not move.
-@MainActor @Test func aSessionEndsWithItsStatusDot() throws {
+/// A session's row of two lines: its name, with how long ago it was last at
+/// work; then what it is at, with its status dot. The key that selects
+/// the session takes the dot's place while ⌘ is held, and the time's while voice control listens.
+@MainActor @Test func aSessionsRowSaysWhatItIsAt() throws {
     _ = NSApplication.shared
     let entries = SidebarEntry.make(projects: [sidebarProject], sessions: [workspaceSession("a", created: "2026-01")],
                                     status: ["a": SidebarSessionStatus(live: true, cli: "claude")])
     let project = try #require(entries.flatMap(\.descendants).first { $0.id.hasPrefix("project:") })
-    let idle = try #require(entries.flatMap(\.descendants).first { $0.id == "session:a" })
+    var idle = try #require(entries.flatMap(\.descendants).first { $0.id == "session:a" })
+    idle.twoLines = true
+    #expect(idle.previewKey == "session:a" && project.previewKey == nil)
     var working = idle
-    working.role = .session(SidebarSessionStatus(live: true, busy: true, cli: "claude"), pinned: false)
+    working.role = .session(SidebarSessionStatus(live: true, busy: true, cli: "claude"))
     let folder = SidebarCellView(frame: NSRect(x: 0, y: 0, width: 240, height: SidebarMetrics.rowHeight))
     folder.configure(project)
     folder.needsLayout = true; folder.layoutSubtreeIfNeeded()
     let folderTitle = try #require(folder.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == project.title }).frame
-    let cell = SidebarCellView(frame: NSRect(x: 0, y: 0, width: 240, height: SidebarMetrics.rowHeight))
-    func label(_ text: String) -> NSTextField? {
-        cell.needsLayout = true; cell.layoutSubtreeIfNeeded()
-        return cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == text && !$0.isHidden }
-    }
-    // An icon is the sidebar's grey, and its title's colour once its row is selected.
+    // A folder's icon is grey, and its title's colour once its row is selected.
     #expect(folder.icon.contentTintColor == SidebarPalette.icon)
     folder.selected = true
     #expect(folder.icon.contentTintColor == NSColor.labelColor, "a selected row's icon is its title's colour")
@@ -550,59 +589,125 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     reused.configure(project)
     row.addSubview(reused)
     #expect(reused.icon.contentTintColor == NSColor.labelColor, "a cell put into a selected row takes its colour")
-    let dot = try #require(cell.subviews.compactMap { $0 as? SidebarStatusDot }.first)
-    cell.configure(idle)
-    #expect(cell.accessibilityLabel() == "\(idle.title), Idle", "the row reads its status after its title")
-    let quietTitle = try #require(label(idle.title)).frame
-    #expect(cell.icon.isHidden, "a session has no icon")
-    var stopped = idle
-    stopped.role = .session(.init(cli: "claude"), pinned: false)
-    cell.configure(stopped)
-    #expect(label(stopped.title)?.textColor == .labelColor && cell.alphaValue == 1, "a stopped session's name is not greyed, as if disabled")
-    cell.configure(idle)
-    #expect(dot.isHidden, "an idle session has nothing to say")
-    cell.configure(idle, shortcut: "⌘1", besideStatus: true)
-    let quietKey = try #require(label("⌘1")).frame
-    var done = idle
-    done.role = .session(.init(live: true, done: true, cli: "claude"), pinned: false)
-    cell.configure(done)
-    #expect(!dot.isHidden && dot.state == .done, "a finished one shows its dot until it is looked at")
-    let title = try #require(label(done.title)).frame
-    #expect(quietTitle.origin == title.origin && quietTitle.maxX > title.maxX, "a name has the dot's room while there is none, and does not move")
-    let font = try #require(label(idle.title)?.font)
-    let middle = title.minY + font.ascender - (font.capHeight + font.xHeight) / 4
-    #expect(abs(dot.frame.midY - middle) <= 0.5, "the dot is on the letters' middle, not the label frame's")
-    #expect(title.maxX < dot.frame.minX && dot.frame.maxX <= cell.bounds.width, "the dot ends the row, clear of the name")
-    #expect(title.minX == folderTitle.minX, "the name is under the project's")
 
-    cell.configure(working)
-    _ = label(working.title)
-    #expect(!dot.isHidden && dot.state == .working(cli: "claude"))
-    #expect(label("⌘1") == nil)
+    let cell = SidebarCellView(frame: NSRect(x: 0, y: 0, width: 240, height: SidebarMetrics.twoLineHeight))
+    func label(_ text: String) -> NSTextField? {
+        cell.needsLayout = true; cell.layoutSubtreeIfNeeded()
+        return cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == text && !$0.isHidden }
+    }
+    let dot = try #require(cell.subviews.compactMap { $0 as? SidebarStatusDot }.first)
+    let said = SidebarPreview(text: "All 48 tests pass", at: Date(timeIntervalSinceNow: -320))
+    cell.configure(idle, preview: said)
+    #expect(cell.accessibilityLabel() == "\(idle.title), Idle", "the row is known by its name and status")
+    #expect(cell.accessibilityValue() as? String == "All 48 tests pass")
+    let texts = AppControl.children(cell).compactMap { ($0 as? NSAccessibilityElementProtocol as? NSObject)?.value(forKey: "accessibilityValue") as? String }
+    #expect(texts == [idle.title], "voice control, which knows a row by its texts, is not told what its agent said")
+    #expect(cell.icon.isHidden && dot.isHidden, "a session has no icon, and an idle one no sign")
+    let title = try #require(label(idle.title)), name = title.frame
+    let line = try #require(label("All 48 tests pass")), age = try #require(label("5m")).frame
+    #expect(name.minX < folderTitle.minX && line.frame.minX == name.minX, "both lines start in one place, where an icon would be in no folder")
+    #expect(name.minY >= 0 && line.frame.minY >= name.maxY && line.frame.maxY <= cell.bounds.height)
+    #expect(name.maxX < age.minX && age.maxX <= cell.bounds.width, "the name ends before the time")
+    #expect(line.textColor == title.textColor && line.alphaValue == SidebarMetrics.lineOpacity, "its name's colour, faded")
+    let quiet = line.frame
+    var stopped = idle
+    stopped.role = .session(.init(cli: "claude"))
+    cell.configure(stopped, preview: said)
+    #expect(label(stopped.title)?.textColor == .labelColor && cell.alphaValue == 1, "a stopped session's name is not greyed, as if disabled")
+
+    cell.configure(working, preview: .init(text: "Run the tests", at: Date()))
+    let doing = try #require(label("Run the tests")), font = try #require(doing.font)
+    #expect(!dot.isHidden && dot.state == .working(cli: "claude") && label("now") != nil)
+    #expect(doing.frame == quiet && doing.frame.maxX < dot.frame.minX && dot.frame.maxX <= cell.bounds.width, "the words do not move as the dot comes")
+    let middle = doing.frame.minY + font.ascender - (font.capHeight + font.xHeight) / 4
+    #expect(abs(dot.frame.midY - middle) <= 0.5, "the dot is on the letters' middle, not the label frame's")
     let buttons = cell.subviews.compactMap { $0 as? SidebarAccessoryButton }
     cell.hovered = true
-    let hoveredTitle = try #require(label(working.title)).frame
-    #expect(!dot.isHidden && buttons.allSatisfy(\.isHidden), "the pointer brings no button, and the dot stays")
-    #expect(hoveredTitle == title, "the name keeps its place and width")
+    #expect(!dot.isHidden && buttons.allSatisfy(\.isHidden), "the pointer brings no button")
     cell.hovered = false
-    cell.configure(working, shortcut: "⌘1")
-    let hint = try #require(label("⌘1"))
-    let hinted = try #require(label(working.title)).frame
-    #expect(hinted.minX == title.minX && hinted.minY == title.minY, "the name does not move")
-    #expect(hint.frame.minX > hinted.maxX && abs(hint.frame.maxX - cell.bounds.width) <= 0.5, "the hint ends where the slot does, clear of the name")
-    #expect(!hint.drawsBackground && hint.layer?.backgroundColor == nil)
-    #expect(dot.isHidden, "with ⌘ held the key takes the dot's place")
-    cell.hovered = true
-    #expect(dot.isHidden && buttons.allSatisfy(\.isHidden), "under the pointer too")
-    cell.hovered = false
-    // Voice control's stays for as long as it listens, so the status is still shown, after it.
-    cell.configure(working, shortcut: "⌘1", besideStatus: true)
-    let spoken = try #require(label("⌘1")).frame
-    #expect(!dot.isHidden && spoken.maxX < dot.frame.minX)
-    #expect(spoken == quietKey, "the keys stand in one line, whether a row shows its status or not")
-    #expect(try #require(label(working.title)).frame.maxX < spoken.minX, "the name ends before the key")
-    cell.configure(working)
-    #expect(label("⌘1") == nil && !dot.isHidden)
+    var waiting = idle
+    waiting.role = .session(.init(live: true, busy: true, needsInput: true, cli: "claude"))
+    cell.configure(waiting, preview: .asking("Wants to run ls", since: Date()))
+    #expect(label("Wants to run ls")?.textColor == SidebarPalette.waiting, "one that waits on the person is in its dot's yellow")
+    #expect(label("Wants to run ls")?.alphaValue == SidebarMetrics.askingOpacity)
+
+    cell.configure(working, shortcut: "⌘1", preview: said)
+    let held = try #require(label("⌘1")).frame
+    #expect(dot.isHidden && label("5m")?.frame == age, "with ⌘ held the key takes the dot's place, and the time stays")
+    #expect(held.minY > name.maxY - 1 && held.maxX == age.maxX && line.frame.maxX <= held.minX, "on the second line, whose words end before it")
+    var single = working
+    single.twoLines = false
+    cell.configure(single, shortcut: "⌘1", preview: said)
+    #expect(label("⌘1")?.frame.maxX == age.maxX && dot.isHidden && label("5m") == nil, "in a row of one line there is only the one place")
+
+    cell.configure(working, shortcut: "⌘1", keepsDot: true, preview: said)
+    let key = try #require(label("⌘1")).frame
+    #expect(label("5m") == nil && !dot.isHidden, "the key takes the time's place, and the dot keeps its own")
+    #expect(key.maxX == age.maxX && label(working.title)?.frame.origin == name.origin && name.width > 0)
+    cell.configure(working, preview: said)
+    #expect(label("⌘1") == nil && label("5m")?.frame == age)
+    // A cell reused for a row of one line keeps none of it.
+    cell.configure(project)
+    #expect(label("All 48 tests pass") == nil && label("5m") == nil && cell.accessibilityValue() == nil)
+}
+
+/// A folder's name is a size over its sessions', in its icon's grey, which a second line has too. A row of two lines is the row of one with its
+/// second line added under it: the same name, as far from the row's top. Only it tells the time.
+@MainActor @Test func aSecondLineIsAddedUnderTheSameRow() throws {
+    _ = NSApplication.shared
+    let entries = SidebarEntry.make(projects: [sidebarProject], sessions: [workspaceSession("a", created: "2026-01")])
+    let project = try #require(entries.first { $0.id == "project:p1" })
+    var session = try #require(project.children.first)
+    let cell = SidebarCellView(frame: .zero)
+    func label(_ text: String) -> NSTextField? { cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == text && !$0.isHidden } }
+    func name(_ entry: SidebarEntry, height: CGFloat) throws -> (font: NSFont?, color: NSColor?, y: CGFloat) {
+        cell.frame = NSRect(x: 0, y: 0, width: 240, height: height)
+        cell.configure(entry, preview: .init(text: "Done", at: Date(timeIntervalSinceNow: -320)))
+        cell.layoutSubtreeIfNeeded()
+        let label = try #require(label(entry.title))
+        return (label.font, label.textColor, label.frame.minY)
+    }
+    let folder = try name(project, height: SidebarMetrics.listHeight)
+    #expect(folder.color == SidebarPalette.icon && cell.icon.contentTintColor == folder.color)
+    let one = try name(session, height: SidebarMetrics.listHeight)
+    #expect(label("5m") == nil && label("Done") == nil)
+    session.twoLines = true
+    let two = try name(session, height: SidebarMetrics.twoLineHeight)
+    #expect(label("5m") != nil && label("Done") != nil)
+    #expect(label("Done")?.textColor == .labelColor)
+    #expect(one == two && folder.font == .systemFont(ofSize: SidebarMetrics.nameSize) && one.font == .systemFont(ofSize: SidebarMetrics.threadSize))
+}
+
+/// What a row's second line says of an agent, and how long ago.
+@MainActor @Test func aSessionsSecondLineIsWhatItsAgentIsAt() {
+    let now = Date(timeIntervalSince1970: 1_000_000)
+    func age(_ seconds: TimeInterval) -> String { SidebarPreview(text: "", at: now.addingTimeInterval(-seconds)).age(now: now) }
+    let ages: [TimeInterval] = [5, 60, 119, 7_199, 259_200, 1_296_000]
+    #expect(ages.map(age) == ["now", "1m", "1m", "1h", "3d", "2w"])
+    #expect(SidebarPreview.unheard.age().isEmpty)
+
+    func call(_ kind: String, _ label: String, about: String? = nil, tool: String? = nil, at: Date = now) -> AgentToolFeed.Call {
+        .init(id: "t", kind: kind, label: label, tool: tool, about: about, started: at)
+    }
+    #expect(call("run", "npm test", about: "Run the tests").sentence == "Run the tests", "the agent's own words first")
+    #expect(call("run", "npm test").sentence == "npm test")
+    #expect(call("edit", "/w/docs/start.md").sentence == "Editing start.md")
+    #expect(call("other", "{}", tool: "mcp__site__open_page").sentence == "Using open page")
+    let said = SidebarPreview(text: "Looking", at: now.addingTimeInterval(5))
+    let old = SidebarPreview(text: "Done", at: now.addingTimeInterval(-500))
+    #expect(SidebarPreview.working(call: call("run", "ls"), said: said, since: now).text == "ls")
+    #expect(SidebarPreview.working(call: call("run", "ls", at: now.addingTimeInterval(-9)), said: said, since: now) == said, "a call of the last turn is over")
+    #expect(SidebarPreview.working(call: nil, said: old, since: now).text == "Thinking", "so is what it said then")
+
+    func asks(_ kind: String, _ detail: String, prompt: AgentPrompt? = nil) -> String {
+        AgentPermissionPrompt.Details(tool: "Bash", kind: kind, detail: detail, reason: "", prompt: prompt).summary
+    }
+    #expect(asks("run", "rm -rf old\nls") == "Wants to run rm -rf old")
+    #expect(asks("edit", "/w/a.swift") == "Wants to edit a.swift")
+    #expect(asks("other", "") == "Wants to use Bash")
+    #expect(asks("other", "", prompt: .init(kind: "plan", choices: [])) == "Plan ready to review")
+    let question = AgentPrompt.Question(id: "q", header: "", question: "Which one?", options: [], multiSelect: false)
+    #expect(asks("other", "", prompt: .init(kind: "question", choices: [], questions: [question])) == "Which one?")
 }
 
 /// Under the pointer a folder offers a gear to its Settings before New Task, and a name gives way to the gear.
@@ -620,14 +725,20 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     let buttons = cell.subviews.compactMap { $0 as? SidebarAccessoryButton }
     let gear = try #require(buttons.first { $0.toolTip == "Project Settings" })
     let newTask = try #require(buttons.first { $0.toolTip == "New Task" })
+    let chevron = try #require(cell.subviews.compactMap { $0 as? SidebarChevron }.first)
     layOut()
-    #expect(gear.isHidden && newTask.isHidden, "at rest the folder shows only its icon and name")
+    #expect(gear.isHidden && newTask.isHidden && chevron.isHidden, "at rest the folder shows only its icon and name")
     cell.hovered = true
     layOut()
     let name = try #require(cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == project.title })
     let natural = try #require(name.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: 1_000, height: 100))).width
     #expect(name.frame.width >= natural, "a short name is not cut short")
     #expect(!gear.isHidden && !newTask.isHidden && gear.frame.maxX < newTask.frame.minX, "the gear stands before New Task")
+    #expect(!chevron.isHidden && chevron.angle == 90 && chevron.frame.minX >= name.frame.maxX && chevron.frame.maxX < gear.frame.minX,
+            "its chevron is just after its name, turned down while it is open")
+    cell.setExpanded(nil)
+    #expect(chevron.isHidden, "none with nothing to open")
+    cell.setExpanded(true)
     // A long name gives way to the gear.
     let longProject = Project(id: "p1", name: String(repeating: "Long project name ", count: 6), repo: "o/r", color: nil, workspace: "/tmp")
     let long = try #require(SidebarEntry.make(projects: [longProject], sessions: [workspaceSession("a", created: "2026-01")])
@@ -651,7 +762,7 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     let cell = SidebarCellView(frame: NSRect(x: 0, y: 0, width: 240, height: SidebarMetrics.rowHeight))
     cell.configure(project)
     let icon = try #require(cell.subviews.compactMap { $0 as? NSImageView }.first { $0.image != nil })
-    let expected = try #require(SidebarIcons.rowSymbol("hammer")?.tiffRepresentation)
+    let expected = try #require(SidebarIcons.folderSymbol("hammer")?.tiffRepresentation)
     for expanded in [false, true] {
         cell.setExpanded(expanded)
         #expect(icon.image?.tiffRepresentation == expected, "the chosen icon is drawn while \(expanded ? "open" : "closed")")
@@ -694,6 +805,8 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     let count = try #require(try shown(12))
     #expect(count.frame.maxX == cell.bounds.width, "in line with the closed folders' counts")
     #expect(cell.accessibilityLabel()?.hasSuffix(", 12") == true)
+    let name = try #require(cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "Pull Requests" })
+    #expect(name.font == .systemFont(ofSize: SidebarMetrics.nameSize) && cell.icon.contentTintColor == name.textColor, "its icon is its name's colour")
     #expect(try shown(0) == nil)
     #expect(cell.accessibilityLabel()?.contains("0") == false)
 }
@@ -712,7 +825,7 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     #expect(marked == ["session:agent (2)"])
     var forked: [String] = []
     var value = CocoaSidebar(entries: SidebarEntry.make(projects: projects, sessions: sessions),
-                             selection: .overview, pinnedIDs: [], onSelect: { _ in }, onTogglePin: { _ in })
+                             selection: .overview, onSelect: { _ in })
     value.forkableIDs = ["agent"]
     value.onForkSession = { forked.append($0) }
     let coordinator = CocoaSidebar.Coordinator(parent: value, preferences: preferences)
@@ -726,7 +839,7 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
         try #require((0..<outline.numberOfRows).compactMap { outline.item(atRow: $0) as? CocoaSidebar.Node }.first { $0.entry.id == id })
     }
     let titles = coordinator.menu(for: try node("session:agent"))?.items.map(\.title) ?? []
-    #expect(Array(titles.suffix(5)) == ["Rename…", "Pin", "Remove…", "", "Fork"], "\(titles)")
+    #expect(Array(titles.suffix(4)) == ["Rename…", "Remove…", "", "Fork"], "\(titles)")
     let fork = try #require(coordinator.menu(for: try node("session:agent"))?.items.first { $0.title == "Fork" })
     #expect(coordinator.menu(for: try node("session:shell"))?.items.contains { $0.title == "Fork" } == false)
     _ = (fork.target as? NSObject)?.perform(try #require(fork.action), with: fork)
@@ -745,7 +858,7 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     let entries = SidebarEntry.make(projects: projects, sessions: sessions,
                                     status: ["live": SidebarSessionStatus(live: true), "busy": SidebarSessionStatus(busy: true)])
     var reattached: [String] = []
-    var value = CocoaSidebar(entries: entries, selection: .overview, pinnedIDs: [], onSelect: { _ in }, onTogglePin: { _ in })
+    var value = CocoaSidebar(entries: entries, selection: .overview, onSelect: { _ in })
     value.onReattachSession = { reattached.append($0) }
     let coordinator = CocoaSidebar.Coordinator(parent: value, preferences: preferences)
     let outline = NSOutlineView(frame: NSRect(x: 0, y: 0, width: 260, height: 600))
@@ -758,7 +871,7 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
         try #require((0..<outline.numberOfRows).compactMap { outline.item(atRow: $0) as? CocoaSidebar.Node }.first { $0.entry.id == id })
     }
     let titles = coordinator.menu(for: try node("session:stopped"))?.items.map(\.title) ?? []
-    #expect(Array(titles.suffix(4)) == ["Reattach", "Rename…", "Pin", "Remove…"], "\(titles)")
+    #expect(Array(titles.suffix(3)) == ["Reattach", "Rename…", "Remove…"], "\(titles)")
     #expect(coordinator.menu(for: try node("session:live"))?.items.contains { $0.title == "Reattach" } == false)
     #expect(coordinator.menu(for: try node("session:busy"))?.items.contains { $0.title == "Reattach" } == false)
     let reattach = try #require(coordinator.menu(for: try node("session:stopped"))?.items.first { $0.title == "Reattach" })
@@ -776,7 +889,7 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     let sessions = [workspaceSession("agent", created: "2026-01")]
     var focused: [String] = []
     var value = CocoaSidebar(entries: SidebarEntry.make(projects: projects, sessions: sessions),
-                             selection: .overview, pinnedIDs: [], onSelect: { _ in }, onTogglePin: { _ in })
+                             selection: .overview, onSelect: { _ in })
     value.onFocusSession = { focused.append($0) }
     let coordinator = CocoaSidebar.Coordinator(parent: value, preferences: preferences)
     let outline = NSOutlineView(frame: NSRect(x: 0, y: 0, width: 260, height: 600))
@@ -807,58 +920,47 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     #expect(!chooses(row: -1, selected: -1), "a click below the rows")
 }
 
-/// A session's dot: waiting on a person outranks working, working outranks a finished turn, and only
-/// those two have eyes and move — once the dot is in a window and shown, again after it leaves and
-/// comes back, and never while Reduce Motion is on. At rest it is a plain circle.
-@MainActor @Test func aSessionDotShowsTheAgentsState() {
+/// A session's sign: waiting on a person outranks working, and working outranks a finished turn. Only the
+/// working one moves, its arc going round: once it is in a window and shown, again after it leaves and
+/// comes back, and never while Reduce Motion is on.
+@MainActor @Test func aSessionDotShowsTheAgentsState() throws {
     let dot = SidebarStatusDot()
     dot.reducesMotion = { false }
-    let moving = { dot.isMoving }
+    let shapes = try #require(dot.layer?.sublayers?.compactMap { $0 as? CAShapeLayer })
+    let circle = try #require(shapes.first), arc = try #require(shapes.last)
     dot.set(SidebarSessionStatus(live: true, cli: "claude"))
-    #expect(dot.state == .idle)
-    #expect(dot.color == SidebarPalette.idle, "an idle session is pale grey, though its row hides it")
-    #expect(!dot.isAlive, "with no eyes")
+    #expect(dot.state == .idle && dot.color == SidebarPalette.idle, "an idle session is pale grey, though its row hides it")
     dot.set(SidebarSessionStatus(cli: "claude"))
     #expect(dot.state == .stopped && dot.statusLabel == "Stopped", "drawn as an idle one, and read out as stopped")
-    #expect(dot.color == SidebarPalette.idle)
     dot.set(SidebarSessionStatus(live: true, busy: true, cli: "unknown-cli"))
     #expect(dot.color != SidebarPalette.idle, "an agent with no colour of its own still differs from idle")
     dot.set(SidebarSessionStatus(live: true, done: true, cli: "claude"))
-    #expect(dot.state == .done && !dot.isAlive, "a finished turn ends as a plain circle")
+    #expect(dot.state == .done && arc.isHidden && circle.fillColor != nil, "a finished turn is a solid dot")
     dot.set(SidebarSessionStatus(live: true, busy: true, done: true, cli: "codex"))
-    #expect(dot.state == .working(cli: "codex"))
-    #expect(!moving(), "out of a window")
+    #expect(dot.state == .working(cli: "codex") && !arc.isHidden && circle.fillColor == nil, "one at work is a ring")
+    #expect(!dot.isSpinning, "out of a window")
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 40, height: 40), styleMask: [], backing: .buffered, defer: true)
     window.contentView?.addSubview(dot)
-    #expect(moving(), "working, in a window")
+    #expect(dot.isSpinning, "working, in a window")
     dot.removeFromSuperview()
     window.contentView?.addSubview(dot)
-    #expect(moving(), "back in a window")
+    #expect(dot.isSpinning, "back in a window")
     dot.isHidden = true
-    #expect(!moving(), "hidden behind the ⌘ key")
+    #expect(!dot.isSpinning)
     dot.isHidden = false
-    #expect(moving(), "shown again")
+    #expect(dot.isSpinning, "shown again")
     var reduced = true
     dot.reducesMotion = { reduced }
-    #expect(!moving(), "Reduce Motion on")
-    let outline = { (dot.layer?.sublayers?.compactMap { $0 as? CAShapeLayer }.first)?.path }
-    let working = outline()
-    dot.set(SidebarSessionStatus(live: true, needsInput: true, cli: "codex"))
-    #expect(outline() != working, "held still, working is told from waiting by its shape too")
-    dot.set(SidebarSessionStatus(live: true, busy: true, cli: "codex"))
+    #expect(!dot.isSpinning && !arc.isHidden, "Reduce Motion on: the ring stays, and holds still")
     reduced = false
     NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
-    #expect(moving(), "Reduce Motion turned off while working")
+    #expect(dot.isSpinning, "Reduce Motion turned off while working")
     dot.set(SidebarSessionStatus(live: true, busy: true, needsInput: true, cli: "claude"))
-    #expect(dot.state == .needsInput && dot.statusLabel == "Needs input")
-    #expect(moving() && dot.isAlive, "waiting on a person it hops")
-    dot.set(SidebarSessionStatus(live: true, done: true, cli: "claude"), animated: true)
-    #expect(!moving() && !dot.isAlive, "then the eyes close and it holds still")
+    #expect(dot.state == .needsInput && dot.statusLabel == "Needs input" && !dot.isSpinning && arc.isHidden, "waiting on a person it is a still dot")
 }
 
-/// A chat at rest shows no dot, so the one that comes with its agent's work starts from the beginning,
-/// not somewhere along its movements.
-@MainActor @Test func aChatsDotStartsFromTheBeginningAsItsAgentStarts() async throws {
+/// A chat shows its sign while its agent works, and none at rest.
+@MainActor @Test func aChatsDotComesAndGoesWithItsAgentsWork() throws {
     let cell = SidebarCellView(frame: NSRect(x: 0, y: 0, width: 240, height: SidebarMetrics.rowHeight))
     let window = NSWindow(contentRect: cell.frame, styleMask: [], backing: .buffered, defer: true)
     window.contentView?.addSubview(cell)
@@ -868,25 +970,9 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     cell.configure(chat(SidebarChatStatus(cli: "claude")))
     #expect(dot.isHidden)
     cell.configure(chat(SidebarChatStatus(working: true, cli: "claude")))
-    #expect(!dot.isHidden)
-    let box = try #require(dot.layer?.sublayers?.compactMap { $0 as? CAShapeLayer }.first)
-    let act = try #require(box.animation(forKey: "act"))
-    #expect(act.beginTime > box.convertTime(CACurrentMediaTime(), from: nil), "it has yet to begin")
-    #expect(box.animation(forKey: "fillColor") == nil, "in its agent's colour at once, not turning from grey")
-
-    // It fades away when the work is done, stays when more begins meanwhile, and is gone at once from another row.
-    let colour = box.fillColor
+    #expect(!dot.isHidden && dot.isSpinning)
     cell.configure(chat(SidebarChatStatus(cli: "claude")))
-    #expect(!dot.isMoving && dot.isLeaving && !dot.isHidden && box.fillColor == colour)
-    cell.configure(chat(SidebarChatStatus(working: true, cli: "claude")))
-    #expect(!dot.isLeaving && !dot.isHidden && dot.isMoving && box.animation(forKey: "leave") == nil)
-    cell.configure(chat(SidebarChatStatus(cli: "claude")))
-    cell.configure(SidebarEntry(id: "other", title: "Other", symbol: "chat", role: .chat(SidebarChatStatus(cli: "claude"))))
-    #expect(dot.isHidden && !dot.isLeaving)
-    cell.configure(chat(SidebarChatStatus(working: true, cli: "claude")))
-    cell.configure(chat(SidebarChatStatus(cli: "claude")))
-    for _ in 0..<100 where !dot.isHidden { try await Task.sleep(for: .milliseconds(50)) }
-    #expect(dot.isHidden && !dot.isLeaving)
+    #expect(dot.isHidden && !dot.isSpinning)
 }
 
 /// Every row's icon covers about the same area, however its glyph is shaped, but none is wider than
@@ -915,8 +1001,8 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     defer { preferences.removePersistentDomain(forName: suite) }
     var chosen: [SidebarDestination] = []
     func sidebar(_ selection: SidebarDestination) -> CocoaSidebar {
-        .init(entries: SidebarEntry.make(projects: [sidebarProject], sessions: []), selection: selection, pinnedIDs: [],
-              onSelect: { chosen.append($0) }, onTogglePin: { _ in })
+        .init(entries: SidebarEntry.make(projects: [sidebarProject], sessions: []), selection: selection,
+              onSelect: { chosen.append($0) })
     }
     let coordinator = CocoaSidebar.Coordinator(parent: sidebar(.project("p1")), preferences: preferences)
     let outline = NSOutlineView(frame: NSRect(x: 0, y: 0, width: 260, height: 400))
@@ -959,102 +1045,16 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     #expect(read[1].title == "Objects & Tools")
 }
 
-@Test func aPinnedProjectMovesToPinnedWithItsSessionsInOneOrderWithPinnedSessions() {
-    let projects = [sidebarProject, Project(id: "p2", name: "Second", repo: "o/s", color: nil, workspace: "/tmp")]
-    let sessions = [workspaceSession("a", created: "2026-01"), workspaceSession("pa", created: "2026-02", pinned: true),
-                    workspaceSession("x", created: "2026-03", project: "p2")]
-    let pinned = SidebarEntry.make(projects: projects, sessions: sessions, order: .init(pinnedProjects: ["p1"]))
-    // Pinned sessions first, then pinned projects, until dragged; the project leaves Projects.
-    #expect(pinned.map(\.id) == ["overview", "pull-requests", "automation", "label:pinned", "pin:pa", "pin:p1",
-                                 "label:projects", "project:p2"])
-    let folder = pinned.first { $0.id == "pin:p1" }
-    #expect(folder?.destination == .project("p1") && folder?.role == .project)
-    #expect(folder?.children.map(\.id) == ["session:a"])
-    // A dragged order mixes them.
-    let arranged = SidebarEntry.make(projects: projects, sessions: sessions, order: .init(pinned: ["p1", "pa"], pinnedProjects: ["p1"]))
-    #expect(arranged.map(\.id).filter { $0.hasPrefix("pin:") } == ["pin:p1", "pin:pa"])
-    // A project alone is enough for the heading; a pin of a project that is gone shows nothing.
-    #expect(SidebarEntry.make(projects: projects, sessions: [], order: .init(pinnedProjects: ["p2"])).map(\.id)
-        .contains("label:pinned"))
-    #expect(!SidebarEntry.make(projects: projects, sessions: [], order: .init(pinnedProjects: ["gone"])).map(\.id)
-        .contains("label:pinned"))
-}
-
-@MainActor @Test func aPinnedProjectTradesPlacesWithPinnedSessionsAndOffersUnpin() throws {
-    _ = NSApplication.shared
-    let suite = "cascade-sidebar-test-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
-    let projects = [sidebarProject, Project(id: "p2", name: "Second", repo: "o/s", color: nil, workspace: "/tmp")]
-    let sessions = [workspaceSession("a", created: "2026-01"), workspaceSession("b", created: "2026-02"),
-                    workspaceSession("pa", created: "2026-03", pinned: true)]
-    var moves: [String] = [], toggled: [String] = []
-    var value = CocoaSidebar(entries: SidebarEntry.make(projects: projects, sessions: sessions, order: .init(pinnedProjects: ["p1"])),
-                             selection: .overview, pinnedIDs: ["pa", "p1"], onSelect: { _ in }, onTogglePin: { toggled.append($0) })
-    value.onMovePinned = { moves.append("pinned \($0) before \($1 ?? "end")") }
-    value.onMoveSession = { moves.append("session \($0) before \($1 ?? "end")") }
-    value.onMoveProject = { moves.append("project \($0) before \($1 ?? "end")") }
-    let coordinator = CocoaSidebar.Coordinator(parent: value, preferences: preferences)
-    let outline = NSOutlineView(frame: NSRect(x: 0, y: 0, width: 260, height: 600))
-    let column = NSTableColumn(identifier: .init("name"))
-    outline.addTableColumn(column); outline.outlineTableColumn = column
-    outline.dataSource = coordinator; outline.delegate = coordinator
-    coordinator.outline = outline
-    coordinator.update(value)
-    func node(_ id: String) throws -> CocoaSidebar.Node {
-        try #require((0..<outline.numberOfRows).compactMap { outline.item(atRow: $0) as? CocoaSidebar.Node }.first { $0.entry.id == id })
-    }
-    func root(_ id: String) throws -> Int { outline.childIndex(forItem: try node(id)) }
-    func drop(_ placement: String, on item: CocoaSidebar.Node?, at index: Int) -> Bool {
-        let info = SidebarDropInfo(placement: placement)
-        defer { info.draggingPasteboard.releaseGlobally() }
-        guard coordinator.outlineView(outline, validateDrop: info, proposedItem: item, proposedChildIndex: index) == .move else { return false }
-        return coordinator.outlineView(outline, acceptDrop: info, item: item, childIndex: index)
-    }
-
-    // The pinned project stays in Pinned; it does not join Projects.
-    #expect(!drop("pin:p1", on: nil, at: try root("project:p2") + 1))
-    #expect(drop("pin:p1", on: nil, at: try root("pin:pa")))
-    #expect(drop("pin:pa", on: nil, at: try root("pin:p1")))
-    // Its sessions still move within it.
-    #expect(drop("session:b", on: try node("pin:p1"), at: 0))
-    #expect(moves == ["pinned p1 before pa", "pinned pa before p1", "session b before a"])
-
-    let menu = try #require(coordinator.menu(for: try node("pin:p1")))
-    let unpin = try #require(menu.items.first { $0.title == "Unpin" })
-    _ = (unpin.target as AnyObject?)?.perform(unpin.action, with: unpin)
-    #expect(toggled == ["p1"])
-    #expect(try #require(coordinator.menu(for: try node("project:p2"))).items.contains { $0.title == "Pin" })
-}
-
-@Test func pinningAProjectKeepsBothListsAndDeletingItForgetsIt() {
-    let pinned = SidebarOrder(projects: ["p2", "p1"]).pinning("p1", pinned: true, shown: ["s"], project: true)
-    #expect(pinned.pinned == ["s", "p1"] && pinned.pinnedProjects == ["p1"])
-    let unpinned = pinned.pinning("p1", pinned: false, shown: pinned.pinned, project: true)
-    #expect(unpinned.pinned == ["s"] && unpinned.pinnedProjects.isEmpty)
-    // A session's pin is the backend's: its order changes, the projects' set does not.
-    #expect(pinned.pinning("s", pinned: false, shown: pinned.pinned).pinnedProjects == ["p1"])
-    let deleted = pinned.removing(project: "p1")
-    #expect(deleted.pinned == ["s"] && deleted.pinnedProjects.isEmpty && deleted.projects == ["p2"])
-}
-
-@Test func withEveryProjectPinnedTheProjectsHeadingGoes() {
-    let ids = SidebarEntry.make(projects: [sidebarProject], sessions: [], order: .init(pinnedProjects: ["p1"])).map(\.id)
-    #expect(ids.contains("pin:p1") && !ids.contains("label:projects"))
-    // With no project at all the heading stays.
-    #expect(SidebarEntry.make(projects: [], sessions: []).map(\.id).contains("label:projects"))
-}
-
-/// A folder closed under Projects is closed in Pinned too: the state is the project's, not its row's.
-@MainActor @Test func aPinnedFolderKeepsItsProjectsCollapsedState() throws {
+/// A folder closed stays closed at the next launch, and one opened again is forgotten.
+@MainActor @Test func aClosedFolderStaysClosedAcrossLaunches() throws {
     _ = NSApplication.shared
     let suite = "cascade-sidebar-test-\(UUID().uuidString)"
     let preferences = try #require(UserDefaults(suiteName: suite))
     defer { preferences.removePersistentDomain(forName: suite) }
     preferences.set(["project:p1"], forKey: "sidebar.collapsed")
     let sessions = [workspaceSession("a", created: "2026-01")]
-    let value = CocoaSidebar(entries: SidebarEntry.make(projects: [sidebarProject], sessions: sessions, order: .init(pinnedProjects: ["p1"])),
-                             selection: .overview, pinnedIDs: ["p1"], onSelect: { _ in }, onTogglePin: { _ in })
+    let value = CocoaSidebar(entries: SidebarEntry.make(projects: [sidebarProject], sessions: sessions),
+                             selection: .overview, onSelect: { _ in })
     let coordinator = CocoaSidebar.Coordinator(parent: value, preferences: preferences)
     let outline = NSOutlineView(frame: NSRect(x: 0, y: 0, width: 260, height: 400))
     let column = NSTableColumn(identifier: .init("name"))
@@ -1062,7 +1062,7 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     outline.dataSource = coordinator; outline.delegate = coordinator
     coordinator.outline = outline
     coordinator.update(value)
-    let folder = try #require((0..<outline.numberOfRows).compactMap { outline.item(atRow: $0) as? CocoaSidebar.Node }.first { $0.entry.id == "pin:p1" })
+    let folder = try #require((0..<outline.numberOfRows).compactMap { outline.item(atRow: $0) as? CocoaSidebar.Node }.first { $0.entry.id == "project:p1" })
     #expect(!outline.isItemExpanded(folder))
     outline.expandItem(folder)
     #expect(preferences.stringArray(forKey: "sidebar.collapsed") == [])
@@ -1078,7 +1078,7 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
     let capture = unsafeBitCast(try #require(dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage")), to: WindowCapture.self)
     for dark in [false, true] {
         let value = CocoaSidebar(entries: SidebarEntry.make(projects: [sidebarProject], sessions: []), selection: .overview,
-                                 pinnedIDs: [], onSelect: { _ in }, onTogglePin: { _ in })
+                                 onSelect: { _ in })
         let coordinator = CocoaSidebar.Coordinator(parent: value)
         let outline = SidebarOutlineView()
         SidebarList.configure(outline)
@@ -1139,8 +1139,8 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
     let preferences = try #require(UserDefaults(suiteName: suite))
     defer { preferences.removePersistentDomain(forName: suite) }
     func sidebar(_ sessions: [WorkspaceSession], _ selection: SidebarDestination) -> CocoaSidebar {
-        .init(entries: SidebarEntry.make(projects: [sidebarProject], sessions: sessions), selection: selection, pinnedIDs: [],
-              onSelect: { _ in }, onTogglePin: { _ in })
+        .init(entries: SidebarEntry.make(projects: [sidebarProject], sessions: sessions), selection: selection,
+              onSelect: { _ in })
     }
     let sessions = [workspaceSession("a", created: "2026-01"), workspaceSession("b", created: "2026-02")]
     let coordinator = CocoaSidebar.Coordinator(parent: sidebar(sessions, .overview), preferences: preferences)
@@ -1191,10 +1191,10 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
     #expect(top.map(\.id) == ["overview", "pull-requests", "automation"])
     var scrolled: [Bool] = []
     let host = NSHostingView(rootView: VStack(spacing: 0) {
-        CocoaSidebar(entries: top, selection: .overview, pinnedIDs: [], onSelect: { _ in }, onTogglePin: { _ in }, fixed: true)
+        CocoaSidebar(entries: top, selection: .overview, onSelect: { _ in }, fixed: true)
             .fixedSize(horizontal: false, vertical: true)
-        CocoaSidebar(entries: Array(entries.dropFirst(top.count)), selection: .overview, pinnedIDs: [],
-                     onSelect: { _ in }, onTogglePin: { _ in }, onScrolled: { scrolled.append($0) })
+        CocoaSidebar(entries: Array(entries.dropFirst(top.count)), selection: .overview,
+                     onSelect: { _ in }, onScrolled: { scrolled.append($0) })
     })
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 260, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
     window.contentView = host
@@ -1248,40 +1248,18 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
     #expect(window.firstResponder === fixedOutline && fixedOutline.selectedRow == 2, "up past the list's first row")
 }
 
-@Test func archivedProjectsWaitClosedUnderTheirHeadingLastOfAll() {
-    let projects = [sidebarProject, Project(id: "p2", name: "Second", repo: "o/s", color: nil, workspace: "/tmp")]
-    let sessions = [workspaceSession("a", created: "2026-01")]
-    let chat = ChatThreadShell(id: "c1", projectId: ChatProject.standalone, title: "Chat", workingDirectory: "/tmp")
-    let closed = SidebarEntry.make(projects: projects, sessions: sessions, order: .init(archivedProjects: ["p1"]), chats: [chat])
-    // Out of Projects, after the chats, closed: the heading alone, saying how many it holds.
-    #expect(closed.map(\.id) == ["overview", "pull-requests", "automation", "label:projects", "project:p2",
-                                 SidebarEntry.chatsID, "chat:c1", SidebarEntry.archivedID])
-    let heading = closed.last
-    #expect(heading?.disclosure == false && heading?.detail == "1" && heading?.isHeading == true)
-    // Open, each folder follows with its sessions.
-    let open = SidebarEntry.make(projects: projects, sessions: sessions, order: .init(archivedProjects: ["p1"], showsArchived: true))
-    #expect(open.suffix(2).map(\.id) == [SidebarEntry.archivedID, "archived:p1"])
-    #expect(open.last?.children.map(\.id) == ["session:a"] && open.last?.archived == true)
-    // With nothing archived there is no heading; an archived pin is no pin.
-    #expect(!SidebarEntry.make(projects: projects, sessions: []).map(\.id).contains(SidebarEntry.archivedID))
-    let both = SidebarEntry.make(projects: projects, sessions: [], order: .init(pinnedProjects: ["p1"], archivedProjects: ["p1"]))
-    #expect(!both.map(\.id).contains("pin:p1"))
-}
-
 @MainActor @Test func aClosedSectionShowsItsHeadingAloneAndStaysClosed() throws {
     let projects = [sidebarProject, Project(id: "p2", name: "Second", repo: "o/s", color: nil, workspace: "/tmp")]
-    let sessions = [workspaceSession("a", created: "2026-01")]
+    let sessions = [workspaceSession("a", created: "2026-01"), workspaceSession("orphan", created: "2026-02", project: "deleted")]
     let chat = ChatThreadShell(id: "c1", projectId: ChatProject.standalone, title: "Chat", workingDirectory: "/tmp")
-    let order = SidebarOrder(pinnedProjects: ["p2"])
-    let open = SidebarEntry.make(projects: projects, sessions: sessions, order: order, chats: [chat])
-    #expect(open.map(\.id) == ["overview", "pull-requests", "automation", "label:pinned", "pin:p2", "label:projects", "project:p1",
-                               SidebarEntry.chatsID, "chat:c1"])
+    let open = SidebarEntry.make(projects: projects, sessions: sessions, chats: [chat])
+    #expect(open.map(\.id) == ["overview", "pull-requests", "automation", "label:projects", "project:p1", "project:p2", SidebarEntry.chatsID, "label:sessions", "session:orphan"])
     #expect(open.filter(\.isHeading).allSatisfy { $0.disclosure == true })
     // Each closed heading stays, closed, and its rows go; the other sections are untouched.
-    var closed = order
-    closed.hiddenSections = ["label:projects", SidebarEntry.chatsID]
+    var closed = SidebarOrder()
+    closed.hiddenSections = ["label:projects"]
     let entries = SidebarEntry.make(projects: projects, sessions: sessions, order: closed, chats: [chat])
-    #expect(entries.map(\.id) == ["overview", "pull-requests", "automation", "label:pinned", "pin:p2", "label:projects", SidebarEntry.chatsID])
+    #expect(entries.map(\.id) == ["overview", "pull-requests", "automation", "label:projects", "label:sessions", "session:orphan"], "the chats fold with Tasks")
     #expect(entries.first { $0.id == "label:projects" }?.disclosure == false)
     // Kept across launches.
     let suite = "cascade-sidebar-test-\(UUID().uuidString)"
@@ -1289,53 +1267,6 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
     defer { preferences.removePersistentDomain(forName: suite) }
     UserDefaultsSidebarOrderStore(preferences: preferences).save(closed)
     #expect(UserDefaultsSidebarOrderStore(preferences: preferences).load().hiddenSections == closed.hiddenSections)
-}
-
-@Test func archivingUnpinsAndPinningOrDeletingUnarchives() {
-    let pinned = SidebarOrder(projects: ["p1"]).pinning("p1", pinned: true, shown: [], project: true)
-    let archived = pinned.archiving("p1", archived: true)
-    #expect(archived.archivedProjects == ["p1"] && archived.pinnedProjects.isEmpty && archived.pinned.isEmpty)
-    #expect(archived.archiving("p1", archived: false).archivedProjects.isEmpty)
-    #expect(archived.pinning("p1", pinned: true, shown: [], project: true).archivedProjects.isEmpty)
-    #expect(archived.removing(project: "p1").archivedProjects.isEmpty)
-}
-
-@MainActor @Test func anArchivedFolderOffersUnarchiveNotPinAndStaysPut() throws {
-    _ = NSApplication.shared
-    let suite = "cascade-sidebar-test-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
-    let projects = [sidebarProject, Project(id: "p2", name: "Second", repo: "o/s", color: nil, workspace: "/tmp")]
-    var archives: [String] = [], shown = 0
-    var value = CocoaSidebar(entries: SidebarEntry.make(projects: projects, sessions: [],
-                                                        order: .init(archivedProjects: ["p1"], showsArchived: true)),
-                             selection: .overview, pinnedIDs: [], onSelect: { _ in }, onTogglePin: { _ in })
-    value.onToggleArchive = { archives.append($0) }
-    value.onToggleSection = { _ in shown += 1 }
-    let coordinator = CocoaSidebar.Coordinator(parent: value, preferences: preferences)
-    let outline = NSOutlineView(frame: NSRect(x: 0, y: 0, width: 260, height: 600))
-    let column = NSTableColumn(identifier: .init("name"))
-    outline.addTableColumn(column); outline.outlineTableColumn = column
-    outline.dataSource = coordinator; outline.delegate = coordinator
-    coordinator.outline = outline
-    coordinator.update(value)
-    func node(_ id: String) throws -> CocoaSidebar.Node {
-        try #require((0..<outline.numberOfRows).compactMap { outline.item(atRow: $0) as? CocoaSidebar.Node }.first { $0.entry.id == id })
-    }
-    func press(_ title: String, on id: String) throws {
-        let menu = try #require(coordinator.menu(for: try node(id)))
-        let item = try #require(menu.items.first { $0.title == title })
-        _ = (item.target as AnyObject?)?.perform(item.action, with: item)
-    }
-    let titles = try #require(coordinator.menu(for: try node("archived:p1"))).items.map(\.title)
-    #expect(titles.contains("Unarchive") && !titles.contains("Pin") && !titles.contains("Archive"))
-    try press("Unarchive", on: "archived:p1")
-    try press("Archive", on: "project:p2")
-    #expect(archives == ["p1", "p2"])
-    let archived = try node("archived:p1"), kept = try node("project:p2")
-    #expect(!coordinator.canDrag(archived) && coordinator.canDrag(kept))
-    coordinator.reselected(try node(SidebarEntry.archivedID))
-    #expect(shown == 1)
 }
 
 @MainActor @Test func closingASectionSlidesItsRowsOutAndKeepsTheRest() throws {
@@ -1351,7 +1282,7 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
     }
     var toggled: [String] = []
     func sidebar(_ rows: [SidebarEntry]) -> CocoaSidebar {
-        var value = CocoaSidebar(entries: rows, selection: .overview, pinnedIDs: [], onSelect: { _ in }, onTogglePin: { _ in })
+        var value = CocoaSidebar(entries: rows, selection: .overview, onSelect: { _ in })
         value.onToggleSection = { toggled.append($0) }
         return value
     }
@@ -1374,29 +1305,71 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
     let same = try #require(outline.item(atRow: outline.row(forItem: heading)) as? CocoaSidebar.Node)
     #expect(same === heading && heading.entry.disclosure == false)
     coordinator.update(sidebar(entries([])))
-    #expect(ids() == entries([]).map(\.id) && heading.entry.disclosure == true)
+    #expect(ids() == entries([]).flatMap(\.descendants).map(\.id) && heading.entry.disclosure == true)
 }
 
-@MainActor @Test func projectsAndChatsOfferAddUnderThePointer() {
-    // With nothing yet, Projects stands alone with its "+"; Chats waits for a chat.
+/// Tasks lists the projects, then the chats in a folder of their own, which opens and closes as a project's does.
+@MainActor @Test func theChatsAreAFolderInTasks() throws {
+    // With nothing yet, Tasks stands alone with its "+"; the chats' folder waits for a chat.
     let entries = SidebarEntry.make(projects: [], sessions: [])
     #expect(entries.map(\.id) == ["overview", "pull-requests", "automation", SidebarEntry.projectsID])
-    #expect(entries.filter(\.offersAdd).map(\.id) == [SidebarEntry.projectsID])
-    // A chat brings Chats, with its "+" too.
+    #expect(entries.last?.title == "Tasks" && entries.filter(\.offersAdd).map(\.id) == [SidebarEntry.projectsID])
     let chat = ChatThreadShell(id: "c1", projectId: ChatProject.standalone, title: "Chat", workingDirectory: "/tmp")
-    let withChat = SidebarEntry.make(projects: [], sessions: [], chats: [chat])
-    #expect(withChat.filter(\.offersAdd).map(\.id) == [SidebarEntry.projectsID, SidebarEntry.chatsID])
+    let folder = try #require(SidebarEntry.make(projects: [sidebarProject], sessions: [], chats: [chat]).last)
+    #expect(folder.id == SidebarEntry.chatsID && folder.symbol == "chat" && folder.children.map(\.id) == ["chat:c1"])
+    #expect(folder.folds && folder.hoverable && folder.projectID == nil)
+
+    let cell = SidebarCellView(frame: NSRect(x: 0, y: 0, width: 240, height: SidebarMetrics.rowHeight))
+    var started = 0
+    cell.onNewChat = { started += 1 }
+    cell.configure(folder)
+    cell.setExpanded(true)
+    let buttons = cell.subviews.compactMap { $0 as? SidebarAccessoryButton }
+    #expect(buttons.allSatisfy { $0.isHidden })
+    cell.hovered = true
+    let shown = buttons.filter { !$0.isHidden }
+    #expect(shown.map(\.toolTip) == ["New Chat"], "no Settings: it is no project")
+    shown.first?.performClick(nil)
+    #expect(started == 1)
 }
 
-@MainActor @Test func aSelectionInAClosedArchivedProjectStillCountsAsListed() {
+@MainActor @Test func aSelectionInAClosedSectionStillCountsAsListed() {
     let projects = [sidebarProject]
     let sessions = [workspaceSession("a", created: "2026-01")]
-    // Archived and closed, neither row is drawn, but both are still there to show.
+    // In a closed section, or filtered out, neither row is drawn, but both are still there to show.
     #expect(AppViewModel.inventoryLists(.project("p1"), projects: projects, sessions: sessions))
     #expect(AppViewModel.inventoryLists(.session("a"), projects: projects, sessions: sessions))
     #expect(!AppViewModel.inventoryLists(.session("gone"), projects: projects, sessions: sessions))
     #expect(!AppViewModel.inventoryLists(.project("gone"), projects: projects, sessions: sessions))
     #expect(AppViewModel.inventoryLists(.automation, projects: [], sessions: []))
-    #expect(SidebarEntry.make(projects: projects, sessions: sessions, order: .init(archivedProjects: ["p1"])).last?.hoverable == false,
-            "the Archived heading opens on a click but has nothing to show under the pointer")
+}
+
+/// A paired Mac's folders, sessions and chats are drawn as this Mac's are: the same sizes, places and colours.
+@MainActor @Test func aPairedMacsRowsAreDrawnAsThisMacsAre() {
+    let working = SidebarSessionStatus(live: true, busy: true, cli: "claude")
+    func pictures(_ entry: SidebarEntry, nested: Bool) -> [String] {
+        let cell = SidebarCellView(frame: NSRect(x: 0, y: 0, width: 240, height: SidebarMetrics.rowHeight))
+        cell.nested = nested
+        cell.configure(entry)
+        cell.setExpanded(entry.role == .project ? true : nil)
+        cell.layoutSubtreeIfNeeded()
+        return cell.subviews.filter { !$0.isHidden }.map { view in
+            let tint = (view as? NSImageView)?.contentTintColor ?? (view as? NSTextField)?.textColor
+            return "\(type(of: view)) \(view.frame) \(String(describing: tint)) \(String(describing: (view as? NSTextField)?.font))"
+        }
+    }
+    let pairs: [(here: SidebarEntry, there: SidebarEntry, nested: Bool)] = [
+        (.init(id: "project:p", title: "Same", symbol: ProjectDraft.defaultIcon, destination: .project("p"), role: .project),
+         .init(id: "remote-project:ab:p", title: "Same", symbol: ProjectDraft.defaultIcon, role: .project), false),
+        (.init(id: SidebarEntry.chatsID, title: "Chats", symbol: "chat", role: .project),
+         .init(id: "remote-chats:ab", title: "Chats", symbol: "chat", role: .project), false),
+        (.init(id: "session:s", title: "Same", symbol: "", destination: .session("s"), role: .session(working)),
+         .init(id: "remote-session:ab:s", title: "Same", symbol: "", destination: .remoteSession(peer: "ab", session: "s"), role: .session(working)), true),
+        (.init(id: "chat:c", title: "Same", symbol: "chat", destination: .chat("c"), role: .chat(.init(working: true, cli: "codex"))),
+         .init(id: "remote-chat:ab:c", title: "Same", symbol: "chat", destination: .remoteChat(peer: "ab", thread: "c"), role: .chat(.init(working: true, cli: "codex"))), true),
+    ]
+    for pair in pairs {
+        let here = pictures(pair.here, nested: pair.nested)
+        #expect(here.count >= 2 && here == pictures(pair.there, nested: pair.nested), "\(pair.there.id)")
+    }
 }

@@ -146,27 +146,6 @@ async fn discard_simulators(state: &AppState, made: Vec<String>) {
     }
 }
 
-#[derive(Deserialize)]
-pub struct PinBody {
-    pinned: Value,
-}
-
-pub async fn pin_task(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Json(body): Json<PinBody>,
-) -> ApiResult<Value> {
-    let pinned = body
-        .pinned
-        .as_bool()
-        .ok_or_else(|| ApiError::bad_request("pinned must be a boolean"))?;
-    if !state.db.pin_task(&id, pinned).await? {
-        return Err(ApiError::not_found("Session not found"));
-    }
-    state.publish(crate::Event::Tasks);
-    Ok(Json(json!({ "ok": true })))
-}
-
 pub async fn patch_task(
     State(state): State<AppState>,
     Path(id): Path<String>,

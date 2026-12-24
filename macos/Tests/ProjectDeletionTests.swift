@@ -58,7 +58,6 @@ private actor ProjectDeletionService: ProjectService {
     func activateRootDestination() {}
     func performRootCommand(_ command: ShellCommand) {}
     func reconnect() async {}
-    func togglePin(_ id: String) {}
     func openTerminal() {}
 }
 

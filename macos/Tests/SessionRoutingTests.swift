@@ -9,7 +9,7 @@ private let prURL = "https://github.com/acme/widgets/pull/9", ticketURL = "https
 private func routed(_ id: String, project: String = "w", branch: String = "", url: String? = nil, jiraKey: String? = nil,
                     createdAt: String? = nil) -> WorkspaceSession {
     WorkspaceSession(id: id, projectId: project, workspace: "/tmp/widgets", worktree: "/tmp/widgets/\(id)", title: id, branch: branch,
-                     url: url ?? "session:\(id)", createdAt: createdAt, pinned: false, jiraKey: jiraKey)
+                     url: url ?? "session:\(id)", createdAt: createdAt, jiraKey: jiraKey)
 }
 
 @MainActor @Test func resolverOnlyTiesSessionsThroughOpenPullRequestsOfTheRowsProject() throws {

@@ -17,7 +17,7 @@ struct UIElement: Equatable, Sendable, Encodable {
     var at: String? = nil
     /// The start of the text around it, for a label shown more than once.
     var near: String? = nil
-    /// The items of its right-click menu, a row's (a session's Rename…, Pin, Remove…), as it would open now.
+    /// The items of its right-click menu, a row's (a session's Rename…, Remove…), as it would open now.
     var menu: [String]? = nil
 
     /// The place of `frame`'s middle in `window`, both in screen coordinates.

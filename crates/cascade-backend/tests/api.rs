@@ -61,7 +61,6 @@ async fn project_task_and_dashboard_contracts_round_trip() {
     assert_eq!(status, StatusCode::OK);
     let (_, tasks) = json_request(&app, "GET", "/api/tasks", Value::Null).await;
     assert_eq!(tasks[0]["id"], "session-1");
-    assert_eq!(tasks[0]["pinned"], false);
 
     // The read syncs the stale project behind it: under a scripted `gh` that answers nothing,
     // never the real one.

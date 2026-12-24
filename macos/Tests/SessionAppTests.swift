@@ -29,7 +29,7 @@ private actor SessionBackend: BackendTransport {
         case Routes.PROJECTS: body = #"[{"id":"p","name":"Project","repo":"example/repo","workspace":"\#(worktree)"}]"#
         case Routes.TASKS:
             body = "[" + ids.map { id in
-                #"{"id":"\#(id)","projectId":"p","workspace":"\#(worktree)","worktree":"\#(worktree)","title":"\#(id)","branch":"\#(id)","url":"","pinned":false,"cli":"claude","sessionId":"\#(unreserved.contains(id) ? "" : "conversation-\(id)")"}"#
+                #"{"id":"\#(id)","projectId":"p","workspace":"\#(worktree)","worktree":"\#(worktree)","title":"\#(id)","branch":"\#(id)","url":"","cli":"claude","sessionId":"\#(unreserved.contains(id) ? "" : "conversation-\(id)")"}"#
             }.joined(separator: ",") + "]"
         case Routes.AGENT_CONVERSATION:
             let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "id" }?.value ?? ""

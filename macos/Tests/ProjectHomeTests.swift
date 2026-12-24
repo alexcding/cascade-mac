@@ -34,7 +34,7 @@ private actor StartOperations: SessionCreating {
         if let failure { throw BackendError.operation(failure) }
         drafts.append(draft)
         return WorkspaceSession(id: "s\(drafts.count)", projectId: project.id, workspace: project.workspace, worktree: "/tmp/w",
-                                title: draft.title, branch: draft.branch, url: draft.url, createdAt: nil, pinned: false)
+                                title: draft.title, branch: draft.branch, url: draft.url, createdAt: nil)
     }
     func switchMainCheckout(to branch: String, project: Project) {}
 }
@@ -141,9 +141,9 @@ private let homeProject = Project(id: "home", name: "Home", repo: "o/r", color: 
     let (model, _) = await composer(operations)
     model.branchMode = .existing; model.choose("fix-login")
     model.updateSessions([WorkspaceSession(id: "s9", projectId: homeProject.id, workspace: homeProject.workspace, worktree: "/tmp/w",
-                                           title: "Login fix", branch: "fix-login", url: "", createdAt: nil, pinned: false),
+                                           title: "Login fix", branch: "fix-login", url: "", createdAt: nil),
                           WorkspaceSession(id: "o1", projectId: "other", workspace: "/tmp/o", worktree: "/tmp/o",
-                                           title: "Elsewhere", branch: "main", url: "", createdAt: nil, pinned: false)])
+                                           title: "Elsewhere", branch: "main", url: "", createdAt: nil)])
     #expect(!model.canStart && model.hint?.isError == true, "A branch a session already works on can't be started on again")
     await model.submit()
     #expect(await operations.drafts.isEmpty)

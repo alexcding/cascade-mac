@@ -20,6 +20,7 @@ extension AppViewModel: ChatCoordinating {
             chats.receive(shell: value)
             guard let id = value["id"]?.string else { return }
             if let shell = chats.shell(id) {
+                if !shell.subagent { readLatest(chats: [id]) }
                 for context in viewer.contexts.values {
                     context.workspaceViewModel?.paneChatShellChanged(shell, projectName: chatPlaceName(shell))
                 }
@@ -41,6 +42,7 @@ extension AppViewModel: ChatCoordinating {
     /// The list was read: a chat selected before it was (at launch, or from a link) gets its screen,
     /// and one that is gone leaves.
     func chatsLoaded() {
+        readLatest(chats: chats.visible(excludingWorktrees: sessionChatWorktrees).map(\.id))
         if case .chat(let id) = selection, chats.loaded, chats.shell(id) == nil {
             select(.overview)
             return

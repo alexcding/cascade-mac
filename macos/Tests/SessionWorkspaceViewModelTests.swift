@@ -40,7 +40,7 @@ import Testing
         if let context { service?.record(action, in: context) }
     }
     service.state.session = WorkspaceSession(id: "picker", projectId: "p", workspace: "/tmp", worktree: "/tmp/picker", title: "Picker",
-                                             branch: "picker", url: "", createdAt: nil, pinned: false)
+                                             branch: "picker", url: "", createdAt: nil)
     model.setActive(true)
     let page = try #require(context.open("https://example.test/picker"))
     model.setContextPresented(false)
@@ -71,7 +71,7 @@ import Testing
     }
     #expect(!model.showsTerminal && model.showsPage && !model.canRemove)
     service.state.session = WorkspaceSession(id: "one", projectId: "p", workspace: "/tmp", worktree: "/tmp/one", title: "One",
-                                             branch: "one", url: "", createdAt: nil, pinned: false)
+                                             branch: "one", url: "", createdAt: nil)
     service.state.project = Project(id: "p", name: "Project", repo: "", color: nil, workspace: "/tmp", ide: "xcode")
     // A session with no page of its own opens on its terminal alone; the pane is one toggle away.
     #expect(model.showsTerminal && !model.showsPage && model.canToggleContext && !model.canRun)
@@ -114,7 +114,7 @@ import Testing
     #expect(viewer.active === context && context.workspaceViewModel === model && factory.creations == 1)
     #expect(context.activeDocument === document)
     service.state.session = WorkspaceSession(id: "prepared", projectId: "p", workspace: "/tmp", worktree: "/tmp/prepared",
-                                             title: "Prepared", branch: "prepared", url: "", createdAt: nil, pinned: false)
+                                             title: "Prepared", branch: "prepared", url: "", createdAt: nil)
     context.setPane(.diff)
     #expect(model.active && service.actions == [.operation(.prepareChanges)] && service.contextIDs == ["task:prepared"])
     context.setReviewSection(.history)
@@ -147,7 +147,7 @@ import Testing
     let terminal = TerminalSession(), build = TerminalSession(), replacement = TerminalSession()
     defer { terminal.disconnect(); build.disconnect(); replacement.disconnect() }
     runtime.state.session = WorkspaceSession(id: "terminals", projectId: "p", workspace: "/tmp", worktree: "/tmp/terminals",
-        title: "Terminals", branch: "terminals", url: "", createdAt: nil, pinned: false)
+        title: "Terminals", branch: "terminals", url: "", createdAt: nil)
     runtime.state.terminal = terminal; runtime.state.buildTerminal = build
     viewer.prepareContext = { $0.configureWorkspace(factory: NativeWorkspaceFeatureFactory(), service: runtime) }
     let context = viewer.select(id: "task:terminals", url: "", title: "Terminals")
@@ -171,7 +171,7 @@ import Testing
     let diffService = DiffFixture(), historyService = HistoryFixture(), fileService = FileFixture()
     let base = URL(string: "http://127.0.0.1:9")!
     runtime.state.session = WorkspaceSession(id: "documents", projectId: "p", workspace: "/tmp", worktree: "/tmp/documents",
-        title: "Documents", branch: "documents", url: "", createdAt: nil, pinned: false)
+        title: "Documents", branch: "documents", url: "", createdAt: nil)
     runtime.state.connected = true
     let diff = DiffViewModel(worktree: "/tmp/documents", baseURL: base, service: diffService)
     let history = GitHistoryViewModel(worktree: "/tmp/documents", baseURL: base, service: historyService, pageSize: 2)
@@ -221,7 +221,7 @@ import Testing
     let service = DiffFixture()
     let old = DiffViewModel(worktree: "/tmp/old", baseURL: base, service: service)
     runtime.state.session = WorkspaceSession(id: "p", projectId: "p", workspace: "/tmp", worktree: "/tmp/p",
-        title: "P", branch: "p", url: "", createdAt: nil, pinned: false)
+        title: "P", branch: "p", url: "", createdAt: nil)
     runtime.state.connected = true; runtime.state.diff = old
     viewer.prepareContext = { $0.configureWorkspace(factory: NativeWorkspaceFeatureFactory(), service: runtime) }
     let context = viewer.select(id: "task:p", url: "", title: "P")

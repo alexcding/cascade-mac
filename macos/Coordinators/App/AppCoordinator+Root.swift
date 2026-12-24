@@ -6,15 +6,13 @@ import Foundation
     /// Whether `command` can run now, without building the whole `RootState`.
     func canPerform(_ command: ShellCommand) -> Bool
     func reconnect() async
-    func togglePin(_ id: String)
-    /// Puts a project under Archived, or takes it back to Projects.
-    func toggleArchive(_ id: String)
-    /// Opens or closes the Archived heading.
+    /// How the sidebar lists Tasks, as chosen in the menu beside its heading.
+    func setSidebarList(_ list: SidebarListOptions)
+    /// Shows or hides a sidebar section, by its heading's id.
     func toggleSection(_ id: String)
     func openTerminal()
     func moveProject(_ id: String, before: String?)
     func moveSession(_ id: String, before: String?)
-    func movePinned(_ id: String, before: String?)
     func makeSessionRemoval(_ id: String) -> SessionRemovalViewModel?
     func openGitClient(_ id: String)
     /// A paired Mac's session's terminal screen, or nil while that Mac has not listed it.
@@ -38,11 +36,10 @@ import Foundation
 
 extension RootCoordinating {
     func remoteTerminal(peer: String, session: String) -> RemoteTerminalModel? { nil }
-    func toggleArchive(_ id: String) {}
     func toggleSection(_ id: String) {}
     func moveProject(_ id: String, before: String?) {}
     func moveSession(_ id: String, before: String?) {}
-    func movePinned(_ id: String, before: String?) {}
+    func setSidebarList(_ list: SidebarListOptions) {}
     func makeSessionRemoval(_ id: String) -> SessionRemovalViewModel? { nil }
     func openGitClient(_ id: String) {}
     func renameSession(_ id: String, to name: String) {}
@@ -84,12 +81,10 @@ extension AppCoordinator {
         switch action {
         case .select(let destination): discardQueuedDeepLink(); navigate(to: destination)
         case .command(let command): rootRuntime?.performRootCommand(command)
-        case .togglePin(let id): rootRuntime?.togglePin(id)
-        case .toggleArchive(let id): rootRuntime?.toggleArchive(id)
+        case .setList(let list): rootRuntime?.setSidebarList(list)
         case .toggleSection(let id): rootRuntime?.toggleSection(id)
         case .moveProject(let id, let before): rootRuntime?.moveProject(id, before: before)
         case .moveSession(let id, let before): rootRuntime?.moveSession(id, before: before)
-        case .movePinned(let id, let before): rootRuntime?.movePinned(id, before: before)
         case .reconnect: Task { [weak rootRuntime] in await rootRuntime?.reconnect() }
         case .openTerminal: rootRuntime?.openTerminal()
         case .removeSession(let id): presentRemoval { rootRuntime?.makeSessionRemoval(id) }

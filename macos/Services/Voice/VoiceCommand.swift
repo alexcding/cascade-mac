@@ -14,7 +14,7 @@ enum VoiceCommand: Equatable, Sendable {
     case press(String)
     /// Types into an element of the last look, or into the focus when nil; Return after when `submit`.
     case type(String, into: String?, submit: Bool)
-    /// Right-clicks an element and chooses an item of its menu (a session row's Rename…, Pin,
+    /// Right-clicks an element and chooses an item of its menu (a session row's Rename…,
     /// Remove…); with no item, opens the menu for the person.
     case menu(String, item: String)
     /// Shows it under the pointer; nothing is spoken.
@@ -157,7 +157,7 @@ enum VoiceWire {
         let current: String?
         let commands: [VoiceTargets.Named]
         let elements: [VoiceTargets.Named]
-        /// The elements' right-click menus: ids that share one ("e3 e4"), and its items ("Rename… | Pin").
+        /// The elements' right-click menus: ids that share one ("e3 e4"), and its items ("Rename… | Fork").
         let menus: [VoiceTargets.Named]
         let recent: [String]
         var screen = ""

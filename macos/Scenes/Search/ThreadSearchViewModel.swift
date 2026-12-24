@@ -13,7 +13,6 @@ struct ThreadSearchItem: Identifiable, Equatable {
     var branch = ""
     /// When it last changed, as far as the app knows: a chat's last update, a session's start.
     let date: Date?
-    var pinned = false
     var id: SidebarDestination { destination }
 }
 
@@ -24,7 +23,7 @@ struct ThreadSearchHit: Equatable, Sendable {
 }
 
 /// The sidebar's Search: every session and chat, as Raycast Agents' Search Threads lists them. With
-/// nothing typed, the pinned ones first, then the rest by when they last changed (Today, Yesterday,
+/// nothing typed, by when they last changed (Today, Yesterday,
 /// This Week, Last Week, this month, last month, Older); with text typed, one list of what matches,
 /// the best match first: titles at once, then, 150 ms after typing stops, those whose
 /// conversations say the words (`contentSearch`), each with its words in context. Picking one goes
@@ -98,10 +97,7 @@ struct ThreadSearchHit: Equatable, Sendable {
             let found = titled + said
             return found.isEmpty ? [] : [Section(id: "results", title: nil, items: found)]
         }
-        let pinned = items.filter(\.pinned)
-        let rest = items.filter { !$0.pinned }.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
-        return (pinned.isEmpty ? [] : [Section(id: "pinned", title: String(localized: "Pinned"), items: pinned)])
-            + groups(rest)
+        return groups(items.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) })
     }
     private func inScope(_ item: ThreadSearchItem) -> Bool {
         switch scope {

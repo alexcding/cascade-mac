@@ -161,7 +161,6 @@ pub async fn create(app: &AppState, body: NewSession) -> Result<Session, ApiErro
         branch: branch.clone(),
         url: if url.is_empty() { format!("session:{id}") } else { url },
         created_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-        pinned: false,
         kind: body.kind.clone(),
         jira_key: body.jira_key.clone(),
         cli: body.cli.clone(),

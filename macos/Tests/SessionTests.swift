@@ -40,7 +40,7 @@ private final class SessionHTTPFixture: URLProtocol, @unchecked Sendable {
             }
             else { body = #"{"matched":false,"isWorktree":false,"branch":"","path":""}"# }
         case Routes.SESSIONS:
-            body = #"{"id":"created","projectId":"fixture","workspace":"/tmp/fixture","worktree":"/tmp/fixture.worktrees/native","title":"Native sidebar","branch":"feature/native","url":"https://github.com/fixture/repo/pull/42","pinned":false,"kind":"github","cli":"claude","sessionId":""}"#
+            body = #"{"id":"created","projectId":"fixture","workspace":"/tmp/fixture","worktree":"/tmp/fixture.worktrees/native","title":"Native sidebar","branch":"feature/native","url":"https://github.com/fixture/repo/pull/42","kind":"github","cli":"claude","sessionId":""}"#
         default: body = #"{"ok":true}"#
         }
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
@@ -127,7 +127,7 @@ private actor ScriptedSessionService: SessionCreating {
     func create(project: Project, draft: SessionDraft) -> WorkspaceSession {
         creations += 1
         return WorkspaceSession(id: "created", projectId: project.id, workspace: project.workspace, worktree: "/tmp/w",
-                                title: draft.title, branch: draft.branch, url: draft.url, createdAt: nil, pinned: false)
+                                title: draft.title, branch: draft.branch, url: draft.url, createdAt: nil)
     }
 }
 
@@ -251,7 +251,7 @@ private final class SessionRequestFixture: URLProtocol, @unchecked Sendable {
                 status = 409
                 body = #"{"error":"refused is the branch this session forks from, so the main checkout cannot be moved off it."}"#
             } else {
-                body = #"{"id":"made","projectId":"\#(sent.projectId)","workspace":"/tmp/fixture","worktree":"/tmp/fixture.worktrees/\#(sent.branch)","title":"\#(sent.title.isEmpty ? sent.branch : sent.title)","branch":"\#(sent.branch)","url":"session:made","pinned":false,"kind":"\#(sent.kind)","cli":"\#(sent.cli)","sessionId":"\#(sent.sessionId)"}"#
+                body = #"{"id":"made","projectId":"\#(sent.projectId)","workspace":"/tmp/fixture","worktree":"/tmp/fixture.worktrees/\#(sent.branch)","title":"\#(sent.title.isEmpty ? sent.branch : sent.title)","branch":"\#(sent.branch)","url":"session:made","kind":"\#(sent.kind)","cli":"\#(sent.cli)","sessionId":"\#(sent.sessionId)"}"#
             }
         case (Routes.WORKTREE, _) where url.query?.contains("key=MAIN-1") == true:
             body = #"{"matched":true,"isWorktree":false,"branch":"main","path":"/tmp/fixture"}"#

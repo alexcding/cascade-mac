@@ -230,7 +230,7 @@ struct ProjectComposerView: View {
     var onChooseProject: ((String) -> Void)?
     /// New Project, offered under the projects when Start can switch between them.
     var onNewProject: (() -> Void)?
-    /// New Task's Task | Chat switch, leading the tray; nil on a project's own page.
+    /// New Task's Project | Chat switch, leading the tray; nil on a project's own page.
     var modeControl: AnyView?
     @FocusState private var focused: Bool
     @State private var choosingBranch = false

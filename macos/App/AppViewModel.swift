@@ -42,8 +42,6 @@ public final class AppViewModel {
     /// The sessions' agent states the sidebar last drew, and the ones last told to the backend for
     /// paired Macs (`reportSessionStates`); nil once the backend changed, so they are told again.
     @ObservationIgnored var sidebarStates: [String: RemoteSessionStatus] = [:]
-    /// Paired Macs' sessions and folders pinned on this Mac (`toggleRemotePin`).
-    var remotePins = Set(UserDefaults.standard.stringArray(forKey: AppViewModel.remotePinsKey) ?? [])
     @ObservationIgnored var reportedStates: [String: RemoteSessionStatus]?
     @ObservationIgnored var reportingStates: Task<Void, Never>?
     /// This Mac on Bonjour while other Macs may connect, and what it advertises (`advertiseHost`).
@@ -127,7 +125,6 @@ public final class AppViewModel {
     private(set) var simulatorModels: [String: DevicePageModel] = [:]
     private(set) var historyModels: [String: GitHistoryViewModel] = [:]
     private(set) var diffModels: [String: DiffViewModel] = [:]
-    @ObservationIgnored private var pendingPins: Set<String> = []
     /// New Task is on screen because a project row's New Task opened it (`newTask(in:)`).
     private var composingFromProject = false
     /// Observed, not ignored: `isRemoving(_:)` is read from a view body, so a lock taken or
@@ -149,8 +146,14 @@ public final class AppViewModel {
     @ObservationIgnored private var pendingRefreshEvents: [ServerEvent] = []
     @ObservationIgnored private var started = false
     // Keep navigation visible on the first frame, before the async inventory load.
+    /// The rows' second lines (`AppViewModel+Previews`), by `SidebarEntry.previewKey`.
+    var sidebarPreviews: [String: SidebarPreview] = [:]
+    /// The last thing said in each session and chat, by the same key.
+    var latestSaid: [String: SidebarPreview] = [:]
+    @ObservationIgnored var latestWanted: (sessions: Set<String>, chats: Set<String>) = ([], [])
+    @ObservationIgnored var latestTask: Task<Void, Never>?
+    @ObservationIgnored var workingTask: Task<Void, Never>?
     private(set) var sidebarEntries = SidebarEntry.make(projects: [], sessions: [])
-    private(set) var sidebarPinnedIDs: Set<String> = []
     /// Every session in sidebar order, folded sections' included: what ⌘1–9, ⌘0 and ⌘[ ] count,
     /// so folding a section never renumbers the rest. A folded project's sessions were always counted.
     private(set) var sidebarSessions: [String] = []
@@ -265,6 +268,7 @@ public final class AppViewModel {
         coordinator.installNotifications(shell.notifications, runtime: self)
         scheduleSidebarLoad()
         followDashboardSessions()
+        followSidebarPreviews()
         followDashboardChats()
         followSelectionForReveal()
     }
@@ -301,8 +305,6 @@ public final class AppViewModel {
                 self.scheduleSidebarLoad()
             }
         }
-        // The Pinned section's rows, read off the entries rather than sorted out again.
-        let pinnedIDs = Set(entries.filter { $0.id.hasPrefix("pin:") }.compactMap { $0.sessionID ?? $0.projectID })
         if sidebarEntries != entries { sidebarEntries = entries }
         var unfolded = sidebarOrder
         unfolded.hiddenSections = []
@@ -311,8 +313,6 @@ public final class AppViewModel {
         if sidebarSessions != sessionOrder { sidebarSessions = sessionOrder }
         unfoldedEntries = order
         revealSelection()
-        let allPinned = pinnedIDs.union(remotePins)
-        if sidebarPinnedIDs != allPinned { sidebarPinnedIDs = allPinned }
         reportSessionStates()
     }
 
@@ -413,9 +413,19 @@ public final class AppViewModel {
                 runID: terminal?.termID)
         }
         sidebarStates = states
-        return SidebarEntry.make(projects: projects, sessions: sessions, status: status, order: order ?? sidebarOrder,
-                                 chats: chats.visible(excludingWorktrees: sessionChatWorktrees),
-                                 remote: remoteSections(), pullRequests: dashboard?.prs.listed(pullRequests?.filter ?? .everything) ?? 0)
+        let order = order ?? sidebarOrder, talks = chats.visible(excludingWorktrees: sessionChatWorktrees)
+        // Read only where the list goes by it: what an agent says as it works need not list the sidebar again.
+        var activity: [String: Date] = [:]
+        if order.list.readsActivity {
+            activity = latestSaid.compactMapValues(\.at)
+            for session in sessions {
+                guard let heard = terminals["task:\(session.id)"]?.agentTurns.heardAt else { continue }
+                activity["session:\(session.id)", default: heard] = max(heard, activity["session:\(session.id)"] ?? heard)
+            }
+        }
+        return SidebarEntry.make(projects: projects, sessions: sessions, status: status, order: order, chats: talks,
+                                 remote: remoteSections(), pullRequests: dashboard?.prs.listed(pullRequests?.filter ?? .everything) ?? 0,
+                                 activity: activity, kept: order.list.leavesOut ? sidebarSelection : nil)
     }
     var activeTerminalKey: String? {
         switch selection {
@@ -711,7 +721,7 @@ public final class AppViewModel {
 
     func newSessionComposer(for projectID: String) -> ProjectComposerModel? { prepareProjectModel(projectID)?.composer }
     /// New Project from New Task's project chip. From the Chat side's, the chat starts in it, and the
-    /// Task side keeps its own project; a project made with no folder opens its Settings as any does.
+    /// Project side keeps its own project; a project made with no folder opens its Settings as any does.
     func newSessionNewProject(forChat: Bool) {
         guard forChat else { perform(.newProject); return }
         presentNewProject { [weak self] project in
@@ -1016,13 +1026,6 @@ public final class AppViewModel {
         let shown = SidebarEntry.displayOrder(projects, dragged: sidebarOrder.projects)
         guard id != before, let moved = Self.reordered(shown, moving: id, before: before) else { return }
         sidebarOrder.projects = moved.map(\.id)
-    }
-
-    /// Reorders the Pinned section, sessions and projects alike: `id` lands before `before`, or last when nil.
-    func movePinned(_ id: String, before: String?) {
-        let shown = SidebarEntry.pins(projects: projects, sessions: sessions, order: sidebarOrder)
-        guard id != before, let moved = Self.reordered(shown, moving: id, before: before) else { return }
-        sidebarOrder.pinned = moved.map(\.id)
     }
 
     /// Reorders a project's sessions: `id` lands before its sibling `before`, or last in its
@@ -1839,38 +1842,11 @@ public final class AppViewModel {
             && !isRemoving(record.id)
     }
 
-    /// Pins or unpins a session, or a project, in the sidebar's Pinned section. A project's pin is
-    /// the sidebar's own arrangement, kept by the app; a session's is the backend's.
-    func togglePin(_ id: String) {
-        if id.hasPrefix("remote-session:") || id.hasPrefix("remote-project:") { toggleRemotePin(id); return }
-        let pinnedOrder = { SidebarEntry.pins(projects: self.projects, sessions: self.sessions, order: self.sidebarOrder).map(\.id) }
-        if projects.contains(where: { $0.id == id }) {
-            sidebarOrder = sidebarOrder.pinning(id, pinned: !sidebarOrder.pinnedProjects.contains(id), shown: pinnedOrder(), project: true)
-            return
-        }
-        guard let api, let record = sessions.first(where: { $0.id == id }), pendingPins.insert(id).inserted else { return }
-        Task {
-            defer { pendingPins.remove(id) }
-            do {
-                try await api.setPinned(!record.pinned, for: id)
-                // A pin joins the end of Pinned; an unpin is forgotten, so pinning again is last again.
-                sidebarOrder = sidebarOrder.pinning(id, pinned: !record.pinned, shown: pinnedOrder())
-                if let index = sessions.firstIndex(where: { $0.id == id }) { sessions[index].pinned = !record.pinned }
-                refresh()
-            } catch { self.error = String(localized: "Could not update pin: \(error.localizedDescription)") }
-        }
-    }
+    /// How the sidebar lists Tasks: the menu beside its heading.
+    func setSidebarList(_ list: SidebarListOptions) { sidebarOrder.list = list }
 
-    /// Puts a project under the sidebar's Archived heading, out of Projects and Pinned, or takes it
-    /// back. The sidebar's own arrangement, kept by the app; the backend is not told.
-    func toggleArchive(_ id: String) {
-        guard projects.contains(where: { $0.id == id }) else { return }
-        sidebarOrder = sidebarOrder.archiving(id, archived: !sidebarOrder.archivedProjects.contains(id))
-    }
-
-    /// A sidebar heading clicked: Archived opens or closes, any other section hides or shows.
+    /// A sidebar heading clicked: its section hides or shows.
     func toggleSection(_ id: String) {
-        if id == SidebarEntry.archivedID { sidebarOrder.showsArchived.toggle(); return }
         if sidebarOrder.hiddenSections.contains(id) { sidebarOrder.hiddenSections.remove(id) } else { sidebarOrder.hiddenSections.insert(id) }
     }
 
@@ -2265,6 +2241,7 @@ public final class AppViewModel {
                             workspaceLaunch.cancel(sessionID: session.id)
                         }
                         sessions = sessionSnapshot
+                        readLatest(sessions: sessionSnapshot.map(\.id).filter { latestSaid["session:\($0)"] == nil })
                     }
                     restoreSessionTerminals()
                     showSelectedContext()
@@ -2273,8 +2250,8 @@ public final class AppViewModel {
                     // Only sidebar-backed destinations can go stale: a project or session that
                     // the inventory no longer lists. Settings, Activity and Terminal are reached from
                     // the menu and have no sidebar row, so they must never be bounced to Dashboard.
-                    // Checked against the inventory, not the rows drawn: an archived project and its
-                    // sessions are still there while the Archived heading is closed.
+                    // Checked against the inventory, not the rows drawn: a project and its
+                    // sessions are still there while Tasks is closed, or its filters leave them out.
                     if !Self.inventoryLists(selection, projects: projects, sessions: sessions) { select(.overview) }
                     lastUpdate = Date()
                     // The pass is clean; what is left to say is the page tabs' store's notice, told
@@ -2370,6 +2347,7 @@ public final class AppViewModel {
         if let api { Task { try? await api.updateAgentHooks() } }
         // Chat events missed while the stream was down: the lists and the chat on screen read again.
         resyncChats()
+        readLatest(sessions: sessions.map(\.id))
     }
 
     /// Chat events were missed (a reconnect, or the backend's `reload`): the list is read again,
@@ -2382,19 +2360,19 @@ public final class AppViewModel {
         for context in viewer.contexts.values { context.workspaceViewModel?.resyncPaneChats() }
     }
 
-    private struct LastHook: Decodable { let event: ServerEvent? }
+    private struct LastHook: Decodable { let event: ServerEvent?; let at: Double? }
 
     /// A shell that outlived the app, or its connection, is attached again with its agent's hooks
     /// unheard: until its next turn, nothing would say whether it is working or at its prompt, and
     /// the chat would hold every message. The backend kept the last hook it relayed for this
-    /// terminal, which is taken as if it had just arrived — unless the live stream has spoken
+    /// terminal, which is taken as if it arrived now, but for when it was heard — unless the live stream has spoken
     /// since, which is newer.
     private func replayLastHook(_ terminal: TerminalSession) async {
         guard let api, let runID = terminal.termID,
               let reply: LastHook = try? await api.get(APIClient.query(Routes.AGENT_LAST_HOOK, ["runId": runID])),
               let event = reply.event, event.runId == runID, terminal.termID == runID,
               !terminal.agentTurns.busy, !terminal.agentTurns.betweenTurns else { return }
-        received(event)
+        received(event, at: reply.at.map(Date.init(timeIntervalSince1970:)) ?? Date())
         // It says what the agent was doing, not whether it has asked anything since.
         terminal.agentTurns.promptsUnheard()
     }
@@ -2409,7 +2387,7 @@ public final class AppViewModel {
         }
     }
 
-    private func received(_ event: ServerEvent) {
+    private func received(_ event: ServerEvent, at heard: Date = Date()) {
         // A CLI in a terminal opening a link runs the BROWSER cascade-ptyd gave it, which lands here:
         // the link opens in the panel beside that terminal, without switching to its session.
         if event.type == "terminal-open-url", let runID = event.runId, let url = event.url {
@@ -2438,8 +2416,9 @@ public final class AppViewModel {
         if ["agent-turn-start", "agent-turn-done"].contains(event.type), let runID = event.runId,
            let terminal = terminals.values.first(where: { $0.termID == runID }),
            let session = sessions.first(where: { $0.id == terminal.pairKey }), event.cli == session.cli,
-           terminal.agentTurns.receive(event) {
+           terminal.agentTurns.receive(event, at: heard) {
             if let id = event.sessionId, !id.isEmpty, id != session.sessionId { saveConversation(id, for: session) }
+            if event.type == "agent-turn-done" { heardLast(event.message, session: session.id, at: heard) }
         }
         // Claude's SessionStart: the conversation changed under a running agent (`/resume`,
         // `/clear`, a compaction), or the user started one by hand, so the next resume must follow
@@ -2450,6 +2429,7 @@ public final class AppViewModel {
            let session = sessions.first(where: { $0.id == terminal.pairKey }), event.cli == session.cli {
             // A resume keeps its conversation, but still says the agent is up at its prompt.
             terminal.agentTurns.adopt(sessionID: id, midTurn: event.source == "compact")
+            readLatest(sessions: [session.id])
             if id != session.sessionId { saveConversation(id, for: session) }
         }
         if event.type == "activity", let activity = event.event {

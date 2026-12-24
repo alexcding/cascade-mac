@@ -113,20 +113,33 @@ the standard app bundle does not include a separate `cascade-backend` executable
 
 ## Sidebar and session workspace
 
-The sidebar is an AppKit `NSOutlineView` with projects, sessions, and pinned
-entries. It preserves selection and ordering and provides context actions
-for opening, pinning, removing, and revealing items. A click on a project folder
-opens or closes it, and its icon shows an open folder while it is open; under the
-pointer the folder shows a gear for its Settings and New Task, which its context
-menu also offers. A session's status sign ends its row, and shows
-only while its agent works, waits on you, or has finished something you have not looked at. Nothing in the sidebar is selected while a project's Settings
-page is open.
+The sidebar is an AppKit `NSOutlineView`. Under **Tasks** come the projects, each a
+folder of its sessions, then a **Chats** folder once there is a chat. It preserves
+selection and ordering and provides context actions for opening, removing, and
+revealing items. A click on a folder opens or closes it, and a project's icon shows an
+open folder while it is open; under the pointer a folder or a section heading that opens
+shows a chevron after its name, and a project a gear for its Settings
+and New Task, which its context menu also offers. Nothing in the sidebar is selected
+while a project's Settings page is open.
 
-Pinned, Projects, Sessions, Chats and each paired Mac's section fold from their heading,
-and stay folded across launches (`SidebarOrder.hiddenSections`). Chats is listed once there is
-a chat, above Archived. Under the pointer, the Projects and Chats headings show a "+" for New
-Project and New Chat. A row selected in a folded section, such as a session just made,
-opens its section once; folding a section keeps its sessions on **⌘1**–**⌘9**.
+A session's or chat's row is its name, with its status dot at the end: an arc going
+round in the agent's colour while it works, yellow while it waits on you, green when it
+finished something you have not looked at, none otherwise. With Two Lines chosen it also
+says how long ago it was last active and, under the name, what its agent is at or last said.
+
+Under the pointer, the Tasks heading shows New Project and a menu
+(`SidebarListOptions`, kept with `SidebarOrder`) of how it is listed: without the project
+or Chats folders, sorted by priority, activity or date, only some projects, one agent or
+the last days, without empty projects, and in one line, the default, or two. Rows are
+dragged only in Manual Order. While a filter is on, the menu's button stays, in the accent colour.
+
+A paired Mac's section, headed by its name, has the same rows and folders, built by the
+same code; its folders have no buttons, as nothing is started in them from here.
+
+Tasks, Sessions and each paired Mac's section fold from their heading, and stay folded
+across launches (`SidebarOrder.hiddenSections`). A row selected in a folded section, such
+as a session just made, opens its section once; folding a section keeps its sessions on
+**⌘1**–**⌘9**.
 
 **New Task** (**⌘N**) is the compose button at the sidebar's trailing edge in the toolbar. Pick the project, the branch, and
 whether the session forks a new branch from it or works on it; enter a task, branch

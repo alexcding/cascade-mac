@@ -11,6 +11,9 @@ import Observation
         let id: String
         let kind: String?
         let label: String
+        var tool: String? = nil
+        /// The agent's own words for it.
+        var about: String? = nil
         let started: Date
         /// The conversation it was made in, as the hook named it.
         var conversation: String? = nil
@@ -33,7 +36,7 @@ import Observation
         case "start":
             let id = event.toolUseId ?? UUID().uuidString
             guard !calls.contains(where: { $0.id == id }) else { return }
-            var call = Call(id: id, kind: event.kind, label: event.label ?? event.tool ?? "", started: now, conversation: conversation)
+            var call = Call(id: id, kind: event.kind, label: event.label ?? event.tool ?? "", tool: event.tool, about: event.about, started: now, conversation: conversation)
             if let end = early.removeValue(forKey: id) { call.ended = end.at; call.failed = end.failed }
             calls.append(call)
             if calls.count > Self.limit { calls.removeFirst(calls.count - Self.limit) }

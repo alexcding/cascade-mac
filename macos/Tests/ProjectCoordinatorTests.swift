@@ -90,7 +90,7 @@ import Testing
     let model = try #require(root.projectModels[project.id])
     func session(_ id: String, in projectID: String = "p") -> WorkspaceSession {
         WorkspaceSession(id: id, projectId: projectID, workspace: "/tmp", worktree: "/tmp/\(id)", title: id, branch: id,
-                         url: "", createdAt: nil, pinned: false)
+                         url: "", createdAt: nil)
     }
     model.composer.onAction(.created(session("s1"), prompt: "Fix login", launch: nil))
     // A session filed under another project is not this one's to report.

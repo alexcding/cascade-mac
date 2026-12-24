@@ -82,7 +82,7 @@ private struct QuietPageBackend: ChatPageBackend {
 
 @MainActor private func session(cli: String = "codex", conversation: String? = nil) -> WorkspaceSession {
     WorkspaceSession(id: "s1", projectId: "proj", workspace: "/repo", worktree: "/repo-wt/s1", title: "S1",
-                     branch: "s1", url: "", createdAt: nil, pinned: false, cli: cli, sessionId: conversation)
+                     branch: "s1", url: "", createdAt: nil, cli: cli, sessionId: conversation)
 }
 
 @MainActor private func shell(_ id: String, worktree: String? = "/repo-wt/s1", parent: String? = nil) -> ChatThreadShell {

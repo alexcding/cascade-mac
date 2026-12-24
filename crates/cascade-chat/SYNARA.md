@@ -236,7 +236,7 @@ that applies is ported):
 | `src/orchestration/reactor.rs` | `S/orchestration/Layers/ProviderCommandReactor.ts` (`processDomainEvent` and its handlers, the fork branch of `ensureSessionForThread`), `ProviderService.forkThread`, and `S/orchestration/Layers/CheckpointReactor.ts` (capture, diff, revert) |
 | `src/checkpointing/store.rs` | `S/checkpointing/Layers/CheckpointStore.ts`, the ref names of `S/checkpointing/Utils.ts` (under `refs/cascade/checkpoints`, with the managed-family helpers) |
 | `src/checkpointing/diff_query.rs` | `S/checkpointing/Layers/CheckpointDiffQuery.ts` (`orchestration.getTurnDiff`, `orchestration.getFullThreadDiff`) |
-| `src/persistence/store.rs` | `S/persistence/Layers/*` (read model tables, not the event store); Cascade's own `message_search` FTS5 index and `search_messages`, for the sidebar's Search, which Synara does on its server |
+| `src/persistence/store.rs` | `S/persistence/Layers/*` (read model tables, not the event store); Cascade's own `message_search` FTS5 index and `search_messages`, for the sidebar's Search, which Synara does on its server, and `latest_messages`, for its rows' second line |
 | `src/text_generation.rs` | `S/git/Services/TextGeneration.ts` (`generateThreadTitle`), `S/git/textGenerationShared.ts` (`buildThreadTitlePrompt`), `packages/shared/src/chatThreads.ts` (title sanitizing and checks); the CLI run of `S/git/Layers/ClaudeTextGeneration.ts` / `CodexTextGeneration.ts` is the backend's (`cascade-backend/src/chat/titles.rs`) |
 
 ## Where this differs from Synara, on purpose

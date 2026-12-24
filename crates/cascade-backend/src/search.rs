@@ -40,12 +40,12 @@ pub struct SearchRequest {
 
 #[derive(Deserialize, Clone)]
 pub struct SessionRef {
-    id: String,
-    cli: String,
-    worktree: String,
+    pub id: String,
+    pub cli: String,
+    pub worktree: String,
     /// The agent's conversation, when the app knows it.
     #[serde(default)]
-    conversation: Option<String>,
+    pub conversation: Option<String>,
 }
 
 /// A session's transcript as found for this search.

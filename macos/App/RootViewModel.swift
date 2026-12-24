@@ -9,7 +9,9 @@ import Observation
     var entries: [SidebarEntry] = []
     /// Every session in sidebar order, folded sections' included: what the number keys count.
     var sessionOrder: [String] = []
-    var pinnedIDs: Set<String> = []
+    /// How the sidebar lists Tasks, and the projects its menu can leave out.
+    var list = SidebarListOptions()
+    var listProjects: [Project] = []
     var projects: [Project] = []
     var sessions: [WorkspaceSession] = []
     var projectModels: [String: ProjectPageViewModel] = [:]
@@ -35,11 +37,15 @@ import Observation
     func suggestSessionName(_ id: String) async throws -> String
     /// The sessions and chats whose conversations hold every word, each with its words in context.
     func searchContent(_ query: String) async -> [ThreadSearchHit]
+    /// The sidebar rows' second lines. Apart from `rootState`, which every root view reads, so an
+    /// agent's tool call redraws the sidebar alone.
+    var sidebarPreviews: [String: SidebarPreview] { get }
 }
 
 extension RootServing {
     func suggestSessionName(_ id: String) async throws -> String { throw SessionNameUnavailable() }
     func searchContent(_ query: String) async -> [ThreadSearchHit] { [] }
+    var sidebarPreviews: [String: SidebarPreview] { [:] }
 }
 
 /// No name can be generated here: a paired Mac's session, or a service that cannot ask.
@@ -49,12 +55,12 @@ struct SessionNameUnavailable: LocalizedError {
 
 @MainActor @Observable final class RootViewModel {
     enum Action: Equatable {
-        case select(SidebarDestination), command(ShellCommand), togglePin(String)
-        /// A project's Archive or Unarchive, and the Archived heading opened or closed.
-        case toggleArchive(String), toggleSection(String)
-        /// The Chats heading's "+": New Task, on its Chat side.
+        case select(SidebarDestination), command(ShellCommand), setList(SidebarListOptions)
+        /// A sidebar heading clicked: its section shown or hidden.
+        case toggleSection(String)
+        /// The Chats folder's New Chat: New Task, on its Chat side.
         case newChat
-        case moveProject(String, before: String?), moveSession(String, before: String?), movePinned(String, before: String?)
+        case moveProject(String, before: String?), moveSession(String, before: String?)
         case reconnect, openTerminal, removeSession(String), openGitClient(String)
         case renameSession(String, name: String), forkSession(String), focusSession(String)
         case reattachSession(String)
@@ -78,10 +84,12 @@ struct SessionNameUnavailable: LocalizedError {
         self.service = service; self.shell = shell; self.viewer = viewer
     }
     private var state: RootState { service?.rootState() ?? RootState() }
+    var previews: [String: SidebarPreview] { service?.sidebarPreviews ?? [:] }
     var selection: SidebarDestination { state.selection }
     var sidebarSelection: SidebarDestination { state.sidebarSelection }
     var entries: [SidebarEntry] { state.entries }
-    var pinnedIDs: Set<String> { state.pinnedIDs }
+    var list: SidebarListOptions { state.list }
+    var listProjects: [Project] { state.listProjects }
     /// The sessions whose agent can fork its conversation: every one running an agent.
     var forkableIDs: Set<String> { Set(state.sessions.filter { $0.agent.driver != nil }.map(\.id)) }
     /// The key that selects each of the first ten sessions, by session id, in the sidebar's order:
@@ -118,8 +126,8 @@ struct SessionNameUnavailable: LocalizedError {
     }
     func session(_ id: String) -> WorkspaceSession? { state.sessions.first { $0.id == id } }
     func select(_ destination: SidebarDestination) { onAction(.select(destination)) }
-    func togglePin(_ id: String) { onAction(.togglePin(id)) }
-    func toggleArchive(_ id: String) { onAction(.toggleArchive(id)) }
+    /// A choice made in the menu beside Tasks.
+    func setList(_ list: SidebarListOptions) { onAction(.setList(list)) }
     func toggleSection(_ id: String) { onAction(.toggleSection(id)) }
     /// A session row's right-click Remove Session: the confirmation sheet is the coordinator's.
     func removeSession(_ id: String) { onAction(.removeSession(id)) }
@@ -143,13 +151,11 @@ struct SessionNameUnavailable: LocalizedError {
     func moveProject(_ id: String, before: String?) { onAction(.moveProject(id, before: before)) }
     /// Drops a session before its sibling `before`, or last in its project when nil.
     func moveSession(_ id: String, before: String?) { onAction(.moveSession(id, before: before)) }
-    /// Drops a pinned session or project before `before` in the Pinned section, or at its end when nil.
-    func movePinned(_ id: String, before: String?) { onAction(.movePinned(id, before: before)) }
     func reconnect() { onAction(.reconnect) }
     func openSettings() { onAction(.command(.settings)) }
     func newSession() { if canCreateSession { onAction(.command(.newSession)) } }
     func newChat() { if canCreateSession { onAction(.newChat) } }
-    /// The Projects heading's hover "+".
+    /// The Tasks heading's hover New Project.
     func newProject() { if state.canCreateProject { onAction(.command(.newProject)) } }
     /// A project row's hover pencil: New Task on that project, wherever the window is.
     func newTask(in projectID: String) { onAction(.newTask(projectID)) }
@@ -174,8 +180,7 @@ struct SessionNameUnavailable: LocalizedError {
         let sessions = state.sessions.map { session in
             ThreadSearchItem(destination: .session(session.id), kind: .session, title: session.label,
                              project: projects[session.projectId] ?? "", branch: session.branch,
-                             date: session.createdAt.flatMap(backendTimestamp),
-                             pinned: state.pinnedIDs.contains(session.id))
+                             date: session.createdAt.flatMap(backendTimestamp))
         }
         let chats = state.chats.filter { !$0.subagent }.map { chat in
             ThreadSearchItem(destination: .chat(chat.id), kind: .chat, title: chat.label,

@@ -28,6 +28,8 @@ public struct ServerEvent: Decodable, Sendable, Equatable {
     /// `agent-tool` only: a tool call's `start`, `done` or `failed`, or a subagent's
     /// `subagent-start` or `subagent-done`; the call's id, its tool, the tool's kind in the kinds
     /// every CLI shares, and the subagent starting, stopping or making the call. A call's `label` is what it runs or touches, a subagent call's what it was asked.
+    /// `about` is the agent's own words for the call.
+    public var about: String? = nil
     public var phase: String? = nil
     public var toolUseId: String? = nil
     public var tool: String? = nil

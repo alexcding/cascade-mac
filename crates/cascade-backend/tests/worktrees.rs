@@ -393,7 +393,7 @@ async fn a_fork_numbers_itself_after_its_family_and_carries_uncommitted_work() {
     assert_eq!(forked["warning"], Value::Null, "{forked}");
     let task = &forked["task"];
     assert_eq!((&task["name"], &task["branch"], &task["title"]), (&json!("fix (2)"), &json!("feat/fix-2"), &json!("Fix it")));
-    assert_eq!((&task["cli"], &task["sessionId"], &task["pinned"]), (&json!("claude"), &json!(""), &json!(false)));
+    assert_eq!((&task["cli"], &task["sessionId"]), (&json!("claude"), &json!("")));
     // No conversation on disk to fork: the fork's agent starts a new one.
     assert_eq!(task["forkFrom"], "", "{forked}");
     assert_eq!(task["forkedFrom"], "source", "{forked}");
@@ -462,7 +462,6 @@ async fn a_session_is_created_in_one_request_reusing_or_making_its_worktree() {
     assert_eq!(session["title"], "One");
     assert_eq!(session["branch"], "feat/one");
     assert_eq!(session["cli"], "claude");
-    assert_eq!(session["pinned"], false);
     assert!(session["url"].as_str().unwrap().starts_with("session:"));
     assert!(one.join(".git").exists());
     let (_, tasks) = get(&app, "/api/tasks").await;

@@ -23,7 +23,7 @@ import AppKit
     /// Pull Requests', a branch and the one it is pulled into, as GitHub pictures it: the system's own
     /// (`arrow.triangle.pull`) ends its lines in triangles, which a row's size runs together.
     private static let marks: [String: String] = [
-        "newSession": ##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><g fill="none" stroke="#000" stroke-width="1.05" stroke-linecap="round" stroke-linejoin="round"><path d="M7.25 2.25H4.75a2.5 2.5 0 0 0-2.5 2.5v6.5a2.5 2.5 0 0 0 2.5 2.5h6.5a2.5 2.5 0 0 0 2.5-2.5V8.75"/><path d="M12.2 1.95a1.35 1.35 0 0 1 1.9 1.9L8.6 9.35l-2.55.6.6-2.55z"/></g></svg>"##,
+        "newSession": ##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><g fill="none" stroke="#000" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M7.25 2.25H4.75a2.5 2.5 0 0 0-2.5 2.5v6.5a2.5 2.5 0 0 0 2.5 2.5h6.5a2.5 2.5 0 0 0 2.5-2.5V8.75"/><path d="M12.2 1.95a1.35 1.35 0 0 1 1.9 1.9L8.6 9.35l-2.55.6.6-2.55z"/></g></svg>"##,
         "pullRequests": ##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><g fill="none" stroke="#000" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="3.75" cy="3.75" r="1.8"/><circle cx="3.75" cy="12.25" r="1.8"/><circle cx="12.25" cy="12.25" r="1.8"/><path d="M3.75 5.55v4.9M12.25 10.45V5.75a2 2 0 0 0-2-2H7.6M9.6 1.65 7.5 3.75l2.1 2.1"/></g></svg>"##,
         "fork": ##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="none" stroke="#000" stroke-width="1.4" d="M1.5 8H7l6.5-6.5M9 1.5h4.5V6M9 10l4.5 4.5M9 14.5h4.5V10"/></svg>"##,
     ]
@@ -44,13 +44,13 @@ import AppKit
         return image
     }
 
-    /// A project row's hover buttons, Settings and New Task. New Task is its own drawn mark.
+    /// The hover buttons of a project's row and of Tasks. New Task and New Project, a folder, are drawn.
     static let projectActionSize: CGFloat = 13
     static func projectActionSymbol(_ name: String) -> NSImage? {
-        if marks[name] != nil { return mark(name, size: projectActionSize + 2) }
+        if marks[name] != nil || assets[name] != nil { return mark(name, size: projectActionSize + 2) }
         let key = "\(name)@projectAction"
         if let hit = cache[key] { return hit }
-        let image = symbol(name)?.withSymbolConfiguration(.init(pointSize: projectActionSize, weight: .regular))
+        let image = symbol(name)?.withSymbolConfiguration(.init(pointSize: projectActionSize, weight: .medium))
         cache[key] = image
         return image
     }
@@ -61,8 +61,11 @@ import AppKit
     /// glyph covers the area of a `SidebarMetrics.glyphSide` square, so every row's icon reads as the
     /// same size, but no wider than `SidebarMetrics.glyphMaxWidth`: a
     /// flat glyph such as a list's lines would otherwise grow to cover the area and read as the wider.
-    static func rowSymbol(_ name: String) -> NSImage? {
-        let key = "\(name)@row"
+    static func rowSymbol(_ name: String) -> NSImage? { rowSymbol(name, scale: 1) }
+    /// A folder's icon in Tasks, a project's or the chats': a little larger.
+    static func folderSymbol(_ name: String) -> NSImage? { rowSymbol(name, scale: SidebarMetrics.folderScale) }
+    private static func rowSymbol(_ name: String, scale: CGFloat) -> NSImage? {
+        let key = "\(name)@row\(scale)"
         if let hit = cache[key] { return hit }
         let size = SidebarMetrics.symbolSize
         // A drawn mark is told its box, as a symbol its point size, and is measured the same way.
@@ -77,8 +80,8 @@ import AppKit
         // the other is, so the row's icon keeps its size as it changes rather than jumping to its own.
         guard let measured = renderer(sizedLike[name] ?? name)(size) else { return nil }
         if let glyph = glyphSize(measured), glyph.width > 0, glyph.height > 0 {
-            let byArea = size * SidebarMetrics.glyphSide / (glyph.width * glyph.height).squareRoot()
-            let byWidth = size * SidebarMetrics.glyphMaxWidth / glyph.width
+            let byArea = size * SidebarMetrics.glyphSide * scale / (glyph.width * glyph.height).squareRoot()
+            let byWidth = size * SidebarMetrics.glyphMaxWidth * scale / glyph.width
             let fitted = byWidth < byArea ? (byWidth * 2).rounded(.down) / 2 : (byArea * 2).rounded() / 2
             if fitted != size, let resized = render(fitted) { image = resized }
         }
