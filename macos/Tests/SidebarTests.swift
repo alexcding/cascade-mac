@@ -841,9 +841,29 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     #expect(moving(), "Reduce Motion turned off while working")
     dot.set(SidebarSessionStatus(live: true, busy: true, needsInput: true, cli: "claude"))
     #expect(dot.state == .needsInput && dot.statusLabel == "Needs input")
-    #expect(moving() && dot.isAlive, "waiting on a person it looks up")
+    #expect(moving() && dot.isAlive, "waiting on a person it hops")
     dot.set(SidebarSessionStatus(live: true, done: true, cli: "claude"), animated: true)
     #expect(!moving() && !dot.isAlive, "then the eyes close and it holds still")
+}
+
+/// A chat at rest shows no box, so the one that comes with its agent's work starts from the beginning,
+/// not somewhere along its movements.
+@MainActor @Test func aChatsBoxStartsFromTheBeginningAsItsAgentStarts() throws {
+    let cell = SidebarCellView(frame: NSRect(x: 0, y: 0, width: 240, height: SidebarMetrics.rowHeight))
+    let window = NSWindow(contentRect: cell.frame, styleMask: [], backing: .buffered, defer: true)
+    window.contentView?.addSubview(cell)
+    let dot = try #require(cell.subviews.compactMap { $0 as? SidebarStatusDot }.first)
+    dot.reducesMotion = { false }
+    let chat = { SidebarEntry(id: "chat", title: "Chat", symbol: "chat", role: .chat($0)) }
+    cell.configure(chat(SidebarChatStatus(cli: "claude")))
+    #expect(dot.isHidden)
+    cell.configure(chat(SidebarChatStatus(working: true, cli: "claude")))
+    #expect(!dot.isHidden)
+    let box = try #require(dot.layer?.sublayers?.compactMap { $0 as? CAShapeLayer }.first)
+    let act = try #require(box.animation(forKey: "act"))
+    #expect(act.beginTime > box.convertTime(CACurrentMediaTime(), from: nil), "it has yet to begin")
+    cell.configure(chat(SidebarChatStatus(cli: "claude")))
+    #expect(dot.isHidden && !dot.isMoving)
 }
 
 /// Every row's icon covers about the same area, however its glyph is shaped, but none is wider than

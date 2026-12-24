@@ -992,18 +992,26 @@ enum SidebarMetrics {
     /// What the box turns into while it works, beside itself: how much of each.
     private struct Form {
         var circle: CGFloat = 0, egg: CGFloat = 0
-        /// Claude's burst of rays, and how far it has turned; Codex's cloud.
-        var burst: CGFloat = 0, turn: CGFloat = 0, cloud: CGFloat = 0
+        /// Claude's burst of rays, and how far it has turned; Codex's cloud, and the hexagon it grows from.
+        var burst: CGFloat = 0, turn: CGFloat = 0, cloud: CGFloat = 0, hexagon: CGFloat = 0
 
         /// How far its outline is from its middle, in one direction.
         func reach(_ angle: CGFloat) -> CGFloat {
             var reach = Self.square(angle, half: SidebarStatusDot.side / 2, corner: SidebarStatusDot.corner)
-                * (1 - circle - egg - burst - cloud)
+                * (1 - circle - egg - burst - cloud - hexagon)
             if circle != 0 { reach += 4.25 * circle }
             if egg != 0 { reach += egg / hypot(cos(angle) / 3.85, sin(angle) / 4.7) }
             if burst != 0 { reach += (4.15 + 0.85 * cos(8 * (angle - turn))) * burst }
             if cloud != 0 { reach += (3.95 + 0.85 * abs(cos(3 * angle))) * cloud }
+            if hexagon != 0 { reach += Self.hexagon(angle, half: 4, corner: 1.2) * hexagon }
             return reach
+        }
+        /// Its corners point where the cloud's puffs do, so each grows into one.
+        private static func hexagon(_ angle: CGFloat, half: CGFloat, corner: CGFloat) -> CGFloat {
+            let sixth = CGFloat.pi / 3, off = abs(angle - (angle / sixth).rounded() * sixth), inner = half - corner
+            guard half * tan(sixth / 2 - off) > inner * tan(sixth / 2) else { return half / cos(sixth / 2 - off) }
+            let middle = inner / cos(sixth / 2), across = middle * sin(off)
+            return middle * cos(off) + sqrt(max(0, corner * corner - across * across))
         }
         private static func square(_ angle: CGFloat, half: CGFloat, corner: CGFloat) -> CGFloat {
             let (across, up) = (abs(cos(angle)), abs(sin(angle)))
@@ -1051,7 +1059,7 @@ enum SidebarMetrics {
         var x = Track((0, 0)), y = Track((0, 0)), open = Track((0, 1))
         /// The shapes it turns into.
         var circle = Track((0, 0)), egg = Track((0, 0))
-        var burst = Track((0, 0)), turn = Track((0, 0)), cloud = Track((0, 0))
+        var burst = Track((0, 0)), turn = Track((0, 0)), cloud = Track((0, 0)), hexagon = Track((0, 0))
         /// The whole box.
         var tilt = Track((0, 0)), slide = Track((0, 0)), lift = Track((0, 0)), swell = Track((0, 0))
 
@@ -1071,7 +1079,7 @@ enum SidebarMetrics {
             slide: Track((4.5, 0), (5.4, -1.1), (6.7, 1.1), (7.6, 0)),
             lift: Track((4.4, 0), (5, 1), (7.2, 1), (7.8, 0), (8.5, 0), (9, -1.4), (9.5, 0), (10, -1.4), (10.5, 0)))
 
-        /// Codex's, quick and exact: puffs up into its cloud, swelling twice, glancing about (from 0);
+        /// Codex's, quick and exact: a hexagon that puffs up into its cloud, swelling twice, glancing about (from 0);
         /// hops to one side and the other (6); and looks all round, a circle (9.2), with a blink.
         static let puff = Act(
             duration: 13,
@@ -1081,7 +1089,8 @@ enum SidebarMetrics {
             y: Track((3.4, 0), (3.6, 1.1), (4.7, 1.1), (4.9, 0), (9.8, 0), (10.2, -0.9), (11, 0.9), (11.4, 0)),
             open: Track((4.1, 1), (4.21, 0.12), (4.32, 1), (12.3, 1), (12.41, 0.12), (12.52, 1)),
             circle: Track((8.9, 0), (9.3, 1), (11.6, 1), (12, 0)),
-            cloud: Track((0, 0), (0.5, 1), (5.3, 1), (5.8, 0)),
+            cloud: Track((1.2, 0), (1.7, 1), (5.3, 1), (5.8, 0)),
+            hexagon: Track((0, 0), (0.4, 1), (1.2, 1), (1.7, 0)),
             slide: Track((6, 0), (6.4, -1.5), (6.9, -1.5), (7.3, 1.5), (7.8, 1.5), (8.2, -1.5), (8.6, -1.5), (8.9, 0)),
             lift: Track((6, 0), (6.2, 1.5), (6.4, 0), (6.9, 0), (7.1, 1.5), (7.3, 0), (7.8, 0), (8, 1.5), (8.2, 0), (8.6, 0), (8.75, 1), (8.9, 0)),
             swell: Track((1.8, 0), (2.1, 0.1), (2.5, 0), (3.2, 0), (3.5, 0.1), (3.9, 0)))
@@ -1105,7 +1114,7 @@ enum SidebarMetrics {
                 SidebarStatusDot.actKey: loop("path") { time in
                     SidebarStatusDot.shape(
                         Form(circle: circle.value(at: time), egg: egg.value(at: time),
-                             burst: burst.value(at: time), turn: turn.value(at: time), cloud: cloud.value(at: time)),
+                             burst: burst.value(at: time), turn: turn.value(at: time), cloud: cloud.value(at: time), hexagon: hexagon.value(at: time)),
                         x: x.value(at: time), y: y.value(at: time), open: open.value(at: time))
                 },
                 "tilt": loop("transform.rotation.z") { tilt.value(at: $0) },
@@ -1468,6 +1477,8 @@ enum SidebarMetrics {
             // Its bubble stands where a project's folder does, at a folder's size; the dot shows at its
             // trailing edge while the agent works or waits on the person.
             icon.image = SidebarIcons.rowSymbol(entry.symbol)
+            // Shown before it is given its state, so a box that comes with it starts from the beginning.
+            if chatActive { dot.isHidden = false }
             dot.set(status.session, animated: sameRow)
             let named = entry.subtitle.isEmpty ? entry.title : "\(entry.title), \(entry.subtitle)"
             setAccessibilityLabel(status.working || status.needsInput ? "\(named), \(dot.statusLabel)" : named)
