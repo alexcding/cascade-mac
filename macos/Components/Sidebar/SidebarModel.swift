@@ -56,15 +56,20 @@ enum SidebarDestination: Hashable, Codable {
 }
 
 /// What the sidebar knows about a session's agent at render time, drawn as the row's status dot
-/// (`SidebarStatusDot`): busy is an arc in the agent's colour, waiting on a person a yellow
-/// ring with a dot in it, a turn finished and not yet looked at a solid green dot, anything else a
-/// grey ring, dotted once stopped, which also dims the row.
+/// (`SidebarStatusDot`): busy is a box with eyes in the agent's colour, waiting on a person a yellow
+/// one, a turn finished and not yet looked at a plain green box, anything else a pale grey one.
 struct SidebarSessionStatus: Equatable {
     var live = false
     var busy = false
     var needsInput = false
     var done = false
     var cli: String?
+}
+
+/// What a session's box does while its agent works (`SidebarStatusDot`), each after its agent's mark:
+/// Claude's opens into a burst of rays, Codex's puffs up into its cloud.
+enum SidebarMotion: Sendable {
+    case bloom, puff
 }
 
 /// What the sidebar draws of a chat: its agent's state, as the backend last reported it.

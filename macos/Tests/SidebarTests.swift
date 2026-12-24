@@ -170,9 +170,9 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     window.close()
 }
 
-/// A pinned session sits at the top level, with no project before it: its dot's slot ends where a
-/// folder's glyph does, so its name starts where a project's does, a slot short of a nested session's.
-@MainActor @Test func aPinnedSessionsNameStartsWhereAProjectsDoes() throws {
+/// One column of icons and one of names: a session, pinned or under its project, has its name under the
+/// project's, and its dot at the trailing edge, in line with every other.
+@MainActor @Test func aSessionsNameLinesUpWithItsProjectsAndItsDotEndsTheRow() throws {
     _ = NSApplication.shared
     let suite = "cascade-sidebar-pinned-\(UUID().uuidString)"
     let preferences = try #require(UserDefaults(suiteName: suite))
@@ -198,7 +198,7 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     coordinator.update(value)
     outline.expandItem(nil, expandChildren: true)
     window.layoutIfNeeded(); outline.displayIfNeeded()
-    var titleX: [String: CGFloat] = [:], dotX: [String: CGFloat] = [:]
+    var titleX: [String: CGFloat] = [:], dotX: [String: CGFloat] = [:], rowEnd: CGFloat = 0
     for row in 0..<outline.numberOfRows {
         guard let node = outline.item(atRow: row) as? CocoaSidebar.Node,
               let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: true) as? SidebarCellView else { continue }
@@ -208,14 +208,15 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
         if let dot = cell.subviews.compactMap({ $0 as? SidebarStatusDot }).first, !dot.isHidden {
             dotX[node.entry.id] = cell.convert(dot.frame, to: outline).midX
         }
+        if case .project = node.entry.role { rowEnd = cell.convert(cell.bounds, to: outline).maxX }
     }
     window.close()
     let pinned = try #require(titleX["pin:pinned"])
     let project = try #require(titleX["project:p1"]), nested = try #require(titleX["session:nested"])
     #expect(pinned == project, "a pinned session's name where a project's is")
-    #expect(nested > project, "further in, after its dot")
+    #expect(nested == project, "and so is a nested one's")
     let pinnedDot = try #require(dotX["pin:pinned"]), nestedDot = try #require(dotX["session:nested"])
-    #expect(pinnedDot < pinned && nestedDot < nested, "each dot before its name")
+    #expect(pinnedDot == nestedDot && nestedDot < rowEnd && nestedDot > rowEnd - 18, "the dots in one line at the rows' end")
 }
 
 @MainActor @Test func sessionReorderStaysInsideItsProjectAndTheDraggedOrderIsTheApps() throws {
@@ -505,7 +506,7 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     let entries = SidebarEntry.make(projects: [sidebarProject], sessions: [workspaceSession("a", created: "2026-01")])
     let session = try #require(entries.flatMap(\.descendants).first { $0.id == "session:a" })
     let cell = SidebarCellView(frame: NSRect(x: 0, y: 0, width: 240, height: SidebarMetrics.rowHeight))
-    cell.configure(session, nested: true)
+    cell.configure(session)
     cell.layoutSubtreeIfNeeded()
     let component = try #require(cell.draggingImageComponents.first)
     #expect(cell.draggingImageComponents.count == 1)
@@ -517,10 +518,10 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     #expect(inked)
 }
 
-/// A session has no icon: its status dot leads the row, centred where an icon would be, starting under
-/// its project's name, in every state and under the pointer. The pin takes the trailing slot under the
-/// pointer, and the key that selects the session takes it while ⌘ is held, with no plate; the name does not move.
-@MainActor @Test func aSessionLeadsWithItsStatusDot() throws {
+/// A session has no icon: its name starts under its project's, and its status dot ends the row, under
+/// the pointer too. While ⌘ is held the key that selects the session takes the dot's place, with no
+/// plate; the name does not move.
+@MainActor @Test func aSessionEndsWithItsStatusDot() throws {
     _ = NSApplication.shared
     let entries = SidebarEntry.make(projects: [sidebarProject], sessions: [workspaceSession("a", created: "2026-01")],
                                     status: ["a": SidebarSessionStatus(live: true, cli: "claude")])
@@ -529,7 +530,7 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     var working = idle
     working.role = .session(SidebarSessionStatus(live: true, busy: true, cli: "claude"), pinned: false)
     let folder = SidebarCellView(frame: NSRect(x: 0, y: 0, width: 240, height: SidebarMetrics.rowHeight))
-    folder.configure(project, nested: false)
+    folder.configure(project)
     folder.needsLayout = true; folder.layoutSubtreeIfNeeded()
     let folderTitle = try #require(folder.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == project.title }).frame
     let cell = SidebarCellView(frame: NSRect(x: 0, y: 0, width: 240, height: SidebarMetrics.rowHeight))
@@ -545,47 +546,53 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     let row = SidebarRowView(frame: folder.frame)
     row.isSelected = true
     let reused = SidebarCellView(frame: folder.frame)
-    reused.configure(project, nested: false)
+    reused.configure(project)
     row.addSubview(reused)
     #expect(reused.icon.contentTintColor == NSColor.labelColor, "a cell put into a selected row takes its colour")
     let dot = try #require(cell.subviews.compactMap { $0 as? SidebarStatusDot }.first)
-    cell.configure(idle, nested: true)
+    cell.configure(idle)
     #expect(cell.accessibilityLabel() == "\(idle.title), Idle", "the row reads its status after its title")
     let title = try #require(label(idle.title)).frame
     #expect(cell.icon.isHidden, "a session has no icon")
+    var stopped = idle
+    stopped.role = .session(.init(cli: "claude"), pinned: false)
+    cell.configure(stopped)
+    #expect(label(stopped.title)?.textColor == .labelColor && cell.alphaValue == 1, "a stopped session's name is not greyed, as if disabled")
+    cell.configure(idle)
     #expect(!dot.isHidden, "an idle session shows its dot")
-    let slot = SidebarCellView.statusSlot
     let font = try #require(label(idle.title)?.font)
     let middle = title.minY + font.ascender - (font.capHeight + font.xHeight) / 4
     #expect(abs(dot.frame.midY - middle) <= 0.5, "the dot is on the letters' middle, not the label frame's")
-    #expect(dot.frame.midX + slot / 2 < title.minX && title.minX > folderTitle.minX, "the dot before the name, under the project's")
+    #expect(title.maxX < dot.frame.minX && dot.frame.maxX <= cell.bounds.width, "the dot ends the row, clear of the name")
+    #expect(title.minX == folderTitle.minX, "the name is under the project's")
 
-    cell.configure(working, nested: true)
+    cell.configure(working)
     _ = label(working.title)
     #expect(!dot.isHidden && dot.state == .working(cli: "claude"))
     #expect(label("⌘1") == nil)
-    let pin = try #require(cell.subviews.compactMap { $0 as? SidebarAccessoryButton }.first)
+    let buttons = cell.subviews.compactMap { $0 as? SidebarAccessoryButton }
     cell.hovered = true
     let hoveredTitle = try #require(label(working.title)).frame
-    #expect(!dot.isHidden && !pin.isHidden, "the pin shows trailing, the dot stays")
-    #expect(hoveredTitle.origin == title.origin && hoveredTitle.maxX < title.maxX, "the name keeps its place and gives way to the pin")
+    #expect(!dot.isHidden && buttons.allSatisfy(\.isHidden), "the pointer brings no button, and the dot stays")
+    #expect(hoveredTitle == title, "the name keeps its place and width")
     cell.hovered = false
-    cell.configure(working, nested: true, shortcut: "⌘1")
+    cell.configure(working, shortcut: "⌘1")
     let hint = try #require(label("⌘1"))
     let hinted = try #require(label(working.title)).frame
     #expect(hinted.minX == title.minX && hinted.minY == title.minY, "the name does not move")
     #expect(hint.frame.minX > hinted.maxX && abs(hint.frame.maxX - cell.bounds.width) <= 0.5, "the hint ends where the slot does, clear of the name")
     #expect(!hint.drawsBackground && hint.layer?.backgroundColor == nil)
+    #expect(dot.isHidden, "with ⌘ held the key takes the dot's place")
     cell.hovered = true
-    #expect(pin.isHidden && !dot.isHidden, "the hint keeps the slot under the pointer")
+    #expect(dot.isHidden && buttons.allSatisfy(\.isHidden), "under the pointer too")
     cell.hovered = false
-    // Voice control's stays for as long as it listens, so the pin is still to be had under the pointer.
-    cell.configure(working, nested: true, shortcut: "⌘1", yields: true)
-    #expect(label("⌘1")?.isHidden == false && pin.isHidden)
-    cell.hovered = true
-    #expect(label("⌘1")?.isHidden != false && !pin.isHidden && !dot.isHidden)
-    cell.hovered = false
-    #expect(label("⌘1")?.isHidden == false && pin.isHidden)
+    // Voice control's stays for as long as it listens, so the status is still shown, after it.
+    cell.configure(working, shortcut: "⌘1", besideStatus: true)
+    let spoken = try #require(label("⌘1")).frame
+    #expect(!dot.isHidden && spoken.maxX < dot.frame.minX)
+    #expect(try #require(label(working.title)).frame.maxX < spoken.minX, "the name ends before the key")
+    cell.configure(working)
+    #expect(label("⌘1") == nil && !dot.isHidden)
 }
 
 /// Under the pointer a folder offers a gear to its Settings before New Task, and a name gives way to the gear.
@@ -597,7 +604,7 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     var opened: String?
     cell.onProjectSettings = { opened = $0 }
     // The folder icons are in the app's asset catalog, which the tests do not carry, so only the gear is checked.
-    cell.configure(project, nested: false)
+    cell.configure(project)
     cell.setExpanded(true)
     func layOut() { cell.needsLayout = true; cell.layoutSubtreeIfNeeded() }
     let buttons = cell.subviews.compactMap { $0 as? SidebarAccessoryButton }
@@ -615,7 +622,7 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     let longProject = Project(id: "p1", name: String(repeating: "Long project name ", count: 6), repo: "o/r", color: nil, workspace: "/tmp")
     let long = try #require(SidebarEntry.make(projects: [longProject], sessions: [workspaceSession("a", created: "2026-01")])
         .flatMap(\.descendants).first { $0.id.hasPrefix("project:") })
-    cell.configure(long, nested: false)
+    cell.configure(long)
     cell.setExpanded(true)
     layOut()
     let longTitle = try #require(cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == long.title }).frame
@@ -632,7 +639,7 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     let project = try #require(SidebarEntry.make(projects: [iconed], sessions: [workspaceSession("a", created: "2026-01")])
         .flatMap(\.descendants).first { $0.id.hasPrefix("project:") })
     let cell = SidebarCellView(frame: NSRect(x: 0, y: 0, width: 240, height: SidebarMetrics.rowHeight))
-    cell.configure(project, nested: false)
+    cell.configure(project)
     let icon = try #require(cell.subviews.compactMap { $0 as? NSImageView }.first { $0.image != nil })
     let expected = try #require(SidebarIcons.rowSymbol("hammer")?.tiffRepresentation)
     for expanded in [false, true] {
@@ -647,7 +654,7 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     let project = try #require(SidebarEntry.make(projects: [sidebarProject], sessions: [workspaceSession("a", created: "2026-01"), workspaceSession("b", created: "2026-02")])
         .flatMap(\.descendants).first { $0.id.hasPrefix("project:") })
     let cell = SidebarCellView(frame: NSRect(x: 0, y: 0, width: 240, height: SidebarMetrics.rowHeight))
-    cell.configure(project, nested: false)
+    cell.configure(project)
     func shown() -> NSTextField? { cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "2" && !$0.isHidden } }
     cell.setExpanded(false)
     cell.layoutSubtreeIfNeeded()
@@ -669,7 +676,7 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     let cell = SidebarCellView(frame: NSRect(x: 0, y: 0, width: 240, height: SidebarMetrics.rowHeight))
     func shown(_ number: Int) throws -> NSTextField? {
         let row = try #require(SidebarEntry.make(projects: [], sessions: [], pullRequests: number).first { $0.id == "pull-requests" })
-        cell.configure(row, nested: false)
+        cell.configure(row)
         cell.setExpanded(nil)
         cell.layoutSubtreeIfNeeded()
         return cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "\(number)" && !$0.isHidden }
@@ -790,45 +797,53 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     #expect(!chooses(row: -1, selected: -1), "a click below the rows")
 }
 
-/// A session's dot: waiting on a person outranks working, working outranks a finished turn, and
-/// only working moves — once the dot is in a window and shown, again after it leaves and comes
-/// back, and never while Reduce Motion is on.
+/// A session's box: waiting on a person outranks working, working outranks a finished turn, and only
+/// those two have eyes and move — once the box is in a window and shown, again after it leaves and
+/// comes back, and never while Reduce Motion is on. At rest it is a plain box.
 @MainActor @Test func aSessionDotShowsTheAgentsState() {
     let dot = SidebarStatusDot()
     dot.reducesMotion = { false }
-    let spinning = { dot.isSpinning }
+    let moving = { dot.isMoving }
     dot.set(SidebarSessionStatus(live: true, cli: "claude"))
     #expect(dot.state == .idle)
-    #expect(dot.color == SidebarPalette.idle, "an idle session keeps a grey ring")
-    #expect(dot.layer?.sublayers?.contains { !$0.isHidden && ($0 as? CAShapeLayer)?.strokeColor != nil } == true, "drawn, not hidden")
+    #expect(dot.color == SidebarPalette.idle, "an idle session keeps a pale grey box")
+    #expect(!dot.isAlive, "with no eyes")
     dot.set(SidebarSessionStatus(cli: "claude"))
-    #expect(dot.state == .stopped && dot.statusLabel == "Stopped", "a stopped session is told from an idle one")
+    #expect(dot.state == .stopped && dot.statusLabel == "Stopped", "drawn as an idle one, and read out as stopped")
+    #expect(dot.color == SidebarPalette.idle)
     dot.set(SidebarSessionStatus(live: true, busy: true, cli: "unknown-cli"))
     #expect(dot.color != SidebarPalette.idle, "an agent with no colour of its own still differs from idle")
     dot.set(SidebarSessionStatus(live: true, done: true, cli: "claude"))
-    #expect(dot.state == .done)
+    #expect(dot.state == .done && !dot.isAlive, "a finished turn ends as a plain box")
     dot.set(SidebarSessionStatus(live: true, busy: true, done: true, cli: "codex"))
     #expect(dot.state == .working(cli: "codex"))
-    #expect(!spinning(), "out of a window")
+    #expect(!moving(), "out of a window")
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 40, height: 40), styleMask: [], backing: .buffered, defer: true)
     window.contentView?.addSubview(dot)
-    #expect(spinning(), "working, in a window")
+    #expect(moving(), "working, in a window")
     dot.removeFromSuperview()
     window.contentView?.addSubview(dot)
-    #expect(spinning(), "back in a window")
+    #expect(moving(), "back in a window")
     dot.isHidden = true
-    #expect(!spinning(), "hidden behind the hover pin")
+    #expect(!moving(), "hidden behind the ⌘ key")
     dot.isHidden = false
-    #expect(spinning(), "shown again")
+    #expect(moving(), "shown again")
     var reduced = true
     dot.reducesMotion = { reduced }
-    #expect(!spinning(), "Reduce Motion on")
+    #expect(!moving(), "Reduce Motion on")
+    let outline = { (dot.layer?.sublayers?.compactMap { $0 as? CAShapeLayer }.first)?.path }
+    let working = outline()
+    dot.set(SidebarSessionStatus(live: true, needsInput: true, cli: "codex"))
+    #expect(outline() != working, "held still, working is told from waiting by its shape too")
+    dot.set(SidebarSessionStatus(live: true, busy: true, cli: "codex"))
     reduced = false
     NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
-    #expect(spinning(), "Reduce Motion turned off while working")
+    #expect(moving(), "Reduce Motion turned off while working")
     dot.set(SidebarSessionStatus(live: true, busy: true, needsInput: true, cli: "claude"))
     #expect(dot.state == .needsInput && dot.statusLabel == "Needs input")
-    #expect(!spinning(), "waiting is steady")
+    #expect(moving() && dot.isAlive, "waiting on a person it looks up")
+    dot.set(SidebarSessionStatus(live: true, done: true, cli: "claude"), animated: true)
+    #expect(!moving() && !dot.isAlive, "then the eyes close and it holds still")
 }
 
 /// Every row's icon covers about the same area, however its glyph is shaped, but none is wider than

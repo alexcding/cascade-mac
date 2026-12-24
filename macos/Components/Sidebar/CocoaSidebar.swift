@@ -6,18 +6,17 @@ import SwiftUI
 // over the sidebar material, with its selection, its section headers and its label colours.
 // What is ours sits inside that: no disclosure triangles (a click on a project folder collapses
 // or expands it, and never selects it; it shows selected while its page, or the New Task its row
-// opened, is on screen), sessions nested under their project, a session's hover-only
-// pin, a folder's icon drawn open while open and its hover Settings and New Task, and the session status dot.
+// opened, is on screen), sessions nested under their project, a folder's icon drawn open while open and its hover Settings and New Task, and the session status dot.
 struct CocoaSidebar: NSViewRepresentable {
     let entries: [SidebarEntry]
     let selection: SidebarDestination
     let pinnedIDs: Set<String>
     /// The sessions whose menu offers Fork Session.
     var forkableIDs: Set<String> = []
-    /// Shown in each session's status slot, at its trailing edge, while ⌘ alone is held, then gone once it is let go.
+    /// Shown in place of each session's status, at its trailing edge, while ⌘ alone is held, then gone once it is let go.
     var sessionShortcuts: [String: String] = [:]
-    /// Shows them without ⌘ held, while voice control listens: the number is a name to say. The pin
-    /// under the pointer then takes their place.
+    /// Shows them without ⌘ held, while voice control listens: the number is a name to say. They
+    /// then stand before the status rather than in its place.
     var keepsSessionShortcuts = false
     let onSelect: (SidebarDestination) -> Void
     let onTogglePin: (String) -> Void
@@ -474,16 +473,13 @@ struct CocoaSidebar: NSViewRepresentable {
 
         private func configure(_ cell: SidebarCellView, node: Node, row: Int) {
             guard let outline else { return }
-            let nested = outline.parent(forItem: node) != nil
-            cell.onTogglePin = { [weak self] id in self?.parent.onTogglePin(id) }
             cell.onNewTask = { [weak self] id in self?.parent.onNewTask(id) }
             cell.onProjectSettings = { [weak self] id in self?.parent.onSelect(.project(id)) }
             cell.onToggleExpanded = { [weak self, weak node] in if let node { self?.reselected(node) } }
             cell.onToggleDisclosure = { [weak self, id = node.entry.id] in self?.parent.onToggleSection(id) }
             cell.onNewProject = { [weak self] in self?.parent.onNewProject() }
             cell.onNewChat = { [weak self] in self?.parent.onNewChat() }
-            cell.configure(node.entry, nested: nested,
-                           shortcut: node.entry.sessionID.flatMap { shownShortcuts[$0] }, yields: !holdingCommand)
+            cell.configure(node.entry, shortcut: node.entry.sessionID.flatMap { shownShortcuts[$0] }, besideStatus: !holdingCommand)
             cell.setExpanded(node.children.isEmpty ? nil : outline.isItemExpanded(node))
             if row >= 0, let rowView = outline.rowView(atRow: row, makeIfNecessary: false) as? SidebarRowView {
                 rowView.hoverable = node.entry.hoverable
@@ -592,7 +588,7 @@ struct CocoaSidebar: NSViewRepresentable {
             // stopped and removed, so the menu item only asks for it.
             if case .session(let id) = destination {
                 menu.addItem(.separator())
-                // Only on a stopped row, the grey one: its terminal is what there is to bring back.
+                // Only on a stopped row: its terminal is what there is to bring back.
                 if case .session(let status, _) = node.entry.role, !status.live, !status.busy {
                     add("Reattach", action: #selector(reattachSession(_:)))
                 }
@@ -804,8 +800,8 @@ enum SidebarPalette {
     /// darker than `text3`; in dark rgb(180, 184, 191). No one system colour is both: secondary label
     /// resolves well dimmer than Finder in dark.
     static let icon = dynamic(0x7a808b, 0xb4b8bf)
-    /// An idle or stopped session's ring: a step lighter than `icon`, so it stays behind the folders.
-    static let idle = dynamic(0xb3b7bf, 0x6e6e6e)
+    /// An idle or stopped session's box: pale, so it stays behind the folders and the coloured signs.
+    static let idle = dynamic(0xb4b8c0, 0x505257)
     static let success = dynamic(0x16a34a, 0x4ade80)
     static let warn = dynamic(0xd97706, 0xfbbf24)
     /// A session whose turn finished unseen: emerald, deeper on a light sidebar, where a small dot would fade.
@@ -929,77 +925,260 @@ enum SidebarMetrics {
 
 // MARK: - Views
 
-/// A session's status, a small round sign leading the row, always there, with a shape of its own for
-/// each state so none is told by colour alone: a ring while nothing is happening, a dotted ring once
-/// stopped, an arc going round in the agent's own colour while it works (Claude's orange, Codex's
-/// purple), a yellow ring with a dot at its centre while it waits on a person, and a solid green dot
-/// when a turn finished that nobody has looked at. Only the arc moves, and it holds still when the
-/// system asks for reduced motion.
+/// A session's status, a small rounded box ending the row. At rest it is plain: green when a turn
+/// finished that nobody has looked at, and pale grey while nothing is happening, the same whether the
+/// session is idle or stopped. While there is something going on it comes alive: it opens two eyes, cut
+/// through it so the row shows in them, in the agent's own colour while it works (Claude's orange,
+/// Codex's purple) and in yellow while it waits on a person. At work it goes through movements
+/// of its agent's own (`SidebarMotion`), turning into other shapes for some; waiting, it hops to be seen (`Act`). When that is
+/// over the eyes close and it settles into a plain box again. It moves by a point or so. When the system
+/// asks for reduced motion it holds still, a working one in its agent's own shape.
 @MainActor final class SidebarStatusDot: NSView {
     enum State: Equatable {
         case stopped, idle, done, needsInput
         case working(cli: String?)
     }
-    static let size: CGFloat = 9
-    private static let line: CGFloat = 1.5
-    /// The ring, and what is drawn on it: the arc, or the dot at its centre.
-    private let ground = CAShapeLayer()
-    private let sign = CAShapeLayer()
+    static let size: CGFloat = 10
+    /// The box's side, the same in every state.
+    private nonisolated static let side: CGFloat = 8.5
+    private nonisolated static let corner: CGFloat = 3
+    private static let settling: TimeInterval = 0.35
+    /// The box, with its eyes cut out of its path. The layer tilts and nods; looking about and blinking
+    /// are its path's.
+    private let box = CAShapeLayer()
     private(set) var state: State?
     /// The system's Reduce Motion setting; a test answers it for itself.
     var reducesMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion } {
-        didSet { animate() }
+        didSet { displayOptionsChanged() }
     }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        for shape in [ground, sign] {
-            shape.fillColor = nil; shape.lineWidth = Self.line
-            layer?.addSublayer(shape)
-        }
-        sign.lineCap = .round
+        box.bounds = CGRect(x: 0, y: 0, width: Self.side, height: Self.side)
+        box.fillRule = .evenOdd
+        layer?.addSublayer(box)
         // Reduce Motion turned on or off while a session works takes effect at once.
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(displayOptionsChanged),
                                                           name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    /// `animated`: the same session's state changed, so one sign fades into the next; a cell given
-    /// another row is simply that row's.
+    /// Something is going on, so the box has its eyes open.
+    var isAlive: Bool {
+        switch state {
+        case .working, .needsInput: true
+        case .stopped, .idle, .done, nil: false
+        }
+    }
+
+    /// `animated`: the same session's state changed, so the box turns from one into the other; a cell
+    /// given another row is simply that row's.
     func set(_ status: SidebarSessionStatus, animated: Bool = false) {
         let next: State = status.needsInput ? .needsInput : status.busy ? .working(cli: status.cli)
             : status.done ? .done : status.live ? .idle : .stopped
         guard next != state else { return }
         state = next
-        if animated, window != nil, !reducesMotion() {
-            let fade = CATransition()
-            fade.duration = 0.25
-            layer?.add(fade, forKey: kCATransition)
-        }
-        paint()
-        animate()
+        let animated = animated && window != nil && !reducesMotion()
+        stop(settling: animated)
+        paint(animated: animated)
+        animate(arriving: animated)
     }
 
-    private static let spinKey = "spin"
-    /// Whether the working arc is going round.
-    var isSpinning: Bool { sign.animation(forKey: Self.spinKey) != nil }
+    private static let actKey = "act"
+    /// Whether the box is moving about.
+    var isMoving: Bool { box.animation(forKey: Self.actKey) != nil }
 
-    /// Starts or stops the working arc: only while the sign is in a window and shown, and Reduce
-    /// Motion is off. A layer's animation does not survive the view leaving its
-    /// window, so it is started again on the way back in.
-    private func animate() {
-        guard case .working = state, window != nil, !isHiddenOrHasHiddenAncestor, !reducesMotion() else {
-            sign.removeAnimation(forKey: Self.spinKey)
+    /// What the box turns into while it works, beside itself: how much of each.
+    private struct Form {
+        var circle: CGFloat = 0, diamond: CGFloat = 0, egg: CGFloat = 0
+        /// Claude's burst of rays, and how far it has turned; Codex's cloud.
+        var burst: CGFloat = 0, turn: CGFloat = 0, cloud: CGFloat = 0
+
+        /// How far its outline is from its middle, in one direction.
+        func reach(_ angle: CGFloat) -> CGFloat {
+            var reach = Self.square(angle, half: SidebarStatusDot.side / 2, corner: SidebarStatusDot.corner)
+                * (1 - circle - diamond - egg - burst - cloud)
+            if circle != 0 { reach += 4.5 * circle }
+            if diamond != 0 { reach += Self.square(angle + .pi / 4, half: 3.9, corner: 1.4) * diamond }
+            if egg != 0 { reach += egg / hypot(cos(angle) / 4.1, sin(angle) / 5) }
+            if burst != 0 { reach += (4.4 + 0.9 * cos(8 * (angle - turn))) * burst }
+            if cloud != 0 { reach += (4.2 + 0.9 * abs(cos(3 * angle))) * cloud }
+            return reach
+        }
+        private static func square(_ angle: CGFloat, half: CGFloat, corner: CGFloat) -> CGFloat {
+            let (across, up) = (abs(cos(angle)), abs(sin(angle)))
+            let long = max(across, up), short = min(across, up), flat = half / long, middle = half - corner
+            guard flat * short > middle else { return flat }
+            let along = middle * (long + short)
+            return along + sqrt(max(0, along * along - 2 * middle * middle + corner * corner))
+        }
+    }
+
+    /// The box with its eyes cut out, looking `x`, `y` from straight ahead, and `open` from 0, shut to
+    /// nothing, to 1. Always as many points and curves, so any one bends into any other.
+    private static func shape(_ form: Form = Form(), x: CGFloat = 0, y: CGFloat = 0, open: CGFloat) -> CGPath {
+        let path = CGMutablePath()
+        path.addLines(between: (0..<96).map { step in
+            let angle = CGFloat(step) / 48 * .pi, reach = form.reach(angle)
+            return CGPoint(x: side / 2 + reach * cos(angle), y: side / 2 + reach * sin(angle))
+        })
+        path.closeSubpath()
+        // Shut, an eye has no width either, so no line is left where it was.
+        let width = 1.2 * min(1, open * 10), height = 2.2 * open
+        for eye: CGFloat in [-1.4, 1.4] {
+            path.addEllipse(in: CGRect(x: side / 2 + eye + x - width / 2, y: side / 2 + 0.3 + y - height / 2, width: width, height: height))
+        }
+        return path
+    }
+
+    /// Values at moments of a loop, in seconds, eased from each to the next and held after the last.
+    private struct Track {
+        let moments: [(at: Double, value: CGFloat)]
+        init(_ moments: (Double, CGFloat)...) { self.moments = moments }
+        func value(at time: Double) -> CGFloat {
+            guard let next = moments.firstIndex(where: { $0.at >= time }) else { return moments.last?.value ?? 0 }
+            guard next > 0 else { return moments[0].value }
+            let (from, to) = (moments[next - 1], moments[next])
+            let part = CGFloat((time - from.at) / (to.at - from.at))
+            return from.value + (to.value - from.value) * part * part * (3 - 2 * part)
+        }
+    }
+
+    /// What a box does, over and over, from a plain box looking straight ahead and back to it.
+    private struct Act {
+        var duration: TimeInterval
+        /// The eyes.
+        var x = Track((0, 0)), y = Track((0, 0)), open = Track((0, 1))
+        /// The shapes it turns into.
+        var circle = Track((0, 0)), diamond = Track((0, 0)), egg = Track((0, 0))
+        var burst = Track((0, 0)), turn = Track((0, 0)), cloud = Track((0, 0))
+        /// The whole box.
+        var tilt = Track((0, 0)), slide = Track((0, 0)), lift = Track((0, 0)), swell = Track((0, 0))
+
+        /// Claude's, slow and soft: opens into its burst and turns a little, looking up (from 0); floats
+        /// about, a circle, its eyes wandering (4.5); nods over its work, an egg (8); opens again
+        /// (11.5); and leans to each side (15), with a blink.
+        static let bloom = Act(
+            duration: 18,
+            x: Track((4.7, 0), (5.4, -1.1), (6.7, 1.1), (7.6, 0), (15, 0), (15.5, -1), (16.4, 1), (17, 0)),
+            y: Track((0, 0), (0.6, 0.9), (3.6, 0.9), (4.3, 0), (4.8, 1), (7.3, 1), (7.8, 0), (8, 0), (8.4, -1), (11, -1), (11.5, 0)),
+            open: Track((2, 1), (2.11, 0.12), (2.22, 1), (13, 1), (13.11, 0.12), (13.22, 1), (17.3, 1), (17.41, 0.12), (17.52, 1)),
+            circle: Track((3.9, 0), (4.5, 1), (7.3, 1), (7.9, 0)),
+            egg: Track((7.9, 0), (8.5, 1), (10.9, 1), (11.5, 0)),
+            burst: Track((0, 0), (0.7, 1), (3.8, 1), (4.5, 0), (11.4, 0), (12.1, 1), (14.2, 1), (14.9, 0)),
+            turn: Track((0, 0), (4.5, .pi / 2), (11.4, .pi / 2), (14.9, .pi)),
+            tilt: Track((4.7, 0), (5.4, 0.12), (6.7, -0.12), (7.6, 0), (15, 0), (15.6, 0.26), (16.5, -0.26), (17.1, 0)),
+            slide: Track((4.5, 0), (5.4, -1.1), (6.7, 1.1), (7.6, 0)),
+            lift: Track((4.4, 0), (5, 1), (7.2, 1), (7.8, 0), (8.5, 0), (9, -1.4), (9.5, 0), (10, -1.4), (10.5, 0)))
+
+        /// Codex's, quick and exact: puffs up into its cloud, swelling twice, glancing about (from 0);
+        /// hops to one side and the other (6); and looks all round, a diamond (9.2), with a blink.
+        static let puff = Act(
+            duration: 13,
+            x: Track((0.9, 0), (1.1, -1.1), (2, -1.1), (2.2, 1.1), (3.2, 1.1), (3.4, 0),
+                     (6, 0), (6.2, -1), (6.9, -1), (7.1, 1), (7.8, 1), (8, -1), (8.6, -1), (8.8, 0),
+                     (9.5, 0), (9.8, 1.1), (10.6, -1.1), (11.4, 1.1), (11.8, 0)),
+            y: Track((3.4, 0), (3.6, 1.1), (4.7, 1.1), (4.9, 0), (9.8, 0), (10.2, -0.9), (11, 0.9), (11.4, 0)),
+            open: Track((4.1, 1), (4.21, 0.12), (4.32, 1), (12.3, 1), (12.41, 0.12), (12.52, 1)),
+            diamond: Track((8.9, 0), (9.3, 1), (11.6, 1), (12, 0)),
+            cloud: Track((0, 0), (0.5, 1), (5.3, 1), (5.8, 0)),
+            slide: Track((6, 0), (6.4, -1.5), (6.9, -1.5), (7.3, 1.5), (7.8, 1.5), (8.2, -1.5), (8.6, -1.5), (8.9, 0)),
+            lift: Track((6, 0), (6.2, 1.5), (6.4, 0), (6.9, 0), (7.1, 1.5), (7.3, 0), (7.8, 0), (8, 1.5), (8.2, 0), (8.6, 0), (8.75, 1), (8.9, 0)),
+            swell: Track((1.8, 0), (2.1, 0.1), (2.5, 0), (3.2, 0), (3.5, 0.1), (3.9, 0)))
+
+        /// Hops up to be seen.
+        static let waiting = Act(duration: 2.8, lift: Track((0, 0), (0.6, 1.4), (1.2, 0)))
+
+        /// Drawn in short even steps, twenty a second.
+        @MainActor func animations() -> [String: CAKeyframeAnimation] {
+            let steps = Int(duration * 20)
+            let times = (0...steps).map { Double($0) / Double(steps) }
+            func loop(_ path: String, _ value: (Double) -> Any) -> CAKeyframeAnimation {
+                let animation = CAKeyframeAnimation(keyPath: path)
+                animation.values = times.map { value($0 * duration) }
+                animation.keyTimes = times.map { NSNumber(value: $0) }
+                animation.duration = duration
+                animation.repeatCount = .infinity
+                return animation
+            }
+            return [
+                SidebarStatusDot.actKey: loop("path") { time in
+                    SidebarStatusDot.shape(
+                        Form(circle: circle.value(at: time), diamond: diamond.value(at: time), egg: egg.value(at: time),
+                             burst: burst.value(at: time), turn: turn.value(at: time), cloud: cloud.value(at: time)),
+                        x: x.value(at: time), y: y.value(at: time), open: open.value(at: time))
+                },
+                "tilt": loop("transform.rotation.z") { tilt.value(at: $0) },
+                "slide": loop("transform.translation.x") { slide.value(at: $0) },
+                "lift": loop("transform.translation.y") { lift.value(at: $0) },
+                "swell": loop("transform.scale") { 1 + swell.value(at: $0) },
+            ]
+        }
+    }
+
+    /// How its agent's box moves while it works; nil in any other state.
+    private var motion: SidebarMotion? {
+        guard case .working(let cli) = state else { return nil }
+        return AgentDrivers.of(cli)?.sidebarMotion ?? .bloom
+    }
+    /// The box as it is with nothing moving it. Where nothing may, a working one keeps its agent's own
+    /// shape, so it is told from one waiting on a person by more than its colour.
+    private var still: CGPath {
+        var form = Form()
+        if reducesMotion() {
+            switch motion {
+            case .bloom: form.burst = 1
+            case .puff: form.cloud = 1
+            case nil: break
+            }
+        }
+        return Self.shape(form, open: isAlive ? 1 : 0)
+    }
+
+    /// Worked out once each, for every box there is.
+    private static let bloom = Act.bloom.animations(), puff = Act.puff.animations(), waiting = Act.waiting.animations()
+    private var movements: [String: CAKeyframeAnimation]? {
+        switch motion {
+        case .bloom: Self.bloom
+        case .puff: Self.puff
+        case nil: state == .needsInput ? Self.waiting : nil
+        }
+    }
+
+    /// Starts or stops what moves: only while the box is alive, in a window and shown, and Reduce
+    /// Motion is off. A layer's animation does not survive the view leaving its window, so it is
+    /// started again on the way back in. `arriving`: the state has just come, so the box begins once
+    /// it has turned into it; any other begins somewhere along, so a list of them never moves in step.
+    private func animate(arriving: Bool = false) {
+        guard isAlive, window != nil, !isHiddenOrHasHiddenAncestor, !reducesMotion() else {
+            if isMoving { stop() }
             return
         }
-        guard !isSpinning else { return }
-        let spin = CABasicAnimation(keyPath: "transform.rotation.z")
-        spin.fromValue = 0
-        spin.toValue = -2 * CGFloat.pi // Clockwise.
-        spin.duration = 1.6
-        spin.repeatCount = .infinity
-        sign.add(spin, forKey: Self.spinKey)
+        guard !isMoving, let movements, let duration = movements[Self.actKey]?.duration else { return }
+        let begins = box.convertTime(CACurrentMediaTime(), from: nil) + (arriving ? Self.settling : -.random(in: 0..<duration))
+        for (key, movement) in movements {
+            guard let movement = movement.copy() as? CAKeyframeAnimation else { continue }
+            movement.beginTime = begins
+            box.add(movement, forKey: key)
+        }
+    }
+
+    /// Ends what moves; `settling` eases the box from however it was drawn to its place.
+    private func stop(settling: Bool = false) {
+        let shown = box.presentation()
+        box.removeAllAnimations()
+        guard settling, let shown else { return }
+        func ease(_ path: String, from: Any?, to: Any?) {
+            let animation = CABasicAnimation(keyPath: path)
+            animation.fromValue = from
+            animation.toValue = to
+            animation.duration = Self.settling
+            animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            box.add(animation, forKey: "settle " + path)
+        }
+        ease("transform", from: NSValue(caTransform3D: shown.transform), to: NSValue(caTransform3D: CATransform3DIdentity))
+        ease("path", from: shown.path, to: still)
     }
 
     override func viewDidMoveToWindow() {
@@ -1017,7 +1196,10 @@ enum SidebarMetrics {
         animate()
     }
 
-    @objc private func displayOptionsChanged() { animate() }
+    @objc private func displayOptionsChanged() {
+        paint()
+        animate()
+    }
 
     /// The state in words. The dot is not an accessibility element; its row reads this after its title.
     var statusLabel: String {
@@ -1041,33 +1223,16 @@ enum SidebarMetrics {
     }
 
     /// A layer takes a resolved colour, so it is resolved again when the appearance changes.
-    private func paint() {
-        CATransaction.begin(); CATransaction.setDisableActions(true)
+    private func paint(animated: Bool = false) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(!animated)
+        CATransaction.setAnimationDuration(Self.settling)
+        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeInEaseOut))
         defer { CATransaction.commit() }
         var tint = CGColor.clear
         effectiveAppearance.performAsCurrentDrawingAppearance { tint = color.cgColor }
-        let centre = CGPoint(x: Self.size / 2, y: Self.size / 2), radius = (Self.size - Self.line) / 2
-        func circle(_ radius: CGFloat) -> CGPath {
-            CGPath(ellipseIn: CGRect(x: centre.x - radius, y: centre.y - radius, width: radius * 2, height: radius * 2), transform: nil)
-        }
-        ground.path = circle(radius)
-        ground.strokeColor = tint; ground.fillColor = nil; ground.lineDashPattern = nil
-        sign.path = nil; sign.strokeColor = nil; sign.fillColor = nil
-        switch state {
-        case .idle, nil: break
-        case .stopped:
-            // Eight dashes to the turn, each as long as the gap after it.
-            ground.lineDashPattern = [NSNumber(value: Double.pi * radius / 8)]
-        case .working:
-            ground.strokeColor = tint.copy(alpha: 0.28)
-            let arc = CGMutablePath()
-            arc.addArc(center: centre, radius: radius, startAngle: .pi / 2, endAngle: 0, clockwise: true)
-            sign.path = arc; sign.strokeColor = tint
-        case .needsInput:
-            sign.path = circle(1.6); sign.fillColor = tint
-        case .done:
-            ground.fillColor = tint
-        }
+        box.fillColor = tint
+        box.path = still
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -1083,11 +1248,11 @@ enum SidebarMetrics {
     override func layout() {
         super.layout()
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        for shape in [ground, sign] {
-            shape.contentsScale = window?.backingScaleFactor ?? 2
-            shape.bounds = CGRect(x: 0, y: 0, width: Self.size, height: Self.size)
-            shape.position = CGPoint(x: bounds.midX, y: bounds.midY)
-        }
+        box.contentsScale = window?.backingScaleFactor ?? 2
+        // On whole pixels, or a side of a half point blurs its edges.
+        let middle = CGRect(x: bounds.midX - Self.side / 2, y: bounds.midY - Self.side / 2, width: Self.side, height: Self.side)
+        let origin = window == nil ? middle.origin : backingAlignedRect(middle, options: .alignAllEdgesNearest).origin
+        box.position = CGPoint(x: origin.x + Self.side / 2, y: origin.y + Self.side / 2)
         CATransaction.commit()
     }
 }
@@ -1153,7 +1318,6 @@ enum SidebarMetrics {
 }
 
 @MainActor final class SidebarCellView: NSTableCellView {
-    var onTogglePin: (String) -> Void = { _ in }
     var onNewTask: (String) -> Void = { _ in }
     /// A project row's hover gear: the project's Settings.
     var onProjectSettings: (String) -> Void = { _ in }
@@ -1177,10 +1341,10 @@ enum SidebarMetrics {
     /// point size and in its own grey whatever its tint, so the icon would match neither the cell's size nor its title.
     let icon = NSImageView()
     private let dot = SidebarStatusDot()
-    /// The ⌘-held hint, in the status dot's trailing slot.
+    /// The session's key, in the status dot's trailing slot while ⌘ is held.
     private let shortcut = NSTextField(labelWithString: "")
-    /// Its key gives way to the pin under the pointer (voice control's); with ⌘ held it stays.
-    private var shortcutYields = false
+    /// Whether the key stands before the dot (voice control's, up for as long as it listens) rather than in its place.
+    private var shortcutBesideStatus = false
     /// A closed folder's count of the sessions it holds, in its New Task's slot.
     private let count = NSTextField(labelWithString: "")
     /// Whether the folder is open, as `setExpanded` was last told; nil for a row with nothing to open.
@@ -1194,7 +1358,6 @@ enum SidebarMetrics {
     /// A folder's gear, before its New Task under the pointer: the project's Settings.
     private let settings = SidebarAccessoryButton()
     private var entry = SidebarEntry(id: "", title: "", symbol: "")
-    private var nested = false
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1242,7 +1405,7 @@ enum SidebarMetrics {
         guard bounds.width > 0, bounds.height > 0, let bitmap = bitmapImageRepForCachingDisplay(in: bounds) else {
             return super.draggingImageComponents
         }
-        // A dragged row is under the pointer, where a session shows its pin: the picture leaves it out.
+        // A dragged row is under the pointer, where a folder shows its buttons: the picture leaves them out.
         let hover = [accessory, settings], wasHidden = hover.map(\.isHidden)
         hover.forEach { $0.isHidden = true }
         cacheDisplay(in: bounds, to: bitmap)
@@ -1255,7 +1418,7 @@ enum SidebarMetrics {
         return [component]
     }
 
-    func configure(_ entry: SidebarEntry, nested: Bool, shortcut hint: String? = nil, yields: Bool = false) {
+    func configure(_ entry: SidebarEntry, shortcut hint: String? = nil, besideStatus: Bool = false) {
         // The same heading opened or closed turns its chevron; a cell given another row sets it.
         let turned = entry.id == self.entry.id && entry.disclosure != nil && self.entry.disclosure != nil
             && entry.disclosure != self.entry.disclosure
@@ -1266,8 +1429,7 @@ enum SidebarMetrics {
         expanded = nil
         shortcut.stringValue = hint ?? ""
         shortcut.isHidden = hint == nil
-        shortcutYields = yields
-        self.nested = nested
+        shortcutBesideStatus = besideStatus
         title.stringValue = entry.title
         subtitle.stringValue = entry.subtitle
         subtitle.isHidden = entry.subtitle.isEmpty
@@ -1280,11 +1442,10 @@ enum SidebarMetrics {
         toolTip = entry.tooltip ?? (entry.detail.isEmpty ? entry.title : entry.detail)
         setAccessibilityIdentifier(entry.id)
         // The dot is shown or hidden once, in `applyState`: hiding it here and showing it again there
-        // would restart a working arc on every refresh.
+        // would restart a working box's movements on every refresh.
         icon.isHidden = false; accessory.isHidden = true; settings.isHidden = true
         forkMark.isHidden = !entry.forked
         icon.layer?.cornerRadius = 0
-        alphaValue = 1
         switch entry.role {
         case .label:
             icon.isHidden = true
@@ -1305,8 +1466,8 @@ enum SidebarMetrics {
                 }
             }
         case .chat(let status):
-            // Its bubble stands where a project's folder does, at a folder's size, and gives way to
-            // the dot while the agent works or waits on the person.
+            // Its bubble stands where a project's folder does, at a folder's size; the dot shows at its
+            // trailing edge while the agent works or waits on the person.
             icon.image = SidebarIcons.rowSymbol(entry.symbol)
             dot.set(status.session, animated: sameRow)
             let named = entry.subtitle.isEmpty ? entry.title : "\(entry.title), \(entry.subtitle)"
@@ -1319,15 +1480,11 @@ enum SidebarMetrics {
             accessory.image = SidebarIcons.projectActionSymbol("newSession")
             accessory.toolTip = String(localized: "New Task")
             accessory.setAccessibilityLabel(accessory.toolTip)
-        case .session(let status, let pinned):
-            // A session has no icon: its status dot stands where one would be.
+        case .session(let status, _):
+            // A session has no icon: its name stands under its project's, its status dot at the trailing edge.
             icon.isHidden = true
             dot.set(status, animated: sameRow)
             setAccessibilityLabel("\(entry.title), \(dot.statusLabel)")
-            alphaValue = status.live || status.busy ? 1 : 0.82
-            accessory.image = SidebarIcons.pinSymbol(pinned ? "pinFilled" : "pin")
-            accessory.toolTip = pinned ? String(localized: "Unpin session") : String(localized: "Pin session to the top")
-            accessory.setAccessibilityLabel(accessory.toolTip)
         }
         applyState()
     }
@@ -1347,25 +1504,19 @@ enum SidebarMetrics {
         guard subtitleShown > 0, subtitleShown >= min(subtitle, subtitleMinimum) else { return (titleShown, 0) }
         return (titleShown, subtitleShown)
     }
-    /// The box a session's status dot is centred in, before its name.
-    static let statusSlot: CGFloat = 15
 
-    private var stopped: Bool {
-        if case .session(let status, _) = entry.role { return !status.live && !status.busy }
-        return false
-    }
-
-    /// A chat whose agent works or waits shows the status dot instead of its bubble.
+    /// A chat whose agent works or waits shows the status dot.
     private var chatActive: Bool {
         if case .chat(let status) = entry.role { return status.working || status.needsInput }
         return false
     }
 
     private func applyState() {
-        // A heading is in the heading grey, as its chevron and "+" are. Any other title is a system label colour, which
+        // A heading is in the heading grey, as its chevron and "+" are. Any other title is the system's label colour, a
+        // stopped session's too: a grey name would read as disabled. The colour
         // follows the appearance and the selection by itself. Every icon in the row, a session's fork
         // included, is the sidebar's icon grey (`SidebarPalette.icon`), and its title's colour when the row is selected.
-        title.textColor = entry.isHeading ? SidebarPalette.heading : stopped ? .tertiaryLabelColor : .labelColor
+        title.textColor = entry.isHeading ? SidebarPalette.heading : .labelColor
         let iconColor = selected ? title.textColor : SidebarPalette.icon
         icon.contentTintColor = iconColor
         chevron.tint = SidebarPalette.heading
@@ -1377,16 +1528,14 @@ enum SidebarMetrics {
         case .project:
             let actionable = entry.projectID != nil
             accessory.isHidden = !hovered || !actionable; settings.isHidden = !hovered || !actionable; dot.isHidden = true
-        // The pin shows in the trailing slot under the pointer, and the ⌘-held hint takes it. The status
-        // dot leads the row, always shown.
-        // A paired Mac's session is pinned on this Mac, within its section.
+        // The status dot ends the row, under the pointer too; only while ⌘ is held does the key take its
+        // place. A session has no buttons: it is pinned from its menu.
         case .session:
-            if shortcutYields { shortcut.isHidden = shortcut.stringValue.isEmpty || hovered && entry.pinKey != nil }
-            accessory.isHidden = !hovered || !shortcut.isHidden || entry.pinKey == nil
-            dot.isHidden = false
+            accessory.isHidden = true
+            dot.isHidden = !shortcut.isHidden && !shortcutBesideStatus
         case .chat:
             accessory.isHidden = true
-            dot.isHidden = !chatActive; icon.isHidden = chatActive
+            dot.isHidden = !chatActive
         // Projects and Chats offer New Project and New Chat under the pointer, at their trailing edge.
         case .label:
             accessory.isHidden = !pointed || !entry.offersAdd; dot.isHidden = true
@@ -1409,7 +1558,6 @@ enum SidebarMetrics {
         if entry.id == SidebarEntry.projectsID { onNewProject(); return }
         if entry.id == SidebarEntry.chatsID { onNewChat(); return }
         if let id = entry.projectID { onNewTask(id) }
-        else if case .session = entry.role, let id = entry.pinKey { onTogglePin(id) }
     }
 
     @objc private func settingsPressed() {
@@ -1497,43 +1645,22 @@ enum SidebarMetrics {
             break
         }
         let chat = if case .chat = entry.role { true } else { false }
-        // A chat's name and dot are laid out as a session's; its bubble stands where a folder does.
+        // A chat's name and dot are laid out as a session's.
         let session = chat || { if case .session = entry.role { true } else { false } }()
         let project = if case .project = entry.role { true } else { false }
-        var titleX = left + slot + SidebarMetrics.iconGap
-        var dotCenterX: CGFloat = 0
-        if chat {
-            // Under the Chats heading as a project under Projects: the bubble in the folder's slot,
-            // the name where a project's starts, and the dot in the bubble's place while it shows.
-            icon.frame = centered(left, slot)
-            dotCenterX = left + slot / 2
-        } else if session {
-            // The dot is centred in a box about a glyph wide, and the name is as far from that box as a
-            // project's name is from its folder. Under its project the dot sits on the edge between the
-            // folder's glyph and the project's name; at the top level (Pinned, or a project that is gone)
-            // its box ends where a folder does.
-            let folder = SidebarIcons.rowSymbol("folderClosed")?.size.width ?? slot
-            let folderRight = left + ((slot + folder) / 2 * 2).rounded() / 2
-            let toName = titleX - folderRight
-            let width = Self.statusSlot
-            let x = nested ? (folderRight + titleX) / 2 - width / 2 : folderRight - width
-            titleX = x + width + toName
-            dotCenterX = x + width / 2
-        } else {
-            icon.frame = centered(left, slot)
-        }
+        // One column of icons and one of names, whatever the row: a session, which has no icon, has its
+        // name under its project's.
+        let titleX = left + slot + SidebarMetrics.iconGap
+        icon.frame = centered(left, slot)
         let accessorySlot: CGFloat = 18
-        // A session's pin sits nearer the edge than a heading's "+", as it is smaller: its slot ends at the cell's own edge, where the pin can still be clicked.
-        // A folder's New Task takes the same slot, so it stands in line with the pins under it.
+        // A folder's New Task and a session's dot share a slot that ends at the cell's own edge, so the
+        // dots stand in line under New Task.
         // A row's own number stands in line with the closed folders' counts.
         let slotX = (session || project || entry.badge > 0 ? bounds.width : right) - accessorySlot
         accessory.frame = centered(slotX, accessorySlot)
         // A folder's gear stands before its New Task, a little apart, so neither is clicked for the other.
         settings.frame = centered(slotX - accessorySlot - 4, accessorySlot)
-        // A session's name runs to the row's edge, and gives way to the pin only while it shows: to a gap
-        // before the pin's glyph, not before the slot, as the glyph is far narrower than the slot it is centred in.
         var titleRight = accessory.isHidden ? right
-            : session ? slotX + (accessorySlot - SidebarIcons.pinSize) / 2 - SidebarMetrics.gap
             : !settings.isHidden ? settings.frame.minX - SidebarMetrics.gap
             : slotX - SidebarMetrics.gap
         title.sizeToFit()
@@ -1548,16 +1675,17 @@ enum SidebarMetrics {
             // by enough to see on a dot this small.
             let middle = baseline - (font.capHeight + font.xHeight) / 4
             let size = SidebarStatusDot.size
-            dot.frame = NSRect(x: ((dotCenterX - size / 2) * 2).rounded() / 2, y: ((middle - size / 2) * 2).rounded() / 2,
+            dot.frame = NSRect(x: slotX + (accessorySlot - size) / 2, y: ((middle - size / 2) * 2).rounded() / 2,
                                width: size, height: size)
-            // In the pin's place, ending where its slot does, on the name's baseline: the same place on
-            // every row, nested or not.
+            if !dot.isHidden { titleRight = min(titleRight, dot.frame.minX - SidebarMetrics.gap) }
+            // On the name's baseline, the same place on every row: ending where the slot does in the
+            // dot's place, or a gap before the dot.
             shortcut.sizeToFit()
             let hint = shortcut.frame.size
             let hintAscender = shortcut.font?.ascender ?? font.ascender
-            shortcut.frame = NSRect(x: slotX + accessorySlot - hint.width, y: (baseline - hintAscender).rounded(),
+            shortcut.frame = NSRect(x: (dot.isHidden ? slotX + accessorySlot : dot.frame.minX - SidebarMetrics.gap) - hint.width, y: (baseline - hintAscender).rounded(),
                                     width: hint.width, height: hint.height)
-            // The hint is wider than the pin: while it shows, a long name ends a gap before it.
+            // A long name ends a gap before it.
             if !shortcut.isHidden { titleRight = min(titleRight, shortcut.frame.minX - SidebarMetrics.gap) }
         }
         var titleWidth = max(0, titleRight - titleX)
@@ -1602,7 +1730,7 @@ enum SidebarMetrics {
     override var isFlipped: Bool { true }
 }
 
-/// The hover pin / "+": invisible until the row is hovered (the cell hides it), a muted glyph
+/// A row's hover button, New Task or "+": invisible until the row is hovered (the cell hides it), a muted glyph
 /// that darkens under the pointer — no plate of its own.
 @MainActor final class SidebarAccessoryButton: NSButton {
     private var tracking: NSTrackingArea?

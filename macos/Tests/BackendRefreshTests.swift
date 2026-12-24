@@ -249,6 +249,17 @@ private actor RefreshTransport: BackendTransport {
     terminal.agentTurns.receive(ServerEvent(type: "agent-turn-done", projectId: nil, id: nil, runId: "sidebar-test", cli: "claude", sessionId: "conversation"))
     try await refreshEventually { !busy() }
     #expect(!model.hasRunningSessions)
+    // Finished shows until the session is opened, and is not news again once it is left.
+    func done() -> Bool {
+        guard let entry = model.root.entries.flatMap(\.descendants).first(where: { $0.id == "pin:s" }),
+              case .session(let status, _) = entry.role else { return false }
+        return status.done
+    }
+    try await refreshEventually { done() }
+    model.select(.session("s"))
+    try await refreshEventually { !done() }
+    model.select(.overview)
+    #expect(!terminal.agentTurns.finishedUnseen && !done())
     terminal.agentTurns.receivePermission(ServerEvent(type: "agent-permission", projectId: nil, id: "ask", runId: "sidebar-test", outcome: nil))
     #expect(model.hasRunningSessions, "Quit asks while the agent waits on a person")
     terminal.agentTurns.receivePermission(ServerEvent(type: "agent-permission-done", projectId: nil, id: "ask", runId: "sidebar-test", outcome: "answered"))

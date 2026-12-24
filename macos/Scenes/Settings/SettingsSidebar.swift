@@ -89,7 +89,7 @@ struct SettingsSidebar: NSViewRepresentable {
                 cell.identifier = identifier
                 return cell
             }()
-            cell.configure(Self.sections[row].entry, nested: false)
+            cell.configure(Self.sections[row].entry)
             return cell
         }
 

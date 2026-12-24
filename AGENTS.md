@@ -674,7 +674,7 @@ phrase's recording goes to GPT-6.3 Astra through the Codex CLI, signed in as the
   request are in the log alone (`cascade-control log`).
 - **While it listens, the sidebar shows each session's key** (⌘1 to ⌘0, as with ⌘ held:
   `CocoaSidebar.keepsSessionShortcuts`, from `VoiceControl.listens`), and each turn tells them (`VoiceTargets.Named.key`),
-  so "session two" is the one marked ⌘2. Under the pointer a row's key gives way to its pin.
+  so "session two" is the one marked ⌘2. The key stands before the row's status; with ⌘ held it takes that place.
 
 ## The layers, and who owns what
 

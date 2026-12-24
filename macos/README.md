@@ -118,7 +118,7 @@ entries. It preserves selection and ordering and provides context actions
 for opening, pinning, removing, and revealing items. A click on a project folder
 opens or closes it, and its icon shows an open folder while it is open; under the
 pointer the folder shows a gear for its Settings and New Task, which its context
-menu also offers. Nothing in the sidebar is selected while a project's Settings
+menu also offers. A session's status sign ends its row. Nothing in the sidebar is selected while a project's Settings
 page is open.
 
 Pinned, Projects, Sessions, Chats and each paired Mac's section fold from their heading,

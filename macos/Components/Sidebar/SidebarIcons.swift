@@ -11,8 +11,6 @@ import AppKit
         "close": [Theme.Symbol.close],
         "plus": ["plus"],
         "globe": ["globe"],
-        "pin": ["pin"],
-        "pinFilled": ["pin.fill"],
         "chat": ["bubble.left"],
         "terminal": ["terminal"],
     ]
@@ -46,19 +44,7 @@ import AppKit
         return image
     }
 
-    /// A session's pin, a step smaller than a button would draw it, so it sits no larger than the
-    /// status dot it stands in for under the pointer.
-    static let pinSize: CGFloat = 11
-    static func pinSymbol(_ name: String) -> NSImage? {
-        let key = "\(name)@pin"
-        if let hit = cache[key] { return hit }
-        let image = symbol(name)?.withSymbolConfiguration(.init(pointSize: pinSize, weight: .medium))
-        cache[key] = image
-        return image
-    }
-
-    /// A project row's hover buttons, Settings and New Task: a size up from the pin, as they stand
-    /// beside a folder rather than in a status dot's place. New Task is its own drawn mark.
+    /// A project row's hover buttons, Settings and New Task. New Task is its own drawn mark.
     static let projectActionSize: CGFloat = 13
     static func projectActionSymbol(_ name: String) -> NSImage? {
         if marks[name] != nil { return mark(name, size: projectActionSize + 2) }
