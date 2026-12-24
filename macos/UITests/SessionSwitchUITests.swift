@@ -29,8 +29,16 @@ final class SessionSwitchUITests: XCTestCase {
             click(next)
             let end = Date().addingTimeInterval(0.6)
             repeat {
-                let seen = sample(.column); pictures += 1
-                if !seen.mostly(next) && !seen.mostly(shown) { glitches.append("\(shown) to \(next): \(seen)") }
+                // A picture is of the screen: with another app in front, it may be of that one's window.
+                let front = app.state == .runningForeground, seen = sample(.column)
+                guard front, app.state == .runningForeground else { app.bringToFront(); continue }
+                pictures += 1
+                if !seen.mostly(next) && !seen.mostly(shown) {
+                    glitches.append("\(shown) to \(next): \(seen)")
+                    if let picture = seen.picture {
+                        let attachment = XCTAttachment(image: picture); attachment.lifetime = .keepAlways; add(attachment)
+                    }
+                }
             } while Date() < end
             XCTAssertTrue(waitFor(next, in: .column, timeout: 2), "\(next) is shown")
             shown = next
@@ -40,11 +48,12 @@ final class SessionSwitchUITests: XCTestCase {
         click(.red)
         openTerminalTab()
         XCTAssertTrue(waitFor(.red, in: .pane, timeout: 15), "The pane's terminal fills:\n\(sample(.pane))")
-        app.typeKey("t", modifierFlags: .command)
-        XCTAssertTrue(app.descendants(matching: .any)["start-tool-files"].firstMatch.waitForExistence(timeout: 5), "A new tab")
+        app.press("t", .command)
+        XCTAssertTrue(app.shows(app.descendants(matching: .any)["start-tool-files"].firstMatch, timeout: 5), "A new tab")
         Thread.sleep(forTimeInterval: 2.5)
         XCTAssertFalse(sample(.pane).mostly(.red), "The pane shows the new tab")
         // By the menu: in a pane this narrow the strip names only the tab it shows.
+        app.bringToFront()
         app.menuBars.menuBarItems["Go"].click()
         app.menuBars.menuItems["Previous Tab"].click()
         XCTAssertTrue(waitFor(.red, in: .pane, timeout: 2), "The pane's terminal is back as it was:\n\(sample(.pane))")
@@ -93,11 +102,11 @@ final class SessionSwitchUITests: XCTestCase {
                                "-AppleLanguages", "(en)",
                                // macOS puts a window back where the last run left it, over the frame asked for here.
                                "-ApplePersistenceIgnoreState", "YES",
-                               "-NSWindow Frame CascadeNativeMain", "80 120 1600 900 0 0 1920 1050 "]
+                               "-NSWindow Frame CascadeNativeMain", "80 120 1600 900 0 0 1920 1050 "] + XCUIApplication.freshSidebar
         app.launchEnvironment = ["CASCADE_WORKTREES_DIR": folder.appendingPathComponent("worktrees").path,
                                  "ZDOTDIR": folder.appendingPathComponent("zsh").path, "SHELL": "/bin/zsh"]
         app.launch()
-        XCTAssertTrue(app.outlines["workspace-sidebar"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.shows(app.outlines["workspace-sidebar"], timeout: 20))
         moveToMainDisplay()
         let project = try post("/api/projects", ["name": "Switching", "workspace": folder.appendingPathComponent("repo").path,
                                                  "initGit": true, "forwardWebhooks": false])
@@ -144,7 +153,7 @@ final class SessionSwitchUITests: XCTestCase {
     @MainActor
     private func click(_ colour: Colour) {
         let row = app.outlines["workspace-sidebar"].cells.matching(NSPredicate(format: "label BEGINSWITH %@", "switch-\(colour)")).firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 15), "The \(colour) session in the sidebar")
+        XCTAssertTrue(app.shows(row, timeout: 15), "The \(colour) session in the sidebar")
         row.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5)).click()
     }
 
@@ -152,11 +161,15 @@ final class SessionSwitchUITests: XCTestCase {
     @MainActor
     private func openTerminalTab() {
         let start = app.descendants(matching: .any)["start-tool-terminal"].firstMatch
-        if !start.waitForExistence(timeout: 1) { app.typeKey("t", modifierFlags: .command) }
-        XCTAssertTrue(start.waitForExistence(timeout: 5), "The start page, among \(buttons)")
+        if !app.shows(start, timeout: 1) { app.press("t", .command) }
+        XCTAssertTrue(app.shows(start, timeout: 5), "The start page, among \(buttons)")
         // The pane slides open: a card is clicked once it has stopped.
         var frame = CGRect.zero
-        for _ in 0..<20 where frame != start.frame { frame = start.frame; Thread.sleep(forTimeInterval: 0.25) }
+        for _ in 0..<20 where app.shows(start, timeout: 5) && frame != start.frame {
+            frame = start.frame
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        XCTAssertTrue(app.shows(start, timeout: 5), "The start page stays")
         start.click()
         XCTAssertTrue(start.waitForNonExistence(timeout: 5), "The card opens its tab")
     }
@@ -173,6 +186,7 @@ final class SessionSwitchUITests: XCTestCase {
 
     private struct Sample: CustomStringConvertible {
         var share: [Colour: Double] = [:]
+        var picture: NSImage?
         func mostly(_ colour: Colour) -> Bool { share[colour, default: 0] > 0.75 }
         var description: String { Colour.allCases.map { "\($0) \(Int(share[$0, default: 0] * 100))%" }.joined(separator: ", ") }
     }
@@ -194,13 +208,14 @@ final class SessionSwitchUITests: XCTestCase {
             let sorted = channels.sorted { $0.1 > $1.1 }
             if sorted[0].1 > 0.35, sorted[0].1 > sorted[1].1 * 1.6 { count[sorted[0].0, default: 0] += 1 }
         } }
-        return Sample(share: count.mapValues { Double($0) / Double(steps * steps) })
+        return Sample(share: count.mapValues { Double($0) / Double(steps * steps) }, picture: picture)
     }
 
     @MainActor
     private func waitFor(_ colour: Colour, in part: Part, timeout: TimeInterval) -> Bool {
         let end = Date().addingTimeInterval(timeout)
         repeat {
+            app.bringToFront()
             if sample(part).mostly(colour) { return true }
             Thread.sleep(forTimeInterval: 0.1)
         } while Date() < end

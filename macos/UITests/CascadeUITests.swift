@@ -18,12 +18,12 @@ final class CascadeUITests: XCTestCase {
         addTeardownBlock { try? FileManager.default.removeItem(at: data) }
         app.launchArguments = ["--backend-url", "http://127.0.0.1:1", "--data-dir", data.path,
                                // Voice control left on in a debug build would listen to the microphone here.
-                               "-voiceControlEnabled", "NO"]
+                               "-voiceControlEnabled", "NO"] + XCUIApplication.freshSidebar
         app.launch()
 
-        XCTAssertTrue(app.outlines["workspace-sidebar"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.shows(app.outlines["workspace-sidebar"], timeout: 5))
         app.outlines["workspace-sidebar-top"].cells["Dashboard"].firstMatch.click()
-        XCTAssertTrue(app.descendants(matching: .any)["native-dashboard"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["Reconnect"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.shows(app.descendants(matching: .any)["native-dashboard"], timeout: 5))
+        XCTAssertTrue(app.shows(app.buttons["Reconnect"], timeout: 15))
     }
 }
