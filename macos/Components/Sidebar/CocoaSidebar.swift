@@ -801,7 +801,7 @@ enum SidebarPalette {
     /// resolves well dimmer than Finder in dark.
     static let icon = dynamic(0x7a808b, 0xb4b8bf)
     /// An idle or stopped session's box: pale, so it stays behind the folders and the coloured signs.
-    static let idle = dynamic(0xb4b8c0, 0x505257)
+    static let idle = dynamic(0xc0c4cb, 0x7b7e86)
     static let success = dynamic(0x16a34a, 0x4ade80)
     static let warn = dynamic(0xd97706, 0xfbbf24)
     /// A session whose turn finished unseen: emerald, deeper on a light sidebar, where a small dot would fade.
@@ -940,8 +940,8 @@ enum SidebarMetrics {
     }
     static let size: CGFloat = 10
     /// The box's side, the same in every state.
-    private nonisolated static let side: CGFloat = 8.5
-    private nonisolated static let corner: CGFloat = 3
+    private nonisolated static let side: CGFloat = 8
+    private nonisolated static let corner: CGFloat = 2.3
     private static let settling: TimeInterval = 0.35
     /// The box, with its eyes cut out of its path. The layer tilts and nods; looking about and blinking
     /// are its path's.
@@ -991,19 +991,18 @@ enum SidebarMetrics {
 
     /// What the box turns into while it works, beside itself: how much of each.
     private struct Form {
-        var circle: CGFloat = 0, diamond: CGFloat = 0, egg: CGFloat = 0
+        var circle: CGFloat = 0, egg: CGFloat = 0
         /// Claude's burst of rays, and how far it has turned; Codex's cloud.
         var burst: CGFloat = 0, turn: CGFloat = 0, cloud: CGFloat = 0
 
         /// How far its outline is from its middle, in one direction.
         func reach(_ angle: CGFloat) -> CGFloat {
             var reach = Self.square(angle, half: SidebarStatusDot.side / 2, corner: SidebarStatusDot.corner)
-                * (1 - circle - diamond - egg - burst - cloud)
-            if circle != 0 { reach += 4.5 * circle }
-            if diamond != 0 { reach += Self.square(angle + .pi / 4, half: 3.9, corner: 1.4) * diamond }
-            if egg != 0 { reach += egg / hypot(cos(angle) / 4.1, sin(angle) / 5) }
-            if burst != 0 { reach += (4.4 + 0.9 * cos(8 * (angle - turn))) * burst }
-            if cloud != 0 { reach += (4.2 + 0.9 * abs(cos(3 * angle))) * cloud }
+                * (1 - circle - egg - burst - cloud)
+            if circle != 0 { reach += 4.25 * circle }
+            if egg != 0 { reach += egg / hypot(cos(angle) / 3.85, sin(angle) / 4.7) }
+            if burst != 0 { reach += (4.15 + 0.85 * cos(8 * (angle - turn))) * burst }
+            if cloud != 0 { reach += (3.95 + 0.85 * abs(cos(3 * angle))) * cloud }
             return reach
         }
         private static func square(_ angle: CGFloat, half: CGFloat, corner: CGFloat) -> CGFloat {
@@ -1025,8 +1024,8 @@ enum SidebarMetrics {
         })
         path.closeSubpath()
         // Shut, an eye has no width either, so no line is left where it was.
-        let width = 1.2 * min(1, open * 10), height = 2.2 * open
-        for eye: CGFloat in [-1.4, 1.4] {
+        let width = 1.1 * min(1, open * 10), height = 2.1 * open
+        for eye: CGFloat in [-1.3, 1.3] {
             path.addEllipse(in: CGRect(x: side / 2 + eye + x - width / 2, y: side / 2 + 0.3 + y - height / 2, width: width, height: height))
         }
         return path
@@ -1051,7 +1050,7 @@ enum SidebarMetrics {
         /// The eyes.
         var x = Track((0, 0)), y = Track((0, 0)), open = Track((0, 1))
         /// The shapes it turns into.
-        var circle = Track((0, 0)), diamond = Track((0, 0)), egg = Track((0, 0))
+        var circle = Track((0, 0)), egg = Track((0, 0))
         var burst = Track((0, 0)), turn = Track((0, 0)), cloud = Track((0, 0))
         /// The whole box.
         var tilt = Track((0, 0)), slide = Track((0, 0)), lift = Track((0, 0)), swell = Track((0, 0))
@@ -1073,7 +1072,7 @@ enum SidebarMetrics {
             lift: Track((4.4, 0), (5, 1), (7.2, 1), (7.8, 0), (8.5, 0), (9, -1.4), (9.5, 0), (10, -1.4), (10.5, 0)))
 
         /// Codex's, quick and exact: puffs up into its cloud, swelling twice, glancing about (from 0);
-        /// hops to one side and the other (6); and looks all round, a diamond (9.2), with a blink.
+        /// hops to one side and the other (6); and looks all round, a circle (9.2), with a blink.
         static let puff = Act(
             duration: 13,
             x: Track((0.9, 0), (1.1, -1.1), (2, -1.1), (2.2, 1.1), (3.2, 1.1), (3.4, 0),
@@ -1081,7 +1080,7 @@ enum SidebarMetrics {
                      (9.5, 0), (9.8, 1.1), (10.6, -1.1), (11.4, 1.1), (11.8, 0)),
             y: Track((3.4, 0), (3.6, 1.1), (4.7, 1.1), (4.9, 0), (9.8, 0), (10.2, -0.9), (11, 0.9), (11.4, 0)),
             open: Track((4.1, 1), (4.21, 0.12), (4.32, 1), (12.3, 1), (12.41, 0.12), (12.52, 1)),
-            diamond: Track((8.9, 0), (9.3, 1), (11.6, 1), (12, 0)),
+            circle: Track((8.9, 0), (9.3, 1), (11.6, 1), (12, 0)),
             cloud: Track((0, 0), (0.5, 1), (5.3, 1), (5.8, 0)),
             slide: Track((6, 0), (6.4, -1.5), (6.9, -1.5), (7.3, 1.5), (7.8, 1.5), (8.2, -1.5), (8.6, -1.5), (8.9, 0)),
             lift: Track((6, 0), (6.2, 1.5), (6.4, 0), (6.9, 0), (7.1, 1.5), (7.3, 0), (7.8, 0), (8, 1.5), (8.2, 0), (8.6, 0), (8.75, 1), (8.9, 0)),
@@ -1105,7 +1104,7 @@ enum SidebarMetrics {
             return [
                 SidebarStatusDot.actKey: loop("path") { time in
                     SidebarStatusDot.shape(
-                        Form(circle: circle.value(at: time), diamond: diamond.value(at: time), egg: egg.value(at: time),
+                        Form(circle: circle.value(at: time), egg: egg.value(at: time),
                              burst: burst.value(at: time), turn: turn.value(at: time), cloud: cloud.value(at: time)),
                         x: x.value(at: time), y: y.value(at: time), open: open.value(at: time))
                 },
