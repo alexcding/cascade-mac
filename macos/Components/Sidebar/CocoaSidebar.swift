@@ -800,7 +800,8 @@ enum SidebarPalette {
     /// darker than `text3`; in dark rgb(180, 184, 191). No one system colour is both: secondary label
     /// resolves well dimmer than Finder in dark.
     static let icon = dynamic(0x7a808b, 0xb4b8bf)
-    /// An idle or stopped session's dot: pale, so it stays behind the folders and the coloured signs.
+    /// An idle or stopped session's dot. Its row hides it, so this shows nowhere: a session's coming to life
+    /// takes its agent's colour at once.
     static let idle = dynamic(0xc0c4cb, 0x7b7e86)
     static let success = dynamic(0x16a34a, 0x4ade80)
     static let warn = dynamic(0xd97706, 0xfbbf24)
@@ -931,7 +932,7 @@ enum SidebarMetrics {
 /// through it so the row shows in them, in the agent's own colour while it works (Claude's orange,
 /// Codex's purple) and in yellow while it waits on a person. At work it goes through movements
 /// of its agent's own (`SidebarMotion`), turning into other shapes for some; waiting, it hops to be seen (`Act`). When that is
-/// over the eyes close and it settles into a plain circle again. It moves by a point or so. When the system
+/// over the eyes close, and it settles into a plain circle or, with nothing left to say, fades away. It moves by a point or so. When the system
 /// asks for reduced motion it holds still, a working one in its agent's own shape.
 @MainActor final class SidebarStatusDot: NSView {
     enum State: Equatable {
@@ -975,19 +976,49 @@ enum SidebarMetrics {
     }
 
     /// `animated`: the same session's state changed, so the dot turns from one into the other; a cell
-    /// given another row is simply that row's.
-    func set(_ status: SidebarSessionStatus, animated: Bool = false) {
+    /// given another row is simply that row's. `appearing`: it was not shown, so it comes in its own
+    /// colour, turning from nothing. `leaving`: its row has no more use for it, so it fades and hides.
+    func set(_ status: SidebarSessionStatus, animated: Bool = false, appearing: Bool = false, leaving: Bool = false) {
+        if !animated { stay() }
         let next: State = status.needsInput ? .needsInput : status.busy ? .working(cli: status.cli)
             : status.done ? .done : status.live ? .idle : .stopped
         guard next != state else { return }
         state = next
         let animated = animated && window != nil && !reducesMotion()
-        stop(settling: animated)
-        paint(animated: animated)
+        stay()
+        stop(settling: animated && !appearing)
+        if animated && leaving { return leave() }
+        paint(animated: animated && !appearing)
         animate(arriving: animated)
     }
 
-    private static let actKey = "act"
+    private var departure: Task<Void, Never>?
+    /// Fading away, in the colour it had, and hidden once it has.
+    var isLeaving: Bool { departure != nil }
+    private func leave() {
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        face.path = still
+        CATransaction.commit()
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1
+        fade.toValue = 0
+        fade.duration = Self.settling
+        fade.fillMode = .forwards
+        fade.isRemovedOnCompletion = false
+        face.add(fade, forKey: Self.leaveKey)
+        departure = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.settling))
+            guard !Task.isCancelled, let self else { return }
+            isHidden = true
+            superview?.needsLayout = true // the name takes its room
+        }
+    }
+    private func stay() {
+        departure?.cancel(); departure = nil
+        face.removeAnimation(forKey: Self.leaveKey)
+    }
+
+    private static let actKey = "act", leaveKey = "leave"
     /// Whether the dot is moving about.
     var isMoving: Bool { face.animation(forKey: Self.actKey) != nil }
 
@@ -1198,6 +1229,7 @@ enum SidebarMetrics {
 
     override func viewDidHide() {
         super.viewDidHide()
+        stay()
         animate()
     }
 
@@ -1479,9 +1511,7 @@ enum SidebarMetrics {
             // Its bubble stands where a project's folder does, at a folder's size; the dot shows at its
             // trailing edge while the agent works or waits on the person.
             icon.image = SidebarIcons.rowSymbol(entry.symbol)
-            // Shown before it is given its state, so a dot that comes with it starts from the beginning.
-            if showsDot { dot.isHidden = false }
-            dot.set(status.session, animated: sameRow)
+            setDot(status.session, animated: sameRow)
             let named = entry.subtitle.isEmpty ? entry.title : "\(entry.title), \(entry.subtitle)"
             setAccessibilityLabel(status.working || status.needsInput ? "\(named), \(dot.statusLabel)" : named)
         case .nav:
@@ -1495,11 +1525,17 @@ enum SidebarMetrics {
         case .session(let status, _):
             // A session has no icon: its name stands under its project's, its status dot at the trailing edge.
             icon.isHidden = true
-            if showsDot { dot.isHidden = false }
-            dot.set(status, animated: sameRow)
+            setDot(status, animated: sameRow)
             setAccessibilityLabel("\(entry.title), \(dot.statusLabel)")
         }
         applyState()
+    }
+
+    private func setDot(_ status: SidebarSessionStatus, animated: Bool) {
+        let wasHidden = dot.isHidden
+        // Shown before it is given its state, so a dot that comes with it starts from the beginning.
+        if showsDot { dot.isHidden = false }
+        dot.set(status, animated: animated, appearing: wasHidden, leaving: !wasHidden && !showsDot)
     }
 
     private static let forkMarkSize: CGFloat = 12
@@ -1550,10 +1586,10 @@ enum SidebarMetrics {
         // place. A session has no buttons: it is pinned from its menu.
         case .session:
             accessory.isHidden = true
-            dot.isHidden = !showsDot
+            dot.isHidden = !showsDot && !(dot.isLeaving && (shortcut.isHidden || shortcutBesideStatus))
         case .chat:
             accessory.isHidden = true
-            dot.isHidden = !showsDot
+            dot.isHidden = !showsDot && !dot.isLeaving
         // Projects and Chats offer New Project and New Chat under the pointer, at their trailing edge.
         case .label:
             accessory.isHidden = !pointed || !entry.offersAdd; dot.isHidden = true

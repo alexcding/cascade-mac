@@ -858,7 +858,7 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
 
 /// A chat at rest shows no dot, so the one that comes with its agent's work starts from the beginning,
 /// not somewhere along its movements.
-@MainActor @Test func aChatsDotStartsFromTheBeginningAsItsAgentStarts() throws {
+@MainActor @Test func aChatsDotStartsFromTheBeginningAsItsAgentStarts() async throws {
     let cell = SidebarCellView(frame: NSRect(x: 0, y: 0, width: 240, height: SidebarMetrics.rowHeight))
     let window = NSWindow(contentRect: cell.frame, styleMask: [], backing: .buffered, defer: true)
     window.contentView?.addSubview(cell)
@@ -872,8 +872,21 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     let box = try #require(dot.layer?.sublayers?.compactMap { $0 as? CAShapeLayer }.first)
     let act = try #require(box.animation(forKey: "act"))
     #expect(act.beginTime > box.convertTime(CACurrentMediaTime(), from: nil), "it has yet to begin")
+    #expect(box.animation(forKey: "fillColor") == nil, "in its agent's colour at once, not turning from grey")
+
+    // It fades away when the work is done, stays when more begins meanwhile, and is gone at once from another row.
+    let colour = box.fillColor
     cell.configure(chat(SidebarChatStatus(cli: "claude")))
-    #expect(dot.isHidden && !dot.isMoving)
+    #expect(!dot.isMoving && dot.isLeaving && !dot.isHidden && box.fillColor == colour)
+    cell.configure(chat(SidebarChatStatus(working: true, cli: "claude")))
+    #expect(!dot.isLeaving && !dot.isHidden && dot.isMoving && box.animation(forKey: "leave") == nil)
+    cell.configure(chat(SidebarChatStatus(cli: "claude")))
+    cell.configure(SidebarEntry(id: "other", title: "Other", symbol: "chat", role: .chat(SidebarChatStatus(cli: "claude"))))
+    #expect(dot.isHidden && !dot.isLeaving)
+    cell.configure(chat(SidebarChatStatus(working: true, cli: "claude")))
+    cell.configure(chat(SidebarChatStatus(cli: "claude")))
+    for _ in 0..<100 where !dot.isHidden { try await Task.sleep(for: .milliseconds(50)) }
+    #expect(dot.isHidden && !dot.isLeaving)
 }
 
 /// Every row's icon covers about the same area, however its glyph is shaped, but none is wider than
