@@ -94,7 +94,7 @@ protocol AgentDriver: Sendable {
     /// context, its sidebar dot while it works. Not a palette colour, so it does not swap with the theme; it reads on
     /// light and dark.
     var brandColor: UInt32 { get }
-    /// How its sessions' box moves in the sidebar while it works.
+    /// How its sessions' dot moves in the sidebar while it works.
     var sidebarMotion: SidebarMotion { get }
     /// Its mark as a character, and a list row's face for it.
     var restingGlyph: String { get }

@@ -800,7 +800,7 @@ enum SidebarPalette {
     /// darker than `text3`; in dark rgb(180, 184, 191). No one system colour is both: secondary label
     /// resolves well dimmer than Finder in dark.
     static let icon = dynamic(0x7a808b, 0xb4b8bf)
-    /// An idle or stopped session's box: pale, so it stays behind the folders and the coloured signs.
+    /// An idle or stopped session's dot: pale, so it stays behind the folders and the coloured signs.
     static let idle = dynamic(0xc0c4cb, 0x7b7e86)
     static let success = dynamic(0x16a34a, 0x4ade80)
     static let warn = dynamic(0xd97706, 0xfbbf24)
@@ -925,27 +925,29 @@ enum SidebarMetrics {
 
 // MARK: - Views
 
-/// A session's status, a small rounded box ending the row. At rest it is plain: green when a turn
-/// finished that nobody has looked at, and pale grey while nothing is happening, the same whether the
-/// session is idle or stopped. While there is something going on it comes alive: it opens two eyes, cut
+/// A session's status, a small circle ending the row. A row with nothing to say, its session idle
+/// or stopped, hides it (`SidebarCellView.showsDot`), so a dot always means something. It is plain and
+/// green when a turn finished that nobody has looked at. While there is something going on it comes alive: it opens two eyes, cut
 /// through it so the row shows in them, in the agent's own colour while it works (Claude's orange,
 /// Codex's purple) and in yellow while it waits on a person. At work it goes through movements
 /// of its agent's own (`SidebarMotion`), turning into other shapes for some; waiting, it hops to be seen (`Act`). When that is
-/// over the eyes close and it settles into a plain box again. It moves by a point or so. When the system
+/// over the eyes close and it settles into a plain circle again. It moves by a point or so. When the system
 /// asks for reduced motion it holds still, a working one in its agent's own shape.
 @MainActor final class SidebarStatusDot: NSView {
     enum State: Equatable {
         case stopped, idle, done, needsInput
         case working(cli: String?)
     }
-    static let size: CGFloat = 10
-    /// The box's side, the same in every state.
+    static let size: CGFloat = 12
+    /// The dot's width in the points its shapes are designed in, the same in every state, and how much larger
+    /// it is drawn: 10 points, a little over a capital's height in the name beside it.
     private nonisolated static let side: CGFloat = 8
-    private nonisolated static let corner: CGFloat = 2.3
+    private nonisolated static let scale: CGFloat = 10 / 8
+    private static let drawn = side * scale
     private static let settling: TimeInterval = 0.35
-    /// The box, with its eyes cut out of its path. The layer tilts and nods; looking about and blinking
+    /// The dot, with its eyes cut out of its path. The layer tilts and nods; looking about and blinking
     /// are its path's.
-    private let box = CAShapeLayer()
+    private let face = CAShapeLayer()
     private(set) var state: State?
     /// The system's Reduce Motion setting; a test answers it for itself.
     var reducesMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion } {
@@ -955,16 +957,16 @@ enum SidebarMetrics {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        box.bounds = CGRect(x: 0, y: 0, width: Self.side, height: Self.side)
-        box.fillRule = .evenOdd
-        layer?.addSublayer(box)
+        face.bounds = CGRect(x: 0, y: 0, width: Self.drawn, height: Self.drawn)
+        face.fillRule = .evenOdd
+        layer?.addSublayer(face)
         // Reduce Motion turned on or off while a session works takes effect at once.
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(displayOptionsChanged),
                                                           name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    /// Something is going on, so the box has its eyes open.
+    /// Something is going on, so the dot has its eyes open.
     var isAlive: Bool {
         switch state {
         case .working, .needsInput: true
@@ -972,7 +974,7 @@ enum SidebarMetrics {
         }
     }
 
-    /// `animated`: the same session's state changed, so the box turns from one into the other; a cell
+    /// `animated`: the same session's state changed, so the dot turns from one into the other; a cell
     /// given another row is simply that row's.
     func set(_ status: SidebarSessionStatus, animated: Bool = false) {
         let next: State = status.needsInput ? .needsInput : status.busy ? .working(cli: status.cli)
@@ -986,20 +988,19 @@ enum SidebarMetrics {
     }
 
     private static let actKey = "act"
-    /// Whether the box is moving about.
-    var isMoving: Bool { box.animation(forKey: Self.actKey) != nil }
+    /// Whether the dot is moving about.
+    var isMoving: Bool { face.animation(forKey: Self.actKey) != nil }
 
-    /// What the box turns into while it works, beside itself: how much of each.
+    /// What the dot, a circle, turns into while it works: how much of each.
     private struct Form {
-        var circle: CGFloat = 0, egg: CGFloat = 0
+        var square: CGFloat = 0, egg: CGFloat = 0
         /// Claude's burst of rays, and how far it has turned; Codex's cloud, and the hexagon it grows from.
         var burst: CGFloat = 0, turn: CGFloat = 0, cloud: CGFloat = 0, hexagon: CGFloat = 0
 
         /// How far its outline is from its middle, in one direction.
         func reach(_ angle: CGFloat) -> CGFloat {
-            var reach = Self.square(angle, half: SidebarStatusDot.side / 2, corner: SidebarStatusDot.corner)
-                * (1 - circle - egg - burst - cloud - hexagon)
-            if circle != 0 { reach += 4.25 * circle }
+            var reach = SidebarStatusDot.side / 2 * (1 - square - egg - burst - cloud - hexagon)
+            if square != 0 { reach += Self.square(angle, half: 4, corner: 2.3) * square }
             if egg != 0 { reach += egg / hypot(cos(angle) / 3.85, sin(angle) / 4.7) }
             if burst != 0 { reach += (4.15 + 0.85 * cos(8 * (angle - turn))) * burst }
             if cloud != 0 { reach += (3.95 + 0.85 * abs(cos(3 * angle))) * cloud }
@@ -1022,7 +1023,7 @@ enum SidebarMetrics {
         }
     }
 
-    /// The box with its eyes cut out, looking `x`, `y` from straight ahead, and `open` from 0, shut to
+    /// The dot with its eyes cut out, looking `x`, `y` from straight ahead, and `open` from 0, shut to
     /// nothing, to 1. Always as many points and curves, so any one bends into any other.
     private static func shape(_ form: Form = Form(), x: CGFloat = 0, y: CGFloat = 0, open: CGFloat) -> CGPath {
         let path = CGMutablePath()
@@ -1036,7 +1037,8 @@ enum SidebarMetrics {
         for eye: CGFloat in [-1.3, 1.3] {
             path.addEllipse(in: CGRect(x: side / 2 + eye + x - width / 2, y: side / 2 + 0.3 + y - height / 2, width: width, height: height))
         }
-        return path
+        var larger = CGAffineTransform(scaleX: scale, y: scale)
+        return path.copy(using: &larger) ?? path
     }
 
     /// Values at moments of a loop, in seconds, eased from each to the next and held after the last.
@@ -1052,26 +1054,26 @@ enum SidebarMetrics {
         }
     }
 
-    /// What a box does, over and over, from a plain box looking straight ahead and back to it.
+    /// What a dot does, over and over, from a plain circle looking straight ahead and back to it.
     private struct Act {
         var duration: TimeInterval
         /// The eyes.
         var x = Track((0, 0)), y = Track((0, 0)), open = Track((0, 1))
         /// The shapes it turns into.
-        var circle = Track((0, 0)), egg = Track((0, 0))
+        var square = Track((0, 0)), egg = Track((0, 0))
         var burst = Track((0, 0)), turn = Track((0, 0)), cloud = Track((0, 0)), hexagon = Track((0, 0))
-        /// The whole box.
+        /// The whole dot.
         var tilt = Track((0, 0)), slide = Track((0, 0)), lift = Track((0, 0)), swell = Track((0, 0))
 
         /// Claude's, slow and soft: opens into its burst and turns a little, looking up (from 0); floats
         /// about, a circle, its eyes wandering (4.5); nods over its work, an egg (8); opens again
-        /// (11.5); and leans to each side (15), with a blink.
+        /// (11.5); and leans to each side, a rounded square (15), with a blink.
         static let bloom = Act(
             duration: 18,
             x: Track((4.7, 0), (5.4, -1.1), (6.7, 1.1), (7.6, 0), (15, 0), (15.5, -1), (16.4, 1), (17, 0)),
             y: Track((0, 0), (0.6, 0.9), (3.6, 0.9), (4.3, 0), (4.8, 1), (7.3, 1), (7.8, 0), (8, 0), (8.4, -1), (11, -1), (11.5, 0)),
             open: Track((2, 1), (2.11, 0.12), (2.22, 1), (13, 1), (13.11, 0.12), (13.22, 1), (17.3, 1), (17.41, 0.12), (17.52, 1)),
-            circle: Track((3.9, 0), (4.5, 1), (7.3, 1), (7.9, 0)),
+            square: Track((14.2, 0), (14.9, 1), (17.1, 1), (17.7, 0)),
             egg: Track((7.9, 0), (8.5, 1), (10.9, 1), (11.5, 0)),
             burst: Track((0, 0), (0.7, 1), (3.8, 1), (4.5, 0), (11.4, 0), (12.1, 1), (14.2, 1), (14.9, 0)),
             turn: Track((0, 0), (4.5, .pi / 2), (11.4, .pi / 2), (14.9, .pi)),
@@ -1080,7 +1082,7 @@ enum SidebarMetrics {
             lift: Track((4.4, 0), (5, 1), (7.2, 1), (7.8, 0), (8.5, 0), (9, -1.4), (9.5, 0), (10, -1.4), (10.5, 0)))
 
         /// Codex's, quick and exact: a hexagon that puffs up into its cloud, swelling twice, glancing about (from 0);
-        /// hops to one side and the other (6); and looks all round, a circle (9.2), with a blink.
+        /// hops to one side and the other, a rounded square (6); and looks all round, a circle (9.2), with a blink.
         static let puff = Act(
             duration: 13,
             x: Track((0.9, 0), (1.1, -1.1), (2, -1.1), (2.2, 1.1), (3.2, 1.1), (3.4, 0),
@@ -1088,7 +1090,7 @@ enum SidebarMetrics {
                      (9.5, 0), (9.8, 1.1), (10.6, -1.1), (11.4, 1.1), (11.8, 0)),
             y: Track((3.4, 0), (3.6, 1.1), (4.7, 1.1), (4.9, 0), (9.8, 0), (10.2, -0.9), (11, 0.9), (11.4, 0)),
             open: Track((4.1, 1), (4.21, 0.12), (4.32, 1), (12.3, 1), (12.41, 0.12), (12.52, 1)),
-            circle: Track((8.9, 0), (9.3, 1), (11.6, 1), (12, 0)),
+            square: Track((5.3, 0), (5.8, 1), (8.9, 1), (9.3, 0)),
             cloud: Track((1.2, 0), (1.7, 1), (5.3, 1), (5.8, 0)),
             hexagon: Track((0, 0), (0.4, 1), (1.2, 1), (1.7, 0)),
             slide: Track((6, 0), (6.4, -1.5), (6.9, -1.5), (7.3, 1.5), (7.8, 1.5), (8.2, -1.5), (8.6, -1.5), (8.9, 0)),
@@ -1113,24 +1115,24 @@ enum SidebarMetrics {
             return [
                 SidebarStatusDot.actKey: loop("path") { time in
                     SidebarStatusDot.shape(
-                        Form(circle: circle.value(at: time), egg: egg.value(at: time),
+                        Form(square: square.value(at: time), egg: egg.value(at: time),
                              burst: burst.value(at: time), turn: turn.value(at: time), cloud: cloud.value(at: time), hexagon: hexagon.value(at: time)),
                         x: x.value(at: time), y: y.value(at: time), open: open.value(at: time))
                 },
                 "tilt": loop("transform.rotation.z") { tilt.value(at: $0) },
-                "slide": loop("transform.translation.x") { slide.value(at: $0) },
-                "lift": loop("transform.translation.y") { lift.value(at: $0) },
+                "slide": loop("transform.translation.x") { slide.value(at: $0) * scale },
+                "lift": loop("transform.translation.y") { lift.value(at: $0) * scale },
                 "swell": loop("transform.scale") { 1 + swell.value(at: $0) },
             ]
         }
     }
 
-    /// How its agent's box moves while it works; nil in any other state.
+    /// How its agent's dot moves while it works; nil in any other state.
     private var motion: SidebarMotion? {
         guard case .working(let cli) = state else { return nil }
         return AgentDrivers.of(cli)?.sidebarMotion ?? .bloom
     }
-    /// The box as it is with nothing moving it. Where nothing may, a working one keeps its agent's own
+    /// The dot as it is with nothing moving it. Where nothing may, a working one keeps its agent's own
     /// shape, so it is told from one waiting on a person by more than its colour.
     private var still: CGPath {
         var form = Form()
@@ -1144,7 +1146,7 @@ enum SidebarMetrics {
         return Self.shape(form, open: isAlive ? 1 : 0)
     }
 
-    /// Worked out once each, for every box there is.
+    /// Worked out once each, for every dot there is.
     private static let bloom = Act.bloom.animations(), puff = Act.puff.animations(), waiting = Act.waiting.animations()
     private var movements: [String: CAKeyframeAnimation]? {
         switch motion {
@@ -1154,9 +1156,9 @@ enum SidebarMetrics {
         }
     }
 
-    /// Starts or stops what moves: only while the box is alive, in a window and shown, and Reduce
+    /// Starts or stops what moves: only while the dot is alive, in a window and shown, and Reduce
     /// Motion is off. A layer's animation does not survive the view leaving its window, so it is
-    /// started again on the way back in. `arriving`: the state has just come, so the box begins once
+    /// started again on the way back in. `arriving`: the state has just come, so the dot begins once
     /// it has turned into it; any other begins somewhere along, so a list of them never moves in step.
     private func animate(arriving: Bool = false) {
         guard isAlive, window != nil, !isHiddenOrHasHiddenAncestor, !reducesMotion() else {
@@ -1164,18 +1166,18 @@ enum SidebarMetrics {
             return
         }
         guard !isMoving, let movements, let duration = movements[Self.actKey]?.duration else { return }
-        let begins = box.convertTime(CACurrentMediaTime(), from: nil) + (arriving ? Self.settling : -.random(in: 0..<duration))
+        let begins = face.convertTime(CACurrentMediaTime(), from: nil) + (arriving ? Self.settling : -.random(in: 0..<duration))
         for (key, movement) in movements {
             guard let movement = movement.copy() as? CAKeyframeAnimation else { continue }
             movement.beginTime = begins
-            box.add(movement, forKey: key)
+            face.add(movement, forKey: key)
         }
     }
 
-    /// Ends what moves; `settling` eases the box from however it was drawn to its place.
+    /// Ends what moves; `settling` eases the dot from however it was drawn to its place.
     private func stop(settling: Bool = false) {
-        let shown = box.presentation()
-        box.removeAllAnimations()
+        let shown = face.presentation()
+        face.removeAllAnimations()
         guard settling, let shown else { return }
         func ease(_ path: String, from: Any?, to: Any?) {
             let animation = CABasicAnimation(keyPath: path)
@@ -1183,7 +1185,7 @@ enum SidebarMetrics {
             animation.toValue = to
             animation.duration = Self.settling
             animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            box.add(animation, forKey: "settle " + path)
+            face.add(animation, forKey: "settle " + path)
         }
         ease("transform", from: NSValue(caTransform3D: shown.transform), to: NSValue(caTransform3D: CATransform3DIdentity))
         ease("path", from: shown.path, to: still)
@@ -1239,8 +1241,8 @@ enum SidebarMetrics {
         defer { CATransaction.commit() }
         var tint = CGColor.clear
         effectiveAppearance.performAsCurrentDrawingAppearance { tint = color.cgColor }
-        box.fillColor = tint
-        box.path = still
+        face.fillColor = tint
+        face.path = still
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -1256,11 +1258,11 @@ enum SidebarMetrics {
     override func layout() {
         super.layout()
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        box.contentsScale = window?.backingScaleFactor ?? 2
+        face.contentsScale = window?.backingScaleFactor ?? 2
         // On whole pixels, or a side of a half point blurs its edges.
-        let middle = CGRect(x: bounds.midX - Self.side / 2, y: bounds.midY - Self.side / 2, width: Self.side, height: Self.side)
+        let middle = CGRect(x: bounds.midX - Self.drawn / 2, y: bounds.midY - Self.drawn / 2, width: Self.drawn, height: Self.drawn)
         let origin = window == nil ? middle.origin : backingAlignedRect(middle, options: .alignAllEdgesNearest).origin
-        box.position = CGPoint(x: origin.x + Self.side / 2, y: origin.y + Self.side / 2)
+        face.position = CGPoint(x: origin.x + Self.drawn / 2, y: origin.y + Self.drawn / 2)
         CATransaction.commit()
     }
 }
@@ -1450,7 +1452,7 @@ enum SidebarMetrics {
         toolTip = entry.tooltip ?? (entry.detail.isEmpty ? entry.title : entry.detail)
         setAccessibilityIdentifier(entry.id)
         // The dot is shown or hidden once, in `applyState`: hiding it here and showing it again there
-        // would restart a working box's movements on every refresh.
+        // would restart a working dot's movements on every refresh.
         icon.isHidden = false; accessory.isHidden = true; settings.isHidden = true
         forkMark.isHidden = !entry.forked
         icon.layer?.cornerRadius = 0
@@ -1477,8 +1479,8 @@ enum SidebarMetrics {
             // Its bubble stands where a project's folder does, at a folder's size; the dot shows at its
             // trailing edge while the agent works or waits on the person.
             icon.image = SidebarIcons.rowSymbol(entry.symbol)
-            // Shown before it is given its state, so a box that comes with it starts from the beginning.
-            if chatActive { dot.isHidden = false }
+            // Shown before it is given its state, so a dot that comes with it starts from the beginning.
+            if showsDot { dot.isHidden = false }
             dot.set(status.session, animated: sameRow)
             let named = entry.subtitle.isEmpty ? entry.title : "\(entry.title), \(entry.subtitle)"
             setAccessibilityLabel(status.working || status.needsInput ? "\(named), \(dot.statusLabel)" : named)
@@ -1493,6 +1495,7 @@ enum SidebarMetrics {
         case .session(let status, _):
             // A session has no icon: its name stands under its project's, its status dot at the trailing edge.
             icon.isHidden = true
+            if showsDot { dot.isHidden = false }
             dot.set(status, animated: sameRow)
             setAccessibilityLabel("\(entry.title), \(dot.statusLabel)")
         }
@@ -1515,10 +1518,15 @@ enum SidebarMetrics {
         return (titleShown, subtitleShown)
     }
 
-    /// A chat whose agent works or waits shows the status dot.
-    private var chatActive: Bool {
-        if case .chat(let status) = entry.role { return status.working || status.needsInput }
-        return false
+    /// The status dot shows only when it has something to say: an agent at work or waiting on a person, or
+    /// a session's turn finished that nobody has looked at. While ⌘ is held a session's key has its place.
+    private var showsDot: Bool {
+        switch entry.role {
+        case .chat(let status): status.working || status.needsInput
+        case .session(let status, _):
+            (status.needsInput || status.busy || status.done) && (shortcut.isHidden || shortcutBesideStatus)
+        default: false
+        }
     }
 
     private func applyState() {
@@ -1542,10 +1550,10 @@ enum SidebarMetrics {
         // place. A session has no buttons: it is pinned from its menu.
         case .session:
             accessory.isHidden = true
-            dot.isHidden = !shortcut.isHidden && !shortcutBesideStatus
+            dot.isHidden = !showsDot
         case .chat:
             accessory.isHidden = true
-            dot.isHidden = !chatActive
+            dot.isHidden = !showsDot
         // Projects and Chats offer New Project and New Chat under the pointer, at their trailing edge.
         case .label:
             accessory.isHidden = !pointed || !entry.offersAdd; dot.isHidden = true
@@ -1689,11 +1697,11 @@ enum SidebarMetrics {
                                width: size, height: size)
             if !dot.isHidden { titleRight = min(titleRight, dot.frame.minX - SidebarMetrics.gap) }
             // On the name's baseline, the same place on every row: ending where the slot does in the
-            // dot's place, or a gap before the dot.
+            // dot's place, or a gap before it, whether a dot is there or not.
             shortcut.sizeToFit()
             let hint = shortcut.frame.size
             let hintAscender = shortcut.font?.ascender ?? font.ascender
-            shortcut.frame = NSRect(x: (dot.isHidden ? slotX + accessorySlot : dot.frame.minX - SidebarMetrics.gap) - hint.width, y: (baseline - hintAscender).rounded(),
+            shortcut.frame = NSRect(x: (shortcutBesideStatus ? dot.frame.minX - SidebarMetrics.gap : slotX + accessorySlot) - hint.width, y: (baseline - hintAscender).rounded(),
                                     width: hint.width, height: hint.height)
             // A long name ends a gap before it.
             if !shortcut.isHidden { titleRight = min(titleRight, shortcut.frame.minX - SidebarMetrics.gap) }

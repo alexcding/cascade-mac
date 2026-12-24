@@ -178,7 +178,8 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     let preferences = try #require(UserDefaults(suiteName: suite))
     defer { preferences.removePersistentDomain(forName: suite) }
     let value = CocoaSidebar(entries: SidebarEntry.make(projects: [sidebarProject], sessions: [workspaceSession("pinned", created: nil, pinned: true),
-                                                                                               workspaceSession("nested", created: nil)]),
+                                                                                               workspaceSession("nested", created: nil)],
+                                                                 status: ["pinned": .init(live: true, done: true), "nested": .init(live: true, done: true)]),
                              selection: .overview, pinnedIDs: ["pinned"], onSelect: { _ in }, onTogglePin: { _ in })
     let coordinator = CocoaSidebar.Coordinator(parent: value, preferences: preferences)
     let outline = NSOutlineView(frame: NSRect(x: 0, y: 0, width: 260, height: 400))
@@ -552,14 +553,22 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     let dot = try #require(cell.subviews.compactMap { $0 as? SidebarStatusDot }.first)
     cell.configure(idle)
     #expect(cell.accessibilityLabel() == "\(idle.title), Idle", "the row reads its status after its title")
-    let title = try #require(label(idle.title)).frame
+    let quietTitle = try #require(label(idle.title)).frame
     #expect(cell.icon.isHidden, "a session has no icon")
     var stopped = idle
     stopped.role = .session(.init(cli: "claude"), pinned: false)
     cell.configure(stopped)
     #expect(label(stopped.title)?.textColor == .labelColor && cell.alphaValue == 1, "a stopped session's name is not greyed, as if disabled")
     cell.configure(idle)
-    #expect(!dot.isHidden, "an idle session shows its dot")
+    #expect(dot.isHidden, "an idle session has nothing to say")
+    cell.configure(idle, shortcut: "⌘1", besideStatus: true)
+    let quietKey = try #require(label("⌘1")).frame
+    var done = idle
+    done.role = .session(.init(live: true, done: true, cli: "claude"), pinned: false)
+    cell.configure(done)
+    #expect(!dot.isHidden && dot.state == .done, "a finished one shows its dot until it is looked at")
+    let title = try #require(label(done.title)).frame
+    #expect(quietTitle.origin == title.origin && quietTitle.maxX > title.maxX, "a name has the dot's room while there is none, and does not move")
     let font = try #require(label(idle.title)?.font)
     let middle = title.minY + font.ascender - (font.capHeight + font.xHeight) / 4
     #expect(abs(dot.frame.midY - middle) <= 0.5, "the dot is on the letters' middle, not the label frame's")
@@ -590,6 +599,7 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     cell.configure(working, shortcut: "⌘1", besideStatus: true)
     let spoken = try #require(label("⌘1")).frame
     #expect(!dot.isHidden && spoken.maxX < dot.frame.minX)
+    #expect(spoken == quietKey, "the keys stand in one line, whether a row shows its status or not")
     #expect(try #require(label(working.title)).frame.maxX < spoken.minX, "the name ends before the key")
     cell.configure(working)
     #expect(label("⌘1") == nil && !dot.isHidden)
@@ -797,16 +807,16 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     #expect(!chooses(row: -1, selected: -1), "a click below the rows")
 }
 
-/// A session's box: waiting on a person outranks working, working outranks a finished turn, and only
-/// those two have eyes and move — once the box is in a window and shown, again after it leaves and
-/// comes back, and never while Reduce Motion is on. At rest it is a plain box.
+/// A session's dot: waiting on a person outranks working, working outranks a finished turn, and only
+/// those two have eyes and move — once the dot is in a window and shown, again after it leaves and
+/// comes back, and never while Reduce Motion is on. At rest it is a plain circle.
 @MainActor @Test func aSessionDotShowsTheAgentsState() {
     let dot = SidebarStatusDot()
     dot.reducesMotion = { false }
     let moving = { dot.isMoving }
     dot.set(SidebarSessionStatus(live: true, cli: "claude"))
     #expect(dot.state == .idle)
-    #expect(dot.color == SidebarPalette.idle, "an idle session keeps a pale grey box")
+    #expect(dot.color == SidebarPalette.idle, "an idle session is pale grey, though its row hides it")
     #expect(!dot.isAlive, "with no eyes")
     dot.set(SidebarSessionStatus(cli: "claude"))
     #expect(dot.state == .stopped && dot.statusLabel == "Stopped", "drawn as an idle one, and read out as stopped")
@@ -814,7 +824,7 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     dot.set(SidebarSessionStatus(live: true, busy: true, cli: "unknown-cli"))
     #expect(dot.color != SidebarPalette.idle, "an agent with no colour of its own still differs from idle")
     dot.set(SidebarSessionStatus(live: true, done: true, cli: "claude"))
-    #expect(dot.state == .done && !dot.isAlive, "a finished turn ends as a plain box")
+    #expect(dot.state == .done && !dot.isAlive, "a finished turn ends as a plain circle")
     dot.set(SidebarSessionStatus(live: true, busy: true, done: true, cli: "codex"))
     #expect(dot.state == .working(cli: "codex"))
     #expect(!moving(), "out of a window")
@@ -846,9 +856,9 @@ private func workspaceSession(_ id: String, created: String?, pinned: Bool = fal
     #expect(!moving() && !dot.isAlive, "then the eyes close and it holds still")
 }
 
-/// A chat at rest shows no box, so the one that comes with its agent's work starts from the beginning,
+/// A chat at rest shows no dot, so the one that comes with its agent's work starts from the beginning,
 /// not somewhere along its movements.
-@MainActor @Test func aChatsBoxStartsFromTheBeginningAsItsAgentStarts() throws {
+@MainActor @Test func aChatsDotStartsFromTheBeginningAsItsAgentStarts() throws {
     let cell = SidebarCellView(frame: NSRect(x: 0, y: 0, width: 240, height: SidebarMetrics.rowHeight))
     let window = NSWindow(contentRect: cell.frame, styleMask: [], backing: .buffered, defer: true)
     window.contentView?.addSubview(cell)
