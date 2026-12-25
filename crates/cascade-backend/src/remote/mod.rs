@@ -62,7 +62,7 @@ pub struct Remote {
     pub(crate) daemon: std::sync::Mutex<Option<std::path::PathBuf>>,
     /// Each session's agent state as the app draws it (live, working, waiting for you), for paired
     /// Macs' sidebars: the backend does not know it, the app tells it (`routes::set_session_status`).
-    pub(crate) statuses: std::sync::Mutex<serde_json::Map<String, serde_json::Value>>,
+    pub(crate) statuses: std::sync::Mutex<routes::StatusBody>,
     /// Commands handed to the app (`commands`), by key: the paired Mac that asked, which alone
     /// hears the answer.
     pub(crate) commands: std::sync::Mutex<std::collections::HashMap<String, (String, std::time::Instant)>>,

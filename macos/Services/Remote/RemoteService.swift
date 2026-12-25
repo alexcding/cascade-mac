@@ -86,7 +86,7 @@ protocol RemoteServing: Sendable {
     /// This app's answer to a paired Mac's command, by its key.
     func commandResult(key: String, ok: Bool, error: String?, data: JSONValue?) async throws
     /// Tells the backend this Mac's sessions' agent states, for paired Macs' sidebars.
-    func setSessionStatus(_ sessions: [String: RemoteSessionStatus]) async throws
+    func setSessionStatus(_ report: RemoteSessionReport) async throws
     /// Opens a connection to the paired Mac's session terminals and answers the local socket the
     /// app's terminal client connects to, once, as to its own daemon (`TerminalSession.remote`).
     func openTerminal(peer id: String) async throws -> String
@@ -156,8 +156,8 @@ struct APIRemoteService: RemoteServing {
         struct Body: Encodable, Sendable { let key: String; let ok: Bool; let error: String?; let data: JSONValue? }
         let _: OK = try await api.request(Routes.REMOTE_COMMAND_RESULT, method: "POST", body: Body(key: key, ok: ok, error: error, data: data))
     }
-    func setSessionStatus(_ sessions: [String: RemoteSessionStatus]) async throws {
-        let _: OK = try await api.request(Routes.REMOTE_SESSION_STATUS, method: "POST", body: ["sessions": sessions])
+    func setSessionStatus(_ report: RemoteSessionReport) async throws {
+        let _: OK = try await api.request(Routes.REMOTE_SESSION_STATUS, method: "POST", body: report)
     }
     func openTerminal(peer id: String) async throws -> String {
         struct Opened: Decodable, Sendable { let socket: String }
@@ -191,6 +191,16 @@ struct RemoteNewTask: Equatable, Sendable {
 struct RemoteCommandAccepted: Decodable, Sendable {
     var done: Bool?
     var key: String?
+}
+
+/// Only local row IDs cross the wire, in the order the desktop already resolved.
+struct RemoteSessionReport: Encodable, Equatable, Sendable {
+    struct Group: Encodable, Equatable, Sendable {
+        let folder: String?
+        let items: [String]
+    }
+    let sessions: [String: RemoteSessionStatus]
+    let sidebar: [Group]
 }
 
 /// A session's agent state as its Mac's app draws it: its terminal running, its agent working,

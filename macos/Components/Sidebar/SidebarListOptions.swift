@@ -2,7 +2,7 @@ import AppKit
 
 /// How Tasks and each paired Mac's section list their sessions and chats, chosen in the menu beside a heading.
 /// One for them all, but for the projects picked, which are each Mac's own (`SidebarOrder.remoteOnly`). The window's own
-/// arrangement, kept with `SidebarOrder`; the backend is not told.
+/// preferences stay in `SidebarOrder`. The backend receives the resulting row IDs for paired devices.
 struct SidebarListOptions: Codable, Equatable {
     enum Sort: String, Codable, CaseIterable {
         /// As dragged, then as created.

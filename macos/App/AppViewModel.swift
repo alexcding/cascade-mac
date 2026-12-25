@@ -42,7 +42,8 @@ public final class AppViewModel {
     /// The sessions' agent states the sidebar last drew, and the ones last told to the backend for
     /// paired Macs (`reportSessionStates`); nil once the backend changed, so they are told again.
     @ObservationIgnored var sidebarStates: [String: RemoteSessionStatus] = [:]
-    @ObservationIgnored var reportedStates: [String: RemoteSessionStatus]?
+    @ObservationIgnored private(set) var sidebarLayout: [RemoteSessionReport.Group] = []
+    @ObservationIgnored var reportedStates: RemoteSessionReport?
     @ObservationIgnored var reportingStates: Task<Void, Never>?
     /// This Mac on Bonjour while other Macs may connect, and what it advertises (`advertiseHost`).
     @ObservationIgnored var hostAdvertiser: (key: String, advertiser: RemoteAdvertiser)?
@@ -315,6 +316,7 @@ public final class AppViewModel {
         let sessionOrder = order.flatMap(\.descendants).compactMap(\.sessionID)
         if sidebarSessions != sessionOrder { sidebarSessions = sessionOrder }
         unfoldedEntries = order
+        sidebarLayout = order.compactMap(\.remoteGroup)
         revealSelection()
         reportSessionStates()
     }

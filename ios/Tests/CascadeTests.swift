@@ -26,17 +26,25 @@ private actor Remote: RemoteServing {
     @MainActor func changes(on mac: PairedMac) throws -> RemoteFeed<RemoteChanges> {
         RemoteFeed(values: events.stream)
     }
+    var sidebar: [SidebarGroup]?
+    var tasks = [session]
+    var threads: [ChatSummary] = []
+    func arrange(_ order: [SidebarGroup], tasks: [Session], threads: [ChatSummary]) {
+        sidebar = order
+        self.tasks = tasks
+        self.threads = threads
+    }
     var stateReads = 0
-    func states(on mac: PairedMac) -> [String: SessionState] {
+    func states(on mac: PairedMac) -> SessionReport {
         stateReads += 1
-        return ["s": SessionState(live: true, busy: true, needsInput: false, runId: "live", said: "", active: nil)]
+        return SessionReport(states: ["s": SessionState(live: true, busy: true, needsInput: false, runId: "live", said: "", active: nil)], sidebar: sidebar)
     }
     var listReads = 0
     var chatListReads = 0
     var threadReads = [String]()
     func chats(on mac: PairedMac) -> [ChatSummary] {
         chatListReads += 1
-        return []
+        return threads
     }
     func chat(on mac: PairedMac, thread: String, since: String?) -> Transcript {
         threadReads.append(thread)
@@ -68,7 +76,7 @@ private actor Remote: RemoteServing {
             failNext = false
             throw RemoteError(message: "Connection lost")
         }
-        return SessionSnapshot(projects: [.init(id: "p", name: "Cascade")], tasks: [session], states: [:])
+        return SessionSnapshot(projects: [.init(id: "p", name: "Cascade")], tasks: tasks, states: [:], sidebar: sidebar)
     }
 
     func transcript(on mac: PairedMac, task: String, since: String?) throws -> Transcript {
@@ -285,6 +293,31 @@ private actor Remote: RemoteServing {
         } catch { #expect(error is RemoteError) }
     }
 
+    @Test func sidebarFollowsMacOrderAndChangesWithoutResortingOrChangingSelection() async {
+        let second = Session(id: "two", projectId: "p", name: "Zebra", title: "", branch: "", worktree: "", cli: "test-agent")
+        let chat = ChatSummary(id: "c", projectId: "other", title: "Notes", workingDirectory: nil,
+                               parentThreadId: nil, worktreePath: "/former/session", updatedAt: nil)
+        let model = container.sessions(mac)
+        let workspace = SessionCoordinator(container: container, mac: mac)
+        await remote.arrange([.init(folder: "p", items: ["two", "s"]), .init(folder: "chats", items: ["chat:c"])],
+                             tasks: [session, second], threads: [chat])
+        await model.refresh()
+        workspace.reconcile(model)
+        #expect(workspace.selected == second)
+        #expect(model.groups().flatMap(\.sessions).map(\.id) == ["two", "s", "chat:c"])
+        #expect(model.groups(search: "Cascade").first?.sessions == [second, session])
+        await remote.arrange([.init(folder: nil, items: ["s", "chat:c", "two"])], tasks: [session, second], threads: [chat])
+        await model.refresh(RemoteChanges(status: true))
+        workspace.reconcile(model)
+        #expect(workspace.selected == second)
+        #expect(model.groups().flatMap(\.sessions).map(\.id) == ["s", "chat:c", "two"])
+        #expect(model.groups().first?.name == nil)
+        #expect(await remote.listReads == 1)
+        await remote.arrange([], tasks: [session, second], threads: [chat])
+        await model.refresh(RemoteChanges(status: true))
+        #expect(model.groups().isEmpty)
+    }
+
     @Test func projectSearchAndStoppedSessions() async {
         let model = container.sessions(mac)
         await model.refresh()
@@ -462,10 +495,10 @@ private actor Remote: RemoteServing {
         #expect(await remote.messages.isEmpty)
     }
 
-    @Test func standaloneChatsExcludeSubagentsAndWorktrees() {
+    @Test func olderHostsExcludeSubagentsAndWorktreeChats() {
         func chat(parent: String? = nil, worktree: String? = nil) -> Session? {
             ChatSummary(id: "a", projectId: "p", title: "First", workingDirectory: nil,
-                        parentThreadId: parent, worktreePath: worktree, updatedAt: nil).listedSession
+                        parentThreadId: parent, worktreePath: worktree, updatedAt: nil).listedSession(usingMacSidebar: false)
         }
         #expect(chat()?.chatID == "a")
         #expect(chat(parent: "parent") == nil)

@@ -6,7 +6,6 @@ struct SettingsView: View {
     @AppStorage("chat.fontSize") private var fontSize = 20
     @AppStorage("terminal.wrapLines") private var wrap = true
     @AppStorage("sidebar.previews") private var previews = true
-    @AppStorage("sidebar.sort") private var sort = "recent"
 
     var body: some View {
         NavigationStack {
@@ -31,11 +30,6 @@ struct SettingsView: View {
                 }
                 Section("Sidebar") {
                     Toggle("Show message previews", isOn: $previews)
-                    Picker("Sort sessions", selection: $sort) {
-                        Text("Recent activity").tag("recent")
-                        Text("Needs input first").tag("status")
-                        Text("Name").tag("name")
-                    }
                 }
                 Section {
                     Link("Get Cascade for Mac", destination: URL(string: "https://github.com/alexcding/cascade-mac/releases/latest")!)

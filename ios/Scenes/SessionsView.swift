@@ -19,40 +19,45 @@ final class SessionsViewModel {
 
     struct Group: Identifiable {
         let id: String
-        let name: String
+        let name: String?
         let sessions: [Session]
     }
 
-    func groups(sortedBy sort: String = "recent", search: String = "") -> [Group] {
+    // The Mac resolves sorting, grouping and filters. Search only removes rows.
+    func groups(search: String = "") -> [Group] {
         guard let snapshot else { return [] }
         let projects = Dictionary(snapshot.projects.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
-        let sessions = snapshot.tasks.filter {
-            search.isEmpty || [$0.label, $0.cli, $0.branch, projects[$0.projectId] ?? ""].contains {
-                $0.localizedCaseInsensitiveContains(search)
+        let availableChats = chatError == nil ? chats : []
+        let sessions = Dictionary((snapshot.tasks + availableChats).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let layout: [SidebarGroup]
+        if let sidebar = snapshot.sidebar {
+            layout = sidebar
+        } else {
+            // Older Macs send lists only. Preserve their order within each folder.
+            let tasks = Dictionary(grouping: snapshot.tasks, by: \.projectId)
+            var folders = snapshot.projects.map { project in
+                SidebarGroup(folder: project.id, items: tasks[project.id]?.map(\.id) ?? [])
             }
+            let loose = snapshot.tasks.filter { projects[$0.projectId] == nil }.map(\.id)
+            if !loose.isEmpty { folders.append(.init(folder: nil, items: loose)) }
+            if !availableChats.isEmpty { folders.append(.init(folder: "chats", items: availableChats.map(\.id))) }
+            layout = folders
         }
-        func sorted(_ items: [Session]) -> [Session] {
-            items.sorted {
-                let left = snapshot.states[$0.id], right = snapshot.states[$1.id]
-                if sort == "status" {
-                    func rank(_ state: SessionState?) -> Int { state?.needsInput == true ? 0 : state?.busy == true ? 1 : 2 }
-                    if rank(left) != rank(right) { return rank(left) < rank(right) }
+        return layout.compactMap { group in
+            let name = group.folder.flatMap { $0 == "chats" ? String(localized: "Chats") : projects[$0] }
+            let matches = search.isEmpty || name?.localizedCaseInsensitiveContains(search) == true
+            let items = group.items.compactMap { sessions[$0] }.filter { row in
+                matches || [row.label, row.cli, row.branch, projects[row.projectId] ?? ""].contains {
+                    $0.localizedCaseInsensitiveContains(search)
                 }
-                if sort != "name", (left?.active ?? 0) != (right?.active ?? 0) {
-                    return (left?.active ?? 0) > (right?.active ?? 0)
-                }
-                return $0.label.localizedStandardCompare($1.label) == .orderedAscending
             }
+            if let id = group.folder, let name {
+                guard !items.isEmpty || (id != "chats" && group.items.isEmpty && matches) else { return nil }
+                return Group(id: id, name: name, sessions: items)
+            }
+            guard let first = items.first else { return nil }
+            return Group(id: "loose:\(first.id)", name: nil, sessions: items)
         }
-        let byProject = Dictionary(grouping: sessions, by: \.projectId)
-        var groups = snapshot.projects.compactMap { project -> Group? in
-            let items = byProject[project.id] ?? []
-            guard !items.isEmpty || search.isEmpty || project.name.localizedCaseInsensitiveContains(search) else { return nil }
-            return Group(id: project.id, name: project.name, sessions: sorted(items))
-        }
-        let others = sessions.filter { projects[$0.projectId] == nil }
-        if !others.isEmpty { groups.append(Group(id: "", name: "", sessions: sorted(others))) }
-        return groups
     }
 
     private(set) var eventsLive = false
@@ -101,8 +106,8 @@ final class SessionsViewModel {
             do {
                 let next: SessionSnapshot
                 if !full, let snapshot {
-                    let states = try await remote.states(on: mac)
-                    next = SessionSnapshot(projects: snapshot.projects, tasks: snapshot.tasks, states: states)
+                    let report = try await remote.states(on: mac)
+                    next = SessionSnapshot(projects: snapshot.projects, tasks: snapshot.tasks, states: report.states, sidebar: report.sidebar)
                 } else {
                     next = try await remote.sessions(on: mac)
                 }
@@ -121,7 +126,8 @@ final class SessionsViewModel {
         do {
             let threads = try await remote.chats(on: mac)
             guard !Task.isCancelled, current == request else { return }
-            let listed = threads.sorted { ($0.updatedAt ?? "") > ($1.updatedAt ?? "") }.compactMap(\.listedSession)
+            let usingMacSidebar = snapshot?.sidebar != nil
+            let listed = threads.compactMap { $0.listedSession(usingMacSidebar: usingMacSidebar) }
             if chats != listed {
                 chats = listed
                 revision += 1

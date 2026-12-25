@@ -56,12 +56,9 @@ final class SessionCoordinator {
 
     func reconcile(_ model: SessionsViewModel) {
         guard let snapshot = model.snapshot else { return }
-        let tasks = snapshot.tasks
-        let next = tasks.first { $0.id == selected?.id }
+        let next = snapshot.tasks.first { $0.id == selected?.id }
             ?? model.chats.first { $0.id == selected?.id }
-            ?? tasks.filter { !$0.cli.isEmpty }.max {
-                (snapshot.states[$0.id]?.active ?? 0) < (snapshot.states[$1.id]?.active ?? 0)
-            } ?? model.chats.first ?? tasks.first
+            ?? model.groups().lazy.compactMap { $0.sessions.first }.first
         let run = next.flatMap { snapshot.states[$0.id]?.terminal }
         if next != selected || run != terminal?.run { select(next, run: run) }
     }

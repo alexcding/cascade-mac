@@ -85,8 +85,8 @@ private final class FakeRemote: RemoteServing, @unchecked Sendable {
     func commandResult(key: String, ok: Bool, error: String?, data: JSONValue?) async throws {
         lock.withLock { results.append((key, ok, error)) }
     }
-    func setSessionStatus(_ sessions: [String: RemoteSessionStatus]) async throws {
-        lock.withLock { reported.append(sessions) }
+    func setSessionStatus(_ report: RemoteSessionReport) async throws {
+        lock.withLock { reported.append(report.sessions) }
     }
     func openTerminal(peer id: String) async throws -> String {
         log("terminal \(id)")

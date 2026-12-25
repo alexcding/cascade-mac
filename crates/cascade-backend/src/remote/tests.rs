@@ -597,7 +597,8 @@ async fn the_app_reads_a_peers_sessions_projects_and_chat_through_its_own_backen
 
 #[tokio::test]
 async fn a_peer_reads_the_session_states_the_hosts_app_reported() {
-    use axum::{body::Body, http::Request};
+    use axum::{body::Body, http::{Method, Request}};
+    use super::links;
     use tower::ServiceExt;
     let (host_dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (host, _status, other, id) = paired(host_dir.path(), client_dir.path()).await;
@@ -620,6 +621,15 @@ async fn a_peer_reads_the_session_states_the_hosts_app_reported() {
     // The same states again are not a change.
     assert_eq!(report(json!({ "sessions": states })).await, 200);
     assert!(events.try_recv().is_err());
+    // Reordering alone wakes the phone. Existing clients still get a bare state map.
+    for order in [json!(["s2","s1"]), json!(["s1","s2"])] {
+        let sidebar = json!([{ "folder":"p", "items": order }]);
+        assert_eq!(report(json!({ "sessions": states, "sidebar": sidebar })).await, 200);
+        assert_eq!(events.try_recv().unwrap(), json!({ "type": "session-status" }));
+        let (_, result) = links::forward(&other, &id, Method::GET, "/api/session-status?sidebar=true", None).await.unwrap().unwrap();
+        assert_eq!(result, json!({ "states": states, "sidebar": sidebar }));
+        assert_eq!(get(&router, &format!("/api/remote/peers/{id}/session-status")).await, (200, states.clone()));
+    }
 }
 
 #[tokio::test]

@@ -78,7 +78,6 @@ private struct HostSection: View {
     let directory: SessionDirectory
     let host: SessionHost
     @AppStorage("sidebar.previews") private var previews = true
-    @AppStorage("sidebar.sort") private var sort = "recent"
     @State private var collapsed = Set<String>()
     @State private var folded = false
     private var model: SessionsViewModel { host.model }
@@ -116,15 +115,13 @@ private struct HostSection: View {
             if model.error != nil {
                 message("Can’t connect to this Mac")
             } else if model.snapshot != nil {
-                let groups = model.groups(sortedBy: sort, search: search)
-                let chats = model.chats.filter { search.isEmpty || $0.label.localizedCaseInsensitiveContains(search) }
+                let groups = model.groups(search: search)
                 ForEach(groups) { group in
-                    if group.id.isEmpty { rows(group.sessions) }
-                    else { section(group.name, id: group.id, items: group.sessions) }
+                    if let name = group.name { section(name, id: group.id, items: group.sessions) }
+                    else { rows(group.sessions) }
                 }
                 if model.chatError != nil { message("Chats unavailable") }
-                else if !chats.isEmpty { section("Chats", id: "chats", items: chats) }
-                if groups.isEmpty && chats.isEmpty && model.chatError == nil {
+                if groups.isEmpty && model.chatError == nil {
                     message(search.isEmpty ? "No sessions yet" : "No matching sessions")
                 }
             }

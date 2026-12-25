@@ -190,6 +190,17 @@ async fn command_result(mac: &Mac, command: &Value) -> Result<Value> {
     bail!("Lost the reply. Check the Mac before retrying.")
 }
 
+// Older hosts ignore the query and return only the session-to-status map.
+fn session_report(reply: Value) -> Value {
+    if reply["states"].is_object() && reply.get("sidebar").is_some() {
+        reply
+    } else {
+        json!({"states":reply})
+    }
+}
+
+const SESSION_REPORT: &str = "/api/session-status?sidebar=true";
+
 async fn perform(request: Request) -> Result<Value> {
     match request {
         Request::Pair {
@@ -207,12 +218,15 @@ async fn perform(request: Request) -> Result<Value> {
             Ok(json!({"id":peer.id, "name":peer.name, "address":address, "token":token}))
         }
         Request::Sessions { mac } => {
-            let (projects, tasks, states) = tokio::try_join!(
+            let (projects, tasks, status) = tokio::try_join!(
                 mac.get("/api/projects"),
                 mac.get("/api/tasks"),
-                mac.get("/api/session-status")
+                mac.get(SESSION_REPORT)
             )?;
-            Ok(json!({"projects":projects, "tasks":tasks, "states":states}))
+            let mut reply = session_report(status);
+            reply["projects"] = projects;
+            reply["tasks"] = tasks;
+            Ok(reply)
         }
         Request::Command { mac, command } => tokio::time::timeout(
             std::time::Duration::from_secs(180),
@@ -220,7 +234,7 @@ async fn perform(request: Request) -> Result<Value> {
         )
         .await
         .context("The command timed out. Check the Mac before retrying.")?,
-        Request::States { mac } => mac.get("/api/session-status").await,
+        Request::States { mac } => mac.get(SESSION_REPORT).await.map(session_report),
         Request::Chats { mac } => {
             let reply = mac
                 .request(
@@ -353,4 +367,12 @@ fn transcript_parameters_are_data() {
         transcript_path("a&b", Some("x+1#")),
         "/api/session-transcript?task=a%26b&format=thread&threadId=transcript-a%26b&since=x%2B1%23"
     );
+}
+
+#[test]
+fn status_reads_keep_legacy_maps_and_explicitly_empty_sidebars_distinct() {
+    let states = json!({"s":{"busy":false}});
+    assert_eq!(session_report(states.clone()), json!({"states":states}));
+    let filtered = json!({"states":states, "sidebar":[]});
+    assert_eq!(session_report(filtered.clone()), filtered);
 }

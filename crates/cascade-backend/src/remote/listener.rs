@@ -214,8 +214,18 @@ async fn health(State(state): State<AppState>) -> Result<Json<Value>, ApiError> 
 }
 
 /// Each session's agent state as this Mac's app draws it, by session id.
-async fn session_status(State(state): State<AppState>) -> Json<Value> {
-    Json(Value::Object(state.remote.statuses.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()))
+#[derive(serde::Deserialize)]
+struct StatusOptions {
+    sidebar: Option<bool>,
+}
+
+async fn session_status(State(state): State<AppState>, Query(options): Query<StatusOptions>) -> Json<Value> {
+    let report = state.remote.statuses.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if options.sidebar == Some(true) {
+        Json(json!({ "states": report.sessions, "sidebar": report.sidebar }))
+    } else {
+        Json(Value::Object(report.sessions.clone()))
+    }
 }
 
 /// A paired Mac's command for a session or project here (`commands::run`).
@@ -277,7 +287,7 @@ async fn session_transcript(State(state): State<AppState>, Query(asked): Query<S
         Ok(_) => return ApiError::not_found("No such session").into_response(),
         Err(error) => return ApiError::from(error).into_response(),
     };
-    let reported = state.remote.statuses.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&session.id).cloned();
+    let reported = state.remote.statuses.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).sessions.get(&session.id).cloned();
     let reported = |key: &str| reported.as_ref().and_then(|state| state[key].as_str()).filter(|value| !value.is_empty()).map(str::to_string);
     let conversation = reported("conversation").or_else(|| Some(session.session_id.clone()).filter(|id| !id.is_empty()));
     let query = serde_json::from_value(json!({

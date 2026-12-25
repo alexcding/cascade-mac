@@ -8,7 +8,7 @@ struct RemoteError: LocalizedError {
 protocol RemoteServing: Sendable {
     func pair(address: String, code: String, label: String, held: [String: String]) async throws -> PairedMac
     func sessions(on mac: PairedMac) async throws -> SessionSnapshot
-    func states(on mac: PairedMac) async throws -> [String: SessionState]
+    func states(on mac: PairedMac) async throws -> SessionReport
     @MainActor func changes(on mac: PairedMac) throws -> RemoteFeed<RemoteChanges>
     func command(on mac: PairedMac, _ command: SessionCommand) async throws -> CommandReply
     func completions(on mac: PairedMac, task: String, files: String?) async throws -> CompletionReply
@@ -73,7 +73,7 @@ struct RemoteService: RemoteServing {
         try await perform(Request(op: "sessions", mac: mac))
     }
 
-    func states(on mac: PairedMac) async throws -> [String: SessionState] {
+    func states(on mac: PairedMac) async throws -> SessionReport {
         try await perform(Request(op: "states", mac: mac))
     }
 

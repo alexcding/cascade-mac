@@ -113,7 +113,7 @@ extension AppViewModel {
     /// again with the next change.
     func reportSessionStates() {
         guard reportingStates == nil, let service = remotePeers.service else { return }
-        let states = toldStates()
+        let states = RemoteSessionReport(sessions: toldStates(), sidebar: sidebarLayout)
         guard reportedStates != states else { return }
         reportedStates = states
         reportingStates = Task { [weak self] in
@@ -362,5 +362,21 @@ extension AppViewModel {
     /// Only a link is followed: a file or a diff the page names is on the other Mac.
     func performRemoteChatAction(_ action: ChatViewModel.Action, peer: String) {
         if case .openLink(let url) = action, ["http", "https"].contains(url.scheme?.lowercased()) { desktop.openBrowser(url) }
+    }
+}
+
+extension SidebarEntry {
+    /// Use the unfolded tree so a collapsed heading on the Mac stays accessible on mobile.
+    /// Remote destinations have no local session, project or chat ID.
+    var remoteGroup: RemoteSessionReport.Group? {
+        if let projectID {
+            return .init(folder: projectID, items: children.compactMap(\.sessionID))
+        }
+        if id == Self.chatsID {
+            return .init(folder: id, items: children.compactMap { $0.chatID.map { "chat:\($0)" } })
+        }
+        if let sessionID { return .init(folder: nil, items: [sessionID]) }
+        if let chatID { return .init(folder: nil, items: ["chat:\(chatID)"]) }
+        return nil
     }
 }

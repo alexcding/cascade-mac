@@ -7,6 +7,16 @@ struct PairedMac: Codable, Identifiable, Hashable, Sendable {
     let token: String
 }
 
+struct SidebarGroup: Decodable, Equatable, Sendable {
+    let folder: String?
+    let items: [String]
+}
+
+struct SessionReport: Decodable, Sendable {
+    let states: [String: SessionState]
+    var sidebar: [SidebarGroup]?
+}
+
 struct SessionSnapshot: Decodable, Equatable, Sendable {
     struct Project: Decodable, Equatable, Sendable {
         let id: String
@@ -16,6 +26,7 @@ struct SessionSnapshot: Decodable, Equatable, Sendable {
     let projects: [Project]
     let tasks: [Session]
     let states: [String: SessionState]
+    var sidebar: [SidebarGroup]?
 }
 
 struct Session: Decodable, Identifiable, Hashable, Sendable {
@@ -83,8 +94,9 @@ struct ChatSummary: Decodable, Sendable {
                             runId: nil, said: nil, active: nil)
     }
 
-    var listedSession: Session? {
-        guard (parentThreadId ?? "").isEmpty, (worktreePath ?? "").isEmpty else { return nil }
+    func listedSession(usingMacSidebar: Bool) -> Session? {
+        // Only the Mac knows whether a worktree still belongs to a session.
+        guard (parentThreadId ?? "").isEmpty, usingMacSidebar || (worktreePath ?? "").isEmpty else { return nil }
         return Session(id: "chat:\(id)", projectId: projectId, name: title.isEmpty ? "Untitled chat" : title,
                        title: title, branch: "", worktree: workingDirectory ?? "", cli: "", chatID: id)
     }
