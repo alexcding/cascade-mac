@@ -1,11 +1,15 @@
 // Compile the same wire client as the Mac without pulling in its server or SQLite.
 #[path = "../../../crates/cascade-backend/src/remote/client.rs"]
 mod client;
+mod events;
 #[path = "../../../crates/cascade-backend/src/remote/handshake.rs"]
 mod handshake;
 #[allow(dead_code)]
 #[path = "../../../crates/cascade-backend/src/remote/identity.rs"]
 mod identity;
+mod pool;
+mod stream;
+use stream::Sink;
 mod terminal;
 
 use anyhow::{bail, Context, Result};
@@ -33,17 +37,26 @@ impl Mac {
     }
 
     async fn request(&self, method: Method, path: &str, body: Option<&Value>) -> Result<Value> {
-        let tls = identity::pinned_client_config(&self.id)?;
-        let (status, value) = client::request(
-            &self.address,
-            tls,
-            method,
-            path,
-            Some(&self.token),
-            body,
-            client::PAIRED_BODY,
-        )
-        .await?;
+        // Never send an operation with side effects through the read retry path.
+        let read_rpc = path == "/api/chat/rpc"
+            && matches!(
+                body.and_then(|request| request["method"].as_str()),
+                Some("chat.listThreads" | "orchestration.getThreadDetailSnapshot")
+            );
+        let (status, value) = if method == Method::GET || read_rpc {
+            pool::read(self, method, path, body).await?
+        } else {
+            client::request(
+                &self.address,
+                identity::pinned_client_config(&self.id)?,
+                method,
+                path,
+                Some(&self.token),
+                body,
+                client::PAIRED_BODY,
+            )
+            .await?
+        };
         match status {
             StatusCode::OK | StatusCode::ACCEPTED => Ok(value),
             StatusCode::UNAUTHORIZED => bail!("Access was revoked. Pair this Mac again."),
@@ -74,6 +87,9 @@ enum Request {
     Command {
         mac: Mac,
         command: Value,
+    },
+    States {
+        mac: Mac,
     },
     Chats {
         mac: Mac,
@@ -204,6 +220,7 @@ async fn perform(request: Request) -> Result<Value> {
         )
         .await
         .context("The command timed out. Check the Mac before retrying.")?,
+        Request::States { mac } => mac.get("/api/session-status").await,
         Request::Chats { mac } => {
             let reply = mac
                 .request(
@@ -281,10 +298,18 @@ async fn perform(request: Request) -> Result<Value> {
     }
 }
 
-fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
+fn runtime() -> Result<&'static tokio::runtime::Runtime> {
+    static SHARED: std::sync::OnceLock<std::io::Result<tokio::runtime::Runtime>> =
+        std::sync::OnceLock::new();
+    SHARED
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+        })
+        .as_ref()
+        .map_err(|error| anyhow::anyhow!("{error}"))
 }
 
 fn response(result: Result<Value>) -> *mut c_char {

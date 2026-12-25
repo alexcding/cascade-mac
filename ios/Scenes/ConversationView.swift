@@ -33,6 +33,54 @@ final class ConversationViewModel {
         suggestions = ComposerSuggestions(mac: mac, task: session.id, remote: remote)
     }
 
+    @ObservationIgnored private var wake: AsyncStream<Void>.Continuation?
+    @ObservationIgnored private var lastState: SessionState?
+    @ObservationIgnored private var sentAt: ContinuousClock.Instant?
+
+    func changed(_ changes: RemoteChanges, sessions: SessionsViewModel) {
+        if let thread = session.chatID {
+            if changes.full || changes.threads.contains(thread) { wake?.yield(()) }
+        } else if changes.full || (changes.status && sessions.snapshot?.states[session.id] != lastState) {
+            wake?.yield(())
+        }
+    }
+
+    func refreshDelay(eventsLive: Bool, busy: Bool) -> Duration {
+        if error != nil { return .seconds(10) }
+        if !eventsLive { return .seconds(2) }
+        if session.chatID != nil { return .seconds(60) }
+        // Terminal hooks signal turn boundaries, not every transcript append.
+        if busy || sentAt.map({ $0.duration(to: .now) < .seconds(10) }) == true { return .seconds(2) }
+        return .seconds(15)
+    }
+
+    func watch(_ sessions: SessionsViewModel) async {
+        let (signals, output) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        wake = output
+        defer { output.finish() }
+        var iterator = signals.makeAsyncIterator()
+        var earliest = ContinuousClock.now
+        while !Task.isCancelled {
+            // A timer and its matching event can arrive together. Keep a
+            // single in-flight read and one buffered wake for changes during it.
+            if earliest > .now {
+                do { try await Task.sleep(until: earliest, clock: .continuous) }
+                catch { return }
+            }
+            earliest = .now.advanced(by: .seconds(2))
+            lastState = sessions.snapshot?.states[session.id]
+            await refresh()
+            guard !Task.isCancelled else { return }
+            let delay = refreshDelay(eventsLive: sessions.eventsLive, busy: lastState?.busy == true)
+            let timer = Task {
+                try await Task.sleep(for: delay)
+                output.yield(())
+            }
+            _ = await iterator.next()
+            timer.cancel()
+        }
+    }
+
     func refresh() async {
         do {
             let response: Transcript
@@ -58,6 +106,8 @@ final class ConversationViewModel {
         defer { delivery.sending = false }
         do {
             try await remote.message(on: mac, task: session.id, run: run, text: text)
+            sentAt = .now
+            wake?.yield(())
             if text == draft { draft = "" }
         } catch {
             delivery.error = error.localizedDescription
@@ -68,6 +118,7 @@ final class ConversationViewModel {
 struct ConversationView: View {
     @Bindable var model: ConversationViewModel
     let terminal: TerminalViewModel?
+    let sessions: SessionsViewModel
     @State private var retry = 0
     @Environment(\.scenePhase) private var phase
 
@@ -96,10 +147,7 @@ struct ConversationView: View {
         }
         .task(id: phase == .active ? retry : nil) {
             guard phase == .active else { return }
-            while !Task.isCancelled {
-                await model.refresh()
-                try? await Task.sleep(for: .seconds(model.error == nil ? 2 : 10))
-            }
+            await model.watch(sessions)
         }
     }
 }

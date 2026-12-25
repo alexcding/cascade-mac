@@ -297,8 +297,13 @@ async fn projects(State(state): State<AppState>) -> Result<Json<Value>, ApiError
     Ok(Json(projects.iter().map(|project| json!({ "id": project.id, "name": project.name, "icon": project.icon })).collect()))
 }
 
+#[derive(serde::Deserialize)]
+struct StreamOptions {
+    changes: Option<bool>,
+}
+
 /// The loopback stream's events, only those a paired Mac may hear (`EVENTS`), until this client is revoked.
-async fn stream(State(state): State<AppState>, Extension(Client(id)): Extension<Client>) -> Response {
+async fn stream(State(state): State<AppState>, Extension(Client(id)): Extension<Client>, Query(options): Query<StreamOptions>) -> Response {
     let listener = id.clone();
     // Listening before looking again: a revoke between `authorize` and here is seen either way.
     let mut revoked = state.remote.revocations();
@@ -330,6 +335,17 @@ async fn stream(State(state): State<AppState>, Extension(Client(id)): Extension<
         let listener = listener.clone();
         async move {
         match message {
+            // A sidebar needs invalidations only. Do not stream other conversations' contents.
+            Ok(value) if options.changes == Some(true) => {
+                let kind = value["type"].as_str()?;
+                let data = match kind {
+                    "chat-thread" => json!({"type":kind, "threadId":value["threadId"]}),
+                    "tasks" | "session-status" | "chat-shell" | "chat-removed" | "reload" => json!({"type":kind}),
+                    "sync" if value.get("scope").is_none() => json!({"type":kind}),
+                    _ => return None,
+                };
+                Some(Ok(Event::default().data(data.to_string())))
+            }
             // An answer to a command goes to the Mac that asked, without saying who that was.
             Ok(mut value) if value["type"] == "session-command-done" => (value["client"].as_str() == Some(listener.as_str())).then(|| {
                 if let Some(fields) = value.as_object_mut() { fields.remove("client"); }

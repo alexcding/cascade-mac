@@ -22,8 +22,26 @@ private struct Discovery: Discovering {
 }
 
 private actor Remote: RemoteServing {
-    func chats(on mac: PairedMac) -> [ChatSummary] { [] }
-    func chat(on mac: PairedMac, thread: String, since: String?) -> Transcript { Transcript(revision: "1", snapshot: nil) }
+    nonisolated let events = AsyncThrowingStream<RemoteChanges, Error>.makeStream()
+    @MainActor func changes(on mac: PairedMac) throws -> RemoteFeed<RemoteChanges> {
+        RemoteFeed(values: events.stream)
+    }
+    var stateReads = 0
+    func states(on mac: PairedMac) -> [String: SessionState] {
+        stateReads += 1
+        return ["s": SessionState(live: true, busy: true, needsInput: false, runId: "live", said: "", active: nil)]
+    }
+    var listReads = 0
+    var chatListReads = 0
+    var threadReads = [String]()
+    func chats(on mac: PairedMac) -> [ChatSummary] {
+        chatListReads += 1
+        return []
+    }
+    func chat(on mac: PairedMac, thread: String, since: String?) -> Transcript {
+        threadReads.append(thread)
+        return Transcript(revision: "1", snapshot: nil)
+    }
     var commandHosts = [String]()
     func command(on mac: PairedMac, _ command: SessionCommand) -> CommandReply {
         commandHosts.append(mac.id)
@@ -45,6 +63,7 @@ private actor Remote: RemoteServing {
     var failNext = false
     func disconnect() { failNext = true }
     func sessions(on mac: PairedMac) throws -> SessionSnapshot {
+        listReads += 1
         if failNext {
             failNext = false
             throw RemoteError(message: "Connection lost")
@@ -76,10 +95,23 @@ private actor Remote: RemoteServing {
     var writes = [String]()
     var open = false
     var ready = true
-    var completed: UInt64 = 0
-    func connect(mac: PairedMac, task: String, run: String) { open = true }
-    func next() -> TerminalScreen? { TerminalScreen(text: "ready", truncated: false, completedLines: completed) }
-    func close() { open = false }
+    private var frames: TerminalFrames.Continuation?
+    var completed: UInt64 = 0 { didSet { publish() } }
+    private func publish() {
+        frames?.yield(TerminalScreen(text: "ready", truncated: false, completedLines: completed))
+    }
+    func connect(mac: PairedMac, task: String, run: String) -> TerminalFrames {
+        let (stream, continuation) = TerminalFrames.makeStream()
+        frames = continuation
+        open = true
+        publish()
+        return stream
+    }
+    func close() {
+        open = false
+        frames?.finish()
+        frames = nil
+    }
     func write(_ data: String, line: Bool) -> Bool {
         if ready { writes.append(data) }
         return ready
@@ -185,6 +217,72 @@ private actor Remote: RemoteServing {
         #expect(result == nil)
         #expect(model.mac(mac.id)?.token == "old")
         #expect(model.pairingError != nil)
+    }
+
+    @Test func eventStreamRefreshesOnlyChangedListsAndRecoversOnDisconnect() async throws {
+        let sessions = container.sessions(mac)
+        let events = remote.events.continuation
+        var updates = 0
+        let monitor = Task { await sessions.monitor { _ in updates += 1 } }
+        defer { monitor.cancel() }
+        events.yield(RemoteChanges(full: true))
+        events.yield(RemoteChanges(status: true))
+        events.yield(RemoteChanges(threads: ["unrelated"]))
+        for _ in 0..<100 where updates < 3 { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(updates == 3)
+        #expect(sessions.eventsLive)
+        #expect(sessions.snapshot?.states["s"]?.busy == true)
+        #expect(await remote.listReads == 1)
+        #expect(await remote.chatListReads == 1)
+        #expect(await remote.stateReads == 1)
+        events.yield(RemoteChanges(chats: true))
+        events.finish(throwing: RemoteError(message: "Disconnected"))
+        for _ in 0..<100 where updates < 5 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(!sessions.eventsLive)
+        #expect(await remote.listReads == 2)
+        #expect(await remote.chatListReads == 3)
+        #expect(await remote.stateReads == 1)
+    }
+
+    @Test func onlySelectedThreadWakesForChatEvents() async throws {
+        var selected = session
+        selected.chatID = "selected"
+        let chat = container.conversation(mac, session: selected)
+        let sessions = container.sessions(mac)
+        let feed = Task { await sessions.monitor { chat.changed($0, sessions: sessions) } }
+        defer { feed.cancel() }
+        remote.events.continuation.yield(RemoteChanges(full: true))
+        for _ in 0..<100 where sessions.snapshot == nil { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(sessions.eventsLive)
+        let monitor = Task { await chat.watch(sessions) }
+        defer { monitor.cancel() }
+        for _ in 0..<100 where chat.revision == nil { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(chat.revision == "1")
+        remote.events.continuation.yield(RemoteChanges(threads: ["other"]))
+        try await Task.sleep(for: .milliseconds(2100))
+        #expect(await remote.threadReads == ["selected"])
+        remote.events.continuation.yield(RemoteChanges(threads: ["selected"]))
+        for _ in 0..<100 {
+            if await remote.threadReads.count == 2 { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await remote.threadReads == ["selected", "selected"])
+        #expect(chat.refreshDelay(eventsLive: true, busy: false) == .seconds(60))
+        #expect(chat.refreshDelay(eventsLive: false, busy: false) == .seconds(2))
+        let agent = container.conversation(mac, session: session)
+        #expect(agent.refreshDelay(eventsLive: true, busy: true) == .seconds(2))
+        #expect(agent.refreshDelay(eventsLive: true, busy: false) == .seconds(15))
+    }
+
+    @Test func nativeStreamReportsConnectionFailureAndCloses() async throws {
+        let local = PairedMac(id: mac.id, name: "Test", address: "127.0.0.1:0", token: "unused")
+        let service = TerminalService()
+        let frames = try service.connect(mac: local, task: session.id, run: "test")
+        defer { service.close() }
+        do {
+            for try await _ in frames { Issue.record("Unexpected terminal frame") }
+            Issue.record("Missing stream error")
+        } catch { #expect(error is RemoteError) }
     }
 
     @Test func projectSearchAndStoppedSessions() async {

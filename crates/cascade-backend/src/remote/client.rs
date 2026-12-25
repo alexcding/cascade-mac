@@ -1,4 +1,4 @@
-//! Requests to another Mac's listener: one TLS connection per request, with the client
+//! Requests to another Mac's listener over TLS with the client
 //! configuration the caller chose (`identity`): observing for pairing's first step, pinned after.
 
 use std::{sync::Arc, time::Duration};
@@ -81,6 +81,18 @@ pub(crate) async fn open(
     token: Option<&str>,
     body: Option<&Value>,
 ) -> Result<Open> {
+    let mut channel = connect(address, tls).await?;
+    let response = channel.send(method, path, token, body).await?;
+    Ok(Open { response, connection: channel.connection })
+}
+
+/// One HTTP/1 connection. Reuse only after consuming the whole response body.
+pub(crate) struct Channel {
+    sender: hyper::client::conn::http1::SendRequest<Full<Bytes>>,
+    connection: Connection,
+}
+
+pub(crate) async fn connect(address: &str, tls: rustls::ClientConfig) -> Result<Channel> {
     let stream = tokio::time::timeout(CONNECT, async {
         let tcp = TcpStream::connect(address).await.with_context(|| format!("connect to {address}"))?;
         // The name is never checked: the certificate is taken or pinned by fingerprint.
@@ -94,10 +106,20 @@ pub(crate) async fn open(
     .await
     .context("the other Mac did not answer")??;
     tokio::time::timeout(EXCHANGE, async {
-        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
+        let (sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
         let connection = tokio::spawn(async move {
             let _ = connection.await;
         });
+        Ok::<_, anyhow::Error>(Channel { sender, connection: Connection(connection) })
+    })
+    .await
+    .context("the other Mac stopped answering")
+    .and_then(|opened| opened)
+    .context(Unanswered)
+}
+
+impl Channel {
+    pub(crate) async fn send(&mut self, method: Method, path: &str, token: Option<&str>, body: Option<&Value>) -> Result<Response<Incoming>> {
         let mut builder = Request::builder()
             .method(method)
             .uri(path)
@@ -107,13 +129,16 @@ pub(crate) async fn open(
             builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
         }
         let body = body.map(Value::to_string).unwrap_or_default();
-        let response = sender.send_request(builder.body(Full::new(Bytes::from(body)))?).await?;
-        Ok(Open { response, connection: Connection(connection) })
-    })
-    .await
-    .context("the other Mac stopped answering")
-    .and_then(|opened| opened)
-    .context(Unanswered)
+        let request = builder.body(Full::new(Bytes::from(body)))?;
+        tokio::time::timeout(EXCHANGE, async {
+            self.sender.ready().await?;
+            self.sender.send_request(request).await
+        })
+        .await
+        .context("the other Mac stopped answering")
+        .and_then(|sent| sent.map_err(anyhow::Error::from))
+        .context(Unanswered)
+    }
 }
 
 /// One request, read whole: the status and the body as JSON (`Null` when it is not). `address`
@@ -128,6 +153,10 @@ pub(crate) async fn request(
     limit: usize,
 ) -> Result<(StatusCode, Value)> {
     let Open { response, connection: _connection } = open(address, tls, method, path, token, body).await?;
+    read_json(response, limit).await
+}
+
+pub(crate) async fn read_json(response: Response<Incoming>, limit: usize) -> Result<(StatusCode, Value)> {
     let status = response.status();
     let mut body = response.into_body();
     let mut bytes = Vec::new();

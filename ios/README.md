@@ -24,7 +24,7 @@ Chat renders the terminal conversation in the Mac’s bundled Synara page. Termi
 - `App` owns the root, `AppCoordinator` owns tab selection, Mac selection and pairing presentation. `SessionCoordinator` keeps chat and terminal drafts separate while switching tasks on that Mac.
 - `AppContainer` injects the remote client, Keychain store, discovery service and terminal factory. Each terminal attachment has its own lifetime.
 - `Scenes` contains SwiftUI views and main-actor `@Observable` view models. `Services` contains domain types and adapters.
-- `Transport` links the shared Rust Remote client without linking the Mac server. Its C entry points return owned strings, freed by the Swift adapter.
+- `Transport` links the shared Rust Remote client without linking the Mac server. It shares one runtime and reuses pinned connections for reads. Change notifications refresh visible data, with periodic checks for missed updates. The terminal pushes frames to Swift only when needed. The Swift adapter frees each response and closes streams when the view disappears.
 
 ## Verification
 

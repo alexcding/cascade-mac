@@ -1,8 +1,10 @@
 #include <stdbool.h>
-typedef struct MobileTerminal MobileTerminal;
+#include <stdint.h>
+typedef struct MobileStream MobileStream;
 char *cascade_mobile_request(const char *request);
 void cascade_mobile_free(char *response);
-MobileTerminal *cascade_terminal_open(const char *request);
-char *cascade_terminal_next(MobileTerminal *terminal);
-bool cascade_terminal_write(MobileTerminal *terminal, const char *data, bool line);
-void cascade_terminal_close(MobileTerminal *terminal);
+// Each non-null response transfers ownership to Swift. A final null releases the context.
+typedef void (*MobileCallback)(uintptr_t context, char *response);
+MobileStream *cascade_stream_open(const char *request, uintptr_t context, MobileCallback callback);
+bool cascade_terminal_write(MobileStream *terminal, const char *data, bool line);
+void cascade_stream_close(MobileStream *stream);

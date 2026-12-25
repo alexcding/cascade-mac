@@ -1,5 +1,5 @@
 //! Each view owns one attachment. Coalesce rendered screens, never input or PTY bytes.
-use super::{client, identity, response, runtime, Mac};
+use super::{client, identity, stream::MobileStream, Mac, Sink};
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::StreamExt;
@@ -8,25 +8,23 @@ use serde_json::{json, Value};
 use std::{
     ffi::{c_char, CStr},
     num::NonZeroU16,
-    panic::catch_unwind,
-    ptr,
     time::Duration,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt},
-    sync::{mpsc, watch},
+    sync::mpsc,
     time::{timeout, Instant},
 };
 use tokio_util::codec::{FramedRead, LinesCodec};
 
 #[derive(Deserialize)]
-struct Target {
+pub(super) struct Target {
     mac: Mac,
     task: String,
     run: String,
 }
 
-enum Input {
+pub(super) enum Input {
     Key(String),
     Line(String),
 }
@@ -39,11 +37,6 @@ enum Delivery {
 
 const DELIVERY_ERROR: &str =
     "Input may have been partially delivered. Check Terminal before retrying.";
-
-pub struct MobileTerminal {
-    input: mpsc::Sender<Input>,
-    screen: watch::Receiver<Option<Result<Value>>>,
-}
 
 struct Display {
     parser: vt100::Parser,
@@ -133,7 +126,7 @@ async fn attach(
     stream: impl AsyncRead + AsyncWrite + Unpin,
     target: Target,
     mut keys: mpsc::Receiver<Input>,
-    screen: &watch::Sender<Option<Result<Value>>>,
+    publish: impl Fn(Value),
 ) -> Result<()> {
     let (reader, mut writer) = tokio::io::split(stream);
     let mut lines = FramedRead::new(reader, LinesCodec::new_with_max_length(1024 * 1024));
@@ -197,6 +190,7 @@ async fn attach(
     .context("Terminal did not answer.")??;
     let mut dirty = true;
     let mut tick = tokio::time::interval(Duration::from_millis(50));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut request_id = 2u64;
     let mut completed = 0u64;
     let mut delivery = None;
@@ -208,7 +202,7 @@ async fn attach(
                 let mut frame = display.render();
                 // A later screen can replace this one before Swift reads it.
                 frame["completedLines"] = json!(completed);
-                screen.send_replace(Some(Ok(frame)));
+                publish(frame);
                 dirty = false;
             }
             key = keys.recv(), if delivery.is_none() => {
@@ -285,65 +279,20 @@ async fn open(mac: &Mac) -> Result<client::Upgraded> {
     Ok(stream)
 }
 
-async fn connect(
+pub(super) async fn connect(
     target: Target,
     keys: mpsc::Receiver<Input>,
-    screen: &watch::Sender<Option<Result<Value>>>,
+    sink: &Sink,
 ) -> Result<()> {
     let stream = open(&target.mac).await?;
-    attach(stream, target, keys, screen).await
-}
-
-/// # Safety
-/// The request must be a live C string. Use the handle on one thread and close once.
-#[no_mangle]
-pub unsafe extern "C" fn cascade_terminal_open(request: *const c_char) -> *mut MobileTerminal {
-    let Ok(target) = serde_json::from_slice(CStr::from_ptr(request).to_bytes()) else {
-        return ptr::null_mut();
-    };
-    let (input, keys) = mpsc::channel(32);
-    let (tx, screen) = watch::channel(None);
-    let worker = std::thread::Builder::new().spawn(move || {
-        let result = catch_unwind(|| {
-            runtime()?.block_on(async {
-                tokio::select! {
-                    _ = tx.closed() => Ok(()),
-                    result = connect(target, keys, &tx) => result
-                }
-            })
-        })
-        .unwrap_or_else(|_| Err(anyhow::anyhow!("Terminal stopped.")));
-        if let Err(error) = result {
-            tx.send_replace(Some(Err(error)));
-        }
-    });
-    if worker.is_err() {
-        return ptr::null_mut();
-    }
-    Box::into_raw(Box::new(MobileTerminal { input, screen }))
-}
-
-/// # Safety
-/// Requires an exclusively held, live handle. Free a non-null result with cascade_mobile_free.
-#[no_mangle]
-pub unsafe extern "C" fn cascade_terminal_next(handle: &mut MobileTerminal) -> *mut c_char {
-    // The final error may arrive just as the worker exits.
-    if matches!(handle.screen.has_changed(), Ok(false)) {
-        return ptr::null_mut();
-    }
-    let frame = handle.screen.borrow_and_update();
-    match frame.as_ref() {
-        Some(Ok(value)) => response(Ok(value.clone())),
-        Some(Err(error)) => response(Err(anyhow::anyhow!("{error}"))),
-        None => ptr::null_mut(),
-    }
+    attach(stream, target, keys, |frame| sink.send(Ok(frame))).await
 }
 
 /// # Safety
 /// Requires a live handle and C string for the duration of this call.
 #[no_mangle]
 pub unsafe extern "C" fn cascade_terminal_write(
-    handle: &MobileTerminal,
+    handle: &MobileStream,
     data: *const c_char,
     line: bool,
 ) -> bool {
@@ -361,14 +310,10 @@ pub unsafe extern "C" fn cascade_terminal_write(
     } else {
         Input::Key(data.to_owned())
     };
-    handle.input.try_send(input).is_ok()
-}
-
-/// # Safety
-/// Pass a live handle once. Dropping the receiver cancels the worker, including a pending connect.
-#[no_mangle]
-pub unsafe extern "C" fn cascade_terminal_close(handle: *mut MobileTerminal) {
-    drop(Box::from_raw(handle));
+    handle
+        .input
+        .as_ref()
+        .is_some_and(|tx| tx.try_send(input).is_ok())
 }
 
 fn check_session(list: &Value, target: &Target) -> Result<()> {
@@ -523,6 +468,7 @@ fn file_completion_is_closed_before_return() {
 mod tests {
     use super::*;
     use tokio::io::{AsyncBufReadExt, BufReader};
+    use tokio::sync::watch;
 
     #[test]
     fn replay_covers_duplicates_but_gaps_require_reconnect() {
@@ -597,7 +543,12 @@ mod tests {
                 "abcde\nfgh"
             );
         };
-        let _ = tokio::join!(host, attach(stream, target(), keys, &output));
+        let _ = tokio::join!(
+            host,
+            attach(stream, target(), keys, |frame| {
+                output.send_replace(Some(Ok(frame)));
+            })
+        );
     }
 
     fn target() -> Target {
@@ -616,7 +567,7 @@ mod tests {
     async fn stale_run_is_not_attached_or_written_to() {
         let (stream, server) = tokio::io::duplex(2048);
         let (_input, keys) = mpsc::channel(1);
-        let (output, _frames) = watch::channel(None);
+        let (output, _frames) = watch::channel(None::<Result<Value>>);
         let host = async {
             let (reader, mut writer) = tokio::io::split(server);
             let mut requests = BufReader::new(reader).lines();
@@ -633,7 +584,12 @@ mod tests {
             .unwrap();
             assert!(requests.next_line().await.unwrap().is_none());
         };
-        let (_, result) = tokio::join!(host, attach(stream, target(), keys, &output));
+        let (_, result) = tokio::join!(
+            host,
+            attach(stream, target(), keys, |frame| {
+                output.send_replace(Some(Ok(frame)));
+            })
+        );
         assert!(result.unwrap_err().to_string().contains("ended"));
     }
 
@@ -704,7 +660,12 @@ mod tests {
             .await
             .unwrap();
         };
-        let (_, result) = tokio::join!(host, attach(stream, target(), keys, &output));
+        let (_, result) = tokio::join!(
+            host,
+            attach(stream, target(), keys, |frame| {
+                output.send_replace(Some(Ok(frame)));
+            })
+        );
         assert_eq!(result.unwrap_err().to_string(), DELIVERY_ERROR);
     }
 }

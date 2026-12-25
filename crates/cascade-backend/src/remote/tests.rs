@@ -145,6 +145,31 @@ async fn only_a_hash_of_the_token_is_stored() {
 }
 
 #[tokio::test]
+async fn change_stream_omits_chat_contents_and_keeps_thread_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, status) = listening(dir.path()).await;
+    let (_, token) = store::add_client(&state.db, "Phone").await.unwrap();
+    let mut stream = connect(&status, status.fingerprint.as_deref().unwrap()).await.unwrap();
+    send(&mut stream, "GET", "/api/stream?changes=true", Some(&token), None).await;
+    let mut seen = String::new();
+    let mut buffer = [0u8; 4096];
+    for marker in ["connected", "session-status"] {
+        while !seen.contains(marker) {
+            let read = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buffer)).await.unwrap().unwrap();
+            assert!(read > 0);
+            seen.push_str(&String::from_utf8_lossy(&buffer[..read]));
+        }
+        if marker == "connected" {
+            state.publish(Event::ChatThread { thread_id: "t1".into(), events: json!([{"content":"private"}]) });
+            state.publish(Event::ChatShell { shell: json!({"title":"private"}) });
+            state.publish(Event::SessionStatus);
+        }
+    }
+    assert!(seen.contains("chat-thread") && seen.contains("t1") && seen.contains("chat-shell"));
+    assert!(!seen.contains("private"));
+}
+
+#[tokio::test]
 async fn the_stream_carries_only_the_allowed_events_and_ends_when_its_client_is_revoked() {
     let dir = tempfile::tempdir().unwrap();
     let (state, status) = listening(dir.path()).await;

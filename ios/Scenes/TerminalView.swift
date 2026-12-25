@@ -66,20 +66,19 @@ final class TerminalViewModel {
         error = nil
         defer { if generation == attempt { detach() } }
         do {
-            try service.connect(mac: mac, task: session.id, run: run)
-            while !Task.isCancelled && generation == attempt {
-                if let frame = try service.next() {
-                    if let pendingLine, let count = frame.completedLines, count > (screen?.completedLines ?? 0) {
-                        if draft == pendingLine { draft = "" }
-                        self.pendingLine = nil
-                    }
-                    screen = frame
-                    connected = true
+            let frames = try service.connect(mac: mac, task: session.id, run: run)
+            for try await frame in frames {
+                guard !Task.isCancelled, generation == attempt else { return }
+                if let pendingLine, let count = frame.completedLines, count > (screen?.completedLines ?? 0) {
+                    if draft == pendingLine { draft = "" }
+                    self.pendingLine = nil
                 }
-                try await Task.sleep(for: .milliseconds(50))
+                screen = frame
+                connected = true
             }
+            if !Task.isCancelled && generation == attempt { error = "The terminal disconnected." }
         } catch {
-            if !Task.isCancelled { self.error = error.localizedDescription }
+            if !Task.isCancelled, generation == attempt { self.error = error.localizedDescription }
         }
     }
 

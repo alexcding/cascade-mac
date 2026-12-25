@@ -55,28 +55,69 @@ final class SessionsViewModel {
         return groups
     }
 
-    func poll() async {
+    private(set) var eventsLive = false
+
+    func monitor(notify: (RemoteChanges) -> Void) async {
         while !Task.isCancelled {
-            await refresh()
+            do {
+                let feed = try remote.changes(on: mac)
+                defer { feed.close() }
+                try await withTaskCancellationHandler {
+                    for try await changes in feed.values {
+                        guard !Task.isCancelled else { return }
+                        eventsLive = true
+                        await refresh(changes)
+                        guard !Task.isCancelled else { return }
+                        notify(changes)
+                        if error != nil { break }
+                    }
+                } onCancel: {
+                    Task { @MainActor in feed.close() }
+                }
+            } catch {
+                // Older hosts and interrupted streams still work by snapshot.
+            }
+            guard !Task.isCancelled else { return }
+            let failedRead = eventsLive && error != nil
+            eventsLive = false
+            if !failedRead { await refresh() }
+            guard !Task.isCancelled else { return }
+            notify(RemoteChanges(full: true))
             try? await Task.sleep(for: .seconds(error == nil ? 10 : 20))
         }
     }
 
-    func refresh() async {
+    private var loadingFull = false
+
+    func refresh(_ changes: RemoteChanges = RemoteChanges(full: true)) async {
+        guard changes.full || changes.status || changes.chats else { return }
+        // An overlapping partial refresh must not supersede a full load.
+        let full = changes.full || snapshot == nil || loadingFull || error != nil
         request += 1
         let current = request
-        do {
-            let next = try await remote.sessions(on: mac)
-            guard !Task.isCancelled, current == request else { return }
-            if snapshot != next {
-                snapshot = next
-                revision += 1
+        loadingFull = full
+        defer { if current == request { loadingFull = false } }
+        if full || changes.status {
+            do {
+                let next: SessionSnapshot
+                if !full, let snapshot {
+                    let states = try await remote.states(on: mac)
+                    next = SessionSnapshot(projects: snapshot.projects, tasks: snapshot.tasks, states: states)
+                } else {
+                    next = try await remote.sessions(on: mac)
+                }
+                guard !Task.isCancelled, current == request else { return }
+                if snapshot != next {
+                    snapshot = next
+                    revision += 1
+                }
+                error = nil
+            } catch {
+                if !Task.isCancelled, current == request { self.error = error.localizedDescription }
+                return
             }
-            error = nil
-        } catch {
-            if !Task.isCancelled, current == request { self.error = error.localizedDescription }
-            return
         }
+        guard full || changes.chats else { return }
         do {
             let threads = try await remote.chats(on: mac)
             guard !Task.isCancelled, current == request else { return }
@@ -157,7 +198,11 @@ struct SessionsView: View {
         .background {
             if phase == .active {
                 ForEach(directory.monitored) { host in
-                    Color.clear.task { await host.model.poll() }
+                    Color.clear.task {
+                        await host.model.monitor { changes in
+                            host.workspace.conversation?.changed(changes, sessions: host.model)
+                        }
+                    }
                 }
             }
         }
@@ -250,7 +295,7 @@ private struct SessionDetail: View {
                     }
                 }
                 if !session.cli.isEmpty || session.chatID != nil {
-                    ConversationView(model: chat, terminal: workspace.terminal).id(session.id)
+                    ConversationView(model: chat, terminal: workspace.terminal, sessions: model).id(session.id)
                 } else { ContentUnavailableView("Shell stopped", systemImage: "terminal") }
             }
         } else if model.snapshot == nil && model.error == nil {
