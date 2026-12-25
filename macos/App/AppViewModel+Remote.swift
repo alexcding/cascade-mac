@@ -194,8 +194,10 @@ extension AppViewModel {
     }
 
     /// This Mac is on Bonjour for as long as other Macs may connect: a Mac paired with it finds it
-    /// again there when its address or port changed, and a new one lists it to pair with.
+    /// again there when its address or port changed, and a new one lists it to pair with. It is kept
+    /// awake for as long too, if the person asked for that.
     func advertiseHost(_ status: RemoteStatus?) {
+        remoteKeepAwake.follow(status)
         guard let status, status.enabled, let port = status.port, let fingerprint = status.fingerprint else {
             hostAdvertiser?.advertiser.stop(); hostAdvertiser = nil
             return

@@ -47,6 +47,8 @@ public final class AppViewModel {
     @ObservationIgnored var reportingStates: Task<Void, Never>?
     /// This Mac on Bonjour while other Macs may connect, and what it advertises (`advertiseHost`).
     @ObservationIgnored var hostAdvertiser: (key: String, advertiser: RemoteAdvertiser)?
+    /// Keeps this Mac from sleeping while other Macs may connect, when Settings → Remote says so.
+    @ObservationIgnored let remoteKeepAwake = RemoteKeepAwake()
     /// The chat backend while connected; a chat page looks it up for each request.
     @ObservationIgnored private(set) var chatService: (any ChatServing)?
     @ObservationIgnored let chatFactory: any ChatFeatureFactory

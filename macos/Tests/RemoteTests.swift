@@ -1,4 +1,5 @@
 import Foundation
+import IOKit.pwr_mgt
 import Testing
 
 // MARK: - Fixtures
@@ -591,6 +592,48 @@ private func event(_ json: String) throws -> ServerEvent {
     remote.pairingLasts(0)
     await model.openPairing()
     try await waitUntil { model.pairingCode == nil }
+}
+
+@MainActor @Test func theMacIsKeptAwakeOnlyWhileOthersMayConnectAndThePersonAsked() async throws {
+    let suite = "RemoteKeepAwake-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let awake = RemoteKeepAwake(defaults: defaults)
+    let on = RemoteStatus(enabled: true, port: 1, fingerprint: "self")
+    let off = RemoteStatus(enabled: false, port: nil, fingerprint: "self")
+    awake.follow(on)
+    #expect(!awake.isHeld && !macIsHeldAwake(), "off until asked for")
+
+    let remote = FakeRemote()
+    let model = RemoteSettingsViewModel(makeBrowser: { nil }, name: { "This Mac" }, defaults: defaults)
+    model.onStatus = { awake.follow($0) }
+    model.connect(remote)
+    await model.setEnabled(true)
+    #expect(model.enabled && !awake.isHeld)
+    model.setKeepsAwake(true)
+    #expect(awake.isHeld && macIsHeldAwake(), "macOS itself says the app holds it")
+    #expect(RemoteSettingsViewModel(makeBrowser: { nil }, defaults: defaults).keepsAwake, "kept for the next launch")
+
+    awake.follow(off)
+    #expect(!awake.isHeld && !macIsHeldAwake(), "nobody can connect: it may sleep")
+    awake.follow(on)
+    #expect(awake.isHeld)
+    awake.follow(nil)
+    #expect(!awake.isHeld, "the backend is gone")
+    awake.follow(on)
+    model.setKeepsAwake(false)
+    #expect(!awake.isHeld && !macIsHeldAwake())
+    model.retire()
+}
+
+/// Whether macOS lists this process as holding off sleep for paired devices.
+@MainActor private func macIsHeldAwake() -> Bool {
+    var held: Unmanaged<CFDictionary>?
+    guard IOPMCopyAssertionsByProcess(&held) == kIOReturnSuccess,
+          let all = held?.takeRetainedValue() as? [NSNumber: [[String: Any]]] else { return false }
+    return (all[NSNumber(value: getpid())] ?? []).contains {
+        $0[kIOPMAssertionNameKey] as? String == RemoteKeepAwake.reason && $0[kIOPMAssertionTypeKey] as? String == kIOPMAssertPreventUserIdleSystemSleep
+    }
 }
 
 @MainActor private func waitUntil(_ condition: @escaping () -> Bool) async throws {

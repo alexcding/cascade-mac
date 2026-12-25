@@ -20,7 +20,15 @@ struct RemoteSettingsView: View {
                         .labelsHidden().toggleStyle(.switch).disabled(model.saving || model.status == nil)
                         .accessibilityIdentifier("settings-remote-enabled")
                 }
-                if model.enabled { pairingRow }
+                if model.enabled {
+                    SettingsRow(title: String(localized: "Prevent this Mac from sleeping"),
+                                caption: String(localized: "Keeps it reachable while you are away, on battery too. The display still turns off, and closing the lid still puts it to sleep.")) {
+                        Toggle("Prevent this Mac from sleeping", isOn: Binding(get: { model.keepsAwake }, set: { model.setKeepsAwake($0) }))
+                            .labelsHidden().toggleStyle(.switch)
+                            .accessibilityIdentifier("settings-remote-keep-awake")
+                    }
+                    pairingRow
+                }
                 MobileAppLink()
             } header: { Text("This Mac") }
             if !model.clients.isEmpty {

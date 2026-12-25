@@ -118,7 +118,8 @@ Settings, or choose **Get the mobile app**. If you're signed out, click the gear
 On the host Mac, open **Settings → Remote**, enable **Allow other Macs to connect**,
 and choose **Show Code**. On the same network, enter the code in **Settings → Remote**
 on another Mac or **Pair a Mac** in the [iPhone and iPad app](ios/README.md).
-You can revoke each device’s access separately on the host.
+You can revoke each device’s access separately on the host. A sleeping Mac can’t be
+reached, so turn on **Prevent this Mac from sleeping** there if you’ll be away.
 
 Send a follow-up to a running agent or open its terminal to answer a prompt.
 On mobile, long-press a task to switch agents, fork it, or rename it.

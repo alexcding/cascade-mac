@@ -24,6 +24,8 @@ import Observation
     private(set) var pairing = false
     private(set) var pairError: String?
     private(set) var saving = false
+    /// This Mac does not go to sleep by itself while other Macs may connect (`RemoteKeepAwake`).
+    private(set) var keepsAwake: Bool
     private(set) var error: String?
     private(set) var retired = false
     private(set) var active = false
@@ -34,16 +36,19 @@ import Observation
     /// What was tried this time the section was shown: each Mac, at each address.
     @ObservationIgnored private var tried: Set<String> = []
     @ObservationIgnored private var browser: RemoteBrowser?
-    /// Each status read or set, for the app's advertiser.
+    /// Each status read or set, for the app's advertiser and `RemoteKeepAwake`.
     @ObservationIgnored var onStatus: (RemoteStatus) -> Void = { _ in }
     /// Ends the code when its window closes, shown or not: the backend says nothing then.
     @ObservationIgnored private var expiry: Task<Void, Never>?
     @ObservationIgnored private let makeBrowser: @MainActor () -> RemoteBrowser?
     @ObservationIgnored private let name: @MainActor () -> String?
+    @ObservationIgnored private let defaults: UserDefaults
 
     init(makeBrowser: @escaping @MainActor () -> RemoteBrowser? = { RemoteBrowser() },
-         name: @escaping @MainActor () -> String? = { RemoteBonjour.computerName() }) {
-        self.makeBrowser = makeBrowser; self.name = name
+         name: @escaping @MainActor () -> String? = { RemoteBonjour.computerName() },
+         defaults: UserDefaults = .standard) {
+        self.makeBrowser = makeBrowser; self.name = name; self.defaults = defaults
+        keepsAwake = defaults.bool(forKey: RemoteKeepAwake.key)
     }
 
     var enabled: Bool { status?.enabled == true }
@@ -117,6 +122,13 @@ import Observation
         } catch {
             if !retired, generation == token { self.error = error.localizedDescription }
         }
+    }
+
+    func setKeepsAwake(_ value: Bool) {
+        guard !retired, keepsAwake != value else { return }
+        keepsAwake = value
+        defaults.set(value, forKey: RemoteKeepAwake.key)
+        if let status { onStatus(status) }
     }
 
     /// Opens a pairing window and shows its code.

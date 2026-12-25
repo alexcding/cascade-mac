@@ -64045,6 +64045,82 @@
         }
       }
     },
+    "Keeps it reachable while you are away, on battery too. The display still turns off, and closing the lid still puts it to sleep." : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "আপনি দূরে থাকলেও, ব্যাটারিতে চললেও, এটির সঙ্গে সংযোগ করা যায়। ডিসপ্লে তবু বন্ধ হয়, আর ঢাকনা বন্ধ করলে এটি তবু স্লিপে যায়।"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se puede acceder a él mientras no estás, también con batería. La pantalla se sigue apagando y, al cerrar la tapa, sigue entrando en reposo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il reste joignable en votre absence, même sur batterie. L’écran s’éteint toujours, et fermer le capot le met toujours en veille."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "आपके दूर रहने पर भी, बैटरी पर भी, इससे कनेक्ट किया जा सकता है। डिस्प्ले फिर भी बंद होता है, और ढक्कन बंद करने पर यह फिर भी स्लीप में चला जाता है।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Resta raggiungibile mentre non ci sei, anche a batteria. Lo schermo si spegne comunque e, chiudendo il coperchio, va comunque in stop."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "離れている間も、バッテリー使用時も接続できます。ディスプレイは通常どおりオフになり、蓋を閉じるとスリープします。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "자리를 비운 동안에도, 배터리 사용 중에도 연결할 수 있습니다. 디스플레이는 그대로 꺼지고, 덮개를 닫으면 잠자기 상태가 됩니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ele continua acessível enquanto você está fora, mesmo na bateria. A tela ainda se apaga, e fechar a tampa ainda o coloca em repouso."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "К нему можно подключиться, пока вас нет, в том числе при работе от аккумулятора. Экран по-прежнему выключается, а при закрытии крышки Mac засыпает."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Den går att nå när du är borta, även på batteri. Skärmen släcks fortfarande, och datorn går fortfarande i vila när locket stängs."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你离开时仍可连接到它，使用电池时也一样。显示器仍会关闭，合上盖子仍会进入睡眠。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你離開時仍可連線到它，使用電池時也一樣。顯示器仍會關閉，闔上螢幕仍會進入睡眠。"
+          }
+        }
+      }
+    },
     "Keeps only tickets in one of these statuses." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -93425,6 +93501,82 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "PR 長期未更新"
+          }
+        }
+      }
+    },
+    "Prevent this Mac from sleeping" : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "এই Mac-কে স্লিপে যেতে দেবেন না"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Evitar que este Mac entre en reposo"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Empêcher ce Mac de se mettre en veille"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इस Mac को स्लीप में जाने से रोकें"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impedisci a questo Mac di andare in stop"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このMacをスリープさせない"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 Mac이 잠자지 않도록 하기"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impedir que este Mac entre em repouso"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не давать этому Mac засыпать"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Förhindra att den här datorn går i vila"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "防止此 Mac 进入睡眠"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "防止這部 Mac 進入睡眠"
           }
         }
       }
