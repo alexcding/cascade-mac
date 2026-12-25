@@ -13,6 +13,7 @@ final class ConversationViewModel {
     private(set) var sendError: String?
     var renderError: String?
     var draft = ""
+    var composerTool: ComposerTool?
 
     init(mac: PairedMac, session: Session, remote: any RemoteServing) {
         self.mac = mac
@@ -78,7 +79,7 @@ struct ConversationView: View {
                 if let error = model.sendError {
                     Text(error).font(.footnote).foregroundStyle(.secondary).padding(.horizontal)
                 }
-                MessageComposer(mode: .chat, draft: $model.draft, placeholder: "Message \(model.session.cli.capitalized)",
+                MessageComposer(mode: .chat, draft: $model.draft, tool: $model.composerTool, placeholder: "Message \(model.session.cli.capitalized)",
                                 suggestions: model.suggestions, sending: model.sending, send: { Task { await model.send(run: terminal.run) } })
             }
         }

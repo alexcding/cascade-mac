@@ -13,6 +13,7 @@ final class TerminalViewModel {
     private var pendingLine: String?
     var sending: Bool { pendingLine != nil }
     var draft = ""
+    var composerTool: ComposerTool?
     var writeError: String?
 
     init(mac: PairedMac, session: Session, run: String, service: any TerminalServing) {
@@ -113,7 +114,7 @@ struct TerminalView: View {
             .scrollDismissesKeyboard(.interactively)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             if let error = model.writeError { Text(error).font(.footnote).foregroundStyle(.secondary) }
-            MessageComposer(mode: .terminal, draft: $model.draft, placeholder: "Type in Terminal",
+            MessageComposer(mode: .terminal, draft: $model.draft, tool: $model.composerTool, placeholder: "Type in Terminal",
                             suggestions: suggestions, sending: model.sending, enabled: model.connected && !model.sending, send: model.submit, key: { _ = model.send($0) })
         }
         .task(id: phase == .active ? retry : nil) {

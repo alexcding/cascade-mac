@@ -81,7 +81,6 @@ struct SessionsView: View {
     @State private var workspace: SessionCoordinator
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage("terminal.wrapLines") private var wrap = true
 
     init(model: SessionsViewModel, container: AppContainer) {
         _model = State(initialValue: model)
@@ -138,20 +137,26 @@ struct SessionsView: View {
         }
         .onChange(of: model.revision) { workspace.reconcile(model) }
         .sheet(item: $workspace.action) { action in
-            SessionActionView(action: action, model: model) { reply in
-                workspace.action = nil
-                workspace.sidebar = false
-                workspace.notice = reply.warning
-                Task {
-                    await model.refresh()
-                    workspace.reconcile(model, preferred: reply.task)
-                }
-            }
+            NavigationStack { SessionActionView(action: action, model: model, done: completed) }
+        }
+        .sheet(isPresented: $workspace.showingActions, onDismiss: workspace.finishActions) {
+            SessionActionsSheet(model: model, workspace: workspace, done: completed)
         }
         .alert("Session", isPresented: Binding(get: { workspace.notice != nil },
                                               set: { if !$0 { workspace.notice = nil } })) {
             Button("OK") { workspace.notice = nil }
         } message: { Text(workspace.notice ?? "") }
+    }
+
+    private func completed(_ reply: CommandReply) {
+        workspace.action = nil
+        workspace.showingActions = false
+        workspace.sidebar = false
+        workspace.notice = reply.warning
+        Task {
+            await model.refresh()
+            workspace.reconcile(model, preferred: reply.task)
+        }
     }
 
     private var header: some View {
@@ -172,20 +177,8 @@ struct SessionsView: View {
                     else if workspace.selected?.chatID != nil { Text("· Read only") }
                 }.font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }.frame(maxWidth: .infinity)
-            Menu {
-                if let session = workspace.selected, session.chatID == nil {
-                    if workspace.terminal != nil && !session.cli.isEmpty {
-                        Button(workspace.showingTerminal ? "Chat" : "Terminal",
-                               systemImage: workspace.showingTerminal ? "bubble.left" : "terminal") {
-                            workspace.showingTerminal.toggle()
-                        }
-                    }
-                    if workspace.showingTerminal {
-                        Toggle("Wrap lines", systemImage: "text.alignleft", isOn: $wrap)
-                    }
-                    SessionMenu(session: session, model: model, workspace: workspace)
-                }
-                NewSessionMenu(workspace: workspace)
+            Button {
+                workspace.showingActions = true
             } label: {
                 Image(systemName: "ellipsis").font(.title3.weight(.semibold))
                     .frame(width: 44, height: 44).glassEffect(.regular.interactive(), in: .circle)

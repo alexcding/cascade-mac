@@ -97,61 +97,65 @@ final class SessionActionModel {
 struct SessionActionView: View {
     @State private var form: SessionActionModel
     let done: (CommandReply) -> Void
+    let pushed: Bool
     @Environment(\.dismiss) private var dismiss
 
-    init(action: SessionAction, model: SessionsViewModel, done: @escaping (CommandReply) -> Void) {
+    init(action: SessionAction, model: SessionsViewModel, pushed: Bool = false, done: @escaping (CommandReply) -> Void) {
         _form = State(initialValue: SessionActionModel(action: action, sessions: model))
+        self.pushed = pushed
         self.done = done
     }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section { LabeledContent("Mac", value: form.sessions.mac.name) }
-                switch form.action {
-                case .create:
-                    Section {
-                        if form.project.isEmpty { Text("Add a project on this Mac first.") }
-                        else {
-                            Picker("Project", selection: $form.project) {
-                                ForEach(form.sessions.snapshot?.projects ?? [], id: \.id) { Text($0.name).tag($0.id) }
-                            }
-                            Picker("Agent", selection: $form.agent) {
-                                ForEach(SessionAgent.allCases, id: \.self) { Text($0.label).tag($0) }
-                            }
-                            TextField("Branch name (required)", text: $form.branch).autocorrectionDisabled().textInputAutocapitalization(.never)
-                            if form.agent != .shell {
-                                TextField("First message (optional)", text: $form.prompt, axis: .vertical).lineLimit(3...8)
-                            }
+        Form {
+            Section { LabeledContent("Mac", value: form.sessions.mac.name) }
+            switch form.action {
+            case .create:
+                Section {
+                    if form.project.isEmpty { Text("Add a project on this Mac first.") }
+                    else {
+                        Picker("Project", selection: $form.project) {
+                            ForEach(form.sessions.snapshot?.projects ?? [], id: \.id) { Text($0.name).tag($0.id) }
+                        }
+                        Picker("Agent", selection: $form.agent) {
+                            ForEach(SessionAgent.allCases, id: \.self) { Text($0.label).tag($0) }
+                        }
+                        TextField("Branch name (required)", text: $form.branch).autocorrectionDisabled().textInputAutocapitalization(.never)
+                        if form.agent != .shell {
+                            TextField("First message (optional)", text: $form.prompt, axis: .vertical).lineLimit(3...8)
                         }
                     }
-                case .project: projectForm
-                case .rename:
-                    TextField("Session name", text: $form.name)
-                case .remove(let session): removal(session)
-                case .fork(let session):
-                    Text("Fork “\(session.label)” into a new worktree and start a copy of the conversation?")
-                case .start(let session):
-                    Text("Start “\(session.label)” on \(form.sessions.mac.name)?")
                 }
-                if let error = form.error { Text(error).foregroundStyle(.red) }
-                if form.busy { ProgressView("Waiting for Mac…") }
-                else if form.command != nil {
-                    Button(form.action.title, role: form.command?.op == .remove ? .destructive : nil) {
-                        Task { await form.submit(done) }
-                    }
-                } else if form.error != nil { Button("Try Again") { Task { await form.load(form.folders?.path) } } }
+            case .project: projectForm
+            case .rename:
+                TextField("Session name", text: $form.name)
+            case .remove(let session): removal(session)
+            case .fork(let session):
+                Text("Fork “\(session.label)” into a new worktree and start a copy of the conversation?")
+            case .start(let session):
+                Text("Start “\(session.label)” on \(form.sessions.mac.name)?")
             }
-            .disabled(form.busy)
-            .interactiveDismissDisabled(form.busy)
-            .navigationTitle(form.action.title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
+            if let error = form.error { Text(error).foregroundStyle(.red) }
+            if form.busy { ProgressView("Waiting for Mac…") }
+            else if form.command != nil {
+                Button(form.action.title, role: form.command?.op == .remove ? .destructive : nil) {
+                    Task { await form.submit(done) }
+                }
+            } else if form.error != nil { Button("Try Again") { Task { await form.load(form.folders?.path) } } }
+        }
+        .disabled(form.busy)
+        .interactiveDismissDisabled(form.busy)
+        .navigationTitle(form.action.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(form.busy)
+        .toolbar {
+            if !pushed {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }.disabled(form.busy)
                 }
             }
-        }.task { await form.load() }
+        }
+        .task { await form.load() }
     }
 
     @ViewBuilder private var projectForm: some View {

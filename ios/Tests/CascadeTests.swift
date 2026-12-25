@@ -237,6 +237,37 @@ private actor Remote: RemoteServing {
         #expect(await remote.messages.isEmpty)
     }
 
+    @Test func dialogOffersToolsForTheCurrentComposer() {
+        #expect(ComposerTool.available(draft: "", mode: .chat, agent: true) == [.commands, .mention, .code])
+        #expect(ComposerTool.available(draft: "review", mode: .chat, agent: true) == [.mention, .code, .clear])
+        #expect(ComposerTool.available(draft: "", mode: .terminal, agent: true) == [.commands, .mention, .keys])
+        #expect(ComposerTool.available(draft: "echo", mode: .terminal, agent: false) == [.keys, .clear])
+    }
+
+    @Test func dismissingActionsOnlyTargetsTheOriginalComposer() async {
+        let workspace = SessionCoordinator(container: container, mac: mac)
+        workspace.select(session, run: "original")
+        workspace.pendingTool = .commands
+        workspace.finishActions()
+        #expect(workspace.conversation?.composerTool == .commands)
+        #expect(workspace.terminal?.composerTool == nil)
+        #expect(workspace.pendingTool == nil)
+        workspace.showingTerminal = true
+        workspace.pendingTool = .keys
+        workspace.finishActions()
+        #expect(workspace.terminal?.composerTool == .keys)
+        workspace.showingActions = true
+        workspace.pendingTool = .clear
+        workspace.select(session, run: "replacement")
+        workspace.finishActions()
+        #expect(!workspace.showingActions)
+        #expect(workspace.pendingTool == nil)
+        #expect(workspace.terminal?.composerTool == nil)
+        #expect(workspace.conversation?.composerTool == .commands)
+        #expect(terminal.writes.isEmpty)
+        #expect(await remote.messages.isEmpty)
+    }
+
     @Test func standaloneChatsExcludeSubagentsAndWorktrees() {
         func chat(parent: String? = nil, worktree: String? = nil) -> Session? {
             ChatSummary(id: "a", projectId: "p", title: "First", workingDirectory: nil,

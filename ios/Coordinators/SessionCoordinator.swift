@@ -8,6 +8,9 @@ final class SessionCoordinator {
     var showingTerminal = false
     var sidebar = false
     var action: SessionAction?
+    var showingActions = false
+    var pendingTool: ComposerTool?
+
     var notice: String?
     private var drafts = [String: (chat: String, line: String)]()
     private let container: AppContainer
@@ -16,6 +19,14 @@ final class SessionCoordinator {
     init(container: AppContainer, mac: PairedMac) {
         self.container = container
         self.mac = mac
+    }
+
+    // Wait for the sheet to close before the composer requests keyboard focus.
+    func finishActions() {
+        defer { pendingTool = nil }
+        guard let tool = pendingTool else { return }
+        if showingTerminal { terminal?.composerTool = tool }
+        else { conversation?.composerTool = tool }
     }
 
     func select(_ session: Session?, run: String?) {
@@ -30,6 +41,8 @@ final class SessionCoordinator {
             conversation?.draft = session.flatMap { drafts[$0.id]?.chat } ?? ""
         }
         if changed || terminal?.run != run {
+            pendingTool = nil
+            showingActions = false
             terminal = nil
             if let session, let run, session.chatID == nil {
                 terminal = container.terminal(mac, session: session, run: run)
@@ -53,7 +66,7 @@ final class SessionCoordinator {
     }
 }
 
-enum SessionAction: Identifiable {
+enum SessionAction: Identifiable, Hashable {
     case create(String?), project, rename(Session), remove(Session), fork(Session), start(Session)
 
     var id: String { title }

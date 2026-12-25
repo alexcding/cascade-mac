@@ -10,41 +10,6 @@ struct StatusDot: View {
     }
 }
 
-struct NewSessionMenu: View {
-    let workspace: SessionCoordinator
-    var body: some View {
-        Section {
-            Button("New Session", systemImage: "square.and.pencil") { workspace.action = .create(nil) }
-            Button("Add Project", systemImage: "folder.badge.plus") { workspace.action = .project }
-        }
-    }
-}
-
-struct SessionMenu: View {
-    let session: Session
-    let model: SessionsViewModel
-    let workspace: SessionCoordinator
-
-    var body: some View {
-        Section {
-            if model.snapshot?.states[session.id]?.terminal == nil {
-                Button("Start", systemImage: "play") { workspace.action = .start(session) }
-            }
-            Button("Rename", systemImage: "pencil") { workspace.action = .rename(session) }
-            if !session.cli.isEmpty {
-                Button("Fork", systemImage: "arrow.triangle.branch") { workspace.action = .fork(session) }
-            }
-            if !session.branch.isEmpty {
-                Button("Copy Branch", systemImage: "doc.on.doc") { UIPasteboard.general.string = session.branch }
-            }
-            if !session.worktree.isEmpty {
-                Button("Copy Path", systemImage: "folder") { UIPasteboard.general.string = session.worktree }
-            }
-            Button("Remove", systemImage: "trash", role: .destructive) { workspace.action = .remove(session) }
-        }
-    }
-}
-
 struct SessionSidebar: View {
     @Bindable var model: SessionsViewModel
     let workspace: SessionCoordinator
@@ -58,7 +23,7 @@ struct SessionSidebar: View {
                 Image(systemName: "desktopcomputer").foregroundStyle(.secondary)
                 Text(model.mac.name).font(.headline).lineLimit(1)
                 Spacer()
-                Menu { NewSessionMenu(workspace: workspace) } label: {
+                Menu { NewSessionMenu { workspace.action = $0 } } label: {
                     Image(systemName: "plus").frame(width: 40, height: 40)
                 }.accessibilityLabel("New session or project")
                 Button { workspace.sidebar = false } label: {
@@ -151,7 +116,9 @@ struct SessionSidebar: View {
                                 in: .rect(cornerRadius: 14))
                 }
                 .contextMenu {
-                    if session.chatID == nil { SessionMenu(session: session, model: model, workspace: workspace) }
+                    if session.chatID == nil {
+                        SessionMenu(session: session, state: state, select: { workspace.action = $0 })
+                    }
                 }
             }
         }

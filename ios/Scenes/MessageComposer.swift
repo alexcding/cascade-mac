@@ -1,10 +1,62 @@
 import SwiftUI
 
+enum ComposerTool: CaseIterable {
+    case commands, mention, code, keys, clear
+
+    var title: String {
+        switch self {
+        case .commands: "Slash commands"
+        case .mention: "Mention a file"
+        case .code: "Insert code block"
+        case .keys: "Terminal keys"
+        case .clear: "Clear draft"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .commands: "command"
+        case .mention: "at"
+        case .code: "chevron.left.forwardslash.chevron.right"
+        case .keys: "keyboard"
+        case .clear: "trash"
+        }
+    }
+
+    static func available(draft: String, mode: MessageComposer.Mode, agent: Bool) -> [Self] {
+        allCases.filter {
+            switch $0 {
+            case .commands: agent && draft.isEmpty
+            case .mention: agent
+            case .code: mode == .chat
+            case .keys: mode == .terminal
+            case .clear: !draft.isEmpty
+            }
+        }
+    }
+}
+
+struct ComposerTools: View {
+    let draft: String
+    let mode: MessageComposer.Mode
+    let agent: Bool
+    let select: (ComposerTool) -> Void
+
+    var body: some View {
+        ForEach(ComposerTool.available(draft: draft, mode: mode, agent: agent), id: \.self) { tool in
+            Button(tool.title, systemImage: tool.symbol, role: tool == .clear ? .destructive : nil) {
+                select(tool)
+            }
+        }
+    }
+}
+
 /// Chat grows as the user types. In Terminal, Return sends the line to the PTY.
 struct MessageComposer: View {
     enum Mode { case chat, terminal }
     let mode: Mode
     @Binding var draft: String
+    @Binding var tool: ComposerTool?
     let placeholder: String
     let suggestions: ComposerSuggestions?
     @State private var selection: TextSelection?
@@ -35,6 +87,23 @@ struct MessageComposer: View {
         draft += text
         selection = TextSelection(insertionPoint: draft.endIndex)
         focused = true
+    }
+
+    private func apply(_ tool: ComposerTool) {
+        guard enabled, !sending,
+              ComposerTool.available(draft: draft, mode: mode, agent: suggestions != nil).contains(tool) else { return }
+        switch tool {
+        case .commands: append("/")
+        case .mention: append(draft.isEmpty || draft.last?.isWhitespace == true ? "@" : " @")
+        case .code:
+            let fence = "\u{60}\u{60}\u{60}"
+            append((draft.isEmpty ? "" : "\n") + fence + "\n\n" + fence)
+            selection = TextSelection(insertionPoint: draft.index(draft.endIndex, offsetBy: -4))
+        case .keys: showKeys = true
+        case .clear:
+            draft = ""
+            selection = nil
+        }
     }
 
     private func matches(_ suggestions: ComposerSuggestions, word: ComposerSuggestions.Word) -> some View {
@@ -146,6 +215,12 @@ struct MessageComposer: View {
                 }
             }
         }
+        .onChange(of: tool, initial: true) { _, next in
+            if let next {
+                tool = nil
+                apply(next)
+            }
+        }
         .task(id: word) {
             if dismissed != word { dismissed = nil }
             await suggestions?.update(word)
@@ -166,18 +241,7 @@ struct MessageComposer: View {
             .buttonStyle(.plain)
         } else {
             Menu {
-                if draft.isEmpty { Button("Slash commands", systemImage: "command") { append("/") } }
-                Button("Mention a file", systemImage: "at") {
-                    append(draft.isEmpty || draft.hasSuffix(" ") ? "@" : " @")
-                    focused = true
-                }
-                Button("Insert code block", systemImage: "chevron.left.forwardslash.chevron.right") {
-                    draft += (draft.isEmpty ? "" : "\n") + "\u{60}\u{60}\u{60}\n\n\u{60}\u{60}\u{60}"
-                    focused = true
-                }
-                if !draft.isEmpty {
-                    Button("Clear draft", systemImage: "trash", role: .destructive) { draft = "" }
-                }
+                ComposerTools(draft: draft, mode: mode, agent: suggestions != nil, select: apply)
             } label: {
                 Image(systemName: "plus").font(.title2.weight(.medium))
                     .frame(width: 50, height: 50).glassEffect(.regular.interactive(), in: .circle)
