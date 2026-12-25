@@ -145,6 +145,7 @@ pub(crate) fn router(state: AppState) -> Router {
         .route("/api/projects", get(projects))
         .route("/api/session-status", get(session_status))
         .route("/api/session-transcript", get(session_transcript))
+        .route("/api/session-completions", get(session_completions))
         .route("/api/session-command", post(session_command))
         .route("/api/stream", get(stream))
         .route("/api/chat/rpc", post(chat_rpc))
@@ -213,8 +214,18 @@ async fn health(State(state): State<AppState>) -> Result<Json<Value>, ApiError> 
 }
 
 /// Each session's agent state as this Mac's app draws it, by session id.
-async fn session_status(State(state): State<AppState>) -> Json<Value> {
-    Json(Value::Object(state.remote.statuses.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()))
+#[derive(serde::Deserialize)]
+struct StatusOptions {
+    sidebar: Option<bool>,
+}
+
+async fn session_status(State(state): State<AppState>, Query(options): Query<StatusOptions>) -> Json<Value> {
+    let report = state.remote.statuses.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if options.sidebar == Some(true) {
+        Json(json!({ "states": report.sessions, "sidebar": report.sidebar }))
+    } else {
+        Json(Value::Object(report.sessions.clone()))
+    }
 }
 
 /// A paired Mac's command for a session or project here (`commands::run`).
@@ -223,6 +234,35 @@ async fn session_command(State(state): State<AppState>, Extension(Client(id)): E
         Ok(Json(command)) => super::commands::run(&state, &id, command).await,
         Err(rejection) => ApiError::bad_request(rejection.body_text()).into_response(),
     }
+}
+
+#[derive(serde::Deserialize)]
+struct Completions {
+    task: String,
+    // Missing for the agent's command list. An empty string lists initial file matches.
+    files: Option<String>,
+}
+
+/// Never accept a CLI or working directory from the phone.
+async fn session_completions(State(state): State<AppState>, Query(asked): Query<Completions>) -> Response {
+    let session = match state.db.task(&asked.task).await {
+        Ok(Some(session)) if !session.cli.is_empty() && session.worktree.starts_with('/') => session,
+        Ok(_) => return ApiError::not_found("No such session").into_response(),
+        Err(error) => return ApiError::from(error).into_response(),
+    };
+    if let Some(query) = asked.files {
+        if query.len() > 512 {
+            return ApiError::bad_request("File search is too long").into_response();
+        }
+        return match chat::session_entries(&state, &session.worktree, &query).await {
+            Ok(entries) => Json(entries).into_response(),
+            Err(error) => error.into_response(),
+        };
+    }
+    let Some(agent) = crate::agents::Agent::of(&session.cli) else {
+        return Json(json!({"commands": []})).into_response();
+    };
+    Json(crate::agents::commands_in(agent, session.worktree.into()).await).into_response()
 }
 
 /// What a paired Mac names a session's transcript by: the session, never a folder, a CLI or a
@@ -247,7 +287,7 @@ async fn session_transcript(State(state): State<AppState>, Query(asked): Query<S
         Ok(_) => return ApiError::not_found("No such session").into_response(),
         Err(error) => return ApiError::from(error).into_response(),
     };
-    let reported = state.remote.statuses.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&session.id).cloned();
+    let reported = state.remote.statuses.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).sessions.get(&session.id).cloned();
     let reported = |key: &str| reported.as_ref().and_then(|state| state[key].as_str()).filter(|value| !value.is_empty()).map(str::to_string);
     let conversation = reported("conversation").or_else(|| Some(session.session_id.clone()).filter(|id| !id.is_empty()));
     let query = serde_json::from_value(json!({
@@ -267,8 +307,13 @@ async fn projects(State(state): State<AppState>) -> Result<Json<Value>, ApiError
     Ok(Json(projects.iter().map(|project| json!({ "id": project.id, "name": project.name, "icon": project.icon })).collect()))
 }
 
+#[derive(serde::Deserialize)]
+struct StreamOptions {
+    changes: Option<bool>,
+}
+
 /// The loopback stream's events, only those a paired Mac may hear (`EVENTS`), until this client is revoked.
-async fn stream(State(state): State<AppState>, Extension(Client(id)): Extension<Client>) -> Response {
+async fn stream(State(state): State<AppState>, Extension(Client(id)): Extension<Client>, Query(options): Query<StreamOptions>) -> Response {
     let listener = id.clone();
     // Listening before looking again: a revoke between `authorize` and here is seen either way.
     let mut revoked = state.remote.revocations();
@@ -300,6 +345,17 @@ async fn stream(State(state): State<AppState>, Extension(Client(id)): Extension<
         let listener = listener.clone();
         async move {
         match message {
+            // A sidebar needs invalidations only. Do not stream other conversations' contents.
+            Ok(value) if options.changes == Some(true) => {
+                let kind = value["type"].as_str()?;
+                let data = match kind {
+                    "chat-thread" => json!({"type":kind, "threadId":value["threadId"]}),
+                    "tasks" | "session-status" | "chat-shell" | "chat-removed" | "reload" => json!({"type":kind}),
+                    "sync" if value.get("scope").is_none() => json!({"type":kind}),
+                    _ => return None,
+                };
+                Some(Ok(Event::default().data(data.to_string())))
+            }
             // An answer to a command goes to the Mac that asked, without saying who that was.
             Ok(mut value) if value["type"] == "session-command-done" => (value["client"].as_str() == Some(listener.as_str())).then(|| {
                 if let Some(fields) = value.as_object_mut() { fields.remove("client"); }
@@ -396,16 +452,6 @@ async fn open_terminal(State(state): State<AppState>, Extension(Client(id)): Ext
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
-/// TCP keepalive: a Mac that slept or left the network without closing its connection is found
-/// gone within about a minute, so an open terminal does not hold its slot for ever.
-pub(crate) fn keep_alive(stream: &tokio::net::TcpStream) {
-    let probes = socket2::TcpKeepalive::new()
-        .with_time(Duration::from_secs(30))
-        .with_interval(Duration::from_secs(10))
-        .with_retries(3);
-    let _ = socket2::SockRef::from(stream).set_tcp_keepalive(&probes);
-}
-
 /// Serves `router` over TLS on `listener` until the task running it is aborted, which ends every
 /// connection with it: a stream never finishes by itself, so it is never waited for.
 pub(crate) async fn serve(state: AppState, listener: TcpListener, tls: rustls::ServerConfig, router: Router) {
@@ -425,7 +471,7 @@ pub(crate) async fn serve(state: AppState, listener: TcpListener, tls: rustls::S
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     continue;
                 };
-                keep_alive(&stream);
+                super::client::keep_alive(&stream);
                 let Some(source) = sources.take(peer.ip()) else {
                     turned_away(peer, "per address or network");
                     continue;

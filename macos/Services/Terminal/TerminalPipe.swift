@@ -54,6 +54,7 @@ final class TerminalPipe: @unchecked Sendable {
     /// screen, it shows the error, as any first connect that fails does.
     private var guest = false
     private var latestAppearance: PtyAppearance?
+    private let busy: @Sendable () -> Void
     private let error: @Sendable (String) -> Void
     private let exited: @Sendable (Int) -> Void
     private(set) var memory: InMemoryTerminalSession!
@@ -64,7 +65,8 @@ final class TerminalPipe: @unchecked Sendable {
             receivedBytes: receivedBytes, pauseCount: pauseCount, resumeCount: resumeCount, failed: failed) }
     }
 
-    init(onError: @escaping @Sendable (String) -> Void, onExit: @escaping @Sendable (Int) -> Void) {
+    init(onBusy: @escaping @Sendable () -> Void = {}, onError: @escaping @Sendable (String) -> Void, onExit: @escaping @Sendable (Int) -> Void) {
+        busy = onBusy
         error = onError
         exited = onExit
         memory = InMemoryTerminalSession(write: { [weak self] in self?.write($0) }, resize: { [weak self] in
@@ -81,7 +83,7 @@ final class TerminalPipe: @unchecked Sendable {
         input?.close()
         input = TerminalInputQueue(send: { data in
             let _: Bool? = try await client.request(.init(op: "write", term: id, bytes: data))
-        }, onError: { [weak self] message in
+        }, onBusy: busy, onError: { [weak self] message in
             guard let self else { return }
             self.lock.lock(); self.failLocked(message); self.lock.unlock()
         })

@@ -1,13 +1,10 @@
-//! Requests to another Mac's listener: one TLS connection per request, with the client
+//! Requests to another Mac's listener over TLS with the client
 //! configuration the caller chose (`identity`): observing for pairing's first step, pinned after.
 
 use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
-use axum::{
-    body::Bytes,
-    http::{header, Method, Request, Response, StatusCode},
-};
+use hyper::{body::Bytes, header, Method, Request, Response, StatusCode};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
@@ -84,6 +81,18 @@ pub(crate) async fn open(
     token: Option<&str>,
     body: Option<&Value>,
 ) -> Result<Open> {
+    let mut channel = connect(address, tls).await?;
+    let response = channel.send(method, path, token, body).await?;
+    Ok(Open { response, connection: channel.connection })
+}
+
+/// One HTTP/1 connection. Reuse only after consuming the whole response body.
+pub(crate) struct Channel {
+    sender: hyper::client::conn::http1::SendRequest<Full<Bytes>>,
+    connection: Connection,
+}
+
+pub(crate) async fn connect(address: &str, tls: rustls::ClientConfig) -> Result<Channel> {
     let stream = tokio::time::timeout(CONNECT, async {
         let tcp = TcpStream::connect(address).await.with_context(|| format!("connect to {address}"))?;
         // The name is never checked: the certificate is taken or pinned by fingerprint.
@@ -97,10 +106,20 @@ pub(crate) async fn open(
     .await
     .context("the other Mac did not answer")??;
     tokio::time::timeout(EXCHANGE, async {
-        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
+        let (sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
         let connection = tokio::spawn(async move {
             let _ = connection.await;
         });
+        Ok::<_, anyhow::Error>(Channel { sender, connection: Connection(connection) })
+    })
+    .await
+    .context("the other Mac stopped answering")
+    .and_then(|opened| opened)
+    .context(Unanswered)
+}
+
+impl Channel {
+    pub(crate) async fn send(&mut self, method: Method, path: &str, token: Option<&str>, body: Option<&Value>) -> Result<Response<Incoming>> {
         let mut builder = Request::builder()
             .method(method)
             .uri(path)
@@ -110,13 +129,16 @@ pub(crate) async fn open(
             builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
         }
         let body = body.map(Value::to_string).unwrap_or_default();
-        let response = sender.send_request(builder.body(Full::new(Bytes::from(body)))?).await?;
-        Ok(Open { response, connection: Connection(connection) })
-    })
-    .await
-    .context("the other Mac stopped answering")
-    .and_then(|opened| opened)
-    .context(Unanswered)
+        let request = builder.body(Full::new(Bytes::from(body)))?;
+        tokio::time::timeout(EXCHANGE, async {
+            self.sender.ready().await?;
+            self.sender.send_request(request).await
+        })
+        .await
+        .context("the other Mac stopped answering")
+        .and_then(|sent| sent.map_err(anyhow::Error::from))
+        .context(Unanswered)
+    }
 }
 
 /// One request, read whole: the status and the body as JSON (`Null` when it is not). `address`
@@ -131,6 +153,10 @@ pub(crate) async fn request(
     limit: usize,
 ) -> Result<(StatusCode, Value)> {
     let Open { response, connection: _connection } = open(address, tls, method, path, token, body).await?;
+    read_json(response, limit).await
+}
+
+pub(crate) async fn read_json(response: Response<Incoming>, limit: usize) -> Result<(StatusCode, Value)> {
     let status = response.status();
     let mut body = response.into_body();
     let mut bytes = Vec::new();
@@ -166,7 +192,7 @@ pub(crate) async fn upgrade(
     let stream = tokio::time::timeout(CONNECT, async {
         let tcp = TcpStream::connect(address).await.with_context(|| format!("connect to {address}"))?;
         // A terminal stays open for as long as it is looked at: a Mac gone without a word is found.
-        super::listener::keep_alive(&tcp);
+        keep_alive(&tcp);
         let name = ServerName::try_from("cascade")?;
         match TlsConnector::from(Arc::new(tls)).connect(name, tcp).await {
             Ok(stream) => Ok(stream),
@@ -198,4 +224,67 @@ pub(crate) async fn upgrade(
     })
     .await
     .context("the other Mac stopped answering")?
+}
+
+/// TCP keepalive: a Mac that slept or left the network without closing its connection is found
+/// gone within about a minute, so an open terminal does not hold its slot for ever.
+pub(crate) fn keep_alive(stream: &tokio::net::TcpStream) {
+    let probes = socket2::TcpKeepalive::new()
+        .with_time(Duration::from_secs(30))
+        .with_interval(Duration::from_secs(10))
+        .with_retries(3);
+    let _ = socket2::SockRef::from(stream).set_tcp_keepalive(&probes);
+}
+
+/// Server-sent events as they arrive in pieces: lines end in LF, CRLF or CR, and a blank line
+/// ends an event, whose `data:` lines are joined by newlines.
+#[derive(Default)]
+pub(super) struct Sse {
+    /// Bytes past the last whole event, with line ends made LF.
+    pending: Vec<u8>,
+    /// How far `pending` holds no event end, so each piece is searched once.
+    searched: usize,
+    /// The last byte was a CR, whose LF, if one comes next, is part of the same line end.
+    after_cr: bool,
+}
+
+impl Sse {
+    pub(super) fn oversized(&self) -> bool {
+        self.pending.len() > 16 * 1024 * 1024
+    }
+
+
+    /// Takes the next piece; answers the data of each event it completes.
+    pub(super) fn push(&mut self, piece: &[u8]) -> Vec<String> {
+        for &byte in piece {
+            match byte {
+                b'\r' => {
+                    self.pending.push(b'\n');
+                    self.after_cr = true;
+                }
+                b'\n' if self.after_cr => self.after_cr = false,
+                _ => {
+                    self.pending.push(byte);
+                    self.after_cr = false;
+                }
+            }
+        }
+        let mut events = Vec::new();
+        while let Some(at) = self.pending[self.searched.saturating_sub(1)..].windows(2).position(|pair| pair == b"\n\n") {
+            let end = self.searched.saturating_sub(1) + at + 2;
+            let block: Vec<u8> = self.pending.drain(..end).collect();
+            self.searched = 0;
+            let text = String::from_utf8_lossy(&block);
+            let data: Vec<&str> = text
+                .split('\n')
+                .filter_map(|line| line.strip_prefix("data:"))
+                .map(|value| value.strip_prefix(' ').unwrap_or(value))
+                .collect();
+            if !data.is_empty() {
+                events.push(data.join("\n"));
+            }
+        }
+        self.searched = self.pending.len();
+        events
+    }
 }

@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { after, before, test } from "node:test";
 
 import { savedIndexedDb } from "./indexeddb.mjs";
-import { context, fixture, loadPage, providers, typeInComposer, unload, waitFor } from "./harness.mjs";
+import { composer, context, fixture, loadPage, providers, typeInComposer, unload, waitFor } from "./harness.mjs";
 
 const DRAFTS_KEY = "synara:composer-drafts:v1";
 const FOLLOW_UP = "Queued for after the turn.";
@@ -53,9 +53,9 @@ test("a follow-up queued during a running turn is written to the page's storage"
   page.push("context", context);
   page.push("providers", providers);
   page.push("thread", { kind: "snapshot", snapshot: { snapshotSequence: 50, thread: running } });
-  await waitFor(() => /Ask for follow-up changes/.test(document.getElementById("chat")?.textContent ?? ""), "the running composer");
+  await waitFor(() => /Ask for follow-up changes/.test(composer()?.placeholder ?? ""), "the running composer");
   page.push("files", { paths: [], images: [{ name: "shot.png", mimeType: "image/png", dataBase64: IMAGE }] });
-  await waitFor(() => document.querySelector("[data-chat-composer-form] img"), "the attached image");
+  await waitFor(() => composer().attachments.some((each) => each.kind === "image"), "the attached image");
   await typeInComposer(FOLLOW_UP);
   await new Promise((resolve) => setTimeout(resolve, 50));
   document.querySelector("[data-chat-composer-form]").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
@@ -134,7 +134,7 @@ test("another page's draft is neither dropped nor brought back by this page's wr
   await new Promise((resolve) => setTimeout(resolve, 100));
   page.push("context", context);
   page.push("thread", { kind: "snapshot", snapshot: { snapshotSequence: 60, thread: running } });
-  await waitFor(() => /Ask for follow-up changes|Mine, longer/.test(document.getElementById("chat")?.textContent ?? ""), "the chat again");
+  await waitFor(() => composer()?.threadId === context.threadId && /Mine, longer/.test(composer().text.value), "the chat again");
   await typeInComposer("Mine, last.");
   window.nativeChat.flush();
   assert.equal(read().state.draftsByThreadId[other], undefined);

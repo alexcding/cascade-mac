@@ -10,7 +10,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 
-import { context, fixture, loadPage, providers, text, typeInComposer, unload, waitFor } from "./harness.mjs";
+import { composer, context, fixture, loadPage, pressSend, providers, tellComposer, text, typeInComposer, unload, waitFor } from "./harness.mjs";
 
 const DRAFTS_KEY = "synara:composer-drafts:v1";
 const APP_SETTINGS_KEY = "synara:app-settings:v1";
@@ -23,7 +23,7 @@ before(async () => {
   page.push("context", context);
   page.push("providers", providers);
   push(fixture.done.thread);
-  await waitFor(() => document.querySelector("[data-chat-composer-form] [contenteditable]"), "the composer");
+  await waitFor(composer, "the composer");
 });
 after(async () => {
   // Let React finish what the last push started before the window goes away under it.
@@ -38,40 +38,30 @@ function push(thread) {
 }
 const dispatched = (type) =>
   page.requests.filter((message) => message.method === "orchestration.dispatchCommand" && message.params?.command?.type === type);
-const editor = () => document.querySelector("[data-chat-composer-form] [contenteditable]");
 function prompt() {
   window.nativeChat.flush();
   const drafts = JSON.parse(window.localStorage.getItem(DRAFTS_KEY) ?? "{}");
   return drafts.state?.draftsByThreadId?.[context.threadId]?.prompt ?? "";
 }
-async function sendButton() {
-  return waitFor(() => {
-    const button = document.querySelector('button[aria-label="Send message"]');
-    return button && !button.disabled ? button : null;
-  }, "the send button");
-}
-
 test("the interface is English with Spanish stored as the language", async () => {
   // Synara's own catalogue keys (common:placeholder_default, chat:composer_sendMessage), drawn
   // from the English catalogue; Spanish would read "Pregunta lo que quieras…", "Enviar mensaje".
-  await waitFor(() => text().includes("Ask anything, @tag files/folders"), "the English placeholder");
-  await waitFor(() => document.querySelector('button[aria-label="Send message"]'), "the English send button");
-  assert.doesNotMatch(document.body.textContent ?? "", /Pregunta lo que quieras/);
-  assert.equal(document.querySelector('button[aria-label="Enviar mensaje"]'), null);
+  await waitFor(() => composer().placeholder.includes("Ask anything, @tag files/folders"), "the English placeholder");
+  assert.equal(composer().action.label, "Send message");
   assert.equal(document.documentElement.lang, context.locale, "the document keeps the app's locale");
 });
 
 test("a new /goal on an idle thread is saved to start with its visible message", async () => {
   const turnStarts = dispatched("thread.turn.start").length;
   await typeInComposer("/goal Ship the release notes");
-  (await sendButton()).click();
+  await pressSend();
   const request = await waitFor(() => dispatched("thread.meta.update").find((m) => m.params.command.goal), "the goal command");
   const { command } = request.params;
   assert.equal(command.threadId, context.threadId);
   assert.equal(command.goal, "Ship the release notes");
   // Synara's host records the goal, the `/goal …` message and its turn together.
   assert.equal(command.goalStartBehavior, "start-with-message");
-  await waitFor(() => (editor()?.textContent ?? "").trim() === "", "the composer to clear");
+  await waitFor(() => composer().text.value.trim() === "", "the composer to clear");
   assert.equal(prompt(), "");
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(dispatched("thread.turn.start").length, turnStarts, "the page starts no turn of its own");
@@ -101,13 +91,12 @@ test("a /goal the engine refuses keeps its text in the composer and says why", a
   try {
     const goals = dispatched("thread.meta.update").length;
     await typeInComposer("/goal Keep the draft");
-    (await sendButton()).click();
+    await pressSend();
     await waitFor(() => dispatched("thread.meta.update").length > goals, "the goal command");
     // Toasts render outside the chat's root.
     const whole = () => document.body.textContent ?? "";
     await waitFor(() => whole().includes("Could not update thread goal"), "the refusal's toast");
     assert.match(whole(), /Thread goals are not available in Cascade yet\./);
-    // The editor draws the command as a chip; the draft holds what was typed.
     assert.equal(prompt(), "/goal Keep the draft");
   } finally {
     page.answerWith("orchestration.dispatchCommand");
@@ -129,24 +118,22 @@ test("an idle thread blocked by an earlier provider failure still offers Stop", 
     },
   };
   push(blocked);
-  const stop = await waitFor(() => document.querySelector('button[aria-label="Stop generation"]'), "the Stop button");
-  assert.match(stop.getAttribute("title") ?? "", /Stop the provider runtime before unblocking this thread/);
+  await waitFor(() => composer().action?.kind === "stop", "the Stop button");
   const before = dispatched("thread.turn.interrupt").length;
-  stop.click();
+  tellComposer({ type: "stop" });
   const request = await waitFor(() => dispatched("thread.turn.interrupt")[before], "the interrupt");
   assert.equal(request.params.command.threadId, context.threadId);
   // Once the error is gone the composer sends again.
   push({ ...blocked, updatedAt: new Date().toISOString(), session: { ...blocked.session, lastError: null } });
-  await waitFor(() => !document.querySelector('button[aria-label="Stop generation"]'), "Stop to go");
+  await waitFor(() => composer().action?.kind !== "stop", "Stop to go");
 });
 
-/** A drop with no File in it, as an editor's file tree drags a folder. Dispatched on the composer's
- *  drop target, under the editor: Lexical's own drop handling needs a layout happy-dom has not. */
+/** A drop on the page with no File in it, as an editor's file tree drags a folder. */
 function dropData(data) {
   const transfer = { types: Object.keys(data), files: [], items: [], getData: (type) => data[type] ?? "", dropEffect: "none" };
   const over = new window.DragEvent("dragover", { bubbles: true, cancelable: true });
   Object.defineProperty(over, "dataTransfer", { value: transfer });
-  const target = document.querySelector("[data-chat-composer-surface]").parentElement;
+  const target = document.querySelector("[data-chat-root]");
   target.dispatchEvent(over);
   const drop = new window.DragEvent("drop", { bubbles: true, cancelable: true });
   Object.defineProperty(drop, "dataTransfer", { value: transfer });
@@ -167,7 +154,7 @@ test("a folder dragged from an editor's file tree is mentioned by its path", asy
   // A web link is not a path: it goes on as a link drop.
   const before = prompt();
   const link = dropData({ "text/uri-list": "https://example.com/page" });
-  assert.equal(link.drop.defaultPrevented, false, "a link drop is left to the editor");
+  assert.equal(link.drop.defaultPrevented, false, "a link drop is left alone");
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(prompt(), before);
   assert.equal(page.requests.filter((m) => m.method === "attachments.save").length, 0);

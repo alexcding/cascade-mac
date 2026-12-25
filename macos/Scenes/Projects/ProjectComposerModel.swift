@@ -7,13 +7,31 @@ import Observation
 /// A link may stand among other words: it finds the session's branch and worktree, and the whole
 /// text is the agent's first prompt. A task gets a new branch named from its words, and becomes the agent's first prompt — or, with
 /// Existing branch chosen, works on the chosen branch itself.
+///
+/// Its box is every chat's (`ChatComposing`): files sit in the text as chips and go to the agent as
+/// `@path` mentions, images too, since the first prompt is the CLI's launch argument. `/` and `@` offer
+/// the agent's commands and the project's files.
 @MainActor @Observable final class ProjectComposerModel {
     enum Action: Equatable { case created(WorkspaceSession, prompt: String?, launch: AgentLaunchChoice?) }
     /// What the chosen branch is for: forking a new branch from it, or working on it.
     enum BranchMode: Equatable { case newBranch, existing }
 
     @ObservationIgnored var onAction: (Action) -> Void = { _ in }
-    var text = "" { didSet { if oldValue != text { textChanged() } } }
+    /// What is typed, with one `ChatCompletion.fileMark` where each attached file sits.
+    var text = "" {
+        didSet {
+            guard oldValue != text else { return }
+            let marks = ChatCompletion.markCount(in: text)
+            if attachments.count > marks { attachments = Array(attachments.prefix(marks)) }
+            textChanged()
+        }
+    }
+    /// Files the prompt names, in the order their marks appear in `text`.
+    private(set) var attachments: [ChatAttachment] = []
+    private(set) var caret: Int?
+    /// Files still being read or staged (a pasted screenshot, a dropped file); Start waits for them.
+    private(set) var staging = 0
+    let completion = ComposerCompletion()
     /// "Branch for that pull request" — only when a pasted PR's head branch couldn't be looked up.
     var pullRequestBranch = ""
     /// "Branch from": what a new branch forks from.
@@ -22,7 +40,14 @@ import Observation
     /// With `.existing`, the branch the session works on. Empty until one is picked: the base would
     /// usually be the main checkout's branch, and starting on it moves that checkout.
     var workBranch = ""
-    private(set) var agent: SessionAgent
+    private(set) var agent: SessionAgent {
+        didSet {
+            guard oldValue != agent else { return }
+            completion.hide()
+            // A shell takes no prompt, so no files: they leave the box rather than the session.
+            if agent == .shell, !attachments.isEmpty { text.removeAll { $0 == ChatCompletion.fileMark } }
+        }
+    }
     /// What each agent CLI offers, by CLI, once its catalog has been read.
     private(set) var catalogs: [String: AgentCatalog] = [:]
     /// The CLIs whose catalog is being read.
@@ -55,6 +80,7 @@ import Observation
     private(set) var referenceError: String?
     /// Bumped to put the keyboard in the field, when the page is opened to start something.
     private(set) var focusRequest = 0
+    @ObservationIgnored var focusTaken = 0
     /// Start is on screen. Only then is the branch list read: a project opened once and left
     /// does not reread it on every reconnect.
     private(set) var shown = false
@@ -92,7 +118,14 @@ import Observation
         return effort
     }
     var launchChoice: AgentLaunchChoice? { agent == .shell || model == nil ? nil : AgentLaunchChoice(model: model, effort: effort) }
-    private var typed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    /// The words typed, without the files among them.
+    private var typed: String {
+        text.replacingOccurrences(of: String(ChatCompletion.fileMark), with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    /// The agent's first prompt: what is typed, each file named where it sits.
+    private var message: String {
+        ChatFirstMessage.text(text, parts: attachments.map { .mention($0, path: ChatAttachmentReader.unescape($0.path)) })
+    }
     /// The page a link in what is typed names: the first that reads as a pull request, issue or
     /// ticket, wherever it stands among the words around it.
     /// Worked out once per edit: the text may be a long prompt, and this is read on every render.
@@ -103,7 +136,7 @@ import Observation
     private(set) var loneAddress = false
     /// Text that names a branch rather than a task: with Shell only, or one the repository has.
     /// Nothing typed names none: the session gets a fresh branch of its own.
-    private var namesBranch: Bool { !typed.isEmpty && page == nil && !urlish && (agent == .shell || branches.contains(typed)) }
+    private var namesBranch: Bool { !typed.isEmpty && attachments.isEmpty && page == nil && !urlish && (agent == .shell || branches.contains(typed)) }
     var showsPullRequestBranch: Bool { unresolvedPullRequest && page != nil }
     /// A link is typed: it names its own branch, so the chooser picks only what a new branch forks from.
     var linkTyped: Bool { urlish }
@@ -115,7 +148,7 @@ import Observation
     /// CLI's default with nothing to say the choice was dropped.
     private var awaitingChoice: Bool { choices[agent.rawValue]?.model != nil && loadingCatalogs.contains(agent.rawValue) }
     var canStart: Bool {
-        guard !retired, operations != nil, !busy, !awaitingChoice, !project.workspace.isEmpty, !(loneAddress && page == nil) else { return false }
+        guard !retired, operations != nil, !busy, staging == 0, !awaitingChoice, !project.workspace.isEmpty, !(loneAddress && page == nil) else { return false }
         // Nothing typed starts a session too, on a new branch named for none (`taskBranch`).
         return usesExistingBranch ? !workBranch.isEmpty && owners[workBranch] == nil : true
     }
@@ -281,6 +314,7 @@ import Observation
 
     func retire() {
         retired = true; operations = nil; onAction = { _ in }
+        completion.hide()
         cancel()
     }
 
@@ -405,10 +439,12 @@ import Observation
     func submit() async {
         guard canStart, !Task.isCancelled, let operations else { return }
         let generation = inputGeneration
+        completion.hide()
         creating = true; error = nil; inputError = nil
         defer { creating = false }
         var creation = SessionDraft(); creation.agent = agent; creation.base = base
         let launch = launchChoice
+        let message = message
         var prompt: String?
         var workedOnExisting = false
         if let page {
@@ -432,16 +468,16 @@ import Observation
             // The link only finds the session's branch and worktree; what is typed, link and all, is
             // the agent's first prompt as it stands, so a link alone has the agent read that page.
             // A shell takes no prompt.
-            if agent != .shell { prompt = typed }
+            if agent != .shell { prompt = message }
         } else if usesExistingBranch {
             // The chosen branch is the session's own. No base: the backend picks where the main
             // checkout is parked, should it hold the branch, and nothing forks.
             creation.branch = workBranch; creation.createBranch = false; creation.base = ""; workedOnExisting = true
             // A shell takes no prompt; what is typed still names the session.
-            if !typed.isEmpty {
+            if !message.isEmpty {
                 creation.title = ProjectSessionStart.title(for: typed)
-                creation.prompt = typed
-                if agent != .shell { prompt = typed }
+                creation.prompt = message
+                if agent != .shell { prompt = message }
             }
         } else if namesBranch {
             let branch = shellBranch
@@ -450,11 +486,11 @@ import Observation
         } else {
             creation.branch = taskBranch; creation.createBranch = true
             // Nothing typed: a fresh branch, no title and no first prompt, the agent waiting.
-            if !typed.isEmpty {
+            if !message.isEmpty {
                 creation.title = ProjectSessionStart.title(for: typed)
                 // The backend names the session from it, in the background (`session_names.rs`).
-                creation.prompt = typed
-                if agent != .shell { prompt = typed }
+                creation.prompt = message
+                if agent != .shell { prompt = message }
             }
         }
         guard !retired, !Task.isCancelled, inputGeneration == generation else { return }
@@ -480,6 +516,39 @@ import Observation
             await loadReferences()
         } catch {
             if !retired { self.error = error.localizedDescription }
+        }
+    }
+}
+
+extension ProjectComposerModel: ChatComposing {
+    var canEdit: Bool { !retired && !creating }
+    /// A shell takes no prompt to name a file in.
+    var canAttach: Bool { canEdit && agent != .shell }
+    var draft: String { text }
+    func requestFocus() { if !retired { focusRequest += 1 } }
+
+    func edit(_ text: String, files: [ChatAttachment], caret: Int?) {
+        guard !retired else { return }
+        if attachments != files { attachments = files }
+        if self.text != text { self.text = text }
+        if self.caret != caret { self.caret = caret }
+        completion.update(text, caret: caret, in: .init(agent: agent == .shell ? nil : agent.rawValue, folder: project.workspace))
+    }
+
+    func attach(_ files: [ChatAttachment]) {
+        guard canAttach, let placed = ChatCompletion.placing(files, in: text, files: attachments, caret: caret) else { return }
+        attachments = placed.files
+        text = placed.text
+        caret = placed.caret
+    }
+
+    func attach(when files: @escaping @MainActor () async -> [ChatAttachment]) {
+        guard canAttach else { return }
+        staging += 1
+        Task { @MainActor in
+            let ready = await files()
+            staging -= 1
+            attach(ready)
         }
     }
 }

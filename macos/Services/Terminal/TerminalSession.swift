@@ -64,6 +64,12 @@ final class TerminalSession: Identifiable {
     /// drive reconnect logic. A new error or style issue (a value change, not just an in-place
     /// re-set) un-dismisses it.
     private(set) var noticeDismissed = false
+    private(set) var inputNotice: String?
+
+    private func inputBusy() {
+        inputNotice = PtyError.inputBusy.localizedDescription
+        noticeDismissed = false
+    }
     @ObservationIgnored private var pipe: TerminalPipe!
     /// The NSView Ghostty draws into. The view owns the surface — grid, scrollback,
     /// parser — so the session keeps it alive across SwiftUI mounting it and taking it
@@ -142,7 +148,13 @@ final class TerminalSession: Identifiable {
         }
         styleError = issues.isEmpty ? nil : issues.joined(separator: " ")
         surface.isSurfaceVisible = wasVisible
-        pipe = TerminalPipe(onError: { [weak self] text in
+        inputNotice = nil
+        pipe = TerminalPipe(onBusy: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.surfaceGeneration == generation else { return }
+                self.inputBusy()
+            }
+        }, onError: { [weak self] text in
             Task { @MainActor in
                 guard let self, self.surfaceGeneration == generation else { return }
                 self.setError(text, prefer: true)
@@ -400,6 +412,7 @@ final class TerminalSession: Identifiable {
     /// `styleError` are left set. A later failure or a reconnect (a change to either value)
     /// shows the banner again.
     func dismissNotice() {
+        inputNotice = nil
         noticeDismissed = true
     }
 
@@ -453,6 +466,9 @@ final class TerminalSession: Identifiable {
             let _: Bool? = try await client.request(.init(op: "write", term: termID, data: line))
             try await Task.sleep(for: .milliseconds(60))
             let _: Bool? = try await client.request(.init(op: "write", term: termID, data: "\r"))
+        } catch PtyError.inputBusy {
+            inputBusy()
+            throw PtyError.inputBusy
         } catch {
             setError(String(localized: "Command delivery was interrupted. Earlier input may have been sent. Check the shell before reattaching."), prefer: true)
             throw error
@@ -508,6 +524,9 @@ final class TerminalSession: Identifiable {
         defer { commandWrites -= 1 }
         do {
             let _: Bool? = try await client.request(.init(op: "write", term: termID, data: data))
+        } catch PtyError.inputBusy {
+            inputBusy()
+            throw PtyError.inputBusy
         } catch {
             setError(String(localized: "Message delivery was interrupted. Earlier input may have been sent. Check the terminal before restarting."), prefer: true)
             throw error
@@ -520,6 +539,9 @@ final class TerminalSession: Identifiable {
         defer { commandWrites -= 1 }
         do {
             let _: Bool? = try await client.request(.init(op: "write", term: termID, data: "\u{03}"))
+        } catch PtyError.inputBusy {
+            inputBusy()
+            throw PtyError.inputBusy
         } catch {
             setError(String(localized: "Interrupt delivery was interrupted. Earlier input may have been sent. Check the shell before reattaching."), prefer: true)
             throw error

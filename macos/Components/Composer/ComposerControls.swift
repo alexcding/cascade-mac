@@ -1,78 +1,106 @@
 import AppKit
 import SwiftUI
 
-// Start's composer, in pieces: the tray of chips along the card's top, the card with its field, the
-// agent menu and the Start button under it, and the message line beneath. New Task's Start
-// (`ProjectComposerView`) and a pane's Chat tab (`PaneChatComposer`) are both built from them.
+// The composer, in pieces: one sheet of Liquid Glass with the text on it, and at its foot one row of
+// "+", what it starts with, the agent and its model, and the round arrow. New Task's Start
+// (`ProjectComposerView`, `NewTaskChatComposer`), a pane's Chat tab (`PaneChatComposer`) and every chat's
+// message box (`ChatPageComposerView`) are built from them.
 
-/// The chips' tray: a row of chips along the top of `card`, on a soft fill, as the card's own header.
-struct ComposerTray<Chips: View, Card: View>: View {
+/// The sheet: the `field`, anything the message needs besides `below` it, and the row of controls:
+/// `leading`, `chips`, then at its end `agent` and `start`. Too narrow for them all, as a pane may be, the
+/// chips take a row of their own.
+struct ComposerSheet<Field: View, Below: View, Leading: View, Chips: View, Agent: View, Start: View>: View {
+    @ViewBuilder let field: Field
+    @ViewBuilder let below: Below
+    @ViewBuilder let leading: Leading
     @ViewBuilder let chips: Chips
-    @ViewBuilder let card: Card
+    @ViewBuilder let agent: Agent
+    @ViewBuilder let start: Start
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 2) { chips }
-                .padding(.horizontal, 8).padding(.vertical, 5)
-            card
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                field.frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
+                below
+            }
+            .padding(.horizontal, 8)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 4) { leading; chips; Spacer(minLength: 8); agent; start }
+                VStack(spacing: 6) {
+                    HStack(spacing: 4) { chips; Spacer(minLength: 0) }
+                    HStack(spacing: 4) { leading; Spacer(minLength: 0); agent; start }
+                }
+            }
         }
-        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Theme.surfaceHover))
+        .padding(.top, 15).padding([.horizontal, .bottom], ComposerMetrics.inset)
+        // Behind the content, not around it, so the text and marks on it keep their own colours. The system's
+        // glass with nothing over it: a wash hides its rim and what shows through, and it reads as a blur.
+        // How frosted it is, is the person's own (System Settings, Appearance, Liquid Glass).
+        .background { Color.clear.glassEffect(.regular, in: ComposerMetrics.shape) }
     }
 }
 
-/// The field's card: the field over a row of controls, raised off the tray.
-struct ComposerCard<Content: View>: View {
-    @ViewBuilder let content: Content
+enum ComposerMetrics {
+    static let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+    /// The sheet's rim around the row.
+    static let inset: CGFloat = 10
+    /// "+" and the arrow.
+    static let control: CGFloat = 32
+    /// The row's other controls: their height and side padding.
+    static let rowControl: CGFloat = 28
+    static let rowPadding: CGFloat = 10
+    static let font: CGFloat = 15
+    /// The margin of a page a sheet stands on, and the message line under the sheet with the gap over it.
+    static let page: CGFloat = 28
+    static let messageGap: CGFloat = 6
+    static let messageLine: CGFloat = 16
+    /// From New Task's sheet to the foot of its page: a chat's box, with no message line, stands as high.
+    static let foot = page + messageGap + messageLine
+}
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) { content }
-            .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 12)
-            .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color(nsColor: .controlBackgroundColor)))
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Theme.border))
-            .shadow(color: .black.opacity(0.06), radius: 12, y: 3)
+extension View {
+    /// The ring round a message box while files are over it.
+    func composerDropRing(_ shown: Bool) -> some View {
+        overlay(ComposerMetrics.shape.strokeBorder(Theme.accent, lineWidth: 2).opacity(shown ? 1 : 0).allowsHitTesting(false))
     }
 }
 
-/// The message line under the tray. It is always there, so the page never moves as one comes and goes.
+/// The message line under the sheet. It is always there, so the page never moves as one comes and goes.
 struct ComposerMessageLine<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
         ZStack(alignment: .leading) { content }
             .font(.system(size: 12)).lineLimit(2)
-            .frame(maxWidth: .infinity, minHeight: 16, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: ComposerMetrics.messageLine, alignment: .leading)
             .padding(.horizontal, 10)
     }
 }
 
-/// The composer's field. Return alone submits; with any modifier held — Shift, Option, Control or
-/// Command — it is a new line: the field editor's own, at the cursor.
-struct ComposerTextField: View {
-    let placeholder: String
-    @Binding var text: String
-    var focused: FocusState<Bool>.Binding
-    var disabled = false
-    let identifier: String
-    let submit: () -> Void
-
-    var body: some View {
-        TextField(placeholder, text: $text, axis: .vertical)
-            .textFieldStyle(.plain).font(.system(size: 15)).lineLimit(2...10)
-            .frame(minHeight: 44, alignment: .topLeading)
-            .focused(focused).disabled(disabled)
-            .onSubmit(submit)
-            .onKeyPress(.return, phases: .down) { press in
-                guard !press.modifiers.subtracting([.capsLock, .numericPad]).isEmpty else { return .ignored }
-                NSApp.sendAction(#selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)), to: nil, from: nil)
-                return .handled
-            }
-            .accessibilityIdentifier(identifier)
+extension View {
+    /// The one size of the row's controls.
+    func composerRowControl() -> some View {
+        padding(.horizontal, ComposerMetrics.rowPadding).frame(height: ComposerMetrics.rowControl)
     }
 }
 
-/// Start: the round arrow at the card's corner.
+/// The sheet's "+", at its leading corner.
+struct ComposerPlus: View {
+    var active = false
+
+    var body: some View {
+        Image(systemName: "plus").font(.system(size: 14, weight: .medium)).foregroundStyle(Theme.textSecondary)
+            .frame(width: ComposerMetrics.control, height: ComposerMetrics.control)
+            .background(Circle().fill(Theme.composerFill)).background(Circle().fill(active ? Theme.composerFill : .clear)).contentShape(Circle())
+    }
+}
+
+/// Start: the round arrow at the sheet's corner.
 struct ComposerStartButton: View {
     let enabled: Bool
+    /// Something is on its way, a list or the start itself: a spinner in the arrow's place.
+    var busy = false
+    var symbol = "arrow.up"
     /// Its tooltip and accessibility label.
     let label: String
     let identifier: String
@@ -81,10 +109,12 @@ struct ComposerStartButton: View {
     var body: some View {
         Button(action: action) {
             // Start's own colour is the text's, not the accent: black on a light page, white on a dark one.
-            Image(systemName: "arrow.up").font(.system(size: 14, weight: .semibold))
+            Image(systemName: symbol).font(.system(size: symbol == "arrow.up" ? 15 : 12, weight: .semibold))
                 .foregroundStyle(Theme.onProminent)
-                .frame(width: 32, height: 32)
+                .frame(width: ComposerMetrics.control, height: ComposerMetrics.control)
                 .background(Circle().fill(enabled ? Theme.prominent : Color(nsColor: .tertiaryLabelColor)))
+                .opacity(busy ? 0 : 1)
+                .overlay { if busy { ProgressView().controlSize(.small) } }
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -95,7 +125,7 @@ struct ComposerStartButton: View {
     }
 }
 
-/// The card's agent menu: the agent's mark, its model and effort, opening `chooser` under it.
+/// The row's agent menu: the agent's mark, its model and effort, opening `chooser` under it.
 struct ComposerAgentButton<Chooser: View>: View {
     let agent: SessionAgent
     let title: String
@@ -105,13 +135,15 @@ struct ComposerAgentButton<Chooser: View>: View {
     /// Read in place of the title while the panel is open, as the page's trigger reads "Select
     /// effort" while its picker is: the label does not change width under the panel.
     var openLabel: String? = nil
+    /// Who else opens the panel, when something besides the button does.
+    var opened: Binding<Bool>? = nil
     /// The panel that hangs under the button; it is handed what closes it.
     @ViewBuilder let chooser: (_ close: @escaping () -> Void) -> Chooser
     @State private var open = false
     @State private var hovering = false
 
     var body: some View {
-        let open = $open
+        let open = opened ?? $open
         Button { open.wrappedValue.toggle() } label: {
             HStack(spacing: 6) {
                 StartAgentMark(agent: agent)
@@ -123,9 +155,9 @@ struct ComposerAgentButton<Chooser: View>: View {
                 }
                 Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary)
             }
-            .font(.system(size: 14))
-            .padding(.horizontal, 10).padding(.vertical, 6)
-            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(open.wrappedValue || hovering ? Theme.surfaceHover : .clear))
+            .font(.system(size: 13))
+            .composerRowControl()
+            .background(Capsule().fill(open.wrappedValue || hovering ? Theme.composerFill : .clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain).fixedSize()
@@ -136,7 +168,7 @@ struct ComposerAgentButton<Chooser: View>: View {
     }
 }
 
-/// One of the quiet controls over Start's field: a symbol and a name, on a soft fill under the
+/// One of the quiet controls under Start's field: a symbol and a name, on a soft fill under the
 /// pointer or while what it opens is open.
 struct ComposerChip: View {
     let symbol: String
@@ -144,22 +176,64 @@ struct ComposerChip: View {
     var chevron = false
     var active = false
     var interactive = true
+    /// A choice to keep an eye on, as full access is; the row's own quiet ink otherwise.
+    var tint: Color? = nil
     @State private var hovering = false
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: symbol).font(.system(size: 13))
+            Image(systemName: symbol).font(.system(size: 12)).foregroundStyle(tint ?? Theme.textSecondary)
             // Capped, not framed: a `.frame(maxWidth:)` takes the whole 220 whenever it is offered it.
             WidthCap(limit: 220) { Text(title).lineLimit(1).truncationMode(.middle) }
             if chevron { Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary) }
         }
-        .font(.system(size: 14))
-        .foregroundStyle(Color.primary.opacity(0.85))
-        .padding(.horizontal, 12).padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .fill(interactive && (active || hovering) ? Theme.border : .clear))
+        .font(.system(size: 13))
+        .foregroundStyle(tint ?? Color.primary.opacity(0.8))
+        .composerRowControl()
+        .background(Capsule()
+            .fill(interactive && (active || hovering) ? Theme.composerFill : .clear))
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
+    }
+}
+
+/// A choice in the row that is on or off: a chip with a small round-cornered check, filled as the arrow is.
+struct ComposerCheckStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View { Check(configuration: configuration) }
+
+    private struct Check: View {
+        let configuration: Configuration
+        @Environment(\.isEnabled) private var enabled
+        @State private var hovering = false
+
+        var body: some View {
+            let box = RoundedRectangle(cornerRadius: 4, style: .continuous)
+            Button { configuration.isOn.toggle() } label: {
+                HStack(spacing: 6) {
+                    box.fill(configuration.isOn ? Theme.prominent : .clear)
+                        .overlay { if !configuration.isOn { box.strokeBorder(Theme.textTertiary) } }
+                        .overlay {
+                            if configuration.isOn {
+                                Image(systemName: "checkmark").font(.system(size: 8, weight: .bold)).foregroundStyle(Theme.onProminent)
+                            }
+                        }
+                        .frame(width: 14, height: 14)
+                    configuration.label.lineLimit(1)
+                }
+                .font(.system(size: 13))
+                .foregroundStyle(Color.primary.opacity(0.8))
+                .composerRowControl()
+                .background(Capsule().fill(enabled && hovering ? Theme.composerFill : .clear))
+                .contentShape(Rectangle())
+                .opacity(enabled ? 1 : 0.5)
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering = $0 }
+            // Told as the checkbox it is.
+            .accessibilityRepresentation {
+                Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.checkbox)
+            }
+        }
     }
 }
 

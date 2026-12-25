@@ -276,7 +276,8 @@ extension AppViewModel: VoiceHosting {
         }
         let kind = String(describing: type(of: responder))
         if kind.localizedCaseInsensitiveContains("terminal") || kind.localizedCaseInsensitiveContains("ghostty") { return "the terminal" }
-        if responder is WKWebView { return "a web page (the chat's composer, the diff or a site): type into \"\" goes there" }
+        if responder is WKWebView { return "a web page (a chat's conversation, the diff or a site): type into \"\" goes there" }
+        if responder is ComposerTextView { return "a message box" }
         if responder is NSTextView { return "a text area" }
         return "a \(kind)"
     }

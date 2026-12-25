@@ -4,13 +4,13 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 
-import { context, fixture, loadPage, providers, typeInComposer, unload, waitFor } from "./harness.mjs";
+import { composer, context, fixture, loadPage, pressSend, providers, typeInComposer, unload, waitFor } from "./harness.mjs";
 
 let page;
 const thread = structuredClone(fixture.done.thread);
 thread.modelSelection = { provider: "claudeAgent", model: "opus" };
 const snapshot = { snapshotSequence: 500, thread };
-const status = () => document.querySelector("[data-chat-composer-status-row]")?.textContent ?? "";
+const status = () => composer()?.model?.label ?? "";
 
 before(async () => {
   page = await loadPage();
@@ -20,7 +20,7 @@ before(async () => {
   page.push("context", context);
   page.push("providers", providers);
   page.push("thread", { kind: "snapshot", snapshot });
-  await waitFor(() => document.querySelector("[data-chat-composer-form] [contenteditable]"), "the composer");
+  await waitFor(composer, "the composer");
   await waitFor(() => page.held.length > 0, "the model list's request");
 });
 after(async () => {
@@ -38,11 +38,7 @@ test("a stored alias is named and sent as the model the CLI lists under it", asy
   }
   await waitFor(() => /Opus 5\.5/.test(status()), "the model the CLI runs for opus", 4_000);
   await typeInComposer("hello");
-  const send = await waitFor(() => {
-    const button = document.querySelector('button[aria-label="Send message"]');
-    return button && !button.disabled ? button : null;
-  }, "the send button");
-  send.click();
+  await pressSend();
   const turn = await waitFor(
     () => page.requests.find((m) => m.method === "orchestration.dispatchCommand" && m.params?.command?.type === "thread.turn.start"),
     "the turn",

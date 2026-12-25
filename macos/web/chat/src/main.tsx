@@ -97,7 +97,7 @@ function Page() {
       <Appearance context={context} />
       {/* As Synara's root: a draft's and a queued follow-up's images are kept in IndexedDB, and come
           back from it on a new page. */}
-      {context.readOnly ? null : <ComposerImageBlobCoordinator />}
+      {context.readOnly && !context.terminal ? null : <ComposerImageBlobCoordinator />}
       <ChatController key={context.threadId} context={context} />
     </>
   );

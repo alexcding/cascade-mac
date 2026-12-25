@@ -124,6 +124,13 @@ protocol AgentDriver: Sendable {
     func switchInputs(to model: AgentCatalog.Model, effort: String?, in catalog: AgentCatalog) throws -> [AgentInput]
     var compactCommand: String { get }
     var clearCommand: String { get }
+    /// A slash command that opens a conversation's first message is run, not read as words.
+    var runsCommandAsFirstPrompt: Bool { get }
+    /// Reads the list a command opened in the terminal, for the chat to show (`AgentMenu`); nil for a
+    /// CLI whose lists the app does not know.
+    var menuReader: (@Sendable ([String]) -> AgentMenu?)? { get }
+    /// The CLI's own prompt, if the terminal shows it: what is typed there is a message, not an answer.
+    func promptLine(_ rows: [String]) -> AgentPromptLine?
 }
 
 enum AgentDrivers {
@@ -154,6 +161,8 @@ enum AgentDrivers {
 }
 
 extension AgentDriver {
+    var menuReader: (@Sendable ([String]) -> AgentMenu?)? { nil }
+    func promptLine(_ rows: [String]) -> AgentPromptLine? { nil }
     var tint: Color { Color(nsColor: sidebarTint) }
     var sidebarTint: NSColor {
         NSColor(srgbRed: CGFloat(brandColor >> 16 & 0xff) / 255, green: CGFloat(brandColor >> 8 & 0xff) / 255,
@@ -181,6 +190,9 @@ struct ClaudeDriver: AgentDriver {
     var hooksChangedNotice: String { String(localized: "Claude Code may ask you to review the change: allow it in /hooks.") }
     let compactCommand = "/compact"
     let clearCommand = "/clear"
+    let runsCommandAsFirstPrompt = true
+
+    func promptLine(_ rows: [String]) -> AgentPromptLine? { ClaudePrompt.line(rows) }
 
     func launchCommand(sessionID: String?, fresh: Bool, selection: AgentCatalog.Model?, effort: String?,
                        statusLine: AgentStatusLine?) -> String {
@@ -233,6 +245,16 @@ struct ClaudeDriver: AgentDriver {
     }
 }
 
+/// Claude Code writes at a `❯` between two rules across the terminal; what it asks has no such place.
+enum ClaudePrompt {
+    static func line(_ rows: [String]) -> AgentPromptLine? {
+        func rule(_ row: String) -> Bool { row.trimmingCharacters(in: .whitespaces).hasPrefix("──────────") }
+        guard let at = rows.lastIndex(where: { $0.hasPrefix("❯") }), at > 0, rule(rows[at - 1]),
+              rows[(at + 1)...].contains(where: rule) else { return nil }
+        return rows.contains { $0.contains("esc to interrupt") } ? .working : .idle
+    }
+}
+
 struct CodexDriver: AgentDriver {
     let cli = "codex"
     let name = "Codex"
@@ -260,6 +282,10 @@ struct CodexDriver: AgentDriver {
     var hooksChangedNotice: String { String(localized: "Codex may ask you to review the change before it uses them.") }
     let compactCommand = "/compact"
     let clearCommand = "/clear"
+    /// Codex sends it to the model as it is written.
+    let runsCommandAsFirstPrompt = false
+    let menuReader: (@Sendable ([String]) -> AgentMenu?)? = CodexMenu.read
+    func promptLine(_ rows: [String]) -> AgentPromptLine? { CodexMenu.promptLine(rows) }
 
     func launchCommand(sessionID: String?, fresh: Bool, selection: AgentCatalog.Model?, effort: String?,
                        statusLine: AgentStatusLine?) -> String {

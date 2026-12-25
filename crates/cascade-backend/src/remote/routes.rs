@@ -152,8 +152,8 @@ pub async fn set_session_status(State(state): State<AppState>, headers: HeaderMa
     local_only(&headers)?;
     let changed = {
         let mut statuses = state.remote.statuses.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let changed = *statuses != body.sessions;
-        *statuses = body.sessions;
+        let changed = *statuses != body;
+        *statuses = body;
         changed
     };
     if changed {
@@ -162,9 +162,16 @@ pub async fn set_session_status(State(state): State<AppState>, headers: HeaderMa
     Ok(Json(json!({})))
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize, PartialEq)]
 pub struct StatusBody {
-    sessions: serde_json::Map<String, Value>,
+    pub(super) sessions: serde_json::Map<String, Value>,
+    pub(super) sidebar: Option<Vec<SidebarGroup>>,
+}
+
+#[derive(Deserialize, serde::Serialize, PartialEq)]
+pub(super) struct SidebarGroup {
+    folder: Option<String>,
+    items: Vec<String>,
 }
 
 /// The chat page's calls for a remote session, which the peer answers or refuses by its own

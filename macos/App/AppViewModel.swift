@@ -42,7 +42,8 @@ public final class AppViewModel {
     /// The sessions' agent states the sidebar last drew, and the ones last told to the backend for
     /// paired Macs (`reportSessionStates`); nil once the backend changed, so they are told again.
     @ObservationIgnored var sidebarStates: [String: RemoteSessionStatus] = [:]
-    @ObservationIgnored var reportedStates: [String: RemoteSessionStatus]?
+    @ObservationIgnored private(set) var sidebarLayout: [RemoteSessionReport.Group] = []
+    @ObservationIgnored var reportedStates: RemoteSessionReport?
     @ObservationIgnored var reportingStates: Task<Void, Never>?
     /// This Mac on Bonjour while other Macs may connect, and what it advertises (`advertiseHost`).
     @ObservationIgnored var hostAdvertiser: (key: String, advertiser: RemoteAdvertiser)?
@@ -315,6 +316,7 @@ public final class AppViewModel {
         let sessionOrder = order.flatMap(\.descendants).compactMap(\.sessionID)
         if sidebarSessions != sessionOrder { sidebarSessions = sessionOrder }
         unfoldedEntries = order
+        sidebarLayout = order.compactMap(\.remoteGroup)
         revealSelection()
         reportSessionStates()
     }
@@ -485,11 +487,6 @@ public final class AppViewModel {
         guard let api else { return [] }
         let listed: Listed? = try? await api.get(APIClient.query(Routes.AGENT_COMMANDS, ["cli": cli, "worktree": worktree]))
         return listed?.commands ?? []
-    }
-
-    func worktreeFiles(_ worktree: String, matching query: String) async -> [String] {
-        guard let api else { return [] }
-        return (try? await APIFileSearchService(api: api).files(in: worktree, matching: query)) ?? []
     }
 
     /// The watcher takes the terminal's prompts over from whichever had them, which shows none now.
@@ -1148,6 +1145,7 @@ public final class AppViewModel {
         if model.composer.catalogSource == nil {
             model.composer.catalogSource = { [weak self] cli in await self?.agentCatalog(cli: cli) }
         }
+        model.composer.completion.source = .init(backendFactory.chat(api: api))
         return model
     }
 
@@ -1540,6 +1538,8 @@ public final class AppViewModel {
     private func noteAgent(_ terminal: TerminalSession, cli: String, started: Bool) async throws {
         terminal.launchedAgent = AgentDrivers.of(cli)?.cli
         terminal.launchedAgentForeground = nil
+        reportSessionStates()
+        defer { reportSessionStates() }
         // A shell that starts the agent itself runs its startup files first, and what they run
         // holds the foreground briefly; there the agent is the program that keeps it.
         var held = 0

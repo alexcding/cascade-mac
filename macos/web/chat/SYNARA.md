@@ -2,8 +2,8 @@
 
 The agent chat (`macos/Resources/ChatPage`, served on `cascade-chat://` with no network) is
 [Synara](https://github.com/Emanuele-web04/synara)'s own web client (MIT): its transcript,
-composer, approval and question cards, context meter, model and effort pickers and slash/mention
-menu, run unchanged behind Cascade's native bridge. The backend (`crates/cascade-chat`) speaks
+approval and question cards, message queue and the logic of its composer, run behind Cascade's native
+bridge. The message box itself is drawn by the app, as New Task's is (see "The message box"). The backend (`crates/cascade-chat`) speaks
 Synara's data: `OrchestrationThread`, `OrchestrationEvent`, `ClientOrchestrationCommand`. This
 page reaches it only through the app.
 
@@ -21,7 +21,8 @@ page reaches it only through the app.
 | `src/bridge.ts` | The native bridge (protocol below). |
 | `src/device/main.tsx` | Entry of the device page: Synara's `DevicePanel` alone in the pane's Simulator tab (see "The device page"). |
 | `src/main.tsx` | Entry: React Query, toasts, theme and type scale, the controller. |
-| `src/ChatController.tsx` | A slim ChatView: Synara's hooks and components for one thread, with its single-row composer and the status row under it. |
+| `src/ChatController.tsx` | A slim ChatView: Synara's hooks and components for one thread, with everything of its composer but the box: drafts, sending, the queue, the `/` and `@` menus' rows. |
+| `src/nativeComposer.tsx` | The message box's other half: tells the app what to draw and carries out what is done there (see "The message box"). |
 | `src/TurnDiffPanel.tsx` | A slim DiffPanel: the turn and whole-thread checkpoint diffs, drawn over the chat, in DiffPanel's per-thread layout. |
 | `src/claudeAliases.ts` | Points Synara's bare Claude aliases (`opus`) at the models the person's CLI lists under them, so a chat stored with one is named and sent as what that account runs. |
 | `src/threadStream.ts` | Folds pushed snapshots and events into Synara's store. |
@@ -31,10 +32,10 @@ page reaches it only through the app.
 | `src/draftReload.ts` | Reads the drafts again for each chat the page is shown: writes what is pending first, and revokes the object URLs of the images the read replaces. |
 | `src/storageMerge.ts` | Merges a page's whole-state write onto what another page stored since. |
 | `src/editorDropPaths.ts` | Reads the paths a folder dragged from an editor's file tree carries (`codefiles`, file:// `text/uri-list`), as Synara's `composerDropPaths.ts` does under its desktop shell only. |
-| `src/styles.css` | Synara's `index.css` through Tailwind v4, then Cascade's overrides (system fonts, a transparent ground, the composer's 24px side gutters). |
+| `src/styles.css` | Synara's `index.css` through Tailwind v4, then Cascade's overrides (system fonts, a transparent ground, the strip kept clear for the message box). |
 | `src/pullRequests/` | Entry of the Pull Requests page: Synara's code review page (see "The Pull Requests page"). |
 | `build.mjs` | esbuild + Tailwind into `macos/Resources/ChatPage`: the three entries (`ChatPage.*`, `DevicePage.*`, `PullRequestsPage.*`) in one build, sharing chunks. |
-| `test/` | DOM smoke test, the composer's layout (`layout`, laid out in headless Chrome when it is installed), subagent run cards and the composer's running-agents capsule (`subagents`), the queue's survival across pages (`queue-restore`, which loads fresh pages through `remount.mjs`), the storage merge, file attachment by path (`attach-paths`), inline visuals (`visuals`: a `visual.shown` activity drawn with Synara's components where its reply's fence places it, and its follow-up choice sent), what came by hand from Synara 0cf5ea460 (`ported`: the interface English with another language stored, a new `/goal` sent as a visible goal start, Stop on an idle thread blocked by a provider failure, a folder dragged from an editor's tree mentioned by path, an assistant's inline image drawn from its kept attachment), a stored alias sent as the CLI's own model (`model-alias`), what came by hand from Synara 1.7.5 (`ported-1.7.5`: Resume in an empty composer on an interrupted turn, by click and by Enter, and a background task's row with no Stop), what came by hand from Synara 2.6.0 (`ported-2.6.0`: a question put away and brought back, a message that could not be sent put back whole, a follow-up queued before its turn has begun, a follow-up whose image cannot be saved, a chat left before its turn began, a message whose answer was lost), and the fixture harness (`harness.mjs`, with `indexeddb.mjs` for happy-dom, which has no IndexedDB) (`npm test`, `npm run dev:fixture`). |
+| `test/` | DOM smoke test, the page's layout (`layout`, laid out in headless Chrome when it is installed), subagent run cards and the composer's running-agents capsule (`subagents`), the queue's survival across pages (`queue-restore`, which loads fresh pages through `remount.mjs`), the storage merge, file attachment by path (`attach-paths`), inline visuals (`visuals`: a `visual.shown` activity drawn with Synara's components where its reply's fence places it, and its follow-up choice sent), what came by hand from Synara 0cf5ea460 (`ported`: the interface English with another language stored, a new `/goal` sent as a visible goal start, Stop on an idle thread blocked by a provider failure, a folder dragged from an editor's tree mentioned by path, an assistant's inline image drawn from its kept attachment), a stored alias sent as the CLI's own model (`model-alias`), what came by hand from Synara 1.7.5 (`ported-1.7.5`: Resume in an empty composer on an interrupted turn, by click and by Enter, and a background task's row with no Stop), what came by hand from Synara 2.6.0 (`ported-2.6.0`: a question put away and brought back, a message that could not be sent put back whole, a follow-up queued before its turn has begun, a follow-up whose image cannot be saved, a chat left before its turn began, a message whose answer was lost), and the fixture harness (`harness.mjs`, with `indexeddb.mjs` for happy-dom, which has no IndexedDB) (`npm test`, `npm run dev:fixture`). |
 
 ## Commands
 
@@ -183,7 +184,9 @@ window.nativeChat.flush()   // the page is about to close: Synara's stores write
 | `context` | `ChatContext` (below). Push before anything else and again whenever it changes; a new `threadId` replaces the conversation. `null` takes the chat off the page, which shows nothing until the next context: the app keeps a page across the chats it shows. |
 | `providers` | `ServerProviderStatus[]`, Synara's (`contracts/server.ts`), as its `server.getConfig` carries them: `{ provider, instanceId?, driver?, displayName?, enabled?, status: "ready"\|"warning"\|"error", available, authStatus: "authenticated"\|"unauthenticated"\|"unknown", checkedAt, message?, … }`. The page answers `server.getConfig` from it. |
 | `thread` | `OrchestrationThreadStreamItem`: `{ kind: "snapshot", snapshot: { snapshotSequence, thread: OrchestrationThread } }` or `{ kind: "event", event: OrchestrationEvent }`. |
-| `files` | `{ paths: string[], images: [{ name, mimeType, dataBase64 }] }`, for the composer: each path (absolute, of a file or folder) becomes an `@path` mention, never uploaded; each image goes into Synara's image intake as a pasted one does (prepared, held to `PROVIDER_SEND_TURN_MAX_ATTACHMENTS`, uploaded with the message). Refused whole, with a toast, while a plan question waits. Sent for the app's open panel ("+" → Files and folders: paths only, its images go back through the file input) and for a drop or paste of Finder files, which the app takes whole so WebKit never delivers it: WebKit would give those `File`s no path. The app sorts each file once, on disk with links resolved (`ChatPagePick`): a regular file of an image type the agents take (PNG, JPEG, GIF, WebP) and at most 32 MB is read and sent as an image; anything else, a folder named like an image included, goes by path (`src/nativeFiles.ts`). A drop or paste with no Finder files (an image dragged from a web page, a screenshot on the clipboard) reaches the page as it is: any `image/*` file is uploaded as Synara does, a file with no path is refused. |
+| `files` | `{ paths: string[], images: [{ name, mimeType, dataBase64 }] }`, for the message: each path (absolute, of a file or folder) becomes an `@path` mention, never uploaded; each image goes into Synara's image intake as a pasted one does (prepared, held to `PROVIDER_SEND_TURN_MAX_ATTACHMENTS`, uploaded with the message). Refused whole, with a toast, while a plan question waits. Sent for what the message box takes ("+", a drop or a paste there, pictures copied from another app included, as PNG) and for a drop or paste of Finder files on the page, which the app takes whole so WebKit never delivers it: WebKit would give those `File`s no path. The app sorts each file once, on disk with links resolved (`ChatPagePick`): a regular file of an image type the agents take (PNG, JPEG, GIF, WebP) and at most 32 MB is read and sent as an image; anything else, a folder named like an image included, goes by path (`src/nativeFiles.ts`). A drop or paste with no Finder files (an image dragged from a web page, a screenshot on the clipboard) reaches the page as it is: any `image/*` file is uploaded as Synara does, a file with no path is refused. |
+| `terminal` | `TerminalComposerState` (`src/terminalComposer.tsx`), whole each time: what became of the messages sent from a terminal session's transcript. See "A terminal session's composer". |
+| `composer` | `{ threadId, type, … }`: something done in the message box. See "The message box". |
 
 ```ts
 interface ChatContext {
@@ -193,7 +196,8 @@ interface ChatContext {
   projectName: string;
   appearance: "light" | "dark";
   locale: string;          // BCP 47
-  readOnly: boolean;       // hides the composer (terminal-session transcripts)
+  readOnly: boolean;       // nothing to edit, undo or fork from, and no message box but `terminal`'s
+  terminal?: { takesFiles: boolean; placeholder?: string };
   chatFontSizePx?: number; // Synara's chat font size (11–18, default 13)
   homeDir?: string;
 }
@@ -209,6 +213,64 @@ reads come back no newer, or time out). A snapshot older than what is applied is
 snapshot arrives within 0.5 s of the context, the page asks for one. A context with another
 `threadId` switches the stream as it lands: the snapshot pushed right behind it applies, and
 anything applied, held or being read for the old thread is dropped.
+
+## The message box
+
+Every chat's message box is the app's (`Scenes/Chat/ChatPageComposerView.swift`), built of New Task's
+pieces. The page keeps all of Synara's composer that is not drawing: `ChatController.tsx` runs its
+hooks, and `src/nativeComposer.tsx` turns what they say into what the app draws. No part of Synara's
+box is drawn, so a change of its looks upstream reaches nothing here; a change of its logic does.
+
+- **Told to the app** as `composer { threadId, state }`, only the parts that changed: the text, the
+  round button and what it does (send, stop, resume, next question), the modes, the attachments, the
+  open `/` or `@` menu, the permission modes, the models with the current one's effort, speed, thinking
+  and context, and how full the conversation is. `state: null` takes the box away. Beside it,
+  `composerThumbnail` (an attached image, small), `composerFocus`, `composerModelPanel` (`/model`, "Change
+  model") and `composerKey`: a key the page was given and had no use for, which the text field then does.
+  The words are Synara's, English.
+- **Told to the page** on the `composer` channel, by `type`: `edit`, `key`, `send`, `stop`, `pick`,
+  `permission`, `model`, `remove` and the rest (`src/nativeComposer.tsx` has them all). A key goes
+  only where the page may have a meaning for it: Return, and the arrows and Tab while a menu is open or the
+  caret is on the text's first or last line.
+- **The text is the app's while it is written.** Each `edit` carries a number, and the page's text the
+  number of the edit it answers: only an answer to the latest is taken, so a slow page never undoes
+  a keystroke. What the page writes itself (a picked command, a restored draft, the box emptied by a
+  send) comes the same way.
+- A mention reads as `@path` in the text, not as a chip. Effort is picked in the app's model panel, as
+  New Task's is. The context popover's lines are Synara's ContextWindowMeter's, Claude's prompt cache
+  included; its Compact button is not there (Compact is in the Product menu).
+- The box is Liquid Glass over the page's foot, and the page runs the whole height behind it. The app tells
+  the page how much the box covers on the `composerHeight` channel (`ChatPageModel.setComposerHeight`), and
+  `NativeComposerRoom` keeps that room in the slot Synara's own box had, so Synara's own inset keeps the last
+  message clear of it; `styles.css` moves Synara's fade from the box's top edge to the page's foot, so there is
+  something behind the glass. The box stands as high as New Task's (`ComposerMetrics.foot`); from
+  the box's top edge down the conversation blurs, more the lower it is (`NativeComposerBlur`, stacked backdrop
+  blurs), and is faint (its own mask in `styles.css`), so it does not vie with the text on the glass. The queue, approvals and questions are the page's, above the box.
+
+## A terminal session's composer
+
+A terminal session's transcript is `readOnly` with a `terminal` in its context. Its message box is
+every chat's, but a message goes to the app to be typed into the terminal's CLI
+(`TranscriptChatModel.composerRequest`), so what only an engine's thread has is left out or
+replaced (`src/terminalComposer.tsx`):
+
+- `thread.turn.start` carries the text as written (no effort prefix, no pasted-text chips) and the
+  attachments `attachments.save` answered with; the app reads nothing else of it. There is no
+  queue: a message is typed as it is sent, mid-turn too, and the CLI queues it its own way. The app says on
+  `terminal` what is `pending`, drawn as sent until the transcript has it or the CLI is back at its prompt.
+- A command that opens a list in the terminal (Codex's `/review`) has it drawn by the app in the
+  message box's place (`Scenes/Workspace/AgentMenuPanel.swift`), read from the terminal's rows and picked
+  from with its keys (`AgentMenuModel`); the page has no part in it.
+- A message that was not sent (Stop, a question up in the terminal, which its Enter would answer, or no agent there to read it) comes back as `returned`; the page puts it ahead of the draft, with its
+  images, and answers `terminal.returnedTaken { id }`.
+- `/` lists every command `provider.listCommands` gives, `/review` and the others Synara keeps for
+  itself included, only where it opens the message; `@` lists the worktree's files. A choice only
+  writes text.
+- "+" opens the file panel at once. The permission mode is not shown, as the app does not know the
+  CLI's; Fork Session has its place. That, the model and its panel, and the ring are the app's alone
+  (`ChatPageComposerView.Terminal`): the page is told nothing of them.
+- Stop sends `thread.turn.interrupt`, Escape in the terminal. `terminal.dismissError` closes an
+  error the app pushed.
 
 ## RPC methods the app serves
 
@@ -432,10 +494,7 @@ by `latestTurn.pendingMessageId`, which the engine never sends; it binds the mes
 `/design` command, and what belongs to services the app does not have: Mates, hubs, canvases,
 artifacts, voice, automations and prewarming a session.
 
-The composer is ChatView's for a started thread: a single pill row (+ / text / send) while the
-draft is one plain line (`useComposerSingleRow`; a pending question keeps the row and measures its
-typed answer), the block otherwise, in Synara's grey tray (`data-composer-tray`), which also
-holds the status row under the input: permissions, model, effort and the context ring. Above it, the capsule row
+The composer's logic is ChatView's for a started thread; the box is the app's ("The message box"). Above it, the capsule row
 (`ComposerCapsuleRow`) and Synara's queue, which a Stop pauses (`holdQueuedComposerTurnsForStop`)
 until Resume or a message sent by hand. A failed turn offers Synara's "Continue" and "Change
 model", and an interrupted one (the person pressed Stop) turns an empty composer's Send into
@@ -506,9 +565,9 @@ stops that subagent only; "Run in background" is not offered. A subagent's threa
 (`readOnly` in the context) under Synara's `SubagentThreadIntro`, which names the parent and leads
 back to it: it follows its parent's agent, and messaging a running subagent is not ported.
 
-On a read-only page (a terminal session's transcript) there is no composer, so no queue, and the
-transcript offers no edit, revert, undo or fork; the approval and question panels, the turn diff
-and find still work.
+A read-only page's transcript offers no edit, revert, undo or fork, and the approval and question
+panels, the turn diff and find still work. A subagent's thread has no composer, so no queue; a
+terminal session's transcript has one ("A terminal session's composer").
 
 A user's image attachments load from the page's own scheme: Synara resolves `/attachments/<id>`
 against `location.origin`, which WebKit reports as `cascade-chat://page` for the page (checked

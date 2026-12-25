@@ -163,6 +163,7 @@ pub struct ProviderInfo {
 enum Request {
     Dispatch { command: ClientThreadCommand, reply: oneshot::Sender<Result<DispatchResult, ChatError>> },
     Thread { thread_id: ThreadId, reply: oneshot::Sender<Result<Option<OrchestrationThread>>> },
+    ThreadSequence { thread_id: ThreadId, reply: oneshot::Sender<Result<u64>> },
     ThreadDetail { thread_id: ThreadId, reply: oneshot::Sender<Result<Option<(OrchestrationThread, u64)>>> },
     Shells { project: Option<String>, reply: oneshot::Sender<Result<Vec<OrchestrationThreadShell>>> },
     ShellSnapshot { reply: oneshot::Sender<Result<OrchestrationShellSnapshot>> },
@@ -266,6 +267,11 @@ impl ChatEngine {
     /// The whole thread, or `None` for one never made or deleted.
     pub async fn thread(&self, thread_id: ThreadId) -> Result<Option<OrchestrationThread>> {
         self.ask(|reply| Request::Thread { thread_id, reply }).await?
+    }
+
+    /// Check a client's cursor without cloning or loading a conversation.
+    pub async fn thread_sequence(&self, thread_id: ThreadId) -> Result<u64> {
+        self.ask(|reply| Request::ThreadSequence { thread_id, reply }).await?
     }
 
     /// The whole thread with the sequence of the last event it includes, or `None` for one never
@@ -697,6 +703,13 @@ impl Actor {
                     None => self.store.load_thread(thread_id).await,
                 };
                 let _ = reply.send(answer);
+            }
+            Request::ThreadSequence { thread_id, reply } => {
+                let sequence = match self.entries.get(&thread_id) {
+                    Some(entry) => Ok(entry.sequence),
+                    None => self.store.thread_sequence(thread_id).await,
+                };
+                let _ = reply.send(sequence);
             }
             Request::ThreadDetail { thread_id, reply } => {
                 let answer = match self.entries.get(&thread_id) {

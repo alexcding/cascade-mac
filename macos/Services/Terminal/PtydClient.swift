@@ -151,6 +151,7 @@ final class PtydClient: @unchecked Sendable {
         }
         if frame["ev"] != nil { event(try JSONDecoder().decode(PtyEvent.self, from: data)); return }
         guard let id = frame["id"] as? UInt64, let waiter = pending.removeValue(forKey: id) else { return }
+        if frame["code"] as? String == "inputBusy" { waiter(.failure(PtyError.inputBusy)); return }
         if let error = frame["err"] as? String { waiter(.failure(PtyError.connection(error))); return }
         do {
             let result = try JSONSerialization.data(withJSONObject: frame["ok"] ?? NSNull(), options: [.fragmentsAllowed])

@@ -86,7 +86,7 @@ protocol RemoteServing: Sendable {
     /// This app's answer to a paired Mac's command, by its key.
     func commandResult(key: String, ok: Bool, error: String?, data: JSONValue?) async throws
     /// Tells the backend this Mac's sessions' agent states, for paired Macs' sidebars.
-    func setSessionStatus(_ sessions: [String: RemoteSessionStatus]) async throws
+    func setSessionStatus(_ report: RemoteSessionReport) async throws
     /// Opens a connection to the paired Mac's session terminals and answers the local socket the
     /// app's terminal client connects to, once, as to its own daemon (`TerminalSession.remote`).
     func openTerminal(peer id: String) async throws -> String
@@ -156,8 +156,8 @@ struct APIRemoteService: RemoteServing {
         struct Body: Encodable, Sendable { let key: String; let ok: Bool; let error: String?; let data: JSONValue? }
         let _: OK = try await api.request(Routes.REMOTE_COMMAND_RESULT, method: "POST", body: Body(key: key, ok: ok, error: error, data: data))
     }
-    func setSessionStatus(_ sessions: [String: RemoteSessionStatus]) async throws {
-        let _: OK = try await api.request(Routes.REMOTE_SESSION_STATUS, method: "POST", body: ["sessions": sessions])
+    func setSessionStatus(_ report: RemoteSessionReport) async throws {
+        let _: OK = try await api.request(Routes.REMOTE_SESSION_STATUS, method: "POST", body: report)
     }
     func openTerminal(peer id: String) async throws -> String {
         struct Opened: Decodable, Sendable { let socket: String }
@@ -193,6 +193,16 @@ struct RemoteCommandAccepted: Decodable, Sendable {
     var key: String?
 }
 
+/// Only local row IDs cross the wire, in the order the desktop already resolved.
+struct RemoteSessionReport: Encodable, Equatable, Sendable {
+    struct Group: Encodable, Equatable, Sendable {
+        let folder: String?
+        let items: [String]
+    }
+    let sessions: [String: RemoteSessionStatus]
+    let sidebar: [Group]
+}
+
 /// A session's agent state as its Mac's app draws it: its terminal running, its agent working,
 /// or waiting for an answer.
 struct RemoteSessionStatus: Codable, Equatable, Sendable {
@@ -210,13 +220,15 @@ struct RemoteSessionStatus: Codable, Equatable, Sendable {
     /// transcript by them (`listener::session_transcript`).
     var conversation: String?
     var runID: String?
+    /// Foreground group recorded when Cascade launched this agent. Absent on older hosts.
+    var agentPGID: Int32?
     /// What it asks, or last said, empty when that is nothing yet; and when it was last active, or since when
     /// it works, in whole seconds. Both absent from an older Mac.
     var said: String?
     var active: Double?
     var lastActive: Date? { active.map { Date(timeIntervalSince1970: $0) } }
 
-    enum CodingKeys: String, CodingKey { case live, busy, needsInput, asking, idle, cli, conversation, runID = "runId", said, active }
+    enum CodingKeys: String, CodingKey { case live, busy, needsInput, asking, idle, cli, conversation, runID = "runId", agentPGID = "agentPgid", said, active }
 }
 
 /// A paired Mac's project, as it shows one to this Mac: no path, repository or Jira.

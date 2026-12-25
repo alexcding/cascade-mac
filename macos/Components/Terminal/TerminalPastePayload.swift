@@ -70,6 +70,7 @@ enum TerminalPastePayload {
     /// Pasteboard bytes already read, waiting to be written.
     struct Stageable: Sendable {
         fileprivate let items: [StagedItem]
+        var contents: [(data: Data, type: UTType)] { items.map { ($0.data, $0.type) } }
     }
 
     /// Characters a POSIX shell would otherwise interpret in a word. Kept

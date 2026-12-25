@@ -145,6 +145,31 @@ async fn only_a_hash_of_the_token_is_stored() {
 }
 
 #[tokio::test]
+async fn change_stream_omits_chat_contents_and_keeps_thread_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, status) = listening(dir.path()).await;
+    let (_, token) = store::add_client(&state.db, "Phone").await.unwrap();
+    let mut stream = connect(&status, status.fingerprint.as_deref().unwrap()).await.unwrap();
+    send(&mut stream, "GET", "/api/stream?changes=true", Some(&token), None).await;
+    let mut seen = String::new();
+    let mut buffer = [0u8; 4096];
+    for marker in ["connected", "session-status"] {
+        while !seen.contains(marker) {
+            let read = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buffer)).await.unwrap().unwrap();
+            assert!(read > 0);
+            seen.push_str(&String::from_utf8_lossy(&buffer[..read]));
+        }
+        if marker == "connected" {
+            state.publish(Event::ChatThread { thread_id: "t1".into(), events: json!([{"content":"private"}]) });
+            state.publish(Event::ChatShell { shell: json!({"title":"private"}) });
+            state.publish(Event::SessionStatus);
+        }
+    }
+    assert!(seen.contains("chat-thread") && seen.contains("t1") && seen.contains("chat-shell"));
+    assert!(!seen.contains("private"));
+}
+
+#[tokio::test]
 async fn the_stream_carries_only_the_allowed_events_and_ends_when_its_client_is_revoked() {
     let dir = tempfile::tempdir().unwrap();
     let (state, status) = listening(dir.path()).await;
@@ -307,6 +332,27 @@ async fn a_mac_pairs_with_the_code_and_its_token_then_works() {
     // The window closed with the pairing: the same code pairs nothing more.
     let again = pairing::pair(&other, &address(&status), &code, "MacBook").await.unwrap_err();
     assert!(again.to_string().contains("not pairing"), "{again:#}");
+}
+
+#[tokio::test]
+async fn paired_devices_can_connect_together_and_be_revoked_separately() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, status) = listening(dir.path()).await;
+    let endpoint = address(&status);
+    // Device names can be identical. Each pairing still gets a separate grant.
+    let pair = async || {
+        let code = pairing::open(&host, "mac-mini").await.unwrap().code;
+        super::handshake::exchange(&endpoint, &code, "iPhone", &Default::default()).await.unwrap().1
+    };
+    let first = pair().await;
+    let second = pair().await;
+    assert_ne!(first, second);
+    assert_eq!(store::clients(&host.db).await.unwrap().len(), 2);
+    let read = async |token: &str| call(&status, "GET", "/api/tasks", Some(token), None).await.0;
+    assert_eq!(tokio::join!(read(&first), read(&second)), (200, 200));
+    let id = store::client_for(&host.db, &second).await.unwrap().unwrap();
+    assert!(super::revoke(&host, &id).await.unwrap());
+    assert_eq!(tokio::join!(read(&first), read(&second)), (200, 401));
 }
 
 #[tokio::test]
@@ -551,7 +597,8 @@ async fn the_app_reads_a_peers_sessions_projects_and_chat_through_its_own_backen
 
 #[tokio::test]
 async fn a_peer_reads_the_session_states_the_hosts_app_reported() {
-    use axum::{body::Body, http::Request};
+    use axum::{body::Body, http::{Method, Request}};
+    use super::links;
     use tower::ServiceExt;
     let (host_dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (host, _status, other, id) = paired(host_dir.path(), client_dir.path()).await;
@@ -574,6 +621,38 @@ async fn a_peer_reads_the_session_states_the_hosts_app_reported() {
     // The same states again are not a change.
     assert_eq!(report(json!({ "sessions": states })).await, 200);
     assert!(events.try_recv().is_err());
+    // Reordering alone wakes the phone. Existing clients still get a bare state map.
+    for order in [json!(["s2","s1"]), json!(["s1","s2"])] {
+        let sidebar = json!([{ "folder":"p", "items": order }]);
+        assert_eq!(report(json!({ "sessions": states, "sidebar": sidebar })).await, 200);
+        assert_eq!(events.try_recv().unwrap(), json!({ "type": "session-status" }));
+        let (_, result) = links::forward(&other, &id, Method::GET, "/api/session-status?sidebar=true", None).await.unwrap().unwrap();
+        assert_eq!(result, json!({ "states": states, "sidebar": sidebar }));
+        assert_eq!(get(&router, &format!("/api/remote/peers/{id}/session-status")).await, (200, states.clone()));
+    }
+}
+
+#[tokio::test]
+async fn mobile_completions_only_list_the_named_session_worktree() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, status) = listening(dir.path()).await;
+    let (_, token) = store::add_client(&host.db, "iPhone").await.unwrap();
+    let root = dir.path().join("worktree");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("mobile.swift"), "private file contents").unwrap();
+    std::fs::write(dir.path().join("outside.swift"), "").unwrap();
+    let session = crate::domain::Session { id: "s".into(), project_id: "p".into(), workspace: "/w".into(),
+        worktree: root.to_string_lossy().into(), cli: "codex".into(), ..Default::default() };
+    host.db.upsert_task(&session).await.unwrap();
+    let path = "/api/session-completions?task=s&files=swift&worktree=/&cli=unknown";
+    assert_eq!(call(&status, "GET", path, None, None).await.0, 401);
+    let (code, body) = call(&status, "GET", path, Some(&token), None).await;
+    assert_eq!(code, 200);
+    assert_eq!(body["entries"], json!([{"path":"mobile.swift","kind":"file"}]));
+    assert_eq!(call(&status, "GET", "/api/session-completions?task=missing", Some(&token), None).await.0, 404);
+    let (code, body) = call(&status, "GET", "/api/session-completions?task=s&cli=unknown", Some(&token), None).await;
+    assert_eq!(code, 200);
+    assert!(body["commands"].as_array().is_some_and(|list| !list.is_empty()));
 }
 
 #[tokio::test]
@@ -755,7 +834,7 @@ async fn a_forgotten_peer_is_unlinked() {
 
 #[test]
 fn server_sent_events_are_read_across_pieces_and_line_ends() {
-    let mut sse = links::Sse::default();
+    let mut sse = client::Sse::default();
     assert!(sse.push(b": connected\n\nda").is_empty(), "a comment is no event");
     assert_eq!(sse.push(b"ta: {\"a\":1}\n\n"), [r#"{"a":1}"#]);
     // CRLF, a CR split from its LF across pieces, and lone CRs all end lines.

@@ -133,17 +133,7 @@ pub(crate) async fn remove_client(db: &Database, id: &str) -> rusqlite::Result<b
     db.durable.call(move |conn| Ok(conn.execute("DELETE FROM remote_clients WHERE id=?1", [id])? > 0)).await
 }
 
-/// A Mac this one paired with, as it is kept; the token is read only to make a request.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Peer {
-    /// SHA-256 of the other Mac's certificate: what every connection to it pins, and what it is
-    /// known by, since it lasts across its restarts. Its Bonjour TXT `id` is the same.
-    pub id: String,
-    pub name: String,
-    /// `host:port`s it was reached at, the latest first.
-    pub addresses: Vec<String>,
-}
+pub use super::handshake::Peer;
 
 /// Keeps a peer, replacing one paired before under the same id.
 pub(crate) async fn keep_peer(db: &Database, peer: &Peer, token: &str) -> rusqlite::Result<()> {

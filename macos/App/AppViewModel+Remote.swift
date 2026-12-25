@@ -113,7 +113,7 @@ extension AppViewModel {
     /// again with the next change.
     func reportSessionStates() {
         guard reportingStates == nil, let service = remotePeers.service else { return }
-        let states = toldStates()
+        let states = RemoteSessionReport(sessions: toldStates(), sidebar: sidebarLayout)
         guard reportedStates != states else { return }
         reportedStates = states
         reportingStates = Task { [weak self] in
@@ -130,7 +130,12 @@ extension AppViewModel {
     private func toldStates() -> [String: RemoteSessionStatus] {
         var states = sidebarStates
         for id in states.keys {
-            let turns = terminals["task:\(id)"]?.agentTurns, said = latestSaid["session:\(id)"]
+            let terminal = terminals["task:\(id)"]
+            let turns = terminal?.agentTurns, said = latestSaid["session:\(id)"]
+            if let terminal, let launched = terminal.launchedAgent, launched == states[id]?.cli,
+               let run = terminal.termID, run == states[id]?.runID {
+                states[id]?.agentPGID = terminal.launchedAgentForeground?.pgid
+            }
             let text: String?, at: Date?
             if states[id]?.needsInput == true {
                 (text, at) = (turns?.asked, turns?.heardAt)
@@ -238,6 +243,10 @@ extension AppViewModel {
             agentName: SessionAgent(rawValue: cli)?.label ?? cli.capitalized,
             load: { since in try await service.sessionTranscript(peer: peer, session: session.id, since: since) },
             deliver: TranscriptChatModel.typing(into: { terminal }),
+            interrupt: TranscriptChatModel.interrupting { terminal },
+            menus: AgentMenuModel(cli: cli, terminal: { terminal }),
+            screen: { await terminal.viewportText()?.components(separatedBy: "\n") },
+            promptLine: { AgentDrivers.of(cli)?.promptLine($0) },
             permissions: .init(
                 runID: { nil }, watch: { _, _ in }, unwatch: { _ in },
                 answer: { _, _ in throw BackendError.operation(String(localized: "Answer it in the terminal.")) }),
@@ -250,6 +259,7 @@ extension AppViewModel {
             openLink: { url in ["http", "https"].contains(url.scheme?.lowercased()) ? openLink(url) : true },
             fork: nil,
             takesFiles: false,
+            placeholder: session.agent.chatPlaceholder,
             interval: .seconds(2))
     }
 
@@ -352,5 +362,21 @@ extension AppViewModel {
     /// Only a link is followed: a file or a diff the page names is on the other Mac.
     func performRemoteChatAction(_ action: ChatViewModel.Action, peer: String) {
         if case .openLink(let url) = action, ["http", "https"].contains(url.scheme?.lowercased()) { desktop.openBrowser(url) }
+    }
+}
+
+extension SidebarEntry {
+    /// Use the unfolded tree so a collapsed heading on the Mac stays accessible on mobile.
+    /// Remote destinations have no local session, project or chat ID.
+    var remoteGroup: RemoteSessionReport.Group? {
+        if let projectID {
+            return .init(folder: projectID, items: children.compactMap(\.sessionID))
+        }
+        if id == Self.chatsID {
+            return .init(folder: id, items: children.compactMap { $0.chatID.map { "chat:\($0)" } })
+        }
+        if let sessionID { return .init(folder: nil, items: [sessionID]) }
+        if let chatID { return .init(folder: nil, items: ["chat:\(chatID)"]) }
+        return nil
     }
 }

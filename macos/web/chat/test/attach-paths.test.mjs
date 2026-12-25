@@ -2,12 +2,12 @@
 // file and every folder is mentioned by its absolute path (`@/abs/path`) and never uploaded. The
 // app pushes on "files" what its open panel picked and what a drop or paste of Finder files
 // carries (that gesture is the app's whole, and never reaches the page): the paths to mention and
-// the images it read. A drop or paste with no Finder files in it reaches the page and goes
-// Synara's way.
+// the images it read, a picture pasted into its message box too. A drop on the page with no Finder
+// files in it goes Synara's way.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 
-import { context, fixture, loadPage, providers, unload, waitFor } from "./harness.mjs";
+import { composer, context, fixture, loadPage, providers, tellComposer, unload, waitFor } from "./harness.mjs";
 
 const DRAFTS_KEY = "synara:composer-drafts:v1";
 const MAX_ATTACHMENTS = 20; // Synara's PROVIDER_SEND_TURN_MAX_ATTACHMENTS
@@ -18,7 +18,7 @@ before(async () => {
   page.push("context", context);
   page.push("providers", providers);
   page.push("thread", { kind: "snapshot", snapshot: { snapshotSequence: 50, thread: fixture.done.thread } });
-  await waitFor(() => document.querySelector("[data-chat-composer-form] [contenteditable]"), "the composer");
+  await waitFor(composer, "the composer");
 });
 after(async () => {
   await unload();
@@ -43,20 +43,13 @@ function transfer(files) {
     dropEffect: "none",
   };
 }
-const editor = () => document.querySelector("[data-chat-composer-form] [contenteditable]");
+const root = () => document.querySelector("[data-chat-root]");
 
 function drop(files) {
   // happy-dom's DragEvent leaves out an init's dataTransfer.
   const event = new window.DragEvent("drop", { bubbles: true, cancelable: true });
   Object.defineProperty(event, "dataTransfer", { value: transfer(files) });
-  editor().dispatchEvent(event);
-  return event;
-}
-
-function paste(files) {
-  const event = new window.Event("paste", { bubbles: true, cancelable: true });
-  Object.defineProperty(event, "clipboardData", { value: transfer(files) });
-  editor().dispatchEvent(event);
+  root().dispatchEvent(event);
   return event;
 }
 
@@ -97,11 +90,11 @@ test("a Finder drop's push mentions its paths and attaches its images", async ()
   assert.doesNotMatch(bodyText(), /Couldn't tell where/);
 });
 
-test("a drop or paste with no Finder files uploads any image, as Synara does", async () => {
+test("a drop with no Finder files uploads any image, as Synara does", async () => {
   const attached = attachments().length;
-  // A BMP dragged from a web page, then one pasted from the clipboard: no path, still an image.
+  // BMPs dragged from a web page: no path, still images.
   drop([new window.File([new Uint8Array([66, 77, 0, 0])], "picture.bmp", { type: "image/bmp" })]);
-  paste([new window.File([new Uint8Array([66, 77, 0, 1])], "clip.bmp", { type: "image/bmp" })]);
+  drop([new window.File([new Uint8Array([66, 77, 0, 1])], "clip.bmp", { type: "image/bmp" })]);
   const names = await waitFor(
     () => (attachments().length >= attached + 2 ? attachments().slice(attached).map((image) => image.name) : null),
     "the two BMP images",
@@ -162,4 +155,20 @@ test("while a plan question waits, the app's files are refused, not mentioned or
   assert.equal(prompt(), before);
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(attachments().length, attached);
+  assert.equal(composer().takesFiles, false, "nor does the box offer any");
+});
+
+test("the box shows what is attached, and takes one away", async () => {
+  page.push("thread", { kind: "snapshot", snapshot: { snapshotSequence: 70, thread: fixture.done.thread } });
+  const images = await waitFor(() => (composer().takesFiles ? composer().attachments.filter((each) => each.kind === "image") : null), "the box back");
+  assert.equal(images.length, MAX_ATTACHMENTS);
+  tellComposer({ type: "remove", kind: "image", id: images[0].id });
+  await waitFor(() => composer().attachments.filter((each) => each.kind === "image").length === MAX_ATTACHMENTS - 1, "one fewer");
+  assert.ok(!attachments().some((image) => image.id === images[0].id));
+  const long = Array.from({ length: composer().collapsesPaste.lines + 1 }, (_, line) => `line ${line}`).join("\n");
+  tellComposer({ type: "paste", text: long });
+  const pasted = await waitFor(() => composer().attachments.find((each) => each.kind === "pastedText"), "the pasted text");
+  tellComposer({ type: "show", id: pasted.id });
+  await waitFor(() => composer().text.value.includes("line 3"), "it in the text");
+  assert.equal(composer().attachments.some((each) => each.kind === "pastedText"), false);
 });

@@ -279,10 +279,9 @@ struct SessionWorkspaceView: View {
                 .allowsHitTesting(!model.chatCoversTerminal)
                 .overlay(alignment: .top) {
                     if model.showsChat, let chat = model.chat {
-                        TranscriptChatOverlay(chat: chat, workspace: model, busy: terminal.agentBusy, idle: terminal.agentTurns.idle,
+                        TranscriptChatOverlay(chat: chat, workspace: model, agent: model.session?.agent ?? .shell, busy: terminal.agentBusy, idle: terminal.agentTurns.idle,
                                               asking: terminal.agentTurns.mayBeAsking,
-                                              startedAt: terminal.agentStartedAt, active: model.isActive,
-                                              placeholder: model.session?.agent.chatPlaceholder ?? "")
+                                              startedAt: terminal.agentStartedAt, active: model.isActive)
                             // A session continued in another agent has another chat, which must appear itself.
                             .id(ObjectIdentifier(chat))
                     }

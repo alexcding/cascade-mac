@@ -9,12 +9,12 @@ struct TerminalPane: View {
     /// context pane, whose tab strip sits in the title-bar zone.
     var safeAreaEdges: Edge.Set = .all
     private var model: TerminalPaneViewModel { session.presentation }
-    /// Both at once when both are set, so neither hides behind the other. `dismissNotice`
+    /// Show all current messages together. `dismissNotice`
     /// hides this banner without clearing `error`/`styleError` themselves; a new error or
     /// style issue (a changed value, not just a re-set) shows it again.
     private var notice: String? {
         guard !session.noticeDismissed else { return nil }
-        let messages = [session.error, session.styleError].compactMap { $0 }
+        let messages = [session.error, session.styleError, session.inputNotice].compactMap { $0 }
         return messages.isEmpty ? nil : messages.joined(separator: "\n")
     }
 

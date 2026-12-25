@@ -1,7 +1,7 @@
 import Foundation
 
 enum PtyError: LocalizedError, Sendable {
-    case connection(String), socket(Int32), protocolMismatch(UInt32), timeout, closed, overflow
+    case connection(String), socket(Int32), protocolMismatch(UInt32), timeout, closed, overflow, inputBusy
     var permitsReconnect: Bool {
         switch self {
         case .closed, .timeout: true
@@ -16,6 +16,7 @@ enum PtyError: LocalizedError, Sendable {
         case .protocolMismatch(let version): String(localized: "Terminal daemon protocol \(Int(version)) is incompatible; expected 2.")
         case .timeout: String(localized: "The terminal daemon did not respond.")
         case .closed: String(localized: "The terminal daemon connection closed.")
+        case .inputBusy: String(localized: "Another device was sending input. Some keystrokes were skipped. Check the terminal before continuing.")
         case .overflow: String(localized: "The terminal connection exceeded its bounded buffer.")
         }
     }

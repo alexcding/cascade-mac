@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 
-import { context, fixture, loadPage, providers, text, typeInComposer, unload, waitFor } from "./harness.mjs";
+import { composer, context, editComposer, fixture, loadPage, menuRows, pressSend, providers, tellComposer, text, typeInComposer, unload, waitFor } from "./harness.mjs";
 
 let page;
 before(async () => {
@@ -120,7 +120,8 @@ test("a thread at an approval shows the user's message, the tool and the approva
   // The work log row for the Bash call that waits on the approval.
   await waitFor(() => /Running Bash: echo hi > probe\.txt|Bash.*echo hi > probe\.txt/.test(text()), "the tool row");
   assert.ok(document.querySelector("[data-chat-composer-form]"), "the composer is drawn");
-  assert.ok(document.querySelector('[contenteditable="true"], [contenteditable]'), "the composer has its editor");
+  assert.equal(composer().action, null, "nothing is sent past an approval");
+  assert.equal(composer().disabled, true);
   assert.match(text(), /Approve once/);
   assert.match(text(), /Decline/);
 });
@@ -152,29 +153,13 @@ test("the turn's events, applied in order, end in the assistant's answer", async
   // The checkpoint's changed file, drawn under the answer.
   assert.match(text(), /probe\.txt/);
   assert.ok(document.querySelector("[data-chat-composer-form]"), "the composer is back");
-  assert.match(text(), /Ask anything/);
+  assert.match(composer().placeholder, /Ask anything/);
+  assert.equal(composer().disabled, false);
 });
 
 test("a message typed in the composer is sent as thread.turn.start", async () => {
-  const editor = document.querySelector("[data-chat-composer-form] [contenteditable]");
-  assert.ok(editor, "the composer's editor");
-  editor.focus();
-  const range = document.createRange();
-  range.selectNodeContents(editor.querySelector("p") ?? editor);
-  range.collapse(false);
-  window.getSelection().removeAllRanges();
-  window.getSelection().addRange(range);
-  document.dispatchEvent(new window.Event("selectionchange"));
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  // Lexical takes text from a paste; happy-dom has no keyboard input to type with.
-  const data = new window.DataTransfer();
-  data.setData("text/plain", "Now say it twice.");
-  editor.dispatchEvent(new window.ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
-  const send = await waitFor(() => {
-    const button = document.querySelector('button[aria-label="Send message"]');
-    return button && !button.disabled ? button : null;
-  }, "the send button");
-  send.click();
+  editComposer("Now say it twice.");
+  await pressSend();
   const request = await waitFor(
     () => page.requests.find((m) => m.params?.command?.type === "thread.turn.start"),
     "the turn start",
@@ -189,7 +174,7 @@ test("a message typed in the composer is sent as thread.turn.start", async () =>
   assert.ok(["queue", "steer"].includes(command.dispatchMode));
   // Shown at once, before the backend echoes it, and the composer is cleared.
   await waitFor(() => text().includes("Now say it twice."), "the sent message in the transcript");
-  await waitFor(() => (editor.textContent ?? "").trim() === "", "the composer to clear");
+  await waitFor(() => composer().text.value === "", "the composer to clear");
   // The backend runs the turn: the message, the answer and a checkpoint of one changed file.
   shown = withTurn(shown, {
     userId: command.message.messageId,
@@ -216,13 +201,16 @@ test("copying a message hands its text to the app", async () => {
 });
 
 test("the context meter shows the turn's usage", () => {
-  assert.ok(document.querySelector('[aria-label^="Context window"]'), "the context meter");
+  assert.match(composer().context.label, /^Context window/);
+  const { lines } = composer().context;
+  assert.ok(lines.length > 0);
+  assert.ok(lines.some((line) => /prompt cache/i.test(line)), "Claude's prompt cache");
 });
 
 test("the model picker shows the thread's model from provider.listModels", async () => {
   // Synara names the model beside its provider's icon without the family prefix the icon
   // already stands for ("Claude Haiku 5.5" reads "Haiku 5.5", composerModelDisplayName).
-  await waitFor(() => /Haiku 5\.5/.test(document.querySelector("[data-chat-composer-status-row]")?.textContent ?? ""), "the model label");
+  await waitFor(() => /Haiku 5\.5/.test(composer().model.label), "the model label");
   const methods = new Set(page.requests.map((message) => message.method));
   assert.ok(methods.has("provider.listModels"));
   assert.ok(methods.has("provider.getComposerCapabilities"));
@@ -324,7 +312,8 @@ test("a turn's changes open its diff in the page, read with orchestration.getTur
 
 test("a follow-up sent during a running turn is held, then sent when the turn ends", async () => {
   pushThread(withRunningTurn(shown, "turn-3"));
-  await waitFor(() => /Ask for follow-up changes/.test(text()), "the running composer");
+  await waitFor(() => /Ask for follow-up changes/.test(composer().placeholder), "the running composer");
+  assert.equal(composer().action.kind, "stop");
   const turnStarts = () => dispatched("thread.turn.start").filter((m) => m.params.command.message.text === "And a third time.");
   await typeInComposer("And a third time.");
   await new Promise((resolve) => setTimeout(resolve, 50));
@@ -370,11 +359,7 @@ test("/fork forks the thread and asks the app to show the new one", async () => 
   }));
   try {
     await typeInComposer("/fork local");
-    const send = await waitFor(() => {
-      const button = document.querySelector('button[aria-label="Send message"]');
-      return button && !button.disabled ? button : null;
-    }, "the send button");
-    send.click();
+    await pressSend();
     const request = await waitFor(() => dispatched("thread.fork.create")[0], "the fork command");
     const { command } = request.params;
     assert.equal(command.sourceThreadId, context.threadId);
@@ -402,18 +387,10 @@ test("/fork alone offers only the local fork target", async () => {
   try {
     const before = dispatched("thread.fork.create").length;
     await typeInComposer("/fork");
-    const send = await waitFor(() => {
-      const button = document.querySelector('button[aria-label="Send message"]');
-      return button && !button.disabled ? button : null;
-    }, "the send button");
-    send.click();
-    const local = await waitFor(
-      () => [...document.querySelectorAll("[data-composer-item-id], [role='option'], button, li")].find((el) => /Fork Into Local/.test(el.textContent ?? "")),
-      "the fork target picker",
-    );
-    assert.equal(text().includes("Fork Into New Worktree"), false, "the worktree target is not offered");
-    local.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true, cancelable: true }));
-    local.click();
+    await pressSend();
+    const local = await waitFor(() => menuRows().find((row) => /Fork Into Local/.test(row.title)), "the fork target picker");
+    assert.equal(menuRows().some((row) => /Fork Into New Worktree/.test(row.title)), false, "the worktree target is not offered");
+    tellComposer({ type: "pick", id: local.id });
     const request = await waitFor(() => dispatched("thread.fork.create")[before], "the fork command");
     // A local fork stays in the source's folder, so it names it (the engine refuses a worktree
     // fork with no path).
@@ -451,6 +428,42 @@ test("a user's image attachment is drawn from the page's own scheme path", async
   // Synara's wsHttpUrl.ts resolves the path against the page's origin; on the app's scheme that
   // is cascade-chat://page (ChatTests' chatPageResolvesAttachmentURLsOnItsScheme), which serves it.
   assert.equal(image.getAttribute("src"), new URL(`/attachments/${id}`, window.location.origin).href);
+});
+
+test("the box's menus, modes and models are Synara's, chosen in the app", async () => {
+  editComposer("");
+  assert.deepEqual(composer().permission.rows.map((row) => row.id).at(-1), "full-access");
+  tellComposer({ type: "permission", mode: "full-access" });
+  await waitFor(() => composer().permission.fullAccess, "full access");
+  tellComposer({ type: "permission", mode: "approval-required" });
+  await waitFor(() => !composer().permission.fullAccess, "asking again");
+  tellComposer({ type: "interaction", mode: "plan" });
+  await waitFor(() => composer().mode?.id === "plan" && composer().extras.find((row) => row.id === "plan").on, "plan mode");
+  tellComposer({ type: "interaction", mode: "default" });
+  await waitFor(() => composer().mode === null, "the usual mode");
+
+  editComposer("/");
+  await waitFor(() => menuRows().length > 1, "the commands");
+  const first = composer().menu.activeId;
+  tellComposer({ type: "key", key: "ArrowDown" });
+  await waitFor(() => composer().menu.activeId !== first, "the next command");
+  tellComposer({ type: "closeMenu" });
+  await waitFor(() => composer().menu === null, "the menu shut");
+  // A key the page has no use for goes back to the box.
+  editComposer("plain");
+  const before = events("composerKey").length;
+  tellComposer({ type: "key", key: "ArrowDown" });
+  await waitFor(() => events("composerKey").length > before, "the arrow back");
+  editComposer("");
+
+  const { agents } = composer().model;
+  assert.ok(agents.find((agent) => agent.provider === "claudeAgent").models.length > 1);
+  const other = agents[0].models.find((model) => model.slug !== composer().model.model);
+  const was = composer().model.model;
+  tellComposer({ type: "model", provider: "claudeAgent", model: other.slug });
+  await waitFor(() => composer().model.model === other.slug, "the other model");
+  tellComposer({ type: "model", provider: "claudeAgent", model: was });
+  await waitFor(() => composer().model.model === was, "the first model again");
 });
 
 test("Cmd-F opens Synara's find bar", async () => {

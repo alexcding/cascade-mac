@@ -72,8 +72,9 @@ import AppKit
         ["pullRequests.action", "pullRequests.comment", "pullRequests.editTitle"].contains(method)
     }
 
+    /// `terminal.answer` is a key that answers what a terminal's agent asks: a pick from its list, Stop's Escape.
     static func isApproval(_ method: String, _ params: JSONValue) -> Bool {
-        method == "orchestration.dispatchCommand"
+        method == "terminal.answer" || method == "orchestration.dispatchCommand"
             && ["thread.approval.respond", "thread.user-input.respond"].contains(params["command"]?["type"]?.string ?? "")
     }
 }

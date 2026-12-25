@@ -36,9 +36,9 @@ import WebKit
 
         var name: String {
             switch self {
-            case .text(let editor): editor.delegate is NSTextField ? "a text field" : "a text area"
+            case .text(let editor): editor.delegate is NSTextField ? "a text field" : editor is ComposerTextView ? "a message box" : "a text area"
             case .terminal: "a terminal"
-            case .page: "a field of a page (the chat's composer, a site's)"
+            case .page: "a field of a page"
             }
         }
     }

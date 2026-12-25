@@ -23,6 +23,23 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
     #expect(Set(entries.flatMap(\.descendants).map(\.id)).count == entries.flatMap(\.descendants).count)
 }
 
+@Test func theReportedSidebarUsesTheResolvedMacOrder() {
+    let sessions = [workspaceSession("old", created: "2026-01"), workspaceSession("new", created: "2026-02")]
+    let chat = ChatThreadShell(id: "c", projectId: ChatProject.standalone, title: "Chat", workingDirectory: "/tmp")
+    var order = SidebarOrder(sessions: ["new", "old"])
+    func groups() -> [RemoteSessionReport.Group] {
+        SidebarEntry.make(projects: [sidebarProject], sessions: sessions, order: order, chats: [chat]).compactMap(\.remoteGroup)
+    }
+    #expect(groups() == [.init(folder: "p1", items: ["new", "old"]), .init(folder: "chats", items: ["chat:c"])])
+    order.sessions = ["old", "new"]
+    #expect(groups().first?.items == ["old", "new"])
+    order.list.groupsProjects = false
+    order.list.groupsChats = false
+    #expect(groups().flatMap(\.items) == ["old", "new", "chat:c"])
+    order.list.only = ["chats"]
+    #expect(groups() == [.init(folder: nil, items: ["chat:c"])])
+}
+
 /// What the menu beside Tasks chooses: the folders, the order, what is left out, and rows of one line or two.
 @Test func theTasksMenuDecidesHowTheyAreListed() {
     let projects = [sidebarProject, Project(id: "p2", name: "Second", repo: "o/s", color: nil, workspace: "/tmp"),

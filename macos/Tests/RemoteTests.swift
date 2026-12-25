@@ -85,8 +85,8 @@ private final class FakeRemote: RemoteServing, @unchecked Sendable {
     func commandResult(key: String, ok: Bool, error: String?, data: JSONValue?) async throws {
         lock.withLock { results.append((key, ok, error)) }
     }
-    func setSessionStatus(_ sessions: [String: RemoteSessionStatus]) async throws {
-        lock.withLock { reported.append(sessions) }
+    func setSessionStatus(_ report: RemoteSessionReport) async throws {
+        lock.withLock { reported.append(report.sessions) }
     }
     func openTerminal(peer id: String) async throws -> String {
         log("terminal \(id)")
@@ -247,7 +247,7 @@ private func event(_ json: String) throws -> ServerEvent {
     let chat = try #require(model.chat)
     #expect(model.showsChat && terminal.coveredByChat && model.chosenChat)
     // Files here are not that Mac's, and the session is forked there.
-    #expect(!chat.canAttach && !chat.forks)
+    #expect(!chat.takesFiles && !chat.forks)
     await chat.refresh()
     #expect(remote.calls.contains("transcript ab s1"), "read from that Mac, by the session")
 

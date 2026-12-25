@@ -1,0 +1,147 @@
+import Foundation
+
+/// A list or a prompt an agent's CLI has up in its terminal in place of its own prompt, as `/review`
+/// opens one after another in Codex, read from the terminal's rows (`AgentDriver.menuReader`). Unlike an
+/// approval or a question, no hook tells of it, so the terminal's text is all there is to go by.
+struct AgentMenu: Equatable, Sendable {
+    struct Choice: Equatable, Sendable {
+        let label: String
+        var detail: String? = nil
+    }
+    enum Kind: Equatable, Sendable {
+        /// Return picks the choice the marker is on.
+        case choices
+        /// Return sends what was written.
+        case text
+        /// A screen with keys of its own, which only the terminal can show.
+        case other
+    }
+    var kind: Kind
+    var title = ""
+    var detail: String? = nil
+    var choices: [Choice] = []
+    /// The choice its marker is on; none when nothing matches.
+    var marked: Int? = nil
+    /// What its search or its prompt says while it is empty; nil for a list that is not searched.
+    var placeholder: String? = nil
+    /// What was written there.
+    var written = ""
+    /// There are choices over or under the ones shown.
+    var before = false, after = false
+
+    /// The same list whichever choice is marked, so a key pressed for one is never pressed in another.
+    func isSame(as other: AgentMenu) -> Bool {
+        kind == other.kind && title == other.title && detail == other.detail
+    }
+}
+
+/// A CLI's own empty prompt as its terminal shows it, and whether it works meanwhile.
+enum AgentPromptLine: Sendable { case idle, working }
+
+/// Codex's lists: a title, what it says of it, its search when it has one, the choices with `›` at one,
+/// and at the very foot of the screen the keys it takes, which is how one is told from its conversation.
+enum CodexMenu {
+    static func read(_ rows: [String]) -> AgentMenu? {
+        guard let foot = rows.lastIndex(where: { !text($0).isEmpty }) else { return nil }
+        let keys = text(rows[foot])
+        guard ["esc back", "esc close", "esc cancel"].contains(where: keys.hasSuffix) else { return nil }
+        let body = Array(rows[..<foot])
+        let menu = switch keys {
+        case "enter select · esc back": choices(body)
+        case "enter submit · esc back": prompt(body)
+        default: nil as AgentMenu?
+        }
+        return menu ?? AgentMenu(kind: .other)
+    }
+
+    /// Its own empty prompt is up, where what is typed is a message, whether a turn is under way or not. Before
+    /// its first one a new conversation tells of this no other way; what Codex asks looks nothing like it.
+    static func promptLine(_ rows: [String]) -> AgentPromptLine? {
+        let shown = rows.filter { !text($0).isEmpty }.suffix(12)
+        guard let prompt = shown.last(where: { $0.hasPrefix("›") }) else { return nil }
+        // Codex draws faint moving dots about it, in Braille.
+        let words = String(String.UnicodeScalarView(prompt.dropFirst().unicodeScalars.map { (0x2800...0x28ff).contains($0.value) ? " " : $0 }))
+        guard text(words) == "Ask Codex to do anything" else { return nil }
+        return shown.contains { $0.contains("esc to interrupt") } ? .working : .idle
+    }
+
+    private static func text(_ row: String) -> String { row.trimmingCharacters(in: .whitespaces) }
+    /// What Codex writes in an empty field.
+    private static func isPlaceholder(_ text: String) -> Bool { text.hasPrefix("Type ") }
+
+    /// The rows written together that end at or over `end`, at most two empty ones away.
+    private static func block(_ rows: [String], endingAt end: Int) -> Range<Int>? {
+        var last = end
+        while last >= 0, end - last <= 2, text(rows[last]).isEmpty { last -= 1 }
+        guard last >= 0, !text(rows[last]).isEmpty else { return nil }
+        var first = last
+        while first > 0, !text(rows[first - 1]).isEmpty { first -= 1 }
+        return first..<last + 1
+    }
+
+    private static func named(_ kind: AgentMenu.Kind, by rows: ArraySlice<String>) -> AgentMenu {
+        let rest = rows.dropFirst().map(text).joined(separator: " ")
+        return AgentMenu(kind: kind, title: rows.first.map(text) ?? "", detail: rest.isEmpty ? nil : rest)
+    }
+
+    private static func prompt(_ rows: [String]) -> AgentMenu? {
+        guard let start = rows.lastIndex(where: { $0.hasPrefix("›") }), let title = block(rows, endingAt: start - 1) else { return nil }
+        var menu = named(.text, by: rows[title])
+        let written = rows[start...].map { String($0.dropFirst(2)) }.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        if isPlaceholder(written) { menu.placeholder = written } else { menu.written = written; menu.placeholder = "" }
+        return menu
+    }
+
+    private static func choices(_ rows: [String]) -> AgentMenu? {
+        guard let list = block(rows, endingAt: rows.count - 1) else { return nil }
+        var choices: [(choice: AgentMenu.Choice, number: Int?)] = [], marked: Int?, before = false, after = false, numbered = false
+        for row in rows[list] {
+            let line = text(row)
+            if line == "↑" { before = true; continue }
+            if line == "↓" { after = true; continue }
+            let mark = row.hasPrefix("›")
+            // "2. Review uncommitted changes", what it says of itself two spaces on.
+            let parts = String(row.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+            let number = parts.prefix { $0.isNumber }
+            if !number.isEmpty, parts.dropFirst(number.count).hasPrefix(". ") {
+                numbered = true
+                let said = parts.dropFirst(number.count + 2)
+                let gap = said.range(of: "  ")
+                choices.append((.init(label: String(said[..<(gap?.lowerBound ?? said.endIndex)]).trimmingCharacters(in: .whitespaces),
+                                      detail: gap.map { said[$0.upperBound...].trimmingCharacters(in: .whitespaces) }), Int(number)))
+            } else if numbered, !mark, !choices.isEmpty {
+                // The rest of a choice too long for its row.
+                let last = choices.count - 1
+                choices[last].choice.detail = [choices[last].choice.detail, line].compactMap { $0 }.joined(separator: " ")
+            } else {
+                choices.append((.init(label: mark ? parts : line), nil))
+            }
+            if mark { marked = choices.count - 1 }
+        }
+        var over = list.lowerBound - 1
+        // The arrow stands where the empty row over the list was, right under the search.
+        if before, let arrow = rows[list].firstIndex(where: { text($0) == "↑" }) {
+            over = arrow - 1
+            // Rows over the arrow in the same block are the search, not choices.
+            choices.removeFirst(min(arrow - list.lowerBound, choices.count))
+            marked = marked.map { $0 - (arrow - list.lowerBound) }
+        }
+        guard let near = block(rows, endingAt: over) else { return nil }
+        // A search is one row of its own between the title and the choices.
+        if !numbered, near.count == 1, near.lowerBound > 0, let title = block(rows, endingAt: near.lowerBound - 1),
+           near.lowerBound - title.upperBound <= 1 {
+            var menu = named(.choices, by: rows[title])
+            let search = text(rows[near.lowerBound])
+            if isPlaceholder(search) { menu.placeholder = search } else { menu.placeholder = ""; menu.written = search }
+            // Without a marker the row says that nothing matches.
+            if let marked { menu.choices = choices.map(\.choice); menu.marked = marked }
+            menu.before = before; menu.after = after
+            return menu
+        }
+        guard let marked, choices.indices.contains(marked) else { return nil }
+        var menu = named(.choices, by: rows[near])
+        menu.choices = choices.map(\.choice); menu.marked = marked
+        menu.before = before; menu.after = after
+        return menu
+    }
+}

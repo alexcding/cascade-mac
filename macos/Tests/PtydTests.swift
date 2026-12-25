@@ -90,6 +90,11 @@ private final class EventLog: @unchecked Sendable {
     for _ in 0..<100 { if try await session.atShell() { break }; try await Task.sleep(for: .milliseconds(20)) }
     let after = try await session.foregroundProcess()
     #expect(after.atShell)
+    // With the agent gone, its shell would run a message sent to it.
+    let ran = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    await #expect(throws: PtyError.self) { try await TranscriptChatModel.typing(into: { session })("touch \(ran.path)", [], "\r", {}) }
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(!FileManager.default.fileExists(atPath: ran.path))
     await session.stopConnecting(); try await host.stopExisting()
 }
 

@@ -10,17 +10,7 @@ struct PaneChatView: View {
         let chat = workspace.paneChat(for: tab)
         Group {
             if let page = chat?.chat?.page {
-                ZStack(alignment: .bottom) {
-                    if let webView = page.webView { ChatPageSurface(webView: webView) }
-                    if let failure = page.failure {
-                        Label(failure, systemImage: "exclamationmark.triangle")
-                            .font(.system(size: 12)).foregroundStyle(Theme.warn)
-                            .lineLimit(2).textSelection(.enabled)
-                            .padding(.horizontal, 12).padding(.vertical, 8)
-                            .background(Theme.warnBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .padding(12)
-                    }
-                }
+                ChatPageView(page: page)
             } else if let form = chat?.form {
                 PaneChatComposer(model: form, existing: workspace.paneExistingChats(tab),
                                 open: { workspace.openExistingPaneChat($0, in: tab) })
@@ -47,7 +37,7 @@ struct PaneChatView: View {
 }
 
 /// New Chat inside a tab, as New Task's Start: the question, and the composer under it — the
-/// worktree and the session-knowledge option on its tray, the agent and model by Start. Start makes the
+/// worktree, the session-knowledge option, and the agent and model in its row. Start makes the
 /// chat in the session's worktree and sends what is typed as its first message; closing the tab is
 /// how it is cancelled. Under the composer, the worktree's chats no tab shows, which lists leave out:
 /// one is opened in this tab instead.
@@ -55,7 +45,6 @@ struct PaneChatComposer: View {
     @Bindable var model: NewChatViewModel
     var existing: [ChatThreadShell] = []
     var open: (String) -> Void = { _ in }
-    @State private var dropTargeted = false
 
     private var chosen: NewChatViewModel.Agent? { model.agents.first { $0.cli == model.agent } }
 
@@ -65,36 +54,21 @@ struct PaneChatComposer: View {
             Text("What should we chat about?").font(.system(size: 24)).tracking(-0.4)
                 .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.7)
             Spacer(minLength: 20)
-            VStack(alignment: .leading, spacing: 6) {
-                ComposerTray {
+            VStack(alignment: .leading, spacing: ComposerMetrics.messageGap) {
+                StartChatSheet(model: model, placeholder: AgentDrivers.of(model.agent)?.chatPlaceholder ?? String(localized: "Ask anything"),
+                               name: "pane-chat") {
                     ComposerChip(symbol: "folder", title: (model.folder as NSString).lastPathComponent, interactive: false)
                         .help(model.folder)
                         .accessibilityIdentifier("pane-chat-folder")
                     if model.offersKnowledge { knowledgeChip }
-                    Spacer(minLength: 0)
-                    if model.busy || (model.loading && model.agents.isEmpty) {
-                        ProgressView().controlSize(.small).padding(.trailing, 8)
+                } agent: {
+                    ComposerAgentButton(agent: model.agentMark, title: model.agentTitle,
+                                        help: String(localized: "The agent and model the chat starts with"),
+                                        identifier: "pane-chat-agent", openLabel: String(localized: "Select effort")) { close in
+                        PaneChatAgentChooser(model: model, done: close)
                     }
-                } card: {
-                    ComposerCard {
-                        StartChatField(model: model,
-                                       placeholder: AgentDrivers.of(model.agent)?.chatPlaceholder ?? String(localized: "Ask anything"),
-                                       identifier: "pane-chat-prompt", dropTargeted: $dropTargeted)
-                        HStack(spacing: 12) {
-                            StartChatAttachButton(model: model, identifier: "pane-chat-attach")
-                            Spacer(minLength: 0)
-                            ComposerAgentButton(agent: model.agentMark, title: model.agentTitle,
-                                                help: String(localized: "The agent and model the chat starts with"),
-                                                identifier: "pane-chat-agent", openLabel: String(localized: "Select effort")) { close in
-                                PaneChatAgentChooser(model: model, done: close)
-                            }
-                            ComposerStartButton(enabled: model.canStart, label: String(localized: "Start Chat"),
-                                                identifier: "pane-chat-create") { Task { await model.start() } }
-                        }
-                        .frame(minHeight: 32)
-                    }
-                    .startChatDrop(model: model, targeted: $dropTargeted)
                 }
+                .zIndex(1)
                 ComposerMessageLine {
                     if let error = model.error {
                         Text(error).foregroundStyle(Theme.danger).textSelection(.enabled)
@@ -118,18 +92,13 @@ struct PaneChatComposer: View {
     /// Start with what the session's agent knows: off until turned on, and greyed with its reason
     /// beneath when the agent has nothing to start from.
     private var knowledgeChip: some View {
-        Button { model.includeKnowledge.toggle() } label: {
-            ComposerChip(symbol: model.includeKnowledge ? "checkmark.square.fill" : "square",
-                         title: String(localized: "What \(model.knowledgeAgentName) knows"),
-                         active: model.includeKnowledge, interactive: model.canIncludeKnowledge)
-        }
-        .buttonStyle(.plain)
+        Toggle(String(localized: "What \(model.knowledgeAgentName) knows"),
+               isOn: Binding(get: { model.includeKnowledge }, set: { model.includeKnowledge = $0 }))
+        .toggleStyle(ComposerCheckStyle())
         .disabled(!model.canIncludeKnowledge)
-        .opacity(model.canIncludeKnowledge ? 1 : 0.5)
         .onChange(of: model.includeKnowledge) { _, _ in model.requestFocus() }
         .help(model.knowledgeUnavailableReason
               ?? String(localized: "The chat starts knowing what \(model.knowledgeAgentName) knows in the terminal, without showing its messages. The session is not changed."))
-        .accessibilityAddTraits(model.includeKnowledge ? .isSelected : [])
         .accessibilityIdentifier("pane-chat-knowledge")
     }
 
@@ -162,42 +131,64 @@ struct PaneChatComposer: View {
     }
 }
 
-/// Start's chat field, New Task's and a pane's: the message with its files as chips, as the terminal
-/// chat's overlay writes one. Files paste and drop into it; Return starts, Shift- or Option-Return
-/// starts a new line.
-struct StartChatField: View {
+/// The message box that starts something, a chat's or New Task's: the message with its files as chips, "+",
+/// what it starts with and the arrow. Files paste and drop into it; Return starts, and with a modifier a new line.
+struct StartSheet<Below: View, Chips: View, Agent: View>: View {
+    let model: any ChatComposing
+    let placeholder: String
+    /// The accessibility identifiers of its field, and of "+" and the arrow, which begin with `name`.
+    let name: String
+    let field: String
+    let enabled: Bool
+    let busy: Bool
+    let label: String
+    @ViewBuilder var below: Below
+    @ViewBuilder var chips: Chips
+    @ViewBuilder var agent: Agent
+    @State private var dropTargeted = false
+
+    var body: some View {
+        ComposerSheet {
+            ChatComposerField(chat: model, text: model.draft, files: model.attachments, caret: model.caret,
+                              focusRequest: model.focusRequest, active: true, placeholder: placeholder,
+                              dropTargeted: $dropTargeted, fontSize: ComposerMetrics.font, editable: model.canEdit,
+                              identifier: field)
+        } below: {
+            below
+        } leading: {
+            ChatAttachButton(chat: model,
+                             help: String(localized: "Attach files or folders. Images go with the message; other files are named by their path."),
+                             identifier: "\(name)-attach")
+        } chips: {
+            chips
+        } agent: {
+            agent
+        } start: {
+            ComposerStartButton(enabled: enabled, busy: busy, label: label, identifier: "\(name)-create") { Task { await model.submit() } }
+        }
+        // Files and images dropped anywhere on the box land in its message, the box ringed while they are over it.
+        .composerDropRing(dropTargeted)
+        .chatAttachmentDrop(into: model, targeted: $dropTargeted)
+        .composerMenu(model.completion.menu, highlight: { model.completion.highlight($0) }, pick: { model.complete(with: $0) })
+    }
+}
+
+/// `StartSheet` for a new chat, New Task's or a pane's.
+struct StartChatSheet<Chips: View, Agent: View>: View {
     let model: NewChatViewModel
     let placeholder: String
-    let identifier: String
-    @Binding var dropTargeted: Bool
+    let name: String
+    @ViewBuilder var chips: Chips
+    @ViewBuilder var agent: Agent
 
     var body: some View {
-        ChatComposerField(chat: model, text: model.prompt, files: model.attachments, caret: model.caret,
-                          focusRequest: model.focusRequest, active: true, placeholder: placeholder,
-                          dropTargeted: $dropTargeted, fontSize: 15, editable: !model.busy, identifier: identifier,
-                          minHeight: 44)
-    }
-}
-
-/// Start's paperclip: picks files and folders for the first message, placed as chips at the caret.
-struct StartChatAttachButton: View {
-    let model: NewChatViewModel
-    let identifier: String
-
-    var body: some View {
-        ChatAttachButton(chat: model,
-                         help: String(localized: "Attach files or folders. Images go with the message; other files are named by their path."),
-                         identifier: identifier)
-    }
-}
-
-extension View {
-    /// Files and images dropped anywhere on Start's card land in its message, the card ringed while
-    /// they are over it.
-    func startChatDrop(model: NewChatViewModel, targeted: Binding<Bool>) -> some View {
-        overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-            .strokeBorder(Theme.accent, lineWidth: 2).opacity(targeted.wrappedValue ? 1 : 0).allowsHitTesting(false))
-            .chatAttachmentDrop(into: model, targeted: targeted)
+        StartSheet(model: model, placeholder: placeholder, name: name, field: "\(name)-prompt", enabled: model.canStart,
+                   busy: model.busy || (model.loading && model.agents.isEmpty), label: String(localized: "Start Chat")) {
+        } chips: {
+            chips
+        } agent: {
+            agent
+        }
     }
 }
 

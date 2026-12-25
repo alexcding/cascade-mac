@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Observation
+import UniformTypeIdentifiers
 
 /// One bubble of a session's conversation, as `/api/agent/transcript` reads it from the CLI's own
 /// transcript: a person's prompt, or everything the agent did until the next one.
@@ -66,7 +67,7 @@ struct AgentTranscript: Decodable, Sendable {
     var activity: AgentActivity? = nil
 }
 
-/// A file a message carries: placed in the message as a chip, and pasted into the terminal ahead
+/// A file a message carries: placed in a composer's message as a chip, or attached in the page, and pasted into the terminal ahead
 /// of the message as a drop onto the terminal would paste it, so an agent that attaches a pasted
 /// path (Claude Code) gets the file.
 struct ChatAttachment: Equatable, Identifiable, Sendable {
@@ -85,18 +86,19 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
 /// conversation is read back from the transcript the agent writes, and a sent message is typed
 /// into the terminal exactly as a person would paste it.
 ///
-/// The conversation is drawn by the chat page (`ChatPageModel`) in read-only mode, handed the
-/// transcript as a thread (`TranscriptPageBackend`); the composer above stays native. Each poll
-/// reads the transcript's turns for the agent's state, and the thread when they or the approvals
+/// The conversation and its message box are a chat's (`ChatPageModel`), handed the transcript as
+/// a thread (`TranscriptPageBackend`) that it cannot edit. What is written in the composer is the
+/// page's; a message sent from it comes here (`composerRequest`), and the composer is told what
+/// became of it (`TerminalComposerState`). Each poll reads the transcript's turns for the agent's state, and the thread when they or the approvals
 /// waiting changed, pushing it to the page only when its `snapshotSequence` moved on.
 ///
-/// Typing is only safe at the agent's prompt. While it works, the terminal may be showing a
-/// dialog the chat covers, where a letter or an Enter picks an answer; so a message sent then
-/// waits for the turn to end, unless the person sends it anyway.
+/// The chat has no queue: a message is typed as it is sent, mid-turn too, and the CLI queues it its own way.
+/// What becomes of it is read back from the transcript and the terminal. One thing stops it: a question up
+/// in the terminal the chat covers, which its Enter would answer. The message then goes back into the box.
 @MainActor @Observable final class TranscriptChatModel {
     /// The conversation as the page shows it.
     struct Thread {
-        /// The thread id, project and folder the page shows it under; `readOnly` is set for it.
+        /// The thread id, project and folder the page shows it under; `readOnly` and `terminal` are set for it.
         var context: ChatPageContext
         /// `{revision, snapshot}` from the transcript endpoint with `format=thread`. Given the last
         /// revision, a backend that can tell may leave `snapshot` out when nothing changed.
@@ -117,57 +119,79 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         var reply: (_ id: String, _ reply: AgentPromptReply) async throws -> Void = { _, _ in throw TranscriptPageBackend.unavailable }
     }
 
-    private(set) var turns: [TranscriptTurn] = []
+    /// What the page is told of the messages sent, pushed on its `terminal` channel as it changes.
+    struct TerminalComposerState: Encodable, Equatable, Sendable {
+        /// A message the terminal was not given, for the composer to take back, with its files.
+        struct Returned: Encodable, Equatable, Sendable {
+            struct File: Encodable, Equatable, Sendable { let id: String, name: String, path: String }
+            let id: String
+            let text: String
+            let files: [File]
+        }
+        /// Messages on their way, or typed and not in the transcript yet, in the order they were sent.
+        var pending: [String] = []
+        var error: String?
+        var returned: Returned?
+    }
+
+    private(set) var turns: [TranscriptTurn] = [] { didSet { composerChanged() } }
     private(set) var loaded = false
-    private(set) var error: String?
-    private(set) var sending = false
-    /// A message part-typed, waiting on something the agent asks in the terminal before its next
-    /// key. Cancel stops it there.
-    private(set) var paused = false
+    /// What went wrong, for the page to say: the last message's failure until the next is sent or it
+    /// is dismissed, else the last read's.
+    var error: String? { sendError ?? readError }
+    private var sendError: String? { didSet { composerChanged() } }
+    private var readError: String? { didSet { composerChanged() } }
     /// Stops the message being typed at its next key: the chat leaving the screen, the agent
-    /// restarting, or Cancel while it is paused.
-    @ObservationIgnored private var stopTyping = false
+    /// restarting, or Stop.
+    @ObservationIgnored private(set) var stopTyping = false
     private(set) var retired = false
-    /// A sent message the agent has not written to its transcript yet, shown until it has.
-    private(set) var pendingPrompt: String?
-    /// A message held until the agent is back at its prompt.
-    private(set) var queuedPrompt: String?
-    /// The held message's files.
-    private(set) var queuedAttachments: [ChatAttachment] = []
-    /// Files the next message carries, in the order their marks appear in `draft`.
-    private(set) var attachments: [ChatAttachment] = []
+    private struct Message: Identifiable { let id = UUID(); let text: String; let files: [ChatAttachment]; var sentAt = Date() }
+    /// The message being typed now, or about to be, as the agent starts.
+    private var outgoing: Message? { didSet { composerChanged() } }
+    var sending: Bool { outgoing != nil }
+    /// Messages typed that the transcript does not have yet, shown as sent until it has: the CLI has them.
+    private var pending: [Message] = [] { didSet { composerChanged() } }
+    var pendingPrompts: [String] { pending.map { Self.shown($0.text, with: $0.files) } }
+    /// A message for the composer to take back: one that Stop or a question in the terminal stopped. Kept until the page says it has it, as the page may not be up.
+    private(set) var returned: TerminalComposerState.Returned? { didSet { composerChanged() } }
+    /// Writes an image to a file the terminal can be given, and answers its escaped path.
+    @ObservationIgnored private let stage: (TerminalPastePayload.Stageable) async -> String?
+    /// Images the page saved for a message, by the id it names them with.
+    @ObservationIgnored private var saved: [String: ChatAttachment] = [:]
+    @ObservationIgnored private var composerPushScheduled = false
     /// A tool approval the agent is waiting on; it is answered here, not in the terminal.
-    private(set) var permission: AgentPermissionPrompt?
+    private(set) var permission: AgentPermissionPrompt? { didSet { composerChanged() } }
     /// The CLI's hook install, as the last read reported it.
     private(set) var hooks: String?
     /// What the CLI can do, as the last read reported it.
     @ObservationIgnored private var profile: AgentProfile?
     /// Bumped to hand the keyboard to the message field.
     private(set) var focusRequest = 0
-    /// The last request the field acted on (`ChatComposing.focusTaken`); not drawn.
-    @ObservationIgnored var focusTaken = 0
-    /// The message being written. Each attached file sits in it as one `ChatCompletion.fileMark`,
-    /// which the field draws as a chip: deleting that character in any way (Backspace, Cut, Select
-    /// All then Delete) drops the file, and Undo brings it back.
-    var draft = "" {
-        didSet {
-            let marks = ChatCompletion.markCount(in: draft)
-            if attachments.count > marks { attachments = Array(attachments.prefix(marks)) }
-        }
-    }
-    /// Where the field's caret is, in UTF-16 units of `draft`; nil while text is selected.
-    private(set) var caret: Int?
-    /// The list over the field: commands after a leading `/`, files after `@`.
-    private(set) var suggestions: [ChatSuggestion] = []
-    private(set) var highlighted = 0
+    /// The last request the view acted on; not drawn.
+    @ObservationIgnored private(set) var focusTaken = 0
     let agentName: String
+    /// The list or prompt a command opened in the terminal, over the message box while it is up; none
+    /// for a CLI whose lists the app does not read.
+    let menus: AgentMenuModel?
+    /// When a command was last typed: its list is looked for closely for a few seconds after.
+    @ObservationIgnored private var commandAt: Date?
+    @ObservationIgnored private var menuUp = false
+    /// How long a message waits for an agent that is starting to be seen at its prompt.
+    private static let startsWithin: TimeInterval = 8
+    /// The terminal's rows; nil when it has none to show.
+    @ObservationIgnored private let screen: () async -> [String]?
+    /// The CLI's own prompt, if those rows show it.
+    @ObservationIgnored private let promptLine: ([String]) -> AgentPromptLine?
+    @ObservationIgnored private var watchingMenus: Task<Void, Never>?
 
     @ObservationIgnored private var revision: String?
-    @ObservationIgnored private var sentAt: Date?
     @ObservationIgnored private let load: (_ since: String?) async throws -> AgentTranscript
     /// Types a message into the terminal, calling `clear` before each write it makes.
     @ObservationIgnored private let deliver: Deliver
-    @ObservationIgnored private let completions: Completions
+    /// Stops the agent's turn, as Escape does in its terminal.
+    @ObservationIgnored private let interruptAgent: () async throws -> Void
+    /// The CLI's commands in this worktree, for the composer's `/`; nil offers none.
+    @ObservationIgnored private let commands: (() async -> [AgentCommand])?
     @ObservationIgnored private let permissions: Permissions
     @ObservationIgnored private let showTerminal: () -> Void
     /// Opens a link from the conversation beside it; false when it cannot, and the system browser does.
@@ -196,25 +220,19 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     @ObservationIgnored private var busy = false
     @ObservationIgnored private var idle = false
     /// An approval or a question may be up in the terminal, which typed keys would answer.
-    @ObservationIgnored private var asking = false
+    @ObservationIgnored private var asking = false { didSet { askingChanged() } }
     /// The transcript shows a question up in the terminal that no hook reports.
-    @ObservationIgnored private var transcriptAsking = false
+    @ObservationIgnored private var transcriptAsking = false { didSet { askingChanged() } }
     /// When the agent was last seen starting work: a hook's turn start, or a message typed here.
     /// A transcript's word that it is at its prompt counts only if it is newer than this.
     @ObservationIgnored private var busySince: Date?
     @ObservationIgnored private var transcriptAtPrompt: Date?
     @ObservationIgnored private var agentStartedAt: Date?
-    /// Seen at its prompt since it started. Until then a message is held, not typed: a question the
-    /// agent asks first (trust this folder, review its hooks) sits in the terminal under the chat.
+    /// Seen at its prompt since it started, or typed at. Until then a message waits a few seconds: the agent
+    /// would lose what is typed as it starts, or ask something first (trust this folder, review its hooks).
     @ObservationIgnored private var ready = false
     /// The first report decides `ready` even when it matches the defaults.
     @ObservationIgnored private var stateReported = false
-    /// The word the list is for, and one the person closed the list on.
-    @ObservationIgnored private var completing: ChatCompletion.Word?
-    @ObservationIgnored private var dismissed: ChatCompletion.Word?
-    @ObservationIgnored private var commands: [AgentCommand]?
-    @ObservationIgnored private var commandsRead: Date?
-    @ObservationIgnored private var lookup: Task<Void, Never>?
     /// Built on first show and kept while the model lives, so switching back is immediate.
     private(set) var page: ChatPageModel?
 
@@ -222,23 +240,14 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     typealias Deliver = (_ text: String, _ attachments: [ChatAttachment], _ submit: String,
                          _ clear: @escaping @MainActor () async throws -> Void) async throws -> Void
 
-    /// Where the list over the field gets its rows. Either may be missing, and then offers none.
-    struct Completions {
-        /// The CLI's commands in this worktree.
-        var commands: (() async -> [AgentCommand])?
-        /// Worktree files matching what follows `@`, best first.
-        var files: ((_ query: String) async -> [String])?
-
-        init(commands: (() async -> [AgentCommand])? = nil, files: ((_ query: String) async -> [String])? = nil) {
-            self.commands = commands
-            self.files = files
-        }
-    }
-
     init(agentName: String,
          load: @escaping (_ since: String?) async throws -> AgentTranscript,
          deliver: @escaping Deliver,
-         completions: Completions = Completions(),
+         interrupt: @escaping () async throws -> Void = {},
+         commands: (() async -> [AgentCommand])? = nil,
+         menus: AgentMenuModel? = nil,
+         screen: @escaping () async -> [String]? = { nil },
+         promptLine: @escaping ([String]) -> AgentPromptLine? = { _ in nil },
          permissions: Permissions,
          thread: Thread,
          showTerminal: @escaping () -> Void = {},
@@ -246,79 +255,36 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
          openFile: @escaping (_ path: String, _ line: Int?) -> Void = { _, _ in },
          fork: (() -> Void)? = {},
          takesFiles: Bool = true,
+         placeholder: String? = nil,
+         stage: @escaping (TerminalPastePayload.Stageable) async -> String? = { await TerminalPastePayload.stage($0) },
          interval: Duration = .seconds(1),
          makePage: @escaping (ChatPageContext, any ChatPageBackend) -> ChatPageModel = { ChatPageModel(context: $0, backend: $1) }) {
         self.agentName = agentName
         self.load = load
         self.deliver = deliver
-        self.completions = completions
+        interruptAgent = interrupt
+        self.commands = commands
+        self.menus = menus
+        self.screen = screen
+        self.promptLine = promptLine
         self.permissions = permissions
         var thread = thread
         thread.context.readOnly = true
+        thread.context.terminal = .init(takesFiles: takesFiles, placeholder: placeholder)
         self.thread = thread
         self.showTerminal = showTerminal
         self.openLink = openLink
         self.openFile = openFile
         self.forkSession = fork
         self.takesFiles = takesFiles
+        self.stage = stage
         self.interval = interval
         self.makePage = makePage
+        menus?.onChange = { [weak self] in self?.menuChanged() }
     }
-
-    var canSend: Bool {
-        !retired && !sending && queuedPrompt == nil && staging == 0
-            && (!attachments.isEmpty || !ChatCompletion.text(of: draft).isEmpty)
-    }
-    /// Files can be added until a message is held; the held one keeps its own.
-    var canAttach: Bool { !retired && takesFiles && queuedPrompt == nil }
-
-    /// Places files at the caret, or at the end with no caret; a file already in the message is
-    /// not placed twice.
-    func attach(_ files: [ChatAttachment]) {
-        guard canAttach, let placed = ChatCompletion.placing(files, in: draft, files: attachments, caret: caret) else { return }
-        attachments = placed.files
-        draft = placed.text
-        caret = placed.caret
-    }
-
-    /// The field changed: its text with a mark for each file, the files in order, and its caret.
-    func edit(_ text: String, files: [ChatAttachment], caret: Int?) {
-        guard !retired else { return }
-        if attachments != files { attachments = files }
-        if draft != text { draft = text }
-        if self.caret != caret { self.caret = caret }
-        updateSuggestions()
-    }
-
-    /// Files still being read or staged (a pasted screenshot, a dropped file), which the next
-    /// message waits for rather than going without them.
-    private(set) var staging = 0
-
-    /// Attaches what `files` produces once it is ready, holding Send until then.
-    func attach(when files: @escaping @MainActor () async -> [ChatAttachment]) {
-        guard canAttach else { return }
-        staging += 1
-        Task { @MainActor [weak self] in
-            let ready = await files()
-            guard let self else { return }
-            self.staging -= 1
-            self.attach(ready)
-        }
-    }
-
-    func removeAttachment(_ id: ChatAttachment.ID) {
-        guard !retired, let index = attachments.firstIndex(where: { $0.id == id }) else { return }
-        let offsets = ChatCompletion.markOffsets(in: draft)
-        attachments.remove(at: index)
-        guard offsets.indices.contains(index) else { return }
-        draft = (draft as NSString).replacingCharacters(in: NSRange(location: offsets[index], length: 1), with: "")
-        if let caret, caret > offsets[index] { self.caret = caret - 1 }
-    }
-    /// A held message can be pushed through by hand, except while an approval card is up: the
-    /// agent is stopped on that, and typed keys would land in its prompt.
-    var canSendQueuedNow: Bool { !retired && !sending && queuedPrompt != nil && permission == nil }
 
     func requestFocus() { if !retired { focusRequest &+= 1 } }
+    func focusWasTaken() { focusTaken = focusRequest }
     func zoom(_ delta: Double?) {
         guard !retired, let webView = page?.webView else { return }
         ChatPageZoom.step(delta, from: webView)
@@ -347,10 +313,15 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
                     return try await self.answer(id, answers: answers)
                 },
                 worktree: thread.context.cwd,
-                files: thread.files)
+                files: thread.files,
+                compose: { [weak self] method, params in
+                    guard let self else { throw TranscriptPageBackend.unavailable }
+                    return try await self.composerRequest(method, params)
+                })
             let page = makePage(thread.context, backend)
             page.onEvent = { [weak self] event in self?.pageEvent(event) }
             self.page = page
+            composerChanged()
         }
         // Holds the model only while it polls, so a model nobody keeps ends its loop.
         polling = Task { [weak self] in
@@ -358,7 +329,38 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
                 try? await Task.sleep(for: self?.pollDelay ?? .seconds(1))
             }
         }
+        guard menus != nil else { return }
+        watchingMenus = Task { [weak self] in
+            while !Task.isCancelled, let delay = await self?.lookForMenu() { try? await Task.sleep(for: delay) }
+        }
     }
+
+    /// Reads the terminal for a list while the agent does not work, and answers how long to wait before the
+    /// next look. What is said to be asked is no reason not to: after a relaunch that is only a guess.
+    private func lookForMenu() async -> Duration? {
+        guard !retired, let menus else { return nil }
+        if !sending {
+            await menus.look(lists: !busy && permission == nil)
+            updateReady()
+            settlePending()
+        }
+        let close = menus.menu != nil || commandAt.map { Date().timeIntervalSince($0) < 5 } == true
+        return close ? .milliseconds(200) : .seconds(1)
+    }
+
+    private func menuChanged() {
+        guard !retired else { return }
+        composerChanged()
+        let up = menus?.menu != nil
+        // The message box takes the keyboard back from the list.
+        if menuUp, !up { requestFocus() }
+        menuUp = up
+        // A command is answered by its list, and the transcript may never have it.
+        if up { pending.removeAll { $0.text.hasPrefix("/") } }
+    }
+
+    /// Leaves the chat for the terminal, for a screen only it can show.
+    func openTerminal() { if !retired { showTerminal() } }
 
     /// The poll's pace: its interval, doubled with each read in a row that failed, to half a minute.
     private var pollDelay: Duration {
@@ -478,12 +480,12 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         if agentStartedAt != startedAt {
             agentStartedAt = startedAt; ready = false
             // What a message being typed has typed went to the agent that ended.
-            if sending { stopTyping = true }
+            if sending, typedSome { stopTyping = true }
         }
         self.busy = busy
         self.idle = idle
         self.asking = asking
-        settle()
+        updateReady()
     }
 
     /// Past whatever the agent asks before its prompt: a shell that was already running, a turn
@@ -492,7 +494,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     private func updateReady() {
         guard !ready else { return }
         let seenAtPrompt = agentStartedAt.map { started in transcriptAtPrompt.map { $0 > started } ?? false } ?? true
-        ready = seenAtPrompt || idle || busy
+        ready = seenAtPrompt || idle || busy || menus?.prompt != nil
     }
 
     /// Back at its prompt since it last started work: after its turn's end (the hooks), or after
@@ -502,29 +504,17 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         return busySince.map { transcriptAtPrompt > $0 } ?? true
     }
     /// Known to be at its prompt, where typing into the terminal cannot answer a dialog.
-    var atPrompt: Bool { ready && (idle || returnedToPrompt) }
-
-    /// Working, in a CLI that queues what it is sent meanwhile, with nothing asked in the terminal.
-    /// Only the installed hook reports every approval and question as it goes up.
-    private var takesMidTurn: Bool {
-        profile?.queuesMidTurn == true && ready && busy && !asking && !transcriptAsking && hooks == "installed"
-    }
-
-    /// A message typed now reaches the agent, not a prompt of its own.
-    var deliverable: Bool { atPrompt || takesMidTurn }
-
-    /// Shows the agent's state, and sends a held message once it can take it.
-    private func settle() {
-        updateReady()
-        // Asked again when the task runs: a prompt may have gone up in the terminal meanwhile.
-        if deliverable, queuedPrompt != nil { Task { if deliverable { await sendQueued() } } }
-    }
+    /// The terminal's own screen says so too, for a CLI that has not said it yet: a new conversation
+    /// before its first message, or a command that started no turn.
+    var atPrompt: Bool { ready && (idle || returnedToPrompt || !busy && menus?.prompt == .idle) }
 
     func disappear() {
         // Never finished into a terminal the person may be typing in now.
         if sending { stopTyping = true }
         polling?.cancel()
         polling = nil
+        watchingMenus?.cancel()
+        watchingMenus = nil
         if let run = watchedRun { permissions.unwatch(run) }
         watchedRun = nil
         permission = nil
@@ -567,219 +557,259 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
                 transcriptAtPrompt = TranscriptTurn.parse(transcript.atPrompt)
                 transcriptAsking = transcript.asking == true
             }
-            // Only a prompt written after the send can be it; the transcript may word it
-            // differently (a slash command), and its window drops older prompts as it moves.
-            if pendingPrompt != nil, let sentAt,
-               turns.contains(where: { $0.role == .user && ($0.date ?? .distantPast) >= sentAt.addingTimeInterval(-2) }) {
-                pendingPrompt = nil
-            }
             revision = transcript.revision
             failedReads = 0
             hooks = transcript.hooks
             profile = transcript.agent
-            error = nil
+            readError = nil
         } catch {
             guard !retired else { return }
             failedReads += 1
-            self.error = error.localizedDescription
+            readError = error.localizedDescription
         }
         loaded = true
-        settle()
+        updateReady()
         await refreshThread()
+        // After the page has the thread, so the message does not go from it for the moment between.
+        settlePending()
     }
 
-    /// Sends at once when the agent can take it; otherwise holds the message until it can.
-    func send() async {
-        guard canSend else { return }
-        queuedPrompt = ChatCompletion.text(of: draft)
-        queuedAttachments = attachments
-        attachments = []
-        draft = ""
-        caret = 0
-        clearSuggestions()
-        if deliverable { await sendQueued() }
+    /// Lets go of the messages the CLI has taken: one its transcript has, in words of its own for a command
+    /// or a picture, or any once it is back at its prompt: a command it answered itself, or one Stop put back there.
+    private func settlePending() {
+        guard !pending.isEmpty else { return }
+        func words(_ text: String) -> String { text.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+        let left = pending.filter { message in
+            // Only a prompt written after the send can be it; the window drops older ones as it moves.
+            let since = turns.filter { $0.role == .user && ($0.date ?? .distantPast) >= message.sentAt.addingTimeInterval(-2) }
+            if !since.isEmpty, pending.count == 1 || atPrompt || message.text.hasPrefix("/")
+                || since.contains(where: { words($0.text).contains(words(message.text)) }) { return false }
+            return !(atPrompt && !busy && Date().timeIntervalSince(message.sentAt) > 3)
+        }
+        if left.count != pending.count { pending = left }
     }
 
-    /// Types the held message into the terminal, now, whatever the agent is doing.
-    func sendQueuedNow() async {
-        guard canSendQueuedNow else { return }
-        await sendQueued(byHand: true)
+    /// Takes a message and types it into the terminal. One before still being typed, a second's work, is
+    /// waited for. Answers with the typing under way.
+    @discardableResult func accept(_ text: String, files: [ChatAttachment] = []) async throws -> Task<Void, Never> {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty || !files.isEmpty else { throw ChatRPCError(message: String(localized: "The answer was not understood."), code: "invalid") }
+        let before = givenBack
+        while sending, !retired { try await Task.sleep(for: .milliseconds(50)) }
+        guard !retired else { throw TranscriptPageBackend.unavailable }
+        // What stopped the one before stops this too, and some of that one may be in the prompt still.
+        guard givenBack == before else {
+            giveBack(text, files: files)
+            return Task {}
+        }
+        sendError = nil
+        stopTyping = false
+        typedSome = false
+        promptSeen = false
+        let message = Message(text: text, files: files)
+        outgoing = message
+        return Task { await typeOut(message) }
     }
 
-    func cancelQueued() {
-        guard !retired else { return }
-        // A paused message stops where it is, and comes back as `sendQueued` gives it up.
-        if paused { stopTyping = true; return }
-        guard !sending, let text = queuedPrompt else { return }
-        restoreQueued(text)
+    /// How many messages being sent were given back, which one waiting behind goes by.
+    @ObservationIgnored private var givenBack = 0
+
+    /// Gives the message being sent back to the composer.
+    private func giveBack(_ message: Message) {
+        guard outgoing?.id == message.id else { return }
+        givenBack &+= 1
+        giveBack(message.text, files: message.files)
+        outgoing = nil
     }
 
-    /// Takes the held message back into the field.
-    private func restoreQueued(_ text: String) {
-        queuedPrompt = nil
-        // It goes back with its files where they were, ahead of anything written since.
-        attachments = queuedAttachments + attachments
-        draft = String(repeating: ChatCompletion.fileMark, count: queuedAttachments.count)
-            + [text, draft].filter { !$0.isEmpty }.joined(separator: "\n")
-        caret = (draft as NSString).length
-        queuedAttachments = []
+    /// After one the page has yet to take, both, in the order they were written.
+    private func giveBack(_ text: String, files: [ChatAttachment]) {
+        let files = files.map { TerminalComposerState.Returned.File(id: $0.id.uuidString, name: $0.name, path: ChatAttachmentReader.unescape($0.path)) }
+        returned = .init(id: UUID().uuidString, text: [returned?.text ?? "", text].filter { !$0.isEmpty }.joined(separator: "\n"),
+                         files: (returned?.files ?? []) + files)
     }
 
-    /// Whether a message is written or held here that the agent has not been given.
-    var hasUnsent: Bool { queuedPrompt != nil || !draft.isEmpty }
+    /// Whether a message sent here was never given to the agent. One still being written is the
+    /// page's, kept under the session's thread whichever agent it is in.
+    var hasUnsent: Bool { sending || returned != nil }
 
-    /// Takes over the message `other` never sent, into the field, to be read again before it is sent.
+    /// Takes over the message `other` never sent, into the composer, to be read again before it is sent.
     func takeUnsent(from other: TranscriptChatModel) {
         guard !retired, other.hasUnsent else { return }
-        (attachments, draft) = (other.attachments, other.draft)
-        queuedAttachments = other.queuedAttachments
-        if let text = other.queuedPrompt { restoreQueued(text) }
-        caret = (draft as NSString).length
+        other.stopTyping = true
+        if let message = other.outgoing { other.giveBack(message) }
+        returned = other.returned
     }
 
     private struct TypingStopped: Error {}
+    /// The terminal shows a question, which the message's Enter would answer.
+    private struct Asked: Error {}
 
-    private func sendQueued(byHand: Bool = false) async {
-        guard !retired, !sending, permission == nil, let text = queuedPrompt else { return }
-        let files = queuedAttachments
-        // Mid-turn a CLI may refuse a command it would run at its prompt, so it goes to its queue.
-        let submit = !atPrompt && busy && text.hasPrefix("/") ? profile?.queueKey ?? "\r" : "\r"
-        sending = true
-        stopTyping = false
-        typedSome = false
-        defer { sending = false }
+    private func typeOut(_ message: Message) async {
         do {
-            // Mid-turn the agent can put up a prompt between one key and the next, so each waits
-            // for it. Pushed through by hand, the message goes regardless.
-            try await deliver(text, files, submit) { [weak self] in
+            try await reachPrompt(message)
+            // Mid-turn a CLI may refuse a command it would run at its prompt, so it goes to its queue.
+            let submit = !atPrompt && busy && message.text.hasPrefix("/") ? profile?.queueKey ?? "\r" : "\r"
+            // The agent can put up a prompt between one key and the next, so each looks for one.
+            try await deliver(message.text, message.files, submit) { [weak self] in
                 guard let self else { return }
-                if !byHand { try await clearToType() }
+                let asked = await asksNow(message)
+                guard !retired, !stopTyping else { throw TypingStopped() }
+                if asked { throw Asked() }
                 typedSome = true
             }
-            guard !retired else { return }
-            queuedPrompt = nil
-            queuedAttachments = []
-            sentAt = Date()
+            guard !retired, outgoing?.id == message.id else { return }
+            var sent = message
+            sent.sentAt = Date()
+            if sent.text.hasPrefix("/") { commandAt = sent.sentAt }
+            menus?.leftPrompt()
             // It is working on this now, whatever the transcript last said.
-            busySince = sentAt
-            pendingPrompt = Self.shown(text, with: files)
-            error = nil
+            busySince = sent.sentAt
+            pending.append(sent)
+            outgoing = nil
+            // Past its start, whether or not it ever says so.
+            ready = true
             await refresh()
-        } catch is TypingStopped {
-            guard !retired else { return }
-            restoreQueued(text)
-            if typedSome {
-                self.error = String(localized: "\(agentName) asked something in the terminal as this message was typed. It was not sent: what was typed is in \(agentName)'s prompt there.")
-            }
         } catch {
             guard !retired else { return }
-            self.error = error.localizedDescription
+            giveBack(message)
+            sendError = switch error {
+            case is Asked: typedSome
+                ? String(localized: "\(agentName) asked something in the terminal as this message was typed. It was not sent: what was typed is in \(agentName)'s prompt there.")
+                : String(localized: "\(agentName) is asking something in the terminal. Answer that first, then send this again.")
+            case is TypingStopped: typedSome
+                ? String(localized: "Stopped before this message was sent. What was typed of it is in \(agentName)'s prompt in the terminal.") : nil
+            default: error.localizedDescription
+            }
         }
     }
 
+    /// Something of the message being sent is in the terminal.
     @ObservationIgnored private var typedSome = false
+    /// The CLI's own prompt was on the screen for this message, whatever else was still said to be asked.
+    @ObservationIgnored private var promptSeen = false
+    /// How long after a hook tells of a question its CLI may take to draw it.
+    @ObservationIgnored var drawsWithin: TimeInterval = 2
+    /// Since when the agent is said to ask something.
+    @ObservationIgnored private var askedAt: Date?
+    private func askingChanged() { askedAt = asking || transcriptAsking ? askedAt ?? Date() : nil }
 
-    /// Waits, before each key of a message, while the agent is working and may be asking something
-    /// in the terminal: the key would answer it, and Enter would take its first choice. The turn's
-    /// end closes whatever it asked. Claude draws its prompt a moment before its hook is heard, so
-    /// a key can still land in that moment, as one typed in the terminal itself could.
-    private func clearToType() async throws {
-        defer { if paused { paused = false } }
+    /// Waits for an agent that is only starting, which would lose what is typed; any other is typed at.
+    private func reachPrompt(_ message: Message) async throws {
+        let until = Date().addingTimeInterval(Self.startsWithin)
         while true {
             guard !retired, !stopTyping else { throw TypingStopped() }
-            // At its prompt nothing comes up by itself; mid-turn anything may.
-            guard permission != nil || ((asking || transcriptAsking) && busy), !atPrompt else { return }
-            paused = true
-            try await Task.sleep(for: .milliseconds(100))
+            if await asksNow(message) { throw Asked() }
+            updateReady()
+            guard !ready, Date() < until else { return }
+            try await Task.sleep(for: .milliseconds(200))
         }
     }
 
-    // MARK: Suggestions
-
-    /// Follows the word at the caret: the CLI's commands after a leading `/`, the worktree's files
-    /// after `@`. Closed with Escape, the list stays closed for that word.
-    private func updateSuggestions() {
-        guard let caret, let word = ChatCompletion.word(in: draft, caret: caret) else { return clearSuggestions() }
-        if let dismissed, dismissed.kind == word.kind, dismissed.range.location == word.range.location {
-            return clearSuggestions(keepDismissed: true)
+    /// Whether the terminal shows a question or a list now: by its own screen, and by what the hooks and the
+    /// transcript tell of. Neither hears of an answer given in the terminal, so the CLI's own prompt on the
+    /// screen outweighs them, once a question just asked has had its time to be drawn.
+    private func asksNow(_ message: Message) async -> Bool {
+        if permission != nil { return true }
+        let rows = await screen()
+        if let rows, promptLine(rows) != nil {
+            ready = true
+            if let askedAt, Date().timeIntervalSince(askedAt) < drawsWithin { return !atPrompt }
+            promptSeen = true
+            return false
         }
-        dismissed = nil
-        let sameWord = completing?.kind == word.kind && completing?.range.location == word.range.location
-        let changed = completing?.query != word.query || !sameWord
-        completing = word
-        switch word.kind {
-        case .command:
-            if let commands { show(ChatCompletion.commands(commands, matching: word.query).map(ChatCompletion.suggestion(for:)), reset: changed) }
-            // Read once, then again after a while: a command written meanwhile shows up.
-            if commandsRead.map({ Date().timeIntervalSince($0) > 30 }) ?? true { readCommands() }
-        case .file:
-            guard changed, completions.files != nil else { return }
-            lookup?.cancel()
-            // Asked once typing pauses, and only the latest word's answer is shown.
-            lookup = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(120))
-                guard !Task.isCancelled, let files = self?.completions.files else { return }
-                let found = await files(word.query)
-                guard !Task.isCancelled, let self, self.completing == word else { return }
-                self.show(found.prefix(50).map(ChatCompletion.suggestion(forFile:)), reset: true)
-            }
-        }
+        if askedAt != nil, !atPrompt, !promptSeen { return true }
+        guard let rows else { return false }
+        if !typedSome, menus?.read(rows) != nil { return true }
+        // What is typed of a message that is a numbered list looks like a question itself.
+        guard let menu = TerminalText.menu(in: rows) else { return false }
+        func words(_ text: String) -> String { text.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+        let written = words(message.text)
+        return !typedSome || !menu.choices.allSatisfy { written.contains(words($0.label)) }
     }
 
-    private func readCommands() {
-        guard completions.commands != nil else { return }
-        commandsRead = Date()
+    // MARK: The page's composer
+
+    /// Told once whatever is changing has changed, however many pieces of it.
+    private func composerChanged() {
+        guard !retired, page != nil, !composerPushScheduled else { return }
+        composerPushScheduled = true
         Task { [weak self] in
-            guard let read = self?.completions.commands else { return }
-            let found = await read()
-            guard let self, !self.retired else { return }
-            self.commands = found
-            if let word = self.completing, word.kind == .command {
-                self.show(ChatCompletion.commands(found, matching: word.query).map(ChatCompletion.suggestion(for:)), reset: false)
-            }
+            guard let self else { return }
+            composerPushScheduled = false
+            guard !retired, let state = try? JSONValue.from(composerState) else { return }
+            page?.setTerminalState(state)
         }
     }
 
-    private func show(_ rows: [ChatSuggestion], reset: Bool) {
-        if suggestions != rows { suggestions = rows }
-        highlighted = reset ? 0 : min(highlighted, max(rows.count - 1, 0))
+    var composerState: TerminalComposerState {
+        TerminalComposerState(pending: pendingPrompts + (outgoing.map { [Self.shown($0.text, with: $0.files)] } ?? []),
+                              error: error, returned: returned)
     }
 
-    private func clearSuggestions(keepDismissed: Bool = false) {
-        lookup?.cancel()
-        lookup = nil
-        completing = nil
-        if !keepDismissed { dismissed = nil }
-        if !suggestions.isEmpty { suggestions = [] }
-        highlighted = 0
+    /// What the page's composer asks: a message to send, Stop, its lists, and that it has a message
+    /// given back.
+    func composerRequest(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+        guard !retired else { throw TranscriptPageBackend.unavailable }
+        switch method {
+        case "thread.turn.start":
+            let message = params["message"]
+            let files = try (message?["attachments"]?.array ?? []).compactMap { $0["id"]?.string }.map { id in
+                guard let file = saved[id] else { throw ChatRPCError(message: String(localized: "The answer was not understood."), code: "invalid") }
+                return file
+            }
+            try await accept(message?["text"]?.string ?? "", files: files)
+            for file in files { saved[file.id.uuidString] = nil }
+            return ["sequence": .number(max(shownSequence, 0))]
+        case "thread.turn.interrupt":
+            try await interrupt()
+            return ["sequence": .number(max(shownSequence, 0))]
+        case "attachments.save": return try await save(params)
+        case "provider.getComposerCapabilities":
+            return ["provider": params["provider"] ?? .null, "supportsSkillMentions": false, "supportsSkillDiscovery": false,
+                    "supportsNativeSlashCommandDiscovery": .bool(commands != nil), "supportsPluginMentions": false,
+                    "supportsPluginDiscovery": false, "supportsRuntimeModelList": false]
+        case "provider.listCommands":
+            let listed = await commands?() ?? []
+            return ["commands": .array(listed.map { command in
+                let detail = [command.hint, command.description].filter { !$0.isEmpty }.joined(separator: "  ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                return detail.isEmpty ? ["name": .string(command.name)] : ["name": .string(command.name), "description": .string(detail)]
+            })]
+        case "terminal.returnedTaken": if returned?.id == params["id"]?.string { returned = nil }
+        case "terminal.dismissError": sendError = nil; readError = nil
+        default: throw TranscriptPageBackend.unavailable
+        }
+        return .null
     }
 
-    func moveHighlight(_ step: Int) {
-        guard !retired, !suggestions.isEmpty else { return }
-        highlighted = (highlighted + step + suggestions.count) % suggestions.count
+    /// Escape into the terminal while the agent works. It declines whatever the agent is asking
+    /// there, which only the person may do.
+    private func interrupt() async throws {
+        if asking || transcriptAsking || permission != nil { try VoiceGuard.check("terminal.answer", [:]) }
+        // A message half typed stops first, and comes back to the composer.
+        if sending {
+            stopTyping = true
+            while sending, !retired { try await Task.sleep(for: .milliseconds(50)) }
+        }
+        guard !retired else { return }
+        guard !atPrompt else { return }
+        try await interruptAgent()
     }
 
-    /// Escape: the list closes for this word, and opens again for the next.
-    func dismissSuggestions() {
-        guard !retired, let completing else { return }
-        dismissed = completing
-        clearSuggestions(keepDismissed: true)
-    }
-
-    /// Puts the row in place of the word being completed. With `run`, a command that takes no
-    /// arguments is sent too, as Enter on it does in the terminal.
-    func acceptSuggestion(_ index: Int? = nil, run: Bool = false) async {
-        guard !retired, let word = completing else { return }
-        let index = index ?? highlighted
-        guard suggestions.indices.contains(index) else { return }
-        let row = suggestions[index]
-        let text = draft as NSString
-        guard NSMaxRange(word.range) <= text.length else { return clearSuggestions() }
-        draft = text.replacingCharacters(in: word.range, with: row.insert)
-        caret = word.range.location + (row.insert as NSString).length
-        clearSuggestions()
-        requestFocus()
-        if run, row.complete { await send() }
+    /// An image of the page's, staged as a file the terminal can be given, as a paste there is.
+    private func save(_ params: JSONValue) async throws -> JSONValue {
+        guard takesFiles, let mime = params["mimeType"]?.string, let type = UTType(mimeType: mime), type.conforms(to: .image),
+              let data = params["dataBase64"]?.string.flatMap({ Data(base64Encoded: $0) }), data.count <= ChatPagePick.maxImageBytes
+        else { throw TranscriptPageBackend.unavailable }
+        guard let path = await stage(TerminalPastePayload.stageable(data: data, type: type)) else {
+            throw ChatRPCError(message: String(localized: "The image could not be saved."))
+        }
+        let file = ChatAttachment(path: path, name: params["name"]?.string ?? (ChatAttachmentReader.unescape(path) as NSString).lastPathComponent)
+        guard !retired else { throw TranscriptPageBackend.unavailable }
+        saved[file.id.uuidString] = file
+        return ["type": "image", "id": .string(file.id.uuidString), "name": .string(file.name), "mimeType": .string(mime),
+                "sizeBytes": .number(Double(data.count))]
     }
 
     /// A sent message as its bubble shows it until the transcript has it: the files by name.
@@ -790,14 +820,23 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
 
     func retire() {
         retired = true
-        clearSuggestions()
         disappear()
+        menus?.retire()
+        saved = [:]
         page?.retire()
         page = nil
     }
 }
 
 extension TranscriptChatModel {
+    /// Escape, which both CLIs stop their turn on.
+    static func interrupting(_ terminal: @escaping @MainActor () -> TerminalSession?) -> () async throws -> Void {
+        {
+            guard let terminal = terminal() else { throw BackendError.operation(String(localized: "The terminal is not open.")) }
+            try await terminal.writeAgentInput("\u{1b}")
+        }
+    }
+
     /// Types a message into the agent's terminal, the one `terminal` answers at the time: its files
     /// first, pasted as a drop onto the terminal pastes them, then the text, then the key that sends it.
     static func typing(into terminal: @escaping @MainActor () -> TerminalSession?) -> Deliver {
@@ -806,6 +845,11 @@ extension TranscriptChatModel {
             // A message ending in an @ mention gets a space, which closes the file list the
             // CLI opened for it: Enter on that list picks a file instead of sending.
             let text = ChatCompletion.endsInMention(text) ? text + " " : text
+            // With the agent gone, or never come, its shell would run the message as a command.
+            let ready = { @MainActor in
+                try await clear()
+                guard try await !terminal.atShell() else { throw PtyError.connection(String(localized: "No agent is running in this terminal.")) }
+            }
             // A command must open the line, so its files follow it, as its arguments. Any
             // other message has them go first, pasted as a drop onto the terminal pastes
             // them, so the agent attaches them before the message is typed after them.
@@ -817,7 +861,7 @@ extension TranscriptChatModel {
             let pasted = try text.isEmpty ? nil : TerminalSession.paste(text)
             let multiline = text.contains("\n")
             if let paths, !command {
-                try await clear()
+                try await ready()
                 try await terminal.writeAgentInput(paths)
                 try await Task.sleep(for: .milliseconds(600))
             }
@@ -825,16 +869,16 @@ extension TranscriptChatModel {
             // (`TerminalSession.paste`). Claude Code takes an Enter that follows a paste of
             // several lines closely as part of it, so that Enter waits longer.
             if let pasted {
-                try await clear()
+                try await ready()
                 try await terminal.writeAgentInput(pasted)
                 try await Task.sleep(for: multiline ? .milliseconds(600) : TerminalSession.linePasteSettles)
             }
             if let paths, command {
-                try await clear()
+                try await ready()
                 try await terminal.writeAgentInput(paths)
                 try await Task.sleep(for: .milliseconds(600))
             }
-            try await clear()
+            try await ready()
             try await terminal.writeAgentInput(submit)
         }
     }

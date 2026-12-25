@@ -3,12 +3,11 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// What `ChatComposerField` writes into: a message with one `ChatCompletion.fileMark` per attached
-/// file, the files in order, and what Return and the suggestion keys do.
+/// file, the files in order, and what Return does.
 @MainActor protocol ChatComposing: AnyObject {
-    /// Files can be added now.
+    /// The message can be written in now, and files added to it.
+    var canEdit: Bool { get }
     var canAttach: Bool { get }
-    /// A suggestion list is up, which takes the arrows, Tab, Return and Escape.
-    var showsSuggestions: Bool { get }
     /// Bumped to hand the keyboard to the field.
     var focusRequest: Int { get }
     /// The last `focusRequest` a field acted on: kept by the model, so a field shown anew, or one
@@ -23,44 +22,33 @@ import UniformTypeIdentifiers
     func attach(when files: @escaping @MainActor () async -> [ChatAttachment])
     /// Return: sends the message.
     func submit() async
-    func moveHighlight(_ step: Int)
-    func dismissSuggestions()
-    /// Escape, with no suggestion list up: true when the model takes it, false to pass it on to
-    /// whatever holds the field (a sheet, a window that closes on it).
-    func cancel() -> Bool
-    /// Takes the highlighted suggestion; `run` for Return, which also runs a command.
-    func acceptHighlighted(run: Bool) async
+    /// The message as `edit` takes it, and its files; the caret, nil while text is selected.
+    var draft: String { get }
+    var attachments: [ChatAttachment] { get }
+    var caret: Int? { get }
+    /// The `/` and `@` menu over the box.
+    var completion: ComposerCompletion { get }
 }
 
-/// A composer that completes nothing (Start's) has no suggestion list: the keys a list takes do
-/// nothing, and Escape goes on to what holds the field.
 extension ChatComposing {
-    var showsSuggestions: Bool { false }
-    func moveHighlight(_ step: Int) {}
-    func dismissSuggestions() {}
-    func cancel() -> Bool { false }
-    func acceptHighlighted(run: Bool) async {}
-}
-
-extension TranscriptChatModel: ChatComposing {
-    var showsSuggestions: Bool { !suggestions.isEmpty }
-    func submit() async { await send() }
-    func acceptHighlighted(run: Bool) async { await acceptSuggestion(run: run) }
-    /// The overlay has always kept Escape, list or none: it closes a list still loading.
-    func cancel() -> Bool { dismissSuggestions(); return true }
+    /// The word at the caret written out as `row`.
+    func complete(with row: ComposerCompletion.Menu.Row) {
+        guard canEdit, let done = completion.completing(draft, caret: caret, with: row) else { return }
+        edit(done.text, files: attachments, caret: done.caret)
+        requestFocus()
+    }
 }
 
 /// The chat's message field: text with each attached file placed in it as a chip. It is AppKit
-/// because SwiftUI's field has no caret to complete at, no say over the keys a suggestion list
-/// takes, and no paste or drop of its own; this one handles all three itself, so nothing listens
-/// to the whole app's keys on its behalf.
+/// because SwiftUI's field holds no chips and has no paste or drop of its own; this one handles them
+/// itself, so nothing listens to the whole app's keys on its behalf.
 ///
 /// The model holds the message; the field shows it and reports every edit back. A chip is one
 /// character, so Backspace, Cut, or Select All then Delete take its file out of the message, and
 /// Undo puts it back.
 ///
-/// It serves any `ChatComposing` model: the terminal chat's overlay, which also completes `/` and
-/// `@`, and Start's chat composers, which complete nothing.
+/// It serves any `ChatComposing` model: New Task's (`ProjectComposerModel`) and the new-chat forms'
+/// (`NewChatViewModel`).
 struct ChatComposerField: NSViewRepresentable {
     let chat: any ChatComposing
     // Passed in, not read off `chat` here, so the view that owns this one updates it when they change.
@@ -71,18 +59,12 @@ struct ChatComposerField: NSViewRepresentable {
     let focusRequest: Int
     /// The chat is the one on screen. A field still hidden cannot take the keyboard.
     let active: Bool
-    /// Takes the keyboard whenever it is shown, or shows another model, as well as on request:
-    /// the terminal chat's overlay, which takes the keyboard from the terminal under it. Start's
-    /// composers ask for it themselves (`requestFocus`) when they appear.
-    var focusOnAppear = false
     let placeholder: String
     @Binding var dropTargeted: Bool
     var fontSize: CGFloat = 14
     /// Off while the message is being sent: the field shows it but takes no edits.
     var editable = true
-    var identifier = "transcript-chat-message"
-    /// The least height the field takes, all of it a place to click into the text.
-    var minHeight: CGFloat = 0
+    let identifier: String
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -98,17 +80,11 @@ struct ChatComposerField: NSViewRepresentable {
         let coordinator = context.coordinator
         coordinator.parent = self
         view.textView.placeholder = placeholder
-        view.minimumHeight = minHeight
         view.textView.setTextFont(.systemFont(ofSize: fontSize))
         if view.textView.isEditable != editable { view.textView.isEditable = editable }
         if view.textView.accessibilityIdentifier() != identifier { view.textView.setAccessibilityIdentifier(identifier) }
         coordinator.show(text: text, files: files, caret: caret)
-        if coordinator.shown !== chat {
-            coordinator.shown = chat
-            coordinator.appearing = focusOnAppear
-        }
-        if active, coordinator.appearing || focusRequest != chat.focusTaken {
-            coordinator.appearing = false
+        if active, focusRequest != chat.focusTaken {
             chat.focusTaken = focusRequest
             // After this update: the pass that shows the chat unhides it, and a hidden field
             // cannot take the keyboard.
@@ -120,14 +96,9 @@ struct ChatComposerField: NSViewRepresentable {
         }
     }
 
-    @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
+    @MainActor final class Coordinator: NSObject, NSTextViewDelegate, ComposerTextHandling {
         var parent: ChatComposerField?
         weak var textView: ComposerTextView?
-        /// The model the field shows: a field shown for another one is shown anew. Weak and compared
-        /// by identity, so a model made where a freed one was is not taken for it.
-        weak var shown: (any ChatComposing)?
-        /// Shown anew for a field that takes the keyboard on appearing, until it is active to take it.
-        var appearing = false
         /// Set while the model's message is being put in the field, which is not an edit to report.
         private var applying = false
 
@@ -167,33 +138,34 @@ struct ChatComposerField: NSViewRepresentable {
 
         func textViewDidChangeSelection(_ notification: Notification) { report() }
 
-        /// Return sends and Shift- or Option-Return starts a new line. While the suggestion list
-        /// is up, the arrows move in it, Tab and Return take a row, and Escape closes it.
+        func textDidEndEditing(_ notification: Notification) { chat?.completion.hide() }
+
+        /// Return sends; with Shift, Option, Control or Command held it starts a new line. While the `/`
+        /// or `@` menu is up the arrows move in it, Return and Tab pick, and Escape closes it.
         func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
             guard let chat else { return false }
-            let listed = chat.showsSuggestions
+            let row = chat.completion.active
             switch selector {
-            case #selector(NSResponder.moveUp(_:)) where listed:
-                chat.moveHighlight(-1)
-            case #selector(NSResponder.moveDown(_:)) where listed:
-                chat.moveHighlight(1)
+            case #selector(NSResponder.moveUp(_:)):
+                guard row != nil else { return false }
+                chat.completion.move(by: -1)
+            case #selector(NSResponder.moveDown(_:)):
+                guard row != nil else { return false }
+                chat.completion.move(by: 1)
             case #selector(NSResponder.insertTab(_:)):
-                // A tab typed into the terminal would ask the agent to complete, so it never goes in the text.
-                if listed { Task { await chat.acceptHighlighted(run: false) } } else { textView.window?.selectNextKeyView(nil) }
+                if let row { chat.complete(with: row) } else { textView.window?.selectNextKeyView(nil) }
             case #selector(NSResponder.cancelOperation(_:)):
-                // Never the system's word completion, which Escape opens in a text view. Closed
-                // even before its rows arrive, so a list still loading does not open after all.
-                // With no list, a model that does not take Escape passes it on up the chain.
-                if listed { chat.dismissSuggestions() } else if !chat.cancel() {
-                    textView.nextResponder?.tryToPerform(#selector(NSResponder.cancelOperation(_:)), with: nil)
-                }
+                if row != nil { chat.completion.dismiss(); break }
+                // Never the system's word completion, which Escape opens in a text view: up the chain,
+                // to whatever holds the field (a sheet, a window that closes on it).
+                textView.nextResponder?.tryToPerform(#selector(NSResponder.cancelOperation(_:)), with: nil)
             case #selector(NSResponder.complete(_:)):
-                chat.dismissSuggestions()
+                break
             case #selector(NSResponder.insertNewline(_:)):
-                if listed {
-                    Task { await chat.acceptHighlighted(run: true) }
-                } else if !(NSApp.currentEvent?.modifierFlags.intersection([.shift, .option]).isEmpty ?? true) {
+                if !(NSApp.currentEvent?.modifierFlags.intersection([.shift, .option]).isEmpty ?? true) {
                     insertNewline(in: textView)
+                } else if let row {
+                    chat.complete(with: row)
                 } else {
                     Task { await chat.submit() }
                 }
@@ -208,6 +180,14 @@ struct ChatComposerField: NSViewRepresentable {
         /// A plain newline: a line separator would reach the terminal as a character of its own.
         private func insertNewline(in textView: NSTextView) {
             textView.insertText("\n", replacementRange: textView.selectedRange())
+        }
+
+        /// Return with Command or Control is no text command of AppKit's.
+        func handles(_ event: NSEvent) -> Bool {
+            guard let textView, textView.isEditable, !textView.hasMarkedText(), event.type == .keyDown, [36, 76].contains(event.keyCode),
+                  !event.modifierFlags.isDisjoint(with: [.command, .control]) else { return false }
+            insertNewline(in: textView)
+            return true
         }
 
         /// Copied files and screenshots become chips at the caret; text pastes as plain text.
@@ -269,7 +249,7 @@ extension ChatComposerField {
     }
 }
 
-/// A chat composer's paperclip, the terminal chat's overlay's and Start's: picks files and folders,
+/// A chat composer's "+", as the chat page's: picks files and folders,
 /// placed as chips at the caret, then gives the field the keyboard back.
 struct ChatAttachButton: View {
     let chat: any ChatComposing
@@ -279,11 +259,9 @@ struct ChatAttachButton: View {
 
     var body: some View {
         Button { choosing = true } label: {
-            Image(systemName: "paperclip").font(.system(size: 14, weight: .medium))
-                .frame(width: 24, height: 24).contentShape(Rectangle())
+            ComposerPlus()
         }
         .buttonStyle(.plain)
-        .foregroundStyle(Theme.textSecondary)
         // Read here, so the button redraws when it changes.
         .disabled(!chat.canAttach)
         .help(help)
@@ -321,10 +299,6 @@ final class ComposerScrollView: NSScrollView {
     private let storage: NSTextStorage
     private var measuredWidth: CGFloat = -1
     private static let maxLines: CGFloat = 10
-    /// The least height, which the text view fills so a click anywhere in it lands in the text.
-    var minimumHeight: CGFloat = 0 {
-        didSet { if minimumHeight != oldValue { invalidateIntrinsicContentSize(); needsLayout = true } }
-    }
 
     override init(frame frameRect: NSRect) {
         let storage = NSTextStorage()
@@ -353,7 +327,7 @@ final class ComposerScrollView: NSScrollView {
     required init?(coder: NSCoder) { nil }
 
     override var intrinsicContentSize: NSSize {
-        NSSize(width: NSView.noIntrinsicMetric, height: max(textHeight, minimumHeight))
+        NSSize(width: NSView.noIntrinsicMetric, height: textHeight)
     }
 
     private var lineHeight: CGFloat {
@@ -396,11 +370,26 @@ final class ComposerScrollView: NSScrollView {
     }
 }
 
+/// What a composer's text view asks of whoever keeps its message.
+@MainActor protocol ComposerTextHandling: AnyObject {
+    /// Takes what a paste or a drop carries besides text; false leaves it to the field as text.
+    func pasteFiles(from pasteboard: NSPasteboard) -> Bool
+    func carriesFiles(_ pasteboard: NSPasteboard) -> Bool
+    func setDropTargeted(_ targeted: Bool)
+    /// Takes a key press before the field does.
+    func handles(_ event: NSEvent) -> Bool
+}
+
+extension ComposerTextHandling {
+    func handles(_ event: NSEvent) -> Bool { false }
+}
+
 final class ComposerTextView: NSTextView {
-    weak var composer: ChatComposerField.Coordinator?
+    weak var composer: (any ComposerTextHandling)?
     var placeholder = "" {
         didSet {
             guard placeholder != oldValue else { return }
+            setAccessibilityLabel(String(localized: "Message"))
             setAccessibilityPlaceholderValue(placeholder)
             needsDisplay = true
         }
@@ -408,7 +397,7 @@ final class ComposerTextView: NSTextView {
 
     static let font = NSFont.systemFont(ofSize: 14)
     static var attributes: [NSAttributedString.Key: Any] { [.font: font, .foregroundColor: NSColor.labelColor] }
-    /// The text's font: the overlay's 14 points unless the field asks for another size.
+    /// The text's font: 14 points unless the field asks for another size.
     private(set) var textFont = ComposerTextView.font
     var textAttributes: [NSAttributedString.Key: Any] { [.font: textFont, .foregroundColor: NSColor.labelColor] }
 
@@ -447,15 +436,27 @@ final class ComposerTextView: NSTextView {
         isAutomaticTextReplacementEnabled = false
         isAutomaticSpellingCorrectionEnabled = false
         usesFindBar = false
-        setAccessibilityIdentifier("transcript-chat-message")
         registerForDraggedTypes(registeredDraggedTypes + [.fileURL, .tiff, .png])
     }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         guard string.isEmpty, !hasMarkedText(), !placeholder.isEmpty else { return }
-        (placeholder as NSString).draw(at: NSPoint(x: textContainerInset.width, y: textContainerInset.height),
-                                       withAttributes: [.font: textFont, .foregroundColor: NSColor.placeholderTextColor])
+        // On its one line, cut short where the field ends.
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        (placeholder as NSString).draw(in: bounds.insetBy(dx: textContainerInset.width, dy: textContainerInset.height),
+                                       withAttributes: [.font: textFont, .foregroundColor: NSColor.placeholderTextColor, .paragraphStyle: style])
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if composer?.handles(event) != true { super.keyDown(with: event) }
+    }
+
+    /// Asked of every view in the window; only the one being written in has keys of its own.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if window?.firstResponder === self, composer?.handles(event) == true { return true }
+        return super.performKeyEquivalent(with: event)
     }
 
     override func didChangeText() {

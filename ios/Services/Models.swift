@@ -1,0 +1,164 @@
+import Foundation
+
+struct PairedMac: Codable, Identifiable, Hashable, Sendable {
+    let id: String
+    let name: String
+    let address: String
+    let token: String
+}
+
+struct SidebarGroup: Decodable, Equatable, Sendable {
+    let folder: String?
+    let items: [String]
+}
+
+struct SessionReport: Decodable, Sendable {
+    let states: [String: SessionState]
+    var sidebar: [SidebarGroup]?
+}
+
+struct SessionSnapshot: Decodable, Equatable, Sendable {
+    struct Project: Decodable, Equatable, Sendable {
+        let id: String
+        let name: String
+    }
+
+    let projects: [Project]
+    let tasks: [Session]
+    let states: [String: SessionState]
+    var sidebar: [SidebarGroup]?
+}
+
+struct Session: Decodable, Identifiable, Hashable, Sendable {
+    let id: String
+    let projectId: String
+    let name: String
+    let title: String
+    let branch: String
+    let worktree: String
+    let cli: String
+    var chatID: String?
+
+    var label: String {
+        [name, (worktree as NSString).lastPathComponent, title, id]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty } ?? id
+    }
+}
+
+struct SessionState: Decodable, Equatable, Sendable {
+    let live: Bool
+    let busy: Bool
+    let needsInput: Bool
+    let runId: String?
+    let said: String?
+    let active: Double?
+
+    var status: String {
+        if !live { return "Stopped" }
+        if needsInput { return "Needs input" }
+        return busy ? "Working" : "Running"
+    }
+
+    var terminal: String? {
+        guard live, let runId, !runId.isEmpty else { return nil }
+        return runId
+    }
+}
+
+struct Transcript: Decodable, Sendable {
+    let revision: String
+    /// Absent on an unchanged revision. An empty string clears the displayed thread.
+    let snapshot: String?
+}
+
+struct ChatSummary: Decodable, Sendable {
+    let id: String
+    let projectId: String
+    let title: String
+    let workingDirectory: String?
+    let parentThreadId: String?
+    let worktreePath: String?
+    let updatedAt: String?
+
+    struct Turn: Decodable, Sendable { let state: String? }
+    struct Runtime: Decodable, Sendable { let status: String? }
+    var latestTurn: Turn?
+    var session: Runtime?
+    var hasPendingApprovals: Bool?
+    var hasPendingUserInput: Bool?
+
+    var state: SessionState {
+        let busy = latestTurn?.state == "running" || session?.status == "running" || session?.status == "starting"
+        return SessionState(live: true, busy: busy, needsInput: hasPendingApprovals == true || hasPendingUserInput == true,
+                            runId: nil, said: nil, active: nil)
+    }
+
+    func listedSession(usingMacSidebar: Bool) -> Session? {
+        // Only the Mac knows whether a worktree still belongs to a session.
+        guard (parentThreadId ?? "").isEmpty, usingMacSidebar || (worktreePath ?? "").isEmpty else { return nil }
+        return Session(id: "chat:\(id)", projectId: projectId, name: title.isEmpty ? "Untitled chat" : title,
+                       title: title, branch: "", worktree: workingDirectory ?? "", cli: "", chatID: id)
+    }
+}
+
+struct SessionCommand: Encodable, Sendable {
+    enum Operation: String, Encodable {
+        case rename, start, removal, remove, fork, create, folders, detect
+        case createProject = "create-project"
+    }
+    struct Arguments: Encodable, Sendable {
+        var name: String?
+        var branch: String?
+        var cli: String?
+        var prompt: String?
+        var sessions: [String]?
+        var path: String?
+        var workspace: String?
+        var repo: String?
+        var ide: String?
+        var initGit: Bool?
+        var createFolder: Bool?
+    }
+
+    let op: Operation
+    var task: String?
+    var project: String?
+    var args = Arguments()
+}
+
+struct CommandReply: Decodable, Sendable {
+    var task: String?
+    var warning: String?
+    var sessions: [String]?
+    var removesWorktree: Bool?
+    var holders: [String]?
+    var paneChats: Int?
+    var path: String?
+    var parent: String?
+    var home: String?
+    var folders: [String]?
+    var repo: String?
+    var ide: String?
+    var git: Bool?
+}
+
+struct CompletionReply: Decodable, Sendable {
+    struct Command: Decodable, Sendable {
+        let name: String
+        let description: String
+        let hint: String
+    }
+    struct Entry: Decodable, Sendable {
+        let path: String
+        let kind: String
+    }
+    var commands: [Command]?
+    var entries: [Entry]?
+}
+
+/// The same choices as the Mac's SessionAgent. The host owns launch behavior.
+enum SessionAgent: String, CaseIterable {
+    case claude, codex, shell = ""
+    var label: String { self == .shell ? "Shell only" : rawValue.capitalized }
+}
