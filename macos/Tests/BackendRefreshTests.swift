@@ -20,7 +20,9 @@ private actor RefreshTransport: BackendTransport {
     }
     func removeProject() { includesProject = false }
     func reset() { requests.removeAll() }
-    var paths: [String] { requests.compactMap { $0.url?.path } }
+    /// What the app read. Its report of the sessions' states for paired Macs is left out: it reads nothing, and
+    /// goes out whenever they were last worked out, which on a busy machine is in the middle of a test.
+    var paths: [String] { requests.compactMap { $0.url?.path }.filter { $0 != Routes.REMOTE_SESSION_STATUS } }
     /// The bodies of the ticket searches asked for, as text.
     var searches: [String] {
         requests.filter { [Routes.JIRA_SEARCH, Routes.ISSUES_SEARCH].contains($0.url?.path ?? "") }

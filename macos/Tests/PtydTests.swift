@@ -349,7 +349,9 @@ private final class EventLog: @unchecked Sendable {
     try "#!/bin/sh\n/bin/stty raw -echo || exit 1\nprintf '%s\\n' \"$TERM\" \"$TERM_PROGRAM\" \"$TERM_PROGRAM_VERSION\" \"$TERMINFO\" > environment\n/usr/bin/tput colors > colors\n/bin/cat '\(directory.path)/startup'\nexec /bin/cat\n".write(to: shell, atomically: true, encoding: .utf8)
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: shell.path)
     var text = ""
-    for line in 0..<8000 { text += "history \(line) styled \u{1B}[32m日本語🦀\u{1B}[0m line\r\n" }
+    // Well under the 8 MB of scrollback the daemon keeps (`cascade-vt` terminal.c): at some 8,000 lines of this width
+    // the order of the resizes decides whether the oldest are dropped.
+    for line in 0..<6000 { text += "history \(line) styled \u{1B}[32m日本語🦀\u{1B}[0m line\r\n" }
     let restoredDirectory = directory.appendingPathComponent("restored worktree")
     try FileManager.default.createDirectory(at: restoredDirectory, withIntermediateDirectories: true)
     var uri = URLComponents(url: restoredDirectory, resolvingAgainstBaseURL: false)!

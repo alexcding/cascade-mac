@@ -9,6 +9,9 @@ actor FileFixture: FileDocumentService {
     var reads = 0
     var fails = false
     func fail(_ value: Bool) { fails = value }
+    /// While held, a save that has begun does not end.
+    private var held = false
+    func hold(_ value: Bool) { held = value }
     func load(path: String) async throws -> FileDocumentSnapshot {
         reads += 1
         return .init(content: "original", readOnly: false, revision: String(repeating: "a", count: 64))
@@ -16,6 +19,7 @@ actor FileFixture: FileDocumentService {
     func save(path: String, content: String, revision: String) async throws -> String {
         writes.append(content)
         try await Task.sleep(for: .milliseconds(70))
+        while held { try await Task.sleep(for: .milliseconds(5)) }
         if fails { throw BackendError.operation("File changed on disk") }
         return String(repeating: "b", count: 64)
     }
@@ -74,6 +78,7 @@ actor FileFixture: FileDocumentService {
     model.show(appearance: .system); await model.waitForLoad()
     #expect(model.loaded && model.error == nil)
     surface.edit("first")
+    await service.hold(true)
     let first = Task { await model.save() }
     // Wait until the first write has begun, by a deadline rather than a fixed count: a busy
     // parallel test run can take longer than a few hundred milliseconds to get there.
@@ -81,6 +86,8 @@ actor FileFixture: FileDocumentService {
     while await service.writes.count != 1 && Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
     surface.edit("new edit during save")
     let second = Task { await model.save() }
+    // The second is asked for before the first may end, however busy the main thread is.
+    await service.hold(false)
     #expect(await first.value)
     #expect(await second.value)
     #expect(await service.writes == ["first"])

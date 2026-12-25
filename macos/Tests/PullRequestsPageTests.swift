@@ -244,7 +244,9 @@ private func project(_ id: String, repo: String = "o/r") -> Project {
     try await stands(with: "", in: empty, 8)
     for number in 9...11 { _ = try await opened(number) }
     await eventually("the oldest with nothing begun in it gone") { empty.webView == nil }
-    #expect(draft.webView === view && model.gitHubViews.count == PullRequestsViewModel.keptPages)
+    // They go one at a time, each asked first whether something is being written in it.
+    await eventually("only the last few kept") { model.gitHubViews.count == PullRequestsViewModel.keptPages }
+    #expect(draft.webView === view)
     #expect(try await view.evaluateJavaScript("document.querySelector('textarea').value") as? String == "Half a thought")
 
     gap(model, 7)
@@ -259,7 +261,7 @@ private func project(_ id: String, repo: String = "o/r") -> Project {
     _ = try await view.evaluateJavaScript("document.querySelector('textarea').value = ''")
     for number in 16...19 { _ = try await opened(number) }
     await eventually("nothing in it, it goes in its turn") { draft.webView == nil }
-    #expect(model.gitHubViews.count == PullRequestsViewModel.keptPages)
+    await eventually("only the last few kept") { model.gitHubViews.count == PullRequestsViewModel.keptPages }
     model.retire()
 }
 

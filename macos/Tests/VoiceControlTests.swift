@@ -497,10 +497,21 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         }
         func click(_ type: NSEvent.EventType, _ point: NSPoint) async throws {
             // The release is queued first: a control tracks the mouse until it comes.
-            NSApp.postEvent(try event(type == .leftMouseDown ? .leftMouseUp : .rightMouseUp, point), atStart: false)
+            let release: NSEvent.EventType = type == .leftMouseDown ? .leftMouseUp : .rightMouseUp
+            NSApp.postEvent(try event(release, point), atStart: false)
             NSApp.postEvent(try event(type, point), atStart: true)
-            // The unit tests run no app, so nothing else takes events from the queue.
-            while let next = NSApp.nextEvent(matching: .any, until: Date(timeIntervalSinceNow: 0.05), inMode: .default, dequeue: true) { NSApp.sendEvent(next) }
+            // The unit tests run no app, so nothing else takes events from the queue. On a busy machine it can say it
+            // is empty with the release still to come, which would leave the button held: looked at again until that
+            // is seen, the other tests let run in between.
+            var released = false
+            for _ in 0..<100 where !released {
+                while let next = NSApp.nextEvent(matching: .any, until: Date(timeIntervalSinceNow: 0.05), inMode: .default, dequeue: true) {
+                    NSApp.sendEvent(next)
+                    if next.type == release, next.windowNumber == window.windowNumber { released = true }
+                }
+                if !released { try await Task.sleep(for: .milliseconds(50)) }
+            }
+            #expect(released, "The click was never delivered")
             try await Task.sleep(for: .milliseconds(500))
         }
         let microphone = NSPoint(x: 228, y: 21), list = NSPoint(x: 100, y: 480)
