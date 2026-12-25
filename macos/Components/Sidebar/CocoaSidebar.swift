@@ -56,8 +56,7 @@ struct CocoaSidebar: NSViewRepresentable {
     /// The rows that stay put at the top of the column (New Task, Projects, Automation): their list
     /// does not scroll, and is as tall as its rows, so the list under it scrolls on its own.
     var fixed = false
-    /// Whether the list is scrolled away from its top, told when that changes: the column draws a
-    /// divider under the fixed rows while their neighbour's rows pass beneath them.
+    /// The column fades the scrolling list's top edge while rows are hidden above it.
     var onScrolled: (Bool) -> Void = { _ in }
     static let dragType = NSPasteboard.PasteboardType("com.cascade.sidebar-row")
 
@@ -953,9 +952,6 @@ enum SidebarPalette {
     /// The selected row's plate: a near-black wash in light and a near-white one in dark (Grok's list
     /// rows: 7.8% of #1c1c1c, 8% of #f0f0f0). A hovered row has none, only its buttons.
     static let selection = dynamic(0x1c1c1c, 0xf0f0f0, alpha: 0x14 / 255)
-    /// The hairline under the fixed rows while the list beneath them is scrolled: fainter than the
-    /// selection, so it reads as an edge and no more.
-    static let scrollEdge = dynamic(0x1c1c1c, 0xf0f0f0, alpha: 0.06)
     static let text = dynamic(0x16181d, 0xe8e8e8)      // --text
     static let text2 = dynamic(SidebarStatusStyle.neutral.light, SidebarStatusStyle.neutral.dark)     // --text-2
     /// A section's name, a folder's name and icon, the buttons in both, and a session's time, so

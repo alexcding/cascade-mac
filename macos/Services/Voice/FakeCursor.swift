@@ -77,12 +77,16 @@ import QuartzCore
     /// Moves to the middle of `frame` (screen coordinates, AppKit's) saying what it is about to do,
     /// hovers a moment, and shows a click there; returns once the click is shown, for the action
     /// to follow.
-    func click(at frame: NSRect, saying text: String) async {
+    func click(at frame: NSRect, saying text: String, whileActive: () -> Bool = { true }) async {
+        guard whileActive() else { return }
         let target = NSPoint(x: frame.midX, y: frame.midY)
         let panel = self.panel ?? make()
         fade?.cancel()
         generation += 1
         let move = generation
+        defer {
+            if Task.isCancelled, move == generation { panel.orderOut(nil) }
+        }
         let real = Self.movesRealPointer && !ownArrow
         // The real pointer is the arrow: only the caption and the click are drawn.
         arrow?.isHidden = real
@@ -98,7 +102,8 @@ import QuartzCore
         // reliably drawn for a borderless panel, and the pointer then jumps rather than glides.
         let duration = Self.duration(distance)
         let began = Date()
-        while move == generation {
+        while move == generation, !Task.isCancelled {
+            guard whileActive() else { panel.orderOut(nil); return }
             let t = min(1, Date().timeIntervalSince(began) / duration)
             let eased = t < 0.5 ? 2 * t * t : 1 - pow(-2 * t + 2, 2) / 2
             let point = NSPoint(x: start.x + (target.x - start.x) * eased, y: start.y + (target.y - start.y) * eased)
@@ -107,12 +112,14 @@ import QuartzCore
             if t >= 1 { break }
             try? await Task.sleep(for: .milliseconds(6))
         }
-        guard move == generation else { return }
+        guard move == generation, !Task.isCancelled else { return }
         // A moment over it before the click, so what is about to be clicked can be seen.
         try? await Task.sleep(for: .milliseconds(50))
-        guard move == generation else { return }
+        guard move == generation, !Task.isCancelled else { return }
+        guard whileActive() else { panel.orderOut(nil); return }
         pulse()
         try? await Task.sleep(for: .milliseconds(40))
+        guard move == generation, !Task.isCancelled else { return }
         // Long enough to read what it said.
         fadeAfter(max(3, min(15, Double(text.count) / 15)))
     }

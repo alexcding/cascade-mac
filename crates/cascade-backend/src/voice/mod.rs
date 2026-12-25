@@ -15,13 +15,18 @@ use crate::AppState;
 /// What voice control and `cascade-control` keep while the app runs.
 pub struct Voice {
     listening: intent::Listening,
+    call: intent::call::Calls,
     control: control::Control,
 }
 
 impl Voice {
     /// With `cascade-control`'s key for this launch written in the data folder (`control.rs`).
     pub fn new(data_dir: &std::path::Path) -> Self {
-        Self { listening: intent::Listening::default(), control: control::Control::new(data_dir) }
+        Self {
+            listening: intent::Listening::default(),
+            call: intent::call::Calls::default(),
+            control: control::Control::new(data_dir),
+        }
     }
 }
 
@@ -38,6 +43,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/control", post(control::request))
         .route("/api/control/result", post(control::result))
+        .route("/api/voice/call", post(intent::call::handle))
         .route("/api/voice/start", post(intent::start))
         .route("/api/voice/stop", post(intent::stop))
         .route("/api/voice/intent", post(intent::intent))

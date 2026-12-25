@@ -7,25 +7,31 @@ import WebKit
 /// model as a phrase (the microphone is heard echo-cancelled, `SpeechVoiceListener`), so a video's
 /// words are not dictated.
 @MainActor enum VoiceDictation {
+    struct Focus: Equatable {
+        let responder: ObjectIdentifier
+        var pageField: String?
+    }
+
     /// What has the focus, when it takes dictation: a field, a text area, a terminal or a page's field.
-    enum Target {
+    @MainActor enum Target {
         case text(NSTextView)
         case terminal(NSResponder, VoiceTerminals.Writer)
-        case page(WKWebView)
+        case page(WKWebView, String)
 
         var responder: NSResponder {
             switch self {
             case .text(let editor): editor
             case .terminal(let responder, _): responder
-            case .page(let page): page
+            case .page(let page, _): page
             }
         }
 
         /// What the text goes into: a field's own control, as its editor is the window's, shared by
         /// every field in it; else the view itself.
-        var identity: ObjectIdentifier {
-            if case .text(let editor) = self, let field = editor.delegate as? NSTextField { return ObjectIdentifier(field) }
-            return ObjectIdentifier(responder)
+        var identity: Focus {
+            if case .text(let editor) = self, let field = editor.delegate as? NSTextField { return Focus(responder: ObjectIdentifier(field)) }
+            if case .page(let page, let field) = self { return Focus(responder: ObjectIdentifier(page), pageField: field) }
+            return Focus(responder: ObjectIdentifier(responder))
         }
 
         var name: String {
@@ -51,8 +57,9 @@ import WebKit
     static var refusesTerminal: @MainActor () -> Bool = { false }
 
     /// The focus, if dictation would go to it now.
-    static func target() async -> Target? {
-        guard VoiceEcho.cancelled.withLock({ $0 }), NSApp.isActive, let window = NSApp.keyWindow, let responder = window.firstResponder, !(responder is NSWindow) else { return nil }
+    static func target(live: Bool = false) async -> Target? {
+        // Live requests come from WebRTC's echo-cancelled track and require a client handoff.
+        guard live || VoiceEcho.cancelled.withLock({ $0 }), NSApp?.isActive == true, let window = NSApp.keyWindow, let responder = window.firstResponder, !(responder is NSWindow) else { return nil }
         if AppControl.isTerminal(responder) {
             return VoiceTerminals.writer(for: responder).map { .terminal(responder, $0) }
         }
@@ -62,31 +69,34 @@ import WebKit
             return .text(editor)
         }
         if let page = responder as? WKWebView {
-            let editable = try? await page.evaluateJavaScript(focusedField, in: nil, contentWorld: .defaultClient) as? Bool
-            return editable == true ? .page(page) : nil
+            let field = try? await page.evaluateJavaScript(focusedField, in: nil, contentWorld: .defaultClient) as? String
+            guard let field, NSApp.isActive, NSApp.keyWindow?.firstResponder === page else { return nil }
+            return .page(page, field)
         }
         return nil
     }
 
     /// The focus a turn offered for dictation: what is dictated goes there or nowhere, so a click
     /// elsewhere while the model thinks never takes it (a terminal, at an agent's prompt).
-    private static var offered: ObjectIdentifier?
+    private static var offered: Focus?
 
     /// The focus, if dictation would go to it now, remembered as the one offered.
-    static func offer() async -> Target? {
-        let found = await target()
+    static func offer(live: Bool = false) async -> Target? {
+        let found = await target(live: live)
+        guard !Task.isCancelled else { return nil }
         offered = found.map(\.identity)
         return found
     }
 
     /// Writes `text` at the caret, with a space before it where the text there runs on.
     /// `refuse` says why it may not go to this target (an agent asking in that terminal), or nil.
-    static func dictate(_ text: String, refuse: (Target) -> String? = { _ in nil }) async throws {
+    static func dictate(_ text: String, live: Bool = false, refuse: (Target) -> String? = { _ in nil }) async throws {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        guard let target = await target(), offered == target.identity else {
+        guard let target = await target(live: live), offered == target.identity else {
             throw BackendError.operation(String(localized: "Nothing was dictated: the focus moved, or this phrase was already written."))
         }
+        try Task.checkCancellation()
         // One phrase, one piece: the offer is spent.
         offered = nil
         if let reason = refuse(target) { throw BackendError.operation(reason) }
@@ -106,10 +116,12 @@ import WebKit
             let before = last.flatMap { $0.target == id && Date().timeIntervalSince($0.at) < runsOn ? $0.end : nil }
             try await VoiceTerminals.type(spaced(text, after: before), submit: false, with: writer)
             remember((id, text.last, Date()))
-        case .page(let page):
+        case .page(let page, let field):
             // Spaced by the same rule as a field and a terminal, from what the page says is before its caret.
             let before = (try? await page.evaluateJavaScript(beforeCaret, in: nil, contentWorld: .defaultClient) as? String)?.last
-            let done = try? await page.evaluateJavaScript(insert(spaced(text, after: before)), in: nil, contentWorld: .defaultClient) as? Bool
+            try Task.checkCancellation()
+            guard NSApp.isActive, NSApp.keyWindow?.firstResponder === page else { throw AppControl.Failure.nothingFocused }
+            let done = try? await page.evaluateJavaScript(insert(spaced(text, after: before), field: field), in: nil, contentWorld: .defaultClient) as? Bool
             guard done == true else { throw BackendError.operation(String(localized: "The page's field took no text.")) }
             remember(nil)
         }
@@ -147,17 +159,23 @@ import WebKit
 
     // MARK: Pages
 
-    /// Whether the page's focused element takes text, a password field never.
-    private static let focusedField = """
+    /// A web view can host many fields. Keep their identities in the isolated
+    /// script world and recheck the same element inside the insertion script.
+    static var focusedField: String { """
         (() => {
           const el = document.activeElement;
           if (!el || el === document.body) return false;
           const tag = el.tagName.toLowerCase();
           if (el.type === 'password' || (el.getAttribute('autocomplete') || '').split(/\\s+/).some(t => /^(cc-|one-time-code$|current-password$|new-password$)/.test(t))) return false;
-          return !el.disabled && !el.readOnly && (el.isContentEditable || tag === 'textarea' ||
+          const editable = !el.disabled && !el.readOnly && (el.isContentEditable || tag === 'textarea' ||
             (tag === 'input' && !['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'range', 'color', 'hidden'].includes(el.type)));
+          if (!editable) return false;
+          const fields = globalThis.cascadeDictationFields ??= new WeakMap();
+          if (!fields.has(el)) fields.set(el, '\(UUID().uuidString)');
+          return fields.get(el);
         })()
         """
+    }
 
     /// The character before the page's caret, or "" at the start of the field.
     private static let beforeCaret = """
@@ -172,8 +190,9 @@ import WebKit
         """
 
     /// Inserts at the page's caret as typed, the page's own input handlers hearing it.
-    private static func insert(_ text: String) -> String {
+    static func insert(_ text: String, field: String) -> String {
+        guard let id = UUID(uuidString: field) else { return "false" }
         let quoted = String(decoding: (try? JSONEncoder().encode(text)) ?? Data("\"\"".utf8), as: UTF8.self)
-        return "document.activeElement ? document.execCommand('insertText', false, \(quoted)) : false"
+        return "(\(focusedField)) === '\(id.uuidString)' && document.execCommand('insertText', false, \(quoted))"
     }
 }

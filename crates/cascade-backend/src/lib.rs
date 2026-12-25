@@ -224,6 +224,7 @@ pub fn build_app(state: AppState) -> Router {
         )
         .route("/api/prs/lookup", get(routes::lookup_pr))
         .route("/api/prs/tray", get(routes::prs_tray))
+        .route("/api/github/profile", get(routes::github_profile))
         .route("/api/prs/viewed", post(routes::pr_viewed))
         .route("/api/pull-requests/rpc", post(pull_requests::rpc))
         .route("/api/dashboard", get(routes::dashboard))

@@ -4,6 +4,9 @@ import Observation
 /// What voice control asks of the app: what can be done now, the model's reading of a phrase, and
 /// doing what it read.
 @MainActor protocol VoiceHosting: AnyObject {
+    func voiceCall(_ request: CallRequest) async throws -> String
+    /// Peek while queueing. Only offer the field once this turn is executing.
+    func liveDictationFocus(offer: Bool) async -> VoiceDictation.Focus?
     func voiceTargets(_ look: VoiceLook) async -> VoiceTargets
     /// Does it; nil when done, or why it could not be. `unattended`: nobody asked for it just then
     /// (a woken task), so what only a person may do is refused. `followUp`: a step after a phrase's
@@ -33,6 +36,85 @@ import Observation
     }
 
     private(set) var status: Status = .off
+    let call: CodexCall
+    let desktop = VoiceDesktop()
+    private(set) var liveControl = false
+    static let liveKey = "voiceControlLiveByDefault"
+    var prefersLive: Bool { defaults.object(forKey: Self.liveKey) as? Bool ?? true }
+    @ObservationIgnored private let microphonePermission: @MainActor () async -> Bool
+    /// Show the card on each blocked attempt, including a retry after dismissal.
+    private(set) var permissionHelp = 0
+
+    private func requestMicrophone() async -> Bool {
+        let granted = await microphonePermission()
+        if !granted, !Task.isCancelled { permissionHelp += 1 }
+        return granted
+    }
+    @ObservationIgnored private let startSharing: @MainActor (VoiceDesktop) -> Void
+    let speaker = CodexCall(speaker: true)
+    static let speakerKey = "voiceControlSpeakReplies"
+    var speaksReplies: Bool { defaults.object(forKey: Self.speakerKey) as? Bool ?? true }
+
+    func speakPointer(_ text: String) {
+        // The speaker can only run alongside a live, echo-cancelled listener. It must
+        // never turn the microphone on or let a spoken reply trigger another command.
+        guard followsSwitch, listens, speaksReplies, !call.active, let host else { return }
+        guard VoiceEcho.cancelled.withLock({ $0 }) else {
+            note("Pointer reply kept silent because echo cancellation is unavailable")
+            return
+        }
+        speaker.speak(text, using: host)
+    }
+
+    func startCall() {
+        guard !enabled, let host else { return }
+        call.start(using: host, after: lifecycle, permission: requestMicrophone)
+    }
+
+    /// A live microphone is always started by hand. It owns both audio directions
+    /// until hangup, with no phrase recorder or separate pointer speaker.
+    func startLiveControl() {
+        guard let host, !call.active, tasks.isEmpty, pending == 0 else { return }
+        if enabled { setEnabled(false) }
+        speaker.end()
+        liveControl = true
+        listeningID = UUID()
+        status = .listening
+        tally = Tally()
+        exchanges = []
+        watch.start { [weak self] escape in self?.userActed(escape: escape) }
+        call.start(using: host, after: lifecycle, control: { [weak self] request in
+            guard let self, liveControl else { return }
+            tally.phrases += 1
+            queue([request.phrase], audio: nil, ended: Date(), run: run, live: request)
+        }, connected: { [weak self] in
+            guard let self, liveControl else { return }
+            startLivePlanner()
+            if defaults.object(forKey: VoicePictures.key) as? Bool ?? true { startSharing(desktop) }
+        }, ended: { [weak self] in
+            guard let self else { return }
+            desktop.stop()
+            liveControl = false
+            setEnabled(false)
+        }, stopSharing: { [weak self] in self?.desktop.stop() }, permission: requestMicrophone)
+    }
+
+    /// The live call owns the microphone. Only planned actions wait for the
+    /// planner to start, leaving conversation and direct shortcuts responsive.
+    private func startLivePlanner() {
+        let previous = lifecycle
+        lifecycle = Task { [weak self, weak host, run, agent, model] in
+            await previous?.value
+            guard self?.run == run, self?.liveControl == true else { return }
+            do {
+                try await host?.voiceConversation(agent, model: model)
+            } catch {
+                guard self?.run == run else { return }
+                // A planned request can still open the conversation on demand.
+                self?.note("The live action planner could not be prepared.")
+            }
+        }
+    }
     /// What voice control did lately, newest last: what the microphone heard, what the model made
     /// of it, what was done and what failed. Kept in memory only, the last hundred lines.
     struct Entry: Identifiable, Equatable {
@@ -57,6 +139,8 @@ import Observation
         var state: State
         /// Written where the person was typing. Shown only while it is the last: a run of them says nothing.
         var dictated = false
+        /// A late transcript can add the question, but must leave the actual answer intact.
+        var answered = false
         /// The words heard; until the model has written them, what it took them to mean.
         var title: String { heard.isEmpty ? (result.isEmpty ? "…" : result) : "“\(heard)”" }
         var detail: String { heard.isEmpty ? "" : result }
@@ -149,16 +233,32 @@ import Observation
     @ObservationIgnored private let defaults: UserDefaults
     /// Each start has a number, so what an earlier one reports late is not taken for this one's.
     @ObservationIgnored private var run = 0
+    @ObservationIgnored private(set) var listeningID = UUID()
     /// Phrases are read one at a time, in the order said: each waits for the one before.
-    @ObservationIgnored private var reading: Task<Void, Never>?
-    @ObservationIgnored private var pending = 0
+    @ObservationIgnored private var readings: [Task<Void, Never>] = []
+    private var pending: Int { readings.count }
+
+    private func cancelReadings() {
+        // Waiting for another unstructured task does not propagate cancellation.
+        // Cancel the action currently at the pointer as well as every queued turn.
+        for reading in readings { reading.cancel() }
+        readings.removeAll()
+    }
+    /// Only the phrase recorder is resumable. Live calls exist in memory only.
     static let enabledKey = "voiceControlEnabled"
+    static let footerIdentifier = "voice-control-microphone"
+    static let settingsIdentifier = "settings-voice-control"
     /// Whether Astra is asked on Codex's fast service tier: about half a second sooner a phrase, for
     /// more of the ChatGPT plan's allowance. On unless switched off in Settings.
     static let fastKey = "voiceControlFast"
     static var fast: Bool { UserDefaults.standard.object(forKey: fastKey) as? Bool ?? true }
 
-    init(listener: any VoiceListening = VoiceListeners.native(), defaults: UserDefaults = .standard) {
+    init(listener: any VoiceListening = VoiceListeners.native(), defaults: UserDefaults = .standard, call: CodexCall = CodexCall(),
+         microphonePermission: @escaping @MainActor () async -> Bool = CodexCall.microphonePermission,
+         startSharing: @escaping @MainActor (VoiceDesktop) -> Void = { $0.start() }) {
+        self.call = call
+        self.microphonePermission = microphonePermission
+        self.startSharing = startSharing
         self.listener = listener
         self.defaults = defaults
         // Voice control needs Codex with GPT-6.3 Astra, which hears the recording itself.
@@ -176,8 +276,10 @@ import Observation
                 if codex != self.codexModel { self.codexModel = codex }
                 // Switched in Settings: listening follows, once `restore` has armed it (the app's
                 // own voice control, never a copy a test or another model made).
+                if !self.speaksReplies { self.speaker.end() }
+                if !VoicePictures.allowed { self.desktop.stop() }
                 let on = self.defaults.bool(forKey: Self.enabledKey)
-                if self.followsSwitch, on != self.enabledChosen { self.setEnabled(on) }
+                if self.followsSwitch, !self.liveControl, !self.prefersLive, on != self.enabledChosen { self.setEnabled(on) }
                 // A conversation is opened on one tier: the next is opened, and warmed, in the
                 // background now, rather than cold under the next phrase.
                 let fast = self.defaults.object(forKey: Self.fastKey) as? Bool ?? true
@@ -213,35 +315,55 @@ import Observation
     /// On and not stopped by a failure: a phrase said now is read.
     var listens: Bool { enabled && !isFailed }
 
-    /// Listens again when it was left on, at launch.
-    /// From then on, Settings' switch starts and stops it too.
+    /// A live call requires a deliberate switch on. Only the phrase listener
+    /// resumes at launch when the person has chosen that mode.
     func restore() {
+        if prefersLive, !enabled, enabledChosen {
+            enabledChosen = false
+            defaults.set(false, forKey: Self.enabledKey)
+        }
         followsSwitch = true
-        if defaults.bool(forKey: Self.enabledKey) { setEnabled(true) }
+        if !prefersLive, defaults.bool(forKey: Self.enabledKey) { setEnabled(true) }
     }
 
-    /// The microphone button's and the shortcut's switch. It opens no window.
+    func switchListening(_ value: Bool) {
+        if value, prefersLive {
+            if call.active, !liveControl { call.end() }
+            startLiveControl()
+        } else {
+            setEnabled(value)
+        }
+    }
+
+    /// The microphone button and the shortcut use the same mode as Settings.
     func toggle() {
+        if call.active { call.end(); return }
         saysFailedStart = !enabled
-        setEnabled(!enabled)
+        switchListening(!enabled)
     }
     /// Switched on by hand: a start that fails says why under the pointer, as the button may be out of
     /// sight in a hidden sidebar. One left on that fails at launch only shows at the button.
     @ObservationIgnored private var saysFailedStart = false
 
     func setEnabled(_ value: Bool) {
+        if liveControl, !value { call.end(); return }
+        if value { call.end() }
         enabledChosen = value
         defaults.set(value, forKey: Self.enabledKey)
         // Already listening, or about to: there is nothing to start again.
         if value, status != .off, !isFailed { return }
         guard value else {
+            speaker.end()
+            recent.removeAll()
+            brokeOff = nil
+            listeningID = UUID()
             run += 1
             endExchange(.nothing)
             status = .off
             miss = nil
             level = 0
             outcome = nil
-            reading?.cancel(); reading = nil; pending = 0
+            cancelReadings()
             // Tasks go with listening.
             if !tasks.isEmpty { note("Tasks stopped with listening") }
             tasks.stopAll()
@@ -295,11 +417,14 @@ import Observation
     @ObservationIgnored private var lifecycle: Task<Void, Never>?
 
     private func restart() {
+        guard !liveControl else { return }
+        speaker.end()
         run += 1
+        listeningID = UUID()
         endExchange(.nothing)
         // What belonged to the run before: its phrase, its wakes and its loops, which end on seeing
         // the new run and would leave these set. The tasks stay, and their loop starts again.
-        reading?.cancel(); reading = nil; pending = 0
+        cancelReadings()
         gathered = []
         waking?.cancel(); waking = nil
         ticker?.cancel(); ticker = nil
@@ -332,6 +457,7 @@ import Observation
                 note("Could not start: \(error.localizedDescription)")
                 voiceLog.error("voice: start failed \(error.localizedDescription, privacy: .public)")
                 status = .failed(error.localizedDescription)
+                if error as? VoiceUnavailable == .microphone { permissionHelp += 1 }
                 if saysFailedStart { Self.reply(error.localizedDescription) }
                 saysFailedStart = false
                 await listener.stop()
@@ -347,6 +473,7 @@ import Observation
     private func show(_ miss: VoiceMiss) {
         self.miss = miss
         Self.reply(miss.caption)
+        speakPointer(miss.spokenCaption)
     }
 
     /// Says a reply under the AI's pointer, as its captions are said; nothing on screen in tests.
@@ -380,11 +507,17 @@ import Observation
         if recent.count > 4 { recent.removeFirst(recent.count - 4) }
     }
 
+    func receiveLate(_ late: VoiceLate) {
+        guard listens, late.listeningID == listeningID else { return }
+        heardLate(late.heard, understood: late.understood)
+        applyTasks(late.tasks)
+    }
+
     /// What was heard and understood in a phrase whose actions went out before the model had
     /// written them: logged now, and put in front of what was done for the phrases that follow.
     func heardLate(_ heard: String, understood: String) {
         // A task's wake hears no one; a turn the app got whole after all logged its words already.
-        guard !heard.isEmpty, !(recent.last?.hasPrefix(Self.brief(heard) + " → ") ?? false) else { return }
+        guard listens, !heard.isEmpty, !(recent.last?.hasPrefix(Self.brief(heard) + " → ") ?? false) else { return }
         // What was dictated is the person's text: the log, which `cascade-control log` hands any
         // program, tells only that it was.
         if let last = recent.last, last.hasPrefix("(dictated ") || last.hasPrefix(Self.notWritten) {
@@ -398,7 +531,9 @@ import Observation
         if let last = exchanges.indices.last, exchanges[last].heard.isEmpty {
             exchanges[last].heard = heard
             // A failure's reason stays.
-            if exchanges[last].state != .failed, !understood.isEmpty { exchanges[last].result = understood }
+            if exchanges[last].state != .failed, !exchanges[last].answered, !understood.isEmpty {
+                exchanges[last].result = understood
+            }
         }
         if lastCommand?.isEmpty ?? true { lastCommand = understood.isEmpty ? heard : understood }
     }
@@ -435,6 +570,7 @@ import Observation
                            suggestion: String(localized: "macOS speech recognition failed: \(reason)")))
             finish(.nothing)
         case .failed(let message):
+            speaker.end()
             note("Stopped: \(message)")
             status = .failed(message)
             level = 0
@@ -453,26 +589,89 @@ import Observation
         }
     }
 
-    private func queue(_ heard: [String], audio: URL?, ended: Date, run: Int) {
-        pending += 1
-        status = .thinking
-        let before = reading
-        reading = Task { [weak self] in
-            await before?.value
-            await self?.read(heard, audio: audio, ended: ended, run: run)
-            if let audio { try? FileManager.default.removeItem(at: audio) }
+    private func queue(_ heard: [String], audio: URL?, ended: Date, run: Int, live: LiveControlTurns.Request? = nil) {
+        let desktopRequest = live.map { VoiceDesktop.route($0.phrase) } ?? .other
+        if let live, desktopRequest == .stopSharing {
+            // The final transcript already revoked access, even without a delegation.
+            call.report("Screen sharing stopped.", item: live.item)
+            return
         }
+        let macCommand = live.flatMap {
+            VoiceMacCommand.parse($0.phrase, previousReply: $0.previousReply,
+                                  frontApp: NSWorkspace.shared.frontmostApplication?.localizedName,
+                                  running: { !VoiceMacControl.runningApps(named: $0).isEmpty })
+        }
+        status = .thinking
+        let before = readings.last
+        let selection = desktop.selection
+        let needsFocus = switch live?.directIntent?.commands.first {
+        case nil, .dictate: live != nil && desktopRequest == .other && macCommand == nil
+        default: false
+        }
+        readings.append(Task { [weak self] in
+            // Capture the field before a slow earlier turn can redirect this phrase.
+            // This is local and does not spend or replace the earlier turn's offer.
+            let focus = needsFocus && !Task.isCancelled ? await self?.host?.liveDictationFocus(offer: false) : nil
+            await before?.value
+            await self?.read(heard, audio: audio, ended: ended, run: run, live: live, macCommand: macCommand,
+                             desktopRequest: desktopRequest, selection: selection, focus: focus)
+            if let audio { try? FileManager.default.removeItem(at: audio) }
+        })
     }
 
     /// Steps one request may take: each on what the step before brought up.
     static let steps = 5
 
-    private func read(_ heard: [String], audio: URL?, ended: Date, run: Int) async {
+    private func read(_ heard: [String], audio: URL?, ended: Date, run: Int, live: LiveControlTurns.Request?,
+                      macCommand: VoiceMacCommand?, desktopRequest: VoiceDesktop.Request, selection: UUID?, focus: VoiceDictation.Focus?) async {
+        var reply: String?
+        if live != nil, run == self.run {
+            outcome = nil
+            miss = nil
+        }
         defer {
             if run == self.run {
-                pending -= 1
+                readings.removeFirst()
                 if pending == 0, status == .thinking { status = .listening }
+                if let live {
+                    // Report only after execution, never echo a field value or a transcript.
+                    let result = reply ?? (outcome == .acted ? "Done." : "The action was not completed. Check Cascade.")
+                    call.report(result, item: live.item, screen: macCommand == nil && desktopRequest == .inspect)
+                }
             }
+        }
+        if let live, let macCommand {
+            // Never fall through to a screenshot or the Cascade planner on a failed desktop command.
+            guard run == self.run, liveControl, !Task.isCancelled else { return }
+            if macCommand == .differentApp {
+                reply = "That app isn't in front. Say Desktop, switch to, followed by its name, then repeat the action."
+                return
+            }
+            if macCommand == .incomplete {
+                reply = "Give one supported action, like Mouse, click Save or Keyboard, press Tab."
+                return
+            }
+            guard defaults.bool(forKey: VoiceMacControl.key) else {
+                reply = "Turn on Control other apps in Cascade’s Voice settings first."
+                return
+            }
+            reply = await VoiceMacControl.perform(macCommand, frontmost: live.frontmostPID, pointer: live.pointer,
+                                                  needsPermission: { self.permissionHelp += 1 }) { [weak self] in
+                guard let self else { return false }
+                let since = live.started ?? ended
+                return run == self.run && liveControl && !Task.isCancelled && !tookOver(since: since) && !personUsedTheMac(since: since)
+                    && defaults.bool(forKey: VoiceMacControl.key)
+            }
+            return
+        }
+        if let live, desktopRequest != .other {
+            guard run == self.run, liveControl, !Task.isCancelled else { return }
+            guard desktopRequest == .inspect else {
+                reply = "That desktop command is unsupported. Please give one action at a time."
+                return
+            }
+            reply = await describeDesktop(live.phrase, selection: selection, run: run)
+            return
         }
         var heard = heard
         var done: [String] = []
@@ -480,20 +679,36 @@ import Observation
         var failed: String?
         // The model asked to see the terminals and chats; whether anything has been done yet.
         var pictures = false, acted = false
-        let began = Date()
+        let began = live.map { $0.started ?? ended } ?? Date()
         for step in 1...Self.steps {
             guard run == self.run, !Task.isCancelled, let host else { return }
             let looking = Date()
-            var targets = await host.voiceTargets(step == 1 ? .phrase : .step(pictures: pictures))
+            let direct = step == 1 ? live?.directIntent : nil
+            var targets = VoiceTargets()
+            if let direct {
+                // Exact shortcuts use command handlers, never element IDs. Only
+                // “type that here” needs a fresh, single-use offer of the focus.
+                if case .dictate = direct.commands.first { targets.dictationFocus = await host.liveDictationFocus(offer: true) }
+            } else {
+                if live != nil, step == 1 {
+                    await lifecycle?.value
+                    guard run == self.run, !Task.isCancelled else { return }
+                }
+                targets = await host.voiceTargets(step == 1 ? .phrase : .step(pictures: pictures))
+                targets.recent = recent
+                if let previous = live?.previousReply {
+                    targets.recent.append("Previous spoken reply (context only): " + String(previous.prefix(1600)))
+                }
+                targets.tasks = named(targets)
+            }
             defer { VoicePictures.remove(targets.pictures) }
+            guard run == self.run, !Task.isCancelled else { return }
             if pictures, targets.pictures.isEmpty {
                 note("No picture could be taken")
                 end(String(localized: "The terminal or chat could not be looked at."))
                 return
             }
             pictures = false
-            targets.recent = recent
-            targets.tasks = named(targets)
             // A phrase that broke off a moment ago is finished by this one.
             if step == 1, let before = brokeOff, Date().timeIntervalSince(before.at) < Self.continuation {
                 targets.continues = before.heard
@@ -503,8 +718,12 @@ import Observation
             let intent: VoiceIntent
             let started = Date()
             do {
-                intent = try await host.understand(heard, audio: step == 1 ? audio : nil, step: step == 1 ? nil : done.joined(separator: "; "),
-                                                   wake: nil, targets: targets, agent: agent, model: model)
+                if let direct {
+                    intent = direct
+                } else {
+                    intent = try await host.understand(heard, audio: step == 1 ? audio : nil, step: step == 1 ? nil : done.joined(separator: "; "),
+                                                       wake: nil, targets: targets, agent: agent, model: model)
+                }
             } catch {
                 guard run == self.run else { return }
                 voiceLog.error("voice: understanding failed \(error.localizedDescription, privacy: .public)")
@@ -524,6 +743,12 @@ import Observation
             tally.lastSeconds = seconds
             tally.totalSeconds += seconds
             let cost = count(intent)
+            guard intent.forApp else {
+                note("Ignored background speech")
+                endExchange(.nothing)
+                finish(.nothing)
+                return
+            }
             let label = step > 1 ? "Step \(step)" : audio != nil ? "Heard by \(agent.title)" : "Answered"
             note(String(format: "\(label) in %.2f s (looked in %.2f s, %d elements)\(cost)", seconds, looked, targets.elements.count)
                  + Self.heardNote(step == 1 ? (audio != nil ? intent.heard : heard.joined(separator: " | ")) : "", intent: intent))
@@ -546,7 +771,10 @@ import Observation
                     exchange(heard.first ?? "", intent.understood, .done)
                     miss = nil
                     lastCommand = intent.understood.isEmpty ? heard.first : intent.understood
-                    if !intent.understood.isEmpty { Self.reply(intent.understood) }
+                    if !intent.understood.isEmpty {
+                        Self.reply(intent.understood)
+                        speakPointer(intent.understood)
+                    }
                     finish(.acted)
                 } else if step == 1 {
                     if intent.forApp {
@@ -578,6 +806,15 @@ import Observation
                 miss = nil
                 lastCommand = dictated > 0 ? String(localized: "Dictated") : intent.understood.isEmpty ? heard.first : intent.understood
             }
+            // Keep the actual draft for “make that shorter” and “type that”, even across a
+            // fresh model thread or when a look on the first step preceded the answer.
+            if intent.commands.count == 1, case .say(let reply) = intent.commands.first,
+               let last = exchanges.indices.last, !exchanges[last].dictated, let index = recent.indices.last {
+                exchanges[last].answered = true
+                exchanges[last].result = reply
+                let excerpt = reply.count > 1600 ? String(reply.prefix(1600)) + "…" : reply
+                recent[index] = "\(Self.brief(exchanges[last].heard)) → \(excerpt)"
+            }
             // Each in turn, against what the one before left on screen.
             let acting = Date()
             failed = nil
@@ -595,16 +832,29 @@ import Observation
                 guard run == self.run else { return }
                 // Dictation is written as it comes, your hands busy or not: typing on, or pressing Return
                 // to send the piece before, is no taking over. Where it goes is checked as it is written.
-                let dictating = if case .dictate = command { true } else { false }
-                if !dictating { await waitForQuiet() }
+                // A spoken reply can also continue while the person types.
+                let needsQuiet = switch command {
+                case .dictate, .say: false
+                default: true
+                }
+                if needsQuiet { await waitForQuiet() }
                 // You clicked or typed meanwhile, the wait included: the rest is yours.
-                guard dictating || !tookOver(since: began) else {
+                guard run == self.run, !Task.isCancelled else { return }
+                guard !needsQuiet || !tookOver(since: began) else {
                     note("Stopped: you took over")
                     endExchange(.nothing)
                     finish(.nothing)
                     return
                 }
-                if let failure = await host.perform(voice: command, unattended: false, followUp: step > 1) {
+                let failure: String?
+                if case .dictate = command, live != nil,
+                   focus == nil || focus != targets.dictationFocus || (direct != nil && tookOver(since: began)) {
+                    failure = String(localized: "Nothing was dictated: the focus moved, or this phrase was already written.")
+                } else {
+                    failure = await host.perform(voice: command, unattended: false, followUp: step > 1)
+                }
+                guard run == self.run, !Task.isCancelled else { return }
+                if let failure {
                     note("Could not \(command.logged): \(failure)")
                     // Refused: the phrases that follow are told nothing was written.
                     if case .dictate = command, let last = recent.indices.last, recent[last].hasPrefix("(dictated ") {
@@ -617,6 +867,7 @@ import Observation
                     // plans again from what is there.
                     break
                 } else {
+                    if case .say(let text) = command { reply = text }
                     note("Did \(command.logged)")
                     if !acted {
                         let seconds = Date().timeIntervalSince(ended)
@@ -631,11 +882,13 @@ import Observation
             }
             guard intent.more || pictures else {
                 // What could not be done is said under the pointer, and the button shows no check.
+                if failed != nil { reply = nil }
                 end(failed)
                 return
             }
             // What the actions opened is drawn before the next look; only asking to see changes nothing.
             if intent.commands != [.look] { try? await Task.sleep(for: .milliseconds(500)) }
+            guard run == self.run, !Task.isCancelled else { return }
             guard !tookOver(since: began) else {
                 note("Stopped: you took over")
                 endExchange(.nothing)
@@ -645,6 +898,31 @@ import Observation
         }
         note("Stopped after \(Self.steps) steps")
         end(failed)
+    }
+
+    /// No app snapshot, actions, task changes or history cross this boundary.
+    /// Forget the local image after the request, even if the person hangs up.
+    private func describeDesktop(_ question: String, selection: UUID?, run: Int) async -> String? {
+        guard let selection, desktop.selection == selection, VoicePictures.allowed, let host else {
+            if VoicePictures.allowed, desktop.selection == nil { permissionHelp += 1 }
+            return "No screen is shared. Right-click the red phone and choose Share Screen."
+        }
+        let unavailable = String(localized: "Couldn’t read the shared screen.")
+        guard let picture = await desktop.picture(for: selection) else { return unavailable }
+        defer { VoicePictures.remove([picture]) }
+        guard run == self.run, desktop.selection == selection, !Task.isCancelled else { return nil }
+        do {
+            let intent = try await host.understand([question], audio: nil, step: nil, wake: nil,
+                                                   targets: VoiceTargets(pictures: [picture]), agent: .codex, model: Self.hearingModel)
+            guard run == self.run, desktop.selection == selection, VoicePictures.allowed, !Task.isCancelled else { return nil }
+            guard intent.commands.count == 1, case .say(let text) = intent.commands.first else { return unavailable }
+            _ = count(intent)
+            Self.reply(text)
+            finish(.acted)
+            return text
+        } catch {
+            return unavailable
+        }
     }
 
     /// A request that acted is over: done, or it could not be and says why.
@@ -756,6 +1034,7 @@ import Observation
             while pending > 0, run == self.run { try? await Task.sleep(for: .milliseconds(200)) }
             guard run == self.run, stopped.isDisjoint(with: ids) else { return }
             var targets = await host.voiceTargets(.task)
+            guard run == self.run, !Task.isCancelled, stopped.isDisjoint(with: ids) else { return }
             targets.tasks = named(targets)
             let started = Date()
             let intent: VoiceIntent
@@ -770,6 +1049,7 @@ import Observation
             }
             guard run == self.run, stopped.isDisjoint(with: ids) else { return }
             let cost = count(intent)
+            guard intent.forApp else { return }
             note(String(format: "Task step \(step) in %.2f s\(cost): ", Date().timeIntervalSince(started))
                  + (intent.commands.isEmpty ? "nothing to do" : intent.commands.map(\.logged).joined(separator: ", "))
                  + (intent.understood.isEmpty ? "" : " — \(intent.understood)"))

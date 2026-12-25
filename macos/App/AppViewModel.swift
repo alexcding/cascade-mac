@@ -2675,6 +2675,12 @@ public final class AppViewModel {
             automationLaunch(.init(taskID: taskID, prompt: prompt, fresh: event.fresh ?? true, automation: event.automation ?? "",
                                    automationID: automationID, key: key, prune: event.prune ?? []))
         }
+        // The account belongs to the shell. Show it as soon as the login probe finishes,
+        // independently of project refreshes and their coalescing delay.
+        if event.type == "sync", event.scope == "github-profile" {
+            shell.refreshProfile()
+            return
+        }
         if event.type == "config" { settings?.refresh(); loadRefreshInterval() }
         if ["sync", "jira-sync", "activity", "config", "reload"].contains(event.type) { settings?.diagnostics.invalidate() }
         if ["sync", "jira-sync", "tasks", "reviews", "reload", "upstream"].contains(event.type) { queueRefresh(event) }

@@ -32,6 +32,25 @@ queue, and Jira tickets one click away. It's free and open source under the
   daemon, so they keep running when you close the window and survive a crash.
   Quitting Cascade stops them. Voice input works in terminals and agents once you allow
   microphone access in **Settings → General**.
+- **Your account.** Click your GitHub avatar at the foot of the sidebar to see Claude and
+  Codex usage, open Activity or go to Settings. Without a profile, the
+  button says Settings.
+- **Talk to Codex.** Click the circular waveform beside your account to start
+  **Live Voice Control**. Use the microphone to mute or unmute, the captions button to
+  show or hide the transcript, and the red phone to hang up.
+  For a conversation without app actions, turn Voice Control off and choose
+  **Talk to Codex** instead.
+  With existing screen access, the display under the pointer is selected automatically.
+  Otherwise macOS asks you to pick a window or display. Ask “Desktop, what’s on my screen?” Codex receives a
+  fresh still for that question. Stop sharing with the screen button beside the phone.
+  To operate other apps, enable **Settings → Voice → Control other apps** and allow
+  Accessibility access for Cascade in macOS. Try “Desktop, switch to TextEdit”,
+  then “Desktop, type hello” with a document open. Commands target the front app,
+  even if you're sharing a different window. Hang up to stop voice actions.
+  With Voice Control on, ask questions, discuss a draft, then say “type that here” to
+  insert it. Say “send it” when you're ready. You can switch languages as you speak.
+  Turn off **Live Voice Control** in **Settings → Voice** for phrase-by-phrase listening.
+  In that mode ChatGPT Voice speaks pointer replies by default. All modes use your Codex CLI's ChatGPT sign-in.
 - **Terminals that work with the rest of the window.** Drop files or images on a
   terminal to type their paths, and links a CLI opens appear in the panel beside it.
 - **Worktrees set up the way you like.** In **Settings → Worktrees**, choose where

@@ -14,7 +14,7 @@ protocol MicrophoneAccessService: Sendable {
 }
 
 actor NativeMicrophoneAccessService: MicrophoneAccessService {
-    private static let privacyPane = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!
+    static let privacyPane = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!
 
     func status() -> MicrophoneAccessStatus { Self.map(AVCaptureDevice.authorizationStatus(for: .audio)) }
 

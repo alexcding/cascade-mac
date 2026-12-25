@@ -71,6 +71,7 @@ public enum Routes {
     public static let GIT_DISCARD = "/api/git/discard"
     public static let PR_LOOKUP = "/api/prs/lookup"
     public static let PRS_TRAY = "/api/prs/tray"
+    public static let GITHUB_PROFILE = "/api/github/profile"
     public static let PRS_VIEWED = "/api/prs/viewed"
     public static let PULL_REQUESTS_RPC = "/api/pull-requests/rpc"
     public static let DASHBOARD = "/api/dashboard"

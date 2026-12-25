@@ -1,5 +1,32 @@
 import Foundation
 
+extension LiveControlTurns.Request {
+    /// Common navigation needs no second model turn. Match the complete utterance
+    /// so a question, negation or compound request still goes through the planner.
+    var directIntent: VoiceIntent? {
+        let trim = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".,!，。！"))
+        var words = phrase.lowercased().trimmingCharacters(in: trim)
+        for prefix in ["cascade, ", "cascade ", "please ", "请"] where words.hasPrefix(prefix) {
+            words = String(words.dropFirst(prefix.count)).trimmingCharacters(in: trim)
+        }
+        let command: VoiceCommand
+        switch words {
+        case "open settings", "show settings", "打开设置": command = .command(.settings)
+        case "show dashboard", "open dashboard", "打开仪表盘": command = .command(.overview)
+        case "next tab", "下一个标签页": command = .nextTab
+        case "previous tab", "上一个标签页": command = .previousTab
+        case "next session", "下一个会话": command = .nextSession
+        case "previous session", "上一个会话": command = .previousSession
+        case "type that", "type that here", "把刚才的回答写进去":
+            guard let previousReply else { return nil }
+            // Reuse dictation's one-shot focus and permission checks. No Return.
+            command = .dictate(previousReply)
+        default: return nil
+        }
+        return VoiceIntent(forApp: true, commands: [command], understood: command.spokenCaption ?? "")
+    }
+}
+
 /// What a spoken phrase asks the app to do, as the model chose it from what was on offer.
 enum VoiceCommand: Equatable, Sendable {
     case session(String), nextSession, previousSession
@@ -17,7 +44,7 @@ enum VoiceCommand: Equatable, Sendable {
     /// Right-clicks an element and chooses an item of its menu (a session row's Rename…,
     /// Remove…); with no item, opens the menu for the person.
     case menu(String, item: String)
-    /// Shows it under the pointer; nothing is spoken.
+    /// A short reply shown under the pointer and optionally spoken by ChatGPT Voice.
     case say(String)
     /// Writes what was said at the caret of what has the keyboard focus (`VoiceDictation`): a phrase
     /// that is no request, said while the person types. Only a spoken phrase's.
@@ -26,6 +53,23 @@ enum VoiceCommand: Equatable, Sendable {
     case look
     /// Clicks a place in a picture it was sent ("c1 120 64"), at `words` when they are written there.
     case click(String, words: String)
+
+    /// Only speak the app's own action names and explicit replies. UI labels can
+    /// contain private text, and anything typed belongs to the person alone.
+    var spokenCaption: String? {
+        switch self {
+        case .say(let text): text
+        case .session: String(localized: "Show the session")
+        case .nextSession: String(localized: "Next session")
+        case .previousSession: String(localized: "Previous session")
+        case .tab: String(localized: "Show the tab")
+        case .nextTab: String(localized: "Next tab")
+        case .previousTab: String(localized: "Previous tab")
+        case .tool(let tool): tool.title
+        case .command(let command): command.title.replacingOccurrences(of: "…", with: "")
+        case .press, .menu, .click, .type, .dictate, .look: nil
+        }
+    }
 
     /// As the logs and the model's account of what was done tell it: what was dictated is the
     /// person's own text (a message, perhaps a secret said aloud), so only its length is told.
@@ -81,6 +125,8 @@ struct VoiceTargets: Equatable, Sendable {
     var tasks: [Named] = []
     /// What has the keyboard focus takes dictation (`VoiceDictation.target`).
     var dictation = false
+    /// Local identity for delayed live requests. Never sent on the wire.
+    var dictationFocus: VoiceDictation.Focus?
     /// The terminals and chats on screen, which the model may ask to see.
     var views: [Named] = []
     /// Their pictures, once it has.
@@ -129,6 +175,8 @@ struct VoiceUsage: Codable, Equatable, Sendable {
 /// A phrase said to the app that nothing could be done for: what was heard, and what the model
 /// suggests instead.
 struct VoiceMiss: Equatable, Sendable {
+    /// Details can include labels, choices, file names and the words a person said.
+    var spokenCaption: String { String(localized: "I couldn’t complete that action. Check Cascade for details.") }
     let heard: String
     let suggestion: String
 
@@ -143,6 +191,7 @@ struct VoiceMiss: Equatable, Sendable {
 enum VoiceWire {
     struct Request: Encodable {
         let cli: String
+        var listening_id: UUID?
         let model: String?
         let heard: [String]
         /// The phrase's recording, when it is sent instead of the words.

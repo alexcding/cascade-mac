@@ -11,6 +11,7 @@ struct CascadeApp: App {
         // Settings is its own window; SwiftUI supplies the Settings… menu item and ⌘, for it.
         Settings {
             SettingsWindowView(coordinator: delegate.model.coordinator)
+                .environment(delegate.model.voice)
                 .environment(\.documentFont, delegate.model.shell.font(.diff))
         }
         .windowResizability(.contentMinSize)

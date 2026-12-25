@@ -113,6 +113,15 @@ the standard app bundle does not include a separate `cascade-backend` executable
 
 ## Sidebar and session workspace
 
+The footer's account button opens a native menu with a GitHub profile link, usage for
+each agent, Activity and Settings. The ring around each logo shows the remaining
+session allowance, falling back to the weekly or first model limit. `ShellStore` reads the GitHub profile
+from the same cached identity used for PR classification. A look on connection or
+opening the menu lets the poller refresh it in the background. The last public profile
+and small avatar are cached locally for up to one day for the first draw. A sync event
+only reads the cached result. Usage comes from the tray's existing snapshot.
+At narrow widths the avatar remains beside the voice controls.
+
 The sidebar is an AppKit `NSOutlineView`. Under **Tasks** come the projects, each a
 folder of its sessions, then a **Chats** folder once there is a chat. It preserves
 selection and ordering and provides context actions for opening, removing, and

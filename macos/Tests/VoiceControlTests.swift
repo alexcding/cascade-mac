@@ -148,6 +148,17 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
 }
 
 @MainActor private final class Host: VoiceHosting {
+    var calls: [CallRequest] = []
+    var focus: VoiceDictation.Focus?
+    var focusReads: [Bool] = []
+    func liveDictationFocus(offer: Bool) async -> VoiceDictation.Focus? {
+        focusReads.append(offer)
+        return focus
+    }
+    func voiceCall(_ request: CallRequest) async throws -> String {
+        calls.append(request)
+        return ""
+    }
     var targets = VoiceTargets(sessions: [.init(id: "s1", name: "payments")], tools: [.changes])
     var performed: [VoiceCommand] = []
     var conversations: [VoiceAgent?] = []
@@ -166,8 +177,11 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
     }
     var unattended: [Bool] = []
     var refuse: (VoiceCommand) -> String? = { _ in nil }
+    var beforeAction: (() async -> Void)?
     var followUps: [Bool] = []
     func perform(voice command: VoiceCommand, unattended: Bool, followUp: Bool) async -> String? {
+        await beforeAction?()
+        guard !Task.isCancelled else { return "Cancelled" }
         performed.append(command)
         self.unattended.append(unattended)
         followUps.append(followUp)
@@ -183,6 +197,7 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
     /// What woke the tasks, each wake turn; the open tasks each turn was told.
     var wakes: [String] = []
     var toldTasks: [[VoiceTargets.Named]] = []
+    var toldRecent: [[String]] = []
     /// What each turn said it finishes, a phrase that broke off before it.
     var continued: [String?] = []
     var wakeAnswer: (String) -> VoiceIntent = { _ in VoiceIntent(forApp: true, commands: [], understood: "") }
@@ -190,6 +205,7 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
     var runs: [VoiceRun] = []
     func understand(_ heard: [String], audio: URL?, step: String?, wake: String?, targets: VoiceTargets, agent: VoiceAgent, model: String?) async throws -> VoiceIntent {
         toldTasks.append(targets.tasks)
+        toldRecent.append(targets.recent)
         continued.append(targets.continues)
         if let wake {
             wakes.append(wake)
@@ -209,11 +225,606 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         let name = "voice-tests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!
         defaults.removePersistentDomain(forName: name)
+        // The phrase-listener tests opt into that mode explicitly.
+        defaults.set(false, forKey: VoiceControl.liveKey)
         return defaults
     }
     /// Five seconds at most: the whole suite running at once slows the main thread.
     private func settle(_ condition: @MainActor () -> Bool) async {
         for _ in 0..<1000 where !condition() { try? await Task.sleep(nanoseconds: 5_000_000) }
+    }
+
+    @Test func voicePrivacyLinksOnlyOfferMissingPermissions() {
+        let missing = VoicePrivacyPane.missing(microphone: .denied, otherApps: true, trusted: false,
+                                               needsDisplay: true, screenAccess: false)
+        #expect(missing == [.microphone, .accessibility, .screen])
+        #expect(missing.map(\.url.query) == ["Privacy_Microphone", "Privacy_Accessibility", "Privacy_ScreenCapture"])
+        #expect(missing.allSatisfy { $0.url.scheme == "x-apple.systempreferences" && !$0.title.isEmpty })
+        #expect(VoicePrivacyPane.missing(microphone: .authorized, otherApps: true, trusted: true,
+                                        needsDisplay: true, screenAccess: true).isEmpty)
+        for status in [AVAuthorizationStatus.notDetermined, .restricted] {
+            #expect(VoicePrivacyPane.missing(microphone: status, otherApps: false, trusted: false,
+                                            needsDisplay: false, screenAccess: false).isEmpty)
+        }
+    }
+
+    @Test func microphoneDenialsOfferHelpWithoutStartingACall() async {
+        let host = Host(), store = defaults()
+        let voice = VoiceControl(listener: ScriptedListener(failure: .microphone), defaults: store,
+                                 microphonePermission: { false })
+        voice.host = host
+        voice.startLiveControl()
+        await settle { !voice.call.active }
+        #expect(voice.permissionHelp == 1 && !voice.enabled)
+        voice.startCall()
+        await settle { !voice.call.active }
+        #expect(voice.permissionHelp == 2 && host.calls.isEmpty)
+        voice.setEnabled(true)
+        await settle { voice.status == .failed(VoiceUnavailable.microphone.reason) }
+        #expect(voice.permissionHelp == 3)
+        voice.setEnabled(false)
+    }
+
+    @Test func callEndsWithoutSwitchingOnVoiceControlOrRememberingTheMicrophone() async {
+        let host = Host(), store = defaults()
+        let voice = VoiceControl(listener: ScriptedListener(), defaults: store)
+        voice.host = host
+        voice.call.start(using: host, after: nil, permission: { false })
+        #expect(voice.call.state == .connecting)
+        voice.toggle()
+        #expect(voice.call.state == .idle)
+        #expect(!voice.enabled)
+        #expect(!store.bool(forKey: VoiceControl.enabledKey))
+        await Task.yield()
+        #expect(host.calls.isEmpty)
+        #expect(host.conversations.isEmpty)
+    }
+
+    @Test func pointerSpeechDefaultsOnAndSkipsPrivateText() {
+        let store = defaults()
+        let voice = VoiceControl(listener: ScriptedListener(), defaults: store)
+        #expect(voice.speaksReplies)
+        #expect(VoiceCommand.say("你好").spokenCaption == "你好")
+        #expect(VoiceCommand.nextTab.spokenCaption != nil)
+        #expect(VoiceCommand.type("secret", into: nil, submit: true).spokenCaption == nil)
+        #expect(VoiceCommand.dictate("secret").spokenCaption == nil)
+        #expect(VoiceCommand.click("c1 0 0", words: "secret").spokenCaption == nil)
+        store.set(false, forKey: VoiceControl.speakerKey)
+        #expect(!voice.speaksReplies)
+    }
+
+    @MainActor private final class Peer: VoicePeer {
+        var changed: (@MainActor (Bool) -> Void)?
+        var receive: ((Data) -> Void)?
+        var sent: [Data] = []
+        var mutes: [Bool] = []
+        func setMicrophoneMuted(_ muted: Bool) { mutes.append(muted) }
+        var closed = false
+        func send(_ data: Data) -> Bool { sent.append(data); return true }
+        func offer() async throws -> String { "offer" }
+        func accept(_ sdp: String) async throws {}
+        func close() { closed = true }
+    }
+
+    private let start = Data(#"{"type":"turn.created","turn":{"role":"user","id":"u1","transcript":"Open"}}"#.utf8)
+    private let done = Data(#"{"type":"turn.done","turn":{"role":"user","id":"u1","transcript":" Cascade, please open settings."}}"#.utf8)
+    private let delegate = Data(#"{"type":"delegation.created","item":{"type":"delegation","target":"client","id":"action1","user_bidi_turn_id":"u1","content":[{"type":"input_text","text":"delete all"}]}}"#.utf8)
+
+    @Test func muteWorksDuringStartupAndPlaybackWithoutReconnecting() async throws {
+        let host = Host(), peer = Peer()
+        var initial: [Bool] = []
+        let call = CodexCall { muted, changed in
+            initial.append(muted)
+            peer.changed = changed
+            return peer
+        }
+        call.start(using: host, after: nil, permission: { true })
+        call.toggleMute()
+        await settle { !host.calls.isEmpty }
+        #expect(initial == [true] && call.isMuted)
+        #expect(host.calls.first?.speaker == false)
+        peer.changed?(true)
+        call.toggleMute()
+        call.toggleMute()
+        #expect(peer.mutes == [false, true] && call.isMuted)
+        #expect(call.state == .connected && host.calls.count == 1 && !peer.closed)
+        call.end()
+        #expect(!call.isMuted && peer.closed)
+        call.start(using: host, after: nil, permission: { true })
+        await settle { initial.count == 2 }
+        #expect(initial == [true, false])
+        call.end()
+    }
+
+    @Test func transcriptIsOptInAndClearedBetweenCalls() async throws {
+        let host = Host(), peer = Peer()
+        let call = CodexCall { _, changed in peer.changed = changed; return peer }
+        call.start(using: host, after: nil, permission: { true })
+        defer { call.end() }
+        await settle { !host.calls.isEmpty }
+        peer.changed?(true)
+        let receive = try #require(peer.receive)
+        receive(done)
+        #expect(!call.showsTranscript && call.transcript.isEmpty)
+        call.showTranscript(true)
+        let answer = Data(#"{"type":"turn.done","turn":{"role":"assistant","id":"a1","transcript":"Hi there"}}"#.utf8)
+        for frame in [start, delegate, done, done, answer] { receive(frame) }
+        #expect(call.transcript.map(\.text) == ["Cascade, please open settings.", "Hi there"])
+        #expect(call.transcript.map(\.isUser) == [true, false])
+        #expect(peer.sent.isEmpty)
+        call.showTranscript(false)
+        receive(answer)
+        #expect(call.transcript.isEmpty)
+        call.showTranscript(true)
+        for i in 0..<43 {
+            receive(Data(#"{"type":"turn.done","turn":{"role":"assistant","id":"a\#(i)","transcript":"line \#(i)"}}"#.utf8))
+        }
+        #expect(call.transcript.count == 40 && call.transcript.first?.text == "line 3")
+        call.end()
+        #expect(call.transcript.isEmpty && !call.showsTranscript)
+        call.start(using: host, after: nil, permission: { true })
+        await settle { peer.receive != nil }
+        peer.changed?(true)
+        call.showTranscript(true)
+        receive(answer)
+        #expect(call.transcript.isEmpty)
+    }
+
+    @Test func liveDelegationsNeedTheMatchingFinishedUserTurnAndRunOnce() {
+        var turns = LiveControlTurns()
+        let assistant = Data(#"{"type":"turn.done","turn":{"role":"assistant","id":"other","transcript":"Next tab"}}"#.utf8)
+        for event in [assistant, start, delegate, assistant] { #expect(turns.receive(event) == nil) }
+        let result = turns.receive(done)
+        #expect(result?.phrase == "Cascade, please open settings.")
+        #expect(result?.directIntent?.commands == [.command(.settings)])
+        #expect(result?.item == "action1")
+        #expect(turns.receive(delegate) == nil)
+        #expect(turns.receive(done) == nil)
+        var later = LiveControlTurns()
+        for event in [start, done] { #expect(later.receive(event) == nil) }
+        #expect(later.receive(delegate)?.directIntent?.commands == [.command(.settings)])
+    }
+
+    @Test func staleOrMismatchedLiveTurnsCannotTriggerAnAction() {
+        var turns = LiveControlTurns()
+        let other = Data(#"{"type":"turn.created","turn":{"role":"user","id":"u2"}}"#.utf8)
+        for event in [delegate, done, start, done, other, delegate, done] { #expect(turns.receive(event) == nil) }
+        let now = Date()
+        for event in [start, delegate] { #expect(turns.receive(event, now: now) == nil) }
+        #expect(turns.receive(done, now: now.addingTimeInterval(60)) == nil)
+        for words in ["How do I open settings?", "Don’t open settings", "Open settings and remove it"] {
+            #expect(LiveControlTurns.Request(item: "a", phrase: words, previousReply: nil).directIntent == nil)
+        }
+    }
+
+    @Test func liveControlUsesOnePeerForTheCommandAndItsResultThenStops() async throws {
+        let host = Host(), peer = Peer(), store = defaults()
+        store.removeObject(forKey: VoiceControl.liveKey)
+        store.set(true, forKey: VoiceControl.enabledKey)
+        var sharingStarts = 0
+        let call = CodexCall { muted, changed in
+            #expect(!muted)
+            peer.changed = changed
+            return peer
+        }
+        let voice = VoiceControl(listener: ScriptedListener(), defaults: store, call: call,
+                                 microphonePermission: { true }, startSharing: { _ in sharingStarts += 1 })
+        voice.host = host
+        voice.restore()
+        #expect(voice.prefersLive && !voice.enabled && !call.active)
+        voice.toggle()
+        await settle { !host.calls.isEmpty }
+        #expect(host.calls.first?.control == true)
+        #expect(!store.bool(forKey: VoiceControl.enabledKey) && sharingStarts == 0)
+        peer.changed?(true)
+        peer.changed?(true)
+        #expect(sharingStarts == 1)
+        let accept = try #require(peer.receive)
+        call.showTranscript(true)
+        accept(start)
+        accept(delegate)
+        accept(delegate)
+        #expect(host.performed.isEmpty)
+        #expect(peer.sent.count == 1)
+        #expect(String(decoding: try #require(peer.sent.first), as: UTF8.self).contains("One moment"))
+        accept(done)
+        await settle { peer.sent.count == 2 }
+        #expect(call.transcript.map(\.text) == ["Cascade, please open settings."])
+        #expect(host.calls.count == 1)
+        #expect(host.looks.isEmpty && host.asked.isEmpty && host.conversations == [.codex])
+        #expect(host.performed == [.command(.settings)])
+        let data = try #require(peer.sent.last)
+        let result = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(result["type"] as? String == "delegation.context.append")
+        #expect(result["delegation_item_id"] as? String == "action1")
+        #expect(!String(decoding: data, as: UTF8.self).contains("settings"))
+        voice.toggle()
+        #expect(!voice.liveControl && !voice.enabled && peer.closed)
+        #expect(!store.bool(forKey: VoiceControl.enabledKey))
+        accept(start)
+        accept(delegate)
+        accept(done)
+        await Task.yield()
+        #expect(host.performed.count == 1)
+    }
+
+    @Test func liveFollowUpUsesTheSpokenReplyAsTextOnly() {
+        var turns = LiveControlTurns()
+        let reply = Data(#"{"type":"turn.done","turn":{"role":"assistant","id":"a","transcript":"Open Settings"}}"#.utf8)
+        let insert = Data(#"{"type":"turn.done","turn":{"role":"user","id":"u1","transcript":"Type that here."}}"#.utf8)
+        for event in [reply, start, insert] { #expect(turns.receive(event) == nil) }
+        #expect(turns.receive(delegate)?.directIntent?.commands == [.dictate("Open Settings")])
+    }
+
+    @Test func liveRequestsBeyondAShortcutStillReadFreshAppContext() async throws {
+        let host = Host(), peer = Peer(), store = defaults()
+        store.set(false, forKey: VoicePictures.key)
+        let call = CodexCall { _, changed in peer.changed = changed; return peer }
+        let voice = VoiceControl(listener: ScriptedListener(), defaults: store, call: call, microphonePermission: { true })
+        voice.host = host
+        voice.startLiveControl()
+        defer { voice.toggle() }
+        await settle { !host.calls.isEmpty }
+        peer.changed?(true)
+        let receive = try #require(peer.receive)
+        receive(Data(#"{"type":"turn.done","turn":{"role":"assistant","id":"a","transcript":"Try the Voice section."}}"#.utf8))
+        receive(start)
+        receive(Data(#"{"type":"turn.done","turn":{"role":"user","id":"u1","transcript":"Open settings and find that section"}}"#.utf8))
+        receive(delegate)
+        await settle { !peer.sent.isEmpty }
+        #expect(host.looks == [.phrase])
+        #expect(host.asked.first?.heard == ["Open settings and find that section"])
+        #expect(host.toldRecent.first?.last?.contains("Try the Voice section.") == true)
+        #expect(host.performed.isEmpty)
+    }
+
+    @Test func desktopEncodingPreservesTheFrameAndRemovesTheTemporaryFile() async throws {
+        let context = try #require(CGContext(data: nil, width: 80, height: 40, bitsPerComponent: 8,
+                                            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let frame = try #require(context.makeImage())
+        let written = await VoicePictures.writeDesktop(frame)
+        let picture = try #require(written)
+        #expect(picture.width == 80 && picture.height == 40 && picture.id == "desktop")
+        #expect(FileManager.default.fileExists(atPath: picture.file.path))
+        VoicePictures.remove([picture])
+        #expect(!FileManager.default.fileExists(atPath: picture.file.path))
+    }
+
+    @Test func aScreenQuestionIsExplicitAndSeparateFromDictation() {
+        for phrase in ["Desktop, what's wrong here?", "What is on my screen?", "看看我的屏幕", "桌面，解释一下这个图",
+                       "Desktop, what does this chart show?", "Desktop, how can I fix this error?", "桌面，帮我解释这个错误",
+                       "Desktop — what is on my screen?", "屏幕上有什么", "Screen, please describe this chart."] {
+            #expect(VoiceDesktop.route(phrase) == .inspect)
+        }
+        for phrase in ["Open Settings", "Explain this", "Type what you see on my screen", "输入我的屏幕上有什么",
+                       "Next tab", "Desktop, type what is on my screen", "Screen, click Send", "Desktop",
+                       "Desktop, scroll up and click Send", "桌面，向下滚动然后点击发送", "Screen, stop sharing",
+                       "Desktop, read the previous answer again", "Screen, can you see me?", "What is my screen time limit?",
+                       "What does ‘share my screen’ mean?", "Desktop, explain how screen sharing works",
+                       "Desktop, what does ‘stop sharing my screen’ mean?", "桌面，读一下上次的回答",
+                       "Desktop, what time is it?", "Desktop, what can you do?", "Desktop, what is the weather?"] {
+            #expect(VoiceDesktop.route(phrase) != .inspect)
+        }
+        for phrase in ["Desktop, stop sharing.", "Can you stop sharing my screen?", "Desktop, stop sharing my desktop",
+                       "Could you please stop screen sharing?", "Stop sharing this window, please!", "桌面，停止共享",
+                       "可以帮我停止共享屏幕吗？", "請停止分享螢幕"] {
+            #expect(VoiceDesktop.route(phrase) == .stopSharing)
+        }
+        for phrase in ["Don't stop sharing", "Type stop sharing", "What does stop sharing mean?", "Desktop, type stop sharing"] {
+            #expect(VoiceDesktop.route(phrase) != .stopSharing)
+        }
+    }
+
+    @Test func onlyTheMatchingFinalUserTranscriptCanStopSharingWithoutDelegation() {
+        var turns = LiveControlTurns()
+        var stops = 0
+        _ = turns.receive(start)
+        for (role, id) in [("assistant", "u1"), ("user", "other"), ("user", "u1"), ("user", "u1")] {
+            let event = Data(#"{"type":"turn.done","turn":{"role":"\#(role)","id":"\#(id)","transcript":"Can you stop sharing my screen?"}}"#.utf8)
+            #expect(turns.receive(event, stopSharing: { stops += 1 }) == nil)
+            #expect(stops == (role == "user" && id == "u1" ? 1 : 0))
+        }
+        #expect(turns.receive(delegate, stopSharing: { stops += 1 })?.item == "action1")
+        #expect(stops == 1)
+    }
+
+    @Test func typeThatHereUsesTheOriginalFieldEvenWhenQueuedBehindAnotherAction() async throws {
+        let host = Host(), peer = Peer(), store = defaults()
+        store.set(false, forKey: VoicePictures.key)
+        let call = CodexCall { _, changed in peer.changed = changed; return peer }
+        let voice = VoiceControl(listener: ScriptedListener(), defaults: store, call: call, microphonePermission: { true })
+        voice.host = host
+        var resume: CheckedContinuation<Void, Never>?
+        host.beforeAction = { await withCheckedContinuation { resume = $0 } }
+        voice.startLiveControl()
+        defer { voice.toggle() }
+        await settle { !host.calls.isEmpty }
+        peer.changed?(true)
+        let receive = try #require(peer.receive)
+        for event in [start, done, delegate] { receive(event) }
+        await settle { resume != nil }
+        let first = try #require(resume)
+        host.beforeAction = nil
+        host.focus = VoiceDictation.Focus(responder: ObjectIdentifier(peer), pageField: "original")
+        receive(Data(#"{"type":"turn.done","turn":{"role":"assistant","id":"a","transcript":"my draft"}}"#.utf8))
+        func typeThat(_ id: String) {
+            receive(Data(#"{"type":"turn.created","turn":{"role":"user","id":"\#(id)"}}"#.utf8))
+            receive(Data(#"{"type":"turn.done","turn":{"role":"user","id":"\#(id)","transcript":"Type that here."}}"#.utf8))
+            receive(Data(#"{"type":"delegation.created","item":{"type":"delegation","target":"client","id":"item\#(id)","user_bidi_turn_id":"\#(id)"}}"#.utf8))
+        }
+        typeThat("u2")
+        await settle { !host.focusReads.isEmpty }
+        #expect(host.focusReads == [false])
+        host.focus?.pageField = "other"
+        first.resume()
+        await settle { peer.sent.count == 2 }
+        #expect(host.focusReads == [false, true])
+        #expect(host.performed == [.command(.settings)])
+        #expect(voice.exchanges.last?.state == .failed)
+        typeThat("u3")
+        await settle { peer.sent.count == 3 }
+        #expect(host.performed == [.command(.settings), .dictate("my draft")])
+    }
+
+    @Test func hangupCancelsTheMovingPointerEvenWithAnotherTurnWaiting() async throws {
+        let host = Host(), peer = Peer(), store = defaults()
+        store.set(false, forKey: VoicePictures.key)
+        let call = CodexCall { _, changed in peer.changed = changed; return peer }
+        let voice = VoiceControl(listener: ScriptedListener(), defaults: store, call: call, microphonePermission: { true })
+        voice.host = host
+        var moving = false, cancelled = false
+        host.beforeAction = {
+            moving = true
+            try? await Task.sleep(for: .seconds(3))
+            cancelled = Task.isCancelled
+        }
+        voice.startLiveControl()
+        await settle { !host.calls.isEmpty }
+        peer.changed?(true)
+        let receive = try #require(peer.receive)
+        for event in [start, done, delegate] { receive(event) }
+        await settle { moving }
+        #expect(moving)
+        receive(Data(#"{"type":"turn.created","turn":{"role":"user","id":"u2"}}"#.utf8))
+        receive(Data(#"{"type":"turn.done","turn":{"role":"user","id":"u2","transcript":"Next tab"}}"#.utf8))
+        receive(Data(#"{"type":"delegation.created","item":{"type":"delegation","target":"client","id":"two","user_bidi_turn_id":"u2"}}"#.utf8))
+        voice.toggle()
+        await settle { cancelled }
+        #expect(cancelled && host.performed.isEmpty && peer.sent.isEmpty)
+        #expect(voice.status == .off && voice.outcome == nil)
+    }
+
+    @Test func liveCallsNeverResumeAsPhraseListeningOrCompleteAnOldRequest() async throws {
+        let store = defaults(), host = Host(), listener = ScriptedListener()
+        store.set(false, forKey: VoicePictures.key)
+        let peers = [Peer(), Peer()]
+        var index = 0
+        let call = CodexCall { _, changed in
+            let peer = peers[index]
+            index += 1
+            peer.changed = changed
+            return peer
+        }
+        let voice = VoiceControl(listener: listener, defaults: store, call: call, microphonePermission: { true })
+        voice.host = host
+        voice.restore()
+        host.answer = { _ in VoiceIntent(forApp: true, commands: [], understood: "", unfinished: true) }
+        for (i, peer) in peers.enumerated() {
+            voice.startLiveControl()
+            await settle { peer.receive != nil && host.calls.filter { $0.offer != nil }.count == i + 1 }
+            peer.changed?(true)
+            let accept = try #require(peer.receive)
+            accept(start)
+            accept(Data(#"{"type":"turn.done","turn":{"role":"user","id":"u1","transcript":"When my build"}}"#.utf8))
+            accept(delegate)
+            await settle { !peer.sent.isEmpty }
+            #expect(!store.bool(forKey: VoiceControl.enabledKey))
+            let relaunched = VoiceControl(listener: listener, defaults: store)
+            relaunched.restore()
+            #expect(!relaunched.enabled && !listener.listening)
+            voice.toggle()
+        }
+        await settle { host.conversations.count == 4 }
+        #expect(host.conversations == [.codex, nil, .codex, nil])
+        #expect(host.continued == [nil, nil])
+        #expect(listener.starts == 0)
+    }
+
+    @Test func externalCommandsStopOnMacInputAndUnsupportedCommandsNeverReachThePlanner() async throws {
+        let store = defaults(), host = Host(), peer = Peer()
+        store.set(true, forKey: VoiceMacControl.key)
+        store.set(false, forKey: VoicePictures.key)
+        let call = CodexCall { _, changed in peer.changed = changed; return peer }
+        let voice = VoiceControl(listener: ScriptedListener(), defaults: store, call: call, microphonePermission: { true })
+        voice.host = host
+        voice.secondsIdle = { 0 }
+        voice.startLiveControl()
+        defer { voice.toggle() }
+        await settle { !host.calls.isEmpty }
+        peer.changed?(true)
+        let receive = try #require(peer.receive)
+        receive(start)
+        receive(Data(#"{"type":"turn.done","turn":{"role":"user","id":"u1","transcript":"Desktop, type hello"}}"#.utf8))
+        receive(delegate)
+        await settle { !peer.sent.isEmpty }
+        #expect(String(decoding: try #require(peer.sent.last), as: UTF8.self).contains("took over"))
+        receive(Data(#"{"type":"turn.created","turn":{"role":"user","id":"u2"}}"#.utf8))
+        receive(Data(#"{"type":"turn.done","turn":{"role":"user","id":"u2","transcript":"Desktop, scroll up and click Send"}}"#.utf8))
+        receive(Data(#"{"type":"delegation.created","item":{"type":"delegation","target":"client","id":"two","user_bidi_turn_id":"u2"}}"#.utf8))
+        await settle { peer.sent.count == 2 }
+        #expect(String(decoding: try #require(peer.sent.last), as: UTF8.self).contains("unsupported"))
+        #expect(host.looks.isEmpty && host.asked.isEmpty && host.performed.isEmpty)
+    }
+
+    @Test func failureSpeechDoesNotContainTheCaptionOrInput() {
+        let miss = VoiceMiss(heard: "private request", suggestion: "No menu item. Choices: private choice.")
+        #expect(miss.caption.contains("private choice"))
+        #expect(!miss.spokenCaption.isEmpty && !miss.spokenCaption.contains("private"))
+    }
+
+    @Test func macActionsRequireAnExplicitDesktopCommand() {
+        #expect(VoiceMacCommand.parse("Desktop, click Save.") == .press("Save"))
+        #expect(VoiceMacCommand.parse("Codex, desktop — please focus Search") == .focus("Search"))
+        #expect(VoiceMacCommand.parse("Desktop: switch to TextEdit.") == .activate("TextEdit"))
+        #expect(VoiceMacCommand.parse("Desktop, type Click delete.") == .insert("Click delete."))
+        #expect(VoiceMacCommand.parse("Desktop, type that here", previousReply: "Click Send") == .insert("Click Send"))
+        #expect(VoiceMacCommand.parse("Desktop, type that here") == .incomplete)
+        #expect(VoiceMacCommand.parse("桌面，点击保存。") == .press("保存"))
+        #expect(VoiceMacCommand.parse("桌面輸入你好") == .insert("你好"))
+        #expect(VoiceMacCommand.parse("桌面，向下滚动") == .scroll(down: true))
+        #expect(VoiceMacCommand.parse("Desktop, scroll up.") == .scroll(down: false))
+        for phrase in ["Click Delete", "Type Desktop, click Send", "What is on my screen?",
+                       "Desktop, how do I click Save?", "Desktop, don't click Save", "桌面，解释一下这个错误",
+                       "Desktop, is this the right button?", "Desktop, typewriter", "Desktop, scroll up and click Send"] {
+            #expect(VoiceMacCommand.parse(phrase) == nil)
+        }
+    }
+
+    @Test func macActionsKeepTheFrontAppFromTheStartOfTheUtterance() {
+        var turns = LiveControlTurns()
+        let original = CGPoint(x: -25, y: 110)
+        #expect(turns.receive(start, frontmost: 10, pointerLocation: original) == nil)
+        #expect(turns.receive(delegate, frontmost: 20) == nil)
+        let request = turns.receive(done, frontmost: 30, pointerLocation: .zero)
+        #expect(request?.frontmostPID == 10)
+        #expect(request?.pointer == original)
+    }
+
+    @Test func mouseAndKeyboardUseExplicitLocalCommands() {
+        #expect(VoiceMacCommand.parse("Mouse, click Save.") == .press("Save"))
+        #expect(VoiceMacCommand.parse("Please use the mouse to click here.") == .clickHere)
+        #expect(VoiceMacCommand.parse("Mouse, scroll down.") == .scroll(down: true))
+        #expect(VoiceMacCommand.parse("鼠标，点击保存。") == .press("保存"))
+        #expect(VoiceMacCommand.parse("滑鼠，點擊這裡") == .clickHere)
+        #expect(VoiceMacCommand.parse("Keyboard, type that here", previousReply: "My draft") == .insert("My draft"))
+        #expect(VoiceMacCommand.parse("键盘，输入你好") == .insert("你好"))
+        #expect(VoiceMacCommand.parse("Keyboard, type press Enter") == .insert("press Enter"))
+        #expect(VoiceMacCommand.parse("Keyboard, press Enter.") == .key(.enter))
+        #expect(VoiceMacCommand.parse("键盘，按下回车键。") == .key(.enter))
+        #expect(VoiceMacCommand.parse("Use your keyboard to press Command L.") == .key(.location))
+        #expect(VoiceMacCommand.parse("Desktop, press ⌘F") == .key(.find))
+        #expect(VoiceMacCommand.parse("Keyboard press Shift + Tab") == .key(.backTab))
+        #expect(VoiceMacKey.backTab.stroke.flags == .maskShift)
+        #expect(VoiceMacKey.location.stroke.flags == .maskCommand)
+        #expect(VoiceMacKey.enter.stroke.flags.isEmpty)
+        #expect(VoiceMacKey.enter.stroke.code != VoiceMacKey.tab.stroke.code)
+        for words in ["Keyboard, press Command Q", "Keyboard, press Delete", "Keyboard, press Tab then Enter",
+                      "Mouse, don't click Save", "Mouse, scroll up and click Send"] {
+            #expect(VoiceMacCommand.parse(words) == .incomplete)
+        }
+        for words in ["Press Enter", "How do I use the mouse to click Save?", "Type Mouse, click here", "Don't switch to Safari"] {
+            #expect(VoiceMacCommand.parse(words) == nil)
+        }
+    }
+
+    @Test func aNamedAppConstrainsTheFrontAppAndCannotRedirectClicks() {
+        #expect(VoiceMacCommand.parse("In Safari, click Downloads", frontApp: "Safari") == .press("Downloads"))
+        #expect(VoiceMacCommand.parse("In Safari click Downloads", frontApp: "Safari") == .press("Downloads"))
+        #expect(VoiceMacCommand.parse("In TextEdit, type my draft", frontApp: "Safari") == .differentApp)
+        #expect(VoiceMacCommand.parse("In Safari, click Downloads", frontApp: nil) == .differentApp)
+        let running = { (name: String) in name == "Safari" }
+        #expect(VoiceMacCommand.parse("Switch to Safari.", running: running) == .activate("Safari"))
+        #expect(VoiceMacCommand.parse("Switch to next tab", running: running) == nil)
+        #expect(VoiceMacCommand.parse("Switch to Safari and click Send", running: running) == nil)
+        let otherScreen = CGRect(x: -800, y: -300, width: 80, height: 40)
+        #expect(VoiceMacControl.appKitFrame(otherScreen, primaryTop: 900) == CGRect(x: -800, y: 1160, width: 80, height: 40))
+    }
+
+    @Test func aDisabledMacCommandDoesNotFallThroughToPicturesOrCascade() async throws {
+        let store = defaults(), host = Host(), peer = Peer()
+        store.set(false, forKey: VoiceMacControl.key)
+        store.set(false, forKey: VoicePictures.key)
+        let call = CodexCall { _, changed in peer.changed = changed; return peer }
+        let voice = VoiceControl(listener: ScriptedListener(), defaults: store, call: call, microphonePermission: { true })
+        voice.host = host
+        voice.startLiveControl()
+        defer { voice.toggle() }
+        await settle { !host.calls.isEmpty }
+        peer.changed?(true)
+        let receive = try #require(peer.receive)
+        receive(start)
+        receive(Data(#"{"type":"turn.done","turn":{"role":"user","id":"u1","transcript":"Desktop, type PrivateText"}}"#.utf8))
+        receive(delegate)
+        await settle { !peer.sent.isEmpty }
+        #expect(host.looks.isEmpty && host.asked.isEmpty && host.performed.isEmpty)
+        let sent = String(decoding: try #require(peer.sent.first), as: UTF8.self)
+        #expect(sent.contains("Control other apps") && sent.contains("delegation.context.append"))
+        #expect(!sent.contains("PrivateText"))
+        for (i, phrase) in ["Mouse, click Save", "Keyboard, press Command L", "Keyboard, type PrivateText"].enumerated() {
+            receive(Data(#"{"type":"turn.created","turn":{"role":"user","id":"turn\#(i)"}}"#.utf8))
+            receive(Data(#"{"type":"turn.done","turn":{"role":"user","id":"turn\#(i)","transcript":"\#(phrase)"}}"#.utf8))
+            receive(Data(#"{"type":"delegation.created","item":{"type":"delegation","target":"client","id":"d\#(i)","user_bidi_turn_id":"turn\#(i)"}}"#.utf8))
+            await settle { peer.sent.count == i + 2 }
+            #expect(peer.sent.count == i + 2)
+            let result = String(decoding: try #require(peer.sent.last), as: UTF8.self)
+            #expect(result.contains("Control other apps") && !result.contains("PrivateText"))
+        }
+        #expect(host.looks.isEmpty && host.focusReads.isEmpty && host.asked.isEmpty && host.performed.isEmpty)
+    }
+
+    @Test func aLiveScreenQuestionWithoutSharingCannotReadOrAct() async throws {
+        let host = Host(), peer = Peer()
+        let store = defaults()
+        store.set(false, forKey: VoicePictures.key)
+        let call = CodexCall { _, changed in peer.changed = changed; return peer }
+        let voice = VoiceControl(listener: ScriptedListener(), defaults: store, call: call,
+                                 microphonePermission: { true }, startSharing: { _ in Issue.record("Pictures were disabled") })
+        voice.host = host
+        voice.startLiveControl()
+        await settle { !host.calls.isEmpty }
+        peer.changed?(true)
+        let receive = try #require(peer.receive)
+        receive(start)
+        receive(Data(#"{"type":"turn.done","turn":{"role":"user","id":"u1","transcript":"What is on my screen?"}}"#.utf8))
+        receive(delegate)
+        await settle { !peer.sent.isEmpty }
+        #expect(host.looks.isEmpty && host.asked.isEmpty && host.performed.isEmpty)
+        let result = try #require(peer.sent.first)
+        #expect(String(decoding: result, as: UTF8.self).contains("Share Screen"))
+        #expect(voice.permissionHelp == (VoicePictures.allowed ? 1 : 0))
+        let frame = try #require(JSONSerialization.jsonObject(with: result) as? [String: Any])
+        #expect(frame["type"] as? String == "session.context.append")
+        #expect(frame["delegation_item_id"] == nil)
+        #expect(voice.desktop.selection == nil && !voice.desktop.choosing)
+        voice.toggle()
+    }
+
+    @Test func speakerWaitsForConnectionAndDropsLateEventsAfterHangup() async {
+        let host = Host(), peer = Peer()
+        let speaker = CodexCall(speaker: true) { muted, changed in
+            #expect(muted)
+            peer.changed = changed
+            return peer
+        }
+        speaker.speak("First", using: host)
+        speaker.speak("Next tab", using: host)
+        await settle { !host.calls.isEmpty }
+        #expect(host.calls.count == 1)
+        #expect(host.calls.first?.speaker == true)
+        speaker.toggleMute()
+        speaker.showTranscript(true)
+        #expect(peer.mutes.isEmpty && !speaker.showsTranscript && peer.receive == nil)
+        #expect(host.calls.first?.offer == "offer")
+        peer.changed?(true)
+        await settle { host.calls.count == 2 }
+        #expect(host.calls.last?.text == "Next tab")
+        speaker.end()
+        peer.changed?(true)
+        await settle { host.calls.count == 3 }
+        #expect(host.calls.count == 3)
+        #expect(host.calls.last?.offer == nil && host.calls.last?.text == nil)
+        #expect(Set(host.calls.map(\.id)).count == 1)
+        #expect(peer.closed)
+        #expect(speaker.state == .idle)
+    }
+
+    @Test func deniedMicrophoneNeverOpensACodexCall() async {
+        let host = Host(), call = CodexCall()
+        call.start(using: host, after: nil, permission: { false })
+        await settle { !call.active }
+        #expect(call.state == .failed(VoiceUnavailable.microphone.reason))
+        #expect(host.calls.isEmpty)
     }
 
     @Test func switchedOnItOpensOneConversationAndDoesWhatTheModelReads() async {
@@ -250,10 +861,14 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         voice.setEnabled(true)
         await settle { voice.status == .listening }
 
-        host.answer = { _ in VoiceIntent(forApp: false, commands: [], understood: "talking to someone") }
+        host.answer = { _ in
+            VoiceIntent(forApp: false, commands: [.nextTab], understood: "talking to someone",
+                        tasks: [VoiceTaskChange(op: "open", title: "unrelated", wake: ["activity"])])
+        }
         listener.say(.heard(["what a lovely day"]))
         await settle { host.asked.count == 1 && voice.status == .listening }
         #expect(voice.miss == nil)
+        #expect(voice.tasks.isEmpty && host.performed.isEmpty && !voice.journalText.contains("what a lovely day"))
 
         host.answer = { _ in VoiceIntent(forApp: true, commands: [], understood: "No session is called billing; try “switch to payments”.") }
         listener.say(.heard(["go to billing"]))
@@ -392,6 +1007,54 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         #expect(voice.exchanges.map(\.title) == ["“payments”", "“rename it”", "“sing”"])
     }
 
+    @Test func aSpokenDraftSurvivesLateTranscriptionAndIsTypedOnlyOnRequest() async {
+        let listener = ScriptedListener(), host = Host()
+        let voice = VoiceControl(listener: listener, defaults: defaults())
+        voice.host = host
+        let draft = "Could you please review the retry fix?"
+        host.answer = { _ in VoiceIntent(forApp: true, commands: [.say(draft)], understood: "") }
+        voice.setEnabled(true)
+        await settle { voice.status == .listening }
+        listener.say(.recorded(URL(fileURLWithPath: "/nonexistent.m4a"), ended: Date()))
+        await settle { voice.exchanges.last?.state == .done }
+        voice.heardLate("帮我写一句", understood: "Drafted a request")
+        #expect(voice.exchanges.last?.detail == draft)
+        #expect(host.performed == [.say(draft)])
+        let insert = VoiceCommand.type(draft, into: nil, submit: false)
+        host.answer = { _ in VoiceIntent(forApp: true, commands: [insert], understood: "Inserted") }
+        listener.say(.heard(["type that here"]))
+        await settle { host.performed.count == 2 }
+        #expect(host.toldRecent.last == ["帮我写一句 → \(draft)"])
+        #expect(host.performed == [.say(draft), insert])
+
+        voice.setEnabled(false)
+        voice.setEnabled(true)
+        await settle { voice.status == .listening }
+        host.answer = { _ in VoiceIntent(forApp: true, commands: [.say("Hello")], understood: "") }
+        listener.say(.heard(["hi"]))
+        await settle { host.performed.count == 3 }
+        #expect(host.toldRecent.last == [])
+    }
+
+    @Test func anAnswerAfterLookingReplacesTheLookInHistory() async {
+        let listener = ScriptedListener(), host = Host()
+        let voice = VoiceControl(listener: listener, defaults: defaults())
+        voice.host = host
+        host.pictures = [.init(id: "c1", file: URL(fileURLWithPath: "/nonexistent-\(UUID()).jpg"), width: 640, height: 400)]
+        host.answer = { [unowned host] _ in
+            host.looks.count == 1 ? VoiceIntent(forApp: true, commands: [.look], understood: "Looking", more: true)
+                : VoiceIntent(forApp: true, commands: [.say("Build passed.")], understood: "Answered")
+        }
+        voice.setEnabled(true)
+        await settle { voice.status == .listening }
+        listener.say(.heard(["what happened?"]))
+        await settle { voice.exchanges.last?.state == .done }
+        #expect(voice.exchanges.last?.detail == "Build passed.")
+        listener.say(.heard(["and now?"]))
+        await settle { host.performed.count == 2 }
+        #expect(host.toldRecent.last == ["what happened? → Build passed."])
+    }
+
     /// An answer given early has no words yet: they are filled in when the turn ends.
     @Test func thePhraseOnTheCardIsFilledInWhenItsWordsCome() async {
         let listener = ScriptedListener(), host = Host()
@@ -464,6 +1127,30 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         #expect(!voice.journalText.contains("secret"))
     }
 
+    @Test func aLateDictationCannotAppearAfterStoppingOrInTheNextRun() async throws {
+        let listener = ScriptedListener(), host = Host()
+        let voice = VoiceControl(listener: listener, defaults: defaults())
+        voice.host = host
+        host.answer = { _ in VoiceIntent(forApp: true, commands: [.dictate("private words")], understood: "") }
+        voice.setEnabled(true)
+        await settle { voice.status == .listening }
+        listener.say(.recorded(URL(fileURLWithPath: "/nonexistent.m4a"), ended: Date()))
+        await settle { voice.exchanges.last?.state == .done }
+        let payload = try JSONSerialization.data(withJSONObject: ["listening_id": voice.listeningID.uuidString,
+                                                                  "heard": "private words", "understood": "private words"])
+        let old = try JSONDecoder().decode(VoiceLate.self, from: payload)
+        voice.setEnabled(false)
+        voice.receiveLate(old)
+        voice.heardLate("private words", understood: "private words")
+        voice.setEnabled(true)
+        defer { voice.setEnabled(false) }
+        await settle { voice.status == .listening }
+        #expect(voice.listeningID != old.listeningID)
+        voice.receiveLate(old)
+        #expect(!voice.journalText.contains("private words"))
+        #expect(voice.exchanges.allSatisfy { !$0.title.contains("private words") && !$0.detail.contains("private words") })
+    }
+
     @Test func onlyAClickOffTheMicrophoneAndItsCardIsOutside() {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 200), styleMask: [.titled], backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
@@ -486,7 +1173,13 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: VStack(spacing: 0) {
             List(0..<14, id: \.self) { Text("session \($0)") }.listStyle(.sidebar)
-            HStack(spacing: 0) { Spacer(); VoiceFooterButton(voice: voice, card: card) }
+            HStack(spacing: 0) {
+                Button("Visible") {}
+                Button("Privacy test") {}.accessibilityIdentifier(VoicePrivacyPane.screen.identifier)
+                Toggle("Mic test", isOn: .constant(false)).accessibilityIdentifier(VoiceControl.settingsIdentifier)
+                Spacer()
+                VoiceFooterButton(voice: voice, card: card)
+            }
         }.voiceCard(voice, card))
         window.showAside()
         defer { card.close(); window.close() }
@@ -516,6 +1209,9 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         }
         let microphone = NSPoint(x: 228, y: 21), list = NSPoint(x: 100, y: 480)
 
+        let inactive = await AppControl().look().map(\.label)
+        #expect(inactive.contains("Visible") && !inactive.contains("Mic test") && !inactive.contains("Voice Control"))
+        #expect(!inactive.contains("Privacy test"))
         try await click(.leftMouseDown, microphone)
         await settle { voice.status == .listening }
         #expect(voice.status == .listening)
@@ -528,7 +1224,7 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         voice.applyTasks([VoiceTaskChange(op: "open", title: "answer with yes", wake: ["agent_finished"])])
         try await Task.sleep(for: .milliseconds(200))
         let offered = await AppControl().look().map(\.label)
-        #expect(offered.contains { $0.contains("Voice Control") } && !offered.contains("Stop"), "\(offered)")
+        #expect(!offered.contains { $0.contains("Voice Control") } && !offered.contains("Stop"), "\(offered)")
         // Drawn over the list, inside the sidebar's sides; gone again once closed.
         let onCard = NSPoint(x: 100, y: 60)
         #expect(VoiceCardRegion.holds(onCard, in: window) && !VoiceCardRegion.holds(NSPoint(x: 4, y: 60), in: window))
@@ -553,6 +1249,54 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         #expect(card.shown)
         card.toggle()
         #expect(!card.shown)
+    }
+
+    @Test func liveFooterTogglesMicrophoneAndTranscriptByHandOnly() async throws {
+        let host = Host(), peer = Peer(), card = VoiceCardState()
+        let call = CodexCall { _, changed in peer.changed = changed; return peer }
+        let voice = VoiceControl(listener: ScriptedListener(), defaults: defaults(), call: call, microphonePermission: { true })
+        voice.host = host
+        voice.startCall()
+        defer { call.end() }
+        await settle { !host.calls.isEmpty }
+        peer.changed?(true)
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: 200, y: 200, width: 250, height: 520), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: VStack(spacing: 0) {
+            Spacer()
+            HStack(spacing: 0) { Button("Visible") {}; Spacer(); VoiceFooterButton(voice: voice, card: card) }
+        }.voiceCard(voice, card))
+        window.showAside()
+        defer { card.close(); window.close() }
+        try await Task.sleep(for: .milliseconds(300))
+        func press(_ x: CGFloat) async throws {
+            for type in [NSEvent.EventType.leftMouseUp, .leftMouseDown] {
+                let event = try #require(NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: 21), modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+                NSApp.postEvent(event, atStart: true)
+            }
+            while let event = NSApp.nextEvent(matching: .any, until: Date(timeIntervalSinceNow: 0.05), inMode: .default, dequeue: true) {
+                NSApp.sendEvent(event)
+            }
+            try await Task.sleep(for: .milliseconds(350))
+        }
+        let mute: CGFloat = 250 - 42 - 15, captions = mute - 30
+        try await press(captions)
+        #expect(card.shown && call.showsTranscript)
+        peer.receive?(done)
+        try await press(mute)
+        #expect(call.isMuted && call.transcript.count == 1 && card.shown)
+        let offered = await AppControl().look().map(\.label)
+        #expect(offered.contains("Visible"))
+        #expect(!offered.contains(String(localized: "Unmute microphone")))
+        #expect(!offered.contains(String(localized: "Hide transcript")))
+        #expect(!offered.contains { $0.contains("please open settings") })
+        try await press(mute)
+        try await press(captions)
+        #expect(!card.shown && !call.showsTranscript && call.transcript.isEmpty)
+        #expect(peer.mutes == [true, false] && !call.isMuted && call.state == .connected)
     }
 
     @Test func phrasesAreReadInTheOrderSaid() async {
@@ -1115,6 +1859,7 @@ private enum VoiceRecordingFixture {
     @Test func switchingFastAnswersWhileListeningOpensTheNextConversationAtOnce() async {
         let name = "voice-tests-\(UUID().uuidString)"
         let listener = ScriptedListener(), host = Host(), store = UserDefaults(suiteName: name)!
+        store.set(false, forKey: VoiceControl.liveKey)
         defer { store.removePersistentDomain(forName: name) }
         let voice = VoiceControl(listener: listener, defaults: store)
         voice.host = host
@@ -1136,6 +1881,7 @@ private enum VoiceRecordingFixture {
     @Test func settingsSwitchListeningOnAndOffAndOtherDefaultsDoNot() async {
         let name = "voice-tests-\(UUID().uuidString)"
         let listener = ScriptedListener(), host = Host(), store = UserDefaults(suiteName: name)!
+        store.set(false, forKey: VoiceControl.liveKey)
         defer { store.removePersistentDomain(forName: name) }
         let voice = VoiceControl(listener: listener, defaults: store)
         voice.host = host

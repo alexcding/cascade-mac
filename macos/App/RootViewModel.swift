@@ -165,6 +165,7 @@ struct SessionNameUnavailable: LocalizedError {
     func moveSession(_ id: String, before: String?) { onAction(.moveSession(id, before: before)) }
     func reconnect() { onAction(.reconnect) }
     func openSettings() { onAction(.command(.settings)) }
+    func openActivity() { onAction(.command(.activity)) }
     func newSession() { if canCreateSession { onAction(.command(.newSession)) } }
     func newChat() { if canCreateSession { onAction(.newChat) } }
     /// The Tasks heading's hover New Project, or a paired Mac's, made there.

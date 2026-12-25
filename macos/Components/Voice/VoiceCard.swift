@@ -89,7 +89,7 @@ private struct VoiceCardOverlay: ViewModifier {
         content.overlay(alignment: .bottom) {
             if let voice, state.shown {
                 VoiceCard(voice: voice)
-                    .onTapGesture { state.close() }
+                    .onTapGesture { if voice.enabled && !voice.call.showsTranscript { state.close() } }
                     .background(VoiceCardRegion())
                     .padding(.horizontal, 8)
                     .padding(.bottom, VoiceFooterButton.height + 4)
@@ -98,6 +98,15 @@ private struct VoiceCardOverlay: ViewModifier {
                                 : .scale(scale: 0.8, anchor: .bottomTrailing).combined(with: .offset(y: 10)).combined(with: .opacity))
             }
         }
+        .onChange(of: state.shown) { _, shown in
+            if !shown { voice?.call.showTranscript(false) }
+        }
+        .onChange(of: voice?.permissionHelp) { _, count in
+            if let count, count > 0 { state.open() }
+        }
+        .onChange(of: voice?.desktop.failed) { _, failed in
+            if failed == true, voice?.liveControl == true { state.open() }
+        }
     }
 }
 
@@ -105,6 +114,7 @@ private struct VoiceCardOverlay: ViewModifier {
 /// phrase with what came of it, the two before, what it works on by itself, and the tokens it has used.
 /// Switched off, only that it is.
 struct VoiceCard: View {
+    @AppStorage(VoicePictures.key) private var sendPictures = true
     let voice: VoiceControl
     nonisolated static let identifier = "voice-card"
 
@@ -114,10 +124,21 @@ struct VoiceCard: View {
                 Text(status).font(.system(size: 13, weight: .semibold)).foregroundStyle(failed ? Theme.danger : .primary)
                     .lineLimit(failed ? 4 : 1)
                 Spacer(minLength: 0)
-                if voice.enabled, !failed { VoiceLevelBars(voice: voice) }
+                if voice.enabled, !voice.liveControl, !failed { VoiceLevelBars(voice: voice) }
             }
-            // Switched off, it says only that.
+            .modifier(VoicePrivacyLinks(voice: voice))
+            if voice.call.showsTranscript { VoiceTranscript(call: voice.call) }
             if voice.enabled { activity }
+            if voice.call.active || !voice.enabled { callControls }
+            if !voice.call.active, voice.tasks.isEmpty, !voice.prefersLive {
+                Divider()
+                Text("Stream your microphone to Codex for conversation and app actions until you hang up.")
+                    .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Button { voice.startLiveControl() } label: {
+                    Label("Live Voice Control", systemImage: "cursorarrow.rays")
+                }
+                .disabled(voice.status == .thinking || voice.status == .speaking || voice.status == .starting)
+            }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -128,17 +149,56 @@ struct VoiceCard: View {
         .accessibilityIdentifier(Self.identifier)
     }
 
+    @ViewBuilder private var callControls: some View {
+        if voice.call.active {
+            if voice.liveControl, voice.call.state == .connected, sendPictures {
+                Divider()
+                if voice.desktop.selection != nil {
+                    Label("Screen shared on request", systemImage: "rectangle.inset.filled.on.rectangle")
+                        .font(.system(size: 12, weight: .medium))
+                    Button("Stop Sharing") { voice.desktop.stop() }
+                } else if voice.desktop.choosing {
+                    Button("Cancel") { voice.desktop.stop() }
+                } else {
+                    Text("Choose a window or display. Codex gets one image each time you ask about your screen.")
+                        .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Button { voice.desktop.choose() } label: {
+                        Label("Share Screen…", systemImage: "rectangle.on.rectangle")
+                    }
+                    if voice.desktop.failed {
+                        Text("Couldn’t read the shared screen.").foregroundStyle(Theme.danger).font(.caption)
+                    }
+                }
+            }
+            Button(role: .destructive) { voice.call.end() } label: {
+                Label("End Codex Call", systemImage: "phone.down.fill")
+            }
+        } else {
+            Text("Start a separate voice chat with Codex. Your screen and project stay private.")
+                .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Button { voice.startCall() } label: {
+                Label("Talk to Codex", systemImage: "waveform")
+            }
+            .buttonStyle(.borderedProminent)
+        }
+    }
+
     @ViewBuilder private var activity: some View {
-        if let last = voice.exchanges.last {
+        if case .failed(let message) = voice.speaker.state {
+            Label(message, systemImage: "speaker.slash").foregroundStyle(Theme.danger).font(.caption).lineLimit(3)
+        }
+        if !voice.call.showsTranscript, let last = voice.exchanges.last {
             line(last, size: 14, weight: .semibold, lines: 2)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 12).padding(.vertical, 10)
                 .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .padding(.horizontal, -4)
-        } else {
-            Text("Say what to show or do.").font(.system(size: 12)).foregroundStyle(.secondary)
+        } else if !voice.call.showsTranscript {
+            Text("Ask a question or say what to do.").font(.system(size: 12)).foregroundStyle(.secondary)
         }
-        ForEach(voice.exchanges.dropLast().reversed()) { line($0, size: 12, weight: .medium, lines: 1) }
+        if !voice.call.showsTranscript {
+            ForEach(voice.exchanges.dropLast().reversed()) { line($0, size: 12, weight: .medium, lines: 1) }
+        }
         if !voice.tasks.open.isEmpty {
             Divider()
             ForEach(voice.tasks.open) { task in
@@ -150,7 +210,7 @@ struct VoiceCard: View {
             }
         }
         // Voice control's own, since it was switched on: the plan's share counts every use of Codex.
-        if voice.tally.totalTokens > 0 {
+        if !voice.liveControl, voice.tally.totalTokens > 0 {
             Divider()
             VStack(spacing: 4) {
                 usage(String(localized: "Voice usage"), String(localized: "\(UsageStats.compact(Double(voice.tally.totalTokens))) tokens"))
@@ -169,11 +229,24 @@ struct VoiceCard: View {
         .accessibilityElement(children: .combine)
     }
 
-    private var failed: Bool { if case .failed = voice.status { true } else { false } }
+    private var failed: Bool {
+        if case .failed = voice.call.state { return true }
+        if case .failed = voice.status { return true }
+        return false
+    }
 
     private var status: String {
-        switch voice.status {
-        case .off: String(localized: "Voice control is off")
+        if voice.call.isMuted { return String(localized: "Microphone muted") }
+        if voice.liveControl, voice.call.state == .connecting { return String(localized: "Connecting…") }
+        if voice.liveControl, voice.status == .listening { return String(localized: "Live Voice Control") }
+        return switch voice.status {
+        case .off:
+            switch voice.call.state {
+            case .idle: String(localized: "Voice control is off")
+            case .connecting: String(localized: "Connecting…")
+            case .connected: String(localized: "Connected")
+            case .failed(let reason): reason
+            }
         case .starting: String(localized: "Starting…")
         case .listening, .speaking: String(localized: "Listening")
         case .thinking: String(localized: "Thinking")
@@ -199,6 +272,42 @@ struct VoiceCard: View {
         case .done: Theme.success
         case .failed: Theme.danger
         case .doing, .nothing: .secondary
+        }
+    }
+}
+
+/// A temporary view of completed turns. Speech is plain text, including any links or Markdown.
+private struct VoiceTranscript: View {
+    let call: CodexCall
+
+    var body: some View {
+        ScrollViewReader { reader in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    if call.transcript.isEmpty {
+                        Text("Waiting for speech…").foregroundStyle(.secondary)
+                    }
+                    ForEach(call.transcript) { line in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(verbatim: line.isUser ? String(localized: "You") : "ChatGPT")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(line.isUser ? Theme.textSecondary : Theme.accent)
+                            Text(verbatim: line.text).fixedSize(horizontal: false, vertical: true)
+                        }
+                        .accessibilityElement(children: .combine)
+                        .id(line.id)
+                    }
+                }
+                .font(.system(size: 13))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+            }
+            .frame(height: 180)
+            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+            .privacySensitive()
+            .onChange(of: call.transcript.last?.id) { _, id in
+                if let id { reader.scrollTo(id, anchor: .bottom) }
+            }
         }
     }
 }

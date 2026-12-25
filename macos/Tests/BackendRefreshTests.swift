@@ -146,6 +146,25 @@ private actor RefreshTransport: BackendTransport {
     await model.stop()
 }
 
+@MainActor @Suite struct SidebarProfileEventTests {
+    @Test func profileArrivalReadsOnlyTheCachedAccount() async throws {
+        let suite = "profile-events-\(UUID().uuidString)"
+        let preferences = try #require(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let runtime = RefreshRuntime(), transport = runtime.transport
+        let model = refreshApp(runtime, preferences: preferences)
+        await model.start()
+        try await refreshEventually { model.lastUpdate != nil && model.dashboard?.prs.loading == false && !model.shell.trayLoading && !model.shell.usageLoading }
+        #expect(await transport.looks.contains(Routes.GITHUB_PROFILE))
+        await transport.reset()
+        runtime.emit("sync", scope: "github-profile")
+        try await refreshEventually { await transport.paths.contains(Routes.GITHUB_PROFILE) }
+        #expect(await transport.paths == [Routes.GITHUB_PROFILE])
+        #expect(await transport.looks.isEmpty)
+        await model.stop()
+    }
+}
+
 @MainActor @Test func snapshotEventsBatchWithoutReloadingInventoryAndLegacyEventsStillReload() async throws {
     let suite = "refresh-events-\(UUID().uuidString)"
     let preferences = try #require(UserDefaults(suiteName: suite))

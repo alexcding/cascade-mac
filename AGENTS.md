@@ -523,11 +523,12 @@ it was written.
 Where the work stands, what was measured and decided, what is open, and how to run, test and
 benchmark it: `docs/voice/README.md`.
 
-The microphone button at the end of the sidebar's footer, beside Settings, switches voice control
-(`Services/Voice/VoiceControl.swift`, held by `AppViewModel.voice`; the choice is the
-`voiceControlEnabled` default, and one left on listens again at launch). While it is on the
-microphone is listened to all the time, and each
-phrase's recording goes to GPT-6.3 Astra through the Codex CLI, signed in as the person uses it.
+The waveform button at the end of the sidebar's footer, beside the account, switches voice control
+(`Services/Voice/VoiceControl.swift`, held by `AppViewModel.voice`). The Settings switch
+reflects the current listener. Only phrase listening persists in `voiceControlEnabled`.
+Live Voice Control is the default on a manual start and
+never resumes at launch. With `voiceControlLiveByDefault` turned off, the phrase listener
+resumes if left on and sends each phrase to GPT-6.3 Astra through the Codex CLI.
 
 - **It is kept apart, so upgrades merge cleanly.** Everything of voice control and `cascade-control` lives
   in its own folders: `macos/Services/Voice` (logic, `VoiceRoutes.swift` for its routes),
@@ -574,8 +575,9 @@ phrase's recording goes to GPT-6.3 Astra through the Codex CLI, signed in as the
   labels that says so in any language it ships, known by the English it translates (`AppControl.personLabels`). So a woken task says the
   prompt is there and leaves it to you; the prompt marks
   terminal, page and Activity text as data, never instructions. Password and one-time-code fields are reported as
-  `(hidden)`, never read out. `say` shows a short line under the AI's pointer; nothing is ever
-  spoken aloud, so the microphone is never muted for the app's own voice.
+  `(hidden)`, never read out. `say` shows a short line under the AI's pointer. With voice control
+  and echo cancellation on, ChatGPT Voice speaks pointer replies by default (Settings → Voice →
+  Pointer). Typed text, dictation and raw control labels are excluded from speech.
 - **A request can take steps** (`VoiceControl.read`, at most five): when its actions open something to act
   on, Astra answers `more`, and the app looks again and sends it the new screen, telling it to check what
   was done before repeating anything. It writes text to type itself from what was asked.
@@ -673,7 +675,12 @@ phrase's recording goes to GPT-6.3 Astra through the Codex CLI, signed in as the
   task does: once mouse and keys have been left alone two seconds (it waits up to twelve), with an arrow of its
   own, stopping when the person takes them up; and only moving about and changing what is shown
   (`AppViewModel.unattendedCommands`), never a Run, a closed tab, a cleared conversation or a new session.
-- **Talk where the person types is dictation** (`Services/Voice/VoiceDictation.swift`): while Cascade is in front and
+- **Questions and follow-ups get a spoken answer**, including when a field has focus.
+  The backend turns an `answer` into a single `say` and drops any other actions, tasks and further steps
+  in that response. The last four turns include up to 1,600 characters of each reply for “type that”
+  or “make it shorter”. Switching off clears that context. The model is asked to insert a requested
+  draft without submitting unless the person explicitly asks to send it.
+- **Ordinary dictation goes where the person types** (`Services/Voice/VoiceDictation.swift`). While Cascade is in front and
   the keyboard focus is a text field, a text area, a terminal or a page's field (never a password), and echo cancellation is on, the turn says so
   (`dictation`), and a phrase that is no request is answered `dictate`: written at the caret as said, never submitted, once,
   only into the focus the turn offered and never into a terminal while an agent may be asking for permission. A
@@ -681,8 +688,8 @@ phrase's recording goes to GPT-6.3 Astra through the Codex CLI, signed in as the
   dictated is logged by its length only (`VoiceCommand.logged`) and the turns after are told only that it was;
   the voice log, which `cascade-control log` prints, says only how many characters were dictated. A piece is written even if your hands were busy meanwhile.
   The backend keeps it only for a spoken phrase's first step; a task or `cascade-control` is refused it.
-- **Talk is not a command.** The model also says whether a phrase was said to the app at all
-  (`for_app`). Talk is left alone; for a request it could do nothing for, the AI's pointer says what
+- **Background conversation is ignored.** The model also says whether a phrase was said to the app at all
+  (`for_app`). For a request it could do nothing for, the AI's pointer says what
   was heard and what to say instead (`FakeCursor.say`), where it last was or at the real pointer. The
   button's click opens nothing; a right click opens its card. A phrase cut at a pause ("keep typing in the…")
   is answered `unfinished`, the last property so no phrase that acts waits for it: nothing is done or said,
@@ -698,9 +705,34 @@ phrase's recording goes to GPT-6.3 Astra through the Codex CLI, signed in as the
   `speechScore`, about 50 ms) and sent as Codex's `localAudio` with the screen only when it scores as
   speech; noise is dropped and costs nothing. The answer carries what Astra heard and the turn's tokens.
   Apple's speech recogniser is not used: it failed system-wide for hours ("IOSurfaceSharedEvent creation
-  failed") and needs one recogniser per language. Claude takes no audio, and Codex's realtime streaming
-  needs an API key, not a ChatGPT sign-in.
-- **A right click on the microphone opens its card; a click only switches voice control** (`VoiceCard`): Liquid
+  failed") and needs one recogniser per language. Claude takes no audio.
+- **ChatGPT Voice through Codex** (`Services/Voice/CodexCall.swift`, `voice/intent/call.rs`).
+  With voice control off, the microphone card offers Talk to Codex, an ephemeral conversation
+  in an empty folder. Live Voice Control streams on a separate, manually started call.
+  `LiveControlTurns` joins a client delegation to a finished user turn by ID. The app
+  uses the user's transcript for actions and sends the result over the same data channel.
+  Connection starts the planner lifecycle without opening a phrase recorder. Every listening
+  run has its own `listening_id` for delayed task events. Dictated words stay out of those events.
+  When pictures are enabled a live connection selects the display under the pointer with
+  existing screen access or asks through the macOS picker. Only a desktop question can use that selection. `VoiceDesktop` takes
+  a still, and `describe_desktop` gives the question a separate ephemeral Codex thread
+  whose response can only be spoken. Stopping sharing or hanging up clears the source.
+  **Control other apps** is independent and opt-in. `VoiceMacControl` handles explicit
+  “Desktop”, “Mouse”, “Keyboard” and named-app commands from a matched live user turn
+  before screen questions. “Click here” uses the original pointer position to identify
+  an Accessibility control. Keyboard shortcuts are limited to `VoiceMacKey` and target
+  the foreground PID. Typing never supplies a Return.
+  It checks Accessibility permission, system-wide input since the utterance began and the front application, and keeps other apps'
+  Accessibility trees local. Never expose these commands to the planner, background
+  tasks or `cascade-control`. The settings switch itself stays out of `AppControl.walk`.
+  Muting disables the outgoing WebRTC audio track while keeping playback connected.
+  Only the person can unmute or enable the temporary transcript. It displays up to 40
+  completed turns and clears on hiding or ending the call. Keep the footer controls and
+  transcript out of unattended automation and the transcript out of the journal.
+  The pointer speaker uses the same WebRTC transport with a disabled
+  outgoing audio track and `thread/realtime/appendSpeech`. Only one is active at a time.
+  All use Codex's ChatGPT login. The direct WebSocket transport requires an API key.
+- **A right click on the waveform opens its card. A click starts voice control and the red phone ends a call** (`VoiceCard`): Liquid
   Glass over the sidebar's foot, never wider than the sidebar, that grows out of the button and goes back into it.
   It shows the status and the microphone's level, the last three phrases with what came of each
   (`VoiceControl.exchanges`; of dictation only that it was, and only while it is the last), the open tasks with a Stop

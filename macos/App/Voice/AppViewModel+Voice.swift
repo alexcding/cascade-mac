@@ -18,6 +18,11 @@ extension AppViewModel: VoiceHosting {
 
     func voiceTargets(_ look: VoiceLook) async -> VoiceTargets { await targets(on: AppControl.voice, for: look) }
 
+    func liveDictationFocus(offer: Bool) async -> VoiceDictation.Focus? {
+        if offer { return await VoiceDictation.offer(live: true)?.identity }
+        return await VoiceDictation.target(live: true)?.identity
+    }
+
     /// What can be named now, with the elements as `control` sees them.
     func targets(on control: AppControl, for look: VoiceLook = .task) async -> VoiceTargets {
         var targets = VoiceTargets()
@@ -25,15 +30,20 @@ extension AppViewModel: VoiceHosting {
         targets.sessions = sidebarSessions.compactMap { id in
             sessions.first { $0.id == id }.map { .init(id: id, name: $0.label, key: keys[id]) }
         }
-        targets.commands = ShellCommand.allCases.filter { VoiceWire.offered($0) && canPerform($0) }
+        // A task and cascade-control should only be offered commands they can run.
+        // Recheck at execution too, since the screen may have changed.
+        targets.commands = ShellCommand.allCases.filter {
+            VoiceWire.offered($0) && (look != .task || Self.unattendedCommands.contains($0)) && canPerform($0)
+        }
         targets.elements = await control.look(terminals: look != .task)
         if look != .task, VoicePictures.allowed {
             targets.views = control.views
             if look == .step(pictures: true) { targets.pictures = await control.takePictures() }
         }
         // Dictation is a spoken phrase's alone: never offered to a task or a program.
-        let dictation = look == .phrase ? await VoiceDictation.offer() : nil
+        let dictation = look == .phrase ? await VoiceDictation.offer(live: voice.liveControl) : nil
         targets.dictation = dictation != nil
+        targets.dictationFocus = dictation?.identity
         targets.screen = screenSummary(dictation: dictation)
         guard let (context, model) = voiceWorkspace else { return targets }
         if case .session(let id) = selection { targets.current = id }
@@ -70,7 +80,9 @@ extension AppViewModel: VoiceHosting {
     }
 
     private func act(_ command: VoiceCommand, on control: AppControl) async throws {
-        // Shown under the pointer, never spoken: nothing on screen is touched.
+        try Task.checkCancellation()
+        if let line = command.spokenCaption { voice.speakPointer(line) }
+        // A reply touches nothing on screen.
         if case .say(let text) = command {
             await FakeCursor.shared.say(FakeCursor.shared.ownArrow ? String(localized: "Task: \(text)") : text)
             return
@@ -79,7 +91,7 @@ extension AppViewModel: VoiceHosting {
         // Never into a terminal while an agent waits, or may wait, for a permission answer: a stray
         // "yes" from the room would answer it.
         if case .dictate(let text) = command {
-            return try await VoiceDictation.dictate(text) { [terminals] target in
+            return try await VoiceDictation.dictate(text, live: voice.liveControl) { [terminals] target in
                 guard case .terminal = target, terminals.values.contains(where: { $0.agentTurns.mayBeAsking }) else { return nil }
                 return String(localized: "An agent waits for a permission answer: nothing was dictated.")
             }
@@ -93,9 +105,13 @@ extension AppViewModel: VoiceHosting {
         if !NSApp.isActive || !(window?.isKeyWindow ?? false) {
             NSApp.activate()
             window?.makeKeyAndOrderFront(nil)
-            try? await Task.sleep(for: .milliseconds(200))
+            try await Task.sleep(for: .milliseconds(200))
         }
-        await FakeCursor.shared.click(at: await pointedAt(command, on: control) ?? Self.windowMiddle, saying: Self.caption(command, on: control))
+        let frame = await pointedAt(command, on: control) ?? Self.windowMiddle
+        try Task.checkCancellation()
+        await FakeCursor.shared.click(at: frame, saying: Self.caption(command, on: control))
+        // Hangup can arrive while the cursor is moving or showing the click.
+        try Task.checkCancellation()
         func refuse(_ reason: String) -> Error { BackendError.operation(reason) }
         func shell(_ command: ShellCommand) throws {
             guard VoiceWire.offered(command), canPerform(command) else { throw refuse(String(localized: "\(command.title) is not possible now.")) }
@@ -279,14 +295,8 @@ extension AppViewModel: VoiceHosting {
     private static func caption(_ command: VoiceCommand, on control: AppControl) -> String {
         func name(_ id: String) -> String? { control.element(id).map { $0.label.isEmpty ? $0.kind : $0.label } }
         return switch command {
-        case .session: String(localized: "Show the session")
-        case .nextSession: String(localized: "Next session")
-        case .previousSession: String(localized: "Previous session")
-        case .tab: String(localized: "Show the tab")
-        case .nextTab: String(localized: "Next tab")
-        case .previousTab: String(localized: "Previous tab")
-        case .tool(let tool): tool.title
-        case .command(let command): command.title.replacingOccurrences(of: "…", with: "")
+        case .session, .nextSession, .previousSession, .tab, .nextTab, .previousTab, .tool, .command, .say:
+            command.spokenCaption ?? ""
         case .press(let id): name(id).map { String(localized: "Click “\($0)”") } ?? String(localized: "Click")
         case .type(let text, let id, _) where text.isEmpty:
             id.flatMap(name).map { String(localized: "Press Return in “\($0)”") } ?? String(localized: "Press Return")
@@ -296,9 +306,17 @@ extension AppViewModel: VoiceHosting {
         case .menu(let id, _): name(id).map { String(localized: "Right-click “\($0)”") } ?? String(localized: "Right-click")
         case .click(_, let words): words.isEmpty ? String(localized: "Click") : String(localized: "Click “\(words)”")
         case .look: ""
-        case .say(let text): text
         case .dictate(let text): text
         }
+    }
+
+    func voiceCall(_ request: CallRequest) async throws -> String {
+        if request.control { AppControl.prepare() }
+        guard let api else { throw BackendError.configuration(String(localized: "Cascade's backend is not running.")) }
+        let data = try await voicePost(api, Routes.VOICE_CALL, request, timeout: request.offer == nil ? 5 : 35)
+        guard request.offer != nil else { return "" }
+        struct Answer: Decodable { let sdp: String }
+        return try JSONDecoder().decode(Answer.self, from: data).sdp
     }
 
     func voiceConversation(_ agent: VoiceAgent?, model: String?) async throws {
@@ -321,6 +339,7 @@ extension AppViewModel: VoiceHosting {
     func understand(_ heard: [String], audio: URL?, step: String?, wake: String?, targets: VoiceTargets, agent: VoiceAgent, model: String?) async throws -> VoiceIntent {
         guard let api else { throw BackendError.configuration(String(localized: "Cascade's backend is not running.")) }
         var request = VoiceWire.request(cli: agent, model: model, heard: heard, audio: audio, targets: targets)
+        request.listening_id = voice.listeningID
         request.step = step
         request.fast = VoiceControl.fast
         request.wake = wake

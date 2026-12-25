@@ -73,15 +73,25 @@ impl From<anyhow::Error> for SyncError {
     }
 }
 
-pub async fn current_user() -> Option<String> {
-    cli::run(
+/// The sidebar and PR classification share a single GitHub account lookup.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+pub(crate) struct Profile {
+    login: String,
+    name: Option<String>,
+    avatar_url: Option<String>,
+    html_url: Option<String>,
+}
+
+async fn current_user() -> Option<Profile> {
+    let raw = cli::run(
         "gh",
-        ["api", "user", "--jq", ".login"],
+        ["api", "user", "--jq", "{login, name, avatar_url, html_url}"],
         Duration::from_secs(60),
     )
     .await
-    .ok()
-    .filter(|v| !v.is_empty())
+    .ok()?;
+    let profile: Profile = serde_json::from_str(&raw).ok()?;
+    (!profile.login.is_empty()).then_some(profile)
 }
 
 /// The signed-in login, from `gh api user` at most once every ten minutes: what automations and
@@ -110,8 +120,9 @@ pub async fn cached_login() -> Option<String> {
         return last_login();
     }
     match current_user().await {
-        Some(login) => {
-            *LOGIN.lock().unwrap() = Some((login.clone(), Instant::now()));
+        Some(profile) => {
+            let login = profile.login.clone();
+            *LOGIN.lock().unwrap() = Some((profile, Instant::now()));
             Some(login)
         }
         None => {
@@ -124,19 +135,23 @@ pub async fn cached_login() -> Option<String> {
 }
 
 /// Who `gh` is signed in as, kept for ten minutes: every sync of every project asks.
-static LOGIN: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+static LOGIN: Mutex<Option<(Profile, Instant)>> = Mutex::new(None);
 /// Until when a failed ask is not repeated.
 static RETRY_AFTER: Mutex<Option<Instant>> = Mutex::new(None);
 static ASKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn fresh_login() -> Option<String> {
     let cached = LOGIN.lock().unwrap();
-    let (login, at) = cached.as_ref()?;
-    (at.elapsed() < Duration::from_secs(600)).then(|| login.clone())
+    let (profile, at) = cached.as_ref()?;
+    (at.elapsed() < Duration::from_secs(600)).then(|| profile.login.clone())
 }
 
 fn last_login() -> Option<String> {
-    LOGIN.lock().unwrap().as_ref().map(|(login, _)| login.clone())
+    LOGIN.lock().unwrap().as_ref().map(|(profile, _)| profile.login.clone())
+}
+
+pub(crate) fn profile() -> Option<Profile> {
+    LOGIN.lock().unwrap().as_ref().map(|(profile, _)| profile.clone())
 }
 
 fn retry_deferred() -> bool {

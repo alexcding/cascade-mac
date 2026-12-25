@@ -13,8 +13,7 @@ extension AppViewModel {
         if event.type == "voice-tasks" {
             guard let args = event.args, let data = try? JSONEncoder().encode(args),
                   let late = try? JSONDecoder().decode(VoiceLate.self, from: data) else { return }
-            voice.heardLate(late.heard, understood: late.understood)
-            if !late.tasks.isEmpty { voice.applyTasks(late.tasks) }
+            voice.receiveLate(late)
             return
         }
         if event.type == "chat-thread", let id = event.threadId, let events = event.events {
@@ -109,15 +108,17 @@ extension AppViewModel {
 /// The rest of a turn whose actions were answered early: what was heard and understood, and the
 /// tasks it changed.
 struct VoiceLate: Decodable {
+    let listeningID: UUID
     var tasks: [VoiceTaskChange] = []
     var heard = ""
     var understood = ""
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        listeningID = try container.decode(UUID.self, forKey: .listeningID)
         tasks = (try? container.decode([VoiceTaskChange].self, forKey: .tasks)) ?? []
         heard = (try? container.decode(String.self, forKey: .heard)) ?? ""
         understood = (try? container.decode(String.self, forKey: .understood)) ?? ""
     }
-    private enum CodingKeys: String, CodingKey { case tasks, heard, understood }
+    private enum CodingKeys: String, CodingKey { case listeningID = "listening_id", tasks, heard, understood }
 }

@@ -204,6 +204,26 @@ import WebKit
 
     // MARK: A page
 
+    @Test func aQueuedDictationCannotFollowFocusToAnotherFieldInTheSamePage() async throws {
+        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        view.loadHTMLString("<input><input><input type=password>", baseURL: nil)
+        for _ in 0..<200 where view.isLoading { try await Task.sleep(for: .milliseconds(20)) }
+        func focus(_ index: Int) async throws -> String? {
+            _ = try await view.evaluateJavaScript("document.querySelectorAll('input')[\(index)].focus()")
+            return try await view.evaluateJavaScript(VoiceDictation.focusedField, in: nil, contentWorld: .defaultClient) as? String
+        }
+        let first = try #require(try await focus(0))
+        let second = try #require(try await focus(1))
+        #expect(first != second)
+        let insert = VoiceDictation.insert("private", field: first)
+        #expect(try await view.evaluateJavaScript(insert, in: nil, contentWorld: .defaultClient) as? Bool == false)
+        #expect(try await view.evaluateJavaScript("document.activeElement.value") as? String == "")
+        #expect(try await focus(2) == nil)
+        #expect(try await focus(0) == first)
+        #expect(try await view.evaluateJavaScript(insert, in: nil, contentWorld: .defaultClient) as? Bool == true)
+        #expect(try await view.evaluateJavaScript("document.activeElement.value") as? String == "private")
+    }
+
     @Test(.timeLimit(.minutes(1))) func aPlaceInAChatsPictureIsClickedByItsWords() async throws {
         let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
         view.loadHTMLString("""

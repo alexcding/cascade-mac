@@ -69,6 +69,34 @@ public enum AppAppearance: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+struct GitHubProfile: Codable, Equatable, Sendable {
+    let login: String
+    let name: String?
+    private let avatarURL: String?
+    private let htmlURL: String?
+
+    enum CodingKeys: String, CodingKey {
+        case login, name, avatarURL = "avatar_url", htmlURL = "html_url"
+    }
+
+    var displayName: String {
+        let title = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return title.isEmpty ? login : title
+    }
+
+    var avatar: URL? {
+        guard let avatarURL, let url = safeWebURL(avatarURL), url.scheme == "https",
+              url.host == "avatars.githubusercontent.com", url.port == nil else { return nil }
+        return url.appending(queryItems: [URLQueryItem(name: "s", value: "80")])
+    }
+
+    var page: URL? {
+        guard let htmlURL, let url = safeWebURL(htmlURL), url.scheme == "https", url.host == "github.com",
+              url.port == nil, url.path == "/" + login else { return nil }
+        return url
+    }
+}
+
 struct UsageSnapshot: Decodable, Equatable, Sendable {
     struct Day: Decodable, Equatable, Sendable { let date: String; let tokens: Double; let cost: Double }
     struct Agent: Decodable, Equatable, Sendable {
