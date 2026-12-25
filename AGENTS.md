@@ -270,6 +270,11 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
 - **A session is one task record per worktree** — the agent running on a worktree, live or
   stopped, linked to its context and titled by the page it was started from. A git worktree
   with no session is invisible to the app.
+- **A removed session on screen gives way to its neighbour**: the next session of its project as the sidebar lists it,
+  else the one before (`SidebarEntry.successor`, by the rows as they stood before its terminal stopped); the Dashboard
+  only when the project has none left. The iPhone app does the same (`SessionCoordinator.neighbor`).
+- **Tasks have one order by what is going on, Priority** (`SidebarListOptions.Sort`): waiting on you, then working, then
+  the rest by last activity. Those working stand by when they began (`since`), so one resumed goes under those already at work.
 - **A session can go on in another agent, any number of times** (`handoff.rs`; a session's right-click
   Continue in …, `AppViewModel.continueSession`): the same record, worktree and code, uncommitted work
   included, never through Remove, which deletes the worktree. Each stay of an agent is kept in
@@ -386,7 +391,7 @@ at launch (`connect-src ws://127.0.0.1:*`).
   (`StartSheet` over a `ChatComposing` model): its `/` and `@` are the app's own (`ComposerCompletion`), asked of the backend's
   `provider.listCommands` and `projects.searchEntries`; `/` only where the CLI runs a command given as its first prompt
   (`AgentDriver.runsCommandAsFirstPrompt`; Codex sends it as words). A task's files go in its first prompt as `@path`. The box
-  is one sheet of the system's Liquid Glass with nothing over it (`ComposerSheet`), the text on it and one row of controls at its foot, the conversation blurred and faint from its top edge down as it passes behind it, and gone at the foot of the margin under it, which is New Task's (`ComposerMetrics.foot`). A terminal's box shows Fork Session for the permission mode, which
+  is one sheet of the system's Liquid Glass with nothing over it (`ComposerSheet`), the text on it and one row of controls at its foot, the conversation blurred and faint from its top edge down as it passes behind it, and gone at the foot of the margin under it, 16 points, lower than New Task's box stands (`ComposerMetrics.foot`). A terminal's box shows Fork Session for the permission mode, which
   the app does not know, and the session's own model and context. The chat screen keeps one page across the chats it shows
   (`ChatFeatureFactory.chatPage`), switched from chat to chat as Synara's own client switches
   threads, rather than booting a page per chat; a pane's Chat tab and a session's conversation

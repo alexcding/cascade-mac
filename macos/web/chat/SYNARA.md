@@ -199,6 +199,8 @@ interface ChatContext {
   readOnly: boolean;       // nothing to edit, undo or fork from, and no message box but `terminal`'s
   terminal?: { takesFiles: boolean; placeholder?: string };
   chatFontSizePx?: number; // Synara's chat font size (11–18, default 13)
+  nativeScrollButton?: boolean; // the app draws the button back to the latest message (the iPhone's glass one):
+                                // the `scrollToEnd` event says when, the `scrollToEnd` channel presses it
   homeDir?: string;
 }
 ```
@@ -243,7 +245,7 @@ box is drawn, so a change of its looks upstream reaches nothing here; a change o
   the page how much the box covers on the `composerHeight` channel (`ChatPageModel.setComposerHeight`), and
   `NativeComposerRoom` keeps that room in the slot Synara's own box had, so Synara's own inset keeps the last
   message clear of it; `styles.css` moves Synara's fade from the box's top edge to the page's foot, so there is
-  something behind the glass. The box stands as high as New Task's (`ComposerMetrics.foot`); from
+  something behind the glass. The box stands 16 points over the window's foot (`ComposerMetrics.foot`); from
   the box's top edge down the conversation blurs, more the lower it is (`NativeComposerBlur`, stacked backdrop
   blurs), and is faint (its own mask in `styles.css`), so it does not vie with the text on the glass. The queue, approvals and questions are the page's, above the box.
 

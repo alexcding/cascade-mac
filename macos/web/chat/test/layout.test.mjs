@@ -18,7 +18,7 @@ import { context, fixture, loadPage, pageDir, providers, unload, waitFor } from 
 const CHROME = process.env.CHROME_PATH ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const SIDE = 24;
 const BOX = 102; // the app's box and the margin under it, as it tells the page
-const COLUMN = 736; // Synara's --app-chat-max-width default, 46rem
+const COLUMN = 810; // the app's box's own width (ComposerMetrics.width), which styles.css gives the dock
 
 let html;
 before(async () => {

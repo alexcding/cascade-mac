@@ -28,6 +28,7 @@ private actor SessionBackend: BackendTransport {
     /// Moves wait while this is set.
     private var holdsMove = false
     func holdMove(_ hold: Bool) { holdsMove = hold }
+    private var removed: Set<String> = []
     init(worktree: String, ids: [String], unreserved: Set<String> = [], missing: Set<String> = []) {
         self.worktree = worktree; self.ids = ids; self.unreserved = unreserved; self.missing = missing
     }
@@ -57,7 +58,11 @@ private actor SessionBackend: BackendTransport {
         switch url.path {
         case Routes.PROJECTS: body = #"[{"id":"p","name":"Project","repo":"example/repo","workspace":"\#(worktree)"}]"#
         case Routes.TASKS:
-            body = "[" + ids.map(task).joined(separator: ",") + "]"
+            if request.httpMethod == "DELETE", let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "id" })?.value {
+                removed.insert(id)
+                body = #"{"ok":true}"#
+            } else { body = "[" + ids.filter { !removed.contains($0) }.map(task).joined(separator: ",") + "]" }
+        case Routes.WORKTREES: body = "[]"
         case Routes.AGENT_TRANSCRIPT: body = #"{"revision":"r","turns":[],"asking":false}"#
         case Routes.AGENT_CONVERSATION:
             let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "id" }?.value ?? ""
@@ -222,6 +227,34 @@ private actor SessionBackend: BackendTransport {
 }
 
 /// ⌘1–9 and ⌘0 go to the sidebar's sessions in its order, past the end do nothing, and ⌘[ ] step.
+/// Removing the session on screen shows the one next to it, and removing another leaves the screen alone.
+@MainActor @Test(.timeLimit(.minutes(1))) func removingTheSessionOnScreenShowsTheOneNextToIt() async throws {
+    let app = try SessionHarness(sessions: ["a", "b", "c", "d"])
+    defer { app.tearDown() }
+    try await app.start()
+    let order = app.model.root.entries.flatMap(\.descendants).compactMap(\.sessionID)
+    try #require(order.count == 4)
+    func remove(_ id: String) async throws {
+        let removal = try #require(app.model.makeSessionRemoval(id))
+        await removal.load()
+        await removal.remove()
+        #expect(removal.completed, "\(removal.error ?? "")")
+        try await sessionEventually { !app.model.sessions.contains { $0.id == id } }
+        // The refresh that follows leaves it where it is.
+        try await Task.sleep(for: .milliseconds(300))
+    }
+    app.model.select(.session(order[1]))
+    try await remove(order[1])
+    #expect(app.model.selection == .session(order[2]))
+    try await remove(order[0])
+    #expect(app.model.selection == .session(order[2]))
+    try await remove(order[2])
+    #expect(app.model.selection == .session(order[3]))
+    try await remove(order[3])
+    #expect(app.model.selection == .overview)
+    try await app.finish()
+}
+
 @MainActor @Test(.timeLimit(.minutes(1))) func numberShortcutsSelectSessionsInSidebarOrder() async throws {
     let app = try SessionHarness(sessions: ["a", "b", "c"])
     defer { app.tearDown() }

@@ -2509,6 +2509,16 @@ export function ChatController({ context }: { context: ChatContext }) {
     composerTranscriptInsetPx,
     isInactiveSplitPane: false,
   });
+  // The app's own button in place of Synara's, which is not shown over an agent's activity either.
+  const nativeScrollButton = context.nativeScrollButton === true;
+  const scrollButtonWanted = showScrollToBottom && !openAgentActivityDetail;
+  useEffect(() => {
+    if (nativeScrollButton) emit("scrollToEnd", { visible: scrollButtonWanted });
+  }, [nativeScrollButton, scrollButtonWanted, threadId]);
+  useEffect(
+    () => (nativeScrollButton ? onPush("scrollToEnd", onScrollToBottom) : undefined),
+    [nativeScrollButton, onScrollToBottom],
+  );
 
   const fileOpener = useMemo<WorkspaceFileOpener>(
     () => ({
@@ -2741,7 +2751,7 @@ export function ChatController({ context }: { context: ChatContext }) {
       onMessagesTouchEnd={onMessagesTouchEndBase}
       onOpenAgentActivity={setOpenAgentActivityId}
       onCloseAgentActivityDetail={() => setOpenAgentActivityId(null)}
-      scrollButtonVisible={showScrollToBottom}
+      scrollButtonVisible={showScrollToBottom && !nativeScrollButton}
       onScrollToBottom={onScrollToBottom}
       contentInsetBottomPx={composerTranscriptInsetPx}
       contentInsetBottomClearancePx={composerOverlayBottomClearancePx}

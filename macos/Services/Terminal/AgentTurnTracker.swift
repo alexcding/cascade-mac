@@ -33,6 +33,9 @@ import Observation
     /// When it was last heard to ask, or to begin or end a turn, and when this turn began.
     private(set) var heardAt: Date?
     private(set) var turnStarted: Date?
+    private var began: Date?
+    /// Since when it has been at work without a stop: a message sent to it mid-turn begins no new one.
+    var workingSince: Date? { busy ? began : nil }
     @ObservationIgnored private var terminalID: String?
     /// The agent's calls as its tool hooks report them (`AgentToolFeed`).
     let tools = AgentToolFeed()
@@ -109,6 +112,7 @@ import Observation
         if event.type == "agent-turn-start" {
             completionStartedAt = nil
             completionID = nil
+            if !busy { began = heard }
             revision &+= 1; busy = true; betweenTurns = false; finishedUnseen = false
         } else {
             if completionID == nil || completionID != event.completionId {

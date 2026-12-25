@@ -240,9 +240,12 @@ struct RemoteSessionStatus: Codable, Equatable, Sendable {
     /// it works, in whole seconds. Both absent from an older Mac.
     var said: String?
     var active: Double?
+    /// While it works, since when without a stop. Absent from an older Mac.
+    var since: Double?
+    var workingSince: Date? { since.map { Date(timeIntervalSince1970: $0) } }
     var lastActive: Date? { active.map { Date(timeIntervalSince1970: $0) } }
 
-    enum CodingKeys: String, CodingKey { case live, busy, needsInput, done, completionID = "completionId", completionStartedAt, asking, idle, cli, conversation, runID = "runId", agentPGID = "agentPgid", promptCheck, said, active }
+    enum CodingKeys: String, CodingKey { case live, busy, needsInput, done, completionID = "completionId", completionStartedAt, asking, idle, cli, conversation, runID = "runId", agentPGID = "agentPgid", promptCheck, said, active, since }
 }
 
 /// A paired Mac's project, as it shows one to this Mac: no path, repository or Jira.

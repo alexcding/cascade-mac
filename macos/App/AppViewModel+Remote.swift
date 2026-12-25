@@ -76,9 +76,17 @@ extension AppViewModel {
         guard remotePeers.service != nil, let sessions = remotePeers.sessions[peer],
               let record = sessions.first(where: { $0.id == id }) else { return nil }
         let store = remotePeers
+        // As listed when asked: that Mac's list may come without it before its answer does.
+        let listed = unfoldedEntries
+        let owners = Dictionary(sessions.map { (SidebarDestination.remoteSession(peer: peer, session: $0.id), $0.projectId) },
+                                uniquingKeysWith: { first, _ in first })
         let service = RemoteSessionRemoval(perform: { command in try await store.perform(peer: peer, command) })
-        return workspaceFactory.removal(service: service, record: record, projects: [], sessions: sessions,
-                                        didRemove: { _ in }, finished: {})
+        return workspaceFactory.removal(service: service, record: record, projects: [], sessions: sessions, didRemove: { [weak self] removed in
+            guard let self else { return }
+            let gone = Set(removed.map { SidebarDestination.remoteSession(peer: peer, session: $0.id) })
+            guard gone.contains(selection) else { return }
+            select(SidebarEntry.successor(of: selection, without: gone, in: listed, project: { owners[$0] }) ?? .overview)
+        }, finished: {})
     }
 
     /// What this Mac keeps of paired Macs' sessions and folders, Chat or Terminal and the projects listed, goes
@@ -379,7 +387,8 @@ extension AppViewModel {
             // made from here waits for a list that has it.
             if listed.contains(where: { $0.id == session }) {
                 coordinator.refreshRoot()
-            } else if awaitingListing["\(peer)/\(session)"] == nil {
+            } else if awaitingListing["\(peer)/\(session)"] == nil, coordinator.removal?.phase != .removing {
+                // One being removed from here is left to its removal, which goes to the one next to it.
                 select(.overview)
             }
             return

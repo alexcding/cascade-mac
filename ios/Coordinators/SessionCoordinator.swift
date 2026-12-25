@@ -12,6 +12,8 @@ final class SessionCoordinator {
     var pendingTool: ComposerTool?
 
     private var drafts = [String: (chat: ChatDraft, terminal: TerminalDraft)]()
+    /// The list when the selected session was last in it, to find its neighbour once it is removed.
+    private var listed = [SessionsViewModel.Group]()
     private let container: AppContainer
     private let mac: PairedMac
 
@@ -75,11 +77,21 @@ final class SessionCoordinator {
         }
     }
 
+    /// The next row of the removed session's folder, else the one before. Without folders, its project's come first.
+    private func neighbor(in rows: [Session]) -> Session? {
+        guard let selected, let group = listed.first(where: { $0.sessions.contains { $0.id == selected.id } })?.sessions,
+              let index = group.firstIndex(where: { $0.id == selected.id }) else { return nil }
+        let near = (group[(index + 1)...] + group[..<index].reversed()).compactMap { old in rows.first { $0.id == old.id } }
+        return near.first { $0.projectId == selected.projectId && ($0.chatID == nil) == (selected.chatID == nil) } ?? near.first
+    }
+
     func reconcile(_ model: SessionsViewModel) {
         guard let snapshot = model.snapshot, selected != nil || !model.waitingForFirstChat else { return }
-        let next = snapshot.tasks.first { $0.id == selected?.id }
-            ?? model.chats.first { $0.id == selected?.id }
+        let rows = snapshot.tasks + model.chats
+        let kept = rows.first { $0.id == selected?.id }
+        let next = kept ?? neighbor(in: rows)
             ?? model.groups().lazy.compactMap { $0.sessions.first }.first
+        listed = model.groups()
         let run = next.flatMap { snapshot.states[$0.id]?.terminal }
         if next != selected || run != terminal?.run { select(next, run: run) }
     }

@@ -1098,7 +1098,7 @@ enum SidebarMetrics {
     static let rowHeight: CGFloat = 34       // a menu row's
     static let listHeight: CGFloat = 32      // a folder's, and a session's or chat's of one line: a source list's own
     static let twoLineHeight: CGFloat = 50   // the same row with what it is at added under its name: `lineGap` and a line more
-    static let lineOpacity: CGFloat = 0.6, askingOpacity: CGFloat = 0.85 // the second line's
+    static let lineOpacity: CGFloat = 0.45, askingOpacity: CGFloat = 0.85 // the second line's
     static let lineSize: CGFloat = 12        // the second line's, as Cindy's: `lineFont`, regular for a question
     static let lineGap: CGFloat = 3          // between the two, each label's own leading apart
     static let labelHeight: CGFloat = 34     // a section header, at `headingFont`, with Finder's air above it

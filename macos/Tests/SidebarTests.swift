@@ -70,8 +70,6 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
     #expect(ids { $0.sort = .priority }.prefix(3) == ["project:p1", "session:b", "session:a"], "one that waits on the person first")
     #expect(ids { $0.groupsProjects = false; $0.groupsChats = false; $0.sort = .priority } == ["session:b", "session:x", "chat:c", "session:a"],
             "then one at work, then the latest")
-    #expect(ids { $0.groupsProjects = false; $0.groupsChats = false; $0.sort = .activity } == ["session:x", "chat:c", "session:a", "session:b"],
-            "one at work is as recent as any")
     let loose = tasks { $0.groupsProjects = false }
     #expect(loose.first { $0.id == "session:x" }?.subtitle == "Second", "without its folder a session says its project")
     #expect(ids { $0.projectsByActivity = true }.filter { $0.hasPrefix("project:") } == ["project:p2", "project:p1", "project:p3"])
@@ -135,6 +133,46 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
     }
     #expect(ids(b: SidebarSessionStatus(live: true, done: true)) == ["d", "c", "b", "a"])
     #expect(ids(b: SidebarSessionStatus(live: true)) == ["d", "c", "b", "a"])
+}
+
+/// One that starts working joins those already running below them, whatever its place in the manual order.
+@Test func aResumedSessionGoesBelowThoseAlreadyRunning() {
+    let sessions = ["a", "b", "c", "d"].map { workspaceSession($0, created: "2026-01-01T00:00:00Z") }
+    let now = Date(timeIntervalSince1970: 1_768_000_000)
+    let status = ["a": SidebarSessionStatus(live: true, busy: true, since: now.addingTimeInterval(-1)),
+                  "b": SidebarSessionStatus(live: true, busy: true, since: now.addingTimeInterval(-60)),
+                  "c": SidebarSessionStatus(live: true, busy: true, since: now.addingTimeInterval(-600))]
+    var order = SidebarOrder()
+    order.list.sort = .priority
+    let rows = SidebarEntry.make(projects: [sidebarProject], sessions: sessions, status: status, order: order, now: now)
+    #expect(rows.first { $0.id == "project:p1" }?.children.compactMap(\.sessionID) == ["c", "b", "a", "d"])
+}
+
+/// A removed session gives way to the next in its folder, else the one before, and never to another project's.
+@Test func aRemovedSessionGivesWayToItsNeighbourInTheProject() {
+    let projects = [sidebarProject, Project(id: "p2", name: "Second", repo: "o/s", color: nil, workspace: "/tmp")]
+    let sessions = [("a", "p1"), ("b", "p1"), ("c", "p1"), ("x", "p2")].map { workspaceSession($0.0, created: "2026-01-01T00:00:00Z", project: $0.1) }
+    let owners = Dictionary(uniqueKeysWithValues: sessions.map { (SidebarDestination.session($0.id), $0.projectId) })
+    func next(_ shown: String, without removed: [String] = [], folders: Bool = true) -> SidebarDestination? {
+        var order = SidebarOrder()
+        order.list.groupsProjects = folders
+        order.sessions = folders ? [] : ["a", "x", "b", "c"]
+        return SidebarEntry.successor(of: .session(shown), without: Set((removed + [shown]).map { .session($0) }),
+                                      in: SidebarEntry.make(projects: projects, sessions: sessions, order: order), project: { owners[$0] })
+    }
+    #expect(next("a") == .session("b") && next("b") == .session("c"))
+    #expect(next("c") == .session("b"), "the last gives way to the one before")
+    #expect(next("a", without: ["b"]) == .session("c"), "one removed with it is passed over")
+    #expect(next("x") == nil, "none left in the project")
+    #expect(next("a", folders: false) == .session("b"), "its own project's before the nearest")
+    #expect(next("x", folders: false) == .session("b"))
+}
+
+/// Last Activity is no order of its own any more: a list kept so is by priority, the rest of its choices as they were.
+@Test func aListKeptByLastActivityIsByPriority() throws {
+    let kept = try JSONEncoder().encode(SidebarListOptions(sort: .priority, days: 7, twoLines: true))
+    let old = String(decoding: kept, as: UTF8.self).replacingOccurrences(of: "\"priority\"", with: "\"activity\"")
+    #expect(try JSONDecoder().decode(SidebarListOptions.self, from: Data(old.utf8)) == .init(sort: .priority, days: 7, twoLines: true))
 }
 
 /// While voice control listens each session's key shows with no ⌘ held, and goes when it stops.
@@ -486,7 +524,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
     #expect(rows().sorted() == before.sorted())
 
     // Sorted by anything else, the order is not the person's to drag.
-    value.list.sort = .activity
+    value.list.sort = .priority
     value.list.projectsByActivity = true
     coordinator.update(value)
     #expect(try !coordinator.canDrag(node("session:b")) && !coordinator.canDrag(node("project:p1")))

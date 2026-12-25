@@ -9,7 +9,13 @@ struct SidebarListOptions: Codable, Equatable {
         case manual
         /// Waiting on the person, then at work, then the rest by when they were last active.
         case priority
-        case activity, created
+        case created
+
+        /// "activity" was an order of its own once, which Priority's is but for what comes first.
+        init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = Self(rawValue: value) ?? (value == "activity" ? .priority : .manual)
+        }
     }
 
     /// Each project a folder of its sessions, and the chats in one of their own; otherwise listed as they are.
@@ -32,7 +38,7 @@ struct SidebarListOptions: Codable, Equatable {
     /// Whether anything may be missing from the list, which the row shown never is.
     var leavesOut: Bool { filters || hidesEmptyProjects }
     /// Whether when each was last active is needed to list them.
-    var readsActivity: Bool { sort == .activity || sort == .priority || projectsByActivity || days != nil }
+    var readsActivity: Bool { sort == .priority || projectsByActivity || days != nil }
 
     /// The earliest activity `days` lists.
     func since(_ now: Date) -> Date? { days.map { now.addingTimeInterval(-Double($0) * 86_400) } }
@@ -70,7 +76,7 @@ struct SidebarListOptions: Codable, Equatable {
         submenu(String(localized: "Sort By"), "arrow.up.arrow.down", in: menu) { sort in
             sort.addItem(.sectionHeader(title: String(localized: "Sessions")))
             for (value, title) in [(SidebarListOptions.Sort.manual, String(localized: "Manual Order")), (.priority, String(localized: "Priority")),
-                                   (.activity, String(localized: "Last Activity")), (.created, String(localized: "Date Created"))] {
+                                   (.created, String(localized: "Date Created"))] {
                 let item = add(title, options.sort == value, to: sort) { $0.sort = value }
                 if value == .priority { item.subtitle = String(localized: "Waiting for you, working, then the most recent") }
             }

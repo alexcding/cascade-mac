@@ -113,6 +113,7 @@ struct SessionActionView: View {
     @State private var form: SessionActionModel
     let done: (CommandReply) -> Void
     let pushed: Bool
+    @State private var confirming = false
     @Environment(\.dismiss) private var dismiss
 
     init(action: SessionAction, model: SessionsViewModel, pushed: Bool = false, done: @escaping (CommandReply) -> Void) {
@@ -158,8 +159,18 @@ struct SessionActionView: View {
             if let error = form.error { Text(error).foregroundStyle(.red) }
             if form.busy { ProgressView("Waiting for Mac…") }
             else if form.command != nil {
-                Button(form.action.title, role: form.command?.op == .remove ? .destructive : nil) {
-                    Task { await form.submit(done) }
+                if case .remove(let session) = form.action {
+                    Button(form.action.title, role: .destructive) { confirming = true }
+                        .alert("Remove “\(session.label)”?", isPresented: $confirming) {
+                            Button("Remove Task", role: .destructive) { Task { await form.submit(done) } }
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            if form.plan?.removesWorktree == true {
+                                Text("This deletes the worktree and any uncommitted changes. This can’t be undone.")
+                            } else { Text("The worktree will be kept.") }
+                        }
+                } else {
+                    Button(form.action.title) { Task { await form.submit(done) } }
                 }
             } else if form.error != nil { Button("Try Again") { Task { await form.load(form.folders?.path) } } }
         }

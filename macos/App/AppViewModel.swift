@@ -134,6 +134,9 @@ public final class AppViewModel {
     /// Observed, not ignored: `isRemoving(_:)` is read from a view body, so a lock taken or
     /// released has to invalidate it.
     private var removalLocks: [UUID: Set<String>] = [:]
+    /// The sidebar's rows, and each session's project, as they were before a removal stopped its terminals, which moves
+    /// rows where the list goes by who is at work.
+    @ObservationIgnored private var removalRows: [UUID: (entries: [SidebarEntry], projects: [SidebarDestination: String])] = [:]
     @ObservationIgnored private let backendRuntime: any BackendRuntimeServing
     @ObservationIgnored private let backendFactory: any BackendFeatureFactory
     @ObservationIgnored private(set) var api: APIClient?
@@ -164,7 +167,7 @@ public final class AppViewModel {
     /// The selection whose row `revealSelection` has last made sure of.
     @ObservationIgnored private var revealedSelection: SidebarDestination?
     /// The last load's rows with no section folded, which `revealSelection` looks a row up in.
-    @ObservationIgnored private var unfoldedEntries: [SidebarEntry] = []
+    @ObservationIgnored private(set) var unfoldedEntries: [SidebarEntry] = []
     @ObservationIgnored private var sidebarLoadTask: Task<Void, Never>?
     @ObservationIgnored private var sidebarLoadPending = false
     @ObservationIgnored private var sidebarNeedsLoad = true
@@ -408,7 +411,7 @@ public final class AppViewModel {
             let state = SidebarSessionStatus(
                 live: terminal?.isLive ?? false, busy: terminal?.agentBusy == true,
                 needsInput: turns?.needsInput == true, done: turns?.finishedUnseen == true,
-                cli: turns?.cli ?? session.cli)
+                cli: turns?.cli ?? session.cli, since: turns?.workingSince)
             status[session.id] = state
             // For paired Macs: the row's state, and what their Chat mode reads the session by.
             states[session.id] = RemoteSessionStatus(
@@ -417,7 +420,7 @@ public final class AppViewModel {
                 asking: turns?.mayBeAsking == true,
                 idle: turns?.idle == true, cli: state.cli,
                 conversation: [turns?.sessionID, session.sessionId].compactMap { $0 }.first { !$0.isEmpty },
-                runID: terminal?.termID)
+                runID: terminal?.termID, since: state.since?.timeIntervalSince1970)
         }
         sidebarStates = states
         let order = order ?? sidebarOrder, talks = chats.visible(excludingWorktrees: sessionChatWorktrees)
@@ -609,7 +612,7 @@ public final class AppViewModel {
     /// is still there to find its worktrees. The first that fails stops the rest, and the project stays.
     func removeProjectSessions(_ id: String) async throws {
         while let session = sessions.first(where: { $0.projectId == id }) {
-            guard !changingSessions.contains(session.id), let model = removalModel(for: session) else {
+            guard !changingSessions.contains(session.id), let model = removalModel(for: session, movesOn: false) else {
                 throw BackendError.operation(String(localized: "A session operation is already in progress."))
             }
             await model.load()
@@ -1171,7 +1174,9 @@ public final class AppViewModel {
         }
     }
 
-    func removalModel(for record: WorkspaceSession) -> SessionRemovalViewModel? {
+    /// `movesOn`: a session on screen that is removed, from here or from a paired device, gives way to the one next to
+    /// it in its project. Not while a project's sessions all go, one after another.
+    func removalModel(for record: WorkspaceSession, movesOn: Bool = true) -> SessionRemovalViewModel? {
         guard let api else { return nil }
         let operationID = UUID()
         let service = backendFactory.removal(api: api, stopTerminals: { [weak self] keys in
@@ -1195,10 +1200,14 @@ public final class AppViewModel {
                     await viewer.remove(id: key)
                 }
                 sessions.removeAll { record in removed.contains { $0.id == record.id } }
+                let gone = Set(removed.map { SidebarDestination.session($0.id) })
+                if movesOn, gone.contains(selection), let listed = removalRows[operationID],
+                   let next = SidebarEntry.successor(of: selection, without: gone, in: listed.entries, project: { listed.projects[$0] }) { select(next) }
                 refresh()
             }, finished: { [weak self] in
                 guard let self else { return }
                 if let ids = removalLocks.removeValue(forKey: operationID) { changingSessions.subtract(ids) }
+                removalRows[operationID] = nil
                 // Removal stops the terminal before it deletes anything. A failed removal leaves the
                 // session alive with no shell, so give it one back rather than an endless spinner.
                 openTerminal()
@@ -1292,6 +1301,7 @@ public final class AppViewModel {
         guard changingSessions.isDisjoint(with: ids) else { throw BackendError.operation(String(localized: "A session operation is already in progress.")) }
         changingSessions.formUnion(ids)
         removalLocks[operationID] = ids
+        removalRows[operationID] = (unfoldedEntries, Dictionary(sessions.map { (.session($0.id), $0.projectId) }, uniquingKeysWith: { first, _ in first }))
         let worktrees = sessions.filter { ids.contains($0.id) }.map(\.worktree)
         guard !diffModels.values.contains(where: { model in
             worktrees.contains(model.worktree) && model.actions?.busy == true
@@ -2465,7 +2475,9 @@ public final class AppViewModel {
                     // the menu and have no sidebar row, so they must never be bounced to Dashboard.
                     // Checked against the inventory, not the rows drawn: a project and its
                     // sessions are still there while Tasks is closed, or its filters leave them out.
-                    if !Self.inventoryLists(selection, projects: projects, sessions: sessions) { select(.overview) }
+                    // One being removed is left to its removal, which goes to the one next to it, and then refreshes.
+                    let removing = if case .session(let id) = selection { isRemoving(id) } else { false }
+                    if !removing, !Self.inventoryLists(selection, projects: projects, sessions: sessions) { select(.overview) }
                     lastUpdate = Date()
                     // The pass is clean; what is left to say is the page tabs' store's notice, told
                     // once, after the pass so nothing here clears it: it has no screen of its own.

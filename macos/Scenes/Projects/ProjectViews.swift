@@ -278,7 +278,6 @@ struct ProjectComposerView: View {
             if let modeControl { modeControl }
             Spacer(minLength: 24)
             VStack(alignment: .leading, spacing: ComposerMetrics.messageGap) {
-                sheet
                 ComposerMessageLine {
                     if let error = model.error ?? model.referenceError {
                         Text(error).foregroundStyle(Theme.danger).textSelection(.enabled)
@@ -291,8 +290,9 @@ struct ProjectComposerView: View {
                         Text("Choose the project folder in Settings to start sessions.").foregroundStyle(.secondary)
                     }
                 }
+                sheet
             }
-            .frame(maxWidth: 766)
+            .frame(maxWidth: ComposerMetrics.width)
         }
         .padding(.horizontal, 24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

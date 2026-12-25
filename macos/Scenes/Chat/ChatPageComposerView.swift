@@ -46,10 +46,10 @@ struct ChatPageView: View {
 }
 
 extension View {
-    /// Where a chat's message box stands: in Synara's column, which the page centres the conversation
-    /// in, with its side margins, and as high over the foot as New Task's.
+    /// Where a chat's message box stands: centred over the conversation and a little wider than its column,
+    /// close over the window's foot. What the page puts over the box is as wide (`styles.css`).
     func composerColumn(zoom: Double) -> some View {
-        frame(maxWidth: 736 * zoom)
+        frame(maxWidth: ComposerMetrics.width * zoom)
             .padding(.horizontal, 24 * zoom).padding(.bottom, ComposerMetrics.foot)
             .frame(maxWidth: .infinity)
     }

@@ -7,17 +7,17 @@ struct NewSessionView: View {
 
     var body: some View {
         if model.mode == .chat {
-            chatSide.padding(ComposerMetrics.page)
+            chatSide.composerPage()
         } else if let project = model.project, let composer = model.composer {
             ProjectComposerView(project: project, model: composer, projects: model.projects, onChooseProject: model.choose,
                                 onNewProject: model.newProject, modeControl: AnyView(NewTaskModeControl(model: model)))
                 // Each composer is its own view: a switch of project, or a composer rebuilt for the same
                 // one on reconnect, takes the old one off screen and brings the new one on.
                 .id(ObjectIdentifier(composer))
-                .padding(ComposerMetrics.page)
+                .composerPage()
         } else if model.projects.isEmpty {
             // Nothing to start a task in yet: Start as it is with a project, its chip offering New Project.
-            NewTaskNoProjectComposer(model: model).padding(ComposerMetrics.page)
+            NewTaskNoProjectComposer(model: model).composerPage()
         } else {
             Text("Connect to start sessions.").foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -50,6 +50,9 @@ private struct NewTaskNoProjectComposer: View {
             NewTaskModeControl(model: model)
             Spacer(minLength: 24)
             VStack(alignment: .leading, spacing: ComposerMetrics.messageGap) {
+                ComposerMessageLine {
+                    Text("Add a project with a folder to start sessions in it.").foregroundStyle(.secondary)
+                }
                 ComposerSheet {
                     Text("Describe a task or branch, or paste a pull request, issue or Jira link")
                         .font(.system(size: ComposerMetrics.font)).foregroundStyle(.tertiary).lineLimit(1)
@@ -66,11 +69,8 @@ private struct NewTaskNoProjectComposer: View {
                     ComposerStartButton(enabled: false, label: String(localized: "Create Session"),
                                         identifier: "project-composer-create") {}
                 }
-                ComposerMessageLine {
-                    Text("Add a project with a folder to start sessions in it.").foregroundStyle(.secondary)
-                }
             }
-            .frame(maxWidth: 766)
+            .frame(maxWidth: ComposerMetrics.width)
         }
         .padding(.horizontal, 24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -118,15 +118,6 @@ private struct NewTaskChatComposer: View {
             NewTaskModeControl(model: page)
             Spacer(minLength: 24)
             VStack(alignment: .leading, spacing: ComposerMetrics.messageGap) {
-                StartChatSheet(model: model, placeholder: model.askPlaceholder, name: "new-task-chat") {
-                    placeChip
-                } agent: {
-                    ComposerAgentButton(agent: model.agentMark, title: model.agentTitle,
-                                        help: String(localized: "The agent and model the chat starts with"),
-                                        identifier: "new-task-chat-agent", openLabel: String(localized: "Select effort")) { close in
-                        PaneChatAgentChooser(model: model, done: close)
-                    }
-                }
                 ComposerMessageLine {
                     if let error = model.error {
                         Text(error).foregroundStyle(Theme.danger).textSelection(.enabled)
@@ -138,8 +129,17 @@ private struct NewTaskChatComposer: View {
                         Text("The agent works in a folder of the chat's own. It asks before running tools.").foregroundStyle(.secondary)
                     }
                 }
+                StartChatSheet(model: model, placeholder: model.askPlaceholder, name: "new-task-chat") {
+                    placeChip
+                } agent: {
+                    ComposerAgentButton(agent: model.agentMark, title: model.agentTitle,
+                                        help: String(localized: "The agent and model the chat starts with"),
+                                        identifier: "new-task-chat-agent", openLabel: String(localized: "Select effort")) { close in
+                        PaneChatAgentChooser(model: model, done: close)
+                    }
+                }
             }
-            .frame(maxWidth: 766)
+            .frame(maxWidth: ComposerMetrics.width)
         }
         .padding(.horizontal, 24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

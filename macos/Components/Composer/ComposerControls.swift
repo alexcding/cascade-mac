@@ -18,9 +18,9 @@ struct ComposerSheet<Field: View, Below: View, Leading: View, Chips: View, Agent
     @ViewBuilder let start: Start
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 8) {
-                field.frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
+                field.frame(maxWidth: .infinity, minHeight: ComposerMetrics.fieldHeight, alignment: .topLeading)
                 below
             }
             .padding(.horizontal, 8)
@@ -32,7 +32,7 @@ struct ComposerSheet<Field: View, Below: View, Leading: View, Chips: View, Agent
                 }
             }
         }
-        .padding(.top, 15).padding([.horizontal, .bottom], ComposerMetrics.inset)
+        .padding(.top, 18).padding([.horizontal, .bottom], ComposerMetrics.inset)
         // Behind the content, not around it, so the text and marks on it keep their own colours. The system's
         // glass with nothing over it: a wash hides its rim and what shows through, and it reads as a blur.
         // How frosted it is, is the person's own (System Settings, Appearance, Liquid Glass).
@@ -50,12 +50,16 @@ enum ComposerMetrics {
     static let rowControl: CGFloat = 28
     static let rowPadding: CGFloat = 10
     static let font: CGFloat = 15
-    /// The margin of a page a sheet stands on, and the message line under the sheet with the gap over it.
+    /// The widest a sheet is, in every chat, New Task and a pane's form. With one line in it, it is 110 high.
+    static let width: CGFloat = 810
+    /// The text's room before it grows: two lines (`ComposerScrollView.minLines`).
+    static let fieldHeight: CGFloat = 36
+    /// The margin of a page a sheet stands on, and the message line beside the sheet with the gap between.
     static let page: CGFloat = 28
     static let messageGap: CGFloat = 6
     static let messageLine: CGFloat = 16
-    /// From New Task's sheet to the foot of its page: a chat's box, with no message line, stands as high.
-    static let foot = page + messageGap + messageLine
+    /// Under a sheet at the foot of its page, a chat's and New Task's alike: close to it, as ChatGPT's is.
+    static let foot: CGFloat = 16
 }
 
 extension View {
@@ -65,7 +69,8 @@ extension View {
     }
 }
 
-/// The message line under the sheet. It is always there, so the page never moves as one comes and goes.
+/// The message line: over the sheet at the foot of New Task, under it in a pane's form. It is always there,
+/// so the page never moves as one comes and goes.
 struct ComposerMessageLine<Content: View>: View {
     @ViewBuilder let content: Content
 
@@ -78,6 +83,11 @@ struct ComposerMessageLine<Content: View>: View {
 }
 
 extension View {
+    /// The margins of a page whose sheet stands at its foot.
+    func composerPage() -> some View {
+        padding([.top, .horizontal], ComposerMetrics.page).padding(.bottom, ComposerMetrics.foot)
+    }
+
     /// The one size of the row's controls.
     func composerRowControl() -> some View {
         padding(.horizontal, ComposerMetrics.rowPadding).frame(height: ComposerMetrics.rowControl)

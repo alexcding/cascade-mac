@@ -79,8 +79,8 @@ struct PaneChatComposer: View {
                     }
                 }
             }
-            .frame(maxWidth: 766)
-            if !existing.isEmpty { existingChats.frame(maxWidth: 766).padding(.top, 14) }
+            .frame(maxWidth: ComposerMetrics.width)
+            if !existing.isEmpty { existingChats.frame(maxWidth: ComposerMetrics.width).padding(.top, 14) }
             Spacer(minLength: 24)
         }
         .padding(.horizontal, 16)

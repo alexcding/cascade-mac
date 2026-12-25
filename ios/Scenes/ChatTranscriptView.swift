@@ -37,13 +37,20 @@ struct ChatTranscriptView: UIViewRepresentable {
     @Environment(\.openURL) private var openURL
     @Binding var failure: String?
     @Binding var renderedRevision: String?
+    /// The reader is away from the latest message, so the button that goes back to it shows.
+    @Binding var away: Bool
+    /// Counts the button's presses; each new one goes to the latest message.
+    let jumps: Int
 
-    init(session: Session, snapshot: String, revision: String, failure: Binding<String?>, renderedRevision: Binding<String?>) {
+    init(session: Session, snapshot: String, revision: String, failure: Binding<String?>, renderedRevision: Binding<String?>,
+         away: Binding<Bool>, jumps: Int) {
         self.session = session
         self.snapshot = snapshot
         self.revision = revision
         self._failure = failure
         self._renderedRevision = renderedRevision
+        self._away = away
+        self.jumps = jumps
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -71,6 +78,7 @@ struct ChatTranscriptView: UIViewRepresentable {
     func updateUIView(_ web: WKWebView, context: Context) {
         context.coordinator.view = self
         context.coordinator.render(web)
+        context.coordinator.jump(web)
     }
 
     static func dismantleUIView(_ web: WKWebView, coordinator: Coordinator) {
@@ -88,7 +96,19 @@ struct ChatTranscriptView: UIViewRepresentable {
         private var pinchStart = 0
         private static let unavailable = "Open Terminal to interact with this task."
 
-        init(_ view: ChatTranscriptView) { self.view = view }
+        private var lastJump: Int
+
+        init(_ view: ChatTranscriptView) {
+            self.view = view
+            lastJump = view.jumps
+        }
+
+        func jump(_ web: WKWebView) {
+            guard lastJump != view.jumps else { return }
+            lastJump = view.jumps
+            guard ready else { return }
+            web.callAsyncJavaScript("window.nativeChat.push('scrollToEnd', {});", arguments: [:], in: nil, in: .page, completionHandler: nil)
+        }
 
         @objc func pinch(_ gesture: UIPinchGestureRecognizer) {
             switch gesture.state {
@@ -109,7 +129,7 @@ struct ChatTranscriptView: UIViewRepresentable {
             let context: [String: Any] = [
                 "threadId": view.threadID, "projectId": view.session.projectId,
                 "cwd": view.session.worktree, "projectName": view.session.label,
-                "readOnly": true, "appearance": dark ? "dark" : "light",
+                "readOnly": true, "nativeScrollButton": true, "appearance": dark ? "dark" : "light",
                 "locale": Locale.current.identifier(.bcp47), "chatFontSizePx": Int(min(ChatTextSize.pageMaximum, view.typeSize).rounded()),
                 "surface": dark ? "#000000" : "#ffffff"
             ]
@@ -150,6 +170,9 @@ struct ChatTranscriptView: UIViewRepresentable {
                           let revision = payload?["revision"] as? String,
                           revision == lastRevision, revision == view.revision else { return }
                     view.renderedRevision = revision
+                case "scrollToEnd":
+                    let away = payload?["visible"] as? Bool ?? false
+                    if view.away != away { view.away = away }
                 case "copy":
                     if let text = payload?["text"] as? String { UIPasteboard.general.string = text }
                 case "openLink":
@@ -182,6 +205,7 @@ struct ChatTranscriptView: UIViewRepresentable {
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
             ready = false
             view.renderedRevision = nil
+            view.away = false
             webView.load(URLRequest(url: ChatAssets.index))
         }
 

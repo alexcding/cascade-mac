@@ -143,6 +143,18 @@ private func permission(_ type: String, _ id: String, outcome: String? = nil, te
     #expect(!tracker.needsInput, "a prompt that may have come unheard is not known to wait")
 }
 
+/// A message sent to an agent mid-turn does not make it one that has just started.
+@MainActor @Test func aMessageMidTurnKeepsSinceWhenItWorks() {
+    let tracker = connectedTurns(), then = Date(timeIntervalSinceNow: -60), later = Date(timeIntervalSinceNow: -5)
+    tracker.receive(hook("agent-turn-start"), at: then)
+    tracker.receive(hook("agent-turn-start"), at: later)
+    #expect(tracker.workingSince == then && tracker.turnStarted == later)
+    tracker.receive(hook("agent-turn-done"))
+    #expect(tracker.workingSince == nil)
+    tracker.receive(hook("agent-turn-start"), at: later)
+    #expect(tracker.workingSince == later)
+}
+
 /// A hook told again after a relaunch counts from when it was heard, not from the relaunch.
 @MainActor @Test func agentTurnsToldAgainKeepTheirTime() {
     let tracker = connectedTurns(), then = Date(timeIntervalSinceNow: -259_200)

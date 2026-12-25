@@ -26,6 +26,8 @@
 //       composerFocus { threadId, cursor? }  the box takes the keyboard, its caret at `cursor`
 //       composerKey { threadId, key, shift } a key the page had no use for: the box does its own with it
 //       composerModelPanel { threadId }      open the model panel ("Change model" on a failed turn)
+//       scrollToEnd { visible }              the reader is away from the latest message, or back at it: for
+//                                            the app's own button (the context's `nativeScrollButton`)
 //       log     { level, message }           diagnostics (an RPC the app does not serve, a
 //                                            push that does not decode with Synara's schema)
 //
@@ -90,6 +92,7 @@
 //       "composer"   NativeComposerNote (nativeComposer.tsx): what the person did in the app's
 //                                         message box: `edit` with the whole text, `key`, `send`, …
 //       "composerHeight"  number: how much of the page's foot that box covers, in CSS pixels
+//       "scrollToEnd" {}                  the app's own button was pressed: go to the latest message
 //       "terminal"   TerminalComposerState (terminalComposer.tsx): what the composer of a terminal
 //                    session's transcript shows, whole each time
 //
@@ -166,10 +169,13 @@ export interface ChatContext {
   /** Body text size of the transcript, in CSS px (Synara's chatFontSizePx). */
   chatFontSizePx?: number;
   homeDir?: string;
+  /** The app draws the button that goes back to the latest message (the iPhone's), in place of Synara's:
+   *  told on the `scrollToEnd` event, pressed on the `scrollToEnd` channel. */
+  nativeScrollButton?: boolean;
 }
 
 type Reply = { ok: true; result: unknown } | { ok: false; error: { message: string; code?: string } };
-type PushChannel = "context" | "providers" | "thread" | "files" | "device" | "pullRequests" | "terminal" | "composer" | "composerHeight";
+type PushChannel = "context" | "providers" | "thread" | "files" | "device" | "pullRequests" | "terminal" | "composer" | "composerHeight" | "scrollToEnd";
 
 declare global {
   interface Window {

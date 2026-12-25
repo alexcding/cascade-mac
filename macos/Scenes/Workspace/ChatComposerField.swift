@@ -298,7 +298,8 @@ final class ComposerScrollView: NSScrollView {
     /// A text view built on its own text system does not keep its storage; this does.
     private let storage: NSTextStorage
     private var measuredWidth: CGFloat = -1
-    private static let maxLines: CGFloat = 10
+    /// Room for a second line from the start, so the box has its size before anything is written.
+    private static let minLines: CGFloat = 2, maxLines: CGFloat = 10
 
     override init(frame frameRect: NSRect) {
         let storage = NSTextStorage()
@@ -335,10 +336,10 @@ final class ComposerScrollView: NSScrollView {
     }
 
     private var textHeight: CGFloat {
-        guard let layout = textView.layoutManager, let container = textView.textContainer else { return lineHeight }
+        guard let layout = textView.layoutManager, let container = textView.textContainer else { return lineHeight * Self.minLines }
         layout.ensureLayout(for: container)
         let used = ceil(layout.usedRect(for: container).height)
-        return min(max(used, lineHeight), lineHeight * Self.maxLines)
+        return min(max(used, lineHeight * Self.minLines), lineHeight * Self.maxLines)
     }
 
     func textChanged() {

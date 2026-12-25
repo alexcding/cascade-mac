@@ -20,6 +20,8 @@ struct ChatThreadShell: Decodable, Equatable, Identifiable, Sendable {
     }
     struct LatestTurn: Decodable, Equatable, Sendable {
         let state: String
+        var requestedAt: String? = nil
+        var startedAt: String? = nil
     }
     struct Session: Decodable, Equatable, Sendable {
         let status: String
@@ -59,6 +61,11 @@ struct ChatThreadShell: Decodable, Equatable, Identifiable, Sendable {
     var cli: String? { AgentDrivers.of(chatProvider: modelSelection?.provider)?.cli }
     /// A turn is under way.
     var working: Bool { latestTurn?.state == "running" || session?.status == "running" || session?.status == "starting" }
+    /// Since when, once its turn is under way.
+    var workingSince: Date? {
+        guard let turn = latestTurn, turn.state == "running" else { return nil }
+        return (turn.startedAt ?? turn.requestedAt).flatMap(backendTimestamp)
+    }
     /// An approval or a question waits on the person.
     var needsInput: Bool { hasPendingApprovals == true || hasPendingUserInput == true }
     /// What lists call it: its title, or "New Chat" until it has one.

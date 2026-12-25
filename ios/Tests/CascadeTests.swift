@@ -656,6 +656,29 @@ private actor Remote: RemoteServing {
         }
     }
 
+    @Test func removedSessionGivesWayToItsNeighborInTheProject() async {
+        func row(_ id: String, project: String = "p") -> Session {
+            Session(id: id, projectId: project, name: id, title: "", branch: "", worktree: "", cli: "test-agent")
+        }
+        let top = row("top", project: "q"), a = row("a"), b = row("b"), c = row("c")
+        let model = container.sessions(mac)
+        let workspace = SessionCoordinator(container: container, mac: mac)
+        func list(_ rows: [Session]) async {
+            await remote.arrange([.init(folder: nil, items: ["top"]), .init(folder: "p", items: rows.map(\.id))],
+                                 tasks: [top] + rows, threads: [])
+            await model.refresh()
+            workspace.reconcile(model)
+        }
+        await list([a, b, c])
+        workspace.select(b, run: nil)
+        await list([a, c])
+        #expect(workspace.selected == c)
+        await list([a])
+        #expect(workspace.selected == a)
+        await list([])
+        #expect(workspace.selected == top)
+    }
+
     @Test func projectSearchAndStoppedSessions() async {
         let model = container.sessions(mac)
         await model.refresh()

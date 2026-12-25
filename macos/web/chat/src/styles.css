@@ -50,11 +50,12 @@ body {
 }
 
 /* The side margins of what stands over the app's message box, the box's own (ChatPageComposerView:
-   24pt either side), in both the Chat screen and the pane's narrow tab. The column keeps Synara's max
-   width and centring (ComposerColumnFrame), as the box does. */
+   24pt either side), in both the Chat screen and the pane's narrow tab, and its width
+   (ComposerMetrics.width), a little over the conversation's column. */
 [data-chat-composer-dock] {
   --app-density-chat-gutter-x: 24px;
   --app-density-chat-gutter-x-lg: 24px;
+  --app-chat-max-width: 810px;
 }
 
 /* The app's message box is Liquid Glass over the page's foot (NativeComposerRoom), and the conversation

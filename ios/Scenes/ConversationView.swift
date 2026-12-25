@@ -146,6 +146,8 @@ struct ConversationView: View {
     let openTerminal: () -> Void
     @State private var retry = 0
     @State private var renderedRevision: String?
+    @State private var away = false
+    @State private var jumps = 0
     @Environment(\.scenePhase) private var phase
 
     private var displayedReceipt: String? {
@@ -157,12 +159,13 @@ struct ConversationView: View {
         VStack(spacing: 0) {
             if let error = model.error ?? model.renderError {
                 Text(error).font(.footnote).foregroundStyle(.secondary)
-                Button("Try Again") { model.renderError = nil; retry += 1 }
+                Button("Try Again") { model.renderError = nil; away = false; retry += 1 }
             }
             if let raw = model.snapshot, !raw.isEmpty, let revision = model.revision {
                 ChatTranscriptView(session: model.session, snapshot: raw, revision: revision,
-                                   failure: $model.renderError, renderedRevision: $renderedRevision)
+                                   failure: $model.renderError, renderedRevision: $renderedRevision, away: $away, jumps: jumps)
                     .id(retry)
+                    .overlay(alignment: .bottom) { LatestMessageButton(shown: away) { jumps += 1 } }
             } else if model.revision == nil && model.error == nil {
                 ProgressView().frame(maxHeight: .infinity)
             } else {
@@ -187,5 +190,28 @@ struct ConversationView: View {
             guard phase == .active else { return }
             await model.watch(sessions)
         }
+    }
+}
+
+/// Back to the latest message, as the Mac's chat has it: shown while the reader is away from it.
+struct LatestMessageButton: View {
+    let shown: Bool
+    let action: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack {
+            if shown {
+                Button(action: action) {
+                    Image(systemName: "arrow.down").font(.system(size: 17, weight: .semibold))
+                        .frame(width: 44, height: 44).contentShape(Circle())
+                }
+                .buttonStyle(.plain).glassEffect(.regular.interactive(), in: .circle)
+                .accessibilityLabel("Scroll to latest message")
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.8)))
+            }
+        }
+        .padding(.bottom, 12)
+        .animation(.snappy(duration: 0.2), value: shown)
     }
 }
