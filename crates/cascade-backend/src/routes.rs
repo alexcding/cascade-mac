@@ -625,6 +625,14 @@ pub struct LookQuery {
     look: Option<String>,
 }
 
+/// Serve the cached identity immediately, including before the first sync.
+pub async fn github_profile(State(app): State<AppState>, Query(look): Query<LookQuery>) -> Json<Value> {
+    if look.look.is_some() {
+        app.poller.look_at_profile(&app);
+    }
+    Json(json!({"profile": crate::github::profile()}))
+}
+
 /// Syncs behind a look the pull requests it showed, each project with its snapshot's age: the
 /// read has answered from the snapshots already, and the app hears a `sync` for each project
 /// synced. The engine keeps the pace (`Poller::sync_stale`), a second short of the poll

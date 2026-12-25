@@ -1250,7 +1250,7 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
     let restOutline = try #require(rest.documentView as? NSOutlineView)
     #expect(restOutline.frame.height > rest.frame.height, "the rest is taller than its room, so it scrolls")
     #expect(restOutline.identifier?.rawValue == "workspace-sidebar" && fixedOutline.identifier?.rawValue == "workspace-sidebar-top")
-    // The divider under the fixed rows follows the list leaving its top and coming back, told once each way.
+    // The fade under the fixed rows follows the list leaving its top and coming back, told once each way.
     try await Task.sleep(for: .milliseconds(50))
     #expect(scrolled == [false], "a new list says it is at its top")
     rest.contentView.scroll(to: NSPoint(x: 0, y: 80))

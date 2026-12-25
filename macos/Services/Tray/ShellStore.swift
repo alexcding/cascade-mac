@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Observation
 
 // Independent tasks keep a slow usage source out of the PR/sidebar refresh path.
@@ -14,6 +14,15 @@ import Observation
     private(set) var trayLoading = false
     private(set) var trayUpdated: Date?
     private(set) var usage: UsageSnapshot?
+    private(set) var githubProfile: GitHubProfile?
+    private(set) var githubAvatar: NSImage?
+    /// Last known public identity for first paint only. Never used to classify a PR or authorize an action.
+    private struct SavedAccount: Codable {
+        static let key = "native.sidebarAccount"
+        let profile: GitHubProfile
+        let photo: Data?
+        let saved: Date
+    }
     private(set) var usageError: String?
     private(set) var usageLoading = false
     public private(set) var appearance: AppAppearance {
@@ -71,6 +80,15 @@ import Observation
     @ObservationIgnored private var service: (any ShellDataServing)?
     @ObservationIgnored private var trayTask: Task<Void, Never>?
     @ObservationIgnored private var usageTask: Task<Void, Never>?
+    @ObservationIgnored private var profileTask: Task<Void, Never>?
+    @ObservationIgnored private var avatarTask: Task<Void, Never>?
+    @ObservationIgnored private var avatarData: Data?
+    @ObservationIgnored private var profileChecked: Date?
+    @ObservationIgnored var loadAccountPhoto: @Sendable (URL) async -> Data? = { url in
+        guard let (bytes, response) = try? await URLSession.shared.data(from: url),
+              (response as? HTTPURLResponse)?.statusCode == 200, bytes.count <= 128 * 1024 else { return nil }
+        return bytes
+    }
     @ObservationIgnored private var refreshPending = false
     /// Whether a read waiting its turn is a look, which the backend may sync behind.
     @ObservationIgnored private var lookPending = false
@@ -83,6 +101,13 @@ import Observation
     init(preferences: UserDefaults = .standard, notifications: NotificationStore? = nil, fileIcons: FileIconStore? = nil) {
         self.notifications = notifications ?? NotificationStore()
         self.preferences = preferences
+        if let data = preferences.data(forKey: SavedAccount.key),
+           let account = try? PropertyListDecoder().decode(SavedAccount.self, from: data),
+           Date().timeIntervalSince(account.saved) < 86400 {
+            githubProfile = account.profile
+            avatarData = account.photo
+            githubAvatar = account.photo.flatMap { NSImage(data: $0) }
+        }
         self.fileIcons = fileIcons
         // The code minimap's switch, from before the editor dropped it.
         preferences.removeObject(forKey: "native.editorMinimap")
@@ -172,6 +197,7 @@ import Observation
     func connect(_ service: any ShellDataServing) {
         generation += 1
         self.service = service
+        refreshProfile(look: true)
         let opened = pendingReviewOpens.values
         pendingReviewOpens.removeAll()
         for review in opened { acknowledgeReview(repo: review.repo, number: review.number) }
@@ -210,6 +236,62 @@ import Observation
         notifications.receiveReviews(prs, sound: reviewSound)
         trayError = nil
         trayUpdated = Date()
+    }
+
+    func refreshProfile(look: Bool = false) {
+        guard let service else { return }
+        profileTask?.cancel()
+        profileTask = Task { [weak self] in
+            do {
+                let profile = try await service.githubProfile(look: look)
+                try Task.checkCancellation()
+                // A cold backend answers the initial look before its login probe finishes.
+                if look, profile == nil, self?.githubProfile != nil {
+                    try await Task.sleep(for: .seconds(10))
+                    let confirmed = try await service.githubProfile(look: false)
+                    try Task.checkCancellation()
+                    self?.applyProfile(confirmed)
+                } else {
+                    self?.applyProfile(profile)
+                }
+            } catch { /* Keep the last known identity during a temporary outage. */ }
+        }
+    }
+
+    private func applyProfile(_ profile: GitHubProfile?) {
+        if profile == githubProfile, let profileChecked, Date().timeIntervalSince(profileChecked) < 600 { return }
+        profileChecked = Date()
+        let changed = githubProfile?.login != profile?.login || githubProfile?.avatar != profile?.avatar
+        if changed {
+            avatarTask?.cancel()
+            avatarTask = nil
+            avatarData = nil
+            githubAvatar = nil
+        }
+        githubProfile = profile
+        guard let profile else {
+            preferences.removeObject(forKey: SavedAccount.key)
+            return
+        }
+        saveAccount(profile)
+        guard let url = profile.avatar, avatarTask == nil else { return }
+        // Keep the cached image visible until its replacement is ready.
+        avatarTask = Task { [weak self, loadAccountPhoto] in
+            defer { if !Task.isCancelled { self?.avatarTask = nil } }
+            guard let bytes = await loadAccountPhoto(url),
+                  !Task.isCancelled, let self, let current = githubProfile, current.avatar == url,
+                  let image = NSImage(data: bytes), bytes != avatarData else { return }
+            avatarData = bytes
+            githubAvatar = image
+            saveAccount(current)
+        }
+    }
+
+    private func saveAccount(_ profile: GitHubProfile) {
+        let account = SavedAccount(profile: profile, photo: avatarData, saved: Date())
+        if let data = try? PropertyListEncoder().encode(account) {
+            preferences.set(data, forKey: SavedAccount.key)
+        }
     }
 
     func refreshUsage() {
@@ -420,6 +502,14 @@ import Observation
     func stop() async {
         generation += 1
         acknowledging.removeAll()
+        profileTask?.cancel()
+        profileTask = nil
+        profileChecked = nil
+        avatarTask?.cancel()
+        avatarTask = nil
+        avatarData = nil
+        githubAvatar = nil
+        githubProfile = nil
         trayTask?.cancel(); usageTask?.cancel()
         await trayTask?.value; await usageTask?.value
         await notifications.stop()

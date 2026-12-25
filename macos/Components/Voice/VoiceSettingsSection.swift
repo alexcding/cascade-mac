@@ -1,13 +1,15 @@
 import SwiftUI
 
-/// Settings → Voice: switching voice control, its key, and how it works. Microphone access stays in General.
+/// Settings → Voice: switching voice control, its key, and how it works.
 /// Sections for the Settings window's grouped form.
 struct VoiceSettingsSection: View {
     var registry: ShortcutRegistry = .shared
-    /// Listening, as the microphone button and Toggle Voice Control switch it: `VoiceControl` follows.
-    @AppStorage(VoiceControl.enabledKey) private var enabled = false
+    @Environment(VoiceControl.self) private var voice
+    @AppStorage(VoiceControl.liveKey) private var live = true
+    @AppStorage(VoiceMacControl.key) private var otherApps = false
     @AppStorage(VoiceControl.buttonKey) private var showsButton = true
     @AppStorage(VoiceControl.fastKey) private var fast = true
+    @AppStorage(VoiceControl.speakerKey) private var speakReplies = true
     @AppStorage(FakeCursor.realPointerKey) private var realPointer = true
     @AppStorage(VoicePictures.key) private var pictures = true
     @State private var rejection: String?
@@ -17,10 +19,26 @@ struct VoiceSettingsSection: View {
     var body: some View {
         Section("Voice control") {
             SettingsRow(title: String(localized: "Voice control"),
-                        caption: String(localized: "While on, the microphone is listened to all the time, and each phrase you say is sent to GPT-6.3 Astra with what is on screen.")) {
-                Toggle("", isOn: $enabled).labelsHidden().toggleStyle(.switch)
-                    .accessibilityIdentifier("settings-voice-control")
+                        caption: live ? String(localized: "Stream your microphone to Codex for conversation and app actions until you hang up.")
+                            : String(localized: "While on, the microphone is listened to all the time, and each phrase you say is sent to GPT-6.3 Astra with what is on screen.")) {
+                Toggle("", isOn: Binding(get: { voice.enabled }, set: { voice.switchListening($0) }))
+                    .labelsHidden().toggleStyle(.switch)
+                    .accessibilityIdentifier(VoiceControl.settingsIdentifier)
             }
+            SettingsRow(title: String(localized: "Live Voice Control"),
+                        caption: String(localized: "Start a live call when you turn on voice. If pictures are enabled, share the display under the pointer when you ask about it.")) {
+                Toggle("", isOn: $live).labelsHidden().toggleStyle(.switch)
+                    .accessibilityIdentifier("settings-voice-live")
+            }
+            SettingsRow(title: String(localized: "Control other apps"),
+                        caption: String(localized: "With Accessibility access, say “Desktop, click Save” or “Desktop, type hello” to control the front app during a live call.")) {
+                Toggle("", isOn: $otherApps).labelsHidden().toggleStyle(.switch)
+                    .accessibilityIdentifier(VoiceMacControl.identifier)
+                    .onChange(of: otherApps) { _, enabled in
+                        if enabled { _ = VoiceMacControl.trusted(prompt: true) }
+                    }
+            }
+            .modifier(VoicePrivacyLinks(voice: voice))
             SettingsRow(title: String(localized: "Keyboard shortcut"),
                         caption: rejection ?? String(localized: "Turns voice control on or off from anywhere in the app. Click it, then press the new combination; Delete clears it.")) {
                 HStack(spacing: 6) {
@@ -37,7 +55,7 @@ struct VoiceSettingsSection: View {
                         .accessibilityIdentifier("settings-voice-shortcut")
                 }
             }
-            SettingsRow(title: String(localized: "Show the microphone button"),
+            SettingsRow(title: String(localized: "Show the voice button"),
                         caption: String(localized: "Beside Settings at the foot of the sidebar; right-click it to see what it heard and did. Hidden, it still shows while voice control is on, so you always see when the app listens.")) {
                 Toggle("", isOn: $showsButton).labelsHidden().toggleStyle(.switch)
             }
@@ -60,6 +78,11 @@ struct VoiceSettingsSection: View {
             }
         }
         Section("Pointer") {
+            SettingsRow(title: String(localized: "Speak replies with ChatGPT Voice"),
+                        caption: String(localized: "While voice control is on, Codex reads pointer replies aloud using your ChatGPT plan. Typed and dictated text stays silent.")) {
+                Toggle("", isOn: $speakReplies).labelsHidden().toggleStyle(.switch)
+                    .accessibilityIdentifier("settings-voice-speaker")
+            }
             SettingsRow(title: String(localized: "Move the real pointer"),
                         caption: String(localized: "Before each action your pointer glides to what is about to be clicked or typed into, with a caption under it, and is yours again where it stops. Off, the AI draws a pointer of its own and yours stays put.")) {
                 Toggle("", isOn: $realPointer).labelsHidden().toggleStyle(.switch)

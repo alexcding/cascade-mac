@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// Voice control's switch, at the footer's end beside Settings. Off, a hollow grey microphone.
-/// Starting, a spinner. Listening, the same one in light blue, its capsule a level meter, so it is plain
+/// Voice control's switch, at the footer's end beside Settings. Off, a circular waveform.
+/// Starting, a spinner. Listening in phrase mode, a light blue mic with a level meter, so it is plain
 /// the app hears; it pulses while the model reads a phrase. Then for a moment a check when something
 /// was done, or a dash when nothing was. A failure is a crossed-out microphone whose tooltip says why;
 /// what to say instead of a phrase nothing could be done for is said under the AI's pointer
@@ -23,7 +23,7 @@ struct VoiceFooterButton: View {
             if !voice.tasks.open.isEmpty {
                 String(localized: "Voice control is on (\(agent)). Working on its own: \(voice.tasks.open.map(\.title).joined(separator: "; ")). Say “stop” to end it.")
             } else if let last = voice.lastCommand { String(localized: "Voice control is on (\(agent)). Last: \(last)") }
-            else { String(localized: "Voice control is on (\(agent)). Say what to show or do.") }
+            else { String(localized: "Voice control is on (\(agent)). Ask a question or say what to do.") }
         case .failed(let reason): reason
         }
     }
@@ -32,7 +32,65 @@ struct VoiceFooterButton: View {
 
     var body: some View {
         // Hidden in Settings, it still shows while voice control is on: listening is never unseen.
-        if showsButton || voice.enabled { button }
+        if voice.call.active {
+            callButton(voice.call.showsTranscript ? "captions.bubble.fill" : "captions.bubble",
+                       title: voice.call.showsTranscript ? String(localized: "Hide transcript") : String(localized: "Show transcript"),
+                       highlighted: voice.call.showsTranscript, identifier: "voice-call-transcript") {
+                let show = !voice.call.showsTranscript
+                voice.call.showTranscript(show)
+                if show { card.open() } else { card.close() }
+            }
+            if voice.desktop.selection != nil {
+                Button { voice.desktop.stop() } label: {
+                    Image(systemName: "rectangle.inset.filled.on.rectangle")
+                        .foregroundStyle(Theme.accent)
+                        .frame(width: 26, height: 42)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Stop Sharing")
+                .accessibilityLabel(Text("Stop Sharing"))
+            }
+            callButton(voice.call.isMuted ? "mic.slash.fill" : "mic.fill",
+                       title: voice.call.isMuted ? String(localized: "Unmute microphone") : String(localized: "Mute microphone"),
+                       highlighted: voice.call.isMuted, identifier: "voice-call-microphone", highlight: Theme.danger) {
+                voice.call.toggleMute()
+            }
+            Button { voice.call.end() } label: {
+                Image(systemName: "phone.down.fill")
+                    .foregroundStyle(Theme.danger)
+                    .symbolEffect(.pulse, isActive: voice.call.state == .connecting)
+                    .frame(width: 42, height: 42)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .focusable(false)
+            .help("End Codex Call")
+            .accessibilityLabel(Text("End Codex Call"))
+            .accessibilityValue(voice.call.state == .connecting ? Text("Connecting…") : Text("Connected"))
+            .overlay(VoiceCardRegion(rightClicked: card.toggle))
+        } else if showsButton || voice.enabled {
+            button
+        }
+    }
+
+    private func callButton(_ symbol: String, title: String, highlighted: Bool, identifier: String,
+                            highlight: Color = Theme.accent, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(highlighted ? highlight : Color(nsColor: SidebarPalette.text2))
+                .frame(width: 24, height: 24)
+                .background(highlighted ? highlight.opacity(0.12) : .clear, in: Circle())
+                .frame(width: 30, height: Self.height)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .help(title)
+        .accessibilityLabel(Text(title))
+        .accessibilityIdentifier(identifier)
+        .overlay(VoiceCardRegion())
     }
 
     private var button: some View {
@@ -60,11 +118,12 @@ struct VoiceFooterButton: View {
         // A footer button, as Settings beside it: never takes the keyboard focus, so no focus ring.
         .focusable(false)
         .focusEffectDisabled()
-        .help(help)
+        .help(voice.enabled ? help : help + "\n" + String(localized: "Right-click to talk to Codex."))
         .overlay(VoiceCardRegion(rightClicked: card.toggle))
         // For VoiceOver and the keyboard, which have no right click here.
         .accessibilityAction(named: Text("Show Details")) { card.toggle() }
         .accessibilityLabel(Text("Voice Control"))
+        .accessibilityIdentifier(VoiceControl.footerIdentifier)
         .accessibilityValue(Text(voice.enabled ? (voice.tasks.open.isEmpty ? "On" : "On, \(voice.tasks.open.count) tasks") : "Off"))
     }
 }
@@ -83,7 +142,9 @@ private struct VoiceGlyph: View {
             } else {
                 switch voice.status {
                 case .off:
-                    Image(systemName: "mic").font(.system(size: SidebarMetrics.nameSize)).foregroundStyle(Color(nsColor: SidebarPalette.text2))
+                    VoiceStartGlyph()
+                        .fill(Color(nsColor: SidebarPalette.text), style: FillStyle(eoFill: true))
+                        .frame(width: 26, height: 26)
                 case .starting:
                     ProgressView().controlSize(.mini)
                 case .listening, .speaking, .thinking:
@@ -94,6 +155,21 @@ private struct VoiceGlyph: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: voice.outcome)
+    }
+}
+
+/// The five rounded bars are cut out of the disc so they follow the sidebar material.
+private struct VoiceStartGlyph: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path(ellipseIn: rect)
+        let unit = rect.width / 28
+        for (i, height) in [6, 14, 10, 12, 6].enumerated() {
+            let h = CGFloat(height) * unit
+            let x = rect.midX + CGFloat(i - 2) * 3.5 * unit
+            path.addRoundedRect(in: CGRect(x: x - unit, y: rect.midY - h / 2, width: 2 * unit, height: h),
+                                cornerSize: CGSize(width: unit, height: unit))
+        }
+        return path
     }
 }
 

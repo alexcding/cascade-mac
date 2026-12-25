@@ -376,7 +376,7 @@ struct UIElement: Equatable, Sendable, Encodable {
                 (element as? NSAccessibilityProtocol)?.setAccessibilityFocused(true)
                 element.accessibilitySetValue(true, forAttribute: .focused)
                 if !Self.takesText(NSApp.keyWindow?.firstResponder) { _ = element.accessibilityPerformAction(.press) }
-                try? await Task.sleep(for: .milliseconds(80))
+                try await Task.sleep(for: .milliseconds(80))
                 guard let focused = NSApp.keyWindow?.firstResponder, Self.takesText(focused) else { throw Failure.notTypable(id) }
                 responder = focused
             }
@@ -486,8 +486,11 @@ struct UIElement: Equatable, Sendable, Encodable {
         // A web page's own contents and a terminal's text are not the app's interface.
         if role == "AXWebArea" || role == NSAccessibility.Role.textArea.rawValue && Self.view(of: element) == nil { return }
         if element.accessibilityAttributeValue(.hidden) as? Bool == true { return }
-        // The microphone's card is the person's view of voice control: its Stops are theirs to press.
-        if Self.string(element, .identifier) == VoiceCard.identifier { return }
+        // Only a person can start a microphone or opt into controls.
+        let identifier = Self.string(element, .identifier)
+        if identifier == VoiceCard.identifier || identifier == VoiceMacControl.identifier || identifier?.hasPrefix("voice-privacy-") == true ||
+            identifier?.hasPrefix("voice-call-") == true ||
+            identifier == VoiceControl.footerIdentifier || identifier == VoiceControl.settingsIdentifier { return }
         // The window's own close, zoom and minimise buttons are not the app's.
         if let subrole = element.accessibilityAttributeValue(.subrole) as? String, Self.windowButtons.contains(subrole) { return }
         if let kind = Self.kinds[role], Self.enabled(element), Self.onScreen(element) {

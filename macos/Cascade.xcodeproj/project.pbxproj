@@ -13,8 +13,11 @@
 		5F5B00000000000000000012 /* SFSymbolsPicker in Frameworks */ = {isa = PBXBuildFile; productRef = 5F5B00000000000000000022 /* SFSymbolsPicker */; };
 		5F5B00000000000000000013 /* SFSymbolsPicker in Frameworks */ = {isa = PBXBuildFile; productRef = 5F5B00000000000000000023 /* SFSymbolsPicker */; };
 		5F5B00000000000000000031 /* SFSafeSymbols in Frameworks */ = {isa = PBXBuildFile; productRef = 5F5B00000000000000000041 /* SFSafeSymbols */; };
+		BBCC00000000000000000031 /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = BBCC00000000000000000041 /* WebRTC */; };
 		5F5B00000000000000000032 /* SFSafeSymbols in Frameworks */ = {isa = PBXBuildFile; productRef = 5F5B00000000000000000042 /* SFSafeSymbols */; };
+		BBCC00000000000000000032 /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = BBCC00000000000000000042 /* WebRTC */; };
 		5F5B00000000000000000033 /* SFSafeSymbols in Frameworks */ = {isa = PBXBuildFile; productRef = 5F5B00000000000000000043 /* SFSafeSymbols */; };
+		BBCC00000000000000000033 /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = BBCC00000000000000000043 /* WebRTC */; };
 		62D68FC07EABB6B4C6958926 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = 3847F04EE724731C9EFB5B91 /* Sparkle */; };
 		728A6AA42A2A9D55ABD412B4 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = 0A01EF5361B23C1FC613C721 /* Sparkle */; };
 		7AAB4F2B3EBA9D918EF3C7D0 /* GhosttyTerminal in Frameworks */ = {isa = PBXBuildFile; productRef = 904836571D4D28F3C2E7EB04 /* GhosttyTerminal */; };
@@ -166,6 +169,7 @@
 				CE5E00000000000000000011 /* CodeEditSourceEditor in Frameworks */,
 				5F5B00000000000000000011 /* SFSymbolsPicker in Frameworks */,
 				5F5B00000000000000000031 /* SFSafeSymbols in Frameworks */,
+				BBCC00000000000000000031 /* WebRTC in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -179,6 +183,7 @@
 				CE5E00000000000000000012 /* CodeEditSourceEditor in Frameworks */,
 				5F5B00000000000000000012 /* SFSymbolsPicker in Frameworks */,
 				5F5B00000000000000000032 /* SFSafeSymbols in Frameworks */,
+				BBCC00000000000000000032 /* WebRTC in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -199,6 +204,7 @@
 				CE5E00000000000000000013 /* CodeEditSourceEditor in Frameworks */,
 				5F5B00000000000000000013 /* SFSymbolsPicker in Frameworks */,
 				5F5B00000000000000000033 /* SFSafeSymbols in Frameworks */,
+				BBCC00000000000000000033 /* WebRTC in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -277,6 +283,7 @@
 				CE5E00000000000000000023 /* CodeEditSourceEditor */,
 				5F5B00000000000000000023 /* SFSymbolsPicker */,
 				5F5B00000000000000000043 /* SFSafeSymbols */,
+				BBCC00000000000000000043 /* WebRTC */,
 			);
 			productName = CascadeTerminalStress;
 			productReference = 5A200C8AEBCE06F85302EE31 /* CascadeTerminalStress */;
@@ -314,6 +321,7 @@
 				CE5E00000000000000000022 /* CodeEditSourceEditor */,
 				5F5B00000000000000000022 /* SFSymbolsPicker */,
 				5F5B00000000000000000042 /* SFSafeSymbols */,
+				BBCC00000000000000000042 /* WebRTC */,
 			);
 			productName = Cascade;
 			productReference = 8BC2655C2DEDD3F400F279A4 /* Cascade.app */;
@@ -373,6 +381,7 @@
 				CE5E00000000000000000021 /* CodeEditSourceEditor */,
 				5F5B00000000000000000021 /* SFSymbolsPicker */,
 				5F5B00000000000000000041 /* SFSafeSymbols */,
+				BBCC00000000000000000041 /* WebRTC */,
 			);
 			productName = CascadeTests;
 			productReference = FB9BE2BCFF7EB69F13DEF145 /* CascadeTests.xctest */;
@@ -425,6 +434,7 @@
 				CE5E00000000000000000001 /* XCRemoteSwiftPackageReference "CodeEditSourceEditor" */,
 				5F5B00000000000000000001 /* XCRemoteSwiftPackageReference "SFSymbolsPickerForSwiftUI" */,
 				5F5B00000000000000000002 /* XCRemoteSwiftPackageReference "SFSafeSymbols" */,
+				BBCC00000000000000000002 /* XCRemoteSwiftPackageReference "WebRTC" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 8BC2655D2DEDD3F400F279A4 /* Products */;
@@ -823,6 +833,14 @@
 				version = 2.9.6;
 			};
 		};
+		BBCC00000000000000000002 /* XCRemoteSwiftPackageReference "WebRTC" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/stasel/WebRTC.git";
+			requirement = {
+				kind = exactVersion;
+				version = 159.0.0;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -861,15 +879,30 @@
 			package = 5F5B00000000000000000002 /* XCRemoteSwiftPackageReference "SFSafeSymbols" */;
 			productName = SFSafeSymbols;
 		};
+		BBCC00000000000000000041 /* WebRTC */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = BBCC00000000000000000002 /* XCRemoteSwiftPackageReference "WebRTC" */;
+			productName = WebRTC;
+		};
 		5F5B00000000000000000042 /* SFSafeSymbols */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 5F5B00000000000000000002 /* XCRemoteSwiftPackageReference "SFSafeSymbols" */;
 			productName = SFSafeSymbols;
 		};
+		BBCC00000000000000000042 /* WebRTC */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = BBCC00000000000000000002 /* XCRemoteSwiftPackageReference "WebRTC" */;
+			productName = WebRTC;
+		};
 		5F5B00000000000000000043 /* SFSafeSymbols */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 5F5B00000000000000000002 /* XCRemoteSwiftPackageReference "SFSafeSymbols" */;
 			productName = SFSafeSymbols;
+		};
+		BBCC00000000000000000043 /* WebRTC */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = BBCC00000000000000000002 /* XCRemoteSwiftPackageReference "WebRTC" */;
+			productName = WebRTC;
 		};
 		8C68B63441EC81D6CFAE1507 /* GhosttyTerminal */ = {
 			isa = XCSwiftPackageProductDependency;

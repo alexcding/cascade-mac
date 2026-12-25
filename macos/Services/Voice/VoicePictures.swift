@@ -20,8 +20,8 @@ struct VoicePicture: Equatable, Sendable {
     /// Whether the model may be sent any. On unless switched off in Settings.
     static var allowed: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
     /// The longest side, in pixels: at a pixel a point a terminal's text is read easily.
-    private static let longest: CGFloat = 1280
-    private static let context = CIContext()
+    private nonisolated static let longest: CGFloat = 1280
+    private nonisolated static let context = CIContext()
 
     static func take(_ views: [(id: String, view: NSView)]) async -> [VoicePicture] {
         var pictures: [VoicePicture] = []
@@ -49,10 +49,18 @@ struct VoicePicture: Equatable, Sendable {
         return CIImage(ioSurface: contents as! IOSurfaceRef)
     }
 
+    /// ScreenCaptureKit gives us an immutable frame. Compressing and writing a
+    /// full display needn't hold up pointer movement or the call's UI.
+    @concurrent static func writeDesktop(_ image: CGImage) async -> VoicePicture? {
+        guard !Task.isCancelled else { return nil }
+        let frame = CIImage(cgImage: image)
+        return write(frame, id: "desktop", size: frame.extent.size)
+    }
+
     /// A JPEG in voice control's own folder, which the backend takes files from; gone once answered.
-    private static func write(_ image: CIImage, id: String, size: CGSize) -> VoicePicture? {
+    nonisolated static func write(_ image: CIImage, id: String, size: CGSize) -> VoicePicture? {
         guard image.extent.width > 0, size.width > 0, size.height > 0 else { return nil }
-        let points = min(1, longest / max(size.width, size.height)) * size.width
+        let points = min(1, (id == "desktop" ? 1800 : longest) / max(size.width, size.height)) * size.width
         let scale = min(1, points / image.extent.width)
         let small = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
         let extent = small.extent.integral

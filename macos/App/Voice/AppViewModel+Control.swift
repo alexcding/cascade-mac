@@ -47,7 +47,8 @@ extension AppViewModel {
             let result: JSONValue = switch op {
             case "do": await doControl(event.args ?? .null)
             case "tree": .object(["ok": .bool(true), "tree": .string(AppControl.program.dump())])
-            case "log": .object(["ok": .bool(true), "log": .string(voice.journalText)])
+            case "log":
+                .object(["ok": .bool(true), "log": .string(voice.journalText + "\nPointer speaker: \(voice.speaker.state)")])
             default: await look()
             }
             // Kept in voice control's log beside what voice did; reading the log is not.

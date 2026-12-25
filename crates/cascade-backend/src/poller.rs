@@ -307,8 +307,22 @@ impl Poller {
         }
     }
 
+    /// A sidebar look can precede the first repository sync, or have no repositories.
+    /// The login cache coalesces this with concurrent syncs and paces retries.
+    pub fn look_at_profile(&self, app: &AppState) {
+        let app = app.clone();
+        let previous = github::profile();
+        tokio::spawn(async move {
+            github::cached_login().await;
+            if github::profile() != previous {
+                app.publish(crate::Event::Sync { scope: Some("github-profile"), project_id: None });
+            }
+        });
+    }
+
     /// Syncs every project's pull requests now: what a refresh asks for.
     pub async fn sync_all(&self, app: &AppState) {
+        self.look_at_profile(app);
         let Ok(projects) = app.db.projects().await else {
             return;
         };

@@ -1,15 +1,149 @@
 # Voice control: where the work stands, and how to pick it up
 
-Voice control lets a person work Cascade by speaking: switch sessions and tabs, press anything on
-screen, type into fields and terminals, and hand over requests that go on ("keep answering the
-agent's questions", "when the build fails, tell the agent to fix it"). `cascade-control` lets a
-program or an agent do the same from a terminal.
+Voice control lets a person ask questions, switch sessions and tabs, press visible controls,
+type into fields and terminals, and give continuing instructions like “when the build fails,
+tell the agent to fix it”. Programs can use a subset of these controls through `cascade-control`.
+See [Control coverage](CONTROL-COVERAGE.md) for gaps and restrictions.
 
 How it works is described in `AGENTS.md` under **Voice control**; this file is for resuming the
 work: what is built, what was measured and decided, what is open, and how to run, test and
 benchmark it. Read both.
 
 Branch: `i-want-to-use-voice-control-to-reontrol`. **Nothing is committed yet** (as of 2026-12-15).
+
+## ChatGPT Voice
+
+Click the sidebar waveform or press ⌥⌘V for **Live Voice Control**, the default.
+The microphone streams to Codex until muted or disconnected. Live calls never
+start at launch. A one-off call cannot enable the phrase recorder at next launch.
+The footer and Settings microphone switches are excluded from automation. Click the
+red phone to end the call. Turn off **Live Voice Control**
+in Settings → Voice to use the phrase recorder the next time you turn on listening.
+
+During either kind of live call, click the **microphone** to mute or unmute.
+Muted calls send silence and still play replies. macOS may still show the microphone
+indicator. Click **Show transcript** to see both sides as each turn finishes.
+The card keeps up to 40 turns in memory while visible, including any dictated words.
+Closing the card, hiding the transcript or hanging up clears the display history.
+Each new call starts unmuted with the transcript hidden.
+
+If a permission blocks voice control, open the voice card with a right click
+or press ⌘, and select **Voice**. Under **Open Privacy Settings**, each shortcut
+opens its own macOS pane. Microphone appears after a denial, Accessibility when
+**Control other apps** is enabled and needs access, and Screen Recording when
+pictures are enabled and no source is selected. Screen Recording is optional.
+You can still choose a window or display for just this call.
+
+The live voice model handles conversation directly. Cascade only acts when a
+`delegation.created` names a user turn and that turn's final transcript arrives. The two
+events can arrive in either order. The app ignores the delegation's generated text.
+When a delegation arrives first, the client acknowledges it once so the service can
+finish the user turn. That acknowledgment never authorizes an action.
+Exact navigation phrases such as “Open Settings” go straight to the app's command handler
+without reading the window, web pages or terminal contents.
+“Type that here” uses the prior spoken reply. Dictation remembers the field before
+waiting for earlier requests and checks it again before insertion, including the
+specific field in a web page. Other requests
+use the existing action planner with the transcript and app context, without recording
+or sending a second audio clip. Results travel back on the same data channel as
+`delegation.context.append`. The backend interrupts the call's automatic agent turn
+so it cannot independently attempt the same work. The ordinary token counter covers
+planner usage only, so the live card hides it.
+
+To check the live path, ask “How do I open Settings?” and then “Cascade, please open
+Settings.” The first should explain and the second should act once. After hangup the
+microphone should stay off. The voice tests use a fake peer and a fake action host.
+An isolated audio test with a spoken Settings request also verified the delegated
+turn ID, acknowledgment, final user transcript and spoken result over WebRTC.
+
+### Controlling other Mac apps
+
+Turn on **Settings → Voice → Control other apps** and grant Cascade Accessibility access
+in **System Settings → Privacy & Security → Accessibility**. The Debug app needs its own
+grant. The switch is off by default. Turning it off stops these actions without changing
+the macOS permission. The switch and its permission button are excluded from app automation.
+
+During Live Voice Control, give one action per turn. Wait for each result before
+giving the next command. Mouse and keyboard commands run locally once Cascade
+receives the completed transcript and the live call delegates the action.
+
+| Say | What happens |
+| --- | --- |
+| “Desktop, switch to Safari” | Bring the running app forward. |
+| “In Safari, click Downloads” | Click the control with that exact accessible label if Safari is already in front. |
+| “Mouse, click Save” or “鼠标，点击保存” | Show the pointer over a matching control in the front window and press it. |
+| “Mouse, click here” | Press the supported button or link under the pointer. Keep the pointer still while speaking. |
+| “Mouse, scroll down” | Scroll the focused area. |
+| “Desktop, focus Search” | Focus the field with that label. |
+| “Keyboard, type hello” or “键盘，输入你好” | Insert one line at the selection. “Keyboard, type that here” inserts the last spoken reply. |
+| “Keyboard, press Command L” | Send the shortcut to the front app. In a browser this usually focuses the address bar. |
+
+Supported keys are Tab, Shift-Tab, Escape, the arrows, Command-A, Command-F,
+Command-L and Enter. Typing alone never submits. “Keyboard, press Enter” can
+submit a form and requires a writable field. “Desktop” and “桌面” still work for
+mouse and keyboard actions.
+
+Commands operate the front app, independently of which window is shared. A click,
+keypress or scroll anywhere on the Mac since the utterance began cancels the
+pending action. Commands work with pictures turned off. Check the front
+window first. The app checks the foreground process at the beginning of the user
+turn and again when acting. It excludes secure text fields, standard system dialogs
+and Cascade itself. A missing or ambiguous label stops the action. Custom controls,
+web content and editors without Accessibility support may not work.
+
+The Accessibility tree stays local. Only the live user's matched transcript triggers
+an action. The planner, background tasks, screenshots and `cascade-control` have no
+route to this command handler. Hanging up ends voice control of other apps.
+
+### Desktop questions
+
+With **Send pictures when asked** enabled, connecting a live call selects the display
+under the pointer if macOS already grants screen access. Otherwise the system picker
+opens for one window or display. Cancel it to keep talking without screen access.
+To change the source, stop sharing, right-click the red phone and choose **Share Screen…**.
+Ask “Desktop, what does this chart show?” or
+“桌面，帮我解释这个错误”. Starting the question with “Desktop” or “桌面” makes the
+source explicit. Only an inspection request can capture a picture. Unsupported desktop
+commands stop locally. Say “Desktop, stop sharing” or “Can you stop sharing my screen?”
+or use the screen button next to the red phone. A matching final user transcript
+stops sharing immediately, even without a delegation. Turning off
+pictures or hanging up also clears the selection.
+
+`VoiceDesktop` holds the selected ScreenCaptureKit filter in memory. It captures a
+single still for an explicit question, without streaming video. The selected area
+may contain sensitive information. The temporary JPEG is removed after the request.
+`describe_desktop` uses a fresh ephemeral Codex thread and requests a single `answer`
+string. The thread omits plugin and app tools. There are no action targets, background
+tasks or early replies for this turn. The JPEG is encoded off the main thread and
+the app rechecks sharing before sending it.
+The spoken answer is part of the live conversation. Screen sharing grants no desktop
+input access. No selection is saved across calls.
+
+Leave Voice Control on for conversation with app control. Try “Draft a friendly review request”,
+“Make it shorter”, then “Type that here”. Ask to send separately. Plain dictation still goes to
+the focused editor. To dictate a question for someone else, start with “Dictate”. No language
+selection is required. Codex receives the original audio and is asked to reply in the speaker's
+language. Cascade leaves the voice choice to the service.
+
+Right-click the sidebar waveform with voice control off and choose **Talk to Codex**.
+Click the red phone to hang up. This opens a fresh conversation without the window snapshot
+or the current coding thread. A call never resumes automatically.
+
+Voice control uses **Speak replies with ChatGPT Voice** by default (Settings → Voice →
+Pointer). It sends a reply or action name for playback only while the listener has echo
+cancellation. Typed and dictated text and the names of on-screen elements stay out of
+speech. The caption is authoritative because the voice model may rephrase it. Turning the
+switch off closes the speaker immediately. It also closes after 45 seconds of inactivity.
+
+The calls and pointer speaker use the native WebRTC package in `CodexCall.swift` and `POST /api/voice/call`
+in `voice/intent/call.rs`. The backend starts an ephemeral `codex app-server` thread in a
+scratch directory, checks for ChatGPT authentication, and negotiates the experimental
+`thread/realtime/start` v3 WebRTC session. Tested with Codex CLI 0.180.0. No mode uses
+API keys. The speaker keeps the outgoing track disabled to supply silence while the
+audio clock runs. Codex receives its text through `thread/realtime/appendSpeech`.
+Test a call by speaking, waiting for a spoken answer, interrupting and hanging up. Test the
+speaker by switching on voice control, asking for the next tab, and then repeating with
+speech disabled. Check that dictation is never spoken.
 
 ## Rules this work keeps
 
@@ -38,6 +172,7 @@ Voice control's own (all new):
 | `macos/Services/Voice/VoiceCommand.swift` | Commands, targets, the intent, and the wire shapes (`VoiceWire`) |
 | `macos/Services/Voice/VoiceTasks.swift` | Tasks: what they wait on, matching, wakes an hour, timers |
 | `macos/Services/Voice/AppControl.swift` | The accessibility look and press/type; each element's place; a row's right-click menu read and chosen from (`choose`); `needsPerson`, `inDialog`, `isTerminal`; hides secret field values |
+| `macos/Services/Voice/VoiceMacControl.swift` | Explicit live desktop commands, macOS trust checks and cross-process Accessibility operations |
 | `macos/Services/Voice/VoiceGuard.swift` | Refuses a chat page's tool approval while voice acts on its own |
 | `macos/Services/Voice/VoiceTerminals.swift` | Each terminal's view with its shell writer and the text it shows: typing into a terminal |
 | `macos/Services/Voice/TerminalText.swift` | What can be clicked in a terminal's text: links, files, `[Image #1]`, a prompt's choices; words found near a place |
@@ -60,8 +195,7 @@ One-line hooks in shared files: `lib.rs` (`mod voice`, the `voice` field with `V
 PATH), `AppDelegate` (`startVoiceControl()`), `AppViewModel` (`voice`, `receiveControl`),
 `RootViewModel` (`voice`, for the button), `SidebarView` (the button), `SettingsView`
 (`VoiceSettingsSection()`), `TerminalSession` (`VoiceTerminals.register`), `ChatPageModel.request`
-(`VoiceGuard.check`). `SidebarView` also lost Settings' hover and focus effect, to match the
-microphone beside it: the one change there that is not a hook.
+(`VoiceGuard.check`). The waveform sits beside the GitHub account button.
 
 The Xcode project needs nothing: its folders are synchronised, so new files are picked up. Opening
 the project in Xcode can reorder its file (the same lines, sorted differently); if it shows as
@@ -86,6 +220,27 @@ Activity and Run changes into `VoiceWake`s; matching ones are asked in the backe
 conversation (`background`) and acted on unattended (see AGENTS.md for the guards).
 
 ## Measured (all through `codex app-server`, GPT-6.3 Astra, effort low; fast tier unless said)
+
+### Live desktop questions, 2026-12-24
+
+Four paired runs of `POST /api/voice/intent` with the same 880 × 230 test image and
+spoken question as text, alternating the order. Each request started a fresh thread.
+All eight replies correctly reported a paused deployment and seven waiting jobs.
+These are medians for backend analysis alone. They exclude capture, speech recognition
+and playback. Input counts include cached tokens.
+
+| Measurement | Previous | Screen-only response |
+| --- | ---: | ---: |
+| Response time | 3.77 s | 3.07 s |
+| Input tokens | 9,613 | 5,951 |
+| Output tokens | 49 | 24.5 |
+
+Accessibility lookups in a separate AppKit window with 140 extra labels took a median
+of 12.8 ms before batching and 8.3 ms after, six focus commands per version. Only the
+properties of each individual element are batched. The app still checks the label and
+front window again before acting.
+
+### Phrase recorder
 
 Where a phrase's time goes, on the standard tier (`latency-bench.py`, 7–8 turns each, medians, until the
 actions are closed and the app can act, 2026-12-22):
@@ -182,12 +337,12 @@ needs an API key.
   is waited for as long as it takes (`answer_timeout`, curl `-m 120`); a failed action is said, never
   shown as done; voice and control routes refuse any page (`from_a_page`); `cascade-control` is made
   runnable at every launch; a terminal's PATH is joined as OS strings.
-- **Settings → Voice, a tab of its own:** the on/off switch, the shortcut's recorder, the microphone
+- **Settings → Voice, a tab of its own:** the on/off switch, the shortcut's recorder, the voice
   button's visibility, Fast answers and the pointer (microphone access stays in General). Toggle Voice Control (⌥⌘V, View
   menu) has no row under Shortcuts (`group` nil); its key is recorded in the Voice tab. `VoiceControl`
-  follows the switch through the `voiceControlEnabled` default; "Show the microphone button" hides the
-  button while voice control is off. No switch opens anything: the button's card opens
-  by a right click only. Settings' switch is followed only once `restore` has run (the app's
+  supplies the switch state directly. Only the phrase recorder stores `voiceControlEnabled`. "Show the voice button" controls
+  visibility while voice control is off. Right-click the waveform to open the card.
+  Changes to the phrase listening default are followed only once `restore` has run (the app's
   launch), so a `VoiceControl` a test makes never starts listening because another wrote the default. Voice never offers the
   command, as turned off by voice it could not be turned on again.
 - **Real pointer by default** (`CGWarpMouseCursorPosition`: no event, no permission), switchable
@@ -245,7 +400,7 @@ P=$PWD; open -n --env CASCADE_WORKTREES_DIR=$P/.build/dev-worktrees \
   --ptyd-path "$P/../crates/cascade-ptyd/target/release/cascade-ptyd" --data-dir "$P/.build/dev-data"
 ```
 
-Then click the microphone at the foot of the sidebar; right-click it for its card: the status,
+Then click the waveform at the foot of the sidebar. Right-click it to see the status,
 the last phrases and what came of each, and the open tasks. Times and tokens are in the log, below.
 
 Work the debug copy from a shell:

@@ -48,6 +48,7 @@ import GhosttyTerminal
     func press(_ id: String) async throws {
         guard let found = found[id], let view = found.view else { throw AppControl.Failure.unknown(id) }
         guard let rows = await Self.rows(of: view) else { throw AppControl.Failure.unknown(id) }
+        try Task.checkCancellation()
         // A choice only of the prompt that was seen: another may have come since whose first is "Yes" too.
         if let menu = found.menu {
             guard let now = TerminalText.menu(in: rows), now == menu, let choice = now.choices.first(where: { $0.label == found.item.label }) else {
@@ -68,6 +69,7 @@ import GhosttyTerminal
         guard let view = views.first(where: { $0.id == id })?.view, let rows = await Self.rows(of: view), !rows.isEmpty else {
             throw AppControl.Failure.unknown(id)
         }
+        try Task.checkCancellation()
         let cell = Self.cell(of: view, rows: rows.count)
         let row = min(rows.count - 1, max(0, Int(y * view.bounds.height / cell.height)))
         guard let place = TerminalText.find(words, in: rows, near: row, column: max(0, Int(x * view.bounds.width / cell.width))) else {
@@ -126,17 +128,19 @@ import GhosttyTerminal
         let beside = to + 1 < labels.count ? to + 1 : to - 1
         let way = at == to ? [beside, to] : Array(stride(from: at, to: to, by: to > at ? 1 : -1).dropFirst()) + [to]
         for next in way {
+            try Task.checkCancellation()
             try await writer.write(next > at ? "\u{1b}[B" : "\u{1b}[A")
             guard await Self.comes(to: next, of: menu, in: view) else { throw Failure.nothingThere }
             at = next
         }
+        try Task.checkCancellation()
         try await writer.write("\r")
     }
 
     /// Whether the marker comes to a choice of that same prompt, within half a second.
     private static func comes(to choice: Int, of menu: TerminalText.Menu, in view: WorkspaceTerminalView) async -> Bool {
         for _ in 0..<25 {
-            try? await Task.sleep(for: .milliseconds(20))
+            do { try await Task.sleep(for: .milliseconds(20)) } catch { return false }
             if let now = await rows(of: view).flatMap(TerminalText.menu(in:)), now == menu, now.marked == choice { return true }
         }
         return false
