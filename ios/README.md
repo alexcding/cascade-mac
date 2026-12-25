@@ -1,0 +1,56 @@
+# Cascade for iOS
+
+Open [Cascade.xcodeproj](Cascade.xcodeproj) in Xcode 27 on Apple Silicon, select **Cascade**, and run on an iPhone or iPad simulator (iOS 26+). The checked-in `project.xcproj` is Xcode's native JSON project. Its source folders are synchronized. No project generator is required.
+
+Install Rust 1.88+ with rustup. The build phase installs the selected ARM64 iOS target if missing, then builds the locked Rust static library in `.build/rust`. For a physical device, configure your signing team and a bundle identifier it can provision. LAN operation needs no iCloud entitlement.
+
+## Connect
+
+1. On the same network, open Cascade on the Mac and choose **Settings → Remote → Allow other Macs to connect → Show Code**.
+2. Tap **Pair a Mac** and allow local network access. Select the nearby Mac or enter its displayed `host:port`, then enter the six digits.
+3. In **Sessions**, tap the two lines at the top left or swipe in from the left edge. Search tasks by project, name, branch or agent. Expand a project to see its sessions. The separate **Chats** section shows standalone conversations in read-only mode.
+4. Select a task to read its conversation. The composer sends to the live agent when the Mac confirms its identity and idle state. Type `/` for agent commands or `@` for files from this worktree. Choosing a suggestion only edits the draft.
+5. Open **••• → Terminal** for direct input, including approval prompts. The keyboard button shows shortcuts. Return sends one line. Switch back to Chat from the same menu. Shell-only sessions open directly in Terminal.
+6. Use **Settings → Devices** to switch Macs, pair another, or swipe to forget a Mac locally. Use **Remove** on the Mac to revoke the device. On launch Cascade reconnects to the last selected Mac. Settings also controls chat text size (default 18), terminal wrapping, previews and task ordering.
+
+The sidebar’s **+** menu starts a session or adds an existing folder on the Mac as a project. Long-press a task or use **•••** to start, fork, rename or remove it. Check the list of affected sessions and whether the worktree will be deleted before confirming removal. The host checks the list again before proceeding.
+
+For multiple phones or tablets, choose **Show Code** again on the Mac for each device. Each pairing has its own token. Devices can connect concurrently, and removing one leaves the others connected. When several viewers open the same terminal, they share the same shell and input.
+
+Chat renders the terminal conversation in the Mac’s bundled Synara page. Terminal displays the current screen as plain text. Wrapping changes only the phone’s display. The Mac keeps control of the PTY dimensions. Use the matching Mac build for agent chat input and completions. Older Mac versions without launch identity still support direct Terminal input. Cross-network discovery, writing to standalone chats, CloudKit sharing and video are [planned](../docs/remote/06-ios.md).
+
+## Code
+
+- `App` owns the root, `AppCoordinator` owns tab selection, Mac selection and pairing presentation. `SessionCoordinator` keeps chat and terminal drafts separate while switching tasks on that Mac.
+- `AppContainer` injects the remote client, Keychain store, discovery service and terminal factory. Each terminal attachment has its own lifetime.
+- `Scenes` contains SwiftUI views and main-actor `@Observable` view models. `Services` contains domain types and adapters.
+- `Transport` links the shared Rust Remote client without linking the Mac server. Its C entry points return owned strings, freed by the Swift adapter.
+
+## Verification
+
+```sh
+xcodebuild -project ios/Cascade.xcodeproj -scheme Cascade \
+  -destination 'platform=iOS Simulator,name=iPhone 18 Pro' \
+  -derivedDataPath ios/.build/xcode test
+cargo test --locked --manifest-path ios/Transport/Cargo.toml
+cargo test --manifest-path crates/cascade-backend/Cargo.toml --lib remote::
+cargo test --manifest-path crates/cascade-ptyd/Cargo.toml --lib
+```
+
+## Continuous integration
+
+Run `bash ios/scripts/ci.sh` on an Apple Silicon Mac with Xcode 27 and rustup.
+Set `IOS_SIMULATOR_ID` to choose a particular device. Otherwise the script uses an
+available iPhone simulator. Without an iPhone runtime it builds the Swift tests
+and prints a warning that they did not run. The Rust tests always run.
+
+The build archives the iOS Release scheme without distribution signing and checks
+the executable, platform and bundle ID (`com.alexcding.cascades`). The local output
+is `ios/.build/ci/Cascade.xcarchive`.
+
+On main, changes to the iOS app, shared Rust client, icon, bundled chat assets or iOS workflow request
+**Build iOS** on the private Mac runner. The public dispatch status confirms that the
+build was requested. The build and test results are in the private workflow.
+Push builds only test and archive. The private workflow offers a manual TestFlight upload for a trusted source branch. The separate release workflow tests and archives iOS at the same commit as the Mac app. For a published release, it uploads to TestFlight after the Mac assets are published. A draft run skips the upload. Signing stays in the private pipeline. These workflows do not submit the app for App Store review.
+
+The app's `Info.plist` declares `ITSAppUsesNonExemptEncryption` as Boolean false, matching the declaration recorded for version 1.0 build 2. The connection still uses TLS and authenticated pairing. CI checks the archived value. Reassess the [Apple documentation requirements](https://developer.apple.com/help/app-store-connect/reference/app-information/export-compliance-documentation-for-encryption) if encryption or distribution territories change.

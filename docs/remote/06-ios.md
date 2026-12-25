@@ -1,0 +1,54 @@
+# Cascade for iOS
+
+The Mac owns the session, its credentials for Claude and Codex, the worktree, terminal and transcript. A phone can leave and rejoin without starting another agent. The first release path uses Cascade Remote on a reachable network. No hosted Cascade service or VPN is required on a LAN.
+
+## Implemented in this branch
+
+1. In Cascade on the Mac, enable **Settings → Remote → Allow other Macs to connect** and click **Show Code**. The Mac shows a six-digit code for up to five minutes and accepts at most three attempts.
+2. Choose a Bonjour result or enter the Mac's host and port on the phone. The phone uses the same SPAKE2 exchange and certificate pinning as another Mac. Discovery supplies an address only. The pairing result determines identity.
+3. Store the fingerprint, address, name and individual token in a device-only Keychain item. Pairing again replaces the previous token on first use. Forgetting on iOS clears the local entry. Remove the client on the Mac to revoke access and stop its streams.
+4. Read the Mac listener's projects, tasks and session states. In Sessions, refresh the list every ten seconds or on pull. Retry after twenty seconds on failure. A successful manual refresh leaves polling active. Chat reads the terminal agent's thread snapshot with a revision cursor every two seconds. An omitted snapshot preserves the last copy. A WKWebView renders the same bundled ChatPage as macOS. Only the native client contacts the Mac. Neither screen asks GitHub to sync.
+5. For a live session, upgrade the pinned connection at `/api/terminal` to `cascade-pty`. Match both the session key and the run ID on the same connection before attaching. Replay the available ring, skip already replayed sequence numbers and stop on a gap. Input is never replayed after reconnect.
+6. Chat sends explicit messages through a native composer. Check the live run, idle status, outstanding prompts and foreground process group before bracketed paste and again before Return. The Mac reports the group recorded at launch as `agentPgid`. The client refuses to submit when that identity is absent or changed. The daemon rechecks the group when handling each write. A message ending in a file mention receives a trailing space to close the CLI picker. Acknowledgement means the input was queued. Check Terminal before retrying ambiguous sends.
+7. Use **••• → Terminal** for direct keys and interactive prompts. Standalone keys go through immediately. A line uses the terminal’s bracketed paste mode when available. Wait for the write acknowledgement and a further 150 ms before Return. Clear the draft only after the Return acknowledgement. A later `inputError` stops the stream and warns about partial delivery.
+8. Use **Settings → Devices** to change Macs or add another. Each iPhone and iPad pairs separately even with a shared Apple Account. The sidebar groups tasks by project and lists standalone chats using the paired listener’s read-only chat RPC. Each task on the selected Mac has separate, in-memory Chat and Terminal drafts.
+9. Fetch slash commands and file suggestions from `/api/session-completions`. The Mac resolves the CLI and worktree from the task. For session actions open the authenticated event stream before sending `/api/session-command` and match the completion by its receipt key. Never automatically repeat a write. Removal requires the host’s plan and the same session IDs at confirmation.
+
+The Mac's existing paired-client authorization applies, including capabilities available to another Mac even where the iOS UI has no corresponding action. Pair only trusted devices. The phone does not receive the Mac's CLI sign-in files through the pairing exchange. A writable terminal gives the holder the privileges of its shell.
+
+The native iOS viewer uses a text rendering of the VT screen. The daemon reports dimensions on attach. For older hosts, read the dimensions in the snapshot header, release the snapshot without downloading it, then attach again to catch up. Fall back to 80 × 24 when neither source supplies the grid. Local wrapping joins VT soft breaks, retains hard newlines and fits the text to the screen. Turn it off for column-aligned output. A truncated ring cannot reconstruct the entire screen or scrollback. Keep the Mac in charge of geometry and terminal responses. Ghostty and the vendored Synara pages on macOS are unchanged.
+
+## Next transport, in order
+
+### 1. CloudKit discovery and invitations
+
+Use a dedicated private record zone for each Mac. Same-account devices discover a host record there. Invite another Apple Account with a participant-specific CKShare. Accepting a share lets a device request access. The Mac must still approve that device and its capabilities. Give each collaborator a separate signaling space so participants cannot edit each other's offers.
+
+Use short-lived records for connection offers, answers and ICE candidates. Include device identity, attempt ID, generation and expiry. Treat records as untrusted until the pairing establishes trust. Bind the negotiated connection and device keys to the approved pairing. Keep bearer tokens and private keys out of CloudKit. Revoke the Mac grant, close active transports, and remove sharing access independently. A common iCloud container and signing profiles are required for this phase only.
+
+### 2. Direct streaming
+
+Try the current pinned TLS route first when reachable. For different networks, use WebRTC with ICE and STUN. CloudKit carries signaling only. The peers transport session data directly. No TURN service is configured by default. If direct candidates fail under restrictive NAT or firewall rules, show the failure and allow a reachable address or an optional VPN. Relay support needs a separate operating and cost decision.
+
+| Surface | Planned WebRTC transport | Recovery |
+|---|---|---|
+| Control | Reliable ordered DataChannel with protocol version, device grant and per-request ID | Renegotiate capabilities after reconnect |
+| Terminal | Separate ordered reliable DataChannel per attachment, sequenced PTY bytes and explicit keystrokes | Fresh snapshot or replay cursor, never repeat input |
+| WebChat | Reliable ordered DataChannel with thread snapshots, structured deltas, approvals and request acknowledgements | Reconcile by thread revision and command ID |
+| Simulator and browser preview | Separate low-latency video tracks with H.264 where negotiated | Request a keyframe on resume or loss |
+| Interactive preview | Ordered reliable taps and key events, coalesced pointer motion | Reject input for stale viewport generations |
+
+Apply the existing listener's route and operation checks to every transport. Keep the loopback backend, frame socket credentials and daemon socket private. Close viewers in the background. Avoid unbounded frame queues or any remote backpressure on local terminal output.
+
+### 3. WebChat and visual surfaces
+
+The current Chat screen displays CLI transcripts and sends to the running agent. Standalone Synara chat threads have their own RPC model. Add a host-side allowlist for thread subscription, send, cancel and approval replies, with tests for stale grants and repeated requests. Keep CLI-specific behavior in the Mac adapters. This does not require an ACP migration or replacing the existing WebView.
+
+For Simulator, consume Cascade's device stream on the host, packetize the video and return input through the device manager. For a browser preview, capture an explicitly selected surface with user permission. Stop capture on dismissal or revocation. Validate orientation, scaling and viewport generation before accepting input. Do not send DOM contents, cookies or host socket tokens to a remote page.
+
+## Acceptance checks for later phases
+
+- Same-account and invited devices pair separately. Revoking one cuts its existing sessions without affecting the other.
+- A phone going to sleep, switching networks or receiving a delayed offer never resubmits a command.
+- A failed ICE attempt has a bounded timeout and a useful error. A slow viewer cannot stall Ghostty.
+- Reconnecting while a CLI asks for approval cannot turn a previous reply into an answer for the new prompt.

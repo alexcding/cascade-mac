@@ -5,6 +5,7 @@
 //! port it had before when it can, and keeps serving across restarts until it is turned off.
 
 mod client;
+mod handshake;
 mod identity;
 mod links;
 mod listener;

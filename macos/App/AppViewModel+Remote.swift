@@ -130,7 +130,12 @@ extension AppViewModel {
     private func toldStates() -> [String: RemoteSessionStatus] {
         var states = sidebarStates
         for id in states.keys {
-            let turns = terminals["task:\(id)"]?.agentTurns, said = latestSaid["session:\(id)"]
+            let terminal = terminals["task:\(id)"]
+            let turns = terminal?.agentTurns, said = latestSaid["session:\(id)"]
+            if let terminal, let launched = terminal.launchedAgent, launched == states[id]?.cli,
+               let run = terminal.termID, run == states[id]?.runID {
+                states[id]?.agentPGID = terminal.launchedAgentForeground?.pgid
+            }
             let text: String?, at: Date?
             if states[id]?.needsInput == true {
                 (text, at) = (turns?.asked, turns?.heardAt)

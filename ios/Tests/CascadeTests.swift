@@ -1,0 +1,345 @@
+import Foundation
+import Testing
+@testable import Cascade
+
+private let mac = PairedMac(id: "host", name: "Studio", address: "studio.local:8010", token: "new")
+private let session = Session(id: "s", projectId: "p", name: "Fix login", title: "", branch: "fix",
+                              worktree: "/work/fix", cli: "test-agent")
+
+private actor Store: MacStoring {
+    var saved = [PairedMac(id: "host", name: "Studio", address: "old.local:8000", token: "old")]
+    var fail = false
+    func rejectChanges() { fail = true }
+    func load() -> [PairedMac] { saved }
+    func save(_ macs: [PairedMac]) throws {
+        if fail { throw RemoteError(message: "Keychain unavailable") }
+        saved = macs
+    }
+}
+
+private struct Discovery: Discovering {
+    func browse() -> AsyncStream<[NearbyMac]> { AsyncStream { $0.finish() } }
+}
+
+private actor Remote: RemoteServing {
+    func chats(on mac: PairedMac) -> [ChatSummary] { [] }
+    func chat(on mac: PairedMac, thread: String, since: String?) -> Transcript { Transcript(revision: "1", snapshot: nil) }
+    func command(on mac: PairedMac, _ command: SessionCommand) -> CommandReply { CommandReply() }
+    func completions(on mac: PairedMac, task: String, files: String?) -> CompletionReply {
+        CompletionReply(commands: [.init(name: "help", description: "Help", hint: "")],
+                        entries: [.init(path: "My File.swift", kind: "file")])
+    }
+
+    var previous: [String: String]?
+    var cursors = [String?]()
+
+    func pair(address: String, code: String, label: String, held: [String: String]) -> PairedMac {
+        previous = held
+        return mac
+    }
+
+    var failNext = false
+    func disconnect() { failNext = true }
+    func sessions(on mac: PairedMac) throws -> SessionSnapshot {
+        if failNext {
+            failNext = false
+            throw RemoteError(message: "Connection lost")
+        }
+        return SessionSnapshot(projects: [.init(id: "p", name: "Cascade")], tasks: [session], states: [:])
+    }
+
+    func transcript(on mac: PairedMac, task: String, since: String?) throws -> Transcript {
+        cursors.append(since)
+        return Transcript(revision: "v1", snapshot: since == nil ? "snapshot" : nil)
+    }
+
+    var messages: [String] = []
+    func message(on mac: PairedMac, task: String, run: String, text: String) throws {
+        guard task == session.id, run == "live" else { throw RemoteError(message: "Session changed") }
+        messages.append(text)
+    }
+}
+
+@MainActor private final class Terminal: TerminalServing {
+    var writes = [String]()
+    var open = false
+    var ready = true
+    var completed: UInt64 = 0
+    func connect(mac: PairedMac, task: String, run: String) { open = true }
+    func next() -> TerminalScreen? { TerminalScreen(text: "ready", truncated: false, completedLines: completed) }
+    func close() { open = false }
+    func write(_ data: String, line: Bool) -> Bool {
+        if ready { writes.append(data) }
+        return ready
+    }
+}
+
+@MainActor struct CascadeTests {
+    private let store = Store()
+    private let remote = Remote()
+    private let terminal = Terminal()
+    private var container: AppContainer {
+        AppContainer(remote: remote, store: store, discovery: Discovery(), makeTerminal: { terminal })
+    }
+
+    @Test func pairingRequiresAddressAndSixASCIIDigits() async {
+        let model = container.connections()
+        await model.load()
+        model.address = "studio.local:8010"
+        for code in ["", "12345", "1234567", "１２３４５６", "12345a"] {
+            model.code = code
+            #expect(!model.canPair)
+        }
+        model.code = "012345"
+        for address in ["host", "host:0", "host:65536", "https://host:443", "host:123/a"] {
+            model.address = address
+            #expect(!model.canPair)
+        }
+        model.address = "[::1]:8010"
+        #expect(model.canPair)
+    }
+
+    @Test func pairingReplacesThePinnedHostAndNavigates() async throws {
+        let model = container.connections()
+        await model.load()
+        model.address = mac.address
+        model.code = "123456"
+        let paired = await model.pair(label: "iPhone")
+        let coordinator = AppCoordinator()
+        coordinator.pairing = true
+        coordinator.paired(try #require(paired))
+        #expect(!coordinator.pairing)
+        #expect(coordinator.macID == "host")
+        #expect(await remote.previous == ["host": "old"])
+        #expect(await store.saved.map(\.token) == ["new"])
+        #expect(model.macs.count == 1)
+        await model.forget(mac.id)
+        #expect(await store.saved.isEmpty)
+        #expect(model.macs.isEmpty)
+    }
+
+    @Test func pairingAnotherMacRetainsTheFirstGrant() async throws {
+        let other = PairedMac(id: "other", name: "Studio", address: "other.local:8000", token: "kept")
+        try await store.save([other])
+        let model = container.connections()
+        await model.load()
+        model.address = mac.address
+        model.code = "123456"
+        _ = await model.pair(label: "iPhone")
+        #expect(model.macs.map(\.id) == [mac.id, other.id])
+        let reopened = container.connections()
+        await reopened.load()
+        #expect(reopened.mac(other.id)?.token == other.token)
+        #expect(reopened.mac(mac.id)?.token == mac.token)
+        await reopened.forget(mac.id)
+        #expect(await store.saved.map(\.id) == [other.id])
+    }
+
+    @Test func launchRestoresLastMacAndRespectsSettingsTab() async throws {
+        let other = PairedMac(id: "other", name: "Mini", address: "mini.local:8000", token: "other")
+        try await store.save([other, mac])
+        let model = container.connections()
+        let coordinator = AppCoordinator()
+        coordinator.restore(model, lastMacID: mac.id)
+        #expect(coordinator.macID == nil)
+        await model.load()
+        coordinator.restore(model, lastMacID: mac.id)
+        #expect(coordinator.macID == mac.id)
+        coordinator.tab = .settings
+        coordinator.restore(model, lastMacID: mac.id)
+        #expect(coordinator.tab == .settings)
+    }
+
+    @Test func launchUsesMostRecentPairingUntilTheLastMacIsForgotten() async {
+        let model = container.connections()
+        await model.load()
+        let first = AppCoordinator()
+        first.restore(model, lastMacID: "forgotten")
+        #expect(first.macID == mac.id)
+        await model.forget(mac.id)
+        let next = AppCoordinator()
+        next.restore(model, lastMacID: mac.id)
+        #expect(next.macID == nil)
+        #expect(!next.pairing)
+    }
+
+    @Test func failedStorageDoesNotPublishAnUnrecoverablePairing() async {
+        let model = container.connections()
+        await model.load()
+        await store.rejectChanges()
+        model.address = mac.address
+        model.code = "123456"
+        let result = await model.pair(label: "iPad")
+        #expect(result == nil)
+        #expect(model.mac(mac.id)?.token == "old")
+        #expect(model.pairingError != nil)
+    }
+
+    @Test func projectSearchAndStoppedSessions() async {
+        let model = container.sessions(mac)
+        await model.refresh()
+        model.search = "CaScAdE"
+        #expect(model.groups.first?.sessions == [session])
+        model.search = "missing"
+        #expect(model.groups.isEmpty)
+        let stopped = SessionState(live: false, busy: false, needsInput: false, runId: "old", said: nil, active: nil)
+        #expect(stopped.terminal == nil)
+    }
+
+    @Test func switchingMacsAndForgettingCurrentMac() async throws {
+        let other = PairedMac(id: "other", name: "Mini", address: "mini.local:8000", token: "other")
+        try await store.save([mac, other])
+        let model = container.connections()
+        await model.load()
+        let coordinator = AppCoordinator()
+        coordinator.restore(model, lastMacID: mac.id)
+        coordinator.tab = .settings
+        coordinator.paired(other)
+        #expect(coordinator.tab == .sessions)
+        #expect(coordinator.macID == other.id)
+        await model.forget(other.id)
+        coordinator.reconcile(model)
+        #expect(coordinator.macID == mac.id)
+        await model.forget(mac.id)
+        coordinator.reconcile(model)
+        #expect(coordinator.macID == nil)
+    }
+
+    @Test func transientErrorKeepsLastSnapshotAndAllowsFurtherRefresh() async {
+        let model = container.sessions(mac)
+        await model.refresh()
+        let previous = model.revision
+        await remote.disconnect()
+        await model.refresh()
+        #expect(model.error != nil)
+        #expect(model.groups.first?.sessions == [session])
+        await model.refresh()
+        #expect(model.error == nil)
+        #expect(model.revision > previous)
+    }
+
+    @Test func changingSessionsKeepsDraftsSeparateAndNeverSends() async {
+        let workspace = SessionCoordinator(container: container, mac: mac)
+        workspace.select(session, run: "one")
+        workspace.conversation?.draft = "First message"
+        workspace.terminal?.draft = "echo first"
+        workspace.showingTerminal = true
+        let shell = Session(id: "shell", projectId: "p", name: "Shell", title: "", branch: "", worktree: "", cli: "")
+        workspace.select(shell, run: "two")
+        #expect(workspace.showingTerminal)
+        #expect(workspace.terminal?.draft.isEmpty == true)
+        workspace.select(session, run: "new")
+        #expect(!workspace.showingTerminal)
+        #expect(workspace.terminal?.run == "new")
+        #expect(workspace.conversation?.draft == "First message")
+        #expect(workspace.terminal?.draft == "echo first")
+        #expect(terminal.writes.isEmpty)
+        #expect(await remote.messages.isEmpty)
+    }
+
+    @Test func standaloneChatsExcludeSubagentsAndWorktrees() {
+        func chat(parent: String? = nil, worktree: String? = nil) -> Session? {
+            ChatSummary(id: "a", projectId: "p", title: "First", workingDirectory: nil,
+                        parentThreadId: parent, worktreePath: worktree, updatedAt: nil).session
+        }
+        #expect(chat()?.chatID == "a")
+        #expect(chat(parent: "parent") == nil)
+        #expect(chat(worktree: "/work") == nil)
+    }
+
+    @Test func remoteCommandsRequireAProjectOrCompleteRemovalPlan() async {
+        let model = container.sessions(mac)
+        await model.refresh()
+        let removal = SessionActionModel(action: .remove(session), sessions: model)
+        #expect(removal.command == nil)
+        await removal.load()
+        #expect(removal.error != nil)
+        #expect(removal.command == nil)
+        let create = SessionActionModel(action: .create(nil), sessions: model)
+        #expect(create.command == nil)
+        create.branch = "  feature/login  "
+        #expect(create.command?.args.branch == "feature/login")
+        create.prompt = "Test"
+        #expect(create.command?.project == "p")
+        #expect(create.command?.args.prompt == "Test")
+        create.agent = .shell
+        #expect(create.command?.args.prompt == nil)
+        create.project = ""
+        #expect(create.command == nil)
+    }
+
+    @Test func commandAndFileSuggestionsFollowTheCaret() async throws {
+        let suggestions = ComposerSuggestions(mac: mac, task: session.id, remote: remote)
+        func word(_ text: String) -> ComposerSuggestions.Word? { .init(text, at: text.endIndex) }
+        #expect(word("path /tmp") == nil)
+        #expect(word("user@host") == nil)
+        #expect(word("/tmp/file") == nil)
+        await suggestions.update(word("/he"))
+        #expect(suggestions.items.first?.insert == "/help ")
+        let draft = "Check @MyFile before committing"
+        let caret = draft.index(draft.startIndex, offsetBy: 9)
+        let match = try #require(ComposerSuggestions.Word(draft, at: caret))
+        #expect(match.query == "My")
+        #expect(draft[match.range] == "@MyFile")
+        await suggestions.update(match)
+        #expect(suggestions.items.first?.insert == "@My\\ File.swift ")
+        await suggestions.update(nil)
+        #expect(suggestions.items.isEmpty)
+    }
+
+    @Test func unchangedTranscriptKeepsItsSnapshot() async {
+        let model = container.conversation(mac, session: session)
+        await model.refresh()
+        await model.refresh()
+        #expect(await remote.cursors == [nil, "v1"])
+        #expect(model.snapshot == "snapshot")
+    }
+
+    @Test func chatPreservesUnsentTextAndSendsOnce() async {
+        let model = container.conversation(mac, session: session)
+        model.draft = "one\ntwo"
+        await model.send(run: "stopped")
+        #expect(model.sendError != nil)
+        #expect(model.draft == "one\ntwo")
+        await model.send(run: "live")
+        await model.send(run: "live")
+        #expect(model.sendError == nil)
+        #expect(model.draft.isEmpty)
+        #expect(await remote.messages == ["one\ntwo"])
+    }
+
+    @Test func chatAssetsStayInTheBundle() throws {
+        #expect(ChatAssets.asset(ChatAssets.index) != nil)
+        #expect(ChatAssets.asset(try #require(URL(string: "cascade-chat://page/ChatPage.js"))) != nil)
+        #expect(ChatAssets.asset(try #require(URL(string: "https://page/ChatPage.js"))) == nil)
+        #expect(ChatAssets.asset(try #require(URL(string: "cascade-chat://page/sub/ChatPage.js"))) == nil)
+    }
+
+    @Test func terminalCancelsWithoutResubmittingDraft() async {
+        let model = container.terminal(mac, session: session, run: "pty1")
+        let watcher = Task { await model.watch() }
+        for _ in 0..<100 where !model.connected { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(model.connected)
+        model.draft = "one\ntwo"
+        model.submit()
+        #expect(terminal.writes.isEmpty)
+        model.draft = "hello"
+        model.submit()
+        #expect(terminal.writes == ["hello"])
+        #expect(model.draft == "hello")
+        model.submit()
+        #expect(terminal.writes.count == 1)
+        terminal.completed = 1
+        for _ in 0..<100 where model.sending { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(model.draft.isEmpty)
+        terminal.ready = false
+        model.draft = "keep"
+        model.submit()
+        #expect(model.draft == "keep")
+        watcher.cancel()
+        await watcher.value
+        #expect(!terminal.open)
+        #expect(!model.connected)
+        #expect(terminal.writes.count == 1)
+    }
+}

@@ -310,6 +310,27 @@ async fn a_mac_pairs_with_the_code_and_its_token_then_works() {
 }
 
 #[tokio::test]
+async fn paired_devices_can_connect_together_and_be_revoked_separately() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, status) = listening(dir.path()).await;
+    let endpoint = address(&status);
+    // Device names can be identical. Each pairing still gets a separate grant.
+    let pair = async || {
+        let code = pairing::open(&host, "mac-mini").await.unwrap().code;
+        super::handshake::exchange(&endpoint, &code, "iPhone", &Default::default()).await.unwrap().1
+    };
+    let first = pair().await;
+    let second = pair().await;
+    assert_ne!(first, second);
+    assert_eq!(store::clients(&host.db).await.unwrap().len(), 2);
+    let read = async |token: &str| call(&status, "GET", "/api/tasks", Some(token), None).await.0;
+    assert_eq!(tokio::join!(read(&first), read(&second)), (200, 200));
+    let id = store::client_for(&host.db, &second).await.unwrap().unwrap();
+    assert!(super::revoke(&host, &id).await.unwrap());
+    assert_eq!(tokio::join!(read(&first), read(&second)), (200, 401));
+}
+
+#[tokio::test]
 async fn a_wrong_code_fails_and_three_close_the_window() {
     let (host_dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (host, status, other, code) = pairing_pair(host_dir.path(), client_dir.path()).await;
@@ -577,6 +598,29 @@ async fn a_peer_reads_the_session_states_the_hosts_app_reported() {
 }
 
 #[tokio::test]
+async fn mobile_completions_only_list_the_named_session_worktree() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, status) = listening(dir.path()).await;
+    let (_, token) = store::add_client(&host.db, "iPhone").await.unwrap();
+    let root = dir.path().join("worktree");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("mobile.swift"), "private file contents").unwrap();
+    std::fs::write(dir.path().join("outside.swift"), "").unwrap();
+    let session = crate::domain::Session { id: "s".into(), project_id: "p".into(), workspace: "/w".into(),
+        worktree: root.to_string_lossy().into(), cli: "codex".into(), ..Default::default() };
+    host.db.upsert_task(&session).await.unwrap();
+    let path = "/api/session-completions?task=s&files=swift&worktree=/&cli=unknown";
+    assert_eq!(call(&status, "GET", path, None, None).await.0, 401);
+    let (code, body) = call(&status, "GET", path, Some(&token), None).await;
+    assert_eq!(code, 200);
+    assert_eq!(body["entries"], json!([{"path":"mobile.swift","kind":"file"}]));
+    assert_eq!(call(&status, "GET", "/api/session-completions?task=missing", Some(&token), None).await.0, 404);
+    let (code, body) = call(&status, "GET", "/api/session-completions?task=s&cli=unknown", Some(&token), None).await;
+    assert_eq!(code, 200);
+    assert!(body["commands"].as_array().is_some_and(|list| !list.is_empty()));
+}
+
+#[tokio::test]
 async fn a_peer_reads_a_sessions_transcript_named_by_the_session_alone() {
     let (host_dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (host, _status, other, id) = paired(host_dir.path(), client_dir.path()).await;
@@ -755,7 +799,7 @@ async fn a_forgotten_peer_is_unlinked() {
 
 #[test]
 fn server_sent_events_are_read_across_pieces_and_line_ends() {
-    let mut sse = links::Sse::default();
+    let mut sse = client::Sse::default();
     assert!(sse.push(b": connected\n\nda").is_empty(), "a comment is no event");
     assert_eq!(sse.push(b"ta: {\"a\":1}\n\n"), [r#"{"a":1}"#]);
     // CRLF, a CR split from its LF across pieces, and lone CRs all end lines.

@@ -1540,6 +1540,8 @@ public final class AppViewModel {
     private func noteAgent(_ terminal: TerminalSession, cli: String, started: Bool) async throws {
         terminal.launchedAgent = AgentDrivers.of(cli)?.cli
         terminal.launchedAgentForeground = nil
+        reportSessionStates()
+        defer { reportSessionStates() }
         // A shell that starts the agent itself runs its startup files first, and what they run
         // holds the foreground briefly; there the agent is the program that keeps it.
         var held = 0

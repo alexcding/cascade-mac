@@ -4,10 +4,7 @@
 use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
-use axum::{
-    body::Bytes,
-    http::{header, Method, Request, Response, StatusCode},
-};
+use hyper::{body::Bytes, header, Method, Request, Response, StatusCode};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
@@ -166,7 +163,7 @@ pub(crate) async fn upgrade(
     let stream = tokio::time::timeout(CONNECT, async {
         let tcp = TcpStream::connect(address).await.with_context(|| format!("connect to {address}"))?;
         // A terminal stays open for as long as it is looked at: a Mac gone without a word is found.
-        super::listener::keep_alive(&tcp);
+        keep_alive(&tcp);
         let name = ServerName::try_from("cascade")?;
         match TlsConnector::from(Arc::new(tls)).connect(name, tcp).await {
             Ok(stream) => Ok(stream),
@@ -198,4 +195,67 @@ pub(crate) async fn upgrade(
     })
     .await
     .context("the other Mac stopped answering")?
+}
+
+/// TCP keepalive: a Mac that slept or left the network without closing its connection is found
+/// gone within about a minute, so an open terminal does not hold its slot for ever.
+pub(crate) fn keep_alive(stream: &tokio::net::TcpStream) {
+    let probes = socket2::TcpKeepalive::new()
+        .with_time(Duration::from_secs(30))
+        .with_interval(Duration::from_secs(10))
+        .with_retries(3);
+    let _ = socket2::SockRef::from(stream).set_tcp_keepalive(&probes);
+}
+
+/// Server-sent events as they arrive in pieces: lines end in LF, CRLF or CR, and a blank line
+/// ends an event, whose `data:` lines are joined by newlines.
+#[derive(Default)]
+pub(super) struct Sse {
+    /// Bytes past the last whole event, with line ends made LF.
+    pending: Vec<u8>,
+    /// How far `pending` holds no event end, so each piece is searched once.
+    searched: usize,
+    /// The last byte was a CR, whose LF, if one comes next, is part of the same line end.
+    after_cr: bool,
+}
+
+impl Sse {
+    pub(super) fn oversized(&self) -> bool {
+        self.pending.len() > 16 * 1024 * 1024
+    }
+
+
+    /// Takes the next piece; answers the data of each event it completes.
+    pub(super) fn push(&mut self, piece: &[u8]) -> Vec<String> {
+        for &byte in piece {
+            match byte {
+                b'\r' => {
+                    self.pending.push(b'\n');
+                    self.after_cr = true;
+                }
+                b'\n' if self.after_cr => self.after_cr = false,
+                _ => {
+                    self.pending.push(byte);
+                    self.after_cr = false;
+                }
+            }
+        }
+        let mut events = Vec::new();
+        while let Some(at) = self.pending[self.searched.saturating_sub(1)..].windows(2).position(|pair| pair == b"\n\n") {
+            let end = self.searched.saturating_sub(1) + at + 2;
+            let block: Vec<u8> = self.pending.drain(..end).collect();
+            self.searched = 0;
+            let text = String::from_utf8_lossy(&block);
+            let data: Vec<&str> = text
+                .split('\n')
+                .filter_map(|line| line.strip_prefix("data:"))
+                .map(|value| value.strip_prefix(' ').unwrap_or(value))
+                .collect();
+            if !data.is_empty() {
+                events.push(data.join("\n"));
+            }
+        }
+        self.searched = self.pending.len();
+        events
+    }
 }

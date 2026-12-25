@@ -1,0 +1,146 @@
+import Foundation
+
+struct RemoteError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+protocol RemoteServing: Sendable {
+    func pair(address: String, code: String, label: String, held: [String: String]) async throws -> PairedMac
+    func sessions(on mac: PairedMac) async throws -> SessionSnapshot
+    func command(on mac: PairedMac, _ command: SessionCommand) async throws -> CommandReply
+    func completions(on mac: PairedMac, task: String, files: String?) async throws -> CompletionReply
+    func chats(on mac: PairedMac) async throws -> [ChatSummary]
+    func chat(on mac: PairedMac, thread: String, since: String?) async throws -> Transcript
+    func message(on mac: PairedMac, task: String, run: String, text: String) async throws
+    func transcript(on mac: PairedMac, task: String, since: String?) async throws -> Transcript
+}
+
+private struct Reply<Value: Decodable>: Decodable {
+    let value: Value?
+    let error: String?
+}
+
+private func decode<Value: Decodable>(_ pointer: UnsafeMutablePointer<CChar>?) throws -> Value {
+    guard let pointer else { throw RemoteError(message: "The transport is unavailable.") }
+    defer { cascade_mobile_free(pointer) }
+    let bytes = Data(bytesNoCopy: pointer, count: strlen(pointer), deallocator: .none)
+    let result = try JSONDecoder().decode(Reply<Value>.self, from: bytes)
+    guard let value = result.value else {
+        throw RemoteError(message: result.error ?? "Unexpected response from the Mac.")
+    }
+    return value
+}
+
+struct RemoteService: RemoteServing {
+    private struct Request: Encodable, Sendable {
+        let op: String
+        var mac: PairedMac?
+        var task: String?
+        var run: String?
+        var text: String?
+        var since: String?
+        var address: String?
+        var code: String?
+        var label: String?
+        var held: [String: String]?
+        var command: SessionCommand?
+        var files: String?
+    }
+
+    private func perform<Value: Decodable & Sendable>(_ request: Request) async throws -> Value {
+        try Task.checkCancellation()
+        let value: Value = try await withCheckedThrowingContinuation { continuation in
+            // Rust runs a bounded synchronous request. Keep it off Swift's cooperative pool.
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(with: Result {
+                    let input = String(decoding: try JSONEncoder().encode(request), as: UTF8.self)
+                    return try decode(cascade_mobile_request(input))
+                })
+            }
+        }
+        try Task.checkCancellation()
+        return value
+    }
+
+    func pair(address: String, code: String, label: String, held: [String: String]) async throws -> PairedMac {
+        try await perform(Request(op: "pair", address: address, code: code, label: label, held: held))
+    }
+
+    func sessions(on mac: PairedMac) async throws -> SessionSnapshot {
+        try await perform(Request(op: "sessions", mac: mac))
+    }
+
+    func command(on mac: PairedMac, _ command: SessionCommand) async throws -> CommandReply {
+        try await perform(Request(op: "command", mac: mac, command: command))
+    }
+
+    func chats(on mac: PairedMac) async throws -> [ChatSummary] {
+        try await perform(Request(op: "chats", mac: mac))
+    }
+
+    func chat(on mac: PairedMac, thread: String, since: String?) async throws -> Transcript {
+        try await perform(Request(op: "chat", mac: mac, task: thread, since: since))
+    }
+
+    func completions(on mac: PairedMac, task: String, files: String?) async throws -> CompletionReply {
+        try await perform(Request(op: "completions", mac: mac, task: task, files: files))
+    }
+
+    func message(on mac: PairedMac, task: String, run: String, text: String) async throws {
+        let _: Bool = try await perform(Request(op: "message", mac: mac, task: task, run: run, text: text))
+    }
+
+    func transcript(on mac: PairedMac, task: String, since: String?) async throws -> Transcript {
+        try await perform(Request(op: "transcript", mac: mac, task: task, since: since))
+    }
+}
+
+struct TerminalScreen: Decodable {
+    let text: String
+    let truncated: Bool
+    var reflow: String?
+    var completedLines: UInt64?
+}
+
+@MainActor protocol TerminalServing: AnyObject {
+    func connect(mac: PairedMac, task: String, run: String) throws
+    func next() throws -> TerminalScreen?
+    func write(_ data: String, line: Bool) -> Bool
+    func close()
+}
+
+@MainActor final class TerminalService: TerminalServing {
+    private struct Target: Encodable {
+        let mac: PairedMac
+        let task: String
+        let run: String
+    }
+
+    private var handle: OpaquePointer?
+
+    func connect(mac: PairedMac, task: String, run: String) throws {
+        close()
+        let request = try JSONEncoder().encode(Target(mac: mac, task: task, run: run))
+        handle = cascade_terminal_open(String(decoding: request, as: UTF8.self))
+        if handle == nil { throw RemoteError(message: "Couldn’t open the terminal.") }
+    }
+
+    func next() throws -> TerminalScreen? {
+        guard let handle, let reply = cascade_terminal_next(handle) else { return nil }
+        let screen: TerminalScreen = try decode(reply)
+        return screen
+    }
+
+    func write(_ data: String, line: Bool) -> Bool {
+        guard let handle, !data.utf8.contains(0) else { return false }
+        return cascade_terminal_write(handle, data, line)
+    }
+
+    func close() {
+        if let handle { cascade_terminal_close(handle) }
+        handle = nil
+    }
+
+    isolated deinit { close() }
+}

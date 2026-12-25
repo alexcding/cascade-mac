@@ -1181,7 +1181,7 @@ impl Daemon {
         }
         let b = t.ring.lock().unwrap();
         let bytes: Vec<u8> = b.chunks.iter().flat_map(|c| c.bytes.iter().copied()).collect();
-        json!({ "bytes": BASE64.encode(bytes), "seq": b.seq, "live": true, "truncated": b.truncated })
+        json!({ "bytes": BASE64.encode(bytes), "seq": b.seq, "live": true, "truncated": b.truncated, "cols": b.cols, "rows": b.rows })
       }
       // Unknown id: the PTY exited (or never existed). Say so, so the renderer doesn't keep a view
       // for it — its exit broadcast may have predated the renderer's subscription.
@@ -1253,6 +1253,15 @@ impl Daemon {
         self.create(opts, Some(cid)).map(|i| serde_json::to_value(i).unwrap())
       }
       "write" => {
+        // Agent chat pins both paste and Return to the group Cascade launched.
+        // Direct terminal input intentionally addresses the current foreground.
+        if let Some(expected) = req.get("agentPgid") {
+          let fg = self.foreground(&sid());
+          if !expected.as_i64().is_some_and(|id| id > 0) || expected != &fg["pgid"]
+            || fg["atShell"] != false || fg["subshell"] != false {
+            return Err("the launched agent is no longer in the foreground".into());
+          }
+        }
         if let Some(encoded) = req.get("bytes") {
           if req.get("data").is_some() { return Err("write must supply bytes or data, not both".into()); }
           let encoded = encoded.as_str().ok_or("bytes must be a base64 string")?;

@@ -307,6 +307,11 @@ pub(crate) async fn answer(app: &AppState, request: RpcRequest) -> Response {
     }
 }
 
+/// Relative names only, scoped to the session the host looked up for a paired device.
+pub(crate) async fn session_entries(app: &AppState, folder: &str, query: &str) -> RpcResult {
+    workspace::search_entries(&app.chat.files, folder, json!({"query": query, "limit": 40})).await
+}
+
 async fn call(app: &AppState, method: &str, params: Value) -> RpcResult {
     match method {
         "orchestration.getThreadDetailSnapshot" => thread_detail(app, params).await,

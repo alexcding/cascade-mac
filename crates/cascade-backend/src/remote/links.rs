@@ -29,8 +29,6 @@ const SILENT: Duration = if cfg!(test) { Duration::from_secs(2) } else { Duratio
 const BRIEF: Duration = if cfg!(test) { Duration::from_millis(500) } else { Duration::from_secs(10) };
 /// The most addresses kept for a peer; the one it last answered at first.
 const ADDRESSES: usize = 4;
-/// The most one event may hold before the stream is dropped as broken.
-const EVENT_LIMIT: usize = 16 * 1024 * 1024;
 
 /// Whether a peer answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -273,7 +271,7 @@ async fn remember(state: &AppState, peer: &store::Peer, address: &str) {
 /// or is silent past `SILENT`.
 /// Answers why it ended, for the log.
 async fn relay(state: &AppState, id: &str, mut body: hyper::body::Incoming) -> &'static str {
-    let mut parser = Sse::default();
+    let mut parser = client::Sse::default();
     loop {
         let frame = match tokio::time::timeout(SILENT, body.frame()).await {
             Ok(Some(Ok(frame))) => frame,
@@ -287,57 +285,9 @@ async fn relay(state: &AppState, id: &str, mut body: hyper::body::Incoming) -> &
                 state.publish(Event::Remote { peer: id.to_owned(), relayed: event });
             }
         }
-        if parser.pending.len() > EVENT_LIMIT {
+        if parser.oversized() {
             return "event too large";
         }
-    }
-}
-
-/// Server-sent events as they arrive in pieces: lines end in LF, CRLF or CR, and a blank line
-/// ends an event, whose `data:` lines are joined by newlines.
-#[derive(Default)]
-pub(super) struct Sse {
-    /// Bytes past the last whole event, with line ends made LF.
-    pending: Vec<u8>,
-    /// How far `pending` holds no event end, so each piece is searched once.
-    searched: usize,
-    /// The last byte was a CR, whose LF, if one comes next, is part of the same line end.
-    after_cr: bool,
-}
-
-impl Sse {
-    /// Takes the next piece; answers the data of each event it completes.
-    pub(super) fn push(&mut self, piece: &[u8]) -> Vec<String> {
-        for &byte in piece {
-            match byte {
-                b'\r' => {
-                    self.pending.push(b'\n');
-                    self.after_cr = true;
-                }
-                b'\n' if self.after_cr => self.after_cr = false,
-                _ => {
-                    self.pending.push(byte);
-                    self.after_cr = false;
-                }
-            }
-        }
-        let mut events = Vec::new();
-        while let Some(at) = self.pending[self.searched.saturating_sub(1)..].windows(2).position(|pair| pair == b"\n\n") {
-            let end = self.searched.saturating_sub(1) + at + 2;
-            let block: Vec<u8> = self.pending.drain(..end).collect();
-            self.searched = 0;
-            let text = String::from_utf8_lossy(&block);
-            let data: Vec<&str> = text
-                .split('\n')
-                .filter_map(|line| line.strip_prefix("data:"))
-                .map(|value| value.strip_prefix(' ').unwrap_or(value))
-                .collect();
-            if !data.is_empty() {
-                events.push(data.join("\n"));
-            }
-        }
-        self.searched = self.pending.len();
-        events
     }
 }
 

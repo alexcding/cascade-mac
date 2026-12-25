@@ -1,0 +1,32 @@
+name: Dispatch iOS build
+
+# The private runner builds trusted main only. Pull requests never receive dispatch credentials.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ios/**'
+      - 'crates/cascade-backend/src/remote/client.rs'
+      - 'crates/cascade-backend/src/remote/handshake.rs'
+      - 'crates/cascade-backend/src/remote/identity.rs'
+      - 'macos/Resources/AppIcon.icon/**'
+      - 'macos/Resources/ChatPage/**'
+      - '.github/workflows/dispatch-ios.yml'
+
+permissions: {}
+
+jobs:
+  dispatch:
+    if: github.repository == 'alexcding/cascade-mac'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Request the iOS build
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_DISPATCH_TOKEN }}
+          RELEASE_REPO: ${{ secrets.RELEASE_REPO }}
+        run: |
+          : "${GH_TOKEN:?Missing RELEASE_DISPATCH_TOKEN}" "${RELEASE_REPO:?Missing RELEASE_REPO}"
+          gh api "repos/$RELEASE_REPO/dispatches" \
+            -f event_type=build-ios -f "client_payload[repo]=$GITHUB_REPOSITORY" \
+            -f "client_payload[sha]=$GITHUB_SHA"
