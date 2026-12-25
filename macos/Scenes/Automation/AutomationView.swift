@@ -38,14 +38,17 @@ struct AutomationBackButton: View {
     }
 }
 
-/// New at the toolbar's trailing edge: a scheduled agent run or an event pipeline, blank or from
-/// one of the catalogue's templates.
+/// Create a project run, a terminal schedule or an event pipeline.
 struct AutomationNewMenu: View {
     let model: AutomationViewModel
     var body: some View {
         let templates = model.catalog?.templates ?? []
         Menu {
+            Button("Project Automation", systemImage: "checklist") { model.create(.project) }
+                .help("Run a task in a new worktree, test the changes and repair failures.")
+                .accessibilityIdentifier("automation-new-project")
             Button("Scheduled Automation", systemImage: "clock") { model.create(.schedule) }
+                .help("Start a terminal session on a schedule.")
             Button("Event Automation", systemImage: "bolt") { model.create(.event) }
             ForEach([Automation.Kind.schedule, .event], id: \.self) { kind in
                 let matching = templates.filter { $0.automation.kind == kind }
@@ -243,12 +246,18 @@ private struct AutomationTableRow: View {
 
     private var key: String { newKey ?? automation.id }
 
+    private var runType: (symbol: String, label: String) {
+        if automation.isProjectRun { return ("checklist", String(localized: "Project automation")) }
+        if automation.kind == .schedule { return ("clock", String(localized: "Scheduled terminal session")) }
+        return ("bolt", String(localized: "Runs on an event"))
+    }
+
     var body: some View {
         HStack(spacing: AutomationColumn.spacing) {
             HStack(spacing: 8) {
-                Image(systemName: automation.kind == .schedule ? "clock" : "bolt")
+                Image(systemName: runType.symbol)
                     .font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.ink3).frame(width: 14)
-                    .help(automation.kind == .schedule ? String(localized: "Scheduled") : String(localized: "Runs on an event"))
+                    .help(runType.label).accessibilityLabel(runType.label)
                 Text(automation.name.isEmpty ? String(localized: "Untitled automation") : automation.name)
                     .font(.system(size: 13, weight: .medium)).lineLimit(1).truncationMode(.tail)
                 if newKey == nil && model.hasUnsavedEdits(automation.id) {
@@ -488,16 +497,17 @@ enum AutomationStatus {
         case "planned": "arrow.right.circle"
         case "failed", "filtered": "line.3.horizontal.decrease.circle"
         case "skipped": "minus.circle"
+        case "cancelled": "stop.circle"
         case "limited": "hourglass"
-        case "launching": "clock.arrow.circlepath"
+        case "launching", "running": "clock.arrow.circlepath"
         default: "exclamationmark.triangle.fill"
         }
     }
     static func tint(_ status: String) -> Color {
         switch status {
         case "passed", "completed", "done": Theme.success
-        case "planned", "launching": Theme.accent
-        case "failed", "filtered", "skipped": Theme.ink3
+        case "planned", "launching", "running": Theme.accent
+        case "failed", "filtered", "skipped", "cancelled": Theme.ink3
         default: Theme.warn
         }
     }
@@ -512,6 +522,8 @@ enum AutomationStatus {
         case "filtered": String(localized: "Filtered out")
         case "limited": String(localized: "Rate limited")
         case "launching": String(localized: "Starting the agent")
+        case "running": String(localized: "Running")
+        case "cancelled": String(localized: "Stopped")
         default: String(localized: "Error")
         }
     }

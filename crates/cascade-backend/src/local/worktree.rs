@@ -123,11 +123,11 @@ pub async fn create_worktree(
     State(app): State<AppState>,
     Json(body): Json<Value>,
 ) -> ApiResult<Value> {
-    create_worktree_value(&app, &body).await
+    create_worktree_value(&app, &body, worktrees::Setup::Background).await
 }
 
 /// `create_worktree`'s work, for the session flow to call without a request of its own.
-pub(crate) async fn create_worktree_value(app: &AppState, body: &Value) -> ApiResult<Value> {
+pub(crate) async fn create_worktree_value(app: &AppState, body: &Value, setup: worktrees::Setup) -> ApiResult<Value> {
     let dir = body["path"]
         .as_str()
         .filter(|v| !v.is_empty())
@@ -188,7 +188,7 @@ pub(crate) async fn create_worktree_value(app: &AppState, body: &Value) -> ApiRe
         branch.into(),
     ];
     let mut failure = match git(dir, add.clone(), 90).await {
-        Ok(_) => return Ok(Json(prepared(&app, dir, &destination, branch).await)),
+        Ok(_) => return Ok(Json(prepared(&app, dir, &destination, branch, setup).await)),
         Err(error) => error.to_string(),
     };
     // The one place a fetch earns its cost: adopting a branch that exists only on origin, which
@@ -199,7 +199,7 @@ pub(crate) async fn create_worktree_value(app: &AppState, body: &Value) -> ApiRe
     if missing_ref(&failure) && !create {
         let _ = worktrees::fetch(dir, Some(branch), false, Duration::from_secs(10)).await;
         match git(dir, add, 90).await {
-            Ok(_) => return Ok(Json(prepared(&app, dir, &destination, branch).await)),
+            Ok(_) => return Ok(Json(prepared(&app, dir, &destination, branch, setup).await)),
             Err(error) => failure = error.to_string(),
         }
     }
@@ -248,16 +248,16 @@ pub(crate) async fn create_worktree_value(app: &AppState, body: &Value) -> ApiRe
     match git(dir, args, 90).await {
         Ok(_) => {
             worktrees::mark_created(dir, branch).await;
-            Ok(Json(prepared(&app, dir, &destination, branch).await))
+            Ok(Json(prepared(&app, dir, &destination, branch, setup).await))
         }
         Err(e) => Err(unprocessable(worktree_failure(branch, e.to_string()))),
     }
 }
 
 /// What a worktree `git worktree add` just made gets before the session opens it: the ignored
-/// files it needs copied in, then the setup command started. Neither fails the create; a
+/// files it needs copied in, then background setup unless the caller owns setup. A
 /// worktree that already existed gets neither, since it was prepared when it was made.
-async fn prepared(app: &AppState, dir: &str, destination: &Path, branch: &str) -> Value {
+async fn prepared(app: &AppState, dir: &str, destination: &Path, branch: &str, setup: worktrees::Setup) -> Value {
     let copied = worktrees::copy_included(app, Path::new(dir), destination).await;
     if !copied.failed.is_empty() {
         let _ = app.db.add_log(
@@ -267,7 +267,9 @@ async fn prepared(app: &AppState, dir: &str, destination: &Path, branch: &str) -
             &json!({"worktree":destination,"failed":copied.failed}),
         ).await;
     }
-    worktrees::spawn_setup(app, dir, destination, branch).await;
+    if setup == worktrees::Setup::Background {
+        worktrees::spawn_setup(app, dir, destination, branch).await;
+    }
     json!({"ok":true,"path":destination,"copied":copied.copied})
 }
 
@@ -347,7 +349,7 @@ pub(crate) async fn fork_worktree(
     .map_err(|error| worktree_failure(&branch, error.to_string()))?;
     worktrees::mark_created(dir, &branch).await;
     warnings.extend(carry_changes(source, &destination, stash, untracked).await);
-    prepared(app, dir, &destination, &branch).await;
+    prepared(app, dir, &destination, &branch, worktrees::Setup::Background).await;
     let warning = (!warnings.is_empty()).then(|| warnings.join("; "));
     Ok(Forked { number, branch, path: destination, warning })
 }

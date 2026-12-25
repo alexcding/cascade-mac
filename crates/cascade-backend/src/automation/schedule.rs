@@ -5,9 +5,11 @@
 //! fired ledger keys it `slot:<time>`). Times missed while the Mac slept or the app was closed
 //! are caught up on, not replayed: only the latest one runs. The backend makes or picks the
 //! session and asks the app to start its agent (`Event::AutomationLaunch`), since only the app
-//! types into a terminal; a run therefore needs the app open.
+//! types into a terminal. With an ACP check, the backend drives a worker in a new worktree
+//! and validates each turn itself.
 
 use std::path::Path;
+use tokio_util::sync::CancellationToken;
 use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike, Utc};
@@ -222,6 +224,14 @@ pub fn validate(schedule: &mut Schedule) -> Result<(), String> {
     if schedule.workspace == Workspace::Worktree && schedule.branch.is_empty() {
         return Err("Choose the worktree the agent works in".into());
     }
+    if let Some(check) = &schedule.acp_check {
+        if check.trim().is_empty() {
+            return Err("Enter a test command for this project automation".into());
+        }
+        if schedule.workspace != Workspace::New || schedule.session != SessionMode::Fresh {
+            return Err("Project automations require a new worktree and a fresh session".into());
+        }
+    }
     schedule.grace_minutes = schedule.grace_minutes.clamp(0, MAX_GRACE_MINUTES);
     schedule.precheck_timeout = schedule.precheck_timeout.clamp(1, 600);
     let times = times(schedule)?;
@@ -286,7 +296,7 @@ pub async fn tick(app: &AppState) {
             continue;
         }
         let app = app.clone();
-        tokio::spawn(async move {
+        cli::spawn_inherited(async move {
             run_and_record(&app, &automation, &key, "schedule").await;
         });
     }
@@ -295,6 +305,9 @@ pub async fn tick(app: &AppState) {
 /// Run a scheduled automation now, record the run, and tell Activity. `origin` is `schedule` for
 /// a tick and `manual` for Run Now.
 pub async fn run_and_record(app: &AppState, automation: &Automation, key: &str, origin: &str) -> Trace {
+    if automation.is_project_run() {
+        return super::acp::start(app, automation, key, origin).await;
+    }
     let (trace, launch) = run(app, automation, key, origin).await;
     let trace = runner::finish(app, automation, trace).await;
     // Only now that the run is recorded is the app asked to start the agent: its answer settles that
@@ -329,7 +342,7 @@ pub async fn settle(app: &AppState, automation: &Automation, key: &str, ok: bool
     true
 }
 
-fn step(id: &str, label: &str, status: &str, detail: impl Into<String>, commands: Vec<String>) -> StepResult {
+pub(super) fn step(id: &str, label: &str, status: &str, detail: impl Into<String>, commands: Vec<String>) -> StepResult {
     StepResult {
         step_id: id.into(),
         node: format!("schedule.{id}"),
@@ -342,13 +355,17 @@ fn step(id: &str, label: &str, status: &str, detail: impl Into<String>, commands
 
 /// The run as far as the backend takes it, and the launch to send the app once it is recorded.
 async fn run(app: &AppState, automation: &Automation, key: &str, origin: &str) -> (Trace, Option<crate::Event>) {
-    let started_at = crate::domain::now();
-    let schedule = &automation.schedule;
-    let mut steps = Vec::new();
+    let mut trace = initial_trace(app, automation, key, origin).await;
     let mut launch = None;
-    let status = run_steps(app, automation, key, &mut steps, &mut launch).await;
-    let project = app.db.project(&schedule.project).await.ok().flatten();
-    let trace = Trace {
+    let status = run_steps(app, automation, &mut trace, &mut launch, &CancellationToken::new()).await;
+    trace.status = status.into();
+    trace.finished_at = crate::domain::now();
+    (trace, launch)
+}
+
+pub(super) async fn initial_trace(app: &AppState, automation: &Automation, key: &str, origin: &str) -> Trace {
+    let project = app.db.project(&automation.schedule.project).await.ok().flatten();
+    Trace {
         automation_id: automation.id.clone(),
         automation_name: automation.name.clone(),
         event_kind: origin.into(),
@@ -360,28 +377,38 @@ async fn run(app: &AppState, automation: &Automation, key: &str, origin: &str) -
             Some(slot) => format!("scheduled for {slot}"),
             None => "run by hand".into(),
         },
-        status: status.into(),
-        steps,
-        started_at,
+        status: "running".into(),
+        steps: vec![],
+        started_at: crate::domain::now(),
         finished_at: crate::domain::now(),
-    };
-    (trace, launch)
+    }
 }
 
 /// The run's steps — precheck, session, launch — and how it ended so far: `launching` until the app
 /// says it started the agent (`settle`), `filtered` when the precheck said no, or `error`.
-async fn run_steps(
+pub(super) async fn run_steps(
     app: &AppState,
     automation: &Automation,
-    key: &str,
-    steps: &mut Vec<StepResult>,
+    trace: &mut Trace,
     launch: &mut Option<crate::Event>,
+    stop: &CancellationToken,
 ) -> &'static str {
+    let steps = &mut trace.steps;
+    let key = &trace.event_key;
     let schedule = &automation.schedule;
+    if stop.is_cancelled() { return cancelled(steps); }
     let Some(project) = app.db.project(&schedule.project).await.ok().flatten() else {
         steps.push(step("session", "Session", "error", "The project this automation runs in is gone.", vec![]));
         return "error";
     };
+    // Close the gap between reading the schedule and registering its stop
+    // token. From here, saves, removal and pause signal that token directly.
+    if automation.is_project_run() && (super::paused(app).await
+        || store::get(&app.db, &automation.id).await.ok().flatten().as_ref() != Some(automation))
+    {
+        steps.push(step("acp", "Project run", "error", "Automation paused, changed or removed.", vec![]));
+        return "error";
+    }
     let mut prompt = schedule.prompt.clone();
     let script = schedule.precheck.trim();
     if !script.is_empty() {
@@ -393,7 +420,12 @@ async fn run_steps(
         }
         let cwd = Some(cwd);
         let timeout = StdDuration::from_secs(schedule.precheck_timeout.max(1));
-        match cli::run_in("/bin/zsh", ["-lc", script], timeout, cwd).await {
+        let result = tokio::select! {
+            biased;
+            _ = stop.cancelled() => return cancelled(steps),
+            result = cli::run_in("/bin/zsh", ["-lc", script], timeout, cwd) => result,
+        };
+        match result {
             Ok(output) => {
                 let output: String = output.chars().take(PRECHECK_OUTPUT).collect();
                 let detail = if output.is_empty() { "exited 0".to_owned() } else { output.chars().take(500).collect() };
@@ -417,13 +449,23 @@ async fn run_steps(
             },
         }
     }
-    let (session, fresh) = match session_for(app, automation).await {
+    if stop.is_cancelled() { return cancelled(steps); }
+    // Let worktree creation finish atomically. A stop during setup keeps the
+    // resulting task and prevents the first prompt from being sent.
+    let (session, fresh) = match session_for(app, automation, &project).await {
         Ok(found) => found,
         Err(error) => {
             steps.push(step("session", "Session", "error", error, vec![]));
             return "error";
         }
     };
+    if let Some(check) = &schedule.acp_check {
+        return tokio::select! {
+            biased;
+            _ = stop.cancelled() => cancelled(&mut trace.steps),
+            status = super::acp::execute(app, automation, &session, &project, prompt, check, trace) => status,
+        };
+    }
     let _ = store::set_last_session(&app.db, &automation.id, &session.id).await;
     let prune = if schedule.workspace == Workspace::New {
         let _ = store::add_run_session(&app.db, &automation.id, &session.id).await;
@@ -460,8 +502,13 @@ async fn run_steps(
     "launching"
 }
 
+fn cancelled(steps: &mut Vec<StepResult>) -> &'static str {
+    steps.push(step("cancelled", "Project run", "cancelled", "Run stopped. Any worktree changes are preserved.", vec![]));
+    "cancelled"
+}
+
 /// The session a run's agent works in, and whether it starts a new conversation there.
-async fn session_for(app: &AppState, automation: &Automation) -> Result<(Session, bool), String> {
+async fn session_for(app: &AppState, automation: &Automation, project: &crate::Project) -> Result<(Session, bool), String> {
     let schedule = &automation.schedule;
     if schedule.session == SessionMode::Reuse {
         if let Some(id) = store::last_session(&app.db, &automation.id).await.ok().flatten() {
@@ -471,8 +518,14 @@ async fn session_for(app: &AppState, automation: &Automation) -> Result<(Session
         }
     }
     let create = |branch: String, create_branch: bool| {
-        let body = NewSession::on_branch(&schedule.project, &branch, create_branch, &automation.name, &schedule.cli);
-        async move { sessions::create(app, body).await.map_err(|error| error.to_string()) }
+        // ACP owns its child. Opening the task must not start a second, terminal-based agent.
+        let (cli, prechecked) = if automation.is_project_run() {
+            ("", Some(project))
+        } else {
+            (schedule.cli.as_str(), None)
+        };
+        let body = NewSession::on_branch(&schedule.project, &branch, create_branch, &automation.name, cli);
+        async move { sessions::create(app, body, prechecked).await.map_err(|error| error.to_string()) }
     };
     match schedule.workspace {
         Workspace::Worktree => {

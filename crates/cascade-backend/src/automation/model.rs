@@ -36,6 +36,14 @@ pub struct Automation {
     pub updated_at: String,
 }
 
+impl Automation {
+    /// Project automations share the scheduler but always validate in an isolated worker.
+    /// Older terminal schedules have no test command.
+    pub fn is_project_run(&self) -> bool {
+        self.kind == Kind::Schedule && self.schedule.acp_check.is_some()
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
@@ -146,6 +154,9 @@ pub struct Schedule {
     /// prints is given to the agent under the prompt.
     pub precheck: String,
     pub precheck_timeout: u64,
+    /// Set only for a headless ACP run. The person supplies the check, never the worker.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub acp_check: Option<String>,
 }
 
 impl Default for Schedule {
@@ -165,6 +176,7 @@ impl Default for Schedule {
             grace_minutes: 12 * 60,
             precheck: String::new(),
             precheck_timeout: 60,
+            acp_check: None,
         }
     }
 }

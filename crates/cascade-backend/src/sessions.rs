@@ -11,7 +11,7 @@ use serde_json::json;
 use url::Url;
 use uuid::Uuid;
 
-use crate::{error::ApiError, local, session_names, AppState, Session};
+use crate::{error::ApiError, local, session_names, worktrees::Setup, AppState, Session};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -75,15 +75,25 @@ pub async fn create_session(
     State(app): State<AppState>,
     Json(body): Json<NewSession>,
 ) -> Result<Json<Session>, ApiError> {
-    create(&app, body).await.map(Json)
+    create(&app, body, None).await.map(Json)
 }
 
 /// Make or reuse the branch's worktree and record the session on it; the record as listed.
-pub async fn create(app: &AppState, body: NewSession) -> Result<Session, ApiError> {
+pub(crate) async fn create(app: &AppState, body: NewSession, prechecked: Option<&crate::Project>) -> Result<Session, ApiError> {
     let project = app
         .db
         .project(&body.project_id).await?
         .ok_or_else(|| ApiError::not_found("Project not found"))?;
+    // Use this same read for the comparison and the worktree path. A
+    // separate lookup after checking would let the workspace change again.
+    let setup = if let Some(expected) = prechecked {
+        if !crate::worktrees::same_setup(expected, &project) {
+            return Err(ApiError::conflict("Project workspace or worktree settings changed during precheck."));
+        }
+        Setup::Deferred
+    } else {
+        Setup::Background
+    };
     let workspace = project.workspace.clone();
     let branch = body.branch.trim().to_owned();
     if branch.is_empty() || workspace.is_empty() {
@@ -103,6 +113,9 @@ pub async fn create(app: &AppState, body: NewSession) -> Result<Session, ApiErro
 
     let trees = local::list_worktrees(&workspace).await;
     let found = trees.iter().find(|tree| tree.branch == branch);
+    if setup == Setup::Deferred && found.is_some() {
+        return Err(ApiError::conflict("A fresh worktree is required for this run."));
+    }
     let reused = body.reuse_worktree.as_deref().filter(|v| !v.is_empty());
     // An empty base picks the repository's session base, for the checkout parked and the branch
     // forked alike; it is asked for only when one of those happens.
@@ -131,7 +144,7 @@ pub async fn create(app: &AppState, body: NewSession) -> Result<Session, ApiErro
             // checkout belongs on the base, so it is parked there first to make the room.
             Some(_) => {
                 let parked = free_main_checkout(&workspace, &branch, &base).await?;
-                make_worktree(app, &workspace, &branch, body.create_branch, &base)
+                make_worktree(app, &workspace, &branch, body.create_branch, &base, setup)
                     .await
                     .map_err(|error| {
                         // The checkout has moved and nothing undoes that, so the failure says so.
@@ -140,7 +153,7 @@ pub async fn create(app: &AppState, body: NewSession) -> Result<Session, ApiErro
                         ))
                     })?
             }
-            None => make_worktree(app, &workspace, &branch, body.create_branch, &base)
+            None => make_worktree(app, &workspace, &branch, body.create_branch, &base, setup)
                 .await
                 .map_err(|error| ApiError::status(StatusCode::UNPROCESSABLE_ENTITY, error))?,
         },
@@ -200,10 +213,12 @@ async fn make_worktree(
     branch: &str,
     create: bool,
     base: &str,
+    setup: Setup,
 ) -> Result<String, String> {
     let reply = local::create_worktree_value(
         app,
         &json!({"path":workspace,"branch":branch,"create":create,"base":base}),
+        setup,
     )
     .await
     .map_err(|error| error.to_string())?

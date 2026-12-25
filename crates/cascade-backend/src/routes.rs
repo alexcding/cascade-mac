@@ -40,6 +40,9 @@ pub async fn set_config(
         .as_object()
         .ok_or_else(|| ApiError::bad_request("JSON object required"))?;
     state.db.set_config(object).await?;
+    if object.get(crate::automation::PAUSED).is_some_and(|v| v == true || v == "true") {
+        state.worker_stops.cancel_matching(None);
+    }
     for key in object.keys() {
         if let Some(id) = key.strip_prefix("board_query_") {
             state.poller.invalidate(id).await;

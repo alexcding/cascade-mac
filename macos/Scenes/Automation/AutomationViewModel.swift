@@ -66,6 +66,7 @@ import Observation
     @ObservationIgnored private var refreshAgain = false
     @ObservationIgnored private var sampleGeneration = UUID()
     @ObservationIgnored private var runGeneration = UUID()
+    @ObservationIgnored private var runsGeneration = UUID()
     @ObservationIgnored private var visible = false
     @ObservationIgnored var onAction: (Action) -> Void = { _ in }
 
@@ -73,7 +74,10 @@ import Observation
 
     var dirty: Bool { draft != nil && draft != baseline }
     var isNew: Bool { draft?.id.isEmpty == true }
-    var canSave: Bool { service != nil && draft != nil && (dirty || isNew) && !saving }
+    var canSave: Bool {
+        guard service != nil, let draft, dirty || isNew, !saving else { return false }
+        return !draft.schedule.needsTestCommand
+    }
     var selectedID: String? { draft?.id.isEmpty == false ? draft?.id : nil }
     /// The new, unsaved pipelines as the list shows them, the open one as it is being typed.
     var newDrafts: [(key: String, draft: Automation)] {
@@ -196,7 +200,10 @@ import Observation
                 if let catalog { self.catalog = catalog }
                 self.automations = items; self.settings = current; self.loading = false; self.error = nil
                 self.reconcileDraft()
-                if self.panel == .runs { self.loadRuns() }
+                // Keep following a run while edits to the schedule are settling.
+                if self.panel == .runs || self.baseline?.isProjectRun == true || self.activeWorker != nil {
+                    self.loadRuns()
+                }
             } catch {
                 guard let self, !self.retired, self.generation == token else { return }
                 self.loading = false; self.error = error.localizedDescription
@@ -208,20 +215,7 @@ import Observation
     func receive(scope: String?) {
         guard !retired, visible else { return }
         refresh()
-        if scope == "runs", trace?.status == "launching" { followTrace() }
-    }
-
-    /// A Run Now still launching, followed to how it settled: the app's answer, or the backend
-    /// giving up on one, changes the run's record, and the bar beside Run Now shows the record.
-    private func followTrace() {
-        guard let service, let id = selectedID, let key = trace?.eventKey else { return }
-        let token = runGeneration
-        Task { [weak self] in
-            let items = (try? await service.runs(id: id)) ?? []
-            guard let self, !self.retired, self.runGeneration == token, self.trace?.eventKey == key,
-                  let settled = items.first(where: { $0.eventKey == key }) else { return }
-            self.trace = settled
-        }
+        if scope == "runs", trace?.status == "launching", panel != .runs { loadRuns() }
     }
 
     private func reconcileDraft() {
@@ -264,18 +258,22 @@ import Observation
         guard let item = automations.first(where: { $0.id == key }) else { return }
         setAside()
         open(unsaved.removeValue(forKey: key) ?? item, baseline: item, key: key)
-        if panel == .runs { loadRuns() }
+        if panel == .runs || item.isProjectRun { loadRuns() }
     }
 
-    /// A new automation of one kind: an event pipeline on PR opened, or a scheduled agent run on
-    /// weekdays in the first project.
-    func create(_ kind: Automation.Kind) {
+    /// Project runs and terminal launches share scheduling and history.
+    enum NewAutomation { case project, schedule, event }
+
+    func create(_ kind: NewAutomation) {
         guard !retired else { return }
         switch kind {
-        case .event: create(from: nil)
-        case .schedule:
-            var automation = Automation(name: String(localized: "New scheduled automation"))
+        case .event:
+            create(from: nil)
+        case .project, .schedule:
+            let name = kind == .project ? String(localized: "New project automation") : String(localized: "New scheduled automation")
+            var automation = Automation(name: name)
             automation.kind = .schedule
+            if kind == .project { automation.schedule = .projectRun }
             start(automation)
         }
     }
@@ -590,8 +588,29 @@ import Observation
         }
     }
 
-    /// Start the saved scheduled automation's run now, outside its schedule.
+    /// Run Now returns before the worker finishes. History also covers a reopened editor.
+    var activeWorker: AutomationTrace? {
+        guard let id = selectedID else { return nil }
+        if let trace, trace.automationId == id, trace.status == "running" { return trace }
+        return runs.first { $0.automationId == id && $0.status == "running" }
+    }
+
+    func stopRun() async {
+        guard !retired, let service, !dryRunning, let worker = activeWorker else { return }
+        let token = UUID()
+        runGeneration = token; dryRunning = true; dryRunError = nil; trace = worker
+        defer { if runGeneration == token { dryRunning = false } }
+        do {
+            try await service.stopRun(id: worker.automationId, key: worker.eventKey)
+            if !retired, runGeneration == token { loadRuns() }
+        } catch {
+            if !retired, runGeneration == token { dryRunError = error.localizedDescription }
+        }
+    }
+
+    /// Start the saved automation now, outside its schedule.
     func runScheduled() async {
+        guard activeWorker == nil, !dryRunning else { return }
         guard !retired, let service, let draft, draft.kind == .schedule, !draft.id.isEmpty, !dirty else { return }
         let token = UUID()
         runGeneration = token; dryRunning = true; dryRunError = nil; trace = nil
@@ -602,8 +621,6 @@ import Observation
             let result = try await service.runScheduled(id: draft.id, timeout: timeout)
             if !retired, runGeneration == token {
                 trace = result; loadRuns()
-                // The run may have settled before this answer came back, its event already heard.
-                if result.status == "launching" { followTrace() }
             }
         } catch {
             if !retired, runGeneration == token { dryRunError = error.localizedDescription }
@@ -617,11 +634,20 @@ import Observation
     func loadRuns() {
         guard !retired, let service, let id = selectedID else { runs = []; return }
         let token = generation
+        let request = UUID()
+        runsGeneration = request
         runsLoading = runs.isEmpty
         Task { [weak self] in
-            let items = (try? await service.runs(id: id)) ?? []
-            guard let self, !self.retired, self.generation == token, self.selectedID == id else { return }
-            self.runs = items; self.runsLoading = false
+            let items = try? await service.runs(id: id)
+            guard let self, !self.retired, self.generation == token, self.selectedID == id,
+                  self.runsGeneration == request else { return }
+            self.runsLoading = false
+            guard let items else { return }
+            self.runs = items
+            if let trace = self.trace, trace.status == "launching" || trace.status == "running",
+               let updated = items.first(where: { $0.eventKey == trace.eventKey }) {
+                self.trace = updated
+            }
         }
     }
 

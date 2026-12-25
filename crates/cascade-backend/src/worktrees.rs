@@ -354,6 +354,22 @@ fn copy_one(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// A precheck and the setup it authorizes belong to the same checkout.
+pub(crate) fn same_setup(before: &Project, current: &Project) -> bool {
+    before.id == current.id
+        && before.workspace == current.workspace
+        && before.worktree_setup == current.worktree_setup
+        && before.worktree_include == current.worktree_include
+}
+
+/// Interactive sessions start setup immediately. An unattended caller can
+/// own setup instead, so it can await or cancel the command after saving the task.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Setup {
+    Background,
+    Deferred,
+}
+
 /// Runs the project's setup script in the new worktree, in the background. It never blocks or
 /// fails New Session: the outcome goes to Activity. The script is per project only, since one
 /// command rarely suits every repo.
@@ -365,34 +381,41 @@ pub(crate) async fn spawn_setup(app: &AppState, source: &str, worktree: &Path, b
     let source = source.to_owned();
     let worktree = worktree.to_string_lossy().into_owned();
     let branch = branch.to_owned();
-    tokio::spawn(async move {
-        let shell = std::env::var("SHELL")
-            .ok()
-            .filter(|v| v.starts_with('/'))
-            .unwrap_or_else(|| "/bin/zsh".into());
-        let result = cli::run_in_env(
-            &shell,
-            ["-lc", command.as_str()],
-            SETUP_TIMEOUT,
-            Some(Path::new(&worktree)),
-            &[
-                ("CASCADE_ROOT_PATH", source.as_str()),
-                ("CASCADE_WORKTREE_PATH", worktree.as_str()),
-                ("CASCADE_BRANCH", branch.as_str()),
-            ],
-        )
-        .await;
-        let (level, kind, detail) = match &result {
-            Ok(_) => ("info", "worktree_setup_finished", String::new()),
-            Err(error) => ("error", "worktree_setup_failed", tail(&error.to_string())),
-        };
-        let _ = app.db.add_log(
-            "worktree",
-            level,
-            kind,
-            &json!({"worktree":worktree,"command":command,"error":detail}),
-        ).await;
+    cli::spawn_inherited(async move {
+        let _ = run_setup(&app, &source, &worktree, &branch, &command).await;
     });
+}
+
+pub(crate) async fn run_setup(
+    app: &AppState, source: &str, worktree: &str, branch: &str, command: &str,
+) -> anyhow::Result<()> {
+    let shell = std::env::var("SHELL")
+        .ok()
+        .filter(|v| v.starts_with('/'))
+        .unwrap_or_else(|| "/bin/zsh".into());
+    let result = cli::run_in_env(
+        &shell,
+        ["-lc", command],
+        SETUP_TIMEOUT,
+        Some(Path::new(worktree)),
+        &[
+            ("CASCADE_ROOT_PATH", source),
+            ("CASCADE_WORKTREE_PATH", worktree),
+            ("CASCADE_BRANCH", branch),
+        ],
+    )
+    .await;
+    let (level, kind, detail) = match &result {
+        Ok(_) => ("info", "worktree_setup_finished", String::new()),
+        Err(error) => ("error", "worktree_setup_failed", tail(&error.to_string())),
+    };
+    let _ = app.db.add_log(
+        "worktree",
+        level,
+        kind,
+        &json!({"worktree":worktree,"command":command,"error":detail}),
+    ).await;
+    result.map(|_| ())
 }
 
 fn tail(text: &str) -> String {

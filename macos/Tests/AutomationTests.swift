@@ -9,6 +9,8 @@ private actor AutomationFixture: AutomationService {
     var deleteCalls: [String] = []
     var dryRunCalls: [Automation] = []
     var runCalls: [String] = []
+    var stopCalls: [String] = []
+    var worker: AutomationTrace?
     private var nextID = 1
 
     init(automations: [Automation], catalog: AutomationCatalog) {
@@ -45,9 +47,21 @@ private actor AutomationFixture: AutomationService {
     }
     func runScheduled(id: String, timeout: TimeInterval) async throws -> AutomationTrace {
         runCalls.append(id)
-        return AutomationTrace(automationId: id, automationName: "", eventKind: "manual", eventKey: "manual:1",
+        if automations.first(where: { $0.id == id })?.isProjectRun == true {
+            let run = manualRun(id, "running")
+            worker = run
+            return run
+        }
+        return manualRun(id, "completed")
+    }
+    func stopRun(id: String, key: String) async throws {
+        stopCalls.append(id + "/" + key)
+        if worker?.automationId == id, worker?.eventKey == key { worker = manualRun(id, "cancelled") }
+    }
+    private func manualRun(_ id: String, _ status: String) -> AutomationTrace {
+        AutomationTrace(automationId: id, automationName: "", eventKind: "manual", eventKey: "manual:1",
                                subject: "", mode: "live", triggerMatched: true, triggerDetail: "run by hand",
-                               status: "completed", steps: [], startedAt: "t0", finishedAt: "t1")
+                               status: status, steps: [], startedAt: "t0", finishedAt: "t1")
     }
     func run(id: String, sample: AutomationSample, event: String?) async throws -> AutomationTrace {
         runCalls.append(id)
@@ -55,7 +69,7 @@ private actor AutomationFixture: AutomationService {
                                subject: sample.label, mode: "live", triggerMatched: true, triggerDetail: "matched",
                                status: "completed", steps: [], startedAt: "t0", finishedAt: "t1")
     }
-    func runs(id: String?) async throws -> [AutomationTrace] { [] }
+    func runs(id: String?) async throws -> [AutomationTrace] { [worker].compactMap { $0 } }
     func settings() async throws -> AutomationSettings { settingsValue }
     var fixedForwarders: [String] = []
     func fixForwarder(repo: String) async throws { fixedForwarders.append(repo) }
@@ -73,11 +87,11 @@ private func fixtureCatalog() -> AutomationCatalog {
     let openedTrigger = AutomationCatalog.Node(kind: "trigger", type: "pr.opened", group: "PR", label: "PR opened",
                                                summary: "Fires when a PR opens", subject: "pr", params: [])
     let authorParam = AutomationCatalog.Param(key: "users", label: "Authors", kind: "list", options: nil,
-                                              placeholder: nil, help: nil, `default`: .list(["octocat"]))
+                                              placeholder: nil, help: nil, default: .list(["octocat"]))
     let authorFilter = AutomationCatalog.Node(kind: "filter", type: "pr.author", group: "PR", label: "Author is",
                                               summary: "Matches the PR author", subject: "pr", params: [authorParam])
     let bodyParam = AutomationCatalog.Param(key: "body", label: "Comment", kind: "template", options: nil,
-                                            placeholder: nil, help: nil, `default`: .text("LGTM"))
+                                            placeholder: nil, help: nil, default: .text("LGTM"))
     let approveAction = AutomationCatalog.Node(kind: "action", type: "github.approve", group: "GitHub",
                                                label: "Approve PR", summary: "Approves the pull request", subject: "pr",
                                                params: [bodyParam])
@@ -367,6 +381,67 @@ private func fixtureAutomation(id: String, name: String) -> Automation {
     await model.stop()
 }
 
+@MainActor @Test func automationCanStopManualWorkerAfterReopeningDisabledSchedule() async throws {
+    let service = AutomationFixture(automations: [], catalog: fixtureCatalog())
+    let model = await connectedAutomation(service)
+    model.updateProjects([Project(id: "p1", name: "Apollo", repo: "o/apollo", color: nil, workspace: "/tmp/apollo")])
+    model.create(.project)
+    model.draft?.schedule.prompt = "Audit"
+    model.draft?.schedule.testCommand = "cargo test"
+    await model.save()
+    let id = try #require(model.selectedID)
+    await model.runScheduled()
+    #expect(model.activeWorker?.eventKey == "manual:1")
+    await model.runScheduled()
+    #expect(await service.runCalls == [id])
+    model.close()
+    model.select(id)
+    while model.runsLoading { await Task.yield() }
+    #expect(model.activeWorker?.eventKey == "manual:1")
+    await model.stopRun()
+    let deadline = ContinuousClock.now + .seconds(2)
+    while model.activeWorker != nil && ContinuousClock.now < deadline { await Task.yield() }
+    #expect(model.activeWorker == nil)
+    #expect(model.trace?.status == "cancelled")
+    #expect(await service.stopCalls == [id + "/manual:1"])
+    #expect(model.draft?.mode == .off)
+    #expect(await service.saveCalls.count == 1)
+    await model.stop()
+}
+
+@MainActor @Test func automationFollowsProjectRunUntilSettledAfterEditingCommand() async throws {
+    for reopen in [false, true] {
+        let service = AutomationFixture(automations: [], catalog: fixtureCatalog())
+        let model = await connectedAutomation(service)
+        model.updateProjects([Project(id: "p1", name: "Apollo", repo: "o/apollo", color: nil, workspace: "/tmp/apollo")])
+        model.create(.project)
+        model.draft?.schedule.prompt = "Audit"
+        model.draft?.schedule.testCommand = "cargo test"
+        await model.save()
+        let id = try #require(model.selectedID)
+        await model.runScheduled()
+        if reopen {
+            model.close()
+            model.select(id)
+        }
+        while model.runsLoading { await Task.yield() }
+        let worker = try #require(model.activeWorker)
+        model.draft?.schedule.testCommand = "swift test"
+        await model.save()
+        #expect(model.baseline?.schedule.testCommand == "swift test")
+        // Simulate the backend settling after the save response.
+        try await service.stopRun(id: id, key: worker.eventKey)
+        model.receive(scope: "runs")
+        let deadline = ContinuousClock.now + .seconds(5)
+        while model.activeWorker != nil && ContinuousClock.now < deadline { await Task.yield() }
+        #expect(model.activeWorker == nil)
+        #expect(model.runs.first?.status == "cancelled")
+        await model.runScheduled()
+        #expect(model.trace?.status == "running")
+        await model.stop()
+    }
+}
+
 @MainActor @Test func automationScheduledCreateFillsProjectAndAgentAndRunsNow() async throws {
     let service = AutomationFixture(automations: [fixtureAutomation(id: "a1", name: "Event")], catalog: fixtureCatalog())
     let model = await connectedAutomation(service)
@@ -471,5 +546,49 @@ private func fixtureAutomation(id: String, name: String) -> Automation {
     #expect(model.templateSections.first?.templates.map(\.id) == ["tpl-1"], "the summary is searched too")
     model.query = "nothing like it"
     #expect(model.templateSections.isEmpty)
+    await model.stop()
+}
+
+@MainActor @Test func automationProjectRunsRequireTestsAndKeepTheirOwnWorktrees() async throws {
+    let service = AutomationFixture(automations: [], catalog: fixtureCatalog())
+    let model = await connectedAutomation(service)
+    model.updateProjects([Project(id: "p1", name: "Apollo", repo: "o/apollo", color: nil, workspace: "/tmp/apollo")])
+    model.create(.project)
+    model.draft?.schedule.prompt = "Check the retry logic"
+    let draft = try #require(model.draft)
+    #expect(draft.isProjectRun && draft.mode == .off)
+    #expect(draft.schedule.workspace == .new && draft.schedule.session == .fresh)
+    #expect(draft.schedule.project == "p1" && draft.schedule.cli == SessionAgent.primary.rawValue)
+    #expect(!model.canSave)
+    model.draft?.schedule.testCommand = "   "
+    await model.save()
+    #expect(await service.saveCalls.isEmpty)
+    model.draft?.schedule.testCommand = "swift test"
+    #expect(model.canSave)
+    await model.save()
+    let saved = try #require(model.baseline)
+    let data = try JSONEncoder().encode(saved)
+    let restored = try JSONDecoder().decode(Automation.self, from: data)
+    #expect(restored == saved)
+    #expect(restored.isProjectRun && restored.schedule.testCommand == "swift test")
+    model.draft?.schedule.testCommand = ""
+    #expect(!model.canSave && model.draft?.isProjectRun == true)
+    await model.stop()
+}
+
+@MainActor @Test func automationEditingAnExistingTerminalSchedulePreservesWorktreeAndSession() async throws {
+    let data = Data(#"{"id":"old","kind":"schedule","schedule":{"workspace":"worktree","branch":"feature","session":"reuse"}}"#.utf8)
+    let saved = try JSONDecoder().decode(Automation.self, from: data)
+    let service = AutomationFixture(automations: [saved], catalog: fixtureCatalog())
+    let model = await connectedAutomation(service)
+    model.select(saved.id)
+    model.draft?.name = "Review existing changes"
+    await model.save()
+    let edited = try #require(model.baseline)
+    #expect(!edited.isProjectRun && edited.schedule == saved.schedule)
+    #expect(edited.schedule.workspace == .worktree && edited.schedule.session == .reuse)
+    let encoded = try JSONEncoder().encode(edited.schedule)
+    let wire = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    #expect(wire["acpCheck"] == nil)
     await model.stop()
 }

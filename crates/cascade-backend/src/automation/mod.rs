@@ -5,6 +5,7 @@
 //! Nothing here adds a `gh` call to a request handler except dry runs, which plan against a
 //! sample on demand.
 
+mod acp;
 pub mod actions;
 pub mod catalog;
 pub mod context;
@@ -23,6 +24,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde_json::Value;
 
 use model::{Automation, Event, Kind, Mode, RunMode};
+pub(crate) use acp::WorkerStops;
 pub use runner::Limits;
 pub use triggers::{observe_prs, poll_jira};
 
@@ -35,6 +37,7 @@ pub const FORWARD_WEBHOOKS: &str = "automation_forward_webhooks";
 /// Once at startup, before the first sync.
 pub async fn start(app: &AppState) {
     // A scheduled run's launch waits in memory for the app; one the last session never settled won't be.
+    acp::recover(&app.db).await;
     let _ = store::settle_stale_launches(&app.db).await;
 }
 

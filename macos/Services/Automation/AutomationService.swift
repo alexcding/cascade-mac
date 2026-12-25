@@ -51,6 +51,24 @@ struct Automation: Codable, Equatable, Identifiable, Sendable {
         var graceMinutes = 12 * 60
         var precheck = ""
         var precheckTimeout = 60
+        // Keep the existing wire key. A missing command identifies a terminal
+        // schedule, while an empty command is an unfinished project draft.
+        private var acpCheck: String?
+
+        static var projectRun: Self {
+            var schedule = Self()
+            schedule.acpCheck = ""
+            return schedule
+        }
+
+        var runsTests: Bool { acpCheck != nil }
+        var needsTestCommand: Bool {
+            runsTests && testCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        var testCommand: String {
+            get { acpCheck ?? "" }
+            set { if runsTests { acpCheck = newValue } }
+        }
 
         init() {}
         init(from decoder: any Decoder) throws {
@@ -69,6 +87,7 @@ struct Automation: Codable, Equatable, Identifiable, Sendable {
             cron = try values.decodeIfPresent(String.self, forKey: .cron) ?? blank.cron
             graceMinutes = try values.decodeIfPresent(Int.self, forKey: .graceMinutes) ?? blank.graceMinutes
             precheck = try values.decodeIfPresent(String.self, forKey: .precheck) ?? blank.precheck
+            acpCheck = try values.decodeIfPresent(String.self, forKey: .acpCheck)
             precheckTimeout = try values.decodeIfPresent(Int.self, forKey: .precheckTimeout) ?? blank.precheckTimeout
         }
     }
@@ -83,6 +102,7 @@ struct Automation: Codable, Equatable, Identifiable, Sendable {
     var mode: Mode = .off
     var kind: Kind = .event
     var schedule = Schedule()
+    var isProjectRun: Bool { kind == .schedule && schedule.runsTests }
     var armedAt: String? = nil
     var trigger = Trigger()
     var steps: [AutomationStep] = []
@@ -293,7 +313,7 @@ struct AutomationTrace: Decodable, Equatable, Identifiable, Sendable {
     let mode: String
     let triggerMatched: Bool
     let triggerDetail: String
-    /// `completed`, `filtered`, `error` or `limited`.
+    /// Includes `running` and `cancelled` for project runs.
     let status: String
     let steps: [Step]
     let startedAt: String
@@ -362,6 +382,7 @@ protocol AutomationService: Sendable {
     /// Start a saved scheduled automation's run now, outside its schedule. The run answers once its
     /// precheck has finished and its session is made, so it is waited on for that long.
     func runScheduled(id: String, timeout: TimeInterval) async throws -> AutomationTrace
+    func stopRun(id: String, key: String) async throws
     func runs(id: String?) async throws -> [AutomationTrace]
     func settings() async throws -> AutomationSettings
     func updateSettings(paused: Bool?, forwardWebhooks: Bool?) async throws -> AutomationSettings
@@ -410,6 +431,10 @@ struct APIAutomationService: AutomationService {
     func runScheduled(id: String, timeout: TimeInterval) async throws -> AutomationTrace {
         struct Body: Encodable, Sendable {}
         return try await api.request(Routes.automationRun(id), method: "POST", body: Body(), timeout: timeout)
+    }
+    func stopRun(id: String, key: String) async throws {
+        struct Body: Encodable, Sendable { let key: String }
+        let _: Ok = try await api.request(Routes.automationStop(id), method: "POST", body: Body(key: key))
     }
     func runs(id: String?) async throws -> [AutomationTrace] {
         try await api.get(APIClient.query(Routes.AUTOMATIONS_RUNS, id.map { ["automation": $0] } ?? [:]))

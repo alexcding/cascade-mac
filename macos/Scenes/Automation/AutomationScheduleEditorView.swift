@@ -72,7 +72,9 @@ struct AutomationScheduleEditorView: View {
                 }
                 .frame(maxHeight: .infinity)
                 .accessibilityIdentifier("automation-prompt")
-            Text("The agent starts with this, as if typed at its prompt: skills, file paths and slash commands work.")
+            Text(model.draft?.isProjectRun == true
+                 ? String(localized: "Describe the change and how to verify it. Follow progress in Runs.")
+                 : String(localized: "The agent receives this prompt in the terminal. You can include skills, file paths and slash commands."))
                 .font(.system(size: 11.5)).foregroundStyle(Theme.ink3)
         }
     }
@@ -87,10 +89,17 @@ struct AutomationScheduleEditorView: View {
             .disabled(model.saving)
             if !model.isNew {
                 Button("Revert", action: model.revert).disabled(!model.dirty || model.saving)
-                Button("Run Now") { Task { await model.runScheduled() } }
-                    .disabled(model.dirty || model.dryRunning || model.saving)
-                    .help(model.dirty ? String(localized: "Save before running.") : String(localized: "Start a run now, outside the schedule."))
-                    .accessibilityIdentifier("automation-run-now")
+                if model.activeWorker != nil {
+                    Button("Stop Run", role: .destructive) { Task { await model.stopRun() } }
+                        .disabled(model.dryRunning)
+                        .help("Stop the current run and keep the schedule unchanged.")
+                        .accessibilityIdentifier("automation-stop-run")
+                } else {
+                    Button("Run Now") { Task { await model.runScheduled() } }
+                        .disabled(model.dirty || model.dryRunning || model.saving)
+                        .help(model.dirty ? String(localized: "Save before running.") : String(localized: "Start a run now, outside the schedule."))
+                        .accessibilityIdentifier("automation-run-now")
+                }
             }
             if model.saving || model.dryRunning { ProgressView().controlSize(.small) }
             Button(model.isNew ? String(localized: "Create") : String(localized: "Save")) { Task { await model.save() } }
@@ -107,8 +116,11 @@ struct AutomationScheduleEditorView: View {
         if let error = model.error ?? model.dryRunError {
             Label(error, systemImage: "exclamationmark.triangle.fill")
                 .font(.system(size: 12.5)).foregroundStyle(Theme.warn).textSelection(.enabled).lineLimit(2)
-        } else if let trace = model.trace {
-            Label(trace.status == "completed" ? String(localized: "Agent started") : AutomationStatus.title(trace.status),
+        } else if model.draft?.schedule.needsTestCommand == true {
+            Label("Enter a test command to save.", systemImage: "checklist")
+                .font(.system(size: 12.5)).foregroundStyle(Theme.ink3)
+        } else if let trace = model.activeWorker ?? model.trace {
+            Label(trace.status == "completed" && model.draft?.isProjectRun == false ? String(localized: "Agent started") : AutomationStatus.title(trace.status),
                   systemImage: AutomationStatus.symbol(trace.status))
                 .font(.system(size: 12.5)).foregroundStyle(AutomationStatus.tint(trace.status))
                 .help(trace.steps.map { "\($0.label): \($0.detail)" }.joined(separator: "\n"))
@@ -146,22 +158,26 @@ private struct AutomationScheduleSettings: View {
                 ThemedChoice(title: String(localized: "Project"), options: model.projects.map { ThemedOption($0.id, $0.name) },
                              selection: value(\.project), placeholder: String(localized: "Choose a project"))
             }
-            section(String(localized: "Workspace"),
-                    help: String(localized: "New run: a new branch and worktree for every run. Worktree: every run works in the worktree of the branch you name.")) {
-                ThemedSegments(options: [ThemedOption(Automation.Schedule.Workspace.new, String(localized: "New run")),
-                                         ThemedOption(Automation.Schedule.Workspace.worktree, String(localized: "Worktree"))],
-                               selection: value(\.workspace), id: "automation-workspace")
-                if schedule.workspace == .worktree {
-                    TextField("Branch", text: value(\.branch), prompt: Text("main"))
-                        .font(.system(size: 13)).themedField()
-                        .accessibilityIdentifier("automation-branch")
+            if schedule.runsTests {
+                validation
+            } else {
+                section(String(localized: "Workspace"),
+                        help: String(localized: "New run: a new branch and worktree for every run. Worktree: every run works in the worktree of the branch you name.")) {
+                    ThemedSegments(options: [ThemedOption(Automation.Schedule.Workspace.new, String(localized: "New run")),
+                                             ThemedOption(Automation.Schedule.Workspace.worktree, String(localized: "Worktree"))],
+                                   selection: value(\.workspace), id: "automation-workspace")
+                    if schedule.workspace == .worktree {
+                        TextField("Branch", text: value(\.branch), prompt: Text("main"))
+                            .font(.system(size: 13)).themedField()
+                            .accessibilityIdentifier("automation-branch")
+                    }
                 }
-            }
-            section(String(localized: "Session"),
-                    help: String(localized: "Fresh: each run starts a new conversation. Reuse: each run continues the last run’s session and conversation.")) {
-                ThemedSegments(options: [ThemedOption(Automation.Schedule.Session.fresh, String(localized: "Fresh")),
-                                         ThemedOption(Automation.Schedule.Session.reuse, String(localized: "Reuse"))],
-                               selection: value(\.session), id: "automation-session")
+                section(String(localized: "Session"),
+                        help: String(localized: "Fresh: each run starts a new conversation. Reuse: each run continues the last run’s session and conversation.")) {
+                    ThemedSegments(options: [ThemedOption(Automation.Schedule.Session.fresh, String(localized: "Fresh")),
+                                             ThemedOption(Automation.Schedule.Session.reuse, String(localized: "Reuse"))],
+                                   selection: value(\.session), id: "automation-session")
+                }
             }
             section(String(localized: "Schedule")) {
                 ThemedChoice(title: String(localized: "Schedule"),
@@ -206,6 +222,18 @@ private struct AutomationScheduleSettings: View {
                         .accessibilityIdentifier("automation-minute")
                 }
             }
+        }
+    }
+
+    private var validation: some View {
+        section(String(localized: "Test command")) {
+            TextField("Test command", text: value(\.testCommand), prompt: Text("cargo test"))
+                .font(.system(size: 12, design: .monospaced)).themedField()
+                .accessibilityIdentifier("automation-test-command")
+            Text("Enter a Cargo, Swift Testing or XCTest command. Cascade runs it in a new worktree after each turn. The agent can try up to two repairs.")
+                .font(.system(size: 11.5)).foregroundStyle(Theme.ink3)
+            Text("Use trusted projects and commands only. Permission requests stop the run.")
+                .font(.system(size: 11.5)).foregroundStyle(Theme.ink3)
         }
     }
 

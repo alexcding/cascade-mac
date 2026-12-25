@@ -59,6 +59,7 @@ pub struct AppState {
     pub forwarders: integrations::ForwarderManager,
     pub permissions: agents::permission::Permissions,
     pub limits: Arc<automation::Limits>,
+    pub(crate) worker_stops: Arc<automation::WorkerStops>,
     pub usage: Arc<usage::Usage>,
     pub warmup: Arc<warmup::Warmup>,
     pub fetches: Arc<worktrees::Fetches>,
@@ -97,6 +98,7 @@ impl AppState {
             forwarders: integrations::ForwarderManager::new(),
             permissions: agents::permission::Permissions::new(),
             limits: Arc::new(automation::Limits::default()),
+            worker_stops: Arc::default(),
             usage: Arc::new(usage::Usage::default()),
             warmup: Arc::new(warmup::Warmup::default()),
             fetches: Arc::new(worktrees::Fetches::default()),
@@ -298,6 +300,7 @@ pub fn build_app(state: AppState) -> Router {
                 .put(automation::routes::update)
                 .delete(automation::routes::remove),
         )
+        .route("/api/automations/{id}/stop", post(automation::routes::stop_run))
         .route("/api/automations/{id}/run", post(automation::routes::run_now))
         .route("/api/automations/{id}/launch", post(automation::routes::launch_report))
         .route("/api/cli-tools", get(integrations::cli_tools))

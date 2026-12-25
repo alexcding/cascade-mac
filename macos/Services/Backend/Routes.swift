@@ -123,6 +123,10 @@ public enum Routes {
     public static func automationRun(_ value: String) -> String {
         "/api/automations/\(encodeComponent(value))/run"
     }
+    public static let AUTOMATION_STOP = "/api/automations/:id/stop"
+    public static func automationStop(_ value: String) -> String {
+        "/api/automations/\(encodeComponent(value))/stop"
+    }
     /// Other Macs: this one's listener and the Macs paired with it (host), and the Macs this one
     /// paired with, read through its own backend (client). `docs/remote/05-mac-to-mac.md`.
     public static let REMOTE = "/api/remote"

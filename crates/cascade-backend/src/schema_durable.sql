@@ -73,3 +73,10 @@ CREATE TABLE IF NOT EXISTS remote_peers (
   id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', addresses TEXT NOT NULL DEFAULT '[]',
   token TEXT NOT NULL, created_at TEXT NOT NULL
 );
+
+-- One ACP worker per project. Keep its last checkpoint across resets of logs.db.
+CREATE TABLE IF NOT EXISTS automation_acp (
+  project_id TEXT PRIMARY KEY, automation_id TEXT NOT NULL, event_key TEXT NOT NULL,
+  task_id TEXT NOT NULL DEFAULT '', session_id TEXT NOT NULL DEFAULT '',
+  stage TEXT NOT NULL, turn INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL
+);

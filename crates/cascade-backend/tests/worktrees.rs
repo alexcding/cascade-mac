@@ -911,3 +911,321 @@ async fn the_shared_folder_is_listed_and_its_leftovers_removed() {
     assert_eq!(status, StatusCode::OK, "{done}");
     assert!(!orphan.exists() && !orphan.parent().unwrap().exists());
 }
+
+/// Run in a child with its own PATH so this test cannot contact a real model or
+/// change another test's executable resolution. Only the adapter is simulated.
+#[cfg(target_os = "macos")]
+#[test]
+fn acp_run_now_repairs_in_one_isolated_worktree() {
+    use std::os::unix::fs::PermissionsExt;
+    const CHILD: &str = "CASCADE_TEST_ACP_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let bin = tempfile::tempdir().unwrap();
+        let adapter = bin.path().join("codex-acp");
+        fs::write(&adapter, r#"#!/usr/bin/python3
+import json, pathlib, sys
+pathlib.Path("adapter-started").touch()
+turns = 0
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request["method"]
+    if method == "initialize":
+        assert pathlib.Path("ready").read_text().splitlines() == ["ready"]
+        result = {"protocolVersion": 1, "agentCapabilities": {}}
+    elif method == "session/new":
+        assert pathlib.Path(request["params"]["cwd"]).samefile(".")
+        result = {"sessionId": "fixture"}
+    elif method == "session/prompt":
+        assert request["params"]["sessionId"] == "fixture"
+        if request["params"]["prompt"][0]["text"] == "wait":
+            pathlib.Path("waiting").touch()
+            sys.stdin.read()
+            break
+        turns += 1
+        pathlib.Path("answer").write_text(str(turns))
+        result = {"stopReason": "end_turn"}
+    else:
+        raise RuntimeError(method)
+    print(json.dumps({"jsonrpc":"2.0", "id":request["id"], "result":result}), flush=True)
+"#).unwrap();
+        fs::set_permissions(&adapter, fs::Permissions::from_mode(0o755)).unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "acp_run_now_repairs_in_one_isolated_worktree", "--nocapture"])
+            .env("PATH", format!("{}:{}:/usr/bin:/bin", bin.path().display(), Path::new(env!("CARGO")).parent().unwrap().display()))
+            .env(CHILD, "1")
+            .status().unwrap();
+        assert!(status.success());
+        return;
+    }
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let (app, dir) = app().await;
+        let checkout = repo(dir.path());
+        // The adapter requires setup to have finished exactly once before initialization.
+        let setup = r#"if test -f "$CASCADE_ROOT_PATH/fail-setup"; then exit 7; fi
+                       sleep 0.3; echo ready >> "$CASCADE_WORKTREE_PATH/ready""#;
+        let (_, project) = post(&app, "/api/projects", json!({
+            "name":"demo", "workspace":checkout, "worktreeSetup":setup
+        })).await;
+        fs::write(checkout.join("verify.rs"), r#"
+            #[test]
+            fn expected_answer() { assert_eq!(std::fs::read_to_string("answer").unwrap(), "2"); }
+        "#).unwrap();
+        fs::write(checkout.join(".gitignore"), ".env*\nconfig/*.local\nnode_modules/\n/verify\n").unwrap();
+        git(&checkout, &["add", "verify.rs", ".gitignore"]);
+        git(&checkout, &["commit", "-qm", "add a regression test"]);
+        let check = "rustc --test verify.rs -o verify && ./verify";
+        let (_, job) = post(&app, "/api/automations", json!({"name":"test", "kind":"schedule",
+            "schedule":{"project":project["id"], "prompt":"repair", "cli":"codex", "acpCheck":check}})).await;
+        let id = job["id"].as_str().unwrap();
+        let (_, initial) = post(&app, &format!("/api/automations/{id}/run"), json!({})).await;
+        assert_eq!(initial["status"], "running", "{initial}");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let (_, runs) = get(&app, "/api/automations/runs").await;
+            assert_eq!(runs.as_array().unwrap().len(), 1);
+            if runs[0]["status"] != "running" {
+                assert_eq!(runs[0]["status"], "completed", "{runs}");
+                assert_eq!(runs[0]["steps"][2]["status"], "failed");
+                assert_eq!(runs[0]["steps"][4]["status"], "passed");
+                break;
+            }
+            assert!(Instant::now() < deadline, "{runs}");
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        let (_, tasks) = get(&app, "/api/tasks").await;
+        assert_eq!(tasks.as_array().unwrap().len(), 1);
+        assert_eq!(fs::read_to_string(Path::new(tasks[0]["worktree"].as_str().unwrap()).join("answer")).unwrap(), "2");
+        assert!(!checkout.join("answer").exists());
+
+        // The detached Run Now task must inherit the caller's runner. A real
+        // precheck would succeed and start a worker instead of filtering.
+        use cascade_backend::cli::{scoped, ScriptedRunner};
+        let (_, job) = post(&app, "/api/automations", json!({"name":"manual", "kind":"schedule",
+            "schedule":{"project":project["id"], "prompt":"wait", "cli":"codex", "precheck":"true", "acpCheck":check}})).await;
+        let id = job["id"].as_str().unwrap();
+        let url = format!("/api/automations/{id}/run");
+        let runs_url = format!("/api/automations/runs?automation={id}");
+        let script = Arc::new(ScriptedRunner::new().on("/bin/zsh", |_| Some(Err("scripted skip".into()))));
+        let (_, first) = scoped(script.clone(), post(&app, &url, json!({}))).await;
+        assert_eq!(first["status"], "running", "{first}");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let (_, runs) = get(&app, &runs_url).await;
+            if runs[0]["status"] != "running" {
+                assert_eq!(runs[0]["status"], "filtered", "{runs}");
+                assert!(runs[0]["steps"][0]["detail"].as_str().unwrap().contains("scripted skip"));
+                assert_eq!(script.asked.lock().unwrap().len(), 1);
+                break;
+            }
+            assert!(Instant::now() < deadline, "{runs}");
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+
+        // The next run blocks inside session/prompt. A delayed stop from the
+        // previous run cannot interrupt it, but the current key can.
+        let (_, second) = post(&app, &url, json!({})).await;
+        assert_eq!(second["status"], "running", "{second}");
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let (_, tasks) = get(&app, "/api/tasks").await;
+            if tasks.as_array().unwrap().iter().any(|task| Path::new(task["worktree"].as_str().unwrap()).join("waiting").exists()) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{tasks}");
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        let stop = format!("/api/automations/{id}/stop");
+        for (run, expected) in [(&first, false), (&second, true)] {
+            let (_, response) = post(&app, &stop, json!({"key":run["eventKey"]})).await;
+            assert_eq!(response["stopped"], expected, "{response}");
+        }
+        let run = await_acp_settlement(&app, id, &second["eventKey"]).await;
+        assert_eq!(run["status"], "cancelled", "{run}");
+        let (_, saved) = get(&app, &format!("/api/automations/{id}")).await;
+        assert_eq!(saved["mode"], "off");
+        assert_eq!(saved, job);
+
+        // A failed setup stops before initialization or validation.
+        fs::write(checkout.join("fail-setup"), "").unwrap();
+        let (_, failed) = post(&app, &url, json!({})).await;
+        assert_eq!(failed["status"], "running", "{failed}");
+        let run = await_acp_settlement(&app, id, &failed["eventKey"]).await;
+        assert_eq!(run["status"], "error", "{run}");
+        assert!(run["steps"].as_array().unwrap().last().unwrap()["detail"]
+            .as_str().unwrap().contains("Worktree setup failed"), "{run}");
+        fs::remove_file(checkout.join("fail-setup")).unwrap();
+        cancel_acp_prechecks(&app, &checkout, &project).await;
+        pause_during_acp_reservation().await;
+        changing_acp_checkout_stops_preparation().await;
+    });
+}
+
+#[cfg(target_os = "macos")]
+async fn await_acp_settlement(app: &axum::Router, id: &str, key: &Value) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let (_, runs) = get(app, &format!("/api/automations/runs?automation={id}")).await;
+        let run = runs.as_array().unwrap().iter().find(|r| r["eventKey"] == *key).unwrap();
+        if run["status"] != "running" { return run.clone(); }
+        assert!(Instant::now() < deadline, "{runs}");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+}
+
+#[cfg(target_os = "macos")]
+async fn cancel_acp_prechecks(app: &axum::Router, checkout: &Path, project: &Value) {
+    let (_, before) = get(app, "/api/tasks").await;
+    for action in ["pause", "disable", "delete"] {
+        let (_, mut job) = post(app, "/api/automations", json!({
+            "name":action, "kind":"schedule", "mode":"live",
+            "schedule":{"project":project["id"], "prompt":"wait", "cli":"codex",
+                        "precheck":"touch checking; sleep 60", "precheckTimeout":120, "acpCheck":"cargo test"}
+        })).await;
+        let id = job["id"].as_str().unwrap().to_owned();
+        let url = format!("/api/automations/{id}");
+        let (_, initial) = post(app, &format!("{url}/run"), json!({})).await;
+        assert_eq!(initial["status"], "running", "{initial}");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let marker = checkout.join("checking");
+        while !marker.exists() {
+            assert!(Instant::now() < deadline, "precheck never started for {action}");
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        fs::remove_file(marker).unwrap();
+        match action {
+            "pause" => {
+                for paused in [true, false] {
+                    let (status, _) = put(app, "/api/automations/settings", json!({"paused":paused})).await;
+                    assert_eq!(status, StatusCode::OK);
+                }
+            }
+            "disable" => {
+                job["mode"] = json!("off");
+                assert_eq!(put(app, &url, job).await.0, StatusCode::OK);
+            }
+            _ => assert_eq!(send(app, "DELETE", &url, json!({})).await.0, StatusCode::OK),
+        }
+        let settled = await_acp_settlement(app, &id, &initial["eventKey"]).await;
+        assert_eq!(settled["status"], "cancelled", "{action}: {settled}");
+    }
+    let (_, after) = get(app, "/api/tasks").await;
+    assert_eq!(before.as_array().unwrap().len(), after.as_array().unwrap().len());
+}
+
+/// Stall the log insert after the durable claim, then pause and resume before
+/// allowing the run to proceed. No precheck should survive the pause.
+#[cfg(target_os = "macos")]
+async fn pause_during_acp_reservation() {
+    let (app, dir) = app().await;
+    let checkout = repo(dir.path());
+    let (_, project) = post(&app, "/api/projects", json!({"name":"project","workspace":checkout})).await;
+    let (_, job) = post(&app, "/api/automations", json!({
+        "name":"reserve", "kind":"schedule",
+        "schedule":{"project":project["id"], "prompt":"wait", "cli":"codex",
+                    "precheck":"touch should-not-run; exit 1", "acpCheck":"cargo test"}
+    })).await;
+    let id = job["id"].as_str().unwrap();
+    let path = dir.path().to_owned();
+    let (locked, ready) = tokio::sync::oneshot::channel();
+    let (claimed, reserved) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let lock = tokio::task::spawn_blocking(move || {
+        let logs = rusqlite::Connection::open(path.join("logs.db")).unwrap();
+        let db = rusqlite::Connection::open(path.join("cascade.db")).unwrap();
+        logs.execute_batch("BEGIN IMMEDIATE").unwrap();
+        locked.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !db.query_row("SELECT EXISTS(SELECT 1 FROM automation_acp WHERE active=1)", [], |r| r.get::<_, bool>(0)).unwrap() {
+            assert!(Instant::now() < deadline, "worker never reserved its project");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        claimed.send(()).unwrap();
+        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        logs.execute_batch("ROLLBACK").unwrap();
+    });
+    ready.await.unwrap();
+    let url = format!("/api/automations/{id}/run");
+    let ((_, run), ()) = tokio::join!(post(&app, &url, json!({})), async {
+        reserved.await.unwrap();
+        for paused in [true, false] {
+            let (status, _) = put(&app, "/api/automations/settings", json!({"paused":paused})).await;
+            assert_eq!(status, StatusCode::OK);
+        }
+        release.send(()).unwrap();
+    });
+    lock.await.unwrap();
+    let settled = await_acp_settlement(&app, id, &run["eventKey"]).await;
+    assert_eq!(settled["status"], "cancelled", "{settled}");
+    assert!(!checkout.join("should-not-run").exists());
+}
+
+#[cfg(target_os = "macos")]
+async fn changing_acp_checkout_stops_preparation() {
+    let (app, dir) = app().await;
+    let checkout = repo(dir.path());
+    let other = repo(&dir.path().join("other"));
+    let gate = "touch checking; while test -f checking; do sleep 0.02; done";
+    let setup = r#"touch "$CASCADE_ROOT_PATH/setup-ran""#;
+    let (_, project) = post(&app, "/api/projects", json!({
+        "name":"project", "workspace":checkout, "worktreeSetup":setup
+    })).await;
+    let url = format!("/api/projects/{}", project["id"].as_str().unwrap());
+    let (_, job) = post(&app, "/api/automations", json!({
+        "name":"check", "kind":"schedule",
+        "schedule":{"project":project["id"], "prompt":"wait", "cli":"codex",
+                    "precheck":gate, "acpCheck":"cargo test"}
+    })).await;
+    let id = job["id"].as_str().unwrap();
+    for patch in [json!({"workspace":other}), json!({"worktreeSetup":"exit 7"}), json!({"worktreeInclude":"new.env"})] {
+        let (_, run) = post(&app, &format!("/api/automations/{id}/run"), json!({})).await;
+        assert_eq!(run["status"], "running", "{run}");
+        let marker = checkout.join("checking");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !marker.exists() {
+            assert!(Instant::now() < deadline, "precheck did not start");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(put(&app, &url, patch).await.0, StatusCode::OK);
+        fs::remove_file(marker).unwrap();
+        let settled = await_acp_settlement(&app, id, &run["eventKey"]).await;
+        assert_eq!(settled["status"], "error", "{settled}");
+        assert!(settled["steps"][1]["detail"].as_str().unwrap().contains("changed during precheck"), "{settled}");
+        assert_eq!(put(&app, &url, json!({
+            "workspace":checkout, "worktreeSetup":setup, "worktreeInclude":""
+        })).await.0, StatusCode::OK);
+    }
+    assert_eq!(get(&app, "/api/tasks").await.1, json!([]));
+    for path in [&checkout, &other] {
+        assert!(!path.join("setup-ran").exists());
+        assert_eq!(git(path, &["worktree", "list"]).lines().count(), 1);
+    }
+
+    // If the checkout changes after the task was saved, keep that task but
+    // do not launch an adapter with the old precheck output.
+    let setup = r#"touch "$CASCADE_ROOT_PATH/setting-up"
+                   while test -f "$CASCADE_ROOT_PATH/setting-up"; do sleep 0.02; done
+                   echo ready > ready"#;
+    assert_eq!(put(&app, &url, json!({"worktreeSetup":setup})).await.0, StatusCode::OK);
+    let (_, job) = post(&app, "/api/automations", json!({
+        "name":"setup", "kind":"schedule",
+        "schedule":{"project":project["id"], "prompt":"wait", "cli":"codex",
+                    "precheck":"echo original", "acpCheck":"cargo test"}
+    })).await;
+    let id = job["id"].as_str().unwrap();
+    let (_, run) = post(&app, &format!("/api/automations/{id}/run"), json!({})).await;
+    let marker = checkout.join("setting-up");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !marker.exists() {
+        assert!(Instant::now() < deadline, "setup did not start");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(put(&app, &url, json!({"workspace":other})).await.0, StatusCode::OK);
+    fs::remove_file(marker).unwrap();
+    let settled = await_acp_settlement(&app, id, &run["eventKey"]).await;
+    assert_eq!(settled["status"], "error", "{settled}");
+    let (_, tasks) = get(&app, "/api/tasks").await;
+    assert_eq!(tasks.as_array().unwrap().len(), 1);
+    let tree = Path::new(tasks[0]["worktree"].as_str().unwrap());
+    assert!(tree.exists());
+    assert!(!tree.join("adapter-started").exists());
+}

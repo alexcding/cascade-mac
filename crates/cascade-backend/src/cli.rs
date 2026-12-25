@@ -25,6 +25,8 @@ pub struct Invocation {
     /// failed, and stderr says why.
     pub accept_printed: bool,
     pub duration: Duration,
+    /// Maximum captured bytes per pipe. Overflow fails the command without returning a partial result.
+    pub output_limit: Option<usize>,
 }
 
 /// How a command gave no answer. A caller that treats a service it could not reach differently
@@ -110,6 +112,17 @@ pub async fn scoped<F: Future>(runner: Arc<dyn CommandRunner>, future: F) -> F::
 /// its behalf should run under, since a task-local does not follow a spawn.
 pub fn inherited() -> Option<Arc<dyn CommandRunner>> {
     SCRIPTED.try_with(Arc::clone).ok()
+}
+
+/// Preserve a test's process seam across a detached task boundary.
+pub(crate) fn spawn_inherited(future: impl Future<Output = ()> + Send + 'static) {
+    let runner = inherited();
+    tokio::spawn(async move {
+        match runner {
+            Some(runner) => scoped(runner, future).await,
+            None => future.await,
+        }
+    });
 }
 
 /// Spawns the program, as every call did before there was a seam.
@@ -332,10 +345,28 @@ fn leader_group(child: &Child) -> Option<i32> {
     (unsafe { libc::getpgid(pid) } == pid).then_some(pid)
 }
 
+async fn bounded_output(mut child: Child, limit: usize) -> std::io::Result<Output> {
+    use tokio::io::{AsyncRead, AsyncReadExt};
+
+    async fn capture(pipe: impl AsyncRead + Unpin, limit: usize) -> std::io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        pipe.take(limit as u64 + 1).read_to_end(&mut bytes).await?;
+        if bytes.len() > limit {
+            return Err(std::io::Error::other(format!("output exceeded {limit} bytes")));
+        }
+        Ok(bytes)
+    }
+
+    let stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
+    let (status, stdout, stderr) = tokio::try_join!(child.wait(), capture(stdout, limit), capture(stderr, limit))?;
+    Ok(Output { status, stdout, stderr })
+}
+
 /// Wait for `child`, or kill its whole process group when `duration` runs out. `output()`
 /// alone is not recoverable: it waits for the output pipes to close, and a grandchild that
 /// inherited them keeps it pending long after the child itself has exited.
-async fn wait_or_kill(program: &str, child: Child, duration: Duration) -> Result<Output> {
+async fn wait_or_kill(program: &str, child: Child, duration: Duration, limit: Option<usize>) -> Result<Output> {
     // Read before waiting: `getpgid` answers -1 once the leader is reaped, which would look
     // exactly like "not a group leader" and skip the kill, leaving the helpers running.
     let group = leader_group(&child);
@@ -348,13 +379,19 @@ async fn wait_or_kill(program: &str, child: Child, duration: Duration) -> Result
     // `kill_on_drop` reaches only the leader, so the rest of the group goes too, rather than a
     // setup's `npm ci` running on in a worktree nobody is waiting for.
     let mut guard = GroupKill(group);
-    let wait = std::pin::pin!(child.wait_with_output());
+    let wait = std::pin::pin!(async move {
+        match limit {
+            Some(limit) => bounded_output(child, limit).await,
+            None => child.wait_with_output().await,
+        }
+    });
     tokio::select! {
         // `timeout` polled the wait first; `select!` is otherwise random, and a tie would
         // report a command that actually finished as timed out.
         biased;
         result = wait => {
-            guard.0 = None;
+            // A capture error may leave children writing or sleeping. Keep the kill guard armed.
+            if result.is_ok() { guard.0 = None; }
             result.with_context(|| format!("wait for {program}"))
         }
         _ = tokio::time::sleep(duration) => {
@@ -908,7 +945,21 @@ where
         accept: accept.to_vec(),
         accept_printed: false,
         duration,
+        output_limit: None,
     }
+}
+
+/// A verbose validator must not fill the embedded application's heap.
+pub(crate) async fn run_in_bounded(
+    program: &str, args: &[&str], duration: Duration, cwd: &Path, limit: usize,
+) -> Result<String> {
+    let request = Invocation {
+        output_limit: Some(limit),
+        ..invocation(program, args, duration, Some(cwd), &[], None, &[])
+    };
+    let stdout = output(request).await?;
+    anyhow::ensure!(stdout.len() <= limit, "output exceeded {limit} bytes");
+    Ok(String::from_utf8_lossy(&stdout).trim().to_owned())
 }
 
 async fn output(invocation: Invocation) -> Result<Vec<u8>> {
@@ -929,6 +980,7 @@ async fn spawn_output(invocation: Invocation) -> Result<Vec<u8>> {
         accept,
         accept_printed,
         duration,
+        output_limit,
     } = invocation;
     let mut command = command(&program);
     command
@@ -951,7 +1003,7 @@ async fn spawn_output(invocation: Invocation) -> Result<Vec<u8>> {
             let _ = stdin.write_all(&input).await;
         });
     }
-    let output = wait_or_kill(&program, child, duration).await?;
+    let output = wait_or_kill(&program, child, duration, output_limit).await?;
     let accepted = output.status.code().is_some_and(|code| accept.contains(&code))
         && !(accept_printed && output.stdout.trim_ascii().is_empty());
     if !output.status.success() && !accepted {
@@ -972,6 +1024,18 @@ async fn spawn_output(invocation: Invocation) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn bounded_command_stops_at_overflow_without_waiting_for_exit() {
+        async fn run(script: &str) -> Result<String> {
+            run_in_bounded("/bin/sh", &["-c", script], Duration::from_secs(10), Path::new("/tmp"), 4).await
+        }
+        assert_eq!(run("printf 1234").await.unwrap(), "1234");
+        for script in ["printf 12345; sleep 30", "printf 12345 >&2; sleep 30"] {
+            let result = tokio::time::timeout(Duration::from_secs(3), run(script)).await.unwrap();
+            assert!(result.unwrap_err().root_cause().to_string().contains("output exceeded"));
+        }
+    }
 
     /// The signals blocked on the calling thread, by number.
     fn blocked_here() -> Vec<i32> {

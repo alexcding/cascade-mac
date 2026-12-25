@@ -108,11 +108,18 @@ pub async fn update(
     Json(mut automation): Json<Automation>,
 ) -> ApiResult<Automation> {
     let existing = store::get(&app.db, &id).await?.ok_or_else(|| ApiError::not_found("automation not found"))?;
+    // A client that drops the test command must never turn a project run into a terminal launch.
+    if existing.is_project_run() != automation.is_project_run() {
+        return Err(ApiError::conflict("Create a separate automation to change how the agent runs."));
+    }
     automation.id = id;
     if automation.position == 0 {
         automation.position = existing.position;
     }
     let saved = store::save(&app.db, validate(automation)?).await?;
+    if saved != existing {
+        app.worker_stops.cancel_matching(Some(&saved.id));
+    }
     app.publish(crate::Event::Automations { scope: None, id: Some(saved.id.to_string()) });
     Ok(Json(saved))
 }
@@ -121,6 +128,7 @@ pub async fn remove(State(app): State<AppState>, Path(id): Path<String>) -> ApiR
     if !store::delete(&app.db, &id).await? {
         return Err(ApiError::not_found("automation not found"));
     }
+    app.worker_stops.cancel_matching(Some(&id));
     app.publish(crate::Event::Automations { scope: None, id: Some(id.to_string()) });
     Ok(Json(json!({"ok":true})))
 }
@@ -278,6 +286,16 @@ pub async fn run_now(State(app): State<AppState>, Path(id): Path<String>, Json(b
 }
 
 #[derive(Deserialize)]
+pub struct StopBody {
+    key: String,
+}
+
+/// Idempotent if the run settled between the UI reading it and pressing Stop.
+pub async fn stop_run(State(app): State<AppState>, Path(id): Path<String>, Json(body): Json<StopBody>) -> ApiResult<Value> {
+    Ok(Json(json!({"stopped": app.worker_stops.cancel(id, body.key)})))
+}
+
+#[derive(Deserialize)]
 pub struct LaunchBody {
     key: String,
     ok: bool,
@@ -381,6 +399,23 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn editing_a_project_run_preserves_its_executor() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = AppState::new(crate::Database::open(directory.path()).unwrap(), None);
+        let job: Automation = serde_json::from_value(json!({
+            "name":"Build", "kind":"schedule",
+            "schedule":{"project":"p", "cli":"codex", "prompt":"Build", "acpCheck":"cargo test"}
+        })).unwrap();
+        let Json(mut job) = create(State(app.clone()), Json(job)).await.unwrap();
+        let id = job.id.clone();
+        job.schedule.acp_check = Some("swift test".into());
+        let Json(saved) = update(State(app.clone()), Path(id.clone()), Json(job.clone())).await.unwrap();
+        job.schedule.acp_check = None;
+        assert!(update(State(app.clone()), Path(id.clone()), Json(job)).await.is_err());
+        assert_eq!(store::get(&app.db, &id).await.unwrap().unwrap(), saved);
+    }
+
+    #[tokio::test]
     async fn settings_list_every_project_with_its_forwarding_state() {
         let directory = tempfile::tempdir().unwrap();
         let db = crate::Database::open(directory.path()).unwrap();
@@ -447,6 +482,9 @@ pub async fn put_settings(State(app): State<AppState>, Json(body): Json<Value>) 
         values.insert(FORWARD_WEBHOOKS.into(), json!(forward.to_string()));
     }
     app.db.set_config(&values).await?;
+    if body["paused"].as_bool() == Some(true) {
+        app.worker_stops.cancel_matching(None);
+    }
     app.publish(crate::Event::Automations { scope: Some("settings"), id: None });
     get_settings(State(app)).await
 }

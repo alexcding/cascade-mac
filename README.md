@@ -114,6 +114,10 @@ Build pipelines in the **Automation** screen that watch every project:
 - **React right away.** Pipelines run on Cascade's regular sync. With **Forward GitHub
   webhooks** on in **Settings → Integrations**, they react as soon as GitHub sends an
   event.
+- **Project Automation.** Give an agent a task and a test command. Cascade
+  [runs the task in a new worktree](docs/ACP-WORKERS.md), checks the changes
+  and gives the agent up to two tries to repair failures. Try **Run Now**
+  with the schedule off. **Scheduled Automation** still starts a terminal session.
 
 ### Multi-step workflows
 

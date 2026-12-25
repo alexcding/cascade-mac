@@ -342,7 +342,8 @@ pub async fn record_run(db: &Database, trace: &Trace) -> rusqlite::Result<()> {
                 ],
             )?;
             conn.execute(
-                "DELETE FROM automation_runs WHERE seq <= (SELECT MAX(seq) FROM automation_runs) - 2000",
+                "DELETE FROM automation_runs WHERE status NOT IN ('running','launching')
+                 AND seq <= (SELECT MAX(seq) FROM automation_runs) - 2000",
                 [],
             )?;
             Ok(())

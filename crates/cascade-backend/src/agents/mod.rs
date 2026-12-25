@@ -180,6 +180,14 @@ impl Agent {
         cli.is_empty() || Self::of(cli).is_some()
     }
 
+    /// Optional ACP executables for headless automation only.
+    pub(crate) fn acp_program(self) -> &'static str {
+        match self {
+            Agent::Claude => "claude-agent-acp",
+            Agent::Codex => "codex-acp",
+        }
+    }
+
     pub fn profile(self) -> Profile {
         match self {
             Agent::Claude => claude::Claude::PROFILE,

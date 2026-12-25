@@ -188,6 +188,11 @@ pub async fn run_and_record(app: &AppState, automation: &Automation, event: &Eve
 /// Store a finished run, tell Activity what it did, and let the app know the runs changed.
 pub async fn finish(app: &AppState, automation: &Automation, trace: Trace) -> Trace {
     let _ = store::record_run(&app.db, &trace).await;
+    report(app, automation, &trace).await;
+    trace
+}
+
+pub(super) async fn report(app: &AppState, automation: &Automation, trace: &Trace) {
     // Held back, the event has not had its run: its claim is let go so a later offer can fire it.
     if trace.status == "limited" {
         let _ = store::release(&app.db, &automation.id, &trace.event_key).await;
@@ -207,7 +212,6 @@ pub async fn finish(app: &AppState, automation: &Automation, trace: Trace) -> Tr
         ).await;
     }
     app.publish(crate::Event::Automations { scope: Some("runs"), id: Some(automation.id.to_string()) });
-    trace
 }
 
 #[cfg(test)]
