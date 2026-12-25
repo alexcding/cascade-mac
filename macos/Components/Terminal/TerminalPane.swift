@@ -23,7 +23,7 @@ struct TerminalPane: View {
             .id(session.surfaceGeneration)
             .allowsHitTesting(session.ready)
             .frame(maxWidth: .infinity, minHeight: 240, maxHeight: .infinity)
-            .paneSurface(ignoresSafeAreaEdges: safeAreaEdges)
+            .background(.background, ignoresSafeAreaEdges: safeAreaEdges)
             .overlay(alignment: .top) { if let notice { banner(notice) } }
             .overlay(alignment: .topTrailing) {
                 if session.ready, notice == nil, !session.coveredByChat {

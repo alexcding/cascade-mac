@@ -21,7 +21,7 @@ struct BrowserStartPage: View {
             .accessibilityLabel(String(localized: "New Tab"))
         }
         .scrollBounceBehavior(.basedOnSize)
-        .paneSurface()
+        .background(Theme.paneBackground)
     }
 }
 
@@ -144,7 +144,7 @@ struct BrowserWebStart: View {
                 .frame(maxWidth: .infinity)
             }
         }
-        .paneSurface()
+        .background(Theme.paneBackground)
     }
 
     private func open(_ url: String) {

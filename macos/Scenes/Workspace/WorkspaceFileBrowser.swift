@@ -86,7 +86,7 @@ struct WorkspaceFileBrowser: View {
         }
         // Not into the safe area, as a background goes by default: the pane draws its tab strip
         // there, above this view, and the background would paint over it.
-        .paneSurface(ignoresSafeAreaEdges: [])
+        .background(Theme.paneBackground, ignoresSafeAreaEdges: [])
     }
 
     /// The browser's address row, drawn the same way (`BrowserCompactTabBar`, part `address`): the
@@ -204,7 +204,7 @@ private struct FileBreadcrumb: View {
         .frame(height: CompactTabMetrics.tabHeight)
         .padding(CompactTabMetrics.pillInset)
         .frame(height: CompactTabMetrics.pillHeight)
-        .backdropFill(Theme.paneBackground, in: Capsule())
+        .background(Theme.paneBackground, in: Capsule())
         .pixelOutline(Capsule())
         // Each crumb stays its own button: merged, VoiceOver could not open a folder.
         .accessibilityElement(children: .contain)

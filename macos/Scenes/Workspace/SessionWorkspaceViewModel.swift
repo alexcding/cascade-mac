@@ -350,11 +350,7 @@ extension WorkspaceServing {
         for tab in context?.tools ?? [] where tab.tool == .terminal {
             shell(for: tab)?.presentation.style = state.terminalStyle
         }
-        // The build log hangs in a toolbar popover, off the window's backdrop: it keeps its theme's
-        // own background whether or not the window is translucent.
-        var buildStyle = state.terminalStyle
-        buildStyle.backgroundOpacity = 1
-        state.buildTerminal?.presentation.style = buildStyle
+        state.buildTerminal?.presentation.style = state.terminalStyle
     }
     func documentStateChanged() {
         let state = state

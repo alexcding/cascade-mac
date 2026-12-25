@@ -185,6 +185,14 @@ enum Theme {
 
     /// The surface a content pane sits on, and the chat page's (`ChatPageContext.surface`). Follows the window appearance.
     static var paneBackground: Color { Color(nsColor: .windowBackgroundColor) }
+
+    /// Fixed tint over the title bar material in the main and Settings sidebars.
+    static let sidebarWash = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(Theme.paneBackground).withAlphaComponent(0.65)
+            : NSColor(srgbRed: 0xf2 / 255, green: 0xf3 / 255, blue: 0xf5 / 255, alpha: 0.85)
+    }
+
     /// Behind text typed into a multi-line field: the system's text background.
     static var fieldBackground: Color { Color(nsColor: .textBackgroundColor) }
 

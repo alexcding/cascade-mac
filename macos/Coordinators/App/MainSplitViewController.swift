@@ -12,7 +12,6 @@ import SwiftUI
 /// its workspace.
 @MainActor final class MainSplitViewController: NSSplitViewController {
     private let coordinator: AppCoordinator
-    private let sidebar: MainSidebarController
     private let sidebarItem: NSSplitViewItem
     private let contentItem: NSSplitViewItem
     private let paneItem: NSSplitViewItem
@@ -37,7 +36,6 @@ import SwiftUI
         // The columns' widths are the split view's to decide, not their content's.
         content.sizingOptions = []
         pane.sizingOptions = []
-        self.sidebar = sidebar
         sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
         sidebarItem.minimumThickness = MainWindowMetrics.sidebarMin
         sidebarItem.maximumThickness = MainWindowMetrics.sidebarMax
@@ -57,7 +55,6 @@ import SwiftUI
         // Folded while the pane is maximized, so the pane takes the screen's column too.
         contentItem.canCollapse = true
         super.init(nibName: nil, bundle: nil)
-        splitView = MainSplitView()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -99,7 +96,6 @@ import SwiftUI
             }
         }
         observePane()
-        observeBackground()
     }
 
     override func viewWillAppear() {
@@ -146,17 +142,6 @@ import SwiftUI
             // the last one's width, which its chat visibly jumps from. Lay them out before it draws.
             if view.window?.isVisible == true { splitView.layoutSubtreeIfNeeded() }
         }
-    }
-
-    /// The sidebar's backdrop follows the setting, as the SwiftUI columns' does (`windowBackdrop`).
-    private func observeBackground() {
-        let backdrop = withObservationTracking {
-            coordinator.windowBackdrop
-        } onChange: { [weak self] in
-            Task { @MainActor in self?.observeBackground() }
-        }
-        sidebar.washOpacity = backdrop.opacity
-        sidebar.showsRule = backdrop.isTranslucent
     }
 
     /// The toolbar over a terminal and its pane is the window's own backdrop in both sections. AppKit
@@ -213,7 +198,6 @@ private struct MainContentColumn: View {
     var body: some View {
         AppCoordinatorView(coordinator: model.coordinator)
             .modifier(SettingsWindowOpener(model: model))
-            .windowBackdrop(model.coordinator.windowBackdrop)
     }
 }
 
@@ -228,23 +212,9 @@ private struct SettingsWindowOpener: ViewModifier {
     }
 }
 
-/// The sidebar's column: the list on the window's backdrop (`WindowBackdropView`), always, where the
-/// other columns stand on it only while the window is translucent.
-///
-/// The list keeps its own hosting controller, a child of this one, so it is told the toolbar's
-/// safe area as it was when it was the column itself.
+/// Keep the list in a child hosting controller so it receives the toolbar safe area.
 private final class MainSidebarController: NSViewController {
     private let list: NSHostingController<MainSidebarColumn>
-    private let backdrop = WindowBackdropView()
-    /// How much of the backdrop's wash is laid on (`WindowBackdrop.opacity`).
-    var washOpacity: Double {
-        get { backdrop.washOpacity }
-        set { backdrop.washOpacity = newValue }
-    }
-    private let rule = ColumnRuleView()
-    /// The sidebar's edge, drawn only while the window is translucent: the screen then stands on the
-    /// same backdrop and needs the line to part them; a solid screen parts them by its own colour.
-    var showsRule = false { didSet { rule.isHidden = !showsRule } }
 
     init(coordinator: AppCoordinator) {
         list = NSHostingController(rootView: MainSidebarColumn(coordinator: coordinator))
@@ -256,50 +226,17 @@ private final class MainSidebarController: NSViewController {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func loadView() {
+        let backdrop = SidebarBackdropView()
         view = backdrop
         addChild(list)
         list.view.translatesAutoresizingMaskIntoConstraints = false
         backdrop.addSubview(list.view)
-        rule.isHidden = !showsRule
-        rule.translatesAutoresizingMaskIntoConstraints = false
-        backdrop.addSubview(rule)
         NSLayoutConstraint.activate([
             list.view.leadingAnchor.constraint(equalTo: backdrop.leadingAnchor),
             list.view.trailingAnchor.constraint(equalTo: backdrop.trailingAnchor),
             list.view.topAnchor.constraint(equalTo: backdrop.topAnchor),
             list.view.bottomAnchor.constraint(equalTo: backdrop.bottomAnchor),
-            rule.trailingAnchor.constraint(equalTo: backdrop.trailingAnchor),
-            rule.topAnchor.constraint(equalTo: backdrop.topAnchor),
-            rule.bottomAnchor.constraint(equalTo: backdrop.bottomAnchor),
         ])
-    }
-}
-
-/// The columns' split view, which draws no divider of its own. AppKit lays the columns edge to edge
-/// and draws a divider under them, so it shows only where the column over it is see-through: beside
-/// the sidebar's list, not beside a screen's content. Each edge is drawn on top instead, the same
-/// line on both sides of the screen: the sidebar's trailing one (`ColumnRuleView`) and the pane's
-/// leading one (`MainPaneColumn`).
-private final class MainSplitView: RuleSplitView {
-    override var dividerColor: NSColor { .clear }
-}
-
-/// A column's edge: a hairline in the rule colour. Colour only, so neither VoiceOver nor the pointer
-/// finds it.
-private final class ColumnRuleView: NSView {
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        widthAnchor.constraint(equalToConstant: Theme.Size.hairline).isActive = true
-        setAccessibilityElement(false)
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    override func draw(_ dirtyRect: NSRect) {
-        Theme.palette.border.nsColor.setFill()
-        bounds.fill()
     }
 }
 
@@ -317,22 +254,17 @@ private struct MainSidebarColumn: View {
 /// screen's deck does for their terminals. The pane stays while the column shuts, so what closes is
 /// the pane that was open: not an empty one, nor the hidden pane of the session switched to. The
 /// column reaches the window's top, under the toolbar's pane section, which AppKit reports to each
-/// pane as the safe area; the pane draws its own bar there. It is opaque unless the window is
-/// translucent, where it stands on the window's backdrop (`WindowBackdrop`): AppKit
-/// backs an inspector with glass, which would show through wherever the pane is not drawn —
-/// between one panel and the next, or while a page loads. It draws its own edge, on top, the same
-/// line as the sidebar's (`ColumnRuleView`): the split view draws none (`MainSplitView`).
+/// pane as the safe area. An opaque background covers the inspector glass while a page loads.
 private struct MainPaneColumn: View {
     let coordinator: AppCoordinator
 
     var body: some View {
         SessionWorkspaceDeck(workspaces: coordinator.deckWorkspaces, shown: coordinator.inspectorWorkspace, part: .pane)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .paneSurface()
+        .background(Theme.paneBackground)
         .overlay(alignment: .leading) {
             Rectangle().fill(Theme.border).frame(width: Theme.Size.hairline).accessibilityHidden(true)
         }
         .ignoresSafeArea(.container, edges: .top)
-        .windowBackdrop(coordinator.windowBackdrop)
     }
 }

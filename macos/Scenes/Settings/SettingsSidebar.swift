@@ -7,19 +7,14 @@ import SwiftUI
 /// selection whether or not the list has the keyboard. A SwiftUI sidebar list draws the system's own
 /// instead: accent-tinted icons, and an accent plate while it has the keyboard.
 ///
-/// The list stands inside the window's backdrop (`WindowBackdropView`), as the main sidebar's does
-/// (`MainSidebarController`): the backdrop runs up under the title bar, the list starts below it, and
-/// a selection drawn inside the backdrop's material is the main sidebar's shade, not a flat grey.
+/// Both sidebars use the same material under the title bar and start the list below it.
 struct SettingsSidebar: NSViewRepresentable {
     @Binding var selection: SettingsSection
-    /// How much of the backdrop's wash is laid on (`WindowBackdrop.opacity`), as on the main sidebar.
-    var washOpacity: Double = 1
 
     func makeCoordinator() -> Coordinator { Coordinator(selection: $selection) }
 
-    func makeNSView(context: Context) -> WindowBackdropView {
-        let backdrop = WindowBackdropView()
-        backdrop.washOpacity = washOpacity
+    func makeNSView(context: Context) -> SidebarBackdropView {
+        let backdrop = SidebarBackdropView()
         let list = Self.list(context.coordinator, showing: selection)
         list.translatesAutoresizingMaskIntoConstraints = false
         backdrop.addSubview(list)
@@ -49,8 +44,7 @@ struct SettingsSidebar: NSViewRepresentable {
         return scroll
     }
 
-    func updateNSView(_ backdrop: WindowBackdropView, context: Context) {
-        backdrop.washOpacity = washOpacity
+    func updateNSView(_ backdrop: SidebarBackdropView, context: Context) {
         context.coordinator.selection = $selection
         context.coordinator.show(selection)
     }

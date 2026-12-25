@@ -820,7 +820,7 @@ user collapses from the divider is told back to the workspace.
   toolbar items — items added or removed on a toggle jump while the column slides. A pane body
   must not reach into that zone: a background drawn into the top safe area, or a SwiftUI
   `ScrollView` (which stretches itself up under the title bar), covers the strip and takes its
-  clicks — use `.paneSurface(ignoresSafeAreaEdges: [])`.
+  clicks — use `.background(Theme.paneBackground, ignoresSafeAreaEdges: [])`.
   The session toolbar is the run button and build title leading and Terminal / Chat trailing, with
   nothing in the middle: the agent's model and context are its own to show, in its status line in
   the terminal (Cascade's `cascade-statusline.sh` draws one for Claude when the person has none) and

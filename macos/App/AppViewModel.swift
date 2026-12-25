@@ -232,7 +232,6 @@ public final class AppViewModel {
             self?.diffModels.values.contains { $0.coordinator.isPresenting } == true
         }
         coordinator.appearance = shell.appearance
-        coordinator.windowBackdrop = shell.windowBackdrop
         coordinator.presentSettingsWindow = { [weak self] in self?.presentSettings() }
         shell.documentStyleChanged = { [weak self] in
             guard let self else { return }
@@ -240,10 +239,6 @@ public final class AppViewModel {
             updateWorkspaceDocumentState()
         }
         shell.terminalStyleChanged = { [weak self] in self?.updateWorkspaceTerminalState(); self?.restyleRemoteTerminals() }
-        shell.windowBackgroundChanged = { [weak self] in
-            guard let self else { return }
-            coordinator.windowBackdrop = shell.windowBackdrop
-        }
         _ = coordinator.makeProjectsHome(factory: projectsHomeFactory, pageActions: platformFactory.pageActions(open: { [weak self] request in
             guard let self else { throw BackendError.operation(String(localized: "The workspace has closed.")) }
             try await self.openPage(request)

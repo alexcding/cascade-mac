@@ -486,7 +486,7 @@ struct BlankPane: View {
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // Under the pane's bar, not behind it: a background into the top safe area hides its tabs.
-        .paneSurface(ignoresSafeAreaEdges: [])
+        .background(Theme.paneBackground, ignoresSafeAreaEdges: [])
     }
 }
 

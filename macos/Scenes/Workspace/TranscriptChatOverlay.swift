@@ -38,8 +38,6 @@ struct TranscriptChatOverlay: View {
             if let page = chat.page { ChatPageView(page: page, terminal: controls, menu: panel) } else { Color.clear }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // Opaque even in a translucent window (`WindowBackdrop`): the chat lies over the session's
-        // terminal, whose text would show through anything less.
         .background(Theme.paneBackground)
         .onAppear { chat.appear() }
         .onDisappear { chat.disappear() }

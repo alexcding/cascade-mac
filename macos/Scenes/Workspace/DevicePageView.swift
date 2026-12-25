@@ -39,7 +39,7 @@ struct DevicePageView: View {
         DevicePageSurface(webView: model.webView)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             // Under the pane's bar, not behind it: a background into the top safe area hides its tabs.
-            .paneSurface(ignoresSafeAreaEdges: [])
+            .background(Theme.paneBackground, ignoresSafeAreaEdges: [])
             .accessibilityIdentifier("workspace-simulator-panel")
             .onAppear { model.shown = true }
             .onDisappear { model.shown = false }

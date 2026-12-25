@@ -28,7 +28,7 @@ struct PaneChatView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // Under the pane's bar, not behind it: a background into the top safe area hides its tabs.
-        .paneSurface(ignoresSafeAreaEdges: [])
+        .background(Theme.paneBackground, ignoresSafeAreaEdges: [])
         // Made as the tab appears, and again when what it waits on arrives: the backend, or a
         // restored tab's chat once the list has it.
         .task(id: workspace.paneChatKey(tab)) { workspace.preparePaneChat(tab) }

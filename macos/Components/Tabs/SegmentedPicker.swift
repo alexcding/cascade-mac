@@ -158,7 +158,7 @@ struct ButtonGroup<Content: View>: View {
         HStack(spacing: 0) { content() }
             .padding(.horizontal, 2)
             .frame(height: Theme.Size.toolbarControl)
-            .backdropFill(Theme.paneBackground, in: Capsule())
+            .background(Theme.paneBackground, in: Capsule())
             .pixelOutline(Capsule())
     }
 }
@@ -173,7 +173,7 @@ private struct SegmentPill: ViewModifier {
         content
             .padding(CompactTabMetrics.pillInset)
             .frame(height: height)
-            .backdropFill(track, in: Capsule())
+            .background(track, in: Capsule())
             .pixelOutline(Capsule())
     }
 }

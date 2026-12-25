@@ -87,8 +87,6 @@ import Observation
             projectsHomeCoordinator?.model.appearance = appearance
         }
     }
-    /// What the main window's columns stand on (`WindowBackdrop`); the shell's setting.
-    var windowBackdrop = WindowBackdrop()
     var projectsHomeCoordinator: ProjectsHomeCoordinator?
     var pullRequestsCoordinator: PullRequestsCoordinator?
     var automationCoordinator: AutomationCoordinator?

@@ -165,7 +165,7 @@ struct CompactTabBar<Leading: View, Pill: View, Trailing: View, Suggestions: Vie
                     .padding(CompactTabMetrics.trackInset)
                     .frame(width: proxy.size.width, height: CompactTabMetrics.trackHeight, alignment: .leading)
                     // Only while it holds tabs: the pane's empty state has no strip.
-                    .background { if showsNewTab { BackdropFill(color: Theme.surfaceHover, shape: Capsule()).pixelOutline(Capsule()) } }
+                    .background { if showsNewTab { Capsule().fill(Theme.surfaceHover).pixelOutline(Capsule()) } }
                     .frame(width: proxy.size.width, height: proxy.size.height)
                 } else {
                     pill(proxy.size.width).frame(width: proxy.size.width, height: proxy.size.height)
@@ -472,7 +472,7 @@ struct CompactTabPill<ID: Hashable, Tab: View>: View {
         let ids = drawn(layout.visible)
         if ids.isEmpty, style != .track {
             // Momentarily empty while the blank tab is created; holds the row's shape.
-            BackdropFill(color: Theme.surfaceHover, shape: Capsule())
+            Capsule().fill(Theme.surfaceHover)
                 .pixelOutline(Capsule())
                 .frame(maxWidth: maxTabWidth).frame(height: CompactTabMetrics.pillHeight)
         } else {
@@ -1091,10 +1091,10 @@ private struct BarGlass: ViewModifier {
             let inset = (CompactTabMetrics.pillHeight - Theme.Size.largeControl) / 2
             base.padding(.horizontal, inset)
                 .frame(minWidth: CompactTabMetrics.pillHeight, minHeight: CompactTabMetrics.pillHeight)
-                .backdropFill(Theme.paneBackground, in: Capsule())
+                .background(Theme.paneBackground, in: Capsule())
                 .pixelOutline(Capsule())
         } else {
-            base.backdropFill(Theme.surfaceHover, in: Capsule())
+            base.background(Theme.surfaceHover, in: Capsule())
                 .pixelOutline(Capsule())
         }
     }
@@ -1143,7 +1143,7 @@ private struct PillShape: ViewModifier {
                 .frame(height: CompactTabMetrics.pillHeight)
                 // Outlined, the pane's own colour: one hairline, as its buttons have, not a grey band
                 // between the outline and the selected tab.
-                .backdropFill(style == .outlined ? Theme.paneBackground : Theme.surfaceHover, in: Capsule())
+                .background(style == .outlined ? Theme.paneBackground : Theme.surfaceHover, in: Capsule())
                 // A tab sliding in starts a full width to the right: keep it inside the pill.
                 .clipShape(PillSlideClip())
                 .pixelOutline(Capsule())
@@ -1161,7 +1161,7 @@ struct ActiveTabCapsule: View {
             // Nothing raised: the outlined pill is the field, its outline the only edge.
             Color.clear
         } else {
-            BackdropFill(color: Color(nsColor: .controlBackgroundColor), shape: Capsule())
+            Capsule().fill(Color(nsColor: .controlBackgroundColor))
                 .shadow(color: .black.opacity(0.12), radius: 2, y: 1)
         }
     }
