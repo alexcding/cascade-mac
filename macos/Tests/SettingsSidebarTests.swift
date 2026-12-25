@@ -29,7 +29,7 @@ import Testing
     let cell = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? SidebarCellView)
     #expect(cell.icon.contentTintColor == .labelColor)
     let title = try #require(cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == SettingsSection.general.entry.title })
-    #expect(title.font == .systemFont(ofSize: SidebarMetrics.nameSize))
+    #expect(title.font == SidebarMetrics.navigationFont)
 
     table.selectRowIndexes(IndexSet(integer: try #require(sections.firstIndex(of: .clis))), byExtendingSelection: false)
     #expect(section == .clis)

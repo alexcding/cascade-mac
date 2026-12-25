@@ -19,6 +19,10 @@ uint16_t cascade_backend_port(const CascadeBackend *backend);
 void cascade_backend_request(const CascadeBackend *backend, const char *method, const char *path_and_query, const uint8_t *body, size_t body_len, void *ctx, cascade_response_callback callback);
 uint64_t cascade_backend_subscribe(const CascadeBackend *backend, void *ctx, cascade_event_callback callback, cascade_drop_callback dropped);
 void cascade_backend_unsubscribe(const CascadeBackend *backend, uint64_t id);
+// Copy client and body during the callback, then consume the ticket exactly once.
+typedef void (*cascade_dictation_callback)(uintptr_t ticket, const char *client, const uint8_t *body, size_t len);
+void cascade_backend_dictation(const CascadeBackend *backend, cascade_dictation_callback callback);
+void cascade_dictation_reply(uintptr_t ticket, int32_t ok, const char *message);
 void cascade_backend_stop(CascadeBackend *backend);
 void cascade_string_free(char *value);
 

@@ -269,10 +269,14 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         let host = Host(), store = defaults()
         let voice = VoiceControl(listener: ScriptedListener(), defaults: store)
         voice.host = host
+        let drafts = DictationService()
+        drafts.voice = voice
         voice.call.start(using: host, after: nil, permission: { false })
         #expect(voice.call.state == .connecting)
+        #expect(drafts.localMicrophoneInUse)
         voice.toggle()
         #expect(voice.call.state == .idle)
+        #expect(!drafts.localMicrophoneInUse)
         #expect(!voice.enabled)
         #expect(!store.bool(forKey: VoiceControl.enabledKey))
         await Task.yield()
@@ -412,7 +416,10 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         voice.host = host
         voice.restore()
         #expect(voice.prefersLive && !voice.enabled && !call.active)
+        let drafts = DictationService()
+        drafts.voice = voice
         voice.toggle()
+        #expect(drafts.localMicrophoneInUse)
         await settle { !host.calls.isEmpty }
         #expect(host.calls.first?.control == true)
         #expect(!store.bool(forKey: VoiceControl.enabledKey) && sharingStarts == 0)
@@ -1256,16 +1263,19 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         let call = CodexCall { _, changed in peer.changed = changed; return peer }
         let voice = VoiceControl(listener: ScriptedListener(), defaults: defaults(), call: call, microphonePermission: { true })
         voice.host = host
-        voice.startCall()
         defer { call.end() }
-        await settle { !host.calls.isEmpty }
-        peer.changed?(true)
         _ = NSApplication.shared
-        let window = NSWindow(contentRect: NSRect(x: 200, y: 200, width: 250, height: 520), styleMask: [.titled], backing: .buffered, defer: false)
+        let width = MainWindowMetrics.sidebarMin
+        let window = NSWindow(contentRect: NSRect(x: 200, y: 200, width: width, height: 520), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: VStack(spacing: 0) {
+            Button("Visible") {}
+            DictationButton()
             Spacer()
-            HStack(spacing: 0) { Button("Visible") {}; Spacer(); VoiceFooterButton(voice: voice, card: card) }
+            HStack(spacing: 0) {
+                SidebarAccountButton(shell: ShellStore(preferences: defaults()), settings: {}, sidebarWidth: width)
+                VoiceFooterButton(voice: voice, card: card)
+            }
         }.voiceCard(voice, card))
         window.showAside()
         defer { card.close(); window.close() }
@@ -1282,7 +1292,12 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
             }
             try await Task.sleep(for: .milliseconds(350))
         }
-        let mute: CGFloat = 250 - 42 - 15, captions = mute - 30
+        // Expand from the resting waveform, then use the controls at their final positions.
+        voice.startCall()
+        await settle { !host.calls.isEmpty }
+        peer.changed?(true)
+        try await Task.sleep(for: .milliseconds(400))
+        let mute = width - 42 - 15, captions = mute - 30
         try await press(captions)
         #expect(card.shown && call.showsTranscript)
         peer.receive?(done)
@@ -1290,6 +1305,7 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         #expect(call.isMuted && call.transcript.count == 1 && card.shown)
         let offered = await AppControl().look().map(\.label)
         #expect(offered.contains("Visible"))
+        #expect(!offered.contains(String(localized: "Dictate text")))
         #expect(!offered.contains(String(localized: "Unmute microphone")))
         #expect(!offered.contains(String(localized: "Hide transcript")))
         #expect(!offered.contains { $0.contains("please open settings") })
@@ -1297,6 +1313,8 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         try await press(captions)
         #expect(!card.shown && !call.showsTranscript && call.transcript.isEmpty)
         #expect(peer.mutes == [true, false] && !call.isMuted && call.state == .connected)
+        try await press(width - 21)
+        #expect(call.state == .idle && peer.closed)
     }
 
     @Test func phrasesAreReadInTheOrderSaid() async {

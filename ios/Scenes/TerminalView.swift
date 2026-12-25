@@ -1,7 +1,8 @@
 import SwiftUI
 
-struct TerminalDraft {
+@MainActor struct TerminalDraft {
     var text = ""
+    var sync = DraftSync()
     var unconfirmed: String?
     var isEmpty: Bool { text.isEmpty && unconfirmed == nil }
 }
@@ -12,12 +13,14 @@ final class TerminalViewModel {
     private let session: Session
     let run: String
     private let service: any TerminalServing
+    private let remote: any RemoteServing
     private(set) var screen: TerminalScreen?
     private(set) var error: String?
     private(set) var connected = false
     private var generation = 0
     private var pendingLine: String?
-    var sending: Bool { pendingLine != nil }
+    private var sendingDictation = false
+    var sending: Bool { pendingLine != nil || sendingDictation }
     var input = TerminalDraft()
     var draft: String {
         get { input.text }
@@ -28,11 +31,12 @@ final class TerminalViewModel {
     var composerTool: ComposerTool?
     var writeError: String?
 
-    init(mac: PairedMac, session: Session, run: String, service: any TerminalServing) {
+    init(mac: PairedMac, session: Session, run: String, service: any TerminalServing, remote: any RemoteServing) {
         self.mac = mac
         self.session = session
         self.run = run
         self.service = service
+        self.remote = remote
     }
 
     // Run synchronously before the coordinator saves a draft. An interrupted
@@ -40,6 +44,7 @@ final class TerminalViewModel {
     func detach() {
         generation += 1
         connected = false
+        input.sync.stopSharing()
         if let pendingLine {
             input.unconfirmed = pendingLine
             if draft == pendingLine { draft = "" }
@@ -71,6 +76,13 @@ final class TerminalViewModel {
             for try await frame in frames {
                 guard !Task.isCancelled, generation == attempt else { return }
                 if let pendingLine, let count = frame.completedLines, count > (screen?.completedLines ?? 0) {
+                    let target = InputTarget(task: session.id, run: run, mode: .terminal)
+                    if input.sync.shares(target) {
+                        let sync = input.sync
+                        sync.delivered(pendingLine, to: target) { [remote, mac] request in
+                            try await remote.input(on: mac, request: request)
+                        }
+                    }
                     if draft == pendingLine { draft = "" }
                     self.pendingLine = nil
                 }
@@ -93,12 +105,37 @@ final class TerminalViewModel {
         return true
     }
 
-    func submit() {
+    /// Only the Mac can check the process and prompt captured at mic start.
+    /// Never retry a rejected or unacknowledged send as raw terminal keys.
+    func submitDictation(_ recording: UUID) {
+        guard canWrite, validLine(), !draft.isEmpty else { return }
+        let target = InputTarget(task: session.id, run: run, mode: .terminal)
+        let delivery = DictationSend(target: target, recording: recording, line: draft, shared: input.sync.shares(target))
+        sendingDictation = true
+        writeError = nil
+        Task {
+            defer { sendingDictation = false }
+            do {
+                try await remote.sendDictation(on: mac, delivery: delivery)
+                if draft == delivery.line { draft = "" }
+                input.sync.stopSharing()
+            } catch {
+                writeError = "Check the terminal before sending again. " + error.localizedDescription
+            }
+        }
+    }
+
+    private func validLine() -> Bool {
         guard !draft.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
               draft.utf8.count < 8192 else {
             writeError = "Enter a single line of less than 8 KB."
-            return
+            return false
         }
+        return true
+    }
+
+    func submit() {
+        guard validLine() else { return }
         if draft.isEmpty { _ = send("\r") }
         else if send(draft, line: true) { pendingLine = draft }
     }
@@ -106,6 +143,9 @@ final class TerminalViewModel {
 
 struct TerminalView: View {
     @Bindable var model: TerminalViewModel
+    let dictate: DictationCapture.Exchange
+    let input: MessageComposer.Input
+    let task: String
     let suggestions: ComposerSuggestions?
     @Environment(\.scenePhase) private var phase
     @State private var retry = 0
@@ -151,8 +191,10 @@ struct TerminalView: View {
                 }.font(.footnote).padding(.horizontal)
             }
             if let error = model.writeError { Text(error).font(.footnote).foregroundStyle(.secondary) }
-            MessageComposer(mode: .terminal, draft: $model.draft, tool: $model.composerTool, placeholder: "Type in Terminal",
-                            suggestions: suggestions, sending: model.sending, enabled: model.canEdit, canSubmit: model.canWrite, send: model.submit, key: { _ = model.send($0) })
+            MessageComposer(mode: .terminal, dictate: dictate, input: input, target: .init(task: task, run: model.run, mode: .terminal),
+                            sync: model.input.sync, draft: $model.draft, tool: $model.composerTool, placeholder: "Type in Terminal",
+                            suggestions: suggestions, sending: model.sending, enabled: model.canEdit, canSubmit: model.canWrite, send: model.submit, key: { _ = model.send($0) },
+                            sendDictation: model.submitDictation)
         }
         .task(id: phase == .active ? retry : nil) {
             if phase == .active { await model.watch() }

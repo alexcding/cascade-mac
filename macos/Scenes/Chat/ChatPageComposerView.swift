@@ -62,6 +62,7 @@ extension View {
 struct ChatPageComposerView: View {
     /// What a terminal session shows where a chat has its permission, context and model.
     struct Terminal {
+        var input: SessionInput? = nil
         var agent: SessionAgent
         var model: String
         var effort: String?
@@ -93,6 +94,9 @@ struct ChatPageComposerView: View {
                                       editable: composer.editable, fontSize: ComposerMetrics.font * zoom, dropTargeted: $dropTargeted, find: find)
             }
         } below: {
+            if let recording = terminal?.input?.recording {
+                MobileDictationField(recording: recording)
+            }
         } leading: {
             addButton
         } chips: {
@@ -101,6 +105,10 @@ struct ChatPageComposerView: View {
         } agent: {
             model
             meter
+            DictationButton { [id = composer.draftID] words, send in
+                composer.insertDictation(words, into: id, send: send)
+            }
+            .id(composer.draftID).disabled(!composer.editable || terminal?.input?.recording != nil)
         } start: {
             if let action = composer.action {
                 ComposerStartButton(enabled: action.enabled, busy: action.busy, symbol: Self.symbol(action.kind), label: action.label,
@@ -109,6 +117,7 @@ struct ChatPageComposerView: View {
                 ComposerStartButton(enabled: false, label: String(localized: "Send"), identifier: "chat-composer-send") {}
             }
         }
+        .modifier(ChatInputSync(composer: composer, input: terminal?.input))
         .composerDropRing(dropTargeted && composer.takesFiles)
         .composerMenu(composer.menu, highlight: composer.highlight, pick: composer.pick)
         .composerColumn(zoom: zoom)
@@ -587,6 +596,32 @@ struct ComposerSuggestions: View {
         case "skill": "sparkles"
         case "agent", "mate": "person"
         default: "circle"
+        }
+    }
+}
+
+/// Bind only a session's own page, once it has restored its Synara draft.
+/// An incoming edit is never interpreted as a button press.
+private struct ChatInputSync: ViewModifier {
+    let composer: ChatPageComposer
+    let input: SessionInput?
+
+    private struct Drafts: Equatable {
+        let id: UUID
+        let page: String
+        let shared: String
+    }
+
+    func body(content: Content) -> some View {
+        let drafts = composer.sharingDraft ? input.map {
+            Drafts(id: composer.draftID, page: composer.text, shared: $0.text)
+        } : nil
+        content.onChange(of: drafts, initial: true) { _, drafts in
+            guard let drafts, let input else { return }
+            let value = input.reconcile(drafts.page)
+            if composer.text != value {
+                composer.edit(value, cursor: value.utf16.count, collapsed: true)
+            }
         }
     }
 }

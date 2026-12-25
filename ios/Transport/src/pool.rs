@@ -1,4 +1,4 @@
-//! A short idle cache for authenticated reads. The Mac closes idle HTTP
+//! A short idle cache for authenticated reads and ordered input exchanges. The Mac closes idle HTTP
 //! connections after ten seconds. Never store a bearer token with a socket.
 use super::{client, identity, Mac};
 use anyhow::Result;
@@ -24,11 +24,12 @@ impl Idle {
 
 static IDLE: Mutex<Vec<Idle>> = Mutex::new(Vec::new());
 
-pub(super) async fn read(
+pub(super) async fn exchange(
     mac: &Mac,
     method: Method,
     path: &str,
     body: Option<&Value>,
+    retry: bool,
 ) -> Result<(StatusCode, Value)> {
     let cached = {
         let mut idle = IDLE.lock().unwrap();
@@ -43,7 +44,8 @@ pub(super) async fn read(
             .await
         {
             Ok(response) => return finish(mac, channel, response).await,
-            Err(_) => connect(mac).await?,
+            Err(_) if retry => connect(mac).await?,
+            Err(error) => return Err(error),
         },
         None => connect(mac).await?,
     };

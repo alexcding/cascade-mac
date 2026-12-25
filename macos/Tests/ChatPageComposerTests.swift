@@ -189,3 +189,109 @@ import UniformTypeIdentifiers
     context.terminal = .init()
     #expect(context.hasComposer)
 }
+
+@MainActor @Test func dictationEditsOnlyTheOriginalChatDraft() {
+    let box = Box(), composer = box.composer
+    box.text("Check tests", seq: 0, cursor: 6)
+    let draft = composer.draftID
+    composer.insertDictation("the new", into: draft)
+    #expect(box.types == ["edit"])
+    #expect(composer.text == "Check the new tests")
+    #expect(composer.caret == 13)
+    composer.reset()
+    box.text("different chat", seq: box.seq)
+    composer.insertDictation("late result", into: draft)
+    #expect(box.types == ["edit"])
+    #expect(composer.text == "different chat")
+}
+
+@MainActor @Test func dictationPreservesAttachmentsAndRemovesControlKeys() {
+    let line = DictationCapture.singleLine("  run\r\nthe\ttests\u{1b}\u{0} ")
+    #expect(line == "run the tests")
+    let draft = "𝑥 \u{fffc}."
+    let edited = DictationCapture.inserting("and 𝑦", into: draft, at: 4)
+    #expect(edited.text == "𝑥 \u{fffc} and 𝑦.")
+    #expect(edited.caret == edited.text.utf16.count - 1)
+}
+
+@Test func aHypothesisReplacesOnlyTheUnfinishedPhrase() {
+    var transcript = DictationTranscript()
+    transcript.receive("Review", final: false)
+    transcript.receive("Review this.", final: true)
+    transcript.receive(" And then", final: false)
+    transcript.receive(" Then run tests.", final: true)
+    #expect(transcript.text == "Review this. Then run tests.")
+}
+
+@MainActor @Test func dictationSendFollowsTheEditAndNeverPressesStop() {
+    let box = Box()
+    box.text("existing", seq: 0)
+    box.composer.receive(["action": ["kind": "stop", "enabled": true, "busy": false, "label": "Stop"]])
+    box.composer.insertDictation("message", into: box.composer.draftID, send: true)
+    #expect(box.types == ["edit", "send"])
+    #expect(box.composer.text == "existing message")
+}
+
+@MainActor @Test func theMacRejectsStaleEditsAndSeparatesChatAndTerminal() throws {
+    let chat = SessionInput(), terminal = SessionInput()
+    let target = InputTarget(task: "task", run: "run", mode: .chat)
+    let first = InputRequest(target: target, previous: "", replacement: "phone")
+    #expect(try chat.exchange(first) == "phone")
+    chat.text = "Mac edit"
+    #expect(try chat.exchange(first) == "Mac edit")
+    #expect(terminal.text.isEmpty)
+    chat.reset()
+    #expect(chat.text.isEmpty && !chat.connected)
+}
+
+@MainActor @Test func unavailableOrReplacedSessionsCannotReceiveMobileAudio() async throws {
+    let service = DictationService()
+    let id = UUID()
+    let target = InputTarget(task: "task", run: "old", mode: .terminal)
+    let frame = DictationFrame(id: id, sequence: 0, action: .startAAC, target: target)
+    await #expect(throws: DictationFailure.self) { try await service.exchange(frame, client: "phone") }
+    let input = SessionInput()
+    service.resolve = { $0 == target ? input : nil }
+    _ = try await service.exchange(frame, client: "phone")
+    let audio = DictationFrame(id: id, sequence: 1, action: .audio, target: target, packets: [Data([0, 0])])
+    await #expect(throws: DictationFailure.self) { try await service.exchange(audio, client: "other") }
+    input.recording?.text = "corrected on Mac"
+    let read = InputRequest(target: target, recording: id)
+    #expect(try service.input(read, client: "phone") == "corrected on Mac")
+    #expect(throws: DictationFailure.self) { try service.input(read, client: "other") }
+    service.resolve = { _ in nil }
+    await #expect(throws: DictationFailure.self) { try await service.exchange(audio, client: "phone") }
+    #expect(input.recording == nil)
+}
+
+@MainActor @Test func delayedDictationCannotAnswerANewQuestionInTheSameThread() {
+    let box = Box()
+    box.text("ordinary draft", seq: 0)
+    let draft = box.composer.draftID
+    box.composer.receive(["inputContext": "request-1/question-1", "disabled": false])
+    box.text("", seq: 0)
+    #expect(box.composer.editable && !box.composer.sharingDraft)
+    box.composer.insertDictation("not an answer", into: draft, send: true)
+    let answer = box.composer.draftID
+    box.composer.receive(["inputContext": "request-1/question-2"])
+    box.text("", seq: 0)
+    box.composer.insertDictation("previous answer", into: answer, send: true)
+    #expect(box.types.isEmpty && box.composer.text.isEmpty)
+    box.composer.receive(["inputContext": ""])
+    box.text("ordinary draft", seq: 0)
+    box.composer.insertDictation("expired", into: draft, send: true)
+    #expect(box.types.isEmpty && box.composer.text == "ordinary draft")
+}
+
+@MainActor @Test func earlyMobileEditPreservesTheRestoredPageDraft() throws {
+    let input = SessionInput()
+    let target = InputTarget(task: "task", run: "run", mode: .chat)
+    _ = try input.exchange(.init(target: target, previous: "", replacement: "phone"))
+    let combined = input.reconcile("persisted")
+    #expect(combined == "persisted\nphone")
+    #expect(input.reconcile(combined) == combined)
+    _ = try input.exchange(.init(target: target, previous: combined, replacement: "new"))
+    #expect(input.reconcile(combined) == "new")
+    _ = try input.exchange(.init(target: target, previous: "new", replacement: ""))
+    #expect(input.reconcile("new").isEmpty)
+}

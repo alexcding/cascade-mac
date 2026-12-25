@@ -11,6 +11,8 @@
     ],
   },
   "files": [
+    { "path": "../macos/Services/Voice/DictationCapture.swift", "target-membership": [ "Cascade/compile-sources" ] },
+    { "path": "../macos/Services/Voice/DictationAAC.swift", "target-membership": [ "Cascade/compile-sources" ] },
     { "kind": "folder", "path": "App", "target-membership": [ "Cascade" ] },
     { "kind": "folder", "path": "Container", "target-membership": [ "Cascade" ] },
     { "kind": "folder", "path": "Coordinators", "target-membership": [ "Cascade" ] },

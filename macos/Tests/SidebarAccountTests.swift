@@ -3,6 +3,39 @@ import SwiftUI
 import Testing
 
 @MainActor @Suite struct SidebarAccountTests {
+    @Test func mobileAppOpensTestFlightWithoutAGitHubAccount() throws {
+        _ = NSApplication.shared
+        let suite = "mobile-menu-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var opened: URL?
+        var dismissed = false
+        let menu = SidebarAccountMenu(shell: ShellStore(preferences: defaults), settings: {},
+                                      dismiss: { dismissed = true }, openURL: { opened = $0 })
+        #expect(SidebarAccountMenu.Action.mobile.title == String(localized: "Get the mobile app"))
+        for action in SidebarAccountMenu.Action.allCases {
+            let image = try #require(action.icon)
+            let glyph = try #require(SidebarIcons.glyphSize(image))
+            #expect((14...16).contains(max(glyph.width, glyph.height)), "\(action) covers \(glyph)")
+        }
+        menu.choose(.mobile)
+        #expect(dismissed)
+        #expect(opened?.absoluteString == "https://testflight.apple.com/join/439fh7Tj")
+    }
+
+    @Test func accountMenuFollowsSidebarInsets() {
+        _ = NSApplication.shared
+        for width: CGFloat in [MainWindowMetrics.sidebarMin, 300, MainWindowMetrics.sidebarMax] {
+            let menu = SidebarAccountMenu(shell: ShellStore(), settings: {}, sidebarWidth: width)
+            let size = NSHostingView(rootView: menu).fittingSize
+            #expect(size.width == width - 20)
+            #expect((122...124).contains(size.height))
+            let panel = FloatingPanelChrome(style: .glass) { menu }
+            let margin = 2 * FloatingPanelChrome<SidebarAccountMenu>.margin
+            #expect(NSHostingView(rootView: panel).fittingSize == CGSize(width: size.width + margin, height: size.height + margin))
+        }
+    }
+
     private struct AccountService: ShellDataServing {
         let profile: GitHubProfile
         func reviews() async throws -> [TrayPR] { [] }
@@ -32,7 +65,7 @@ import Testing
         #expect(fallback.avatar == nil && fallback.page == nil)
     }
 
-    @Test(.timeLimit(.minutes(1))) func nativeMenuHasBothAgentsAndRestoresTheAccountBeforeConnecting() async throws {
+    @Test(.timeLimit(.minutes(1))) func accountMenuHasBothAgentsAndRestoresTheAccountBeforeConnecting() async throws {
         _ = NSApplication.shared
         let raw = #"{"login":"alex","name":"Alex Chen","html_url":"https://github.com/alex","avatar_url":"https://avatars.githubusercontent.com/u/1"}"#
         let profile = try JSONDecoder().decode(GitHubProfile.self, from: Data(raw.utf8))
@@ -49,24 +82,26 @@ import Testing
         let restored = ShellStore(preferences: defaults)
         #expect(restored.githubProfile == profile && restored.githubAvatar != nil)
         #expect(shell.usage?.agents?.count == AgentDrivers.choices.count)
-        var openedSettings = false, openedActivity = false
-        let menu = SidebarAccountMenu(shell: shell, settings: { openedSettings = true }, activity: { openedActivity = true }).make()
-        #expect(menu.items.first?.title == "Alex Chen" && menu.items.first?.subtitle == "@alex")
-        #expect(menu.items.allSatisfy { $0.view == nil })
-        for agent in AgentDrivers.choices {
-            let row = try #require(menu.items.first { $0.title.hasPrefix(agent.title) })
-            #expect(row.subtitle?.contains("68") == true && row.subtitle?.contains("27") == true)
-            #expect(row.image?.size == NSSize(width: 28, height: 28))
+        var openedSettings = false
+        let menu = SidebarAccountMenu(shell: shell, settings: { openedSettings = true })
+        #expect(SidebarAccountMenu.Action.allCases == [.settings, .mobile])
+        let view = NSHostingView(rootView: SidebarUsageRow(shell: shell))
+        #expect(view.fittingSize.height == 36)
+        #expect(view.rootView.rings.map(\.agent.cli) == AgentDrivers.choices.map(\.key))
+        for ring in view.rootView.rings {
+            #expect(ring.ringPercentage == 68)
+            #expect(ring.details.contains("68") && ring.details.contains("27"))
         }
-        #expect(menu.item(withTitle: String(localized: "Appearance")) == nil)
-        menu.performActionForItem(at: menu.indexOfItem(withTitle: String(localized: "Settings…")))
-        menu.performActionForItem(at: menu.indexOfItem(withTitle: String(localized: "Activity")))
-        #expect(openedSettings && openedActivity)
-        let button = NSHostingView(rootView: SidebarAccountButton(shell: shell, settings: {}, activity: {}).frame(width: 42))
-        #expect(button.fittingSize == CGSize(width: 42, height: VoiceFooterButton.height))
+        menu.choose(.settings)
+        #expect(openedSettings)
+        let button = NSHostingView(rootView: SidebarAccountButton(shell: shell, settings: {}).frame(width: 200))
+        #expect(button.fittingSize == CGSize(width: 200, height: VoiceFooterButton.height))
+        let compact = NSHostingView(rootView: SidebarAccountButton(shell: shell, settings: {}).frame(width: 44))
+        #expect(compact.fittingSize == CGSize(width: 44, height: VoiceFooterButton.height))
         shell.refreshProfile()
         for _ in 0..<100 where shell.githubProfile != nil { try await Task.sleep(for: .milliseconds(10)) }
         #expect(shell.githubProfile == nil && shell.githubAvatar == nil)
+        #expect(button.fittingSize == CGSize(width: 200, height: VoiceFooterButton.height))
         #expect(ShellStore(preferences: defaults).githubProfile == nil)
         await shell.stop()
     }

@@ -81,7 +81,7 @@ struct TranscriptChatOverlay: View {
     /// The model, its effort, and how full its context is, as the session knows them.
     private var controls: ChatPageComposerView.Terminal {
         let status = workspace?.agentStatus
-        return .init(agent: agent, model: listed?.name ?? running?.model ?? chat.turns.last { $0.model != nil }?.model ?? chat.agentName,
+        return .init(input: workspace?.terminal?.chatInput, agent: agent, model: listed?.name ?? running?.model ?? chat.turns.last { $0.model != nil }?.model ?? chat.agentName,
                      effort: running?.effort.flatMap { effort in listed?.efforts.first { $0.id == effort }?.name },
                      tokens: status?.tokens, window: status?.window, percent: status?.percent,
                      fork: chat.forks ? { chat.fork() } : nil, canFork: chat.canFork,

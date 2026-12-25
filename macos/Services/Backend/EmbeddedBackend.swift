@@ -150,6 +150,7 @@ public actor EmbeddedBackend: BackendProcessServing {
                 let text = message.map { String(cString: $0) } ?? String(localized: "unknown error")
                 throw BackendError.startup(String(localized: "The embedded backend could not start: \(text)"))
             }
+            DictationService.register(raw)
             return (EmbeddedBackendHandle(raw: raw), cascade_backend_port(raw))
         }
         do {

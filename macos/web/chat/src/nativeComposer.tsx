@@ -60,6 +60,7 @@ type Translate = typeof translate;
 
 /** What the box is told, part by part: only the parts that changed are sent. */
 export interface NativeComposerState {
+  inputContext: string;
   placeholder: string;
   disabled: boolean;
   /** A paste at least this long goes to `paste` instead of into the text; none where it stays text. */
@@ -155,7 +156,7 @@ export interface NativeComposerModel {
 }
 
 /** What the person did in the box. */
-type NativeComposerNote = { threadId: string } & (
+type NativeComposerNote = { threadId: string; inputContext?: string } & (
   | { type: "edit"; seq: number; text: string; cursor: number; collapsed: boolean }
   | { type: "key"; key: ComposerCommandKey; shift?: boolean; meta?: boolean; ctrl?: boolean; alt?: boolean }
   | { type: "send" | "stop" | "resume" | "closeMenu" | "find" | "fast" | "reset" | "models" }
@@ -247,6 +248,8 @@ export function NativeComposer(props: {
       sent.current.set(name, json);
       changed[name] = value;
     }
+    // A new answer field can have exactly the previous field's text and caret.
+    if ("inputContext" in changed) changed.text = parts.text;
     if (Object.keys(changed).length > 0) emit("composer", { threadId, state: changed });
   });
 
@@ -295,7 +298,9 @@ export function NativeComposer(props: {
     () =>
       onPush<NativeComposerNote>("composer", (note) => {
         if (note?.threadId !== threadId) return;
-        const { handlers } = latest.current;
+        const { handlers, state } = latest.current;
+        // A pending question can arrive after native queued an edit or Send.
+        if (note.inputContext !== undefined && note.inputContext !== state.inputContext) return;
         // Each is drawn before the next is read: a Return right behind the last letter sends it too.
         flushSync(() => {
           switch (note.type) {

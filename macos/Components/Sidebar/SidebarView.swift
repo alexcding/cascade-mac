@@ -12,6 +12,7 @@ struct SidebarView: View {
     @State private var scrolled = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var voiceCard = VoiceCardState()
+    @State private var sidebarWidth = MainWindowMetrics.sidebarIdeal
 
     /// The rows that stay at the top while the rest scrolls.
     static let fixedIDs: Set<String> = ["overview", "pull-requests", "automation"]
@@ -54,9 +55,11 @@ struct SidebarView: View {
                 }
 
             HStack(spacing: 0) {
-                SidebarAccountButton(shell: viewModel.shell, settings: viewModel.openSettings, activity: viewModel.openActivity)
+                SidebarAccountButton(shell: viewModel.shell, settings: viewModel.openSettings,
+                                     sidebarWidth: sidebarWidth)
                 if let voice = viewModel.voice { VoiceFooterButton(voice: voice, card: voiceCard) }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { sidebarWidth = $0 }
         }
         .voiceCard(viewModel.voice, voiceCard)
     }

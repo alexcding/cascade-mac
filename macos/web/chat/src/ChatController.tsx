@@ -2816,6 +2816,9 @@ export function ChatController({ context }: { context: ChatContext }) {
       { instanceId: selectedProviderInstanceId, persistSticky: true },
     );
   const composerState: NativeComposerState = {
+    inputContext: composerAnswersOnly
+      ? JSON.stringify([isComposerApprovalState, activePendingUserInputKey, activePendingProgress?.activeQuestion?.id])
+      : "",
     placeholder: isComposerApprovalState
       ? t("chat:placeholder_resolveApproval")
       : activePendingProgress

@@ -1,174 +1,269 @@
 import AppKit
 import SwiftUI
 
-/// The name yields space to the call controls. Even at minimum width the avatar fits.
+/// The icon opens the same menu with or without a GitHub account.
 struct SidebarAccountButton: View {
     let shell: ShellStore
     let settings: () -> Void
-    let activity: () -> Void
-    @State private var anchor = NSView()
-    @State private var hovering = false
+    var sidebarWidth = MainWindowMetrics.sidebarIdeal
+    @State private var open = false
 
     var body: some View {
         let profile = shell.githubProfile
         let title = profile?.displayName ?? String(localized: "Settings")
         Button(action: openMenu) {
-            HStack(spacing: 0) {
-                avatar(profile)
-                    .frame(width: 26, height: 26)
-                    .background(Theme.accentBackground)
-                    .clipShape(Circle())
+            HStack(spacing: SidebarMetrics.iconGap) {
+                accountIcon(profile)
                     .accessibilityHidden(true)
-                    .layoutPriority(1)
-                ViewThatFits(in: .horizontal) {
-                    Text(verbatim: title)
-                        .font(.system(size: 16, weight: .regular))
-                        .lineLimit(1)
-                        .frame(minWidth: 32, idealWidth: 36, maxWidth: .infinity, alignment: .leading)
-                        .padding(.leading, 8)
-                    Color.clear.frame(width: 0, height: 0)
+                    .frame(width: SidebarMetrics.iconSlot)
+                if let profile {
+                    ViewThatFits(in: .horizontal) {
+                        Text(verbatim: profile.displayName)
+                            .font(Font(SidebarMetrics.accountFont))
+                            .foregroundStyle(Color(nsColor: SidebarPalette.quiet))
+                            .lineLimit(1)
+                            .frame(minWidth: 32, idealWidth: 36, maxWidth: .infinity, alignment: .leading)
+                            .padding(.leading, 4)
+                        Color.clear.frame(width: 0, height: 0)
+                    }
                 }
             }
-            .foregroundStyle(Color(nsColor: SidebarPalette.text))
-            .padding(.leading, 6)
+            // Match the source list's 10 pt selection inset and 5 pt cell inset.
+            .padding(.leading, 5 + SidebarMetrics.leading)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(height: 34)
-            .background(hovering ? Color(nsColor: SidebarPalette.selection) : .clear,
-                        in: RoundedRectangle(cornerRadius: 9))
+            .frame(height: SidebarMetrics.rowHeight)
+            .floatingPanel(isPresented: $open, style: .glass) {
+                SidebarAccountMenu(shell: shell, settings: settings,
+                                   sidebarWidth: sidebarWidth, dismiss: { open = false })
+            }
+            .padding(.leading, SidebarAccountMenu.inset)
+            .frame(height: VoiceFooterButton.height)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .focusable(false)
-        .background(MenuAnchor(view: anchor))
-        .padding(.leading, 6)
-        .frame(height: VoiceFooterButton.height)
-        .onHover { hovering = $0 }
         .help(title)
         .accessibilityLabel(Text(verbatim: title))
         .accessibilityHint(Text("Settings"))
         .accessibilityIdentifier("sidebar-account")
     }
 
-    @ViewBuilder private func avatar(_ profile: GitHubProfile?) -> some View {
-        if let image = shell.githubAvatar {
-            Image(nsImage: image).resizable().scaledToFill()
-        } else if let profile {
-            Text(verbatim: String(profile.displayName.prefix(1)).uppercased())
-                .font(.system(size: 15, weight: .medium)).foregroundStyle(Theme.accent)
+    @ViewBuilder private func accountIcon(_ profile: GitHubProfile?) -> some View {
+        if let profile {
+            Group {
+                if let image = shell.githubAvatar {
+                    Image(nsImage: image).resizable().scaledToFill()
+                } else {
+                    Text(verbatim: String(profile.displayName.prefix(1)).uppercased())
+                        .font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.accent)
+                }
+            }
+            .frame(width: 22, height: 22)
+            .background(Theme.accentBackground)
+            .clipShape(Circle())
         } else {
-            Image(systemName: "person.crop.circle").resizable().foregroundStyle(Theme.textSecondary)
+            Image(systemName: "gearshape")
+                .font(.system(size: 17))
+                .foregroundStyle(Theme.textSecondary)
         }
     }
 
     private func openMenu() {
+        open.toggle()
+        guard open else { return }
         shell.refreshProfile(look: true)
         shell.refreshUsage()
-        let menu = SidebarAccountMenu(shell: shell, settings: settings, activity: activity).make()
-        let y = anchor.isFlipped ? anchor.bounds.minY - menu.size.height - 4 : anchor.bounds.maxY + menu.size.height + 4
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: y), in: anchor)
-        hovering = false
-    }
-
-    private struct MenuAnchor: NSViewRepresentable {
-        let view: NSView
-        func makeNSView(context: Context) -> NSView { view }
-        func updateNSView(_ view: NSView, context: Context) {}
     }
 }
 
-/// Standard AppKit rows keep keyboard navigation, dismissal and highlighting native.
-@MainActor struct SidebarAccountMenu {
+struct SidebarAccountMenu: View {
     let shell: ShellStore
     let settings: () -> Void
-    let activity: () -> Void
+    var sidebarWidth = MainWindowMetrics.sidebarIdeal
+    var dismiss: () -> Void = {}
+    var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
+    @State private var highlighted: Action?
+    @FocusState private var focused: Bool
 
-    func make() -> NSMenu {
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        if let profile = shell.githubProfile {
-            let item = row(profile.displayName, image: SidebarIcons.brand("github", size: 16)) {
-                if let page = profile.page { NSWorkspace.shared.open(page) }
+    static let inset = SidebarRowView.plateInset
+
+    enum Action: String, CaseIterable {
+        case settings, mobile
+
+        var title: String {
+            switch self {
+            case .settings: String(localized: "Settings…")
+            case .mobile: String(localized: "Get the mobile app")
             }
-            item.isEnabled = profile.page != nil
-            item.subtitle = "@" + profile.login
-            menu.addItem(item)
-            menu.addItem(.separator())
         }
-        menu.addItem(row(String(localized: "Settings…"), image: SidebarIcons.symbol("gearshape"), action: settings))
-        menu.addItem(row(String(localized: "Activity"), image: SidebarIcons.symbol("clock.arrow.circlepath"), action: activity))
-        menu.addItem(.separator())
-        menu.addItem(.sectionHeader(title: String(localized: "AI usage")))
-        for agent in AgentDrivers.all {
-            menu.addItem(usage(agent))
-        }
-        return menu
-    }
 
-    private func usage(_ agent: any AgentDriver) -> NSMenuItem {
-        let item = NSMenuItem(title: agent.shortName, action: nil, keyEquivalent: "")
-        item.isEnabled = false
-        let snapshot = shell.usage
-        if let usage = snapshot?.usage(of: agent.cli) {
-            let spent = String(localized: "\(UsageStats.money(usage.cost)) today")
-            item.title += "   ·   " + spent
-        }
-        let limits = snapshot?.limits(of: agent.cli)
-        item.image = Self.usageIcon(brand: NSImage(named: agent.asset), tint: agent.sidebarTint, limits: limits)
-        var shares: [String] = []
-        func add(_ title: String, _ window: UsageSnapshot.Window?) {
-            guard let window else { return }
-            shares.append(String(localized: "\(title) \(Int(window.remaining.rounded()))% left"))
-        }
-        add(String(localized: "Session"), limits?.session)
-        add(String(localized: "Week"), limits?.weekly)
-        if shares.isEmpty {
-            for window in limits?.scoped ?? [] { add(window.label ?? String(localized: "Model"), window) }
-        }
-        if !shares.isEmpty {
-            item.subtitle = shares.joined(separator: "   ·   ")
-        } else if snapshot?.usage(of: agent.cli) == nil {
-            item.subtitle = DashboardUsage.loading(shell) ? String(localized: "Loading usage…") : String(localized: "Usage is unavailable")
-        }
-        return item
-    }
-
-    /// The ring follows the first allowance shown in the subtitle. Without a limit,
-    /// show the logo alone so missing data never looks like an exhausted plan.
-    static func usageIcon(brand: NSImage?, tint: NSColor, limits: UsageSnapshot.Limits?) -> NSImage {
-        let remaining = (limits?.session ?? limits?.weekly ?? limits?.scoped?.first)?.remaining
-        return NSImage(size: NSSize(width: 28, height: 28), flipped: false) { rect in
-            let mark = rect.insetBy(dx: 6, dy: 6)
-            brand?.draw(in: mark, from: .zero, operation: .sourceOver, fraction: 1)
-            tint.setFill()
-            mark.fill(using: .sourceIn)
-            guard let remaining else { return true }
-
-            let track = NSBezierPath(ovalIn: rect.insetBy(dx: 1.5, dy: 1.5))
-            track.lineWidth = 2.5
-            tint.withAlphaComponent(0.22).setStroke()
-            track.stroke()
-            guard remaining > 0 else { return true }
-            let arc = NSBezierPath()
-            arc.appendArc(withCenter: NSPoint(x: rect.midX, y: rect.midY), radius: 12.5,
-                          startAngle: 90, endAngle: 90 - 360 * remaining / 100, clockwise: true)
-            arc.lineWidth = track.lineWidth
-            arc.lineCapStyle = .round
-            tint.setStroke()
-            arc.stroke()
-            return true
+        @MainActor var icon: NSImage? {
+            let name = switch self {
+            case .settings: "gearshape"
+            case .mobile: "iphone"
+            }
+            // Clear the phone's screen layer to keep the outline.
+            let ink = SidebarPalette.text2
+            let config = NSImage.SymbolConfiguration(pointSize: SidebarMetrics.glyphSide, weight: .regular)
+                .applying(.init(paletteColors: self == .mobile ? [ink, .clear] : [ink]))
+            return SidebarIcons.symbol(name)?.withSymbolConfiguration(config)
         }
     }
 
-    private func row(_ title: String, image: NSImage? = nil, action: @escaping () -> Void) -> NSMenuItem {
-        let item = Item(title: title, action: #selector(Item.choose), keyEquivalent: "")
-        item.target = item
-        item.image = image
-        item.performChoice = action
-        return item
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach(Action.allCases, id: \.self) { action in
+                Button { choose(action) } label: {
+                    HStack(spacing: SidebarMetrics.iconGap) {
+                        if let icon = action.icon {
+                            Image(nsImage: icon).renderingMode(.original)
+                                .frame(width: SidebarMetrics.iconSlot).accessibilityHidden(true)
+                        }
+                        Text(verbatim: action.title)
+                            .font(Font(SidebarMetrics.navigationFont))
+                            .lineLimit(1).minimumScaleFactor(0.85)
+                    }
+                    .padding(.horizontal, 5 + SidebarMetrics.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(height: SidebarMetrics.rowHeight)
+                    .background(highlighted == action ? Color(nsColor: SidebarPalette.selection) : .clear,
+                                in: RoundedRectangle(cornerRadius: SidebarMetrics.radius))
+                    .contentShape(Rectangle())
+                }
+                .padding(.horizontal, 5)
+                .buttonStyle(.plain).focusable(false)
+                .accessibilityLabel(Text(verbatim: action == .mobile ? MobileAppLink.title : action.title))
+                .accessibilityIdentifier(action == .mobile ? "mobile-app-testflight" : "sidebar-\(action.rawValue)")
+                .onHover { inside in
+                    if inside { highlighted = action }
+                    else if highlighted == action { highlighted = nil }
+                }
+            }
+            Divider().padding(.horizontal, 12).padding(.vertical, 4)
+            SidebarUsageRow(shell: shell)
+        }
+        .padding(.vertical, 5)
+        .frame(width: sidebarWidth - 2 * Self.inset)
+        .focusable().focused($focused).focusEffectDisabled()
+        .onAppear { focused = true }
+        .onKeyPress(.upArrow) { move(-1); return .handled }
+        .onKeyPress(.downArrow) { move(1); return .handled }
+        .onKeyPress(.return) {
+            guard let highlighted else { return .ignored }
+            choose(highlighted)
+            return .handled
+        }
+        .onKeyPress(characters: .letters) { key in
+            guard let match = Action.allCases.first(where: { $0.title.lowercased().hasPrefix(key.characters.lowercased()) }) else { return .ignored }
+            highlighted = match
+            return .handled
+        }
     }
 
-    private final class Item: NSMenuItem {
-        var performChoice: (() -> Void)?
-        @objc func choose() { performChoice?() }
+    private func move(_ step: Int) {
+        let rows = Action.allCases
+        let current = highlighted.flatMap { rows.firstIndex(of: $0) } ?? (step > 0 ? -1 : 0)
+        highlighted = rows[(current + step + rows.count) % rows.count]
+    }
+
+    func choose(_ action: Action) {
+        dismiss()
+        switch action {
+        case .settings: settings()
+        case .mobile: openURL(MobileAppLink.destination)
+        }
+    }
+}
+
+/// Both usage indicators share one compact row.
+struct SidebarUsageRow: View {
+    let shell: ShellStore
+
+    var rings: [SidebarUsageRing] {
+        AgentDrivers.all.map { SidebarUsageRing(shell: shell, agent: $0) }
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(rings, id: \.agent.cli) { ring in
+                ring.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 5)
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .contain)
+    }
+}
+
+struct SidebarUsageRing: View {
+    let shell: ShellStore
+    let agent: any AgentDriver
+
+    struct Allowance {
+        let title: String
+        let remaining: Double
+    }
+
+    var allowances: [Allowance] {
+        guard let limits = shell.usage?.limits(of: agent.cli) else { return [] }
+        var result: [Allowance] = []
+        if let session = limits.session {
+            result.append(Allowance(title: String(localized: "Session"), remaining: session.remaining))
+        }
+        if let week = limits.weekly {
+            result.append(Allowance(title: String(localized: "Week"), remaining: week.remaining))
+        }
+        if !result.isEmpty { return result }
+        return (limits.scoped ?? []).map {
+            Allowance(title: $0.label ?? String(localized: "Model"), remaining: $0.remaining)
+        }
+    }
+
+    private static let strokeWidth: CGFloat = 2.5
+
+    var ringPercentage: Double? { allowances.first?.remaining }
+
+    var details: String {
+        var parts = [agent.shortName]
+        parts += allowances.map { String(localized: "\($0.title) \(Int($0.remaining.rounded()))% left") }
+        if let usage = shell.usage?.usage(of: agent.cli) {
+            parts.append(String(localized: "\(UsageStats.money(usage.cost)) today"))
+        } else if parts.count == 1 {
+            parts.append(DashboardUsage.loading(shell) ? String(localized: "Loading usage…") : String(localized: "Usage is unavailable"))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        HStack(spacing: 7) {
+            if let ringPercentage {
+                ZStack {
+                    Circle().stroke(agent.tint.opacity(0.2), lineWidth: Self.strokeWidth)
+                    Circle().trim(from: 0, to: ringPercentage / 100)
+                        .stroke(ringPercentage <= 10 ? Theme.warn : agent.tint,
+                                style: StrokeStyle(lineWidth: Self.strokeWidth, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                }
+                .frame(width: 18, height: 18)
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                Text(verbatim: agent.shortName).font(.system(size: 12, weight: .medium))
+                Group {
+                    if let window = allowances.first {
+                        Text(verbatim: "\(Int(window.remaining.rounded()))% \(window.title)")
+                    } else if let usage = shell.usage?.usage(of: agent.cli) {
+                        Text("\(UsageStats.money(usage.cost)) today")
+                    } else {
+                        Text(verbatim: "—")
+                    }
+                }
+                .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
+                .minimumScaleFactor(0.85)
+            }
+            .lineLimit(1)
+        }
+        .frame(height: 26)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: details))
     }
 }

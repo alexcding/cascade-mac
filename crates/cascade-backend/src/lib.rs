@@ -61,6 +61,7 @@ pub struct AppState {
     pub limits: Arc<automation::Limits>,
     pub(crate) worker_stops: Arc<automation::WorkerStops>,
     pub usage: Arc<usage::Usage>,
+    pub(crate) identity: Arc<github::Identity>,
     pub warmup: Arc<warmup::Warmup>,
     pub fetches: Arc<worktrees::Fetches>,
     pub kept: Arc<kept::Kept>,
@@ -100,6 +101,7 @@ impl AppState {
             limits: Arc::new(automation::Limits::default()),
             worker_stops: Arc::default(),
             usage: Arc::new(usage::Usage::default()),
+            identity: Arc::default(),
             warmup: Arc::new(warmup::Warmup::default()),
             fetches: Arc::new(worktrees::Fetches::default()),
             kept: Arc::new(kept::Kept::default()),
@@ -110,6 +112,12 @@ impl AppState {
             subagents: Arc::new(integrations::Subagents::default()),
             capabilities: Arc::new(pull_requests::Capabilities::default()),
         }
+    }
+
+    pub(crate) async fn cached_login(&self) -> Option<String> {
+        self.identity.login(|| {
+            self.publish(Event::Sync { scope: Some("github-profile"), project_id: None });
+        }).await
     }
 
     /// Tells every subscriber what changed.

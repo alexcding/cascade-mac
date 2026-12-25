@@ -311,13 +311,7 @@ impl Poller {
     /// The login cache coalesces this with concurrent syncs and paces retries.
     pub fn look_at_profile(&self, app: &AppState) {
         let app = app.clone();
-        let previous = github::profile();
-        tokio::spawn(async move {
-            github::cached_login().await;
-            if github::profile() != previous {
-                app.publish(crate::Event::Sync { scope: Some("github-profile"), project_id: None });
-            }
-        });
+        tokio::spawn(async move { app.cached_login().await });
     }
 
     /// Syncs every project's pull requests now: what a refresh asks for.
@@ -1004,7 +998,8 @@ async fn sync_projects(app: &AppState, projects: Vec<(Project, Generation)>, tol
     if queries.is_empty() {
         return;
     }
-    let (results, budget) = github::fetch_repos(&queries).await;
+    let viewer = app.cached_login().await;
+    let (results, budget) = github::fetch_repos(&queries, viewer.as_deref()).await;
     if let Some(budget) = budget {
         app.poller.budget(budget);
     }
@@ -1068,7 +1063,7 @@ async fn record_prs(
     let synced = result.is_ok();
     let changed = match result {
         Ok((mut open, closed)) => {
-            let me = github::cached_login().await;
+            let me = app.cached_login().await;
             let timeline = if open
                 .iter()
                 .any(|pr| pr.get("category").and_then(Value::as_str) == Some("review"))
@@ -1158,7 +1153,8 @@ async fn sync_pr_scope(app: &AppState, generation: &Generation, project: Project
         .ok()
         .flatten();
     let jira = project.jira_project_key.as_str();
-    let fetched = github::fetch_prs(repo, state, Some(SCOPE_WINDOW), true, jira).await;
+    let viewer = app.cached_login().await;
+    let fetched = github::fetch_prs(viewer.as_deref(), repo, state, Some(SCOPE_WINDOW), true, jira).await;
     let transient = fetched.as_ref().is_err_and(|error| github::fault(error) == Fault::Transient);
     report(app, Upstream::GitHub, !transient).await;
     let (prs, error) = match fetched {
@@ -1495,6 +1491,31 @@ mod snapshot_tests {
             projects.push(app.db.add_project(&fields).await.unwrap());
         }
         projects
+    }
+
+    #[tokio::test]
+    async fn project_sync_publishes_each_changed_profile_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = AppState::new(crate::Database::open(dir.path()).unwrap(), None);
+        Arc::get_mut(&mut app.identity).unwrap().scripted = true;
+        let projects = add_projects(&app, &["owner/a"]).await;
+        let mut events = app.events.subscribe();
+        for (login, count) in [("first", 1), ("second", 1), ("second", 0)] {
+            app.identity.invalidate();
+            let runner = Arc::new(cli::ScriptedRunner::new().on("gh", move |args| {
+                if args.get(1)?.to_str()? == "user" {
+                    return Some(Ok(json!({"login":login}).to_string().into_bytes()));
+                }
+                let page = json!({"nodes":[],"pageInfo":{"hasNextPage":false}});
+                Some(Ok(json!({"data":{"r0":{"open":page,"closed":page}}}).to_string().into_bytes()))
+            }));
+            cli::scoped(runner, app.poller.sync_projects(&app, projects.clone())).await;
+            assert_eq!(app.cached_login().await.as_deref(), Some(login));
+            let changed = std::iter::from_fn(|| events.try_recv().ok())
+                .filter(|event| event["scope"] == "github-profile")
+                .count();
+            assert_eq!(changed, count);
+        }
     }
 
     /// Two projects sync in one GraphQL query, and each gets its own snapshot from it.

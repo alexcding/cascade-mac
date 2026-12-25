@@ -170,9 +170,8 @@ import SwiftUI
     /// The pane's divider stops where the screen's column reaches its minimum. Past that point AppKit
     /// carries the drag on into the sidebar, shrinking it to its own minimum, and then collapses the
     /// screen's column (it may collapse, for Maximize Panel), which `contentObservation` opens again:
-    /// dragged further, the columns jumped between the two. Measured in a spike of these columns:
-    /// without the stop the sidebar went 250 → 170 and stayed there; with it, untouched. The
-    /// controller has no implementation of its own to call; AppKit asks this during a drag.
+    /// dragged further, the columns jumped between the two. Stop the drag before it shrinks
+    /// the sidebar. AppKit asks the controller for this limit during a drag.
     override func splitView(_ splitView: NSSplitView, constrainSplitPosition proposed: CGFloat,
                             ofSubviewAt index: Int) -> CGFloat {
         guard index == 1, !contentItem.isCollapsed else { return proposed }
@@ -198,7 +197,7 @@ import SwiftUI
 }
 
 enum MainWindowMetrics {
-    static let sidebarMin: CGFloat = 170
+    static let sidebarMin: CGFloat = 230
     static let sidebarMax: CGFloat = 420
     static let sidebarIdeal: CGFloat = 250
     /// The least a screen, and the terminal beside an open pane, can be and still be used.

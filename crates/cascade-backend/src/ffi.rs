@@ -449,6 +449,37 @@ pub unsafe extern "C" fn cascade_string_free(value: *mut c_char) {
     }
 }
 
+type DictationReply = oneshot::Sender<Result<String, String>>;
+type DictationCallback = unsafe extern "C" fn(usize, *const c_char, *const u8, usize);
+
+/// Register the app's dictation and draft handlers for paired requests.
+/// # Safety
+/// The backend is live. The callback lasts for the process, copies its inputs
+/// before returning and replies exactly once, even on decoding failure.
+#[no_mangle]
+pub unsafe extern "C" fn cascade_backend_dictation(backend: *const CascadeBackend, callback: DictationCallback) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let backend = &*backend;
+        let _ = backend.state.remote.dictation.set(Box::new(move |client, bytes, reply| {
+            let client = c_string(client);
+            let ticket = Box::into_raw(Box::new(reply)) as usize;
+            callback(ticket, client.as_ptr(), bytes.as_ptr(), bytes.len());
+        }));
+    }));
+}
+
+/// # Safety
+/// The ticket came from the callback above and is consumed once. The UTF-8
+/// string is NUL terminated. The receiver may already have disconnected.
+#[no_mangle]
+pub unsafe extern "C" fn cascade_dictation_reply(ticket: usize, ok: i32, message: *const c_char) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let reply = Box::from_raw(ticket as *mut DictationReply);
+        let text = read_str(message).unwrap_or_default().to_owned();
+        let _ = reply.send(if ok != 0 { Ok(text) } else { Err(text) });
+    }));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -691,7 +722,7 @@ mod tests {
             .skip(1)
             .map(|rest| rest.split('(').next().unwrap())
             .collect();
-        assert_eq!(exported.len(), 7, "{exported:?}");
+        assert_eq!(exported.len(), 9, "{exported:?}");
         for name in exported {
             assert!(header.contains(&format!(" {name}(")), "{name} is missing from cascade_backend.h");
         }

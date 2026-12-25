@@ -94,76 +94,55 @@ async fn current_user() -> Option<Profile> {
     (!profile.login.is_empty()).then_some(profile)
 }
 
-/// The signed-in login, from `gh api user` at most once every ten minutes: what automations and
-/// My Tickets' Mine compare against, asked for on every run and refresh.
-pub async fn cached_login() -> Option<String> {
-    // Tests pin the login rather than asking `gh` who is signed in.
-    if let Some(login) = std::env::var("CASCADE_AUTOMATION_LOGIN").ok().filter(|v| !v.is_empty()) {
-        return Some(login);
+/// All callers share one account and one refresh per backend. Keep the
+/// previous profile during forced refreshes and transient failures.
+#[derive(Default)]
+pub(crate) struct Identity {
+    profile: Mutex<Option<Profile>>,
+    next_check: Mutex<Option<Instant>>,
+    asking: tokio::sync::Mutex<()>,
+    #[cfg(test)]
+    pub scripted: bool,
+}
+
+impl Identity {
+    pub fn profile(&self) -> Option<Profile> {
+        self.profile.lock().unwrap().clone()
     }
-    if cfg!(test) {
-        return None;
+
+    pub fn invalidate(&self) {
+        *self.next_check.lock().unwrap() = None;
     }
-    if let Some(login) = fresh_login() {
-        return Some(login);
+
+    fn due(&self) -> bool {
+        self.next_check.lock().unwrap().is_none_or(|at| Instant::now() >= at)
     }
-    if retry_deferred() {
-        return last_login();
-    }
-    // One ask at a time: the syncs of every project start together on a cold cache, and the
-    // ones that waited find the answer instead of each running `gh api user`.
-    let _asking = ASKING.lock().await;
-    if let Some(login) = fresh_login() {
-        return Some(login);
-    }
-    if retry_deferred() {
-        return last_login();
-    }
-    match current_user().await {
-        Some(profile) => {
-            let login = profile.login.clone();
-            *LOGIN.lock().unwrap() = Some((profile, Instant::now()));
-            Some(login)
+
+    pub async fn login(&self, changed: impl FnOnce()) -> Option<String> {
+        #[cfg(test)]
+        if !self.scripted {
+            return std::env::var("CASCADE_AUTOMATION_LOGIN").ok().filter(|v| !v.is_empty());
         }
-        None => {
-            // Not asked again for thirty seconds, and the last answer stands meanwhile: one bad
-            // moment must not turn every pull request into somebody else's.
-            *RETRY_AFTER.lock().unwrap() = Some(Instant::now() + Duration::from_secs(30));
-            last_login()
+        #[cfg(not(test))]
+        if let Some(login) = std::env::var("CASCADE_AUTOMATION_LOGIN").ok().filter(|v| !v.is_empty()) {
+            return Some(login);
         }
+        if self.due() {
+            let _asking = self.asking.lock().await;
+            if self.due() {
+                if let Some(profile) = current_user().await {
+                    let previous = self.profile.lock().unwrap().replace(profile.clone());
+                    *self.next_check.lock().unwrap() = Some(Instant::now() + Duration::from_secs(600));
+                    if previous.as_ref() != Some(&profile) {
+                        changed();
+                    }
+                } else {
+                    *self.next_check.lock().unwrap() = Some(Instant::now() + Duration::from_secs(30));
+                }
+            }
+        }
+        self.profile().map(|profile| profile.login)
     }
-}
-
-/// Who `gh` is signed in as, kept for ten minutes: every sync of every project asks.
-static LOGIN: Mutex<Option<(Profile, Instant)>> = Mutex::new(None);
-/// Until when a failed ask is not repeated.
-static RETRY_AFTER: Mutex<Option<Instant>> = Mutex::new(None);
-static ASKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-fn fresh_login() -> Option<String> {
-    let cached = LOGIN.lock().unwrap();
-    let (profile, at) = cached.as_ref()?;
-    (at.elapsed() < Duration::from_secs(600)).then(|| profile.login.clone())
-}
-
-fn last_login() -> Option<String> {
-    LOGIN.lock().unwrap().as_ref().map(|(profile, _)| profile.login.clone())
-}
-
-pub(crate) fn profile() -> Option<Profile> {
-    LOGIN.lock().unwrap().as_ref().map(|(profile, _)| profile.clone())
-}
-
-fn retry_deferred() -> bool {
-    RETRY_AFTER.lock().unwrap().is_some_and(|until| Instant::now() < until)
-}
-
-/// Forgets the cached login, so the next sync asks `gh` again. A manual poll calls it: after
-/// `gh auth switch`, refreshing is what a person does, and the review list must follow the
-/// account.
-pub fn forget_login() {
-    *LOGIN.lock().unwrap() = None;
-    *RETRY_AFTER.lock().unwrap() = None;
 }
 
 pub async fn remote_repo(dir: &str) -> Option<String> {
@@ -230,6 +209,7 @@ pub async fn lookup_pr(url: &str) -> Option<Value> {
 }
 
 pub async fn fetch_prs(
+    me: Option<&str>,
     repo: &str,
     state: &str,
     limit: Option<usize>,
@@ -248,11 +228,9 @@ pub async fn fetch_prs(
         format!("{CORE_FIELDS}\n{CLOSING_FIELDS}")
     };
     let nodes = fetch_pages(repo, states, &fields, limit, None).await?;
-    // The login changes rarely; asking `gh` for it on every fetch was one process per project per tick.
-    let me = cached_login().await;
     Ok(nodes
         .into_iter()
-        .map(|node| enrich(node, me.as_deref(), jira_key, ci))
+        .map(|node| enrich(node, me, jira_key, ci))
         .collect())
 }
 
@@ -317,8 +295,7 @@ pub struct Budget {
 /// asked again repository by repository, so a renamed or inaccessible one fails alone; once
 /// GitHub could not be reached at all (`Fault::Transient`), nothing more is asked: asking again
 /// would only meet the same outage once more for each.
-pub async fn fetch_repos(repos: &[RepoQuery]) -> (Vec<RepoPrs>, Option<Budget>) {
-    let me = cached_login().await;
+pub async fn fetch_repos(repos: &[RepoQuery], me: Option<&str>) -> (Vec<RepoPrs>, Option<Budget>) {
     let mut results: Vec<Option<RepoPrs>> = repos.iter().map(|_| None).collect();
     let mut budget = None;
     // The first failure that was GitHub's own. Once there is one, nothing more is asked: every
@@ -335,13 +312,13 @@ pub async fn fetch_repos(repos: &[RepoQuery]) -> (Vec<RepoPrs>, Option<Budget>) 
                 budget = left.or(budget);
                 for (index, page) in indexes.iter().zip(pages) {
                     let query = &repos[*index];
-                    let result = match page.map(|page| whole(query, page, me.as_deref())) {
+                    let result = match page.map(|page| whole(query, page, me)) {
                         Ok(Ok(lists)) => Ok(lists),
                         // More to fetch: not into an outage. What the page already answered
                         // in full, above, is kept whatever happened to the others.
                         Ok(Err(page)) => match &outage {
                             Some(error) => Err(error.clone()),
-                            None => complete(query, page, me.as_deref()).await,
+                            None => complete(query, page, me).await,
                         },
                         Err(error) => Err(error.into()),
                     };
@@ -370,7 +347,7 @@ pub async fn fetch_repos(repos: &[RepoQuery]) -> (Vec<RepoPrs>, Option<Budget>) 
         }
         let result = match &outage {
             Some(error) => Err(error.clone()),
-            None => fetch_alone(&repos[index]).await,
+            None => fetch_alone(&repos[index], me).await,
         };
         outage = outage.or_else(|| outage_of(&result));
         results[index] = Some(result);
@@ -507,7 +484,7 @@ fn whole(
 /// back): each list that goes on past the page is fetched again alone.
 async fn complete(query: &RepoQuery, page: RepoPage, me: Option<&str>) -> RepoPrs {
     let open = if page.open_more {
-        fetch_prs(&query.repo, "open", None, true, &query.jira_key).await?
+        fetch_prs(me, &query.repo, "open", None, true, &query.jira_key).await?
     } else {
         page.open
             .into_iter()
@@ -522,8 +499,8 @@ async fn complete(query: &RepoQuery, page: RepoPage, me: Option<&str>) -> RepoPr
     Ok((open, closed))
 }
 
-async fn fetch_alone(query: &RepoQuery) -> RepoPrs {
-    let open = fetch_prs(&query.repo, "open", None, true, &query.jira_key).await?;
+async fn fetch_alone(query: &RepoQuery, me: Option<&str>) -> RepoPrs {
+    let open = fetch_prs(me, &query.repo, "open", None, true, &query.jira_key).await?;
     let closed = fetch_recent_closed(&query.repo, query.since.as_deref()).await?;
     Ok((open, closed))
 }

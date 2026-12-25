@@ -113,14 +113,14 @@ the standard app bundle does not include a separate `cascade-backend` executable
 
 ## Sidebar and session workspace
 
-The footer's account button opens a native menu with a GitHub profile link, usage for
-each agent, Activity and Settings. The ring around each logo shows the remaining
-session allowance, falling back to the weekly or first model limit. `ShellStore` reads the GitHub profile
-from the same cached identity used for PR classification. A look on connection or
-opening the menu lets the poller refresh it in the background. The last public profile
-and small avatar are cached locally for up to one day for the first draw. A sync event
-only reads the cached result. Usage comes from the tray's existing snapshot.
-At narrow widths the avatar remains beside the voice controls.
+Click the name or avatar at the bottom left to open the account menu. It shows
+Settings, **Get the mobile app** linking to TestFlight, and usage for each agent.
+A settings gear replaces the avatar when the GitHub CLI is signed out. The mobile link
+also appears in the Setup Assistant and Settings → Remote, where you can pair a phone.
+
+The account uses the same cached GitHub identity as PR classification. Opening the
+menu lets the poller refresh the profile in the background. The Mac keeps a copy of
+the profile and avatar for up to a day. Usage comes from the tray's existing snapshot.
 
 The sidebar is an AppKit `NSOutlineView`. Under **Tasks** come the projects, each a
 folder of its sessions, then a **Chats** folder once there is a chat. It preserves
@@ -453,3 +453,31 @@ An update restart follows the same document-save and terminal-cleanup transactio
 as Quit. Cancelling a save cancels termination. See
 [data recovery](../docs/DATA-RECOVERY.md) for checkpoints and restoring app data;
 worktree files and unsaved editor buffers require separate preservation.
+
+## Dictation
+
+End any live call and turn off sidebar Voice Control before using the Mac microphone. Click the mic in a composer to
+record, correct the text in the preview, then choose **Stop** to keep it or **Send**
+to submit. In Terminal, **Stop** allows review before **Insert**. **Send** submits
+a line, so review shell commands first. **Cancel** discards the take. A noisy room
+or an unavailable speech language can limit the preview.
+
+`DictationCapture.swift` and `DictationAAC.swift` are shared with iOS. Each device
+encodes 16 kHz mono audio as AAC-LC at 24 kbps. Stop and Send flush the encoder's
+last packets with the finish request. The Mac decodes the packets for SpeechAnalyzer
+previews and packages the original AAC into a temporary M4A file without re-encoding.
+It removes the file after the local `/api/voice/transcribe` call.
+The backend gives GPT-6.3 Astra only that file
+and transcription instructions in a fresh Codex thread. No screenshot or session
+context is included. The existing Voice fast-tier setting applies.
+
+The paired listener separates `/api/dictation` (ordered uploads and acknowledgements)
+from `/api/session-input` (draft snapshots and conditional edits). Terminal draft
+sharing requires explicit opt-in on the phone. A shared terminal line expires after
+ten seconds without a sharing request. Audio and draft changes stay off the event bus.
+
+`/api/dictation/send` submits a terminal recording once for the same paired client,
+task, run and surface. The Mac captures the foreground process at recording start,
+rechecks it and the prompt before each write, and refuses a changed shared line.
+The PTY daemon reserves the line through Return. The phone never retries a failed
+submission as keyboard input.

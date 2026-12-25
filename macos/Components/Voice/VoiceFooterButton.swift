@@ -30,9 +30,39 @@ struct VoiceFooterButton: View {
 
     @AppStorage(VoiceControl.buttonKey) private var showsButton = true
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var glyphTransition: AnyTransition {
+        reduceMotion ? .opacity : .scale(scale: 0.55).combined(with: .opacity)
+    }
+
+    // Collapse the auxiliary controls onto the centre of the trailing waveform.
+    private var controlsTransition: AnyTransition {
+        guard !reduceMotion else { return .opacity }
+        return .scale(scale: 0.08, anchor: .trailing)
+            .combined(with: .offset(x: Self.height / 2))
+            .combined(with: .opacity)
+    }
+
     var body: some View {
-        // Hidden in Settings, it still shows while voice control is on: listening is never unseen.
-        if voice.call.active {
+        HStack(spacing: 0) {
+            if voice.call.active {
+                callControls.transition(controlsTransition)
+            }
+            ZStack {
+                if voice.call.active {
+                    endButton.transition(glyphTransition)
+                } else if showsButton || voice.enabled {
+                    button.transition(glyphTransition)
+                }
+            }
+        }
+        .animation(reduceMotion ? .easeOut(duration: 0.14) : .spring(duration: 0.32, bounce: 0.12),
+                   value: voice.call.active)
+    }
+
+    private var callControls: some View {
+        HStack(spacing: 0) {
             callButton(voice.call.showsTranscript ? "captions.bubble.fill" : "captions.bubble",
                        title: voice.call.showsTranscript ? String(localized: "Hide transcript") : String(localized: "Show transcript"),
                        highlighted: voice.call.showsTranscript, identifier: "voice-call-transcript") {
@@ -44,10 +74,11 @@ struct VoiceFooterButton: View {
                 Button { voice.desktop.stop() } label: {
                     Image(systemName: "rectangle.inset.filled.on.rectangle")
                         .foregroundStyle(Theme.accent)
-                        .frame(width: 26, height: 42)
+                        .frame(width: 26, height: Self.height)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .transition(glyphTransition)
                 .help("Stop Sharing")
                 .accessibilityLabel(Text("Stop Sharing"))
             }
@@ -56,22 +87,25 @@ struct VoiceFooterButton: View {
                        highlighted: voice.call.isMuted, identifier: "voice-call-microphone", highlight: Theme.danger) {
                 voice.call.toggleMute()
             }
-            Button { voice.call.end() } label: {
-                Image(systemName: "phone.down.fill")
-                    .foregroundStyle(Theme.danger)
-                    .symbolEffect(.pulse, isActive: voice.call.state == .connecting)
-                    .frame(width: 42, height: 42)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .focusable(false)
-            .help("End Codex Call")
-            .accessibilityLabel(Text("End Codex Call"))
-            .accessibilityValue(voice.call.state == .connecting ? Text("Connecting…") : Text("Connected"))
-            .overlay(VoiceCardRegion(rightClicked: card.toggle))
-        } else if showsButton || voice.enabled {
-            button
         }
+        .animation(reduceMotion ? .easeOut(duration: 0.14) : .smooth(duration: 0.22),
+                   value: voice.desktop.selection != nil)
+    }
+
+    private var endButton: some View {
+        Button { voice.call.end() } label: {
+            Image(systemName: "phone.down.fill")
+                .foregroundStyle(Theme.danger)
+                .symbolEffect(.pulse, isActive: voice.call.state == .connecting)
+                .frame(width: 42, height: 42)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .help("End Codex Call")
+        .accessibilityLabel(Text("End Codex Call"))
+        .accessibilityValue(voice.call.state == .connecting ? Text("Connecting…") : Text("Connected"))
+        .overlay(VoiceCardRegion(rightClicked: card.toggle))
     }
 
     private func callButton(_ symbol: String, title: String, highlighted: Bool, identifier: String,
@@ -144,7 +178,7 @@ private struct VoiceGlyph: View {
                 case .off:
                     VoiceStartGlyph()
                         .fill(Color(nsColor: SidebarPalette.text), style: FillStyle(eoFill: true))
-                        .frame(width: 26, height: 26)
+                        .frame(width: 22, height: 22)
                 case .starting:
                     ProgressView().controlSize(.mini)
                 case .listening, .speaking, .thinking:

@@ -4,6 +4,8 @@
 <dict>
     <key>ITSAppUsesNonExemptEncryption</key>
     <false/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Cascade streams your voice to your paired Mac for live text. When you finish, the Mac sends the recording to GPT-6.3 Astra for transcription.</string>
     <key>NSBonjourServices</key>
     <array>
         <string>_cascade._tcp</string>

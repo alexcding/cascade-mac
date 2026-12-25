@@ -42,6 +42,8 @@ final class TerminalSession: Identifiable {
     let agentTurns = AgentTurnTracker()
     /// Only the leased right-panel terminal keeps drawing when its host window is hidden.
     @ObservationIgnored weak var captureViewport: BrowserViewport?
+    let chatInput = SessionInput()
+    let lineInput = SessionInput()
     var agentBusy: Bool { agentTurns.busy }
     /// When this app started the agent in a shell it created. A startup question (trust this
     /// folder, review hooks) comes before the agent's prompt, so until the agent is seen there
@@ -332,6 +334,7 @@ final class TerminalSession: Identifiable {
         }
         if info.geometryResponseOwner != nil { try negotiated.validateGeometryResponseOwner() }
         shellPID = info.pid
+        if termID != info.id { chatInput.reset(); lineInput.reset() }
         termID = info.id
         agentTurns.bind(terminalID: info.id)
         if info.appearanceResponseOwner != nil {
@@ -616,5 +619,74 @@ extension TerminalSession {
         // that follows a line break in it, so the message stays in its prompt unsent.
         // Enter is acknowledged separately after the pasted text has arrived.
         return "\u{1b}[200~" + command + "\u{1b}[201~"
+    }
+}
+
+extension TerminalSession {
+    /// A terminal can keep the same surface after its agent exits.
+    struct DraftDestination {
+        let run: String
+        let surface: UUID
+        let process: ForegroundProcess
+        let agent: String?
+
+        func validate(_ current: ForegroundProcess, launched: ForegroundProcess?, asking: Bool, rows: [String]?) throws {
+            guard let group = process.pgid, group > 0, current == process else {
+                throw DictationFailure("The foreground process changed. Check the terminal before sending.")
+            }
+            if process.atShell { return }
+            guard launched?.pgid == group, let driver = AgentDrivers.of(agent),
+                  !asking, let rows, driver.menuReader?(rows) == nil, TerminalText.menu(in: rows) == nil else {
+                throw DictationFailure("Return to the agent prompt before inserting text.")
+            }
+        }
+    }
+
+    func draftDestination() async throws -> DraftDestination {
+        guard ready, let run = termID else { throw PtyError.closed }
+        let generation = surfaceGeneration
+        let process = try await foregroundProcess()
+        let target = DraftDestination(run: run, surface: generation, process: process, agent: launchedAgent)
+        try await checkDestination(target)
+        return target
+    }
+
+    private func checkDestination(_ target: DraftDestination) async throws {
+        // A scrolled viewport can hide an active menu or question.
+        let rows = target.process.atShell ? nil : await liveGridText()?.components(separatedBy: "\n")
+        let current = try await foregroundProcess()
+        try Task.checkCancellation()
+        guard ready, termID == target.run, surfaceGeneration == target.surface,
+              launchedAgent == target.agent else { throw PtyError.closed }
+        try target.validate(current, launched: launchedAgentForeground, asking: agentTurns.mayBeAsking, rows: rows)
+    }
+
+    /// Check again after the paste settles. Return must never pick a menu item
+    /// or execute an agent's message in a shell that just regained control.
+    func deliverDraft(_ line: String, send: Bool, to target: DraftDestination, sharedVersion: UUID? = nil) async throws {
+        guard !line.isEmpty, line.utf8.count <= 64 * 1024,
+              !line.unicodeScalars.contains(where: CharacterSet.controlCharacters.union(.newlines).contains) else {
+            throw DictationFailure("Enter one line without control characters.")
+        }
+        guard let client, commandWrites == 0 else { throw PtyError.inputBusy }
+        commandWrites += 1
+        defer { commandWrites -= 1 }
+        let shell = target.process.atShell
+        let data = try send && !shell ? Self.paste(line) : line
+        // The daemon checks the agent's foreground group under its write lock
+        // and reserves the corresponding Return for this client.
+        let group = send && !shell ? target.process.pgid : nil
+        func write(_ data: String, part: PtyRequest.LinePart) async throws {
+            try await checkDestination(target)
+            if let sharedVersion, lineInput.version != sharedVersion {
+                throw DictationFailure("The shared draft changed. Review the terminal before sending.")
+            }
+            let _: Bool? = try await client.request(.init(op: "write", term: target.run, data: data,
+                agentPgid: group, linePart: send && shell ? part : nil))
+        }
+        try await write(data, part: .paste)
+        guard send else { return }
+        try await Task.sleep(for: shell ? .milliseconds(60) : Self.linePasteSettles)
+        try await write("\r", part: .return)
     }
 }

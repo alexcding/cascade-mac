@@ -163,6 +163,10 @@ struct StartSheet<Below: View, Chips: View, Agent: View>: View {
             chips
         } agent: {
             agent
+            DictationButton { words, send in
+                model.acceptDictation(words, send: send)
+            }
+            .id(ObjectIdentifier(model)).disabled(!model.canEdit || busy)
         } start: {
             ComposerStartButton(enabled: enabled, busy: busy, label: label, identifier: "\(name)-create") { Task { await model.submit() } }
         }

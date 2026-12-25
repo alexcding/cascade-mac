@@ -858,3 +858,15 @@ private let pageReady: JSONValue = ["kind": "event", "name": "ready", "payload":
     #expect(fixture.typed == ["third"] && fixture.entered.isEmpty)
     chat.retire()
 }
+
+@MainActor @Test func rapidTerminalComposerSendsKeepPageOrder() async throws {
+    let fixture = ChatFixture(), chat = fixture.model()
+    chat.appear()
+    defer { chat.retire() }
+    let page = try #require(chat.page)
+    page.receive(message: pageReady)
+    let messages = (1...8).map { "message-\($0)" }
+    for message in messages { page.receive(message: start(message, message)) }
+    try await eventually { fixture.entered.count == messages.count }
+    #expect(fixture.entered == messages)
+}

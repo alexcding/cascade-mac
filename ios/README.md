@@ -1,5 +1,8 @@
 # Cascade for iOS
 
+[Install Cascade for iPhone or iPad via TestFlight](https://testflight.apple.com/join/439fh7Tj).
+You can also open this link from the account menu at the bottom left of the Mac sidebar.
+
 Open [Cascade.xcodeproj](Cascade.xcodeproj) in Xcode 27 on Apple Silicon, select **Cascade**, and run on an iPhone or iPad simulator (iOS 26+). The checked-in `project.xcproj` is Xcode's native JSON project. Its source folders are synchronized. No project generator is required.
 
 Install Rust 1.88+ with rustup. The build phase installs the selected ARM64 iOS target if missing, then builds the locked Rust static library in `.build/rust`. For a physical device, configure your signing team and a bundle identifier it can provision. LAN operation needs no iCloud entitlement.
@@ -23,6 +26,35 @@ The **+** beside a Mac starts a task or adds an existing folder on that Mac as a
 For multiple phones or tablets, choose **Show Code** again on the Mac for each device. Each pairing has its own token. Devices can connect concurrently, and removing one leaves the others connected. Viewers share the same shell. With the updated Mac and iOS apps, a chat or terminal line reserves input through Return. The Mac rejects overlapping keystrokes and displays a warning while keeping the terminal connected. A reservation expires five seconds after the paste if Return never arrives. If delivery is interrupted, check the terminal before choosing **Dismiss** or **Restore Draft**. Restoring a draft never submits it.
 
 Chat renders the terminal conversation in the Mac’s bundled Synara page. Terminal displays the current screen as plain text. Wrapping changes only the phone’s display. The Mac keeps control of the PTY dimensions. Use the matching Mac build for agent chat input and completions. Older Mac versions without launch identity still support direct Terminal input. Cross-network discovery, writing to standalone chats, CloudKit sharing and direct Simulator control are [planned](../docs/remote/06-ios.md).
+
+## Dictation and shared drafts
+
+Open a live session and tap the microphone in Chat or Terminal. The first tap asks for
+microphone access. Speak while the waveform is active. Correct words directly in the
+field. The square stops and keeps the draft. The arrow stops and sends it after
+transcription, including Return for a terminal line. **Cancel** discards the recording.
+A take lasts up to two minutes. Switching sessions or leaving the app cancels capture.
+
+The phone compresses audio to 24 kbps AAC-LC (16 kHz mono) before sending it one way
+over the paired connection to the Mac. The Mac previews the words using its installed
+speech language and sends the same AAC in an M4A file to GPT-6.3 Astra
+through Codex for the final transcript. Use the current Mac app with its default embedded
+backend and a Codex CLI signed in with access to that model. If transcription fails,
+review the available preview and send it manually.
+
+Chat shares its draft with the Mac. Terminal starts private. To share one terminal
+line, tap **Share draft** with an empty field and confirm. Other paired devices can
+then see and edit the line before Return. Never enable sharing for passwords or
+other secrets. Sharing switches off after sending, leaving the terminal or putting
+the app in the background. Private input still goes to the PTY on Return, and
+other viewers see whatever the terminal echoes. Dictation always sends audio
+and its preview to the paired Mac.
+
+Dictation checks the shared draft before Send. A changed draft or ambiguous
+correction waits for review. For Terminal, the Mac also verifies the foreground
+process and checks for prompts before pasting and again before Return. If delivery
+is interrupted, check the terminal before submitting the retained draft.
+Standalone chats on iOS remain read-only.
 
 ## Code
 

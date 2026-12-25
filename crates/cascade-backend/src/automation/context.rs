@@ -21,7 +21,7 @@ pub struct Ctx<'a> {
 
 impl<'a> Ctx<'a> {
     pub async fn new(app: &'a AppState, event: &'a Event) -> Ctx<'a> {
-        let me = github::cached_login().await;
+        let me = app.cached_login().await;
         let mut tickets = HashMap::new();
         let jira_keys = if let Some(ticket) = &event.ticket {
             let key = ticket["key"].as_str().unwrap_or("").to_owned();

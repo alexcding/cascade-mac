@@ -94,6 +94,18 @@ private struct CLIStatusRow: View {
     }
 }
 
+struct MobileAppLink: View {
+    static let destination = URL(string: "https://testflight.apple.com/join/439fh7Tj")!
+    static var title: String { String(localized: "Get Cascade for iOS on TestFlight") }
+
+    var body: some View {
+        Link(destination: Self.destination) {
+            Label(Self.title, systemImage: "iphone")
+        }
+        .accessibilityIdentifier("mobile-app-testflight")
+    }
+}
+
 /// Reopens the first-run welcome. A card of its own at the top of the page: it covers the tools
 /// and the hooks alike, and the welcome reuses the CLI card, which must not offer to open itself.
 struct SetupAssistantSection: View {
@@ -111,6 +123,7 @@ struct SetupAssistantSection: View {
                 Spacer()
                 Button("Run Setup Assistant…", action: model.showWelcome).accessibilityIdentifier("cli-show-welcome")
             }
+            MobileAppLink()
         }
     }
 }

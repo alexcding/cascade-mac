@@ -404,7 +404,7 @@ pub async fn poll(
 ) -> ApiResult<Value> {
     let (prs, jira) = poll_targets(query.scope.as_deref());
     if prs {
-        crate::github::forget_login();
+        app.identity.invalidate();
         app.poller.sync_all(&app).await;
     }
     if jira {
@@ -506,12 +506,13 @@ pub async fn issues_search(
         .unwrap_or(50)
         .clamp(1, 200) as usize;
     if !kept(&body) {
-        return Ok(Json(search_issues(repos, query.to_owned(), limit).await.map_err(ApiError::internal)?));
+        return Ok(Json(search_issues(app, repos, query.to_owned(), limit).await.map_err(ApiError::internal)?));
     }
     let id = format!("kept:issues:{limit}:{}:{query}", repos.join(","));
     let pace = Duration::from_secs(crate::poller::jira_poll_interval(&app).await);
     let query = query.to_owned();
-    let search = move || search_issues(repos, query, limit);
+    let state = app.clone();
+    let search = move || search_issues(state, repos, query, limit);
     let answer = crate::kept::answer(&app, id, read(&body), pace, crate::github::fault, search).await;
     Ok(Json(answer.map_err(ApiError::internal)?))
 }
@@ -534,9 +535,9 @@ fn read(body: &Value) -> crate::kept::Read {
     }
 }
 
-async fn search_issues(repos: Vec<String>, query: String, limit: usize) -> anyhow::Result<Value> {
+async fn search_issues(app: AppState, repos: Vec<String>, query: String, limit: usize) -> anyhow::Result<Value> {
     let mut items = crate::issues::search_repos(&repos, &query, limit).await?;
-    let login = crate::github::cached_login().await;
+    let login = app.cached_login().await;
     crate::issues::mark_mine(&mut items, login.as_deref());
     // Without a login nothing can be marked the user's: say so rather than show all as others'.
     let warning = login
@@ -633,7 +634,7 @@ pub async fn github_profile(State(app): State<AppState>, Query(look): Query<Look
     if look.look.is_some() {
         app.poller.look_at_profile(&app);
     }
-    Json(json!({"profile": crate::github::profile()}))
+    Json(json!({"profile": app.identity.profile()}))
 }
 
 /// Syncs behind a look the pull requests it showed, each project with its snapshot's age: the

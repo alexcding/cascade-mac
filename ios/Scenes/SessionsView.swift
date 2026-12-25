@@ -330,7 +330,7 @@ private struct SessionDetail: View {
         if let chat = workspace.conversation {
             let session = chat.session
             if let terminal = workspace.terminal, workspace.showingTerminal {
-                TerminalView(model: terminal, suggestions: session.cli.isEmpty ? nil : chat.suggestions)
+                TerminalView(model: terminal, dictate: chat.dictate, input: chat.input, task: session.id, suggestions: session.cli.isEmpty ? nil : chat.suggestions)
                     .id(terminal.run)
             } else {
                 if session.chatID == nil {

@@ -7,6 +7,9 @@ struct RemoteError: LocalizedError {
 
 protocol RemoteServing: Sendable {
     func pair(address: String, code: String, label: String, held: [String: String]) async throws -> PairedMac
+    func input(on mac: PairedMac, request: InputRequest) async throws -> String
+    func dictate(on mac: PairedMac, frame: DictationFrame) async throws
+    func sendDictation(on mac: PairedMac, delivery: DictationSend) async throws
     func sessions(on mac: PairedMac) async throws -> SessionSnapshot
     func states(on mac: PairedMac) async throws -> SessionReport
     @MainActor func changes(on mac: PairedMac) throws -> RemoteFeed<RemoteChanges>
@@ -50,6 +53,9 @@ struct RemoteService: RemoteServing {
         var command: SessionCommand?
         var browser: RemoteBrowserRequest?
         var files: String?
+        var frame: DictationFrame?
+        var delivery: DictationSend?
+        var input: InputRequest?
     }
 
     private func perform<Value: Decodable & Sendable>(_ request: Request) async throws -> Value {
@@ -69,6 +75,22 @@ struct RemoteService: RemoteServing {
 
     func pair(address: String, code: String, label: String, held: [String: String]) async throws -> PairedMac {
         try await perform(Request(op: "pair", address: address, code: code, label: label, held: held))
+    }
+
+    func sendDictation(on mac: PairedMac, delivery: DictationSend) async throws {
+        let _: Bool = try await perform(Request(op: "sendDictation", mac: mac, delivery: delivery))
+    }
+
+    func dictate(on mac: PairedMac, frame: DictationFrame) async throws {
+        struct Ack: Decodable { let ok: Bool }
+        let reply: Ack = try await perform(Request(op: "dictation", mac: mac, frame: frame))
+        guard reply.ok else { throw RemoteError(message: "The Mac refused the audio.") }
+    }
+
+    func input(on mac: PairedMac, request: InputRequest) async throws -> String {
+        struct Snapshot: Decodable { let text: String }
+        let reply: Snapshot = try await perform(Request(op: "sessionInput", mac: mac, input: request))
+        return reply.text
     }
 
     func sessions(on mac: PairedMac) async throws -> SessionSnapshot {

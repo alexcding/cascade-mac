@@ -46,6 +46,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/voice/call", post(intent::call::handle))
         .route("/api/voice/start", post(intent::start))
         .route("/api/voice/stop", post(intent::stop))
+        .route("/api/voice/transcribe", post(intent::transcribe))
         .route("/api/voice/intent", post(intent::intent))
 }
 

@@ -2349,6 +2349,14 @@ public final class AppViewModel {
             let connectedAPI = try await backendRuntime.start()
             guard started, startGeneration == generation else { return }
             api = connectedAPI
+            DictationService.shared.api = connectedAPI
+            DictationService.shared.voice = voice
+            DictationService.shared.resolve = { [weak self] target in
+                guard let terminal = self?.terminals["task:\(target.task)"], terminal.ready, terminal.termID == target.run else { return nil }
+                if target.mode == .chat { return terminal.chatInput }
+                terminal.lineInput.terminal = terminal
+                return terminal.lineInput
+            }
             if let api {
                 shell.connect(shellFactory.data(api: api)); viewer.connect(api); dashboard?.connect(backendFactory.dashboard(api: api))
                 dashboard?.connectBoards(backendFactory.boards(api: api))

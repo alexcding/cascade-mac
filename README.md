@@ -30,11 +30,15 @@ queue, and Jira tickets one click away. It's free and open source under the
   sidebar to resume it.
 - **Real terminals.** Sessions run in Ghostty-powered terminals owned by a separate
   daemon, so they keep running when you close the window and survive a crash.
-  Quitting Cascade stops them. Voice input works in terminals and agents once you allow
-  microphone access in **Settings → General**.
+  Quitting Cascade stops them.
+- **Dictate a message.** Click the mic in Chat, New Task, or Terminal and allow microphone
+  access. Edit the live preview, then choose **Stop** to review or **Send** to stop and
+  submit. End any live call and turn off sidebar Voice Control first. The Mac previews speech with an installed
+  Apple speech model and sends the finished recording to GPT-6.3 Astra through your
+  signed-in Codex CLI. This uses your plan. The [iOS app](ios/README.md) can use the same Mac.
 - **Your account.** Click your GitHub avatar at the foot of the sidebar to see Claude and
-  Codex usage, open Activity or go to Settings. Without a profile, the
-  button says Settings.
+  Codex usage, get the mobile app or open Settings. Without a profile, the
+  button shows a gear.
 - **Talk to Codex.** Click the circular waveform beside your account to start
   **Live Voice Control**. Use the microphone to mute or unmute, the captions button to
   show or hide the transcript, and the red phone to hang up.

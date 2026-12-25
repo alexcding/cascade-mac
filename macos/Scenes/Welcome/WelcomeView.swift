@@ -125,6 +125,7 @@ private struct WelcomeIntroPage: View {
             }
             .padding(.horizontal, 56).padding(.top, 20)
             Spacer(minLength: 0)
+            MobileAppLink().padding(.vertical, 10)
             Text("Set up your tools and agent hooks. You can skip setup and return later.")
                 .font(.system(size: 12)).foregroundStyle(Theme.textTertiary).padding(.bottom, 16)
         }

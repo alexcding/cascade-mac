@@ -159,6 +159,9 @@ pub(crate) fn router(state: AppState) -> Router {
         .route_layer(CompressionLayer::new().quality(CompressionLevel::Fastest).compress_when(SizeAbove::new(1024)))
         .route("/api/stream", get(stream))
         .route("/api/terminal", get(open_terminal))
+        .route("/api/session-input", post(session_input).layer(DefaultBodyLimit::max(160 * 1024)))
+        .route("/api/dictation/send", post(send_dictation).layer(DefaultBodyLimit::max(160 * 1024)))
+        .route("/api/dictation", post(dictation).layer(DefaultBodyLimit::max(48 * 1024)))
         // Every route above needs a token; the two below are how a Mac gets one, and answer only
         // while the host's pairing window is open (`pairing`).
         .route_layer(middleware::from_fn_with_state(state.clone(), authorize))
@@ -253,6 +256,23 @@ async fn session_status(State(state): State<AppState>, Query(options): Query<Sta
     } else {
         Json(Value::Object(report.sessions.clone()))
     }
+}
+
+async fn session_input(State(state): State<AppState>, Extension(Client(id)): Extension<Client>, Json(input): Json<Value>) -> Result<Json<Value>, ApiError> {
+    let bytes = json!({ "input": input }).to_string();
+    super::dictation::exchange(&state.remote.dictation, &id, bytes.as_bytes()).await
+}
+
+async fn send_dictation(State(state): State<AppState>, Extension(Client(id)): Extension<Client>, Json(delivery): Json<Value>) -> Result<Json<Value>, ApiError> {
+    let bytes = json!({ "delivery": delivery }).to_string();
+    let _ = super::dictation::exchange(&state.remote.dictation, &id, bytes.as_bytes()).await?;
+    Ok(Json(json!(true)))
+}
+
+async fn dictation(State(state): State<AppState>, Extension(Client(id)): Extension<Client>, Json(frame): Json<Value>) -> Result<Json<Value>, ApiError> {
+    let bytes = json!({ "frame": frame }).to_string();
+    let _ = super::dictation::exchange(&state.remote.dictation, &id, bytes.as_bytes()).await?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 /// A paired Mac's command for a session or project here (`commands::run`).

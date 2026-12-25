@@ -154,6 +154,7 @@ enum ChatPageOutput: Equatable {
     /// A `ready` (or a reload) starts a new delivery; one started earlier stops where it is.
     @ObservationIgnored private var delivery = UUID()
     @ObservationIgnored private var requests: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var lastTerminalSend: String?
     /// What became of a terminal session's messages (`TerminalComposerState`), told to a page that comes up.
     @ObservationIgnored private var terminalState: JSONValue?
     /// How much of the page's foot the message box covers, in the page's points; 0 until it is drawn.
@@ -243,10 +244,19 @@ enum ChatPageOutput: Equatable {
         // request's id, and a chat that left the page (`ChatPageHost.detach`) is owed its replies
         // still, for what it sent before leaving to settle as sent. Dropped only with the page.
         let deliver: (ChatPageOutput) -> Void = host.map { host in { host.send($0) } } ?? output
+        // The async hop to the backend can reorder two consecutive sends
+        // before the terminal has accepted either. Only order those requests,
+        // so an interrupt can still stop a paste in progress.
+        let sending = context.terminal != nil && method == "orchestration.dispatchCommand"
+            && params["command"]?["type"] == "thread.turn.start"
+        let previous = sending ? lastTerminalSend.flatMap { requests[$0] } : nil
+        if sending { lastTerminalSend = id }
         requests[id] = Task { [weak self] in
             let reply: JSONValue
             do {
                 try VoiceGuard.check(method, params)
+                await previous?.value
+                try Task.checkCancellation()
                 let result = try await backend.call(method, params: params)
                 reply = ["ok": true, "result": result]
             } catch let error as ChatRPCError {

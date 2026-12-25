@@ -45,11 +45,11 @@ impl Mac {
                 body.and_then(|request| request["method"].as_str()),
                 Some("chat.listThreads" | "orchestration.getThreadDetailSnapshot")
             );
-        let (status, value) = if method == Method::GET
+        let retry = method == Method::GET
             || read_rpc
-            || (path == "/api/session-browser" && body.is_some_and(|b| b["input"].is_null()))
-        {
-            pool::read(self, method, path, body).await?
+            || (path == "/api/session-browser" && body.is_some_and(|b| b["input"].is_null()));
+        let (status, value) = if retry || matches!(path, "/api/dictation" | "/api/session-input") {
+            pool::exchange(self, method, path, body, retry).await?
         } else {
             client::request(
                 &self.address,
@@ -69,6 +69,9 @@ impl Mac {
                 if path == "/api/session-browser" && value["error"] == "Not found" =>
             {
                 bail!("Update Cascade on the Mac to stream a browser tab.")
+            }
+            StatusCode::NOT_FOUND if matches!(path, "/api/dictation" | "/api/dictation/send") => {
+                bail!("Update Cascade on your Mac to use dictation.")
             }
             StatusCode::NOT_FOUND => bail!("This task is no longer available."),
             _ => match value["error"]
@@ -91,6 +94,9 @@ enum Request {
         label: String,
         held: HashMap<String, String>,
     },
+    Dictation { mac: Mac, frame: Value },
+    SendDictation { mac: Mac, delivery: Value },
+    SessionInput { mac: Mac, input: Value },
     Sessions {
         mac: Mac,
     },
@@ -231,6 +237,16 @@ async fn perform(request: Request) -> Result<Value> {
             .await
             .context("Pairing timed out.")??;
             Ok(json!({"id":peer.id, "name":peer.name, "address":address, "token":token}))
+        }
+        Request::SessionInput { mac, input } => {
+            mac.request(Method::POST, "/api/session-input", Some(&input)).await
+        }
+        Request::SendDictation { mac, delivery } => {
+            // A lost reply could mean Return already arrived. Never retry.
+            mac.request(Method::POST, "/api/dictation/send", Some(&delivery)).await
+        }
+        Request::Dictation { mac, frame } => {
+            mac.request(Method::POST, "/api/dictation", Some(&frame)).await
         }
         Request::Sessions { mac } => {
             let (projects, tasks, status) = tokio::try_join!(

@@ -1,20 +1,27 @@
 import AppKit
 import SwiftUI
 
+enum FloatingPanelStyle {
+    case standard
+    case glass
+}
+
 extension View {
     /// Hangs `content` under this view while `isPresented`, as a web app's menus hang: a panel of
     /// its own, blurred behind, with a rounded edge and the window's shadow, and no popover arrow.
     /// It takes the keyboard, for a field in it. A click anywhere else, Escape, the app going to
     /// the back or the window closing takes it down; a click on this view is left to this view,
     /// so a button that opens it closes it too.
-    func floatingPanel<Content: View>(isPresented: Binding<Bool>, @ViewBuilder content: @escaping () -> Content) -> some View {
-        background(FloatingPanelAnchor(isPresented: isPresented, content: content))
+    func floatingPanel<Content: View>(isPresented: Binding<Bool>, style: FloatingPanelStyle = .standard,
+                                      @ViewBuilder content: @escaping () -> Content) -> some View {
+        background(FloatingPanelAnchor(isPresented: isPresented, style: style, content: content))
     }
 }
 
 /// The view the panel hangs under, the size of the view it backs, and the panel's keeper.
 private struct FloatingPanelAnchor<Content: View>: NSViewRepresentable {
     @Binding var isPresented: Bool
+    let style: FloatingPanelStyle
     let content: () -> Content
 
     func makeNSView(context: Context) -> NSView { NSView() }
@@ -23,7 +30,7 @@ private struct FloatingPanelAnchor<Content: View>: NSViewRepresentable {
         let coordinator = context.coordinator
         coordinator.close = { isPresented = false }
         if isPresented {
-            coordinator.show(FloatingPanelChrome { content() }, under: anchor)
+            coordinator.show(FloatingPanelChrome(style: style, content: content), under: anchor)
         } else {
             coordinator.dismiss()
         }
@@ -171,19 +178,25 @@ private final class FloatingPanelHostingView<Root: View>: NSHostingView<Root> {
     }
 }
 
-/// The look every floating panel shares, the chat page's picker's: its fill, a rounded edge, a
-/// hairline, and a faint shadow (`0 4px 18px -6px` of the text at 7%), drawn in a margin around
-/// the panel so the window can be shadowless.
+/// Both styles reserve the same margin for shadows so the panel stays aligned with its anchor.
 struct FloatingPanelChrome<Content: View>: View {
+    let style: FloatingPanelStyle
     @ViewBuilder let content: () -> Content
     static var margin: CGFloat { 20 }
     private let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
 
     var body: some View {
-        content()
-            .background(Theme.chatPanel, in: shape)
-            .overlay(shape.stroke(Theme.chatPanelBorder, lineWidth: 1))
-            .shadow(color: Theme.chatPanelShadow, radius: 7, x: 0, y: 4)
-            .padding(Self.margin)
+        Group {
+            switch style {
+            case .standard:
+                content()
+                    .background(Theme.chatPanel, in: shape)
+                    .overlay(shape.stroke(Theme.chatPanelBorder, lineWidth: 1))
+                    .shadow(color: Theme.chatPanelShadow, radius: 7, x: 0, y: 4)
+            case .glass:
+                content().glassEffect(.regular, in: .rect(cornerRadius: 13))
+            }
+        }
+        .padding(Self.margin)
     }
 }

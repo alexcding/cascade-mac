@@ -134,6 +134,10 @@ impl Channel {
                 builder = builder.header(header::ACCEPT_ENCODING, "gzip");
             }
         }
+        // Only finalization waits for a model turn. Audio chunks stay short.
+        let timeout = if path == "/api/dictation" && body.is_some_and(|frame| frame["action"] == "finish") {
+            Duration::from_secs(70)
+        } else { EXCHANGE };
         let mut body = body.map(Value::to_string).unwrap_or_default().into_bytes();
         if self.packed && token.is_some() && (compression::MINIMUM..=compression::REQUEST_LIMIT).contains(&body.len()) {
             let (plain, compressed) = tokio::task::spawn_blocking(move || {
@@ -149,7 +153,7 @@ impl Channel {
             };
         }
         let request = builder.body(Full::new(Bytes::from(body)))?;
-        tokio::time::timeout(EXCHANGE, async {
+        tokio::time::timeout(timeout, async {
             self.sender.ready().await?;
             self.sender.send_request(request).await
         })

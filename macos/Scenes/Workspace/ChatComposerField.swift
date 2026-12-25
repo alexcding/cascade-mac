@@ -575,3 +575,14 @@ struct ChatFileChip: Sendable {
         (name as NSString).draw(with: rect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attributes)
     }
 }
+
+extension ChatComposing {
+    func acceptDictation(_ words: String, send: Bool) {
+        guard canEdit else { return }
+        let result = DictationCapture.inserting(words, into: draft, at: caret)
+        edit(result.text, files: attachments, caret: result.caret)
+        // Starting a submission disables the microphone and cancels capture.
+        // The accepted message now belongs to the composer.
+        if send { Task { await submit() } } else { requestFocus() }
+    }
+}

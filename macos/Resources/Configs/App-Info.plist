@@ -36,7 +36,7 @@
          to the responsible app, and without these keys the request is refused outright instead
          of prompting. -->
     <key>NSMicrophoneUsageDescription</key>
-    <string>Cascade needs the microphone so web pages, terminal sessions and agents you run here can use it.</string>
+    <string>Cascade listens for voice commands and dictation, and supports microphone access in agents, web pages and terminals. Finished dictation is transcribed by GPT-6.3 Astra.</string>
     <key>NSCameraUsageDescription</key>
     <string>Cascade needs the camera so web pages, terminal sessions and agents you run here can use it.</string>
     <!-- Scripts and agents in a terminal session send Apple Events as Cascade; web pages cannot. -->

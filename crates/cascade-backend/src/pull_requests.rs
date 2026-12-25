@@ -20,7 +20,7 @@ use axum::{extract::State, http::HeaderMap, response::{IntoResponse, Response}, 
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::{cli, error::ApiError, github, AppState, PrSnapshot, Project};
+use crate::{cli, error::ApiError, AppState, PrSnapshot, Project};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// Synara's `PULL_REQUEST_DIFF_MAX_BYTES`.
@@ -200,7 +200,7 @@ async fn list(app: &AppState, input: ListInput) -> Result<Value> {
     let open = input.state != "closed";
     let projects: Vec<Project> = app.db.projects().await?.into_iter().filter(|p| !p.repo.is_empty()).collect();
     if input.force_refresh {
-        github::forget_login();
+        app.identity.invalidate();
         if open {
             app.poller.sync_all(app).await;
         } else {
@@ -217,7 +217,7 @@ async fn list(app: &AppState, input: ListInput) -> Result<Value> {
         futures_util::future::join_all(never).await;
     }
 
-    let viewer = github::cached_login().await;
+    let viewer = app.cached_login().await;
     let pins = app.db.pr_pins().await?;
     let (mut items, mut errors, mut batches) = (Vec::new(), Vec::new(), Vec::new());
     let mut stale = Vec::new();

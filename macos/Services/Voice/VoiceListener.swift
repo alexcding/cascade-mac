@@ -195,7 +195,7 @@ final class SpeechVoiceListener: NSObject, VoiceListening, @unchecked Sendable {
     }
     /// The microphone's audio in the form a recogniser takes. (The system's own converter for this
     /// is macOS 27's.)
-    private final class Converter {
+    final class Converter {
         private let format: AVAudioFormat
         private var converter: AVAudioConverter?
         init(to format: AVAudioFormat) { self.format = format }

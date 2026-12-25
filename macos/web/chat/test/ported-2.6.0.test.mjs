@@ -103,6 +103,21 @@ function asking() {
   return { ...thread, updatedAt: now(), activities: [...thread.activities.filter((activity) => activity !== approval), asked] };
 }
 
+test("late dictation cannot become an answer to a new question", async () => {
+  const inputContext = composer().inputContext;
+  assert.equal(inputContext, "");
+  push(asking());
+  await waitFor(() => composer()?.inputContext?.includes("question-hide"), "the answer field");
+  const before = page.requests.length;
+  page.push("composer", { threadId: context.threadId, type: "edit", inputContext, text: "late", cursor: 4, seq: 1, collapsed: true });
+  page.push("composer", { threadId: context.threadId, type: "send", inputContext });
+  await later(50);
+  assert.equal(written(), "");
+  assert.ok(!page.requests.slice(before).some((r) => r.params?.command?.type === "thread.user-input.respond"));
+  push(idle);
+  await waitFor(() => composer()?.inputContext === "", "ordinary draft");
+});
+
 for (const readOnly of [false, true]) {
   test(`a question is put away and brought back${readOnly ? " on a read-only page" : ""}`, async () => {
     page.push("context", { ...context, readOnly });

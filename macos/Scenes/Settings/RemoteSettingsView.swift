@@ -21,6 +21,7 @@ struct RemoteSettingsView: View {
                         .accessibilityIdentifier("settings-remote-enabled")
                 }
                 if model.enabled { pairingRow }
+                MobileAppLink()
             } header: { Text("This Mac") }
             if !model.clients.isEmpty {
                 Section("Macs that can see this Mac") {

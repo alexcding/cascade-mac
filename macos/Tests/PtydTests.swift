@@ -55,6 +55,39 @@ private final class EventLog: @unchecked Sendable {
     defer { session.disconnect(); window.contentView = nil; window.close() }
     await session.start(); try await session.waitUntilReady()
     session.agentTurns.setStreamAvailable(true)
+    let mobile = DictationService()
+    let target = InputTarget(task: "fixture", run: term.id, mode: .terminal)
+    session.lineInput.terminal = session
+    mobile.resolve = { $0 == target ? session.lineInput : nil }
+    let shellTarget = try await session.draftDestination()
+    let submission = Task { try await session.deliverDraft(": reservation-marker", send: true, to: shellTarget) }
+    for _ in 0..<500 where !log.text.contains("reservation-marker") {
+        try await Task.sleep(for: .milliseconds(1))
+    }
+    try #require(log.text.contains("reservation-marker"))
+    do {
+        let _: Bool? = try await control.request(.init(op: "write", term: term.id, data: " "))
+        Issue.record("A competing client wrote before Return")
+    } catch PtyError.inputBusy {}
+    try await submission.value
+
+    // Paired clients share the PTY but a password typed with echo off must
+    // never enter the line editor, even from a client missing the opt-in flag.
+    // Assemble both markers at execution so the echoed command cannot signal
+    // completion while stty still owns the foreground process group.
+    try await session.submit("stty -echo; printf 'hidden%s' prompt; read -r answer; stty echo; printf 'read-%s\\n' complete")
+    try #require(try await log.receives("hiddenprompt"))
+    let secret = "private-" + UUID().uuidString
+    #expect(throws: DictationFailure.self) {
+        try mobile.input(.init(target: target, previous: "", replacement: secret), client: "first")
+    }
+    let _: Bool? = try await control.request(.init(op: "write", term: term.id, data: secret, linePart: .paste))
+    let other = InputRequest(target: target, shareTerminal: true)
+    #expect(try mobile.input(other, client: "second").isEmpty)
+    let _: Bool? = try await control.request(.init(op: "write", term: term.id, data: "\r", linePart: .return))
+    try #require(try await log.receives("read-complete\r\n"))
+    #expect(!log.text.contains(secret))
+    #expect(try mobile.input(other, client: "second").isEmpty)
     // This private executable echoes bytes; no real coding agent is launched.
     try await session.submit("/bin/stty raw -echo; " + SessionAgent.quote(agent.path))
     var foreground = try await session.foregroundProcess()
@@ -86,12 +119,54 @@ private final class EventLog: @unchecked Sendable {
         session.agentTurns.receive(ServerEvent(type: type, projectId: nil, id: nil, runId: term.id, cli: "claude", sessionId: "fixture"))
     }
     #expect(!session.agentBusy)
+    session.launchedAgent = ClaudeDriver().cli
+    session.launchedAgentForeground = foreground
+    let intended = try await session.draftDestination()
+    try await session.deliverDraft("voice message", send: true, to: intended)
+    #expect(try await log.receives("\u{1b}[200~voice message\u{1b}[201~\r"))
+    let request = DictationSend(target: target, recording: UUID(), line: "paired message", shared: false)
+    // Exercise recording start and consumption, substituting a deterministic
+    // transcript for the external recognizer.
+    let recording = DictationFrame(id: request.recording, sequence: 0, action: .startAAC, target: target)
+    _ = try await mobile.exchange(recording, client: "first")
+    let recognition = try #require(session.lineInput.recording)
+    #expect(recognition.process?.process == foreground)
+    recognition.text = request.line
+    recognition.wantsSend = true
+    recognition.finished = true
+    let consume = InputRequest(target: target, recording: request.recording, consume: true)
+    #expect(try mobile.input(consume, client: "first") == request.line)
+    await #expect(throws: DictationFailure.self) { try await mobile.deliver(request, client: "second") }
+    try await mobile.deliver(request, client: "first")
+    #expect(try await log.receives("\u{1b}[200~paired message\u{1b}[201~\r"))
+    await #expect(throws: DictationFailure.self) { try await mobile.deliver(request, client: "first") }
+    let shared = DictationSend(target: target, recording: UUID(), line: "stale", shared: true)
+    session.lineInput.text = "old"
+    session.lineInput.pending = .init(client: "first", recording: shared.recording, target: target, destination: intended, sharedVersion: session.lineInput.version)
+    session.lineInput.text = ""
+    await #expect(throws: DictationFailure.self) { try await mobile.deliver(shared, client: "first") }
+    #expect(!log.text.contains("stale"))
+    // A second recording finishes after the same terminal returns to its shell.
+    let delayed = try await session.draftDestination()
+    let late = DictationSend(target: target, recording: UUID(), line: "late message", shared: false)
+    _ = try await mobile.exchange(.init(id: late.recording, sequence: 0, action: .startAAC, target: target), client: "first")
+    let transcribing = try #require(session.lineInput.recording)
     _ = kill(try #require(foreground.pgid), SIGTERM)
     for _ in 0..<100 { if try await session.atShell() { break }; try await Task.sleep(for: .milliseconds(20)) }
     let after = try await session.foregroundProcess()
     #expect(after.atShell)
+    transcribing.text = late.line
+    transcribing.wantsSend = true
+    transcribing.finished = true
+    _ = try mobile.input(.init(target: target, recording: late.recording, consume: true), client: "first")
+    #expect(session.lineInput.pending?.destination.process == foreground)
+    await #expect(throws: DictationFailure.self) { try await mobile.deliver(late, client: "first") }
+    #expect(!log.text.contains(late.line))
     // With the agent gone, its shell would run a message sent to it.
     let ran = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    await #expect(throws: DictationFailure.self) {
+        try await session.deliverDraft("touch \(ran.path)", send: true, to: delayed)
+    }
     await #expect(throws: PtyError.self) { try await TranscriptChatModel.typing(into: { session })("touch \(ran.path)", [], "\r", {}) }
     try await Task.sleep(for: .milliseconds(200))
     #expect(!FileManager.default.fileExists(atPath: ran.path))

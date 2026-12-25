@@ -26,7 +26,7 @@ import SwiftUI
     }
 }
 
-/// The Overview's AI usage: one card, a row per agent, its session's and week's share left as two rings, and the day's and the month's cost. Nothing shows while no agent reports a plan.
+/// The Overview's AI usage: one card, a row per agent, its session's and week's share left as percentages, and the day's and the month's cost. Nothing shows while no agent reports a plan.
 struct DashboardUsageSection: View {
     let shell: ShellStore
 
@@ -60,7 +60,7 @@ struct DashboardUsageSection: View {
     }
 }
 
-/// One agent on one line: its logo and name, a ring each for what is left of its session and its week, and
+/// One agent on one line: its logo and name, its session and weekly percentages, and
 /// the day's and the month's cost. Each model's own week is in the menu bar's panel.
 private struct DashboardUsageRow: View {
     let plan: DashboardUsage.Plan
@@ -72,9 +72,8 @@ private struct DashboardUsageRow: View {
                 Text(plan.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
             }
             .frame(width: 150, alignment: .leading)
-            let tint = AgentDrivers.driver(for: plan.key).tint
-            if let session = plan.limits.session { UsageRing(title: String(localized: "Session"), left: session.remaining, tint: tint) }
-            if let weekly = plan.limits.weekly { UsageRing(title: String(localized: "Week"), left: weekly.remaining, tint: tint) }
+            if let session = plan.limits.session { UsagePercentage(title: String(localized: "Session"), left: session.remaining) }
+            if let weekly = plan.limits.weekly { UsagePercentage(title: String(localized: "Week"), left: weekly.remaining) }
             Spacer(minLength: 12)
             if let agent = plan.agent { spend(agent) }
         }
@@ -96,27 +95,19 @@ private struct DashboardUsageRow: View {
     }
 }
 
-/// What is left of one usage window: a ring in the agent's colour, the share and the window's name beside it.
-private struct UsageRing: View {
+private struct UsagePercentage: View {
     let title: String
     let left: Double
-    let tint: Color
 
     var body: some View {
-        let share = min(max(left / 100, 0), 1), said = Text("\(title) \(Int(left.rounded()))% left")
+        let said = Text("\(title) \(Int(left.rounded()))% left")
         HStack(spacing: 7) {
-            ZStack {
-                Circle().stroke(tint.opacity(0.2), lineWidth: 3.5)
-                Circle().trim(from: 0, to: share).stroke(share <= 0.1 ? Theme.warn : tint, style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-            }
-            .frame(width: 18, height: 18)
             Text(verbatim: "\(Int(left.rounded()))%").fontWeight(.medium)
+                .foregroundStyle(left <= 10 ? Theme.warn : Color.primary)
             Text(title).foregroundStyle(Theme.ink3)
         }
         .font(.system(size: 13).monospacedDigit()).lineLimit(1).fixedSize()
-        // So the agents' rings stand under each other.
-        .frame(minWidth: 120, alignment: .leading)
+        .frame(minWidth: 96, alignment: .leading)
         .help(said)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(said)

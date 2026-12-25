@@ -200,3 +200,25 @@ private enum Screens {
     try await Task.sleep(for: .milliseconds(150))
     #expect(codex.keys.isEmpty && menus.error != nil && !menus.acting)
 }
+
+@MainActor @Test func delayedTerminalDraftChecksTheProcessAndMenuAgainBeforeReturn() async throws {
+    let agent = TerminalSession.ForegroundProcess(atShell: false, process: "codex", pgid: 99)
+    let target = TerminalSession.DraftDestination(run: "run", surface: UUID(), process: agent, agent: CodexDriver().cli)
+    try target.validate(agent, launched: agent, asking: false, rows: Screens.prompt)
+    await Task.yield()
+    let shell = TerminalSession.ForegroundProcess(atShell: true, process: "", pgid: 1)
+    let replacement = TerminalSession.ForegroundProcess(atShell: false, process: "codex", pgid: 101)
+    for current in [shell, replacement] {
+        #expect(throws: DictationFailure.self) {
+            try target.validate(current, launched: agent, asking: false, rows: Screens.prompt)
+        }
+    }
+    for rows in [Screens.presets, Screens.instructions] {
+        #expect(throws: DictationFailure.self) {
+            try target.validate(agent, launched: agent, asking: false, rows: rows)
+        }
+    }
+    #expect(throws: DictationFailure.self) {
+        try target.validate(agent, launched: agent, asking: true, rows: Screens.prompt)
+    }
+}

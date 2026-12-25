@@ -1106,6 +1106,8 @@ enum SidebarMetrics {
     static let threadSize: CGFloat = 13      // a session's or a chat's name
     nonisolated(unsafe) static let headingFont = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize + 1, weight: .medium)
     nonisolated(unsafe) static let lineFont = between(lineSize)
+    nonisolated(unsafe) static let navigationFont = between(13)
+    nonisolated(unsafe) static let accountFont = between(nameSize)
     /// A little lighter than regular, which only the font's own weight axis gives: `NSFont.Weight` rounds
     /// to one or the other. Light is 274 on it, regular 400.
     private static func between(_ size: CGFloat) -> NSFont {
@@ -1484,7 +1486,7 @@ final class SidebarRowIcon: NSImageView {
         textField = nil
         title.font = switch entry.role {
         case .label: SidebarMetrics.headingFont
-        case .nav: .systemFont(ofSize: SidebarMetrics.nameSize)
+        case .nav: SidebarMetrics.navigationFont
         case .project: .systemFont(ofSize: SidebarMetrics.folderSize)
         case .session, .chat: .systemFont(ofSize: SidebarMetrics.threadSize)
         }

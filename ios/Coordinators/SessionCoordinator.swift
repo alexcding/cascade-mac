@@ -51,7 +51,8 @@ final class SessionCoordinator {
         if let old = conversation {
             let id = old.session.id
             let input = terminal?.input ?? drafts[id]?.terminal ?? TerminalDraft()
-            drafts[id] = old.draft.isEmpty && !old.sending && input.isEmpty ? nil : (old.delivery, input)
+            drafts[id] = old.draft.isEmpty && !old.sending && !old.delivery.sync.clearing
+                && input.isEmpty && !input.sync.clearing ? nil : (old.delivery, input)
         }
         if changed {
             conversation = session.map { container.conversation(mac, session: $0) }

@@ -109,6 +109,8 @@ private actor ScriptedSessionService: SessionCreating {
     var resolutionError: (any Error)?
     var referencesFail = false
     var resolutions = 0, creations = 0
+    private var gate: AsyncStream<Void>?
+    func delayLookup(until gate: AsyncStream<Void>) { self.gate = gate }
     init(resolutionError: (any Error)? = nil, referencesFail: Bool = false) {
         self.resolutionError = resolutionError; self.referencesFail = referencesFail
     }
@@ -116,8 +118,9 @@ private actor ScriptedSessionService: SessionCreating {
         if referencesFail { throw BackendError.operation("Could not read refs") }
         return GitReferences(branches: [.init(name: "main")], defaultBranch: "main")
     }
-    func resolvePage(_ raw: String, project: Project, draft: SessionDraft) throws -> SessionDraft {
+    func resolvePage(_ raw: String, project: Project, draft: SessionDraft) async throws -> SessionDraft {
         resolutions += 1
+        if let gate { for await _ in gate {} }
         if let resolutionError { throw resolutionError }
         return draft
     }
@@ -337,4 +340,22 @@ private final class SessionRequestFixture: URLProtocol, @unchecked Sendable {
     // Not a pull request or ticket page, even with a single project.
     #expect(AppViewModel.pageProject("https://github.com/acme/widgets", in: [widgets]) == nil)
     #expect(AppViewModel.pageProject("https://example.org/plain", in: [widgets]) == nil)
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func dictatedTaskSurvivesCaptureCancellationDuringLinkLookup() async throws {
+    let service = ScriptedSessionService()
+    let gate = AsyncStream<Void>.makeStream()
+    defer { gate.continuation.finish() }
+    await service.delayLookup(until: gate.stream)
+    let model = ProjectComposerModel(project: scriptedProject, agent: .claude, operations: service)
+    let capture = Task {
+        model.acceptDictation("https://acme.jira.com/browse/MW-137 review this", send: true)
+        try? await Task.sleep(for: .seconds(5))
+    }
+    for _ in 0..<200 where !model.creating { try await Task.sleep(for: .milliseconds(5)) }
+    try #require(model.creating)
+    capture.cancel()
+    gate.continuation.finish()
+    for _ in 0..<200 where model.creating { try await Task.sleep(for: .milliseconds(5)) }
+    #expect(await service.creations == 1)
 }

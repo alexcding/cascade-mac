@@ -147,8 +147,12 @@ import Observation
     /// A saved model waits for its catalog: started before it arrives, the session would run on the
     /// CLI's default with nothing to say the choice was dropped.
     private var awaitingChoice: Bool { choices[agent.rawValue]?.model != nil && loadingCatalogs.contains(agent.rawValue) }
-    var canStart: Bool {
-        guard !retired, operations != nil, !busy, staging == 0, !awaitingChoice, !project.workspace.isEmpty, !(loneAddress && page == nil) else { return false }
+    var canStart: Bool { !resolving && canSubmit }
+
+    /// A submission already requested by Send may join the lookup that
+    /// inserting the transcript just started. The button stays disabled.
+    private var canSubmit: Bool {
+        guard !retired, operations != nil, !loading, !creating, staging == 0, !awaitingChoice, !project.workspace.isEmpty, !(loneAddress && page == nil) else { return false }
         // Nothing typed starts a session too, on a new branch named for none (`taskBranch`).
         return usesExistingBranch ? !workBranch.isEmpty && owners[workBranch] == nil : true
     }
@@ -437,7 +441,7 @@ import Observation
     }
 
     func submit() async {
-        guard canStart, !Task.isCancelled, let operations else { return }
+        guard canSubmit, !Task.isCancelled, let operations else { return }
         let generation = inputGeneration
         completion.hide()
         creating = true; error = nil; inputError = nil
@@ -449,7 +453,7 @@ import Observation
         var workedOnExisting = false
         if let page {
             // A finished lookup that failed must not be reused: Create tries again.
-            if resolved == nil { lookup = nil }
+            if resolved == nil && !resolving { lookup = nil }
             if let found = await currentLookup() {
                 creation.url = found.url; creation.kind = found.kind; creation.jiraKey = found.jiraKey
                 creation.title = found.title; creation.branch = found.branch

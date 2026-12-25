@@ -3,6 +3,7 @@ import SwiftUI
 @Observable @MainActor
 final class ChatDraft {
     var text = ""
+    var sync = DraftSync()
     var sending = false
     var error: String?
 }
@@ -37,6 +38,16 @@ final class ConversationViewModel {
     @ObservationIgnored private var wake: AsyncStream<Void>.Continuation?
     @ObservationIgnored private var lastState: SessionState?
     @ObservationIgnored private var sentAt: ContinuousClock.Instant?
+
+    func dictate(_ frame: DictationFrame) async throws -> String {
+        try await remote.dictate(on: mac, frame: frame)
+        guard frame.action == .finish, let target = frame.target else { return "" }
+        return try await input(.init(target: target, recording: frame.id, consume: true, includeReview: true))
+    }
+
+    func input(_ request: InputRequest) async throws -> String {
+        try await remote.input(on: mac, request: request)
+    }
 
     func changed(_ changes: RemoteChanges, sessions: SessionsViewModel) {
         if let thread = session.chatID {
@@ -124,6 +135,9 @@ final class ConversationViewModel {
     func send(run: String) async {
         let text = draft
         guard !sending, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let target = InputTarget(task: session.id, run: run, mode: .chat)
+        let delivery = self.delivery
+        delivery.sync.select(run)
         delivery.sending = true
         delivery.error = nil
         defer { delivery.sending = false }
@@ -131,7 +145,10 @@ final class ConversationViewModel {
             try await remote.message(on: mac, task: session.id, run: run, text: text)
             sentAt = .now
             wake?.yield(())
-            if text == draft { draft = "" }
+            if text == delivery.text { delivery.text = "" }
+            if delivery.sync.run == run {
+                await delivery.sync.delivered(text, to: target, using: input).value
+            }
         } catch {
             delivery.error = error.localizedDescription
         }
@@ -179,8 +196,10 @@ struct ConversationView: View {
                     }
                     .font(.footnote).padding(.horizontal)
                 }
-                MessageComposer(mode: .chat, draft: $model.draft, tool: $model.composerTool, placeholder: "Message \(model.session.cli.capitalized)",
+                MessageComposer(mode: .chat, dictate: model.dictate, input: model.input, target: .init(task: model.session.id, run: terminal.run, mode: .chat),
+                            sync: model.delivery.sync, draft: $model.draft, tool: $model.composerTool, placeholder: "Message \(model.session.cli.capitalized)",
                                 suggestions: model.suggestions, sending: model.sending, send: { Task { await model.send(run: terminal.run) } })
+                    .id(terminal.run)
             }
         }
         .onChange(of: displayedReceipt, initial: true) {

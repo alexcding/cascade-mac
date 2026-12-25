@@ -1336,3 +1336,33 @@ async fn invalid_or_oversized_compressed_posts_never_dispatch() {
     }
     assert!(events.try_recv().is_err());
 }
+
+#[tokio::test]
+async fn dictation_is_private_to_the_paired_request_and_bounded() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, status) = listening(dir.path()).await;
+    let (id, token) = store::add_client(&state.db, "Phone").await.unwrap();
+    let path = "/api/dictation";
+    let frame = json!({"action":"audio", "audio":"AAA="});
+    assert_eq!(call(&status, "POST", path, None, Some(frame.clone())).await.0, 401);
+    assert_eq!(call(&status, "POST", path, Some(&token), Some(frame.clone())).await.0, 503);
+    assert!(state.remote.dictation.set(Box::new(move |client, bytes, reply| {
+        assert_eq!(client, id);
+        let request = serde_json::from_slice::<Value>(bytes).unwrap();
+        assert!(request["frame"]["audio"] == "AAA=" || request["input"]["target"]["run"] == "test"
+            || request["delivery"]["id"] == "test");
+        let _ = reply.send(Ok("partial".to_owned()));
+    })).is_ok());
+    assert_eq!(call(&status, "POST", path, Some(&token), Some(frame)).await, (200, json!({"ok":true})));
+    // The audio path never returns even an accidental transcript. Only
+    // the input path reads one, and it too must authenticate each request.
+    let input = json!({"target":{"run":"test"}});
+    assert_eq!(call(&status, "POST", "/api/session-input", None, Some(input.clone())).await.0, 401);
+    assert_eq!(call(&status, "POST", "/api/session-input", Some(&token), Some(input)).await, (200, json!({"text":"partial"})));
+    let send = "/api/dictation/send";
+    let delivery = json!({"id":"test"});
+    assert_eq!(call(&status, "POST", send, None, Some(delivery.clone())).await.0, 401);
+    assert_eq!(call(&status, "POST", send, Some(&token), Some(delivery)).await, (200, json!(true)));
+    let large = json!({"audio":"A".repeat(50_000)});
+    assert_eq!(call(&status, "POST", path, Some(&token), Some(large)).await.0, 413);
+}

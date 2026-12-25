@@ -62,6 +62,10 @@ import UniformTypeIdentifiers
     struct Meter: Decodable, Equatable { var percent: Double?; let label, title: String; let lines: [String] }
     private struct Text: Decodable { let value: String; let cursor, seq: Int }
 
+    /// A recording that outlives this page must never edit the next draft.
+    private(set) var draftID = UUID()
+    private(set) var inputContext = ""
+    var sharingDraft: Bool { editable && inputContext.isEmpty }
     /// The page has said what the box holds: until then it is drawn, empty, and takes nothing.
     private(set) var told = false
     private(set) var text = ""
@@ -104,6 +108,13 @@ import UniformTypeIdentifiers
     /// Parts of the box that changed; null for a chat with no box.
     func receive(_ state: JSONValue) {
         guard case .object(let parts) = state else { return reset() }
+        if let context = parts["inputContext"]?.string, context != inputContext {
+            draftID = UUID()
+            inputContext = context
+            sent = [:]
+            last = nil
+            told = false
+        }
         for (name, value) in parts {
             switch name {
             case "text": if let text = try? value.decode(Text.self) { take(text) }
@@ -188,6 +199,8 @@ import UniformTypeIdentifiers
 
     /// Off the page, or the page went: nothing is known until it speaks again.
     func reset() {
+        draftID = UUID()
+        inputContext = ""
         told = false
         (text, caret, placeholder, disabled, takesFiles) = ("", 0, "", false, false)
         (collapsesPaste, action, mode, preparing, menu, permission, model, meter) = (nil, nil, nil, nil, nil, nil, nil, nil)
@@ -196,6 +209,15 @@ import UniformTypeIdentifiers
     }
 
     // MARK: Box → page
+
+    func insertDictation(_ words: String, into id: UUID, send: Bool = false) {
+        guard editable, draftID == id else { return }
+        let result = DictationCapture.inserting(words, into: text, at: caret)
+        edit(result.text, cursor: result.caret, collapsed: true)
+        // The page applies edits synchronously before the next note. "send"
+        // invokes its regular submission handler, never the current Stop action.
+        if send, draftID == id { tell(["type": "send", "inputContext": .string(inputContext)]) } else { takeKeyboard() }
+    }
 
     /// The field's text and caret, as they are now.
     func edit(_ value: String, cursor: Int, collapsed: Bool) {
@@ -206,7 +228,7 @@ import UniformTypeIdentifiers
         sent[seq - 32] = nil
         caret = cursor
         if text != value { text = value }
-        tell(["type": "edit", "seq": .number(Double(seq)), "text": .string(value), "cursor": .number(Double(cursor)), "collapsed": .bool(collapsed)])
+        tell(["type": "edit", "inputContext": .string(inputContext), "seq": .number(Double(seq)), "text": .string(value), "cursor": .number(Double(cursor)), "collapsed": .bool(collapsed)])
     }
 
     func press(_ key: String, _ modifiers: NSEvent.ModifierFlags = []) {

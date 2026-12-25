@@ -26,6 +26,6 @@ struct AppContainer {
     }
 
     func terminal(_ mac: PairedMac, session: Session, run: String) -> TerminalViewModel {
-        TerminalViewModel(mac: mac, session: session, run: run, service: makeTerminal())
+        TerminalViewModel(mac: mac, session: session, run: run, service: makeTerminal(), remote: remote)
     }
 }

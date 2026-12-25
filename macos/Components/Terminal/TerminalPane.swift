@@ -25,6 +25,22 @@ struct TerminalPane: View {
             .frame(maxWidth: .infinity, minHeight: 240, maxHeight: .infinity)
             .paneSurface(ignoresSafeAreaEdges: safeAreaEdges)
             .overlay(alignment: .top) { if let notice { banner(notice) } }
+            .overlay(alignment: .topTrailing) {
+                if session.ready, notice == nil, !session.coveredByChat {
+                    DictationButton(terminal: session)
+                    .id(session.surfaceGeneration)
+                    .disabled(session.lineInput.recording != nil)
+                    .glassEffect(.regular, in: .circle).padding(8)
+                }
+            }
+            // Leave the shell prompt at the foot of the terminal visible.
+            .overlay(alignment: .topTrailing) {
+                if !session.coveredByChat, session.ready, notice == nil {
+                    TerminalInputField(session: session, input: session.lineInput)
+                        .frame(maxWidth: 520)
+                        .padding(.trailing, ComposerMetrics.control + 12)
+                }
+            }
             .onAppear(perform: model.appear)
             .onDisappear(perform: model.disappear)
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification), perform: model.windowOcclusionChanged)
@@ -52,5 +68,47 @@ struct TerminalPane: View {
         .background(Theme.dangerBackground, in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.border, lineWidth: Theme.Size.hairline))
         .padding(10)
+    }
+}
+
+/// Only the unsent line is synchronized. Shell output continues to use the PTY.
+private struct TerminalInputField: View {
+    let session: TerminalSession
+    @Bindable var input: SessionInput
+    @State private var writing = false
+    @State private var error: String?
+
+    var body: some View {
+        if input.connected || !input.text.isEmpty || input.recording != nil {
+            VStack(alignment: .leading) {
+                if let recording = input.recording {
+                    MobileDictationField(recording: recording)
+                } else {
+                    HStack {
+                        TextField("Shared terminal draft", text: $input.text).textFieldStyle(.plain)
+                            .onSubmit(submit)
+                        Button("Send", systemImage: "arrow.up.circle.fill", action: submit)
+                            .labelStyle(.iconOnly).disabled(writing || input.text.isEmpty)
+                    }
+                }
+                if let error { Text(error).font(.caption).foregroundStyle(Theme.danger) }
+            }.padding(12).glassEffect(.regular, in: .rect(cornerRadius: 16)).padding(12)
+        }
+    }
+
+    private func submit() {
+        guard !writing, !input.text.isEmpty else { return }
+        let line = input.text, run = session.termID, version = input.version
+        writing = true
+        error = nil
+        Task {
+            defer { writing = false }
+            do {
+                guard run == session.termID else { throw PtyError.closed }
+                let target = try await session.draftDestination()
+                try await session.deliverDraft(line, send: true, to: target, sharedVersion: version)
+                if input.text == line { input.text = "" }
+            } catch { self.error = error.localizedDescription }
+        }
     }
 }

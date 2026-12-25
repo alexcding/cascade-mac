@@ -872,10 +872,11 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
         return cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "\(number)" && !$0.isHidden }
     }
     let count = try #require(try shown(12))
+    #expect(cell.icon.image === SidebarIcons.rowSymbol("pullRequests"))
     #expect(count.frame.maxX == cell.bounds.width, "at the row's trailing edge")
     #expect(cell.accessibilityLabel()?.hasSuffix(", 12") == true)
     let name = try #require(cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "Pull Requests" })
-    #expect(name.font == .systemFont(ofSize: SidebarMetrics.nameSize) && cell.icon.contentTintColor == name.textColor, "its icon is its name's colour")
+    #expect(name.font == SidebarMetrics.navigationFont && cell.icon.contentTintColor == name.textColor, "its icon is its name's colour")
     #expect(try shown(0) == nil)
     #expect(cell.accessibilityLabel()?.contains("0") == false)
 }

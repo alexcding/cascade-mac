@@ -26,6 +26,22 @@ private struct Discovery: Discovering {
 }
 
 private actor Remote: RemoteServing {
+    func dictate(on mac: PairedMac, frame: DictationFrame) async throws {
+        checkedMacs.append(mac)
+    }
+    private(set) var dictatedLines: [String] = []
+    func sendDictation(on mac: PairedMac, delivery: DictationSend) async throws {
+        guard delivery.target.run == "live" else { throw RemoteError(message: "The foreground process changed.") }
+        dictatedLines.append(delivery.line)
+    }
+    private(set) var sharedDraft = ""
+    func setDraft(_ text: String) { sharedDraft = text }
+    func input(on mac: PairedMac, request: InputRequest) async throws -> String {
+        checkedMacs.append(mac)
+        if request.recording != nil { return request.consume ? "final" : "partial" }
+        if let replacement = request.replacement, request.previous == sharedDraft { sharedDraft = replacement }
+        return sharedDraft
+    }
     nonisolated let events = AsyncThrowingStream<RemoteChanges, Error>.makeStream()
     @MainActor func changes(on mac: PairedMac) throws -> RemoteFeed<RemoteChanges> {
         RemoteFeed(values: events.stream)
@@ -161,6 +177,19 @@ private actor Remote: RemoteServing {
     private let terminal = Terminal()
     private var container: AppContainer {
         AppContainer(remote: remote, store: store, discovery: Discovery(), makeTerminal: { terminal })
+    }
+
+    @Test func dictationUsesTheSelectedMacWithoutWritingToTheSession() async throws {
+        let model = container.conversation(mac, session: session)
+        let id = UUID()
+        let target = InputTarget(task: session.id, run: "live", mode: .chat)
+        let ack = try await model.dictate(.init(id: id, sequence: 1, action: .audio, target: target, packets: [Data([1, 0])]))
+        #expect(ack.isEmpty)
+        let partial = try await model.input(.init(target: target, recording: id))
+        let final = try await model.dictate(.init(id: id, sequence: 2, action: .finish, target: target))
+        #expect(partial == "partial" && final == "final")
+        #expect(await remote.checkedMacs == [mac, mac, mac, mac])
+        #expect(terminal.writes.isEmpty && model.draft.isEmpty)
     }
 
     @Test func pairingRequiresAddressAndSixASCIIDigits() async {
@@ -998,6 +1027,7 @@ private actor Remote: RemoteServing {
         let gate = await remote.pauseSends()
         defer { gate.finish() }
         chat.draft = "once"
+        await remote.setDraft("once")
         let sending = Task { await chat.send(run: "live") }
         while !chat.sending { await Task.yield() }
         workspace.select(nil, run: nil)
@@ -1011,6 +1041,16 @@ private actor Remote: RemoteServing {
         #expect(workspace.conversation?.draft.isEmpty == true)
         #expect(workspace.conversation?.sending == false)
         #expect(await remote.messages == ["once"])
+        #expect(await remote.sharedDraft.isEmpty)
+    }
+
+    @Test func successfulSendPreservesConcurrentMacEdit() async {
+        let chat = container.conversation(mac, session: session)
+        chat.draft = "submitted"
+        await remote.setDraft("new Mac draft")
+        await chat.send(run: "live")
+        #expect(await remote.sharedDraft == "new Mac draft")
+        #expect(chat.draft.isEmpty)
     }
 
     @Test func cachedSnapshotOnlyAnswersForItsOwnThread() {
@@ -1145,6 +1185,41 @@ private actor Remote: RemoteServing {
         #expect(terminal.writes == ["echo once"])
     }
 
+    @Test func privateTerminalSubmitDoesNotUploadTheLineForCleanup() async throws {
+        let model = container.terminal(mac, session: session, run: "live")
+        let watcher = Task { await model.watch() }
+        defer { watcher.cancel() }
+        for _ in 0..<100 where !model.connected { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(model.connected)
+        model.draft = "private line"
+        model.submit()
+        terminal.completed = 1
+        for _ in 0..<100 where model.sending { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(terminal.writes == ["private line"] && model.draft.isEmpty)
+        #expect(await remote.checkedMacs.isEmpty)
+    }
+
+    @Test func terminalDictationNeverFallsBackToRawKeys() async throws {
+        for run in ["changed", "live"] {
+            let model = container.terminal(mac, session: session, run: run)
+            let watcher = Task { await model.watch() }
+            for _ in 0..<100 where !model.connected { try await Task.sleep(for: .milliseconds(5)) }
+            try #require(model.connected)
+            model.draft = "review the changes"
+            model.submitDictation(UUID())
+            for _ in 0..<100 where model.sending { try await Task.sleep(for: .milliseconds(5)) }
+            if run == "changed" {
+                #expect(model.draft == "review the changes" && model.writeError != nil)
+            } else {
+                #expect(model.draft.isEmpty && model.writeError == nil)
+            }
+            #expect(terminal.writes.isEmpty)
+            watcher.cancel()
+            await watcher.value
+        }
+        #expect(await remote.dictatedLines == ["review the changes"])
+    }
+
     @Test func terminalCancelsWithoutResubmittingDraft() async {
         let model = container.terminal(mac, session: session, run: "pty1")
         let watcher = Task { await model.watch() }
@@ -1153,7 +1228,10 @@ private actor Remote: RemoteServing {
         model.draft = "one\ntwo"
         model.submit()
         #expect(terminal.writes.isEmpty)
+        model.draft = ""
+        model.input.sync.startSharing(.init(task: session.id, run: "pty1", mode: .terminal), draft: "")
         model.draft = "hello"
+        await remote.setDraft("hello")
         model.submit()
         #expect(terminal.writes == ["hello"])
         #expect(model.draft == "hello")
@@ -1162,6 +1240,8 @@ private actor Remote: RemoteServing {
         terminal.completed = 1
         for _ in 0..<100 where model.sending { try? await Task.sleep(for: .milliseconds(5)) }
         #expect(model.draft.isEmpty)
+        for _ in 0..<100 where await !remote.sharedDraft.isEmpty { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(await remote.sharedDraft.isEmpty)
         #expect(model.input.unconfirmed == nil)
         terminal.ready = false
         model.draft = "keep"
