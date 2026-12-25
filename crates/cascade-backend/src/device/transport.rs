@@ -4,7 +4,10 @@
 //! Port of Synara's `packages/shared/src/frameTransport.ts` (`FrameTransport`) behind its device
 //! adapter `apps/server/src/device/deviceFrameTransport.ts`. Synara hands each frame to a
 //! WebSocket sink and reads its `bufferedAmount`; here a viewer is a queue a socket writer drains
-//! (`frames.rs`), so "the socket has room" is "the queue is empty" and the caps are the queue's.
+//! (`frames.rs`), in Synara's two parts. `outgoing` is what Synara has already handed the socket: a
+//! frame joins it, whatever their number, until it holds more than the budget. Only then does a
+//! frame wait in `queue`, which the count and byte caps bound. With the caps on every frame waiting
+//! for the writer, one that ran a few frames late lost them all.
 //!
 //! The transport keeps the latest codec config and keyframe per device, so a viewer that arrives
 //! mid-stream decodes from its first frame; a viewer that falls behind drops its backlog and waits
@@ -41,6 +44,10 @@ pub struct ViewerStats {
 
 struct Viewer {
     device: String,
+    /// Handed to the socket: always written, in order, and never dropped.
+    outgoing: VecDeque<FrameRecord>,
+    outgoing_bytes: usize,
+    /// Waits for `outgoing` to be back within the budget.
     queue: VecDeque<FrameRecord>,
     queued_bytes: usize,
     awaiting_keyframe: bool,
@@ -56,6 +63,23 @@ struct Viewers {
     latest_keyframe: HashMap<String, FrameRecord>,
     codec_config: HashMap<String, FrameRecord>,
     closed: bool,
+}
+
+impl Viewer {
+    fn send(&mut self, record: FrameRecord) {
+        self.outgoing_bytes += record.len();
+        self.outgoing.push_back(record);
+        self.notify.notify_one();
+    }
+
+    /// Synara `flush`: the queue goes out while the socket is within its budget.
+    fn flush(&mut self, budget_bytes: usize) {
+        while self.outgoing_bytes <= budget_bytes {
+            let Some(record) = self.queue.pop_front() else { return };
+            self.queued_bytes -= record.len();
+            self.send(record);
+        }
+    }
 }
 
 /// Bounded, keyframe-aware fan-out of each device's frames to its viewers.
@@ -103,6 +127,8 @@ impl FrameTransport {
         let keyframe = viewers.latest_keyframe.get(device).cloned();
         let mut viewer = Viewer {
             device: device.to_owned(),
+            outgoing: VecDeque::new(),
+            outgoing_bytes: 0,
             queue: VecDeque::new(),
             queued_bytes: 0,
             awaiting_keyframe: true,
@@ -173,7 +199,8 @@ impl FrameTransport {
     }
 
     /// Forgets what was cached for `device` and makes its viewers wait for a fresh keyframe: the
-    /// stream is being rebuilt, and nothing from the old one decodes under the new.
+    /// stream is being rebuilt, and nothing from the old one decodes under the new. What is on its
+    /// way to a viewer still goes, as in Synara, so a resync makes no gap of its own.
     pub fn reset(&self, device: &str) {
         let mut viewers = self.viewers.lock().unwrap();
         viewers.latest_keyframe.remove(device);
@@ -210,8 +237,9 @@ impl FrameTransport {
                     return None;
                 }
                 let viewer = viewers.viewers.get_mut(&id)?;
-                if let Some(record) = viewer.queue.pop_front() {
-                    viewer.queued_bytes -= record.len();
+                if let Some(record) = viewer.outgoing.pop_front() {
+                    viewer.outgoing_bytes -= record.len();
+                    viewer.flush(self.budget_bytes);
                     viewer.sent += 1;
                     return Some(record);
                 }
@@ -232,14 +260,13 @@ impl FrameTransport {
         viewers.codec_config.clear();
     }
 
-    /// Synara `deliver`: straight through when the viewer keeps up, otherwise queued within the
-    /// caps. Codec config is never dropped (nothing decodes without it), but a stalled viewer keeps
-    /// one, the latest, in place of its backlog.
+    /// Synara `deliver`: straight through while the socket is within its budget, otherwise queued
+    /// within the caps. Codec config is never dropped (nothing decodes without it), but a stalled
+    /// viewer keeps one, the latest, in place of its backlog.
     fn deliver(&self, viewer: &mut Viewer, encoded: FrameRecord, essential: bool, config: Option<&FrameRecord>) {
-        if viewer.queue.is_empty() {
-            viewer.queued_bytes = encoded.len();
-            viewer.queue.push_back(encoded);
-            viewer.notify.notify_one();
+        viewer.flush(self.budget_bytes);
+        if viewer.queue.is_empty() && viewer.outgoing_bytes <= self.budget_bytes {
+            viewer.send(encoded);
             return;
         }
         if essential {
@@ -249,7 +276,6 @@ impl FrameTransport {
             viewer.queued_bytes = encoded.len();
             viewer.queue.push_back(encoded);
             viewer.awaiting_keyframe = true;
-            viewer.notify.notify_one();
             return;
         }
         // Bounded in count and in bytes: whichever ceiling trips first drops the backlog.
@@ -262,11 +288,9 @@ impl FrameTransport {
                 viewer.queue.push_back(config.clone());
             }
             viewer.awaiting_keyframe = true;
-            viewer.notify.notify_one();
             return;
         }
         viewer.queued_bytes += encoded.len();
         viewer.queue.push_back(encoded);
-        viewer.notify.notify_one();
     }
 }

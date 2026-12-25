@@ -1,10 +1,18 @@
-// Shim of apps/web/src/components/device/useDeviceVideoStream.ts: Synara's file, one change.
+// Shim of apps/web/src/components/device/useDeviceVideoStream.ts: Synara's file, two changes.
 //
-// Synara clears `dimensions` when the stream is turned off (the tab hidden), and sets them again
+// 1. Synara clears `dimensions` when the stream is turned off (the tab hidden), and sets them again
 // only when a frame's size differs from the canvas's. The canvas stays mounted with its old size,
 // so on return the size is never set again, and DevicePanel's pointFromEvent, which needs it,
 // drops every touch: the picture comes back and input stays dead. Here the size is also set when
-// it is not yet known for this stream. Remove this shim once Synara fixes it.
+// it is not yet known for this stream.
+//
+// 2. A stream that lost a frame decodes nothing until the next keyframe, and Synara asks for that
+// keyframe once: an ask within the frame source's cooldown (300 ms) is dropped, and so may its
+// answer be. A simulator sends frames only while its screen changes, so on a still screen no
+// keyframe ever came, and the picture stayed on an old screen until the tab was switched. Here a
+// stream that waits for a keyframe asks again, less and less often, until a picture is decoded.
+//
+// Remove this shim once Synara fixes both.
 import type { DeviceGeometry, DeviceUdid } from "@synara/contracts";
 import type { DeviceFrame, DeviceFrameTouchPhase } from "@synara/shared/deviceFrame";
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
@@ -76,6 +84,11 @@ function isWebCodecsAvailable(): boolean {
 
 const MAX_DECODE_QUEUE_SIZE = 6;
 
+/** Past the frame source's resync cooldown, so the first repeat is always sent. */
+const KEYFRAME_RETRY_MS = 500;
+/** Each ask drops what the server has queued: a slow stream must have time to answer one. */
+const KEYFRAME_RETRY_MAX_MS = 4_000;
+
 export function useDeviceVideoStream(input: {
   readonly canvasRef: React.RefObject<HTMLCanvasElement | null>;
   readonly udid: DeviceUdid | null;
@@ -131,6 +144,29 @@ export function useDeviceVideoStream(input: {
     let cachedContext: CanvasRenderingContext2D | null = null;
     // Whether `dimensions` were set for this stream: they were cleared when it was last turned off.
     let sizeKnown = false;
+    let keyframeRetries = 0;
+    let keyframeTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const stopKeyframeRetry = () => {
+      if (keyframeTimer !== null) clearTimeout(keyframeTimer);
+      keyframeTimer = null;
+    };
+    /** Called when the gate may have moved: asks again for as long as it waits for a keyframe. */
+    const retryKeyframe = () => {
+      if (gate.phase === "streaming" || disposed || paused) {
+        stopKeyframeRetry();
+        return;
+      }
+      if (keyframeTimer !== null) return;
+      const delay = Math.min(KEYFRAME_RETRY_MS * 2 ** keyframeRetries, KEYFRAME_RETRY_MAX_MS);
+      keyframeTimer = setTimeout(() => {
+        keyframeTimer = null;
+        if (!isCurrent() || disposed || paused || gate.phase === "streaming") return;
+        keyframeRetries += 1;
+        source?.requestResync();
+        retryKeyframe();
+      }, delay);
+    };
 
     const openFrameSource = () => {
       const next = createDeviceFrameSource({
@@ -216,6 +252,7 @@ export function useDeviceVideoStream(input: {
       gate = createDeviceFrameGateState();
       streaming = false;
       setStatus({ kind: "error", message });
+      retryKeyframe();
     };
 
     const configureDecoder = (frame: DeviceFrame) => {
@@ -235,6 +272,7 @@ export function useDeviceVideoStream(input: {
             videoFrame.close();
             return;
           }
+          keyframeRetries = 0;
           pendingFrame?.close();
           pendingFrame = videoFrame;
           if (paintRequest === null) paintRequest = requestAnimationFrame(paint);
@@ -302,13 +340,14 @@ export function useDeviceVideoStream(input: {
       switch (step.action.kind) {
         case "configure":
           configureDecoder(frame);
-          return;
+          break;
         case "decode":
           submit(frame, step.action.keyframe);
-          return;
+          break;
         default:
-          return;
+          break;
       }
+      retryKeyframe();
     };
 
     const handleReset = (reason: DeviceFrameSourceResetReason) => {
@@ -316,7 +355,9 @@ export function useDeviceVideoStream(input: {
       teardownDecoder();
       gate = createDeviceFrameGateState();
       streaming = false;
+      stopKeyframeRetry();
       if (reason === "closed") {
+        keyframeRetries = 0;
         setStatus({ kind: "connecting" });
         reconnectAttempts += 1;
         const delay = frameReconnectDelayMs(reconnectAttempts);
@@ -334,11 +375,14 @@ export function useDeviceVideoStream(input: {
             ? "The simulator stream sent a frame Synara could not read."
             : "The simulator stream disconnected.",
       });
+      retryKeyframe();
     };
 
     const pause = () => {
       if (paused) return;
       paused = true;
+      stopKeyframeRetry();
+      keyframeRetries = 0;
       if (reconnectTimer !== null) {
         clearTimeout(reconnectTimer);
         reconnectTimer = null;
@@ -369,6 +413,7 @@ export function useDeviceVideoStream(input: {
       disposed = true;
       generationRef.current += 1;
       document.removeEventListener("visibilitychange", handleVisibilityChange);
+      stopKeyframeRetry();
       if (reconnectTimer !== null) clearTimeout(reconnectTimer);
       if (sourceRef.current === source) sourceRef.current = null;
       source?.close();

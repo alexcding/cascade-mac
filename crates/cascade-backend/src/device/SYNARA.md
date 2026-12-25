@@ -143,6 +143,11 @@ profile is read from. No app-bundle resource is involved.
 - **Each SPS says no frame is reordered.** `low_latency.rs` gives the helper's SPS a VUI with
   bitstream restrictions when frames are published: WebKit's decoder otherwise holds each frame
   until the next arrives (Chromium does not), and a still screen never shows.
+- **A viewer's socket is two queues.** Synara hands frames straight to the WebSocket until 512 KB
+  is waiting there, and only then applies its 4-frame queue. `transport.rs` keeps the first part as
+  `outgoing`, which no cap drops from, and the second as `queue` (`tests/transport.rs`). An earlier
+  port applied the 4-frame cap to everything waiting for the writer, so a writer a few frames late
+  lost frames Synara delivers, and the pane could stop on an old screen.
 - **Names.** Cache root `~/Library/Caches/Cascade/device-helper/<key>/` (override
   `CASCADE_DEVICE_HELPER_CACHE`), with the sources beside the binary in `<key>/source/`; the binary
   keeps Synara's name, `synara-device-helper`, since `build.sh` writes it. Sandbox opt-out

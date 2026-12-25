@@ -190,3 +190,55 @@ test("a touch still lands after the tab is hidden and shown again", async () => 
   await waitFor(() => touches(second).length === 2, "a touch over the second socket");
   assert.deepEqual(touches(second).map((t) => t.phase), ["down", "up"]);
 });
+
+const resyncs = (socket) =>
+  socket.sent.map((data) => JSON.parse(data)).filter((message) => message.type === "device.frame.resync");
+
+test("a keyframe asked for within the resync cooldown is asked for again, though the screen went still", async () => {
+  const context = {
+    threadId: OWNER, appearance: "dark", locale: "en-US",
+    frameSocket: { origin: "ws://127.0.0.1:4321", token: "t0k" },
+  };
+  const previous = sockets.at(-1);
+  page.push("context", { ...context, visible: false });
+  await waitFor(() => previous.readyState === 3, "the previous socket closed");
+  page.push("context", { ...context, visible: true });
+  page.push("device", { type: "device.thread-state", state: state(5) });
+  const socket = await waitFor(() => sockets.at(-1) !== previous && sockets.at(-1), "a frame socket");
+  const asked = Date.now();
+  await stream(socket, 30);
+  assert.equal(resyncs(socket).length, 1, "the first config asks for a fresh keyframe");
+  // A frame was lost right after, and nothing follows: the simulator sends none while it is still.
+  // The clock is set back to the first ask, so the cooldown holds however slowly the canvas came.
+  const now = Date.now;
+  Date.now = () => asked;
+  try {
+    socket.fire("message", { data: frame(34, { payload: IDR }) });
+  } finally {
+    Date.now = now;
+  }
+  assert.equal(resyncs(socket).length, 1, "the ask falls within the cooldown");
+  await waitFor(() => resyncs(socket).length === 2, "the keyframe asked for again");
+  // It came: nothing more is asked.
+  socket.fire("message", { data: frame(35, { codecConfig: true, payload: SPS }) });
+  socket.fire("message", { data: frame(36, { keyframe: true, payload: IDR }) });
+  await new Promise((resolve) => setTimeout(resolve, 1300));
+  assert.equal(resyncs(socket).length, 2);
+});
+
+test("a new connection asks again as soon as the first did, whatever the last one waited", async () => {
+  const lost = sockets.at(-1);
+  const before = resyncs(lost).length;
+  // A keyframe that never comes: each ask waits twice as long as the one before it.
+  lost.fire("message", { data: frame(40, { payload: IDR }) });
+  await waitFor(() => resyncs(lost).length >= before + 3, "three asks over the old socket");
+  lost.fire("close");
+  const socket = await waitFor(() => sockets.at(-1) !== lost && sockets.at(-1), "a new frame socket");
+  socket.fire("open");
+  socket.fire("message", { data: frame(50, { codecConfig: true, payload: SPS }) });
+  assert.equal(resyncs(socket).length, 1, "the first config asks for a fresh keyframe");
+  const asked = Date.now();
+  await waitFor(() => resyncs(socket).length === 2, "the keyframe asked for again");
+  const waited = Date.now() - asked;
+  assert.ok(waited < 1500, `asked again after ${waited} ms`);
+});

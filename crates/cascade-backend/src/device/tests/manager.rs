@@ -340,10 +340,12 @@ async fn drops_cached_frames_so_a_late_viewer_cannot_get_a_stale_keyframe() {
     settle().await;
 
     manager.request_keyframe(DEVICE_A).await.unwrap();
-    let _late = manager.subscribe_frames(DEVICE_A).await;
+    let late = manager.subscribe_frames(DEVICE_A).await;
 
+    // What the late viewer would be written, not its backlog: a primed frame never waits in one.
+    let primed = tokio::time::timeout(Duration::from_millis(20), manager.transport().next(late.id())).await;
+    assert!(primed.is_err(), "the late viewer was sent a frame of the old stream");
     assert!(!manager.transport().has_keyframe(DEVICE_A));
-    assert!(manager.transport().stats_for(DEVICE_A).iter().all(|viewer| viewer.queued == 0));
 }
 
 #[tokio::test(start_paused = true)]
