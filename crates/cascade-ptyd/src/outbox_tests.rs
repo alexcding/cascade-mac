@@ -109,6 +109,30 @@ fn read_ready(peer: &mut BufReader<UnixStream>, count: usize) {
 }
 
 #[test]
+fn only_the_client_that_pasted_a_line_can_submit_it() {
+  let mut fixture = Fixture::new();
+  let (_, mut phone) = fixture.connect();
+  let (_, mut mac) = fixture.connect();
+  let id = fixture.echo_terminal(None).id;
+  read_ready(&mut phone, 1);
+  read_ready(&mut mac, 1);
+  let request = |peer: &mut BufReader<UnixStream>, mut body: Value| {
+    body["op"] = json!("write");
+    body["id"] = json!(1);
+    body["term"] = json!(id);
+    writeln!(peer.get_mut(), "{body}").unwrap();
+    read_until(peer, |frame| frame["id"] == 1).pop().unwrap()
+  };
+  let enter = json!({"linePart":"return","data":"\r"});
+  let key = json!({"bytes":BASE64.encode(b"x")});
+  assert!(request(&mut phone, json!({"linePart":"paste","data":"hello"})).get("ok").is_some());
+  assert!(request(&mut mac, key.clone()).get("err").is_some());
+  assert!(request(&mut mac, enter.clone()).get("err").is_some());
+  assert!(request(&mut phone, enter).get("ok").is_some());
+  assert!(request(&mut mac, key).get("ok").is_some());
+}
+
+#[test]
 fn idle_socket_starts_its_delivery_deadline_with_new_work() {
   let fixture = Fixture::new();
   let (sock, _peer) = UnixStream::pair().unwrap();

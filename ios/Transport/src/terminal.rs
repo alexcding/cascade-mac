@@ -226,12 +226,16 @@ async fn attach(
                         }
                     }
                 };
-                send(&mut writer, json!({"op":"write","id":request_id,"term":target.run,"data":data})).await.context(DELIVERY_ERROR)?;
+                let mut request = json!({"op":"write","id":request_id,"term":target.run,"data":data});
+                if delivery.is_some() {
+                    request["linePart"] = json!("paste");
+                }
+                send(&mut writer, request).await.context(DELIVERY_ERROR)?;
             }
             _ = tokio::time::sleep_until(deadline), if delivery.is_some() => {
                 ensure!(matches!(delivery, Some(Delivery::Settling)), DELIVERY_ERROR);
                 request_id += 1;
-                send(&mut writer, json!({"op":"write","id":request_id,"term":target.run,"data":"\r"})).await.context(DELIVERY_ERROR)?;
+                send(&mut writer, json!({"op":"write","id":request_id,"term":target.run,"linePart":"return","data":"\r"})).await.context(DELIVERY_ERROR)?;
                 delivery = Some(Delivery::Return(request_id));
                 deadline = Instant::now() + ack_timeout;
             }
@@ -673,6 +677,7 @@ mod tests {
             input.send(Input::Line("hello".into())).await.unwrap();
             let paste: Value =
                 serde_json::from_str(&requests.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(paste["linePart"], "paste");
             assert_eq!(paste["data"], "\x1b[200~hello\x1b[201~");
             assert!(timeout(Duration::from_millis(175), requests.next_line())
                 .await
@@ -684,7 +689,7 @@ mod tests {
             assert!(ack.elapsed() >= Duration::from_millis(150));
             assert_eq!(
                 enter,
-                json!({"op":"write","term":"pty1","id":5,"data":"\r"})
+                json!({"op":"write","term":"pty1","id":5,"linePart":"return","data":"\r"})
             );
             send(&mut writer, json!({"id":5,"ok":null})).await.unwrap();
             frames.changed().await.unwrap();

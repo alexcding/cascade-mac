@@ -66,7 +66,7 @@ struct SessionActionsSheet: View {
                                 workspace.showingTerminal.toggle()
                                 dismiss()
                             }
-                            .disabled(terminal.sending)
+                            .disabled(terminal.sending || terminal.input.unconfirmed != nil)
                         }
                         if workspace.showingTerminal {
                             Toggle("Wrap lines", systemImage: "text.alignleft", isOn: $wrap).tint(.green)
@@ -74,7 +74,7 @@ struct SessionActionsSheet: View {
                     }
                     if workspace.showingTerminal {
                         composerTools(terminal.draft, mode: .terminal, agent: !session.cli.isEmpty)
-                            .disabled(!terminal.connected || terminal.sending)
+                            .disabled(!terminal.canWrite)
                     } else if let chat = workspace.conversation {
                         composerTools(chat.draft, mode: .chat, agent: true).disabled(chat.sending)
                     }

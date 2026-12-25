@@ -15,7 +15,7 @@ Install Rust 1.88+ with rustup. The build phase installs the selected ARM64 iOS 
 
 The **+** beside a Mac starts a session or adds an existing folder on that Mac as a project. Long-press a task or use **•••** to start, fork, rename or remove it. Check the list of affected sessions and whether the worktree will be deleted before confirming removal. The host checks the list again before proceeding.
 
-For multiple phones or tablets, choose **Show Code** again on the Mac for each device. Each pairing has its own token. Devices can connect concurrently, and removing one leaves the others connected. When several viewers open the same terminal, they share the same shell and input.
+For multiple phones or tablets, choose **Show Code** again on the Mac for each device. Each pairing has its own token. Devices can connect concurrently, and removing one leaves the others connected. Viewers share the same shell. With the updated Mac and iOS apps, a chat or terminal line reserves input through Return. If delivery is interrupted, check the terminal before choosing **Dismiss** or **Restore Draft**. Restoring a draft never submits it.
 
 Chat renders the terminal conversation in the Mac’s bundled Synara page. Terminal displays the current screen as plain text. Wrapping changes only the phone’s display. The Mac keeps control of the PTY dimensions. Use the matching Mac build for agent chat input and completions. Older Mac versions without launch identity still support direct Terminal input. Cross-network discovery, writing to standalone chats, CloudKit sharing and video are [planned](../docs/remote/06-ios.md).
 

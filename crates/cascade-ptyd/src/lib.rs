@@ -262,7 +262,7 @@ mod ring_tests {
 // The write side of a PTY: the (non-blocking) writer plus the bounded queue of bytes it could not
 // take yet. Held only for the duration of a non-blocking write, so it never blocks the caller.
 struct Input {
-  chat: std::sync::Weak<()>,
+  submission: std::sync::Weak<()>,
   writer: Box<dyn Write + Send>,
   queue: VecDeque<u8>,
   failure: Option<String>,
@@ -413,6 +413,7 @@ impl Client {
 #[derive(Default)]
 struct ClientSession {
   chat: Arc<()>,
+  line: Arc<()>,
   #[cfg(feature = "terminal-snapshots")]
   snapshots: snapshot::Transfers,
   #[cfg(feature = "terminal-snapshots")]
@@ -481,11 +482,11 @@ fn write_chat(input: &Mutex<Input>, client: &Arc<()>, mut data: &[u8], foregroun
   while !data.is_empty() {
     let mut inp = input.lock().unwrap();
     if let Some(error) = &inp.failure { return Err(error.clone()); }
-    if inp.chat.upgrade().is_some_and(|owner| !Arc::ptr_eq(&owner, client)) {
-      return Err("another chat submission is in progress".into());
+    if inp.submission.upgrade().is_some_and(|owner| !Arc::ptr_eq(&owner, client)) {
+      return Err("another submission is in progress".into());
     }
     if !foreground() { return Err("the launched agent is no longer in the foreground".into()); }
-    inp.chat = Arc::downgrade(client);
+    inp.submission = Arc::downgrade(client);
     if inp.queue.is_empty() {
       match inp.writer.write(data) {
         Ok(0) => return Err("terminal input writer made no progress".into()),
@@ -520,6 +521,35 @@ fn drain_input(inp: &mut Input) -> Result<bool, String> {
     }
   }
   Ok(!inp.queue.is_empty())
+}
+
+enum LinePart<'a> {
+  Paste(&'a Arc<()>),
+  Return(&'a Arc<()>),
+}
+
+// Hold the same lock for checking the reservation and enqueueing user input.
+// VT protocol replies use queue_input directly, even during a submission.
+fn queue_terminal(inp: &mut Input, data: &[u8], part: Option<LinePart<'_>>) -> Result<bool, String> {
+  let owner = inp.submission.upgrade();
+  match part {
+    Some(LinePart::Return(client)) => {
+      if data != b"\r" || !owner.is_some_and(|current| Arc::ptr_eq(&current, client)) {
+        return Err("no matching terminal line in progress".into());
+      }
+      let pending = queue_input(inp, data)?;
+      inp.submission = Default::default();
+      Ok(pending)
+    }
+    _ if owner.is_some() => Err("another submission is in progress".into()),
+    Some(LinePart::Paste(client)) => {
+      if data.is_empty() { return Err("empty terminal line".into()); }
+      let pending = queue_input(inp, data)?;
+      inp.submission = Arc::downgrade(client);
+      Ok(pending)
+    }
+    None => queue_input(inp, data),
+  }
 }
 
 fn queue_input(inp: &mut Input, data: &[u8]) -> Result<bool, String> {
@@ -567,7 +597,7 @@ mod input_tests {
   fn chat_rechecks_a_partial_write_and_reserves_until_disconnect() {
     let bytes = Arc::new(Mutex::new(Vec::new()));
     let budget = Arc::new(Mutex::new(2));
-    let input = Mutex::new(Input { chat: Default::default(), queue: VecDeque::new(), failure: None,
+    let input = Mutex::new(Input { submission: Default::default(), queue: VecDeque::new(), failure: None,
       writer: Box::new(Writer { bytes: bytes.clone(), budget: budget.clone(), fatal: false }) });
     let first = ClientSession::default();
     let other = ClientSession::default();
@@ -586,10 +616,54 @@ mod input_tests {
   }
 
   #[test]
+  fn chat_excludes_terminal_keys_and_lines_but_not_protocol_replies() {
+    let bytes = Arc::new(Mutex::new(Vec::new()));
+    let input = Mutex::new(Input { submission: Default::default(), queue: VecDeque::new(), failure: None,
+      writer: Box::new(Writer { bytes: bytes.clone(), budget: Arc::new(Mutex::new(100)), fatal: false }) });
+    let chat = ClientSession::default();
+    let terminal = ClientSession::default();
+    write_chat(&input, &chat.chat, b"chat", || true).unwrap();
+    {
+      let mut inp = input.lock().unwrap();
+      assert!(queue_terminal(&mut inp, b"key", None).is_err());
+      assert!(queue_terminal(&mut inp, b"line", Some(LinePart::Paste(&terminal.line))).is_err());
+      assert!(queue_terminal(&mut inp, b"\r", Some(LinePart::Return(&terminal.line))).is_err());
+      queue_responses(&mut inp, Ok(b"reply".to_vec())).unwrap();
+      assert!(inp.queue.is_empty());
+    }
+    write_chat(&input, &chat.chat, b"\r", || true).unwrap();
+    drop(chat);
+    queue_terminal(&mut input.lock().unwrap(), b"key", None).unwrap();
+    assert_eq!(*bytes.lock().unwrap(), b"chatreply\rkey");
+  }
+
+  #[test]
+  fn terminal_line_reserves_until_its_return_or_disconnect() {
+    let bytes = Arc::new(Mutex::new(Vec::new()));
+    let input = Mutex::new(Input { submission: Default::default(), queue: VecDeque::new(), failure: None,
+      writer: Box::new(Writer { bytes: bytes.clone(), budget: Arc::new(Mutex::new(100)), fatal: false }) });
+    let first = ClientSession::default();
+    let other = ClientSession::default();
+    let write = |data: &[u8], part: Option<LinePart<'_>>| queue_terminal(&mut input.lock().unwrap(), data, part);
+    write(b"one", Some(LinePart::Paste(&first.line))).unwrap();
+    assert!(write_chat(&input, &other.chat, b"chat", || true).is_err());
+    assert!(write(b"x", None).is_err());
+    assert!(write(b"\r", Some(LinePart::Return(&other.line))).is_err());
+    assert!(write(b"x", Some(LinePart::Return(&first.line))).is_err());
+    write(b"\r", Some(LinePart::Return(&first.line))).unwrap();
+    assert!(write(b"\r", Some(LinePart::Return(&first.line))).is_err());
+    write(b"two", Some(LinePart::Paste(&first.line))).unwrap();
+    drop(first);
+    write(b"\x03", None).unwrap();
+    write_chat(&input, &other.chat, b"chat", || true).unwrap();
+    assert_eq!(*bytes.lock().unwrap(), b"one\rtwo\x03chat");
+  }
+
+  #[test]
   fn full_input_queue_rejects_whole_chunk_and_preserves_accepted_order() {
     let bytes = Arc::new(Mutex::new(Vec::new()));
     let budget = Arc::new(Mutex::new(2));
-    let mut input = Input { chat: Default::default(), writer: Box::new(Writer { bytes: bytes.clone(), budget: budget.clone(), fatal: false }), queue: VecDeque::new(), failure: None };
+    let mut input = Input { submission: Default::default(), writer: Box::new(Writer { bytes: bytes.clone(), budget: budget.clone(), fatal: false }), queue: VecDeque::new(), failure: None };
     let accepted = vec![b'a'; INPUT_MAX];
     assert!(queue_input(&mut input, &accepted).unwrap());
     let before = input.queue.clone();
@@ -607,7 +681,7 @@ mod input_tests {
     for collection_failure in [false, true] {
       let bytes = Arc::new(Mutex::new(Vec::new()));
       let budget = Arc::new(Mutex::new(0));
-      let mut input = Input { chat: Default::default(), writer: Box::new(Writer { bytes: bytes.clone(), budget: budget.clone(), fatal: false }), queue: VecDeque::new(), failure: None };
+      let mut input = Input { submission: Default::default(), writer: Box::new(Writer { bytes: bytes.clone(), budget: budget.clone(), fatal: false }), queue: VecDeque::new(), failure: None };
       assert!(queue_input(&mut input, &vec![b'a'; INPUT_MAX]).unwrap());
       let response = if collection_failure { Err("response limit exceeded".into()) } else { Ok(b"reply".to_vec()) };
       assert!(queue_responses(&mut input, response).is_err());
@@ -622,7 +696,7 @@ mod input_tests {
   fn partial_writer_failure_is_reported_and_never_replayed() {
     let bytes = Arc::new(Mutex::new(Vec::new()));
     let budget = Arc::new(Mutex::new(2));
-    let mut input = Input { chat: Default::default(), writer: Box::new(Writer { bytes: bytes.clone(), budget: budget.clone(), fatal: true }), queue: VecDeque::new(), failure: None };
+    let mut input = Input { submission: Default::default(), writer: Box::new(Writer { bytes: bytes.clone(), budget: budget.clone(), fatal: true }), queue: VecDeque::new(), failure: None };
     assert!(queue_input(&mut input, b"abcdef").is_err());
     assert_eq!(*bytes.lock().unwrap(), b"ab");
     assert!(input.queue.is_empty() && input.failure.is_some());
@@ -884,7 +958,7 @@ impl Daemon {
     };
     let master = Arc::new(Mutex::new(pair.master));
     let resizes = Arc::new(Mutex::new(VecDeque::<ResizeRequest>::new()));
-    let input = Arc::new(Mutex::new(Input { chat: Default::default(), writer, queue: VecDeque::new(), failure: None }));
+    let input = Arc::new(Mutex::new(Input { submission: Default::default(), writer, queue: VecDeque::new(), failure: None }));
     let paused = Arc::new(AtomicBool::new(false));
     let killed = Arc::new(AtomicBool::new(false));
     let child = Arc::new(Mutex::new(child));
@@ -1085,6 +1159,10 @@ impl Daemon {
   // Queue input for a terminal and try to push it through right away (non-blocking). Holds the
   // registry lock only to look the terminal up — a stuck program stalls nobody else.
   fn write(&self, id: &str, data: &[u8]) -> Result<(), String> {
+    self.write_terminal(id, data, None)
+  }
+
+  fn write_terminal(&self, id: &str, data: &[u8], part: Option<LinePart<'_>>) -> Result<(), String> {
     let (input, wake, manifest) = {
       let mut map = self.terms.lock().unwrap();
       let Some(t) = map.get_mut(id) else { return Err("terminal no longer exists".into()) };
@@ -1101,7 +1179,7 @@ impl Daemon {
     }
     let still_queued = {
       let mut inp = input.lock().unwrap();
-      queue_input(&mut inp, data)?
+      queue_terminal(&mut inp, data, part)?
     };
     if still_queued {
       poke(wake); // make the poll thread watch POLLOUT
@@ -1308,7 +1386,14 @@ impl Daemon {
       "write" => {
         let id = sid();
         let write = |bytes: &[u8]| {
-          let Some(expected) = req.get("agentPgid") else { return self.write(&id, bytes) };
+          let Some(expected) = req.get("agentPgid") else {
+            return match req.get("linePart") {
+              None => self.write(&id, bytes),
+              Some(part) if part == "paste" => self.write_terminal(&id, bytes, Some(LinePart::Paste(&_session.line))),
+              Some(part) if part == "return" => self.write_terminal(&id, bytes, Some(LinePart::Return(&_session.line))),
+              _ => Err("invalid terminal line part".into()),
+            };
+          };
           let input = self.terms.lock().unwrap().get(&id).ok_or("terminal no longer exists")?.input.clone();
           write_chat(&input, &_session.chat, bytes, || {
             let fg = self.foreground(&id);

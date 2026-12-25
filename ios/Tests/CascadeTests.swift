@@ -495,6 +495,66 @@ private actor Remote: RemoteServing {
         #expect(ChatAssets.asset(try #require(URL(string: "cascade-chat://page/sub/ChatPage.js"))) == nil)
     }
 
+    @Test func switchingMacsBeforeReturnAcknowledgementRequiresExplicitRecovery() async throws {
+        let app = AppCoordinator()
+        app.focus(mac)
+        let other = PairedMac(id: "other", name: "Mini", address: "mini.local:8000", token: "other")
+        let list = SessionDirectory(macs: [mac, other], app: app, container: container)
+        let first = list.hosts[0], second = list.hosts[1]
+        first.workspace.select(session, run: "pty")
+        let original = try #require(first.workspace.terminal)
+        let watcher = Task { await original.watch() }
+        defer { watcher.cancel() }
+        for _ in 0..<100 where !original.connected { try? await Task.sleep(for: .milliseconds(5)) }
+        try #require(original.connected)
+        original.draft = "make install"
+        original.submit()
+        #expect(original.sending)
+        // A metadata refresh should leave the original delivery alone.
+        first.workspace.select(session, run: "pty")
+        #expect(original.sending)
+        list.select(session, on: second)
+        #expect(!terminal.open)
+        second.workspace.select(session, run: "pty")
+        #expect(second.workspace.terminal?.input.isEmpty == true)
+        list.select(session, on: first)
+        first.workspace.select(session, run: "pty")
+        let restored = try #require(first.workspace.terminal)
+        #expect(first.workspace.showingTerminal)
+        #expect(restored.draft.isEmpty)
+        #expect(restored.input.unconfirmed == "make install")
+        terminal.completed = 1
+        let reconnect = Task { await restored.watch() }
+        defer { reconnect.cancel() }
+        for _ in 0..<100 where !restored.connected { try? await Task.sleep(for: .milliseconds(5)) }
+        try #require(restored.connected)
+        await watcher.value
+        #expect(terminal.open)
+        #expect(!restored.canWrite)
+        restored.submit()
+        #expect(!restored.send("\r"))
+        restored.resolveLine(restore: true)
+        #expect(restored.draft == "make install")
+        #expect(restored.canWrite)
+        #expect(terminal.writes == ["make install"])
+    }
+
+    @Test func interruptedLineCanBeDismissedWithoutReplayingReturn() async throws {
+        let model = container.terminal(mac, session: session, run: "pty")
+        let watcher = Task { await model.watch() }
+        defer { watcher.cancel() }
+        for _ in 0..<100 where !model.connected { try? await Task.sleep(for: .milliseconds(5)) }
+        try #require(model.connected)
+        model.draft = "echo once"
+        model.submit()
+        watcher.cancel()
+        await watcher.value
+        #expect(model.input.unconfirmed == "echo once")
+        model.resolveLine(restore: false)
+        #expect(model.input.isEmpty)
+        #expect(terminal.writes == ["echo once"])
+    }
+
     @Test func terminalCancelsWithoutResubmittingDraft() async {
         let model = container.terminal(mac, session: session, run: "pty1")
         let watcher = Task { await model.watch() }
@@ -512,6 +572,7 @@ private actor Remote: RemoteServing {
         terminal.completed = 1
         for _ in 0..<100 where model.sending { try? await Task.sleep(for: .milliseconds(5)) }
         #expect(model.draft.isEmpty)
+        #expect(model.input.unconfirmed == nil)
         terminal.ready = false
         model.draft = "keep"
         model.submit()

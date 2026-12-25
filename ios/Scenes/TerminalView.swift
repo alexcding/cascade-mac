@@ -1,5 +1,11 @@
 import SwiftUI
 
+struct TerminalDraft {
+    var text = ""
+    var unconfirmed: String?
+    var isEmpty: Bool { text.isEmpty && unconfirmed == nil }
+}
+
 @Observable @MainActor
 final class TerminalViewModel {
     private let mac: PairedMac
@@ -12,7 +18,12 @@ final class TerminalViewModel {
     private var generation = 0
     private var pendingLine: String?
     var sending: Bool { pendingLine != nil }
-    var draft = ""
+    var input = TerminalDraft()
+    var draft: String {
+        get { input.text }
+        set { input.text = newValue }
+    }
+    var canWrite: Bool { connected && !sending && input.unconfirmed == nil }
     var composerTool: ComposerTool?
     var writeError: String?
 
@@ -23,22 +34,37 @@ final class TerminalViewModel {
         self.service = service
     }
 
+    // Run synchronously before the coordinator saves a draft. An interrupted
+    // Return may already have executed, even if the last frame never arrived.
+    func detach() {
+        generation += 1
+        connected = false
+        if let pendingLine {
+            input.unconfirmed = pendingLine
+            if draft == pendingLine { draft = "" }
+            self.pendingLine = nil
+        }
+        service.close()
+    }
+
+    func resolveLine(restore: Bool) {
+        guard let line = input.unconfirmed else { return }
+        if restore {
+            guard draft.isEmpty else { return }
+            draft = line
+        }
+        input.unconfirmed = nil
+    }
+
     func watch() async {
+        guard !Task.isCancelled else { return }
+        if sending { detach() }
         generation += 1
         let attempt = generation
         connected = false
         screen = nil
         error = nil
-        defer {
-            if generation == attempt {
-                connected = false
-                if pendingLine != nil {
-                    writeError = "Delivery interrupted. Check the terminal before retrying."
-                    pendingLine = nil
-                }
-                service.close()
-            }
-        }
+        defer { if generation == attempt { detach() } }
         do {
             try service.connect(mac: mac, task: session.id, run: run)
             while !Task.isCancelled && generation == attempt {
@@ -58,7 +84,7 @@ final class TerminalViewModel {
     }
 
     func send(_ keys: String, line: Bool = false) -> Bool {
-        guard !sending else { return false }
+        guard !sending, input.unconfirmed == nil else { return false }
         guard connected, service.write(keys, line: line) else {
             writeError = "Input wasn’t queued. Check the connection and try again."
             return false
@@ -113,9 +139,20 @@ struct TerminalView: View {
             .onChange(of: wrapLines) { position.scrollTo(edge: .bottom) }
             .scrollDismissesKeyboard(.interactively)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            if let line = model.input.unconfirmed {
+                VStack(spacing: 6) {
+                    Text("Delivery unconfirmed. Check the terminal before retrying.")
+                    Text(verbatim: line).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
+                    HStack {
+                        Button("Dismiss") { model.resolveLine(restore: false) }
+                        Button("Restore Draft") { model.resolveLine(restore: true) }
+                            .disabled(!model.draft.isEmpty)
+                    }.buttonStyle(.bordered)
+                }.font(.footnote).padding(.horizontal)
+            }
             if let error = model.writeError { Text(error).font(.footnote).foregroundStyle(.secondary) }
             MessageComposer(mode: .terminal, draft: $model.draft, tool: $model.composerTool, placeholder: "Type in Terminal",
-                            suggestions: suggestions, sending: model.sending, enabled: model.connected && !model.sending, send: model.submit, key: { _ = model.send($0) })
+                            suggestions: suggestions, sending: model.sending, enabled: model.canWrite, send: model.submit, key: { _ = model.send($0) })
         }
         .task(id: phase == .active ? retry : nil) {
             if phase == .active { await model.watch() }

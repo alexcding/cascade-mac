@@ -9,7 +9,7 @@ final class SessionCoordinator {
     var showingActions = false
     var pendingTool: ComposerTool?
 
-    private var drafts = [String: (chat: ChatDraft, line: String)]()
+    private var drafts = [String: (chat: ChatDraft, terminal: TerminalDraft)]()
     private let container: AppContainer
     private let mac: PairedMac
 
@@ -28,10 +28,12 @@ final class SessionCoordinator {
 
     func select(_ session: Session?, run: String?) {
         let changed = selected?.id != session?.id
+        let replaceTerminal = changed || terminal?.run != run
+        if replaceTerminal { terminal?.detach() }
         if let old = conversation {
             let id = old.session.id
-            let line = terminal?.draft ?? drafts[id]?.line ?? ""
-            drafts[id] = old.draft.isEmpty && !old.sending && line.isEmpty ? nil : (old.delivery, line)
+            let input = terminal?.input ?? drafts[id]?.terminal ?? TerminalDraft()
+            drafts[id] = old.draft.isEmpty && !old.sending && input.isEmpty ? nil : (old.delivery, input)
         }
         if changed {
             conversation = session.map { container.conversation(mac, session: $0) }
@@ -40,15 +42,15 @@ final class SessionCoordinator {
             // A rename keeps the existing poller, snapshot and pending delivery.
             conversation?.session = session
         }
-        if changed || terminal?.run != run {
+        if replaceTerminal {
             pendingTool = nil
             showingActions = false
             terminal = nil
             if let session, let run, session.chatID == nil {
                 terminal = container.terminal(mac, session: session, run: run)
-                terminal?.draft = drafts[session.id]?.line ?? ""
+                if let saved = drafts[session.id] { terminal?.input = saved.terminal }
             }
-            showingTerminal = session?.cli.isEmpty == true && terminal != nil
+            showingTerminal = terminal != nil && (session?.cli.isEmpty == true || terminal?.input.unconfirmed != nil)
         }
     }
 
