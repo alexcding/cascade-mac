@@ -47,6 +47,32 @@ final class ConnectionsViewModel {
         for await results in discovery.browse() { nearby = results }
     }
 
+    // Browse only while a monitored Mac is unreachable. The advertised ID
+    // is a hint. A pinned, authenticated read must succeed before saving it.
+    func rediscover(_ original: PairedMac) async {
+        for await results in discovery.browse() {
+            guard !Task.isCancelled, mac(original.id) == original else { return }
+            guard let match = results.first(where: { $0.id == original.id }),
+                  match.address != original.address else { continue }
+            let moved = PairedMac(id: original.id, name: original.name, address: match.address, token: original.token)
+            do {
+                _ = try await remote.states(on: moved)
+                // Pairing and forgetting write the same Keychain item.
+                while saving { try await Task.sleep(for: .milliseconds(50)) }
+                guard !Task.isCancelled, let index = macs.firstIndex(of: original) else { return }
+                saving = true
+                defer { saving = false }
+                var updated = macs
+                updated[index] = moved
+                try await store.save(updated)
+                macs = updated
+                return
+            } catch {
+                if Task.isCancelled { return }
+            }
+        }
+    }
+
     func pair(label: String) async -> PairedMac? {
         guard canPair else { return nil }
         saving = true

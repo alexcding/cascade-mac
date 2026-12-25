@@ -18,7 +18,10 @@ private actor Store: MacStoring {
 }
 
 private struct Discovery: Discovering {
-    func browse() -> AsyncStream<[NearbyMac]> { AsyncStream { $0.finish() } }
+    var results: [NearbyMac] = []
+    func browse() -> AsyncStream<[NearbyMac]> {
+        AsyncStream { $0.yield(results); $0.finish() }
+    }
 }
 
 private actor Remote: RemoteServing {
@@ -35,15 +38,28 @@ private actor Remote: RemoteServing {
         self.threads = threads
     }
     var stateReads = 0
-    func states(on mac: PairedMac) -> SessionReport {
+    var checkedMacs = [PairedMac]()
+    func states(on mac: PairedMac) throws -> SessionReport {
+        checkedMacs.append(mac)
+        if failNext {
+            failNext = false
+            throw RemoteError(message: "Connection lost")
+        }
         stateReads += 1
         return SessionReport(states: ["s": SessionState(live: true, busy: true, needsInput: false, runId: "live", said: "", active: nil)], sidebar: sidebar)
     }
     var listReads = 0
     var chatListReads = 0
     var threadReads = [String]()
-    func chats(on mac: PairedMac) -> [ChatSummary] {
+    private var chatGate: AsyncStream<Void>?
+    func pauseChatList() -> AsyncStream<Void>.Continuation {
+        let (stream, continuation) = AsyncStream<Void>.makeStream()
+        chatGate = stream
+        return continuation
+    }
+    func chats(on mac: PairedMac) async -> [ChatSummary] {
         chatListReads += 1
+        if let chatGate { for await _ in chatGate {} }
         return threads
     }
     func chat(on mac: PairedMac, thread: String, since: String?) -> Transcript {
@@ -225,6 +241,59 @@ private actor Remote: RemoteServing {
         #expect(result == nil)
         #expect(model.mac(mac.id)?.token == "old")
         #expect(model.pairingError != nil)
+    }
+
+    @Test func rediscoveryVerifiesTheNewEndpointAndKeepsTheSelectedDrafts() async throws {
+        let other = try #require(NearbyMac(["id": "other", "host": "other.local", "port": "1234"]))
+        let nearby = try #require(NearbyMac(["id": mac.id, "host": "new.local", "port": "9010"]))
+        let moved = PairedMac(id: mac.id, name: mac.name, address: nearby.address, token: mac.token)
+        try await store.save([mac])
+        let connections = ConnectionsViewModel(remote: remote, store: store, discovery: Discovery(results: [other, nearby]))
+        await connections.load()
+        let app = AppCoordinator()
+        app.focus(mac)
+        let list = SessionDirectory(macs: [mac], app: app, container: container)
+        list.active?.workspace.select(session, run: "live")
+        list.active?.workspace.conversation?.draft = "keep"
+        list.active?.workspace.terminal?.draft = "pwd"
+        await remote.disconnect()
+        await connections.rediscover(mac)
+        #expect(connections.macs == [mac])
+        #expect(await store.saved == [mac])
+        await connections.rediscover(mac)
+        #expect(await remote.checkedMacs == [moved, moved])
+        #expect(await store.saved == [moved])
+        list.sync(connections.macs)
+        let host = try #require(list.active)
+        #expect(host.workspace.selected == session)
+        #expect(host.workspace.conversation?.mac == moved)
+        #expect(host.workspace.conversation?.draft == "keep")
+        host.workspace.select(session, run: "live")
+        #expect(host.workspace.terminal?.draft == "pwd")
+    }
+
+    @Test func firstSelectionWaitsForALeadingChatAndRespectsManualSelection() async throws {
+        let chat = ChatSummary(id: "c", projectId: "p", title: "Notes", workingDirectory: nil,
+                               parentThreadId: nil, worktreePath: nil, updatedAt: nil)
+        await remote.arrange([.init(folder: "chats", items: ["chat:c"]), .init(folder: "p", items: ["s"])],
+                             tasks: [session], threads: [chat])
+        let model = container.sessions(mac)
+        let workspace = SessionCoordinator(container: container, mac: mac)
+        let manual = SessionCoordinator(container: container, mac: mac)
+        let gate = await remote.pauseChatList()
+        defer { gate.finish() }
+        let load = Task { await model.refresh() }
+        for _ in 0..<100 where model.snapshot == nil { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(model.snapshot != nil)
+        workspace.reconcile(model)
+        #expect(workspace.selected == nil)
+        manual.select(session, run: nil)
+        gate.finish()
+        await load.value
+        workspace.reconcile(model)
+        manual.reconcile(model)
+        #expect(workspace.selected?.chatID == "c")
+        #expect(manual.selected == session)
     }
 
     @Test func eventStreamRefreshesOnlyChangedListsAndRecoversOnDisconnect() async throws {

@@ -11,12 +11,14 @@ final class TerminalInputQueue: @unchecked Sendable {
     private let limit: Int
     private let chunkSize: Int
     private let send: @Sendable (Data) async throws -> Void
+    private let busy: @Sendable () -> Void
     private let error: @Sendable (String) -> Void
 
     init(limit: Int = 1024 * 1024, chunkSize: Int = 64 * 1024,
          send: @escaping @Sendable (Data) async throws -> Void,
+         onBusy: @escaping @Sendable () -> Void = {},
          onError: @escaping @Sendable (String) -> Void) {
-        self.limit = limit; self.chunkSize = chunkSize; self.send = send; error = onError
+        self.limit = limit; self.chunkSize = chunkSize; self.send = send; busy = onBusy; error = onError
     }
 
     func enqueue(_ data: Data) {
@@ -60,6 +62,18 @@ final class TerminalInputQueue: @unchecked Sendable {
     private func drain() async {
         while let data = next() {
             do { try await send(data); acknowledge() }
+            catch PtyError.inputBusy {
+                // A definite refusal. Never replay a suffix or a pending Return
+                // into the other device's prompt. Subsequent typing is safe.
+                let report = lock.withLock {
+                    pending.removeAll()
+                    inFlight = 0
+                    draining = false
+                    return !closed
+                }
+                if report { busy() }
+                return
+            }
             catch { fail(error); return }
         }
     }

@@ -8,6 +8,10 @@ private actor InputReceiver {
         received.append(data)
         try await withCheckedThrowingContinuation { waiter = $0 }
     }
+    func refuseBusy() {
+        let value = waiter; waiter = nil
+        value?.resume(throwing: PtyError.inputBusy)
+    }
     func finish(failing: Bool = false) {
         let value = waiter; waiter = nil
         if failing { value?.resume(throwing: PtyError.connection("queue full")) }
@@ -26,6 +30,23 @@ private final class InputErrors: @unchecked Sendable {
     private var messages: [String] = []
     func append(_ value: String) { lock.lock(); messages.append(value); lock.unlock() }
     var all: [String] { lock.lock(); defer { lock.unlock() }; return messages }
+}
+
+@Test func terminalContentionDiscardsPendingReturnAndKeepsTheConnection() async throws {
+    let receiver = InputReceiver(), errors = InputErrors(), notices = InputErrors()
+    let queue = TerminalInputQueue(send: { try await receiver.send($0) },
+                                   onBusy: { notices.append("busy") }, onError: errors.append)
+    queue.enqueue(Data("first".utf8))
+    try await receiver.waitFor(1)
+    queue.enqueue(Data("\r".utf8))
+    await receiver.refuseBusy()
+    for _ in 0..<100 where notices.all.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(notices.all == ["busy"])
+    queue.enqueue(Data("second".utf8))
+    try await receiver.waitFor(2)
+    await receiver.finish()
+    #expect(await receiver.received == [Data("first".utf8), Data("second".utf8)])
+    #expect(errors.all.isEmpty)
 }
 
 @Test func terminalInputWaitsForAcknowledgementsAndStopsAfterPartialFailure() async throws {

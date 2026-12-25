@@ -6,8 +6,16 @@ final class SessionsViewModel {
     private let remote: any RemoteServing
     private(set) var snapshot: SessionSnapshot?
     private(set) var error: String?
+    private(set) var discoveryAttempt: Int?
     private(set) var chats = [Session]()
     private(set) var chatError: String?
+    private var loadedChats = false
+
+    // Tasks arrive first. Defer automatic selection only if the Mac put
+    // a chat ahead of them. A manual selection always wins.
+    var waitingForFirstChat: Bool {
+        !loadedChats && snapshot?.sidebar?.lazy.compactMap { $0.items.first }.first?.hasPrefix("chat:") == true
+    }
     private(set) var revision = 0
     private var request = 0
     private(set) var chatStates = [String: SessionState]()
@@ -117,8 +125,12 @@ final class SessionsViewModel {
                     revision += 1
                 }
                 error = nil
+                discoveryAttempt = nil
             } catch {
-                if !Task.isCancelled, current == request { self.error = error.localizedDescription }
+                if !Task.isCancelled, current == request {
+                    self.error = error.localizedDescription
+                    discoveryAttempt = current
+                }
                 return
             }
         }
@@ -128,15 +140,19 @@ final class SessionsViewModel {
             guard !Task.isCancelled, current == request else { return }
             let usingMacSidebar = snapshot?.sidebar != nil
             let listed = threads.compactMap { $0.listedSession(usingMacSidebar: usingMacSidebar) }
-            if chats != listed {
+            if !loadedChats || chatError != nil || chats != listed {
                 chats = listed
                 revision += 1
             }
             let states = Dictionary(threads.map { ("chat:\($0.id)", $0.state) }, uniquingKeysWith: { first, _ in first })
             if chatStates != states { chatStates = states }
+            loadedChats = true
             chatError = nil
         } catch {
-            if !Task.isCancelled, current == request { chatError = error.localizedDescription }
+            guard !Task.isCancelled, current == request else { return }
+            if !loadedChats || chatError == nil { revision += 1 }
+            loadedChats = true
+            chatError = error.localizedDescription
         }
     }
 
@@ -146,16 +162,16 @@ final class SessionsViewModel {
 }
 
 struct SessionsView: View {
-    let macs: [PairedMac]
+    let connections: ConnectionsViewModel
     let app: AppCoordinator
     @State private var directory: SessionDirectory
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(macs: [PairedMac], app: AppCoordinator, container: AppContainer) {
-        self.macs = macs
+    init(connections: ConnectionsViewModel, app: AppCoordinator, container: AppContainer) {
+        self.connections = connections
         self.app = app
-        _directory = State(initialValue: SessionDirectory(macs: macs, app: app, container: container))
+        _directory = State(initialValue: SessionDirectory(macs: connections.macs, app: app, container: container))
     }
 
     var body: some View {
@@ -192,7 +208,7 @@ struct SessionsView: View {
             })
             .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: directory.sidebar)
         }
-        .onChange(of: macs) { directory.sync(macs) }
+        .onChange(of: connections.macs) { _, macs in directory.sync(macs) }
         .onChange(of: app.macID) {
             directory.sidebar = false
             directory.reconcile()
@@ -208,6 +224,9 @@ struct SessionsView: View {
                         await host.model.monitor { changes in
                             host.workspace.conversation?.changed(changes, sessions: host.model)
                         }
+                    }
+                    .task(id: host.model.discoveryAttempt) {
+                        if host.model.discoveryAttempt != nil { await connections.rediscover(host.model.mac) }
                     }
                 }
             }
@@ -304,6 +323,8 @@ private struct SessionDetail: View {
                     ConversationView(model: chat, terminal: workspace.terminal, sessions: model).id(session.id)
                 } else { ContentUnavailableView("Shell stopped", systemImage: "terminal") }
             }
+        } else if model.waitingForFirstChat && model.error == nil {
+            ProgressView("Loading chats…")
         } else if model.snapshot == nil && model.error == nil {
             ProgressView("Connecting…")
         } else if model.snapshot != nil {

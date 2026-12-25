@@ -126,7 +126,7 @@ fn only_the_client_that_pasted_a_line_can_submit_it() {
   let enter = json!({"linePart":"return","data":"\r"});
   let key = json!({"bytes":BASE64.encode(b"x")});
   assert!(request(&mut phone, json!({"linePart":"paste","data":"hello"})).get("ok").is_some());
-  assert!(request(&mut mac, key.clone()).get("err").is_some());
+  assert_eq!(request(&mut mac, key.clone())["code"], "inputBusy");
   assert!(request(&mut mac, enter.clone()).get("err").is_some());
   assert!(request(&mut phone, enter).get("ok").is_some());
   assert!(request(&mut mac, key).get("ok").is_some());

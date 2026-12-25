@@ -27,7 +27,7 @@ private struct RootView: View {
             if let id = coordinator.macID, connections.mac(id) != nil {
                 TabView(selection: $coordinator.tab) {
                     Tab("Sessions", systemImage: "bubble.left.and.bubble.right", value: AppCoordinator.Tab.sessions) {
-                        SessionsView(macs: connections.macs, app: coordinator, container: container)
+                        SessionsView(connections: connections, app: coordinator, container: container)
                     }
                     Tab("Settings", systemImage: "gearshape", value: AppCoordinator.Tab.settings) {
                         SettingsView(connections: connections, coordinator: coordinator)

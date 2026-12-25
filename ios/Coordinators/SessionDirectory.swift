@@ -44,7 +44,12 @@ final class SessionDirectory {
     func sync(_ macs: [PairedMac]) {
         let previous = hosts
         hosts = macs.map { mac in
-            previous.first { $0.model.mac == mac } ?? SessionHost(mac, container: container)
+            if let match = previous.first(where: { $0.model.mac == mac }) { return match }
+            let host = SessionHost(mac, container: container)
+            if let old = previous.first(where: { $0.model.mac.id == mac.id }) {
+                host.workspace.restoreAfterMove(from: old.workspace)
+            }
+            return host
         }
         for host in previous where !hosts.contains(where: { $0 === host }) {
             host.workspace.select(nil, run: nil)

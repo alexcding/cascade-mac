@@ -262,7 +262,7 @@ mod ring_tests {
 // The write side of a PTY: the (non-blocking) writer plus the bounded queue of bytes it could not
 // take yet. Held only for the duration of a non-blocking write, so it never blocks the caller.
 struct Input {
-  submission: std::sync::Weak<()>,
+  submission: Option<Submission>,
   writer: Box<dyn Write + Send>,
   queue: VecDeque<u8>,
   failure: Option<String>,
@@ -473,33 +473,67 @@ fn poke(fd: RawFd) {
   unsafe { libc::write(fd, [1u8].as_ptr() as *const libc::c_void, 1) };
 }
 
-// A mobile submission uses one connection from paste through Return. Its owner
-// expires on disconnect. Keep any unwritten suffix on that connection's thread,
-// never in the ordinary queue, where it could later be typed into the shell.
-fn write_chat(input: &Mutex<Input>, client: &Arc<()>, mut data: &[u8], foreground: impl Fn() -> bool) -> Result<(), String> {
-  if data.len() > INPUT_MAX { return Err("terminal input exceeds buffer limit".into()); }
+const INPUT_BUSY: &str = "another submission is in progress";
+const RETURN_WINDOW: Duration = Duration::from_secs(5);
+
+struct Submission {
+  owner: std::sync::Weak<()>,
+  expires: Instant,
+}
+
+impl Input {
+  fn owner(&self) -> Option<Arc<()>> {
+    self.submission.as_ref().filter(|s| Instant::now() < s.expires)?.owner.upgrade()
+  }
+}
+
+// The paste and Return must both reach the PTY before their acknowledgements.
+// Never leave a suffix in the ordinary queue. The client's thread waits for
+// writable space without holding the input lock or blocking protocol replies.
+fn write_part(input: &Mutex<Input>, client: &Arc<()>, mut data: &[u8], returning: bool,
+              foreground: impl Fn() -> bool) -> Result<(), String> {
+  if data.len() > INPUT_MAX || data.is_empty() { return Err("invalid submission length".into()); }
   let deadline = Instant::now() + Duration::from_secs(2);
-  while !data.is_empty() {
-    let mut inp = input.lock().unwrap();
-    if let Some(error) = &inp.failure { return Err(error.clone()); }
-    if inp.submission.upgrade().is_some_and(|owner| !Arc::ptr_eq(&owner, client)) {
-      return Err("another submission is in progress".into());
+  let mut inp = input.lock().unwrap();
+  if returning {
+    if data != b"\r" || !inp.owner().is_some_and(|owner| Arc::ptr_eq(&owner, client)) {
+      return Err("no matching submission in progress".into());
     }
-    if !foreground() { return Err("the launched agent is no longer in the foreground".into()); }
-    inp.submission = Arc::downgrade(client);
+  } else if inp.owner().is_some() {
+    return Err(INPUT_BUSY.into());
+  }
+  // While draining, no other writer can take over until our deadline. On
+  // expiry even a delayed Return from this connection must be refused.
+  inp.submission = Some(Submission { owner: Arc::downgrade(client), expires: deadline });
+  let result = loop {
+    if let Some(error) = &inp.failure { break Err(error.clone()); }
+    if !foreground() { break Err("the launched agent is no longer in the foreground".into()); }
     if inp.queue.is_empty() {
       match inp.writer.write(data) {
-        Ok(0) => return Err("terminal input writer made no progress".into()),
-        Ok(n) => { data = &data[n..]; continue; }
+        Ok(0) => break Err("terminal input writer made no progress".into()),
+        Ok(n) => {
+          data = &data[n..];
+          if data.is_empty() { break Ok(()); }
+          continue;
+        }
         Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => {}
-        Err(e) => return Err(format!("terminal input write failed: {e}")),
+        Err(e) => break Err(format!("terminal input write failed: {e}")),
       }
     }
     drop(inp);
-    if Instant::now() >= deadline { return Err("chat input stalled".into()); }
     std::thread::sleep(Duration::from_millis(5));
-  }
-  Ok(())
+    inp = input.lock().unwrap();
+    // Another writer may have acquired the expired reservation.
+    if Instant::now() >= deadline { return Err("submission stalled".into()); }
+  };
+  inp.submission = if result.is_ok() && !returning {
+    Some(Submission { owner: Arc::downgrade(client), expires: Instant::now() + RETURN_WINDOW })
+  } else { None };
+  result
+}
+
+fn write_chat(input: &Mutex<Input>, client: &Arc<()>, data: &[u8], foreground: impl Fn() -> bool) -> Result<(), String> {
+  write_part(input, client, data, data == b"\r", foreground)
 }
 
 // Drain the input queue with non-blocking writes. Returns true when something is still queued.
@@ -530,26 +564,9 @@ enum LinePart<'a> {
 
 // Hold the same lock for checking the reservation and enqueueing user input.
 // VT protocol replies use queue_input directly, even during a submission.
-fn queue_terminal(inp: &mut Input, data: &[u8], part: Option<LinePart<'_>>) -> Result<bool, String> {
-  let owner = inp.submission.upgrade();
-  match part {
-    Some(LinePart::Return(client)) => {
-      if data != b"\r" || !owner.is_some_and(|current| Arc::ptr_eq(&current, client)) {
-        return Err("no matching terminal line in progress".into());
-      }
-      let pending = queue_input(inp, data)?;
-      inp.submission = Default::default();
-      Ok(pending)
-    }
-    _ if owner.is_some() => Err("another submission is in progress".into()),
-    Some(LinePart::Paste(client)) => {
-      if data.is_empty() { return Err("empty terminal line".into()); }
-      let pending = queue_input(inp, data)?;
-      inp.submission = Arc::downgrade(client);
-      Ok(pending)
-    }
-    None => queue_input(inp, data),
-  }
+fn queue_terminal(inp: &mut Input, data: &[u8]) -> Result<bool, String> {
+  if inp.owner().is_some() { return Err(INPUT_BUSY.into()); }
+  queue_input(inp, data)
 }
 
 fn queue_input(inp: &mut Input, data: &[u8]) -> Result<bool, String> {
@@ -594,7 +611,7 @@ mod input_tests {
   }
 
   #[test]
-  fn chat_rechecks_a_partial_write_and_reserves_until_disconnect() {
+  fn chat_rechecks_a_partial_write_and_releases_after_return() {
     let bytes = Arc::new(Mutex::new(Vec::new()));
     let budget = Arc::new(Mutex::new(2));
     let input = Mutex::new(Input { submission: Default::default(), queue: VecDeque::new(), failure: None,
@@ -610,7 +627,7 @@ mod input_tests {
     write_chat(&input, &next.chat, b"one", || true).unwrap();
     assert!(write_chat(&input, &other.chat, b"two", || true).is_err());
     write_chat(&input, &next.chat, b"\r", || true).unwrap();
-    drop(next);
+    // The socket may stay open after Return.
     write_chat(&input, &other.chat, b"two", || true).unwrap();
     assert_eq!(*bytes.lock().unwrap(), b"abone\rtwo");
   }
@@ -623,17 +640,17 @@ mod input_tests {
     let chat = ClientSession::default();
     let terminal = ClientSession::default();
     write_chat(&input, &chat.chat, b"chat", || true).unwrap();
+    assert!(write_part(&input, &terminal.line, b"line", false, || true).is_err());
+    assert!(write_part(&input, &terminal.line, b"\r", true, || true).is_err());
     {
       let mut inp = input.lock().unwrap();
-      assert!(queue_terminal(&mut inp, b"key", None).is_err());
-      assert!(queue_terminal(&mut inp, b"line", Some(LinePart::Paste(&terminal.line))).is_err());
-      assert!(queue_terminal(&mut inp, b"\r", Some(LinePart::Return(&terminal.line))).is_err());
+      assert!(queue_terminal(&mut inp, b"key").is_err());
       queue_responses(&mut inp, Ok(b"reply".to_vec())).unwrap();
       assert!(inp.queue.is_empty());
     }
     write_chat(&input, &chat.chat, b"\r", || true).unwrap();
     drop(chat);
-    queue_terminal(&mut input.lock().unwrap(), b"key", None).unwrap();
+    queue_terminal(&mut input.lock().unwrap(), b"key").unwrap();
     assert_eq!(*bytes.lock().unwrap(), b"chatreply\rkey");
   }
 
@@ -644,7 +661,11 @@ mod input_tests {
       writer: Box::new(Writer { bytes: bytes.clone(), budget: Arc::new(Mutex::new(100)), fatal: false }) });
     let first = ClientSession::default();
     let other = ClientSession::default();
-    let write = |data: &[u8], part: Option<LinePart<'_>>| queue_terminal(&mut input.lock().unwrap(), data, part);
+    let write = |data: &[u8], part: Option<LinePart<'_>>| match part {
+      Some(LinePart::Paste(client)) => write_part(&input, client, data, false, || true),
+      Some(LinePart::Return(client)) => write_part(&input, client, data, true, || true),
+      None => queue_terminal(&mut input.lock().unwrap(), data).map(|_| ()),
+    };
     write(b"one", Some(LinePart::Paste(&first.line))).unwrap();
     assert!(write_chat(&input, &other.chat, b"chat", || true).is_err());
     assert!(write(b"x", None).is_err());
@@ -657,6 +678,41 @@ mod input_tests {
     write(b"\x03", None).unwrap();
     write_chat(&input, &other.chat, b"chat", || true).unwrap();
     assert_eq!(*bytes.lock().unwrap(), b"one\rtwo\x03chat");
+  }
+
+  #[test]
+  fn expired_submissions_release_keys_and_refuse_late_returns() {
+    let bytes = Arc::new(Mutex::new(Vec::new()));
+    let input = Mutex::new(Input { submission: None, queue: VecDeque::new(), failure: None,
+      writer: Box::new(Writer { bytes: bytes.clone(), budget: Arc::new(Mutex::new(100)), fatal: false }) });
+    let client = ClientSession::default();
+    for owner in [&client.chat, &client.line] {
+      write_part(&input, owner, b"line", false, || true).unwrap();
+      input.lock().unwrap().submission.as_mut().unwrap().expires = Instant::now();
+      queue_terminal(&mut input.lock().unwrap(), b"x").unwrap();
+      assert!(write_part(&input, owner, b"\r", true, || true).is_err());
+    }
+    assert_eq!(*bytes.lock().unwrap(), b"linexlinex");
+  }
+
+  #[test]
+  fn terminal_paste_waits_for_the_last_byte_before_acknowledging() {
+    let bytes = Arc::new(Mutex::new(Vec::new()));
+    let budget = Arc::new(Mutex::new(2));
+    let input = Mutex::new(Input { submission: None, queue: VecDeque::new(), failure: None,
+      writer: Box::new(Writer { bytes: bytes.clone(), budget: budget.clone(), fatal: false }) });
+    let client = ClientSession::default();
+    std::thread::scope(|scope| {
+      let send = scope.spawn(|| write_part(&input, &client.line, b"hello", false, || true));
+      let deadline = Instant::now() + Duration::from_secs(1);
+      while bytes.lock().unwrap().is_empty() && Instant::now() < deadline { std::thread::yield_now(); }
+      assert_eq!(*bytes.lock().unwrap(), b"he");
+      assert!(!send.is_finished());
+      assert!(input.lock().unwrap().queue.is_empty());
+      *budget.lock().unwrap() = 10;
+      send.join().unwrap().unwrap();
+    });
+    assert_eq!(*bytes.lock().unwrap(), b"hello");
   }
 
   #[test]
@@ -1177,9 +1233,14 @@ impl Daemon {
     if let Some(info) = manifest {
       self.write_manifest(&info);
     }
+    match part {
+      Some(LinePart::Paste(client)) => return write_part(&input, client, data, false, || true),
+      Some(LinePart::Return(client)) => return write_part(&input, client, data, true, || true),
+      None => {}
+    }
     let still_queued = {
       let mut inp = input.lock().unwrap();
-      queue_terminal(&mut inp, data, part)?
+      queue_terminal(&mut inp, data)?
     };
     if still_queued {
       poke(wake); // make the poll thread watch POLLOUT
@@ -1522,6 +1583,7 @@ impl Daemon {
       if let Some(id) = req.get("id") {
         let resp = match res {
           Ok(v) => json!({ "id": id, "ok": v }),
+          Err(e) if e == INPUT_BUSY => json!({ "id": id, "err": e, "code": "inputBusy" }),
           Err(e) => json!({ "id": id, "err": e }),
         };
         self.reply(cid, &resp);

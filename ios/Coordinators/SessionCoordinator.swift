@@ -18,6 +18,15 @@ final class SessionCoordinator {
         self.mac = mac
     }
 
+    // Only an address change under the same credentials can inherit drafts.
+    func restoreAfterMove(from previous: SessionCoordinator) {
+        guard mac.id == previous.mac.id, mac.token == previous.mac.token else { return }
+        let session = previous.selected
+        previous.select(nil, run: nil)
+        drafts = previous.drafts
+        if let session { select(session, run: nil) }
+    }
+
     // Wait for the sheet to close before the composer requests keyboard focus.
     func finishActions() {
         defer { pendingTool = nil }
@@ -55,7 +64,7 @@ final class SessionCoordinator {
     }
 
     func reconcile(_ model: SessionsViewModel) {
-        guard let snapshot = model.snapshot else { return }
+        guard let snapshot = model.snapshot, selected != nil || !model.waitingForFirstChat else { return }
         let next = snapshot.tasks.first { $0.id == selected?.id }
             ?? model.chats.first { $0.id == selected?.id }
             ?? model.groups().lazy.compactMap { $0.sessions.first }.first
