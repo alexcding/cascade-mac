@@ -139,7 +139,7 @@ its agent asks: never the commands it runs.
 
 Under the pointer, the Tasks heading shows New Project and a menu
 (`SidebarListOptions`, kept with `SidebarOrder`) of how it is listed: without the project
-or Chats folders, sorted by priority, activity or date, only some projects, one agent or
+or Chats folders, sorted manually, by priority or by creation date, only some projects, one agent or
 the last days, without empty projects, and in one line, the default, or two. Rows are
 dragged only in Manual Order. Priority lists those waiting on you, those
 running, then the rest by when they were last active: a finished one is as an idle one, so seeing it never moves it. While a filter is on, the menu's button is in the accent colour; it shows under the pointer only, as without one.
@@ -149,17 +149,23 @@ same code; its folders have no buttons. Its heading has the same menu, which is 
 projects picked, each Mac's own (`SidebarOrder.remoteOnly`), and New Project, which makes one on that Mac: the
 same sheet, with that Mac's folders to choose from (`RemoteProjectService`, `RemoteFolderPicker`).
 
-Tasks, Sessions and each paired Mac's section fold from their heading, and stay folded
-across launches (`SidebarOrder.hiddenSections`). A row selected in a folded section, such
-as a session just made, opens its section once; folding a section keeps its sessions on
-**⌘1**–**⌘9**.
+**Tasks** and each paired Mac’s section can be collapsed. Selecting a session
+expands its section. Use **⌘1**–**⌘9** and **⌘0** for the first ten sessions in
+sidebar order, even when the section is collapsed.
 
-**New Task** (**⌘N**) is the compose button at the sidebar's trailing edge in the toolbar. Pick the project, the branch, and
-whether the session forks a new branch from it or works on it; enter a task, branch
-name, PR URL, or Jira ticket URL; and pick Claude, Codex, or Shell only, with the
-agent's model and effort. Creation resolves the context, creates or reuses a worktree, saves the
-session, and opens its terminal. A session is a saved task record; a worktree
-without a session does not appear automatically.
+**New Task** is the compose button at the sidebar’s trailing edge in the toolbar.
+Choose **Project** to start a session in a worktree. Enter a task, branch name,
+GitHub PR or issue URL, or Jira ticket URL. Choose a base branch and whether to
+branch from it or work on it, then pick Claude Code, Codex, or Shell only.
+Cascade creates or reuses the worktree and saves a session record. A worktree
+without a session does not appear automatically. **Chat** starts a conversation
+in the project folder or a scratch folder without creating a worktree.
+
+Press **⌘J** to switch between an agent’s terminal and its chat view. To switch
+agents, use **Continue in Claude** or **Continue in Codex** on an idle local
+session. The session keeps its worktree, and the backend prepares a recap from
+the agents’ transcripts (`handoff.rs`). A returning agent resumes its own
+conversation with the turns it missed.
 
 Each workspace retains its terminal and context panes as you switch tasks. Browser
 pages use WebKit with shared website storage, tabs, bookmarks, history, find, and
@@ -178,32 +184,29 @@ streams only while the tab is on screen.
 Removing a session previews the affected work and requires separate confirmation
 before discarding uncommitted or untracked changes. Restart stops that session's
 shell after confirmation and resumes a saved agent conversation when an ID is
-available. Removing a project keeps its workspace folders and sessions.
+available. Removing a project removes its sessions and their worktrees first.
+A failure stops removal. The original project folder stays on disk.
 
 Closing the main window keeps Cascade and its sessions running. **⌘Q** and update
-restart check unsaved documents, stop workflows and terminals, stop the owned
+restart check unsaved documents, stop terminals and the owned
 backend, and then exit. Cancelling a document close keeps the app open. An
 unexpected app exit can leave the detached shells alive for reattachment.
 
 ## Projects and Jira
 
-Dashboard (the sidebar row; the `ProjectsHome` scene) shows each agent's usage left and
-spend, and groups your pull requests separately from the ones in your review
-queue, with search, project/status filters, and CI information. Review grouping
-uses `awaitingMyReview`, including PRs you have already reviewed; menu-bar alerts
-use the narrower active-review-request classification. Failed refreshes preserve
-the last successful snapshot and offer retry.
+**Dashboard** (`ProjectsHome`) has three tabs. **Overview** shows pull request
+and ticket counts, agent usage and spend, and sessions as a list or a board by
+stage. **Tickets** combines Jira and GitHub issues. **Board** shows the selected
+project’s Jira sprint when enabled in project settings. The project filter
+applies across tabs.
 
-Projects is one page with a tab bar at its top (`PillTabs`):
-Overview lists every project with its totals, Tickets every ticket, and Board the picked project's Jira sprint board (shown once a
-project turns its board on); the project menu at the bar's end narrows them all. A
-project's name opens its page, its Settings, with a back button to Projects.
-Pull Requests is a sidebar row and a page of its own after Dashboard (`Scenes/PullRequests`): Synara's
-code review page in a web view, listing the projects' pull requests and showing one with its checks,
-comments, commits and diff. An Overview total opens it on what the total
-counts, but for failing checks, which the page has no filter for: that one opens all of your own.
+**Pull Requests** (`Scenes/PullRequests`) lists PRs the user authored, is
+assigned to, or was asked to review. The review group uses `awaitingMyReview`,
+which includes PRs the user already reviewed. The tray uses active review
+requests for alerts. Clicking the failing-checks count opens the user’s PRs
+because the page has no separate failing-checks filter.
 
-The Tickets tab also lists the open GitHub issues assigned to you in each project's
+The Tickets tab includes assigned and recently updated open issues in each project's
 repository, unless the project turns issues off in Settings; the backend maps them onto
 the Jira ticket shape (`issues.rs`), so both arrive as one `Ticket` with its `TicketSource`.
 
@@ -212,18 +215,16 @@ provide filters, and support ticket actions. The board has status drop targets
 for moving tickets. Optional Jira REST features, including board-column discovery
 and Fix Version assignment, require an API token in **Settings → Integrations**.
 
-Workflows save ordered prompts per project, with Claude/Codex selection and
-placeholders such as `{branch}`, `{worktree}`, and `{url}`. The runner requires
-agent hooks installed through **Settings → Integrations**. It captures the recipe
-for each run, follows agent turn boundaries, allows one retry per step, and stops
-when its terminal or conversation changes. Saving a workflow updates only the
-workflow fields of the project.
+## Automation
 
-Automation can forward GitHub events and apply Fix Versions and status transitions
-to linked Jira tickets after a PR merges. Version preview evaluates the draft
-without creating a Jira version. Forwarded events also refresh the project's pull
-requests as they happen; when webhook forwarding is unavailable they refresh behind a
-look, and the automations' polling still handles merges.
+[Project Automation](../docs/ACP-WORKERS.md) runs an agent through its ACP
+adapter in a fresh worktree and verifies changes with the configured test command.
+Scheduled Automation starts a terminal session on a schedule.
+
+Event Automation can apply Fix Versions and status transitions to linked Jira
+tickets after a PR merges. Version preview evaluates the draft without creating
+a Jira version. Forwarded events refresh the project’s PRs. Without forwarding,
+the app refreshes snapshots when viewed and the backend polls for active automations.
 
 ## Diff and editor
 
@@ -278,17 +279,21 @@ helper. Full protocol details are in
 
 ## Settings, menu bar, and notifications
 
-Settings uses the visible sections **General**, **Browser**, **Terminal**,
-**Text Editor**, **Integrations**, **System**, and **Activity**.
-
 - **General** controls appearance, the default agent, notifications, the external
   Git client, and launch-at-login preferences.
 - **Browser** manages browsing data and the optional ad blocker.
+- **Worktrees** controls location, fetching the base branch, copying ignored
+  files, and cleanup of unused worktrees in Cascade’s folder.
 - **Terminal** and **Text Editor** configure their own fonts and themes. Terminal
   settings come from Cascade, rather than an installed Ghostty app's configuration.
 - **Integrations** probes CLI installation and sign-in state, installs/removes
   agent hooks, and configures polling and Jira. Hook changes preserve unrelated
   configuration. The first-launch guide can be reopened here.
+- **Voice** configures live calls, phrase-by-phrase listening, screen sharing,
+  and optional control of other apps. The sidebar waveform starts a call by
+  default. For draft entry, see [Dictation](#dictation).
+- **Shortcuts** lets you remap menu commands.
+- **Remote** manages pairing and access for [other Macs, iPhones, and iPads](../docs/remote/README.md).
 - **System** shows process resource usage and database/snapshot diagnostics.
 - **Activity** provides event search, category/error filtering, copy, and log
   clearing with confirmation.
