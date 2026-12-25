@@ -71,6 +71,8 @@ struct ThemePalette: Sendable {
     /// The shadow under the chosen tab in a page's tab pill, which lifts it out of the pill as the
     /// system's segmented control's thumb is.
     let segmentThumbShadow: ThemeColor
+    /// The soft fill of a control on the message box.
+    let composerFill: ThemeColor
 }
 
 extension ThemePalette {
@@ -119,7 +121,8 @@ extension ThemePalette {
         attention: .init(light: 0xFDF8EC, dark: 0x2A2310),
         attentionRule: .init(light: 0xEAD7A6, dark: 0x4A3A14),
         attentionText: .init(light: 0x8A5A00, dark: 0xF5C45C),
-        segmentThumbShadow: .init(light: 0x000000, dark: 0x000000, lightAlpha: 0.14, darkAlpha: 0.45)
+        segmentThumbShadow: .init(light: 0x000000, dark: 0x000000, lightAlpha: 0.14, darkAlpha: 0.45),
+        composerFill: .init(light: 0x0D0D0D, dark: 0xFCFCFC, lightAlpha: 0.05, darkAlpha: 0.08)
     )
 }
 
@@ -163,6 +166,7 @@ enum Theme {
     static var attentionRule: Color { palette.attentionRule.color }
     static var attentionText: Color { palette.attentionText.color }
     static var segmentThumbShadow: Color { palette.segmentThumbShadow.color }
+    static var composerFill: Color { palette.composerFill.color }
 
     enum Typography {
         /// 11.5 — `.hook-pill`.

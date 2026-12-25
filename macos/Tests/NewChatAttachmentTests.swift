@@ -379,26 +379,6 @@ private final class EscapeCatcher: NSResponder {
     override func cancelOperation(_ sender: Any?) { caught += 1 }
 }
 
-/// A composer that keeps Escape or not, with a suggestion list up or not.
-@MainActor private final class EscapeComposer: ChatComposing {
-    var keeps: Bool
-    var showsSuggestions: Bool
-    var dismissed = 0
-    var focusRequest = 0
-    var focusTaken = 0
-    init(keeps: Bool, listed: Bool) { self.keeps = keeps; showsSuggestions = listed }
-    var canAttach: Bool { true }
-    func requestFocus() { focusRequest += 1 }
-    func edit(_ text: String, files: [ChatAttachment], caret: Int?) {}
-    func attach(_ files: [ChatAttachment]) {}
-    func attach(when files: @escaping @MainActor () async -> [ChatAttachment]) {}
-    func submit() async {}
-    func moveHighlight(_ step: Int) {}
-    func dismissSuggestions() { dismissed += 1 }
-    func cancel() -> Bool { dismissed += 1; return keeps }
-    func acceptHighlighted(run: Bool) async {}
-}
-
 @MainActor struct ChatComposerEscapeTests {
     private func escape(_ chat: any ChatComposing) -> (handled: Bool, caught: Int) {
         let view = ComposerScrollView(frame: .zero)
@@ -406,7 +386,7 @@ private final class EscapeCatcher: NSResponder {
         view.textView.nextResponder = catcher
         let coordinator = ChatComposerField.Coordinator()
         coordinator.parent = ChatComposerField(chat: chat, text: "", files: [], caret: nil, focusRequest: 0, active: true,
-                                               placeholder: "", dropTargeted: .constant(false))
+                                               placeholder: "", dropTargeted: .constant(false), identifier: "message")
         coordinator.textView = view.textView
         let handled = coordinator.textView(view.textView, doCommandBy: #selector(NSResponder.cancelOperation(_:)))
         return (handled, catcher.caught)
@@ -417,17 +397,5 @@ private final class EscapeCatcher: NSResponder {
         let result = escape(model)
         #expect(result.handled, "never the text view's word completion")
         #expect(result.caught == 1, "Escape reaches what holds the field")
-    }
-
-    @Test func aComposerThatKeepsEscapeKeepsIt() {
-        let chat = EscapeComposer(keeps: true, listed: false)
-        let result = escape(chat)
-        #expect(result.handled && result.caught == 0 && chat.dismissed == 1)
-    }
-
-    @Test func aSuggestionListTakesEscapeFirst() {
-        let chat = EscapeComposer(keeps: false, listed: true)
-        let result = escape(chat)
-        #expect(result.handled && result.caught == 0 && chat.dismissed == 1)
     }
 }

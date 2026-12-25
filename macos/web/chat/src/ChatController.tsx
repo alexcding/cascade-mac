@@ -20,8 +20,10 @@
 // the app (`openThread`) where Synara would navigate to it. Subagents are Synara's transcript
 // run cards (SubagentRunCard through SubagentRunContext), its "N running" chip and the composer's
 // "N agents running" capsule (ComposerRunningAgentsCapsule); a subagent's
-// own page opens with Synara's SubagentThreadIntro. The composer is Synara's single-row composer
-// with the status row (permissions, model, context) under it, as on a started thread.
+// own page opens with Synara's SubagentThreadIntro. The message box is the app's own, under the page
+// (nativeComposer.tsx): what it does is Synara's hooks here, and the queue, the capsules and what the
+// agent waits on stay the page's, over it. A terminal session's transcript is read-only with the same
+// box, whose messages the app types into the terminal (terminalComposer.tsx).
 import {
   MessageId,
   PROVIDER_DISPLAY_NAMES,
@@ -54,7 +56,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type ClipboardEvent,
   type DragEvent,
   type FormEvent,
 } from "react";
@@ -75,7 +76,6 @@ import {
 import { stageQueuedComposerImageBlobs } from "~/composerDraftAttachments";
 import { cloneComposerImageAttachment, composerDraftHasUnsentContent } from "~/composerDraftDomain";
 import { canOfferForkSlashCommand, canOfferReviewSlashCommand } from "~/composerSlashCommands";
-import { RuntimeUsageControls } from "~/components/BranchToolbar";
 import {
   canApplyComposerFocus,
   commitAfterRuntimeModePersistence,
@@ -102,17 +102,13 @@ import {
   type TurnDispatchSettings,
 } from "~/components/ChatView.logic";
 import { createRunningChildThreadIdsSelector } from "~/components/ChatView.selectors";
-import { ComposerPromptEditor } from "~/components/ComposerPromptEditor";
 import { useNewChatDefault } from "~/hooks/useNewChatDefault";
-import { composerFooterPlanForTier } from "~/components/composerFooterLayout";
-import { ChatComposerFooter } from "~/components/chat/ChatComposerFooter";
 import { ChatTranscriptPane } from "~/components/chat/ChatTranscriptPane";
 import { ComposerCapsule, ComposerCapsuleRow } from "~/components/chat/ComposerCapsule";
 import { ComposerColumnFrame } from "~/components/chat/ComposerColumnFrame";
-import { ComposerCommandMenu, type ComposerCommandItem } from "~/components/chat/ComposerCommandMenu";
-import { ComposerExtrasPanel } from "~/components/chat/ComposerExtrasPanel";
-import { ComposerExtrasTrigger } from "~/components/chat/ComposerExtrasTrigger";
-import { ComposerModelPicker, type ComposerModelSelectionOptions } from "~/components/chat/ComposerModelPicker";
+import type { ComposerCommandItem } from "~/components/chat/ComposerCommandMenu";
+import type { ComposerModelSelectionOptions } from "~/components/chat/ComposerModelPicker";
+import { composerModelDisplayName } from "~/components/chat/ComposerModelPicker.logic";
 import { ComposerPendingApprovalPanel } from "~/components/chat/ComposerPendingApprovalPanel";
 import { ComposerPendingUserInputPanel } from "~/components/chat/ComposerPendingUserInputPanel";
 import { ComposerQueuedHeader } from "~/components/chat/ComposerQueuedHeader";
@@ -121,8 +117,6 @@ import { subagentRunPhaseStatusKind, summarizeRunningAgents } from "~/components
 import { ComposerRunningAgentsCapsule } from "~/components/chat/ComposerRunningAgentsCapsule";
 import type { SubagentThreadPresentation } from "~/components/chat/SubagentThreadIntro";
 import { useSubagentRunControls } from "~/components/chat/useSubagentRunControls";
-import { ComposerReferenceAttachments } from "~/components/chat/ComposerReferenceAttachments";
-import { ContextWindowMeter } from "~/components/chat/ContextWindowMeter";
 import { ExpandedImageOverlay } from "~/components/chat/ExpandedImageOverlay";
 import type { MessagesTimelineController } from "~/components/chat/MessagesTimeline";
 import { deriveTurnDiffSummaryIndex, deriveTurnTimingByTurnId } from "~/components/chat/MessagesTimeline.logic";
@@ -130,17 +124,16 @@ import { deriveAgentActivityTimelineState } from "~/components/chat/agentActivit
 import { buildQueuedComposerPreviewText } from "~/components/chat/queuedComposerPreview";
 import { ChatThreadFindHost } from "~/components/chat/ThreadFindBar";
 import { createThreadFindHighlightStore, shouldCaptureChatFindShortcut, type ThreadFindMatch } from "~/components/chat/threadFind.logic";
-import {
-  CHAT_COLUMN_GUTTER_CLASS_NAME,
-  COMPOSER_COMMAND_MENU_FLOATING_WRAPPER_CLASS_NAME,
-  COMPOSER_EDITOR_PADDING_CLASS_NAME,
-  COMPOSER_INPUT_SHELL_CLASS_NAME,
-  COMPOSER_INPUT_SURFACE_CLASS_NAME,
-  COMPOSER_SINGLE_ROW_EDITOR_CLASS_NAME,
-  COMPOSER_SINGLE_ROW_SURFACE_CLASS_NAME,
-} from "~/components/chat/composerPickerStyles";
+import { CHAT_COLUMN_GUTTER_CLASS_NAME } from "~/components/chat/composerPickerStyles";
 import { composerTranscriptBottomInsetPx, useComposerOverlayHeight } from "~/components/chat/composerOverlay";
-import { getComposerTraitSelection } from "~/components/chat/composerTraits";
+import {
+  getComposerTraitSelection,
+  planComposerEffortChange,
+  resolveComposerTraitStatusLabel,
+  showsComposerFastModeBadge,
+} from "~/components/chat/composerTraits";
+import { buildExpandedImagePreview } from "~/components/chat/ExpandedImagePreview";
+import { resolveProviderModelLabel } from "~/components/chat/ProviderModelPicker";
 import { resolveRuntimeModelDescriptor } from "~/components/chat/runtimeModelCapabilities";
 import { useChatComposerCommands } from "~/components/chat/useChatComposerCommands";
 import { useChatComposerDraft } from "~/components/chat/useChatComposerDraft";
@@ -156,11 +149,10 @@ import { useChatTranscriptScroll } from "~/components/chat/useChatTranscriptScro
 import { useChatWorkLog } from "~/components/chat/useChatWorkLog";
 import { useComposerDiscovery } from "~/components/chat/useComposerDiscovery";
 import { useComposerReferences } from "~/components/chat/useComposerReferences";
-import { useComposerSingleRow } from "~/components/chat/useComposerSingleRow";
 import { useExpandedImagePreview } from "~/components/chat/useExpandedImagePreview";
 import { toastManager } from "~/components/ui/toast";
 import { useComposerCommandMenuItems } from "~/hooks/useComposerCommandMenuItems";
-import { splitComposerDropzoneFiles, useComposerDropzone } from "~/hooks/useComposerDropzone";
+import { useComposerDropzone } from "~/hooks/useComposerDropzone";
 import { useComposerImageIntake } from "~/hooks/useComposerImageIntake";
 import { useComposerSlashCommands } from "~/hooks/useComposerSlashCommands";
 import { useStableCallback } from "~/hooks/useStableCallback";
@@ -190,6 +182,7 @@ import {
   deriveLatestContextWindowState,
   deriveObservedClaudeContextBudget,
 } from "~/lib/contextWindow";
+import { useNowMs } from "~/hooks/useNowMs";
 import { useThreadDispatchStore } from "~/lib/chatDispatchStore";
 import { deriveFastModeNotice } from "~/lib/fastModeState";
 import { appendFileCommentsToPrompt } from "~/lib/fileComments";
@@ -228,7 +221,7 @@ import { createProjectSelector, createThreadSelector } from "~/storeSelectors";
 import { getThreadFromState } from "~/threadDerivation";
 import { DEFAULT_INTERACTION_MODE, DEFAULT_RUNTIME_MODE, type ChatMessage } from "~/types";
 
-import { emit, onPush, request, type ChatContext } from "./bridge";
+import { emit, logOnce, onPush, request, type ChatContext } from "./bridge";
 import { readNativeFiles } from "./nativeFiles";
 import { hasEditorPathTypes, readEditorDropPaths } from "./editorDropPaths";
 import { containedPath } from "./filePaths";
@@ -236,6 +229,23 @@ import { setRouteThreadId } from "./shims/npm/@tanstack__react-router";
 import { readNativeApi } from "./shims/web/nativeApi";
 import { relatedThreads, useRelatedThreadSnapshots } from "./relatedThreads";
 import { hasSnapshot, refreshSnapshot, setStreamThread } from "./threadStream";
+import {
+  NativeComposer,
+  NativeComposerBlur,
+  NativeComposerRoom,
+  PASTE_COLLAPSE,
+  composerAction,
+  composerAttachments,
+  composerContext,
+  composerMenu,
+  composerModelList,
+  composerPermission,
+  composerTraits,
+  type NativeComposerAttachmentKind,
+  type NativeComposerHandlers,
+  type NativeComposerState,
+} from "./nativeComposer";
+import { askTerminal, terminalMenuItems, useTerminalComposerState } from "./terminalComposer";
 import { TurnDiffPanel, type TurnDiffSelection } from "./TurnDiffPanel";
 
 const EMPTY_MESSAGES: ChatMessage[] = [];
@@ -262,13 +272,15 @@ const QUEUED_DRAFT_CONTENT_FIELDS = [
   "mentions",
   "restoredSourceProposedPlan",
 ] as const;
-const COMPOSER_EXTRAS_PANEL_ID = "composer-extras-panel";
-/** The composer's slot: floats above the dock's status row inside the shared chat gutter,
- *  the column centred at Synara's chat max width (ComposerColumnFrame). */
+/** What stands over the app's message box: floats at the page's foot inside the shared chat gutter,
+ *  the column centred at Synara's chat max width (ComposerColumnFrame), as the box itself is. */
 const COMPOSER_SLOT_CLASS_NAME = cn(
   "pointer-events-none absolute inset-x-0 bottom-full z-10 w-full overflow-visible",
   CHAT_COLUMN_GUTTER_CLASS_NAME,
 );
+
+/** The box's images while it only answers: hidden, their pictures are told again as they come back. */
+const NO_IMAGES: readonly ComposerImageAttachment[] = [];
 
 /** Saves composer images and files through the app; the turn then carries their ids. */
 async function saveAttachments(
@@ -299,7 +311,12 @@ async function saveAttachments(
 export function ChatController({ context }: { context: ChatContext }) {
   const { t } = useTranslation();
   const threadId = ThreadId.makeUnsafe(context.threadId);
+  // The conversation cannot be changed. `terminal`: it is a terminal session's, whose composer types
+  // into the terminal; without, a read-only page has no composer.
   const readOnly = context.readOnly;
+  const terminal = context.terminal;
+  const noComposer = readOnly && !terminal;
+  const terminalState = useTerminalComposerState();
 
   useEffect(() => {
     setRouteThreadId(threadId);
@@ -411,10 +428,8 @@ export function ChatController({ context }: { context: ChatContext }) {
     useExpandedImagePreview();
 
   const [composerCommandPicker, setComposerCommandPicker] = useState<null | "fork-target" | "review-target">(null);
-  const [isComposerExtrasPanelOpen, setIsComposerExtrasPanelOpen] = useState(false);
   const [composerHighlightedItemId, setComposerHighlightedItemId] = useState<string | null>(null);
   const [collapsedPendingUserInputKey, setCollapsedPendingUserInputKey] = useState<string | null>(null);
-  const [isModelPickerOpen, setIsModelPickerOpen] = useState(false);
   const [isContextWindowMeterOpen, setIsContextWindowMeterOpen] = useState(false);
   const [isRevertingCheckpoint, setIsRevertingCheckpoint] = useState(false);
   const [pendingFileUndo, setPendingFileUndo] = useState<PendingFileUndo | null>(null);
@@ -424,7 +439,6 @@ export function ChatController({ context }: { context: ChatContext }) {
   const [threadFindHighlightStore] = useState(() => createThreadFindHighlightStore());
   const legendListRef = useRef<LegendListRef | null>(null);
   const timelineControllerRef = useRef<MessagesTimelineController | null>(null);
-  const composerFormRef = useRef<HTMLFormElement>(null);
   const pendingComposerFocusRef = useRef(false);
   const composerSelectLockRef = useRef(false);
   const composerMenuOpenRef = useRef(false);
@@ -480,6 +494,8 @@ export function ChatController({ context }: { context: ChatContext }) {
     activities: threadActivities,
     session: activeThread?.session ?? null,
   });
+  // As Synara's meter: the cache's age moves on while the meter is open.
+  const meterNowMs = useNowMs(isContextWindowMeterOpen, 10_000);
   const activeContextWindow = useMemo(
     () => deriveLatestContextWindowState(threadActivities).snapshot,
     [threadActivities],
@@ -772,6 +788,30 @@ export function ChatController({ context }: { context: ChatContext }) {
     activeThread,
     pendingAutomationConversation: null,
   });
+  // A message typed into the terminal shows as sent until the transcript has it. It is not work under
+  // way: a command the CLI answers itself never reaches the transcript.
+  const terminalPending = terminal ? (terminalState.pending ?? []).join("\0") : "";
+  useEffect(() => {
+    if (!terminal) return;
+    const texts = terminalPending === "" ? [] : terminalPending.split("\0");
+    // One that was up already keeps its place and its id as another joins it or the first goes.
+    setOptimisticUserMessages((current) => {
+      const left = [...current];
+      return texts.map((text) => {
+        const at = left.findIndex((message) => message.text === text);
+        if (at >= 0) return left.splice(at, 1)[0]!;
+        return {
+          id: newMessageId(),
+          role: "user",
+          text,
+          createdAt: new Date().toISOString(),
+          streaming: false,
+          source: "native",
+        } as (typeof optimisticUserMessages)[number];
+      });
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the messages themselves, not the context object
+  }, [terminalPending, Boolean(terminal), setOptimisticUserMessages]);
   // A queued turn being sent already shows as its message; it leaves the queue only once sent.
   const visibleQueuedComposerTurns = useMemo(() => {
     if (optimisticUserMessages.length === 0 || queuedComposerTurns.length === 0) return queuedComposerTurns;
@@ -805,11 +845,14 @@ export function ChatController({ context }: { context: ChatContext }) {
   const activeTurnInProgress = isWorking || !latestTurnSettled;
   const isComposerApprovalState = activePendingApproval !== null;
   const isComposerEditorDisabled = isConnecting || isComposerApprovalState;
-  const canCollapsePastedTextToDraft = shouldEnableComposerPastedTextCollapse({
-    isComposerApprovalState,
-    hasPendingUserInput: pendingUserInputs.length > 0,
-    showPlanFollowUpPrompt: false,
-  });
+  // A long paste stays text in a terminal's message: what is typed there is what was written here.
+  const canCollapsePastedTextToDraft =
+    !terminal &&
+    shouldEnableComposerPastedTextCollapse({
+      isComposerApprovalState,
+      hasPendingUserInput: pendingUserInputs.length > 0,
+      showPlanFollowUpPrompt: false,
+    });
 
   const { turnDiffSummaries, inferredCheckpointTurnCountByTurnId } = useTurnDiffSummaries(activeThread);
   const turnTimingByTurnId = useMemo(
@@ -907,7 +950,8 @@ export function ChatController({ context }: { context: ChatContext }) {
     if (
       !editor ||
       !canApplyComposerFocus({
-        windowHasFocus: document.hasFocus(),
+        // The keyboard is the app's to give: it takes this only from the page or from nothing.
+        windowHasFocus: true,
         editorAvailable: true,
         editorDisabled: isComposerEditorDisabled,
       })
@@ -922,7 +966,6 @@ export function ChatController({ context }: { context: ChatContext }) {
     pendingComposerFocusRef.current = true;
     window.requestAnimationFrame(() => focusComposer());
   }, [focusComposer]);
-
   // --- provider status, runtime modes ----------------------------------------------------
   const { providerStatuses } = useChatProviderStatus({
     activeThread,
@@ -1020,28 +1063,17 @@ export function ChatController({ context }: { context: ChatContext }) {
     },
     [pendingUserInputs.length, setThreadError, t, threadId],
   );
-  // The open panel's files ("+" → Files and folders): the app hands back only images, and pushes
-  // the rest as paths.
-  const addComposerAttachments = useCallback(
-    (files: readonly File[]) => {
-      const { imageFiles, genericFiles } = splitComposerDropzoneFiles(files);
-      addComposerImages(imageFiles);
-      addComposerFiles(genericFiles);
-    },
-    [addComposerFiles, addComposerImages],
-  );
   const removeComposerFile = (fileId: string) => {
     discardPromptHistoryNavigationForComposerMutation();
     removeComposerDraftFile(threadId, fileId);
   };
   const {
-    onComposerPaste,
     onComposerDragEnter: onSynaraComposerDragEnter,
     onComposerDragOver: onSynaraComposerDragOver,
     onComposerDragLeave,
     onComposerDrop: onSynaraComposerDrop,
   } = useComposerDropzone({
-      disabled: false,
+      disabled: terminal?.takesFiles === false,
       addImages: addComposerImages,
       fileSupport: { genericFiles: "accept", addFiles: addComposerFiles },
       appendReferenceText: (referenceText) => appendComposerPromptText(threadId, referenceText),
@@ -1086,16 +1118,14 @@ export function ChatController({ context }: { context: ChatContext }) {
     addComposerPathMentions(editorPaths);
     window.requestAnimationFrame(() => focusComposer());
   };
-  // Files from the app (nativeFiles.ts): picked in its open panel ("+" → Files and folders), or
-  // dropped or pasted from Finder. Paths are mentioned; images, only the types the agents take,
+  // Files from the app (nativeFiles.ts): picked with the box's "+", or dropped or pasted from Finder. Paths are mentioned; images, only the types the agents take,
   // go into Synara's intake as a pasted image does, which prepares them and holds them to the
   // limit of attachments a message carries.
   useEffect(() => {
-    if (readOnly) return;
+    if (noComposer) return;
     return onPush<unknown>("files", (payload) => {
       const { paths, images } = readNativeFiles(payload);
       if (paths.length === 0 && images.length === 0) return;
-      setIsComposerExtrasPanelOpen(false);
       if (pendingUserInputs.length > 0) {
         toastManager.add({ type: "error", title: t("chat:attachFilesAfterAnsweringPlanQuestions") });
         return;
@@ -1103,7 +1133,7 @@ export function ChatController({ context }: { context: ChatContext }) {
       addComposerPathMentions(paths);
       if (images.length > 0) enqueueComposerImages(images);
     });
-  }, [addComposerPathMentions, enqueueComposerImages, pendingUserInputs.length, readOnly, t]);
+  }, [addComposerPathMentions, enqueueComposerImages, pendingUserInputs.length, noComposer, t]);
   const addPastedTextToDraft = useCallback(
     (text: string) => {
       discardPromptHistoryNavigationForComposerMutation();
@@ -1116,7 +1146,6 @@ export function ChatController({ context }: { context: ChatContext }) {
 
   // --- discovery and the slash / mention menu -------------------------------------------
   const {
-    isLocalFolderBrowserOpen,
     providerPlugins,
     providerNativeCommands,
     providerArtifacts,
@@ -1205,6 +1234,15 @@ export function ChatController({ context }: { context: ChatContext }) {
   // makes no worktree for a chat, and the engine refuses one), and a review covers the
   // uncommitted changes (the page knows no base branch: Synara reads it from the root checkout).
   const composerMenuItems = useMemo((): typeof normalComposerMenuItems => {
+    if (terminal) {
+      return terminalMenuItems({
+        trigger: effectiveComposerTrigger,
+        prompt,
+        provider: selectedProvider,
+        commands: providerNativeCommands,
+        items: normalComposerMenuItems,
+      });
+    }
     if (composerCommandPicker === "fork-target") {
       return [
         {
@@ -1228,10 +1266,20 @@ export function ChatController({ context }: { context: ChatContext }) {
       ];
     }
     return normalComposerMenuItems;
-  }, [composerCommandPicker, normalComposerMenuItems, t]);
-  const composerMenuOpen = Boolean(composerTrigger || composerCommandPicker);
-  const composerExtrasPanelOpen = isComposerExtrasPanelOpen && !composerMenuOpen;
-  const composerOverlayOpen = composerMenuOpen || composerExtrasPanelOpen;
+  }, [
+    composerCommandPicker,
+    effectiveComposerTrigger,
+    normalComposerMenuItems,
+    prompt,
+    providerNativeCommands,
+    selectedProvider,
+    t,
+    terminal,
+  ]);
+  // A terminal's message may hold a `/` or `@` that lists nothing, which is then only text.
+  const composerMenuOpen = terminal
+    ? composerMenuItems.length > 0
+    : Boolean(composerTrigger || composerCommandPicker);
   const activeComposerMenuItem = useMemo(
     () => composerMenuItems.find((item) => item.id === composerHighlightedItemId) ?? composerMenuItems[0] ?? null,
     [composerHighlightedItemId, composerMenuItems],
@@ -1495,6 +1543,30 @@ export function ChatController({ context }: { context: ChatContext }) {
     [threadId],
   );
 
+  // A message the terminal was not given comes back into the composer, ahead of what was written since.
+  const terminalImagesRef = useRef<ReadonlyMap<string, ComposerImageAttachment>>(new Map());
+  const giveBackToComposer = useCallback(
+    (text: string, images: readonly ComposerImageAttachment[]) => {
+      setComposerPromptValue([text, promptRef.current].filter((part) => part.length > 0).join("\n"));
+      if (images.length > 0) addComposerImagesToDraft(images.map(cloneComposerImageAttachment));
+    },
+    [addComposerImagesToDraft, promptRef, setComposerPromptValue],
+  );
+  const terminalReturned = terminal ? terminalState.returned : undefined;
+  const takenReturnedIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!terminalReturned || takenReturnedIdRef.current === terminalReturned.id) return;
+    takenReturnedIdRef.current = terminalReturned.id;
+    // An image this page no longer has (the page was loaded again) is mentioned where the app saved it.
+    const images = terminalReturned.files.flatMap((file) => terminalImagesRef.current.get(file.id) ?? []);
+    const paths = terminalReturned.files.filter((file) => !terminalImagesRef.current.has(file.id));
+    giveBackToComposer(
+      [terminalReturned.text, ...paths.map((file) => formatComposerMentionToken(file.path))].filter(Boolean).join(" "),
+      images,
+    );
+    askTerminal("terminal.returnedTaken", { id: terminalReturned.id });
+  }, [giveBackToComposer, terminalReturned]);
+
   // useChatTurnSubmission's onSend: the composer's content, or a queued turn when the queue
   // drains (`queuedTurn`). A follow-up while a turn runs in "queue" mode goes into Synara's
   // client-side queue (ComposerQueuedHeader) and is sent when the turn ends; "steer" sends it now.
@@ -1505,7 +1577,7 @@ export function ChatController({ context }: { context: ChatContext }) {
       queuedTurn?: QueuedComposerChatTurn,
     ): Promise<boolean> => {
       event?.preventDefault();
-      if (readOnly || !activeThread || isRevertingCheckpoint) return false;
+      if (noComposer || !activeThread || isRevertingCheckpoint) return false;
       if (activeThread.claudeCacheReview != null) return false;
       // ChatView: an empty composer's Send is Resume, and Enter on that empty draft resumes too.
       if (queuedTurn === undefined && composerResumeRef.current) return composerResumeRef.current();
@@ -1635,6 +1707,7 @@ export function ChatController({ context }: { context: ChatContext }) {
         sendState.sendablePastedTexts.length === 0 &&
         mentionsForSend.length === 0;
       if (
+        !terminal &&
         !queuedChatTurn &&
         hasNoStructuredContext &&
         // `{ prompt }`, a prompt to send in its place, is /design's alone, which is not offered.
@@ -1644,7 +1717,7 @@ export function ChatController({ context }: { context: ChatContext }) {
       }
       if (!sendState.hasSendableContent) return false;
 
-      if (canQueueFollowUp && dispatchMode === "queue" && queuedChatTurn === null) {
+      if (!terminal && canQueueFollowUp && dispatchMode === "queue" && queuedChatTurn === null) {
         const queuedTurnId = randomUUID();
         // The queue outlives the page, so its images are saved before the draft is let go.
         sendPreflightInFlightRef.current = true;
@@ -1726,6 +1799,45 @@ export function ChatController({ context }: { context: ChatContext }) {
         messageId,
       );
       const createdAt = new Date().toISOString();
+      if (terminal) {
+        // Typed as written: the CLI reads it at its own prompt. What becomes of it comes back on
+        // "terminal"; refused, it goes back into the composer.
+        sendInFlightRef.current = true;
+        setThreadError(activeThread.id, null);
+        promptHistoryNavigationRef.current = null;
+        applyingPromptHistoryNavigationRef.current = false;
+        expectedPromptHistoryPromptRef.current = null;
+        promptRef.current = "";
+        clearComposerDraftContent(activeThread.id, { preservePreviewUrls: true });
+        setComposerHighlightedItemId(null);
+        setComposerCursor(0);
+        setComposerTrigger(null);
+        scheduleComposerFocus();
+        try {
+          const attachments = await saveAttachments(activeThread.id, imagesForSend);
+          // Beside those of the messages before it that may still come back.
+          terminalImagesRef.current = new Map([
+            ...(terminalPending === "" ? [] : terminalImagesRef.current),
+            ...attachments.map((saved, index) => [String(saved.id), imagesForSend[index]!] as const),
+          ]);
+          await request("orchestration.dispatchCommand", {
+            command: {
+              type: "thread.turn.start",
+              commandId: newCommandId(),
+              threadId: activeThread.id,
+              message: { messageId, role: "user", text: messageText, attachments },
+              createdAt,
+            },
+          });
+          return true;
+        } catch (error) {
+          giveBackToComposer(messageText, imagesForSend);
+          setThreadError(activeThread.id, error instanceof Error ? error.message : "The message could not be sent.");
+          return false;
+        } finally {
+          sendInFlightRef.current = false;
+        }
+      }
       const outgoingText = formatOutgoingComposerPrompt({
         provider: providerForSend,
         model: modelForSend,
@@ -1907,6 +2019,7 @@ export function ChatController({ context }: { context: ChatContext }) {
       discardPromptHistoryNavigationForComposerMutation,
       enqueueQueuedComposerTurn,
       expectedPromptHistoryPromptRef,
+      giveBackToComposer,
       handleStandaloneSlashCommand,
       hasLiveTurn,
       isAwaitingTurnStart,
@@ -1917,7 +2030,7 @@ export function ChatController({ context }: { context: ChatContext }) {
       pendingUserInputAnswersByRequestIdRef,
       promptHistoryNavigationRef,
       promptRef,
-      readOnly,
+      noComposer,
       resetLocalDispatch,
       scheduleComposerFocus,
       selectedComposerMentionsRef,
@@ -1932,6 +2045,8 @@ export function ChatController({ context }: { context: ChatContext }) {
       setQueuedSteerGate,
       setThreadError,
       settings.followUpBehavior,
+      terminal,
+      terminalPending,
       threadId,
       turnDispatchSettings,
       updateSelectedComposerMentions,
@@ -2227,12 +2342,22 @@ export function ChatController({ context }: { context: ChatContext }) {
       composerResumeTurnId !== null ? () => onContinueFailedTurn(composerResumeTurnId) : null;
   }, [composerResumeTurnId, onContinueFailedTurn]);
 
+  // Synara opens a picker of its own for Codex's /review. In a terminal the CLI has its own, so there
+  // the command is written as any other is.
+  const pickInTerminal = useCallback<typeof setComposerCommandPicker>(
+    (picker) => {
+      if (picker !== "review-target") return;
+      const { snapshot, trigger } = resolveActiveComposerTrigger();
+      if (trigger) applyComposerTriggerReplacement({ snapshot, trigger, base: "/review " });
+    },
+    [applyComposerTriggerReplacement, resolveActiveComposerTrigger],
+  );
   const { onSelectComposerItem, onComposerMenuItemHighlighted, onPromptChange, onComposerCommandKey } =
     useChatComposerCommands({
       threadId,
       composerEditorRef,
       composerSelectLockRef,
-      setComposerCommandPicker,
+      setComposerCommandPicker: terminal ? pickInTerminal : setComposerCommandPicker,
       setComposerHighlightedItemId,
       handleForkTargetSelection,
       handleReviewTargetSelection,
@@ -2273,7 +2398,8 @@ export function ChatController({ context }: { context: ChatContext }) {
       settings,
       hasLiveTurn,
       isAwaitingTurnStart,
-      isLocalFolderBrowserOpen,
+      // Synara's browser of local folders is not drawn here, so no key is its to take.
+      isLocalFolderBrowserOpen: false,
       localDirectoryMenuRef,
       composerMenuItemsRef,
       activeComposerMenuItemRef,
@@ -2286,7 +2412,7 @@ export function ChatController({ context }: { context: ChatContext }) {
   const onInterrupt = useCallback(() => {
     if (!activeThread) return;
     // A user Stop pauses the waiting queue instead of sending it after the turn (ChatView).
-    const releaseQueueHold = holdQueuedComposerTurnsForStop(activeThread.id);
+    const releaseQueueHold = terminal ? () => undefined : holdQueuedComposerTurnsForStop(activeThread.id);
     void request("orchestration.dispatchCommand", {
       command: {
         type: "thread.turn.interrupt",
@@ -2303,7 +2429,7 @@ export function ChatController({ context }: { context: ChatContext }) {
         description: error instanceof Error ? error.message : t("chat:theInterruptRequestFailedTryAgainInAMoment"),
       });
     });
-  }, [activeThread, t]);
+  }, [activeThread, t, terminal]);
 
   const setPromptFromTraits = useCallback(
     (nextPrompt: string) => {
@@ -2398,6 +2524,10 @@ export function ChatController({ context }: { context: ChatContext }) {
     threadFindHighlightStore.setActiveMatch(match);
     timelineControllerRef.current?.setActiveFindMatch(match);
   };
+  const openThreadFind = useCallback(() => {
+    setThreadFindOpen(true);
+    setThreadFindFocusNonce((current) => current + 1);
+  }, []);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
@@ -2416,32 +2546,12 @@ export function ChatController({ context }: { context: ChatContext }) {
       }
       event.preventDefault();
       event.stopPropagation();
-      setThreadFindOpen(true);
-      setThreadFindFocusNonce((current) => current + 1);
+      openThreadFind();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [openThreadFind]);
 
-  // ChatView's single-row composer: a started thread's composer is one pill row (+ / text / send)
-  // while the draft is one plain line; anything that needs the block's room keeps the block. A
-  // pending question keeps the row: its card above holds the choices, and the row only takes an
-  // optional typed answer, measured instead of the parked draft.
-  const composerSingleRow = useComposerSingleRow({
-    formRef: composerFormRef,
-    prompt: activePendingProgress ? activePendingProgress.customAnswer : prompt,
-    eligible:
-      !readOnly &&
-      !isComposerApprovalState &&
-      !isPreparingComposerImages &&
-      composerAssistantSelections.length === 0 &&
-      composerBrowserAnnotations.length === 0 &&
-      composerFileComments.length === 0 &&
-      composerPastedTexts.length === 0 &&
-      composerPullRequestContexts.length === 0 &&
-      composerFiles.length === 0 &&
-      composerImages.length === 0,
-  });
   const observedClaudeContextBudget = useMemo(
     () => deriveObservedClaudeContextBudget(threadActivities),
     [threadActivities],
@@ -2452,15 +2562,53 @@ export function ChatController({ context }: { context: ChatContext }) {
     [selectedProvider, threadActivities, t],
   );
 
-  const toggleComposerExtras = useStableCallback(() => {
-    setIsComposerExtrasPanelOpen((open) => !open);
-    scheduleComposerFocus();
-  });
-  const handlePromptChange = useStableCallback(onPromptChange);
-  const handleComposerCommandKey = useStableCallback(onComposerCommandKey);
-  const handleComposerPaste = useStableCallback(onComposerPaste);
-  const handleCollapsePastedText = useStableCallback(addPastedTextToDraft);
-  const handleProviderModelChange = useStableCallback(onProviderModelSelect);
+  // The models the app's panel lists, each with the efforts it can run at.
+  const composerAgents = useMemo(
+    () =>
+      (lockedProvider !== null
+        ? [lockedProvider]
+        : providerStatuses
+            .filter((status) => status.enabled !== false)
+            .map((status) => status.provider as ProviderKind)
+            .filter((provider, index, all) => all.indexOf(provider) === index && !settings.hiddenProviders.includes(provider))
+      ).map((provider) => {
+        const current = provider === selectedProvider;
+        return {
+          provider,
+          loading: loadingModelProviders[provider] ?? false,
+          models: composerModelList({
+            provider,
+            options:
+              (current ? modelOptionsByProviderInstance[selectedProviderInstanceId] : undefined) ??
+              modelOptionsByProvider[provider] ??
+              [],
+            runtimeModels:
+              (current ? runtimeModelsByProviderInstance[selectedProviderInstanceId] : undefined) ??
+              runtimeModelsByProvider[provider],
+          }),
+        };
+      }),
+    [
+      loadingModelProviders,
+      lockedProvider,
+      modelOptionsByProvider,
+      modelOptionsByProviderInstance,
+      providerStatuses,
+      runtimeModelsByProvider,
+      runtimeModelsByProviderInstance,
+      selectedProvider,
+      selectedProviderInstanceId,
+      settings.hiddenProviders,
+    ],
+  );
+  const composerTraitSelection = getComposerTraitSelection(
+    selectedProvider,
+    selectedModel,
+    prompt,
+    currentProviderModelOptions,
+    selectedRuntimeModel,
+    t,
+  );
 
   if (!activeThread) {
     return (
@@ -2470,12 +2618,6 @@ export function ChatController({ context }: { context: ChatContext }) {
     );
   }
 
-  const composerTraitSelection = getComposerTraitSelection(
-    selectedProvider,
-    selectedModel,
-    prompt,
-    currentProviderModelOptions,
-  );
   const contextWindowSelectionStatus = deriveContextWindowSelectionStatus({
     activeSnapshot: activeContextWindow,
     selectedValue: selectedProvider === "claudeAgent" ? composerTraitSelection.contextWindow : null,
@@ -2487,7 +2629,6 @@ export function ChatController({ context }: { context: ChatContext }) {
     status: contextWindowSelectionStatus,
     observedBudget: observedClaudeContextBudget,
   });
-  const composerFooterControlsPlan = composerFooterPlanForTier(0, Boolean(activeContextWindow));
 
   const transcript = (
     <ChatTranscriptPane
@@ -2519,7 +2660,7 @@ export function ChatController({ context }: { context: ChatContext }) {
       // one indicator is enough (ChatView).
       // The capsule stands in for the chip only where it is drawn: a read-only page has no
       // composer, so it keeps the chip.
-      runningSubagentRun={!readOnly && runningAgents.count > 0 ? null : runningSubagentRun}
+      runningSubagentRun={!noComposer && runningAgents.count > 0 ? null : runningSubagentRun}
       subagentThread={subagentThread}
       collapseFinishedTurns={settings.collapseFinishedTurns}
       activeTurnStartedAt={activeWorkStartedAt}
@@ -2530,7 +2671,7 @@ export function ChatController({ context }: { context: ChatContext }) {
       messageChangeSignal={timelineMessages}
       turnDiffSummaryByAssistantMessageId={turnDiffSummaryByAssistantMessageId}
       turnTimingByTurnId={turnTimingByTurnId}
-      threadError={activeThread.error ?? null}
+      threadError={(terminal ? terminalState.error : undefined) ?? activeThread.error ?? null}
       {...(readOnly
         ? {}
         : {
@@ -2538,9 +2679,12 @@ export function ChatController({ context }: { context: ChatContext }) {
             turnRecoveryDisabled:
               isSendBusy || isConnecting || isWorking || pendingApprovals.length > 0 || pendingUserInputs.length > 0,
             onContinueFailedTurn,
-            onChangeRecoveryModel: () => setIsModelPickerOpen(true),
+            onChangeRecoveryModel: () => emit("composerModelPanel", { threadId }),
           })}
-      onDismissThreadError={() => setThreadError(activeThread.id, null)}
+      onDismissThreadError={() => {
+        setThreadError(activeThread.id, null);
+        if (terminal) askTerminal("terminal.dismissError");
+      }}
       onOpenTurnDiff={(turnId, filePath) => setTurnDiffSelection({ turnId, filePath: filePath ?? null })}
       onOpenThread={openThread}
       revertTurnCountByUserMessageId={revertTurnCountByUserMessageId}
@@ -2591,44 +2735,7 @@ export function ChatController({ context }: { context: ChatContext }) {
     />
   );
 
-  const composerPickerControls = (
-    <ComposerModelPicker
-      collapseAccountName={!composerFooterControlsPlan.showAccountName}
-      hideContextWindowLabel={!composerFooterControlsPlan.showContextWindowLabel}
-      showEffortLabel={settings.composerEffortLabel}
-      showEffortBars={settings.composerEffortBars && composerFooterControlsPlan.showEffortBars}
-      contextWindowLabel={composerContextWindowLabel}
-      fastModeNotice={composerFastModeNotice}
-      effortControl={settings.composerEffortSlider ? "slider" : "menu"}
-      provider={selectedProvider}
-      model={selectedModelForPickerWithCustomFallback}
-      lockedProvider={lockedProvider}
-      providers={providerStatuses}
-      modelOptionsByProvider={modelOptionsByProvider}
-      modelOptionsByProviderInstance={modelOptionsByProviderInstance}
-      loadingModelProviders={loadingModelProviders}
-      onRefreshModels={refreshModels}
-      discoveryErrorsByProvider={discoveryErrorsByProvider}
-      hiddenProviders={settings.hiddenProviders}
-      providerOrder={settings.providerOrder}
-      providerInstances={providerInstances}
-      selectedProviderInstanceId={selectedProviderInstanceId}
-      threadId={threadId}
-      runtimeModel={selectedRuntimeModel}
-      runtimeModelsByProvider={runtimeModelsByProvider}
-      runtimeModelsByProviderInstance={runtimeModelsByProviderInstance}
-      runtimeAgents={dynamicAgents}
-      modelOptions={currentProviderModelOptions}
-      prompt={prompt}
-      onPromptChange={setPromptFromTraits}
-      onProviderModelChange={handleProviderModelChange}
-      onSelectionCommitted={scheduleComposerFocus}
-      open={isModelPickerOpen}
-      onOpenChange={setIsModelPickerOpen}
-    />
-  );
-
-  // The request the agent waits on. A read-only host (the terminal session) has no editor, but
+  // The request the agent waits on. A read-only host (a subagent's thread) has no editor, but
   // the agent still waits on this answer, so the panel is drawn there too, without the editor.
   const pendingPanel = activePendingApproval ? (
     <div className="pb-2">
@@ -2674,32 +2781,273 @@ export function ChatController({ context }: { context: ChatContext }) {
       </ComposerCapsule>
     ) : null;
 
-  const composerExtrasTrigger = (
-    <ComposerExtrasTrigger
-      open={isComposerExtrasPanelOpen}
-      panelId={COMPOSER_EXTRAS_PANEL_ID}
-      onToggle={toggleComposerExtras}
-    />
-  );
-  const composerContextMeter =
-    activeContextWindow && composerFooterControlsPlan.showContextMeter ? (
-      <ContextWindowMeter
-        usage={activeContextWindow}
-        showClaudeCache={activeThread.session?.provider === "claudeAgent"}
-        onOpenChange={setIsContextWindowMeterOpen}
-        {...(activeCumulativeCostUsd != null ? { cumulativeCostUsd: activeCumulativeCostUsd } : {})}
-        {...(contextWindowSelectionStatus.activeLabel !== undefined
-          ? { activeWindowLabel: contextWindowSelectionStatus.activeLabel }
-          : {})}
-        {...(contextWindowSelectionStatus.pendingSelectedLabel !== undefined
-          ? { pendingWindowLabel: contextWindowSelectionStatus.pendingSelectedLabel }
-          : {})}
-      />
-    ) : null;
+  // --- the app's message box (nativeComposer.tsx) -----------------------------------------
+  const composerText = isComposerApprovalState ? "" : activePendingProgress ? activePendingProgress.customAnswer : prompt;
+  const composerAnswersOnly = isComposerApprovalState || pendingUserInputs.length > 0;
+  const refusesTypedAnswer = activePendingProgress?.activeQuestion?.allowCustomAnswer === false;
+  const commitComposerTraits = (patch: Record<string, unknown>) =>
+    setComposerDraftProviderModelOptions(
+      threadId,
+      selectedProvider,
+      buildNextProviderOptions(selectedProvider, currentProviderModelOptions, patch),
+      { instanceId: selectedProviderInstanceId, persistSticky: true },
+    );
+  const composerState: NativeComposerState = {
+    placeholder: isComposerApprovalState
+      ? t("chat:placeholder_resolveApproval")
+      : activePendingProgress
+        ? refusesTypedAnswer
+          ? ""
+          : activePendingProgress.activeQuestion?.options.length === 0
+            ? t("chat:placeholder_typeAnswer")
+            : t("chat:orTypeYourOwnAnswer")
+        : hasLiveTurn || steerInFlight
+          ? t("chat:placeholder_followUp")
+          : (terminal?.placeholder ?? t("common:placeholder_default")),
+    disabled: isComposerEditorDisabled || refusesTypedAnswer,
+    collapsesPaste: canCollapsePastedTextToDraft ? PASTE_COLLAPSE : null,
+    takesFiles: terminal?.takesFiles !== false && !composerAnswersOnly,
+    filesLabel: t("chat:filesAndFolders"),
+    action: composerAction({
+      approvalWaits: isComposerApprovalState,
+      question: activePendingProgress
+        ? {
+            responding: activePendingIsResponding,
+            last: activePendingProgress.isLastQuestion,
+            complete: Boolean(activePendingResolvedAnswers),
+            canAdvance: activePendingProgress.canAdvance,
+          }
+        : null,
+      // Between a steer's interrupt and its new turn the box still stops it, and an idle quarantined
+      // runtime still offers Stop before recovery (ChatView).
+      running: phase === "running" || steerInFlight || isProviderDeliveryBlockDetail(activeThread.error),
+      sendsWhileRunning: terminal !== undefined,
+      hasContent: composerSendState.hasSendableContent,
+      hasPendingQuestions: pendingUserInputs.length > 0,
+      canResume: composerResumeTurnId !== null,
+      busy: isSendBusy || isRevertingCheckpoint,
+      connecting: isConnecting,
+      preparingImages: isPreparingComposerImages,
+      cacheReviewWaits: activeThread.claudeCacheReview != null,
+      t,
+    }),
+    mode:
+      interactionMode === "default" || isComposerApprovalState
+        ? null
+        : {
+            id: interactionMode,
+            label: interactionMode === "plan" ? t("workspace:plan_badge") : t("chat:debug"),
+            help: t("chat:modeClickToReturnToNormalBuildMode", {
+              value0: interactionMode === "plan" ? t("workspace:plan_badge") : t("chat:debug"),
+            }),
+          },
+    extras: terminal
+      ? []
+      : [
+          { id: "plan", label: t("chat:composerExtras_planMode"), on: interactionMode === "plan" },
+          { id: "debug", label: t("chat:debugMode2"), on: interactionMode === "debug" },
+          ...(composerTraitSelection.caps.supportsFastMode
+            ? [{ id: "fast" as const, label: t("chat:fastMode"), on: composerTraitSelection.fastModeEnabled }]
+            : []),
+        ],
+    attachments: composerAnswersOnly
+      ? []
+      : composerAttachments({
+          selections: composerAssistantSelections.length,
+          annotations: composerBrowserAnnotations,
+          comments: composerFileComments.length,
+          pastedTexts: composerPastedTexts,
+          pullRequests: composerPullRequestContexts,
+          files: composerFiles,
+          images: composerImages,
+          storedImages: durablyPersistedComposerImageIds,
+          unsavedImageIds: nonPersistedComposerImageIdSet,
+          t,
+        }),
+    preparing:
+      isPreparingComposerImages && !composerAnswersOnly
+        ? `${t("chat:optimizing")} ${pendingComposerImageCount === 1 ? t("common:image") : t("chat:images")}…`
+        : null,
+    menu:
+      composerMenuOpen && !isComposerApprovalState
+        ? composerMenu({
+            items: composerMenuItems,
+            triggerKind: effectiveComposerTriggerKind,
+            activeId: activeComposerMenuItem?.id ?? null,
+            loading: isComposerMenuLoading,
+            t,
+          })
+        : null,
+    // A terminal's agent, its model and how full it is are the app's to know.
+    permission: terminal
+      ? null
+      : composerPermission({
+          mode: runtimeMode,
+          activeMode: activeThread.session?.activeTurnId ? activeThread.session.runtimeMode : undefined,
+          provider: selectedProvider,
+          runtimeModel: selectedRuntimeModel,
+          providerStatus: activeProviderStatus,
+          t,
+        }),
+    model: terminal
+      ? null
+      : {
+          provider: selectedProvider,
+          model: selectedModelForPickerWithCustomFallback,
+          label: composerModelDisplayName(
+            selectedProvider,
+            resolveProviderModelLabel({
+              provider: selectedProvider,
+              lockedProvider,
+              model: selectedModelForPickerWithCustomFallback,
+              modelOptionsByProvider,
+              modelOptionsByProviderInstance,
+              selectedProviderInstanceId,
+            }),
+          ),
+          status: resolveComposerTraitStatusLabel(composerTraitSelection, t),
+          contextLabel: selectedProvider === "claudeAgent" ? composerContextWindowLabel : null,
+          fastNotice:
+            composerFastModeNotice && showsComposerFastModeBadge(composerTraitSelection)
+              ? { label: composerFastModeNotice.label, detail: composerFastModeNotice.detail }
+              : null,
+          traits: composerTraits(composerTraitSelection, t),
+          agents: composerAgents,
+        },
+    context: terminal
+      ? null
+      : composerContext({
+          usage: activeContextWindow,
+          costUsd: activeCumulativeCostUsd,
+          activeLabel: contextWindowSelectionStatus.activeLabel,
+          pendingLabel: contextWindowSelectionStatus.pendingSelectedLabel,
+          showClaudeCache: selectedProvider === "claudeAgent",
+          nowMs: meterNowMs,
+          t,
+        }),
+  };
+  const removeComposerAttachment = (kind: NativeComposerAttachmentKind, id: string) => {
+    switch (kind) {
+      case "selections":
+        return clearComposerAssistantSelectionsFromDraft();
+      case "annotation":
+        return removeComposerBrowserAnnotationFromDraft(id);
+      case "comments":
+        return clearComposerFileCommentsFromDraft();
+      case "pastedText":
+        return removeComposerPastedTextFromDraft(id);
+      case "pullRequest":
+        return removeComposerPullRequestContextFromDraft(id);
+      case "file":
+        return removeComposerFile(id);
+      case "image":
+        return removeComposerImageFromDraft(id);
+    }
+  };
+  const composerHandlers: NativeComposerHandlers = {
+    onEdit: (text, cursor, expandedCursor, adjacentToToken) =>
+      onPromptChange(text, cursor, expandedCursor, adjacentToToken, composerTerminalContexts.map((each) => each.id)),
+    onKey: onComposerCommandKey,
+    onSend: () => void onSend(),
+    onStop: onInterrupt,
+    onResume: onResumeFromComposer,
+    onCloseMenu: () => {
+      setComposerCommandPicker(null);
+      setComposerTrigger(null);
+    },
+    onFind: openThreadFind,
+    onToggleFast: toggleFastMode,
+    // As Synara's own picker does when it opens (ModelCatalogRefresh).
+    onModelsOpen: () => {
+      for (const instance of providerInstances) {
+        if (!composerAgents.some((agent) => agent.provider === instance.provider)) continue;
+        refreshModels(instance.provider, instance.instanceId, "if-stale").catch((error: unknown) =>
+          logOnce(`models:${instance.provider}`, `models failed: ${error instanceof Error ? error.message : String(error)}`),
+        );
+      }
+    },
+    // The panel's reset: the model's own effort and standard speed.
+    onResetTraits: () => {
+      const { defaultEffort } = composerTraitSelection;
+      const plan =
+        defaultEffort && defaultEffort !== composerTraitSelection.effort
+          ? planComposerEffortChange({
+              provider: selectedProvider,
+              selection: composerTraitSelection,
+              prompt,
+              value: defaultEffort,
+            })
+          : null;
+      const patch = {
+        ...(plan?.kind === "options" ? plan.patch : {}),
+        ...(composerTraitSelection.fastModeEnabled ? { fastMode: false } : {}),
+      };
+      if (Object.keys(patch).length > 0) commitComposerTraits(patch);
+    },
+    onPick: (id) => {
+      const item = composerMenuItems.find((each) => each.id === id);
+      if (item) onSelectComposerItem(item);
+    },
+    onHighlight: onComposerMenuItemHighlighted,
+    onPermission: (mode) => {
+      if (mode !== runtimeMode) handleRuntimeModeChange(mode);
+    },
+    onInteraction: (mode) => (mode === "default" ? resetInteractionMode() : handleInteractionModeChange(mode)),
+    onModel: (provider, model, effort) => {
+      const current = provider === selectedProvider;
+      const options = current ? currentProviderModelOptions : undefined;
+      const selection = getComposerTraitSelection(
+        provider,
+        model,
+        current ? prompt : "",
+        options,
+        resolveRuntimeModelDescriptor({
+          provider,
+          model,
+          runtimeModels:
+            (current ? runtimeModelsByProviderInstance[selectedProviderInstanceId] : undefined) ??
+            runtimeModelsByProvider[provider],
+        }),
+        t,
+      );
+      const plan =
+        effort && effort !== selection.effort
+          ? planComposerEffortChange({ provider, selection, prompt: current ? prompt : "", value: effort })
+          : null;
+      void onProviderModelSelect(provider, model, {
+        ...(plan?.kind === "options" ? { modelOptions: buildNextProviderOptions(provider, options, plan.patch) } : {}),
+        ...(current ? { instanceId: selectedProviderInstanceId } : {}),
+      });
+    },
+    onEffort: (value) => {
+      const plan = planComposerEffortChange({
+        provider: selectedProvider,
+        selection: composerTraitSelection,
+        prompt,
+        value,
+      });
+      if (plan?.kind === "prompt") setPromptFromTraits(plan.prompt);
+      else if (plan) commitComposerTraits(plan.patch);
+    },
+    onTrait: (trait) =>
+      commitComposerTraits(
+        "context" in trait
+          ? { [composerTraitSelection.contextWindowDescriptor?.id ?? "contextWindow"]: trait.context }
+          : trait,
+      ),
+    onMeterOpen: setIsContextWindowMeterOpen,
+    onRemove: removeComposerAttachment,
+    onExpandImage: (id) => {
+      const preview = buildExpandedImagePreview(composerImages, id);
+      if (preview) setExpandedImage(preview);
+    },
+    onShowPastedText: showComposerPastedTextInField,
+    onPasteText: addPastedTextToDraft,
+  };
 
-  // A read-only host (a terminal session's transcript, a subagent's thread) has no editor: what
+  // A read-only host with no terminal to type into (a subagent's thread) has no editor: what
   // the agent waits on is drawn alone.
-  const composer = readOnly ? (
+  const composer = noComposer ? (
     pendingPanel || pendingQuestionCapsule ? (
       <div ref={composerOverlayRef} className={COMPOSER_SLOT_CLASS_NAME} data-chat-composer-slot="" data-chat-pending-only="">
         <div className="pointer-events-auto relative z-10 w-full overflow-visible">
@@ -2712,17 +3060,17 @@ export function ChatController({ context }: { context: ChatContext }) {
     ) : null
   ) : (
     <div ref={composerOverlayRef} className={COMPOSER_SLOT_CLASS_NAME} data-chat-composer-slot="">
+      <NativeComposerBlur />
       <form
-        ref={composerFormRef}
         onSubmit={(event: FormEvent) => void onSend(event)}
         className="pointer-events-auto relative z-10 w-full overflow-visible"
         data-chat-composer-form="true"
-        // The input sits in a grey tray; the stacked rail above it takes the tray's tone.
+        // The app's box is a sheet of glass; the stacked rail above it takes a quiet tone of its own.
         data-composer-tray-host=""
       >
         <ComposerColumnFrame>
-          {/* As ChatView: activity above the input floats as capsules; queued follow-ups keep the
-              stacked rail fused onto the input; what the agent waits on floats above it. */}
+          {/* As ChatView: activity above the box floats as capsules; queued follow-ups keep the
+              stacked rail fused onto it; what the agent waits on floats above it. */}
           <div>
             <ComposerCapsuleRow>
               <ComposerTransportNotice />
@@ -2746,229 +3094,44 @@ export function ChatController({ context }: { context: ChatContext }) {
             />
             {pendingPanel}
           </div>
-          <div
-            className={cn(
-              COMPOSER_INPUT_SHELL_CLASS_NAME,
-              composerProviderState.composerFrameClassName,
-              composerOverlayOpen && !isComposerApprovalState && "overflow-visible",
-            )}
-            onDragEnter={onComposerDragEnter}
-            onDragOver={onComposerDragOver}
-            onDragLeave={onComposerDragLeave}
-            onDrop={onComposerDrop}
-            // Soft grey tray behind the composer and its status row (ChatView).
-            data-composer-tray=""
-            data-composer-layout={composerSingleRow ? "row" : undefined}
-          >
-            <div
-              data-chat-composer-surface=""
-              className={cn(
-                COMPOSER_INPUT_SURFACE_CLASS_NAME,
-                composerProviderState.composerSurfaceClassName,
-                composerSingleRow && COMPOSER_SINGLE_ROW_SURFACE_CLASS_NAME,
-                composerOverlayOpen && !isComposerApprovalState && "overflow-visible",
-              )}
-            >
-              <div
-                className={cn(
-                  composerSingleRow ? COMPOSER_SINGLE_ROW_EDITOR_CLASS_NAME : COMPOSER_EDITOR_PADDING_CLASS_NAME,
-                  composerOverlayOpen && !isComposerApprovalState && "overflow-visible",
-                )}
-              >
-                {composerOverlayOpen && !isComposerApprovalState ? (
-                  <div className={COMPOSER_COMMAND_MENU_FLOATING_WRAPPER_CLASS_NAME}>
-                    {composerExtrasPanelOpen ? (
-                      <ComposerExtrasPanel
-                        panelId={COMPOSER_EXTRAS_PANEL_ID}
-                        interactionMode={interactionMode}
-                        supportsFastMode={composerTraitSelection.caps.supportsFastMode}
-                        fastModeEnabled={composerTraitSelection.fastModeEnabled}
-                        threadId={threadId}
-                        onAddAttachments={addComposerAttachments}
-                        onToggleFastMode={toggleFastMode}
-                        onInteractionModeChange={handleInteractionModeChange}
-                        onInsertGoal={() => undefined}
-                        onClose={() => {
-                          setIsComposerExtrasPanelOpen(false);
-                          scheduleComposerFocus();
-                        }}
-                      />
-                    ) : (
-                      <ComposerCommandMenu
-                        items={composerMenuItems}
-                        resolvedTheme={resolvedTheme}
-                        isLoading={isComposerMenuLoading}
-                        triggerKind={effectiveComposerTriggerKind}
-                        activeItemId={activeComposerMenuItem?.id ?? null}
-                        onHighlightedItemChange={onComposerMenuItemHighlighted}
-                        onSelect={onSelectComposerItem}
-                      />
-                    )}
-                  </div>
-                ) : null}
-                {!isComposerApprovalState && pendingUserInputs.length === 0 && isPreparingComposerImages ? (
-                  <div className="flex items-center gap-1.5 px-1 text-ui leading-snug text-muted-foreground" role="status">
-                    <LoaderCircleIcon className="size-3.5 animate-spin" />
-                    {t("chat:optimizing")}{" "}
-                    {pendingComposerImageCount === 1 ? t("common:image") : t("chat:images")}…
-                  </div>
-                ) : null}
-                {!isComposerApprovalState &&
-                pendingUserInputs.length === 0 &&
-                (composerAssistantSelections.length > 0 ||
-                  composerBrowserAnnotations.length > 0 ||
-                  composerFileComments.length > 0 ||
-                  composerPastedTexts.length > 0 ||
-                  composerPullRequestContexts.length > 0 ||
-                  composerFiles.length > 0 ||
-                  composerImages.length > 0 ||
-                  durablyPersistedComposerImageIds.length > 0) ? (
-                  <ComposerReferenceAttachments
-                    assistantSelections={composerAssistantSelections}
-                    browserAnnotations={composerBrowserAnnotations}
-                    fileComments={composerFileComments}
-                    pastedTexts={composerPastedTexts}
-                    pullRequestContexts={composerPullRequestContexts}
-                    files={composerFiles}
-                    images={composerImages}
-                    persistedImages={durablyPersistedComposerImageIds}
-                    nonPersistedImageIdSet={nonPersistedComposerImageIdSet}
-                    onExpandImage={setExpandedImage}
-                    onRemoveAssistantSelections={clearComposerAssistantSelectionsFromDraft}
-                    onRemoveBrowserAnnotation={removeComposerBrowserAnnotationFromDraft}
-                    onRemoveFileComments={clearComposerFileCommentsFromDraft}
-                    onRemovePastedText={removeComposerPastedTextFromDraft}
-                    onShowPastedTextInField={showComposerPastedTextInField}
-                    onRemovePullRequestContext={removeComposerPullRequestContextFromDraft}
-                    onRemoveFile={removeComposerFile}
-                    onRemoveImage={removeComposerImageFromDraft}
-                  />
-                ) : null}
-                <ComposerPromptEditor
-                  key={threadId}
-                  ref={composerEditorRef}
-                  value={isComposerApprovalState ? "" : activePendingProgress ? activePendingProgress.customAnswer : prompt}
-                  cursor={composerCursor}
-                  terminalContexts={!isComposerApprovalState && pendingUserInputs.length === 0 ? composerTerminalContexts : []}
-                  mentionReferences={selectedComposerMentions}
-                  onRemoveTerminalContext={removeComposerTerminalContextFromDraft}
-                  onChange={handlePromptChange}
-                  onCommandKeyDown={handleComposerCommandKey}
-                  onPaste={handleComposerPaste}
-                  {...(canCollapsePastedTextToDraft ? { onCollapsePastedText: handleCollapsePastedText } : {})}
-                  placeholder={
-                    isComposerApprovalState
-                      ? t("chat:placeholder_resolveApproval")
-                      : activePendingProgress
-                        ? activePendingProgress.activeQuestion?.allowCustomAnswer === false
-                          ? ""
-                          : activePendingProgress.activeQuestion?.options.length === 0
-                            ? t("chat:placeholder_typeAnswer")
-                            : t("chat:orTypeYourOwnAnswer")
-                        : hasLiveTurn || steerInFlight
-                          ? t("chat:placeholder_followUp")
-                          : t("common:placeholder_default")
-                  }
-                  disabled={
-                    isComposerEditorDisabled || activePendingProgress?.activeQuestion?.allowCustomAnswer === false
-                  }
-                  singleLine={composerSingleRow}
-                />
-              </div>
-              {activePendingApproval ? null : (
-                // A started thread's composer keeps to + / text / send: permissions, model and
-                // the context ring sit in the status row under it (ChatView's composerStatusBelow).
-                <ChatComposerFooter
-                  layout={composerSingleRow ? "row" : "block"}
-                  isComposerFooterCompact={false}
-                  leadingControls={composerExtrasTrigger}
-                  composerPickerControls={null}
-                  contextMeter={null}
-                  interactionMode={interactionMode}
-                  resetInteractionMode={resetInteractionMode}
-                  sidebarAction={null}
-                  voice={NO_VOICE}
-                  pendingInput={
-                    activePendingProgress
-                      ? {
-                          progress: activePendingProgress,
-                          responding: activePendingIsResponding,
-                          answersComplete: Boolean(activePendingResolvedAnswers),
-                        }
-                      : null
-                  }
-                  submission={{
-                    phase,
-                    // Between a steer's interrupt and its new turn the composer still stops it.
-                    steerInFlight,
-                    // An idle quarantined runtime still offers Stop before recovery (ChatView).
-                    recoveryStopAvailable: isProviderDeliveryBlockDetail(activeThread.error),
-                    busy: isSendBusy || isRevertingCheckpoint,
-                    connecting: isConnecting,
-                    expired: false,
-                    hasPendingCacheReview: activeThread.claudeCacheReview != null,
-                    preparingImages: isPreparingComposerImages,
-                    preparingWorktree: false,
-                    hasContent: composerSendState.hasSendableContent,
-                    hasPendingUserInputs: pendingUserInputs.length > 0,
-                    showPlanFollowUp: false,
-                    hasPrompt: prompt.trim().length > 0,
-                    onInterrupt,
-                    onImplementInNewThread: () => undefined,
-                    ...(composerResumeTurnId !== null ? { onResume: onResumeFromComposer } : {}),
-                  }}
-                />
-              )}
-            </div>
-            {/* ChatView's row under the composer card, inside the grey tray: permission, then
-                model/effort and the context ring. */}
-            <div
-              data-chat-composer-status-row=""
-              className="@container flex min-h-8 w-full min-w-0 flex-wrap items-center gap-1 px-0.5 pb-0.5 pt-1"
-            >
-              <RuntimeUsageControls
-                provider={selectedProvider}
-                runtimeModel={selectedRuntimeModel}
-                providerStatus={activeProviderStatus}
-                runtimeMode={runtimeMode}
-                activeRuntimeMode={
-                  activeThread.session?.activeTurnId ? activeThread.session.runtimeMode : undefined
-                }
-                onRuntimeModeChange={handleRuntimeModeChange}
-                contextWindow={activeContextWindow}
-                cumulativeCostUsd={activeCumulativeCostUsd}
-                activeContextWindowLabel={contextWindowSelectionStatus.activeLabel}
-                pendingContextWindowLabel={contextWindowSelectionStatus.pendingSelectedLabel}
-                className="shrink-0"
-              />
-              <div className="min-w-0 flex-1" />
-              <div className="ml-auto flex min-w-0 shrink items-center gap-2 pr-0.5">
-                {composerPickerControls}
-                {composerContextMeter ? <span className="ms-1 flex">{composerContextMeter}</span> : null}
-              </div>
-            </div>
-          </div>
+          {/* The app's box stands over the page's foot, on glass the conversation scrolls behind. */}
+          <NativeComposerRoom />
         </ComposerColumnFrame>
       </form>
+      <NativeComposer
+        threadId={context.threadId}
+        text={composerText}
+        cursor={composerCursor}
+        state={composerState}
+        handlers={composerHandlers}
+        terminalContextIds={composerTerminalContexts.map((each) => each.id)}
+        images={composerAnswersOnly ? NO_IMAGES : composerImages}
+        editorRef={composerEditorRef}
+      />
     </div>
   );
 
   return (
     <WorkspaceFileOpenerContext.Provider value={fileOpener}>
-      <div className="relative flex h-full min-h-0 flex-1 flex-col overflow-hidden" data-chat-root="" data-read-only={readOnly ? "true" : undefined}>
+      <div
+        className="relative flex h-full min-h-0 flex-1 flex-col overflow-hidden"
+        data-chat-root=""
+        data-read-only={readOnly ? "true" : undefined}
+        // What the app does not take itself: an editor's folders, an image dragged out of a page.
+        {...(noComposer
+          ? {}
+          : {
+              onDragEnter: onComposerDragEnter,
+              onDragOver: onComposerDragOver,
+              onDragLeave: onComposerDragLeave,
+              onDrop: onComposerDrop,
+            })}
+      >
         {transcript}
-        {/* As Synara's ChatView lays it out: the composer floats at the top of an in-flow dock
-            (`bottom-full`), so the transcript's viewport ends at the composer's bottom edge and
-            nothing scrolls through the status row under it. A read-only page has neither; the
-            native composer below it keeps its own. */}
+        {/* As Synara's ChatView lays it out: what stands over the box floats at the top of an in-flow
+            dock (`bottom-full`), which here has no height: the box itself is the app's. */}
         <div className="relative z-10 w-full shrink-0" data-chat-composer-dock="">
           {composer}
-          {readOnly ? null : (
-            <>
-              {/* Gap under the composer tray; its status row lives inside the tray (ChatView). */}
-              <div className="pb-1.5" />
-            </>
-          )}
         </div>
         <ChatThreadFindHost
           open={threadFindOpen}
@@ -3003,19 +3166,6 @@ export function ChatController({ context }: { context: ChatContext }) {
     </WorkspaceFileOpenerContext.Provider>
   );
 }
-
-const NO_VOICE = {
-  enabled: false,
-  recording: false,
-  starting: false,
-  waitingForAudio: false,
-  transcribing: false,
-  durationLabel: "",
-  waveformLevels: [] as readonly number[],
-  onCancel: () => undefined,
-  onSubmit: () => undefined,
-  onToggle: () => undefined,
-};
 
 function composerTraitCapsOf(provider: ProviderKind, model: string | null) {
   return getComposerTraitSelection(provider, model as ModelSlug, "", undefined).caps;

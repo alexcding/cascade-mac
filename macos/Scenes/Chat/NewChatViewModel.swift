@@ -48,7 +48,7 @@ import UniformTypeIdentifiers
     /// The session worktree a chat started in a session's pane is tagged with; nil elsewhere.
     let worktreePath: String?
     private(set) var agents: [Agent] = []
-    var agent: String? { didSet { if oldValue != agent { modelsLoad = Task { await loadModels() } } } }
+    var agent: String? { didSet { if oldValue != agent { completion.hide(); modelsLoad = Task { await loadModels() } } } }
     /// The models' read a change of agent started, for `load` to wait on rather than start another.
     @ObservationIgnored private(set) var modelsLoad: Task<Void, Never>?
     private(set) var models: [ChatModelOption] = []
@@ -90,6 +90,7 @@ import UniformTypeIdentifiers
     private(set) var focusRequest = 0
     /// The last request the field acted on (`ChatComposing.focusTaken`); not drawn.
     @ObservationIgnored var focusTaken = 0
+    let completion = ComposerCompletion()
     /// The chat made for a Start whose first message then failed: Start again sends it there
     /// rather than making another chat.
     private(set) var startedShell: ChatThreadShell?
@@ -118,6 +119,7 @@ import UniformTypeIdentifiers
         self.worktreePath = worktreePath
         self.agent = agent
         self.service = service
+        completion.source = .init(service)
     }
 
     var standalone: Bool { projectID == nil }
@@ -319,6 +321,7 @@ import UniformTypeIdentifiers
         guard project?.id != projectID || workspace != folder else { return }
         projectID = project?.id
         folder = workspace
+        completion.hide()
         if errorFromModels { error = nil; errorFromModels = false }
         modelsRequest = UUID()
         guard agents.contains(where: { $0.cli == agent }) else { loadingModels = false; return }
@@ -410,6 +413,7 @@ import UniformTypeIdentifiers
     func retire() {
         retired = true
         onAction = { _ in }
+        completion.hide()
     }
 
     /// A form made anew (on reconnect) keeps what the one before had typed and attached, the chat
@@ -438,11 +442,14 @@ import UniformTypeIdentifiers
 extension NewChatViewModel: ChatComposing {
     /// Files can be added until Start is under way.
     var canAttach: Bool { !retired && !busy }
+    var canEdit: Bool { canAttach }
+    var draft: String { prompt }
     func edit(_ text: String, files: [ChatAttachment], caret: Int?) {
         guard !retired else { return }
         if attachments != files { attachments = files }
         if prompt != text { prompt = text }
         if self.caret != caret { self.caret = caret }
+        completion.update(text, caret: caret, in: .init(agent: agent, folder: folder))
     }
 
     /// Places files at the caret, or at the end with no caret; a file already in the message is
@@ -468,8 +475,6 @@ extension NewChatViewModel: ChatComposing {
         }
     }
 
-    /// Start's composers complete nothing: the suggestion keys and Escape take the protocol's
-    /// defaults, so Escape goes on to what holds them.
     func submit() async { await start() }
 }
 

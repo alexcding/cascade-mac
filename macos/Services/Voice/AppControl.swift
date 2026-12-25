@@ -398,7 +398,8 @@ struct UIElement: Equatable, Sendable, Encodable {
         } else {
             responder.insertText(text)
         }
-        if submit { responder.insertNewline(nil) }
+        // Through the composer's own Return, which sends; `insertNewline` alone writes a line break.
+        if submit, let composer = responder as? ComposerTextView { composer.doCommand(by: #selector(NSResponder.insertNewline(_:))) } else if submit { responder.insertNewline(nil) }
     }
 
     /// Every node of the visible windows' trees, indented, with role, label and why a node was

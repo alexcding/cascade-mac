@@ -14,12 +14,12 @@ import Testing
     var replies: [(String, AgentPromptReply)] = []
     var terminalShown = 0
     var watcher: PermissionWatcher?
-    /// What the CLI and the worktree offer the suggestion list.
+    /// What the CLI offers the composer's `/`.
     var commands: [AgentCommand] = []
-    /// How long the command list takes to arrive.
-    var commandsDelay: Duration = .zero
-    var files: [String] = []
-    var fileQueries: [String] = []
+    /// The images written to files for it.
+    var staged = 0
+    /// The times its turn was stopped.
+    var interrupts = 0
     /// What the CLI's profile says: a message typed while it works goes into its own queue.
     var queuesMidTurn = false
     /// The messages whose Enter was pressed.
@@ -28,7 +28,7 @@ import Testing
     var submitted: [String] = []
     var queueKey: String?
     /// Runs once the text is typed, before its Enter.
-    var afterText: () -> Void = {}
+    var afterText: () async -> Void = {}
     /// What the transcript endpoint answers with `format=thread`, and the `since` of each read.
     var threadReply: JSONValue = ["revision": "t1", "snapshot": ["snapshotSequence": 5, "thread": ["id": "transcript-s1"]]]
     var threadSinces: [String?] = []
@@ -45,6 +45,9 @@ import Testing
     /// The files the page asked to open.
     var opened: [String] = []
 
+    /// The terminal's rows. There as the model is made, the app also reads the CLI's lists.
+    var screen: [String]?
+
     /// Held strongly by what it builds: a send can finish after the test that started it.
     func model() -> TranscriptChatModel {
         TranscriptChatModel(
@@ -58,14 +61,16 @@ import Testing
                 try await clear()
                 self.pasted.append(files.map(\.path))
                 self.typed.append(text)
-                self.afterText()
+                await self.afterText()
                 try await clear()
                 self.entered.append(text)
                 self.submitted.append(submit)
             },
-            completions: .init(
-                commands: { try? await Task.sleep(for: self.commandsDelay); return self.commands },
-                files: { query in self.fileQueries.append(query); return self.files }),
+            interrupt: { self.interrupts += 1 },
+            commands: { self.commands },
+            menus: screen == nil ? nil : AgentMenuModel(read: CodexMenu.read, promptLine: CodexMenu.promptLine, rows: { self.screen }, write: { _ in }),
+            screen: { self.screen },
+            promptLine: { CodexMenu.promptLine($0) ?? ClaudePrompt.line($0) },
             permissions: .init(
                 runID: { self.runID },
                 watch: { run, watcher in self.watched.append(run); self.watcher = watcher },
@@ -81,11 +86,22 @@ import Testing
             showTerminal: { self.terminalShown += 1 },
             openFile: { path, _ in self.opened.append(path) },
             fork: { self.forks += 1 },
+            stage: { _ in self.staged += 1; return "/tmp/My\\ Shot.png" },
             makePage: { context, backend in
                 ChatPageModel(context: context, backend: backend, copy: { _ in }, output: { self.outputs.append($0) })
             })
     }
 }
+
+private extension TranscriptChatModel {
+    /// A message sent from the composer, until it is typed or given back.
+    func send(_ text: String, files: [ChatAttachment] = []) async {
+        await (try? accept(text, files: files))?.value
+    }
+}
+
+/// What a CLI asks as Claude draws it: Enter takes the marked answer.
+private let question = ["  Do you want to proceed?", "❯ 1. Yes", "  2. No", "", "  Esc to cancel"]
 
 private func prompt(_ id: String, at date: Date) -> TranscriptTurn {
     TranscriptTurn(id: id, role: .user, timestamp: ISO8601DateFormatter().string(from: date), ended: nil, model: nil,
@@ -98,59 +114,49 @@ private func prompt(_ id: String, at date: Date) -> TranscriptTurn {
     #expect(condition())
 }
 
-@MainActor @Test func aMessageSentWhileTheAgentWorksWaitsForItsPrompt() async {
+/// The chat has no queue: each message is typed as it is sent, whatever the CLI says of queueing and
+/// whether or not its hooks are there, and is shown as sent until the transcript has it.
+@MainActor @Test func messagesAreTypedAsTheyAreSentWhileTheAgentWorks() async {
     let fixture = ChatFixture(), chat = fixture.model()
+    fixture.transcript = AgentTranscript(revision: "r0", turns: [], hooks: "absent")
+    await chat.refresh()
     chat.setAgentState(busy: true, idle: false)
-    chat.draft = "and the tests"
-    await chat.send()
-    // A dialog may be up in the terminal the chat covers: nothing is typed into it.
-    #expect(fixture.typed.isEmpty && chat.queuedPrompt == "and the tests" && chat.draft.isEmpty && !chat.canSend)
-    chat.setAgentState(busy: false, idle: true)
-    try? await Task.sleep(for: .milliseconds(50))
-    #expect(fixture.typed == ["and the tests"] && chat.queuedPrompt == nil && chat.pendingPrompt == "and the tests")
+    await chat.send("and the tests")
+    await chat.send("then the docs")
+    #expect(fixture.entered == ["and the tests", "then the docs"] && chat.returned == nil && chat.error == nil)
+    #expect(chat.pendingPrompts == ["and the tests", "then the docs"] && chat.composerState.pending == chat.pendingPrompts)
+    fixture.transcript = AgentTranscript(revision: "r1", turns: [prompt("and the tests", at: Date())], hooks: "absent")
+    await chat.refresh()
+    #expect(chat.pendingPrompts == ["then the docs"], "The CLI still has the other in its queue")
 }
 
-@MainActor @Test func aHeldMessageGoesOnlyWhenAskedAndComesBackWhenCancelled() async {
+/// A command the CLI answers by itself is in no transcript: its bubble goes with the CLI at its prompt.
+@MainActor @Test func aCommandTheTranscriptNeverHasDoesNotStayAsSent() async throws {
     let fixture = ChatFixture(), chat = fixture.model()
-    chat.draft = "first"
-    await chat.send()
-    #expect(fixture.typed.isEmpty, "Never heard at its prompt, the agent is not typed into")
-    await chat.sendQueuedNow()
-    #expect(fixture.typed == ["first"])
-    chat.draft = "second"
-    await chat.send()
-    chat.cancelQueued()
-    #expect(chat.queuedPrompt == nil && chat.draft == "second" && fixture.typed == ["first"])
+    chat.setAgentState(busy: false, idle: true)
+    chat.appear()
+    defer { chat.retire() }
+    await chat.send("/status")
+    #expect(chat.pendingPrompts == ["/status"])
+    try await Task.sleep(for: .seconds(3))
+    try await eventually { chat.pendingPrompts.isEmpty }
 }
 
-/// A session that goes on in another agent has a chat of that agent's: a message written or held in
-/// the one before is in its field, with its files, and is not sent by itself.
+/// A session that goes on in another agent has a chat of that agent's: a message the one before was not
+/// given is back in its composer, with its files, and is not sent by itself.
 @MainActor @Test func aMessageNeverSentGoesToTheChatOfTheAgentThatComes() async {
-    let shot = ChatAttachment(path: "/tmp/shot.png", name: "shot.png"), mark = String(ChatCompletion.fileMark)
-    let before = ChatFixture().model(), fixture = ChatFixture(), after = fixture.model()
+    let shot = ChatAttachment(path: "/tmp/My\\ Shot.png", name: "My Shot.png"), other = ChatAttachment(path: "/tmp/other.png", name: "other.png")
+    let asked = ChatFixture(), before = asked.model(), fixture = ChatFixture(), after = fixture.model()
+    asked.screen = question
     #expect(!before.hasUnsent)
-    before.draft = "look at "
-    before.attach([shot])
-    await before.send()
-    #expect(before.queuedPrompt != nil && before.hasUnsent)
+    await before.send("first", files: [shot])
+    await before.send("second", files: [other])
+    #expect(before.hasUnsent && asked.typed.isEmpty)
     after.takeUnsent(from: before)
-    #expect(after.draft == mark + "look at" && after.attachments == [shot], "\(after.draft)")
-    #expect(after.queuedPrompt == nil && after.canSend && fixture.typed.isEmpty)
-
-    let written = ChatFixture().model(), next = ChatFixture().model()
-    written.draft = "half a thou"
-    next.takeUnsent(from: written)
-    #expect(next.draft == "half a thou" && next.attachments.isEmpty)
-
-    // One held and another written since: both, in the order they were written, each with its file.
-    let other = ChatAttachment(path: "/tmp/other.png", name: "other.png")
-    let both = ChatFixture().model(), last = ChatFixture().model()
-    both.draft = "first"
-    both.attach([shot])
-    await both.send()
-    both.edit("second " + mark, files: [other], caret: 8)
-    last.takeUnsent(from: both)
-    #expect(last.draft == mark + "first\nsecond " + mark && last.attachments == [shot, other], "\(last.draft)")
+    // Both, in the order they were written.
+    #expect(after.returned?.text == "first\nsecond" && fixture.typed.isEmpty)
+    #expect(after.returned?.files == [.init(id: shot.id.uuidString, name: "My Shot.png", path: "/tmp/My Shot.png"),
+                                      .init(id: other.id.uuidString, name: "other.png", path: "/tmp/other.png")])
 }
 
 @MainActor @Test func theSentBubbleClearsOnAPromptWrittenAfterItNotOnTheCount() async {
@@ -159,23 +165,21 @@ private func prompt(_ id: String, at date: Date) -> TranscriptTurn {
     fixture.transcript = AgentTranscript(revision: "r1", turns: [prompt("a", at: old), prompt("b", at: old)], hooks: "installed")
     await chat.refresh()
     chat.setAgentState(busy: false, idle: true)
-    chat.draft = "c"
-    await chat.send()
-    #expect(chat.pendingPrompt == "c")
+    await chat.send("c")
+    #expect(chat.pendingPrompts == ["c"])
     // The window moved: an old prompt fell off the front and a new one came in, so the count held.
     fixture.transcript = AgentTranscript(revision: "r2", turns: [prompt("b", at: old), prompt("c", at: Date())], hooks: "installed")
     await chat.refresh()
-    #expect(chat.pendingPrompt == nil)
+    #expect(chat.pendingPrompts.isEmpty)
 }
 
 @MainActor @Test func aSentBubbleStaysWhileOnlyOlderPromptsAreRead() async {
     let fixture = ChatFixture(), chat = fixture.model()
     chat.setAgentState(busy: false, idle: true)
-    chat.draft = "c"
-    await chat.send()
+    await chat.send("c")
     fixture.transcript = AgentTranscript(revision: "r1", turns: [prompt("a", at: Date().addingTimeInterval(-600))], hooks: "installed")
     await chat.refresh()
-    #expect(chat.pendingPrompt == "c")
+    #expect(chat.pendingPrompts == ["c"])
 }
 
 private func stamp(_ date: Date) -> String {
@@ -184,40 +188,35 @@ private func stamp(_ date: Date) -> String {
     return formatter.string(from: date)
 }
 
-@MainActor @Test func anInterruptTheHooksMissedStillLetsAHeldMessageGo() async throws {
+@MainActor @Test func anInterruptTheHooksMissedIsReadFromTheTranscript() async {
     let fixture = ChatFixture(), chat = fixture.model()
     // The turn started, and Claude sends no Stop for an interrupt: the hooks still say busy.
     chat.setAgentState(busy: true, idle: false)
-    chat.draft = "try it another way"
-    await chat.send()
-    #expect(fixture.typed.isEmpty)
     try? await Task.sleep(for: .milliseconds(20))
     fixture.transcript = AgentTranscript(revision: "r1", turns: [], hooks: "installed", atPrompt: stamp(Date()))
     await chat.refresh()
-    try await eventually { fixture.typed == ["try it another way"] && !chat.atPrompt }
-    #expect(fixture.typed == ["try it another way"] && chat.atPrompt == false, "Typing it starts work again")
+    #expect(chat.atPrompt)
+    await chat.send("try it another way")
+    #expect(fixture.typed == ["try it another way"] && !chat.atPrompt, "Typing it starts work again")
 }
 
 @MainActor @Test func aFreshCodexSessionTakesAMessageAtOnce() async {
     let fixture = ChatFixture(), chat = fixture.model()
     fixture.transcript = AgentTranscript(revision: "r1", turns: [], hooks: "installed", atPrompt: stamp(Date().addingTimeInterval(-30)))
     await chat.refresh()
-    chat.draft = "hello"
-    await chat.send()
+    await chat.send("hello")
     #expect(fixture.typed == ["hello"])
 }
 
-@MainActor @Test func aPromptMarkerOlderThanTheTurnHoldsNothingBack() async {
+@MainActor @Test func aPromptMarkerOlderThanTheTurnIsNotItsEnd() async {
     let fixture = ChatFixture(), chat = fixture.model()
     fixture.transcript = AgentTranscript(revision: "r1", turns: [], hooks: "installed", atPrompt: stamp(Date().addingTimeInterval(-30)))
     await chat.refresh()
     // A turn began after the marker was written; the transcript has not caught up.
     chat.setAgentState(busy: true, idle: false)
-    chat.draft = "wait for it"
-    await chat.send()
     fixture.transcript = AgentTranscript(revision: "r2", turns: [], hooks: "installed", atPrompt: stamp(Date().addingTimeInterval(-30)))
     await chat.refresh()
-    #expect(fixture.typed.isEmpty && chat.queuedPrompt == "wait for it")
+    #expect(!chat.atPrompt)
 }
 
 @Test func theTranscriptCarriesTheProfileTheBackendSends() throws {
@@ -235,18 +234,6 @@ private func stamp(_ date: Date) -> String {
     #expect(transcript.turns?.first?.blocks.first?.kind == "run")
 }
 
-@MainActor @Test func claudeTakesAMessageWhileItWorksAsItsTerminalWould() async {
-    let fixture = ChatFixture()
-    fixture.queuesMidTurn = true
-    let chat = fixture.model()
-    await chat.refresh()
-    chat.setAgentState(busy: true, idle: false)
-    chat.draft = "and the tests"
-    await chat.send()
-    #expect(fixture.entered == ["and the tests"] && chat.queuedPrompt == nil)
-    #expect(chat.pendingPrompt == "and the tests")
-}
-
 // Codex refuses a command entered mid-turn, and queues one sent with Tab; a message it takes at once.
 @MainActor @Test func aCommandSentMidTurnGoesToTheCLIsOwnQueue() async {
     let fixture = ChatFixture()
@@ -255,136 +242,103 @@ private func stamp(_ date: Date) -> String {
     let chat = fixture.model()
     await chat.refresh()
     chat.setAgentState(busy: true, idle: false)
-    for text in ["/compact", "and the tests"] { chat.draft = text; await chat.send() }
+    for text in ["/compact", "and the tests"] { await chat.send(text) }
     chat.setAgentState(busy: false, idle: true)
-    chat.draft = "/compact"
-    await chat.send()
+    await chat.send("/compact")
     #expect(fixture.entered == ["/compact", "and the tests", "/compact"] && fixture.submitted == ["\t", "\r", "\r"])
 }
 
-@MainActor @Test func aMessageWaitsWhileTheTranscriptShowsAQuestionOpen() async throws {
-    let fixture = ChatFixture()
-    fixture.queuesMidTurn = true
-    fixture.transcript = AgentTranscript(revision: "r1", turns: [], hooks: "installed", asking: true)
-    let chat = fixture.model()
-    await chat.refresh()
-    chat.setAgentState(busy: true, idle: false)
-    chat.draft = "and the tests"
-    await chat.send()
-    #expect(fixture.typed.isEmpty && chat.queuedPrompt == "and the tests")
-    fixture.transcript = AgentTranscript(revision: "r2", turns: [], hooks: "installed", asking: false)
-    await chat.refresh()
-    try await eventually { fixture.entered == ["and the tests"] }
-}
-
-@MainActor @Test func aMessageWaitsWhileClaudeMayBeAskingInTheTerminal() async throws {
-    let fixture = ChatFixture()
-    fixture.queuesMidTurn = true
-    let chat = fixture.model()
-    await chat.refresh()
-    chat.setAgentState(busy: true, idle: false, asking: true)
-    chat.draft = "and the tests"
-    await chat.send()
-    // Its Enter would pick the question's first answer, or allow the tool.
-    #expect(fixture.typed.isEmpty && chat.queuedPrompt == "and the tests")
-    chat.setAgentState(busy: true, idle: false, asking: false)
-    try await eventually { fixture.entered == ["and the tests"] }
-}
-
-@MainActor @Test func aPromptThatGoesUpMidMessageHoldsItsEnterUntilItIsAnswered() async throws {
-    let fixture = ChatFixture()
-    fixture.queuesMidTurn = true
-    let chat = fixture.model()
-    await chat.refresh()
-    chat.setAgentState(busy: true, idle: false)
-    fixture.afterText = { chat.setAgentState(busy: true, idle: false, asking: true) }
-    chat.draft = "and the tests"
-    let sending = Task { await chat.send() }
-    try await eventually { fixture.typed == ["and the tests"] }
-    try? await Task.sleep(for: .milliseconds(300))
-    // Enter would take the prompt's first choice.
-    #expect(fixture.entered.isEmpty && chat.sending && chat.paused)
-    fixture.afterText = {}
-    chat.setAgentState(busy: true, idle: false, asking: false)
-    await sending.value
-    #expect(fixture.entered == ["and the tests"] && chat.queuedPrompt == nil)
-}
-
-@MainActor @Test func aPausedMessageStopsWhereItIsAndComesBackToTheField() async throws {
-    for stop in ["cancel", "leave", "restart"] {
-        let fixture = ChatFixture()
-        fixture.queuesMidTurn = true
-        let chat = fixture.model()
+/// Its Enter would pick the question's first answer, or allow the tool: the message goes back into the box,
+/// with why, however the question is known of.
+@MainActor @Test func aMessageIsNotTypedIntoAQuestion() async {
+    for known in ["hook", "transcript", "screen", "card"] {
+        let fixture = ChatFixture(), chat = fixture.model()
+        if known == "transcript" { fixture.transcript = AgentTranscript(revision: "r1", turns: [], hooks: "installed", asking: true) }
+        if known == "screen" { fixture.screen = question }
+        await chat.refresh()
+        chat.setAgentState(busy: true, idle: false, asking: known == "hook")
+        if known == "card" {
+            chat.appear()
+            try? await eventually { fixture.watcher != nil }
+            fixture.watcher?.show(AgentPermissionPrompt(id: "p1", details: .init(tool: "Bash", detail: "rm -rf build", reason: "")))
+        }
+        await chat.send("and the tests")
+        #expect(fixture.typed.isEmpty && chat.returned?.text == "and the tests" && chat.pendingPrompts.isEmpty, "\(known)")
+        #expect(chat.error?.contains("is asking something in the terminal") == true, "\(known)")
+        // Answered, the next goes.
+        fixture.screen = nil
+        fixture.watcher?.show(nil)
+        fixture.transcript = AgentTranscript(revision: "r2", turns: [], hooks: "installed", asking: false)
         await chat.refresh()
         chat.setAgentState(busy: true, idle: false)
-        fixture.afterText = { chat.setAgentState(busy: true, idle: false, asking: true) }
-        chat.draft = "and the tests"
-        let sending = Task { await chat.send() }
-        try await eventually { chat.paused }
-        switch stop {
-        case "cancel": chat.cancelQueued()
-        case "leave": chat.disappear()
-        default: chat.setAgentState(busy: false, idle: false, asking: false, startedAt: Date())
-        }
-        await sending.value
-        // Nothing more is typed, and the text left in the terminal's prompt is said to be there.
-        #expect(fixture.typed == ["and the tests"] && fixture.entered.isEmpty, "\(stop)")
-        #expect(chat.queuedPrompt == nil && chat.draft == "and the tests" && !chat.sending && !chat.paused, "\(stop)")
-        #expect(chat.error != nil, "\(stop)")
+        await chat.send("again")
+        #expect(fixture.entered == ["again"] && chat.error == nil, "\(known)")
+        chat.retire()
     }
 }
 
-@MainActor @Test func aMessagePushedThroughByHandDoesNotWaitForAPrompt() async {
-    let fixture = ChatFixture()
-    fixture.queuesMidTurn = true
-    let chat = fixture.model()
-    await chat.refresh()
-    chat.setAgentState(busy: true, idle: false, asking: true)
-    chat.draft = "go anyway"
-    await chat.send()
-    await chat.sendQueuedNow()
-    #expect(fixture.entered == ["go anyway"])
+/// Claude at its own prompt, at work or not, as it draws it with `draft` written there.
+private func claudePrompt(_ draft: String = "") -> [String] {
+    let rule = String(repeating: "─", count: 60)
+    return ["❯ 1. an older message", "", "✻ Working… (3s · esc to interrupt)", rule] + ("❯ " + draft).components(separatedBy: "\n") + [rule, "  Opus 5.6 · high"]
 }
 
-@MainActor @Test func aPromptThatGoesUpBeforeTheHeldMessageIsTypedStopsIt() async {
-    let fixture = ChatFixture()
-    fixture.queuesMidTurn = true
-    let chat = fixture.model()
-    await chat.refresh()
-    chat.setAgentState(busy: true, idle: false, asking: true)
-    chat.draft = "and the tests"
-    await chat.send()
-    // Clear for a moment, then asked again before the send it set off has run.
-    chat.setAgentState(busy: true, idle: false, asking: false)
-    chat.setAgentState(busy: true, idle: false, asking: true)
-    try? await Task.sleep(for: .milliseconds(100))
-    #expect(fixture.typed.isEmpty && chat.queuedPrompt == "and the tests")
+@Test func claudesOwnPromptIsTold() {
+    #expect(ClaudePrompt.line(claudePrompt()) == .working && ClaudePrompt.line(claudePrompt("1. one\n  2. two")) == .working)
+    #expect(ClaudePrompt.line(question) == nil && ClaudePrompt.line([String(repeating: "─", count: 60)] + question) == nil)
 }
 
-@MainActor @Test func withoutItsHookClaudeIsTypedIntoOnlyOnceItsTurnEnds() async throws {
-    let fixture = ChatFixture()
-    fixture.queuesMidTurn = true
-    fixture.transcript = AgentTranscript(revision: "r1", turns: [], hooks: "absent")
-    let chat = fixture.model()
-    await chat.refresh()
-    chat.setAgentState(busy: true, idle: false)
-    chat.draft = "and the tests"
-    await chat.send()
-    // No hook to report an approval as it goes up.
-    #expect(fixture.typed.isEmpty && chat.queuedPrompt == "and the tests")
-    try? await Task.sleep(for: .milliseconds(20))
-    fixture.transcript = AgentTranscript(revision: "r2", turns: [], hooks: "absent", atPrompt: stamp(Date()))
-    await chat.refresh()
-    try await eventually { fixture.entered == ["and the tests"] }
-}
-
-@MainActor @Test func aCLIThatDoesNotQueueIsTypedIntoOnlyAtItsPrompt() async {
+/// A question answered in the terminal is told of by nothing: the CLI's own prompt back on the screen
+/// says so, once a question just asked has had its time to be drawn.
+@MainActor @Test func anAnswerGivenInTheTerminalIsSeenOnItsScreen() async throws {
     let fixture = ChatFixture(), chat = fixture.model()
+    fixture.screen = claudePrompt()
+    chat.drawsWithin = 1000
+    await chat.refresh()
+    chat.setAgentState(busy: true, idle: false, asking: true)
+    await chat.send("too soon")
+    #expect(fixture.typed.isEmpty && chat.returned?.text == "too soon")
+    chat.drawsWithin = 0
+    await chat.send("go on")
+    #expect(fixture.entered == ["go on"] && chat.error == nil)
+}
+
+/// With no hook to tell of it, a question that goes up between a message's text and its Enter is seen on
+/// the screen; a message that is itself a numbered list is not taken for one.
+@MainActor @Test func theScreenIsReadAgainBeforeEnter() async {
+    let fixture = ChatFixture(), chat = fixture.model()
+    fixture.transcript = AgentTranscript(revision: "r0", turns: [], hooks: "absent")
+    fixture.screen = claudePrompt()
     await chat.refresh()
     chat.setAgentState(busy: true, idle: false)
-    chat.draft = "and the tests"
-    await chat.send()
-    #expect(fixture.typed.isEmpty && chat.queuedPrompt == "and the tests")
+    fixture.afterText = { fixture.screen = question }
+    await chat.send("and the tests")
+    #expect(fixture.entered.isEmpty && chat.returned?.text == "and the tests" && chat.error?.contains("what was typed") == true)
+    fixture.screen = ["› Ask Codex to do anything"]
+    fixture.afterText = { fixture.screen = ["› 1. fix it", "  2. test it", "", "  GPT-6.3 Astra low"] }
+    await chat.send("1. fix it\n2. test it")
+    #expect(fixture.entered == ["1. fix it\n2. test it"])
+}
+
+/// Something comes between a message's text and its Enter: nothing more is typed, it comes back to the box,
+/// and the text left in the terminal's prompt is said to be there.
+@MainActor @Test func aMessageStoppedMidwayComesBackToTheField() async {
+    for stop in ["question", "leave", "restart"] {
+        let fixture = ChatFixture(), chat = fixture.model()
+        await chat.refresh()
+        chat.setAgentState(busy: true, idle: false)
+        fixture.afterText = {
+            switch stop {
+            case "question": chat.setAgentState(busy: true, idle: false, asking: true)
+            case "leave": chat.disappear()
+            default: chat.setAgentState(busy: false, idle: false, startedAt: Date())
+            }
+        }
+        await chat.send("and the tests")
+        #expect(fixture.typed == ["and the tests"] && fixture.entered.isEmpty, "\(stop)")
+        #expect(chat.returned?.text == "and the tests" && !chat.sending && chat.pendingPrompts.isEmpty, "\(stop)")
+        #expect(chat.error?.contains("What was typed") == true || chat.error?.contains("what was typed") == true, "\(stop)")
+    }
 }
 
 @MainActor @Test func approvalsFollowARestartedTerminalAndATerminalFallbackShowsIt() async throws {
@@ -394,7 +348,7 @@ private func stamp(_ date: Date) -> String {
     try await eventually { fixture.watched == ["run-a"] }
     let details = AgentPermissionPrompt.Details(tool: "Bash", detail: "rm -rf build", reason: "")
     fixture.watcher?.show(AgentPermissionPrompt(id: "p1", details: details))
-    #expect(chat.permission?.id == "p1" && !chat.canSendQueuedNow)
+    #expect(chat.permission?.id == "p1")
     // A restart gives the terminal a new run id; its approvals must still reach the chat.
     fixture.runID = "run-b"
     try await eventually { fixture.watched == ["run-a", "run-b"] }
@@ -406,43 +360,32 @@ private func stamp(_ date: Date) -> String {
 @MainActor @Test func aRetiredChatRefusesEverything() async {
     let fixture = ChatFixture(), chat = fixture.model()
     chat.retire()
-    chat.draft = "late"
-    await chat.send()
+    await chat.send("late")
     chat.appear()
     chat.setAgentState(busy: false, idle: true)
     await chat.refresh()
     #expect(fixture.typed.isEmpty && fixture.watched.isEmpty && chat.page == nil && !chat.loaded)
 }
 
-@MainActor @Test func aJustStartedAgentHoldsAMessageUntilItIsAtItsPrompt() async {
-    let fixture = ChatFixture(), chat = fixture.model()
-    let started = Date()
-    // Resumed into its old conversation: the transcript's last turn end is from before this start,
-    // and the agent may be asking to trust its hooks in the terminal right now.
-    fixture.transcript = AgentTranscript(revision: "r1", turns: [], hooks: "installed", atPrompt: stamp(started.addingTimeInterval(-60)))
-    chat.setAgentState(busy: false, idle: false, startedAt: started)
-    await chat.refresh()
-    #expect(!chat.atPrompt)
-    chat.draft = "hello"
-    await chat.send()
-    #expect(fixture.typed.isEmpty, "Nothing is typed into a question the chat would hide")
-    fixture.transcript = AgentTranscript(revision: "r2", turns: [], hooks: "installed", atPrompt: stamp(started.addingTimeInterval(1)))
-    await chat.refresh()
-    try? await eventually { fixture.typed == ["hello"] }
-    #expect(fixture.typed == ["hello"], "Seen at its prompt since it started, so the held message goes")
-}
-
-@MainActor @Test func theHooksHearingItAtItsPromptSendsTheHeldMessage() async {
-    let fixture = ChatFixture(), chat = fixture.model()
-    let started = Date()
-    chat.setAgentState(busy: false, idle: false, startedAt: started)
-    chat.draft = "hello"
-    await chat.send()
-    #expect(fixture.typed.isEmpty && !chat.atPrompt)
-    chat.setAgentState(busy: false, idle: true, startedAt: started)
-    #expect(chat.atPrompt)
-    try? await eventually { fixture.typed == ["hello"] }
-    #expect(fixture.typed == ["hello"])
+@MainActor @Test func aJustStartedAgentIsTypedAtOnceItIsAtItsPrompt() async throws {
+    for seen in ["transcript", "hook"] {
+        let fixture = ChatFixture(), chat = fixture.model()
+        let started = Date()
+        // Resumed into its old conversation: the transcript's last turn end is from before this start.
+        fixture.transcript = AgentTranscript(revision: "r1", turns: [], hooks: "installed", atPrompt: stamp(started.addingTimeInterval(-60)))
+        chat.setAgentState(busy: false, idle: false, startedAt: started)
+        await chat.refresh()
+        #expect(!chat.atPrompt)
+        let sending = Task { await chat.send("hello") }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(fixture.typed.isEmpty && chat.composerState.pending == ["hello"], "Shown as sent as it starts")
+        if seen == "hook" { chat.setAgentState(busy: false, idle: true, startedAt: started) } else {
+            fixture.transcript = AgentTranscript(revision: "r2", turns: [], hooks: "installed", atPrompt: stamp(started.addingTimeInterval(1)))
+            await chat.refresh()
+        }
+        await sending.value
+        #expect(fixture.entered == ["hello"], "\(seen)")
+    }
 }
 
 @MainActor @Test func aShellThatWasAlreadyRunningTakesAMessageAtOnce() async {
@@ -453,196 +396,242 @@ private func stamp(_ date: Date) -> String {
     #expect(chat.atPrompt)
 }
 
-@MainActor @Test func filesGoWithTheMessageAndComeBackWithItWhenCancelled() async {
+@MainActor @Test func filesGoWithTheMessageAndComeBackWithIt() async {
     let fixture = ChatFixture(), chat = fixture.model()
     let shot = ChatAttachment(path: "/tmp/image.png", name: "image.png")
-    chat.attach([shot, shot])
-    #expect(chat.attachments.count == 1, "The same file is attached once")
-    #expect(chat.canSend, "Files alone are a message")
-    await chat.send()
-    #expect(chat.attachments.isEmpty && chat.queuedAttachments == [shot] && !chat.canAttach)
-    chat.cancelQueued()
-    #expect(chat.attachments == [shot] && chat.queuedAttachments.isEmpty && fixture.typed.isEmpty)
-    #expect(chat.draft == String(ChatCompletion.fileMark), "Its chip is back in the field")
-    chat.draft += "what is this"
-    await chat.send()
-    await chat.sendQueuedNow()
+    fixture.screen = question
+    await chat.send("", files: [shot])
+    #expect(chat.returned?.files.map(\.path) == ["/tmp/image.png"] && fixture.typed.isEmpty, "Files alone are a message")
+    fixture.screen = nil
+    await chat.send("what is this", files: [shot])
     #expect(fixture.pasted == [["/tmp/image.png"]] && fixture.typed == ["what is this"])
-    #expect(chat.pendingPrompt == "image.png\n\nwhat is this" && chat.queuedAttachments.isEmpty)
-}
-
-@MainActor @Test func aRemovedFileIsNotPasted() async {
-    let fixture = ChatFixture(), chat = fixture.model()
-    let kept = ChatAttachment(path: "/tmp/a.txt", name: "a.txt"), dropped = ChatAttachment(path: "/tmp/b.txt", name: "b.txt")
-    chat.attach([kept, dropped])
-    chat.removeAttachment(dropped.id)
-    #expect(chat.draft == String(ChatCompletion.fileMark), "Its chip goes with it")
-    chat.draft += "read it"
-    await chat.send()
-    await chat.sendQueuedNow()
-    #expect(fixture.pasted == [["/tmp/a.txt"]])
-}
-
-@MainActor @Test func aMessageWaitsForAFileStillBeingStaged() async {
-    let fixture = ChatFixture(), chat = fixture.model()
-    let shot = ChatAttachment(path: "/tmp/shot.png", name: "shot.png")
-    var finish: CheckedContinuation<Void, Never>?
-    chat.draft = "look"
-    chat.attach {
-        await withCheckedContinuation { finish = $0 }
-        return [shot]
-    }
-    #expect(chat.staging == 1 && !chat.canSend, "Send waits for the screenshot")
-    while finish == nil { await Task.yield() }
-    finish?.resume()
-    while chat.staging > 0 { await Task.yield() }
-    #expect(chat.attachments == [shot] && chat.canSend)
-}
-
-@MainActor @Test func deletingAFilesChipTakesTheFileOutOfTheMessage() async {
-    let fixture = ChatFixture(), chat = fixture.model()
-    let a = ChatAttachment(path: "/tmp/a.png", name: "a.png"), b = ChatAttachment(path: "/tmp/b.png", name: "b.png")
-    chat.attach([a, b])
-    let mark = String(ChatCompletion.fileMark)
-    // Backspace over the first chip, as the field reports it.
-    chat.edit(mark + "compare", files: [b], caret: 1)
-    #expect(chat.attachments == [b])
-    // Select All then Delete, with nothing reported but the text.
-    chat.draft = ""
-    #expect(chat.attachments.isEmpty && !chat.canSend)
-}
-
-@MainActor @Test func filesArePlacedAtTheCaret() {
-    let chat = ChatFixture().model()
-    chat.edit("before after", files: [], caret: 7)
-    let shot = ChatAttachment(path: "/tmp/shot.png", name: "shot.png")
-    chat.attach([shot])
-    #expect(chat.draft == "before \u{FFFC}after" && chat.caret == 8 && chat.attachments == [shot])
-    #expect(ChatCompletion.text(of: chat.draft) == "before after", "The terminal gets the text without the chip")
-}
-
-@Test func theWordAtTheCaretIsACommandOnlyWhereItOpensTheMessage() {
-    #expect(ChatCompletion.word(in: "/rev", caret: 4) == ChatCompletion.Word(kind: .command, query: "rev", range: NSRange(location: 0, length: 4)))
-    #expect(ChatCompletion.word(in: "  /re", caret: 5)?.kind == .command)
-    #expect(ChatCompletion.word(in: "hi /re", caret: 6) == nil, "A command anywhere else is text to the CLI")
-    #expect(ChatCompletion.word(in: "/usr/bin", caret: 8) == nil, "A path is not a command")
-    #expect(ChatCompletion.word(in: "\u{FFFC}/re", caret: 4) == nil, "Files go ahead of the text, so a command after one is text")
-    #expect(ChatCompletion.word(in: "/review ", caret: 8) == nil, "A space ends the word")
-}
-
-@Test func theWordAtTheCaretIsAFileAfterAnAt() {
-    #expect(ChatCompletion.word(in: "see @src/ma", caret: 11) == ChatCompletion.Word(kind: .file, query: "src/ma", range: NSRange(location: 4, length: 7)))
-    // The caret mid-word completes what is before it and replaces the whole word.
-    #expect(ChatCompletion.word(in: "@main x", caret: 3) == ChatCompletion.Word(kind: .file, query: "ma", range: NSRange(location: 0, length: 5)))
-    #expect(ChatCompletion.word(in: "mail me@host", caret: 12) == nil, "An @ inside a word is not a mention")
+    #expect(chat.pendingPrompts == ["image.png\n\nwhat is this"])
 }
 
 private func command(_ name: String, _ description: String = "", hint: String = "", source: String = "builtin") -> AgentCommand {
     AgentCommand(name: name, description: description, hint: hint, source: source, plugin: nil)
 }
 
-@Test func commandsRankByNameThenByPartThenByDescription() {
-    let all = [command("preview"), command("pr-review"), command("tidy", "Review the diff"), command("review"), command("clear")]
-    #expect(ChatCompletion.commands(all, matching: "rev").map(\.name) == ["review", "pr-review", "preview", "tidy"])
-    #expect(ChatCompletion.commands(all, matching: "").count == all.count)
+private func ask(_ id: String, _ method: String, _ params: JSONValue = [:]) -> JSONValue {
+    ["kind": "request", "id": .string(id), "method": .string(method), "params": params]
 }
 
-@MainActor @Test func aSlashListsTheCLIsCommandsAndTabCompletesOne() async throws {
+private func start(_ id: String, _ text: String, attachments: [JSONValue] = []) -> JSONValue {
+    ask(id, "orchestration.dispatchCommand", ["command": ["type": "thread.turn.start", "threadId": "transcript-s1",
+                                                          "message": ["text": .string(text), "attachments": .array(attachments)]]])
+}
+
+@MainActor private extension ChatFixture {
+    func reply(_ id: String) -> JSONValue? {
+        outputs.lazy.compactMap { if case .reply(id, let value) = $0 { value } else { nil } }.first
+    }
+    /// What the page's composer was last told.
+    var composer: JSONValue? {
+        outputs.last { if case .push("terminal", _) = $0 { true } else { false } }
+            .flatMap { if case .push(_, let value) = $0 { value } else { nil } }
+    }
+}
+
+/// A message sent from the page is typed into the terminal, its image staged as a file and pasted first.
+@MainActor @Test func theTranscriptPagesComposerTypesIntoTheTerminal() async throws {
+    let fixture = ChatFixture(), chat = fixture.model()
+    chat.setAgentState(busy: false, idle: true)
+    chat.appear()
+    defer { chat.retire() }
+    let page = try #require(chat.page)
+    page.receive(message: pageReady)
+    let context = try #require(fixture.outputs.first.flatMap { if case .push("context", let value) = $0 { value } else { nil } })
+    #expect(context["readOnly"] == true && context["terminal"]?["takesFiles"] == true)
+
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+    page.receive(message: ask("save", "attachments.save", ["type": "image", "name": "shot.png", "mimeType": "image/png", "dataBase64": .string(png)]))
+    try await eventually { fixture.reply("save") != nil }
+    let saved = try #require(fixture.reply("save")?["result"])
+    #expect(saved["type"] == "image" && saved["name"] == "shot.png")
+    page.receive(message: start("send", "what is this", attachments: [saved]))
+    try await eventually { fixture.entered == ["what is this"] }
+    #expect(fixture.staged == 1 && fixture.pasted == [["/tmp/My\\ Shot.png"]])
+    try await eventually { fixture.reply("send")?["ok"] == true && fixture.composer?["pending"]?.array?.last?.string?.hasSuffix("what is this") == true }
+
+    // An attachment the page was never given is no file to paste.
+    page.receive(message: start("forged", "x", attachments: [["type": "image", "id": "/etc/passwd"]]))
+    try await eventually { fixture.reply("forged") != nil }
+    #expect(fixture.reply("forged")?["ok"] == false && fixture.entered.count == 1)
+}
+
+/// A message the terminal was not given goes back to the page, until the page has it.
+@MainActor @Test func aMessageNotGivenToTheTerminalGoesBackIntoThePagesComposer() async throws {
+    let fixture = ChatFixture(), chat = fixture.model()
+    fixture.screen = question
+    chat.appear()
+    defer { chat.retire() }
+    let page = try #require(chat.page)
+    page.receive(message: pageReady)
+    page.receive(message: start("one", "first"))
+    try await eventually { fixture.composer?["returned"]?["text"] == "first" }
+    #expect(fixture.reply("one")?["ok"] == true && fixture.typed.isEmpty && fixture.composer?["error"]?.string != nil)
+    let id = try #require(fixture.composer?["returned"]?["id"])
+    page.receive(message: ask("taken", "terminal.returnedTaken", ["id": id]))
+    try await eventually { fixture.composer?["returned"] == nil && !chat.hasUnsent }
+    fixture.screen = nil
+    page.receive(message: start("two", "second"))
+    page.receive(message: start("three", "third"))
+    try await eventually { fixture.entered == ["second", "third"] }
+}
+
+/// Stop is the terminal's Escape, and only while the agent works: at its prompt Escape does other things.
+@MainActor @Test func thePagesStopInterruptsTheTerminalsTurn() async throws {
+    let fixture = ChatFixture(), chat = fixture.model()
+    chat.appear()
+    defer { chat.retire() }
+    let page = try #require(chat.page)
+    page.receive(message: pageReady)
+    let stop: (String) -> JSONValue = { ask($0, "orchestration.dispatchCommand", ["command": ["type": "thread.turn.interrupt", "threadId": "transcript-s1"]]) }
+    chat.setAgentState(busy: false, idle: true)
+    page.receive(message: stop("idle"))
+    try await eventually { fixture.reply("idle") != nil }
+    #expect(fixture.interrupts == 0)
+    chat.setAgentState(busy: true, idle: false)
+    page.receive(message: stop("busy"))
+    try await eventually { fixture.interrupts == 1 }
+}
+
+/// A new Codex conversation says nothing of being ready before its first message, but its screen does. What
+/// Codex asks as it starts is the person's to answer first.
+@MainActor @Test func aNewConversationsFirstMessageGoesOnceItsPromptIsSeen() async throws {
     let fixture = ChatFixture()
-    fixture.commands = [command("compact"), command("commit", "Commit the work", source: "project"), command("clear")]
+    fixture.screen = ["  Trust this folder?", "", "› 1. Trust and continue", "  2. Back to Agent Command Center", "", "  enter continue · esc back · ⌃c quit"]
     let chat = fixture.model()
-    chat.edit("/co", files: [], caret: 3)
-    try await eventually { chat.suggestions.count == 2 }
-    #expect(chat.suggestions.map(\.title) == ["/compact", "/commit"])
-    #expect(chat.suggestions[1].badge == "Project")
-    chat.moveHighlight(1)
-    await chat.acceptSuggestion()
-    #expect(chat.draft == "/commit " && chat.caret == 8 && chat.suggestions.isEmpty)
-    #expect(fixture.typed.isEmpty, "Completing is not sending")
+    chat.setAgentState(busy: false, idle: false, startedAt: Date())
+    await chat.send("/review")
+    #expect(fixture.typed.isEmpty && chat.returned?.text == "/review")
+    fixture.screen = ["  Starting"]
+    let sending = Task { await chat.send("/review") }
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(fixture.typed.isEmpty && chat.composerState.pending == ["/review"])
+    fixture.screen = ["›⠁Ask Codex to do anything   ⠈", "", "  GPT-6.3 Astra low · Context 0% used · work", "  ← for agents       ⚠ 1 warning · f2 to view"]
+    await sending.value
+    #expect(fixture.entered == ["/review"])
 }
 
-@MainActor @Test func returnOnACommandWithoutArgumentsRunsIt() async throws {
+/// A list a command opened takes every key: a message sent then comes back, and the command's own bubble
+/// goes, as the list is its answer.
+@MainActor @Test func aMessageIsNotTypedIntoTheAgentsList() async throws {
     let fixture = ChatFixture()
-    fixture.commands = [command("compact"), command("add-dir", hint: "<path>")]
+    fixture.screen = ["› Ask Codex to do anything", "  ? for shortcuts"]
     let chat = fixture.model()
     chat.setAgentState(busy: false, idle: true)
-    chat.edit("/ad", files: [], caret: 3)
-    try await eventually { chat.suggestions.count == 1 }
-    await chat.acceptSuggestion(run: true)
-    #expect(chat.draft == "/add-dir " && fixture.typed.isEmpty, "One that takes arguments waits for them")
-    chat.edit("/comp", files: [], caret: 5)
-    try await eventually { chat.suggestions.count == 1 }
-    await chat.acceptSuggestion(run: true)
-    #expect(fixture.typed == ["/compact"] && chat.draft.isEmpty)
+    chat.appear()
+    defer { chat.retire() }
+    await chat.send("/review")
+    #expect(fixture.typed == ["/review"] && chat.pendingPrompts == ["/review"])
+    fixture.screen = ["  Select a review preset", "", "› 1. Review a commit", "  2. Custom review instructions", "", "  enter select · esc back"]
+    // Before the chat has looked again: it looks as it is about to type.
+    await chat.send("next")
+    #expect(fixture.typed == ["/review"] && chat.returned?.text == "next")
+    try await eventually { chat.pendingPrompts.isEmpty && chat.menus?.menu?.choices.count == 2 }
 }
 
-@MainActor @Test func aBareCommandStaysInTheChat() async throws {
-    let fixture = ChatFixture()
-    fixture.commands = [command("model", hint: "[model]")]
-    let chat = fixture.model()
-    chat.setAgentState(busy: false, idle: true)
-    chat.edit("/mo", files: [], caret: 3)
-    try await eventually { !chat.suggestions.isEmpty }
-    await chat.acceptSuggestion()
-    await chat.send()
-    #expect(fixture.typed == ["/model"] && fixture.terminalShown == 0)
+/// Stop with a message waiting for the agent to start: it comes back to the box, never typed.
+@MainActor @Test func stopGivesAMessageNotYetTypedBack() async throws {
+    let fixture = ChatFixture(), chat = fixture.model()
+    chat.appear()
+    defer { chat.retire() }
+    let page = try #require(chat.page)
+    page.receive(message: pageReady)
+    chat.setAgentState(busy: false, idle: false, startedAt: Date())
+    let sending = Task { await chat.send("next") }
+    try await eventually { chat.sending }
+    page.receive(message: ask("stop", "orchestration.dispatchCommand", ["command": ["type": "thread.turn.interrupt", "threadId": "transcript-s1"]]))
+    await sending.value
+    #expect(fixture.typed.isEmpty && chat.composerState.returned?.text == "next" && chat.error == nil)
 }
 
-@MainActor @Test func escapeClosesTheListForThatWordOnly() async throws {
-    let fixture = ChatFixture()
-    fixture.commands = [command("compact")]
-    let chat = fixture.model()
-    chat.edit("/c", files: [], caret: 2)
-    try await eventually { !chat.suggestions.isEmpty }
-    chat.dismissSuggestions()
-    chat.edit("/co", files: [], caret: 3)
-    #expect(chat.suggestions.isEmpty, "Still closed while the same word is typed")
-    chat.edit("", files: [], caret: 0)
-    chat.edit("/c", files: [], caret: 2)
-    #expect(!chat.suggestions.isEmpty, "A new word opens it again")
+/// Stop as a message is being typed: it comes back, and nothing says the agent asked something.
+@MainActor @Test func stopAsAMessageIsTypedGivesItBackAndSaysSo() async throws {
+    let fixture = ChatFixture(), chat = fixture.model()
+    chat.appear()
+    defer { chat.retire() }
+    let page = try #require(chat.page)
+    page.receive(message: pageReady)
+    chat.setAgentState(busy: true, idle: false)
+    fixture.queuesMidTurn = true
+    await chat.refresh()
+    fixture.afterText = {
+        page.receive(message: ask("stop", "orchestration.dispatchCommand", ["command": ["type": "thread.turn.interrupt", "threadId": "transcript-s1"]]))
+        // The Stop is heard between the text and the key that sends it.
+        for _ in 0..<500 where !chat.stopTyping { try? await Task.sleep(for: .milliseconds(10)) }
+        chat.setAgentState(busy: true, idle: false, asking: true)
+    }
+    await chat.send("half typed")
+    try await eventually { fixture.interrupts == 1 }
+    #expect(fixture.entered.isEmpty && chat.composerState.returned?.text == "half typed")
+    #expect(chat.error?.contains("Stopped before this message was sent") == true)
 }
 
-@MainActor @Test func escapeBeforeTheCommandsArriveKeepsTheListClosed() async throws {
-    let fixture = ChatFixture()
-    fixture.commands = [command("compact")]
-    fixture.commandsDelay = .milliseconds(200)
-    let chat = fixture.model()
-    chat.edit("/c", files: [], caret: 2)
-    chat.dismissSuggestions()
-    try await Task.sleep(for: .milliseconds(400))
-    #expect(chat.suggestions.isEmpty, "The list that was loading stays closed")
-    chat.edit("/co", files: [], caret: 3)
-    #expect(chat.suggestions.isEmpty, "Still closed while the same word is typed")
+/// A message sent right behind one that is stopped is stopped with it, however far the first had come.
+@MainActor @Test func whatStopsAMessageStopsTheOneBehindIt() async throws {
+    for typed in [false, true] {
+        let fixture = ChatFixture(), chat = fixture.model()
+        chat.appear()
+        defer { chat.retire() }
+        let page = try #require(chat.page)
+        page.receive(message: pageReady)
+        if typed {
+            chat.setAgentState(busy: true, idle: false)
+            fixture.afterText = { for _ in 0..<500 where !chat.stopTyping { try? await Task.sleep(for: .milliseconds(10)) } }
+        } else { chat.setAgentState(busy: false, idle: false, startedAt: Date()) }
+        let first = Task { await chat.send("first") }
+        try await eventually { chat.sending && (!typed || fixture.typed == ["first"]) }
+        let second = Task { await chat.send("second") }
+        try await Task.sleep(for: .milliseconds(100))
+        page.receive(message: ask("stop", "orchestration.dispatchCommand", ["command": ["type": "thread.turn.interrupt", "threadId": "transcript-s1"]]))
+        await first.value; await second.value
+        #expect(fixture.entered.isEmpty && fixture.typed == (typed ? ["first"] : []))
+        #expect(chat.returned?.text == "first\nsecond" && (chat.error != nil) == typed)
+    }
 }
 
-@MainActor @Test func anAtListsWorktreeFilesAndTakesOne() async throws {
+/// After a relaunch the app only guesses that a question may be up: a list on the screen is shown all the same.
+@MainActor @Test func aListIsShownWhileAQuestionIsOnlyGuessed() async throws {
     let fixture = ChatFixture()
-    fixture.files = ["src/main.rs", "src/lib.rs"]
+    fixture.screen = ["  Select a review preset", "", "› 1. Review a commit", "  2. Custom review instructions", "", "  enter select · esc back"]
     let chat = fixture.model()
-    chat.edit("see @ma", files: [], caret: 7)
-    try await eventually { chat.suggestions.count == 2 }
-    #expect(fixture.fileQueries.last == "ma" && chat.suggestions[0].title == "@src/main.rs")
-    await chat.acceptSuggestion()
-    #expect(chat.draft == "see @src/main.rs " && chat.suggestions.isEmpty)
+    chat.setAgentState(busy: false, idle: false, asking: true)
+    chat.appear()
+    defer { chat.retire() }
+    try await eventually { chat.menus?.menu?.choices.count == 2 }
+}
+
+@MainActor @Test func thePagesComposerListsTheCLIsCommands() async throws {
+    let fixture = ChatFixture()
+    fixture.commands = [command("compact"), command("add-dir", "Add a folder", hint: "<path>")]
+    let chat = fixture.model()
+    chat.appear()
+    defer { chat.retire() }
+    let page = try #require(chat.page)
+    page.receive(message: pageReady)
+    page.receive(message: ask("can", "provider.getComposerCapabilities", ["provider": "claudeAgent"]))
+    page.receive(message: ask("list", "provider.listCommands"))
+    try await eventually { fixture.reply("can") != nil && fixture.reply("list") != nil }
+    #expect(fixture.reply("can")?["result"]?["supportsNativeSlashCommandDiscovery"] == true)
+    #expect(fixture.reply("list")?["result"]?["commands"] == [["name": "compact"], ["name": "add-dir", "description": "<path>  Add a folder"]])
 }
 
 @Test func aMessageEndsInAMentionEvenWhenItsPathHasSpaces() {
     #expect(ChatCompletion.endsInMention("read @docs/Release\\ Notes.md"))
     #expect(ChatCompletion.endsInMention("@src/main.rs"))
+    #expect(ChatCompletion.endsInMention(#"read @"docs/Release Notes.md""#))
+    #expect(ChatCompletion.endsInMention(#"@"a \"b\" c.md""#))
+    #expect(!ChatCompletion.endsInMention(#"read @"docs/Release Notes.md" please"#))
     #expect(!ChatCompletion.endsInMention("read @src/main.rs please"))
     #expect(!ChatCompletion.endsInMention("mail me@host"))
 }
 
-@MainActor @Test func aCommandWithAFileDoesNotShowTheTerminal() async throws {
-    let fixture = ChatFixture()
-    fixture.commands = [command("model", hint: "[model]")]
-    let chat = fixture.model()
+@MainActor @Test func aCommandWithAFileDoesNotShowTheTerminal() async {
+    let fixture = ChatFixture(), chat = fixture.model()
     chat.setAgentState(busy: false, idle: true)
-    chat.edit("/mo", files: [], caret: 3)
-    try await eventually { !chat.suggestions.isEmpty }
-    await chat.acceptSuggestion()
-    chat.attach([ChatAttachment(path: "/tmp/a.png", name: "a.png")])
-    await chat.send()
+    await chat.send("/model", files: [ChatAttachment(path: "/tmp/a.png", name: "a.png")])
     #expect(fixture.typed == ["/model"] && fixture.pasted == [["/tmp/a.png"]] && fixture.terminalShown == 0)
 }
 
@@ -826,8 +815,8 @@ private let pageReady: JSONValue = ["kind": "event", "name": "ready", "payload":
     #expect(fixture.opened == [ChatFileAccess.real(worktree.appendingPathComponent("a.swift").path)!])
 }
 
-/// Fork Session carries the whole conversation on, so the chat offers it (beside the composer's
-/// attach button) once the agent has answered, and not before.
+/// Fork Session carries the whole conversation on, so the chat offers it (under its
+/// composer) once the agent has answered, and not before.
 @MainActor @Test func theChatOffersForkOnceTheAgentHasAnswered() async throws {
     let fixture = ChatFixture(), chat = fixture.model()
     chat.fork()

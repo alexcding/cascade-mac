@@ -19,6 +19,13 @@
 //       visualDocument { id, html }          an inline visual's built document, which the app
 //                                            serves its frame at cascade-chat://visual/<id>.html
 //       error   { message, stack? }          an uncaught error, for the app's log
+//       composer { threadId, state }         what the app's message box shows, of this chat: the parts
+//                                            that changed (nativeComposer.tsx: `text` { value, cursor,
+//                                            seq } and NativeComposerState); a null state is no box
+//       composerThumbnail { threadId, id, dataUrl }  an attached image, small
+//       composerFocus { threadId, cursor? }  the box takes the keyboard, its caret at `cursor`
+//       composerKey { threadId, key, shift } a key the page had no use for: the box does its own with it
+//       composerModelPanel { threadId }      open the model panel ("Change model" on a failed turn)
 //       log     { level, message }           diagnostics (an RPC the app does not serve, a
 //                                            push that does not decode with Synara's schema)
 //
@@ -76,12 +83,24 @@
 //       "thread"     OrchestrationThreadStreamItem: { kind: "snapshot", snapshot: {
 //                    snapshotSequence, thread } } | { kind: "event", event }
 //       "files"      { paths: string[], images: [{ name, mimeType, dataBase64 }] }  for the
-//                                         composer: paths of files and folders, mentioned as
+//                                         message box: paths of files and folders, mentioned as
 //                                         @path, and images the agents take, attached as a pasted
-//                                         image is. From the app's open panel (paths only; its
-//                                         images go through the file input) and from a drop or
-//                                         paste of Finder files, which the app takes whole and
-//                                         WebKit never delivers (nativeFiles.ts)
+//                                         image is. From the app's open panel, a drop or a paste,
+//                                         which the app takes whole (nativeFiles.ts)
+//       "composer"   NativeComposerNote (nativeComposer.tsx): what the person did in the app's
+//                                         message box: `edit` with the whole text, `key`, `send`, …
+//       "composerHeight"  number: how much of the page's foot that box covers, in CSS pixels
+//       "terminal"   TerminalComposerState (terminalComposer.tsx): what the composer of a terminal
+//                    session's transcript shows, whole each time
+//
+// A terminal session's transcript is `readOnly` with a `terminal` in its context: its composer sends
+// `thread.turn.start` (the message's text and saved attachments; nothing else is read) and
+// `thread.turn.interrupt` through orchestration.dispatchCommand, `attachments.save`,
+// provider.getComposerCapabilities and provider.listCommands as a chat does, and
+//       terminal.returnedTaken { id }  the composer has it
+//       terminal.dismissError {}
+
+import type { TerminalComposerContext } from "./terminalComposer";
 
 /** The device page's context push (see src/device/main.tsx). */
 export interface DeviceContext {
@@ -137,15 +156,18 @@ export interface ChatContext {
   surface?: string;
   /** BCP 47, for dates and numbers. */
   locale: string;
-  /** Hides the composer: a transcript to read, not a conversation to continue. */
+  /** Nothing in the conversation can be edited, undone or forked from, and there is no composer but
+   *  `terminal`'s: a terminal session's transcript, a subagent's thread. */
   readOnly: boolean;
+  /** A terminal session's: its composer's messages are typed into the terminal. */
+  terminal?: TerminalComposerContext;
   /** Body text size of the transcript, in CSS px (Synara's chatFontSizePx). */
   chatFontSizePx?: number;
   homeDir?: string;
 }
 
 type Reply = { ok: true; result: unknown } | { ok: false; error: { message: string; code?: string } };
-type PushChannel = "context" | "providers" | "thread" | "files" | "device" | "pullRequests";
+type PushChannel = "context" | "providers" | "thread" | "files" | "device" | "pullRequests" | "terminal" | "composer" | "composerHeight";
 
 declare global {
   interface Window {
