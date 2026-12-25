@@ -54,9 +54,17 @@ private actor Remote: RemoteServing {
     }
 
     var messages: [String] = []
-    func message(on mac: PairedMac, task: String, run: String, text: String) throws {
+    private var gate: AsyncStream<Void>?
+    func pauseSends() -> AsyncStream<Void>.Continuation {
+        let (stream, continuation) = AsyncStream<Void>.makeStream()
+        gate = stream
+        return continuation
+    }
+
+    func message(on mac: PairedMac, task: String, run: String, text: String) async throws {
         guard task == session.id, run == "live" else { throw RemoteError(message: "Session changed") }
         messages.append(text)
+        if let gate { for await _ in gate {} }
     }
 }
 
@@ -324,6 +332,59 @@ private actor Remote: RemoteServing {
         await model.refresh()
         #expect(await remote.cursors == [nil, "v1"])
         #expect(model.snapshot == "snapshot")
+    }
+
+    @Test func renameKeepsThePollingConversation() async throws {
+        let workspace = SessionCoordinator(container: container, mac: mac)
+        workspace.select(session, run: "live")
+        let chat = try #require(workspace.conversation)
+        await chat.refresh()
+        let renamed = Session(id: session.id, projectId: session.projectId, name: "Renamed", title: "",
+                              branch: session.branch, worktree: session.worktree, cli: session.cli)
+        workspace.select(renamed, run: "live")
+        #expect(workspace.conversation === chat)
+        #expect(workspace.selected?.label == "Renamed")
+        #expect(workspace.conversation?.snapshot == "snapshot")
+    }
+
+    @Test func sendingSurvivesSwitchingSessions() async throws {
+        let workspace = SessionCoordinator(container: container, mac: mac)
+        workspace.select(session, run: "live")
+        let chat = try #require(workspace.conversation)
+        let gate = await remote.pauseSends()
+        defer { gate.finish() }
+        chat.draft = "once"
+        let sending = Task { await chat.send(run: "live") }
+        while !chat.sending { await Task.yield() }
+        workspace.select(nil, run: nil)
+        workspace.select(session, run: "live")
+        #expect(workspace.conversation?.sending == true)
+        #expect(workspace.conversation?.draft == "once")
+        workspace.select(nil, run: nil)
+        gate.finish()
+        await sending.value
+        workspace.select(session, run: "live")
+        #expect(workspace.conversation?.draft.isEmpty == true)
+        #expect(workspace.conversation?.sending == false)
+        #expect(await remote.messages == ["once"])
+    }
+
+    @Test func cachedSnapshotOnlyAnswersForItsOwnThread() {
+        let request: [String: Any] = ["method": "orchestration.getThreadDetailSnapshot", "params": ["threadId": "parent"]]
+        #expect(ChatTranscriptView.readsSnapshot(request, displayed: "parent"))
+        #expect(!ChatTranscriptView.readsSnapshot(request, displayed: "child"))
+        #expect(!ChatTranscriptView.readsSnapshot(["method": "orchestration.getThreadDetailSnapshot"], displayed: "parent"))
+    }
+
+    @Test func addingAnExistingFolderRequiresGit() {
+        let form = SessionActionModel(action: .project, sessions: container.sessions(mac))
+        form.folders = CommandReply(path: "/work")
+        form.name = "Project"
+        form.detection = CommandReply(git: false)
+        #expect(form.command == nil)
+        form.detection = CommandReply(git: true)
+        #expect(form.command?.op == .createProject)
+        #expect(form.command?.args.initGit == false)
     }
 
     @Test func chatPreservesUnsentTextAndSendsOnce() async {

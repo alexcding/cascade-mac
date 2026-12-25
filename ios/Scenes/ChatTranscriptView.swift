@@ -6,6 +6,14 @@ import WebKit
 struct ChatTranscriptView: UIViewRepresentable {
     let session: Session
     let snapshot: String
+    private var threadID: String { session.chatID ?? "transcript-\(session.id)" }
+
+    static func readsSnapshot(_ request: [String: Any], displayed: String) -> Bool {
+        let params = request["params"] as? [String: Any]
+        return request["method"] as? String == "orchestration.getThreadDetailSnapshot"
+            && params?["threadId"] as? String == displayed
+    }
+
     @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
     @AppStorage("chat.fontSize") private var fontSize = 18
     private var typeSize: CGFloat { CGFloat(fontSize) * scale }
@@ -66,7 +74,7 @@ struct ChatTranscriptView: UIViewRepresentable {
             web.pageZoom = max(1, view.typeSize / 20)
             let dark = view.scheme == .dark
             let context: [String: Any] = [
-                "threadId": view.session.chatID ?? "transcript-\(view.session.id)", "projectId": view.session.projectId,
+                "threadId": view.threadID, "projectId": view.session.projectId,
                 "cwd": view.session.worktree, "projectName": view.session.label,
                 "readOnly": true, "appearance": dark ? "dark" : "light",
                 "locale": Locale.current.identifier(.bcp47), "chatFontSizePx": min(20, Int(view.typeSize.rounded())),
@@ -109,7 +117,7 @@ struct ChatTranscriptView: UIViewRepresentable {
                 }
             case "request":
                 guard let id = body["id"] as? String else { return }
-                let read = body["method"] as? String == "orchestration.getThreadDetailSnapshot"
+                let read = ChatTranscriptView.readsSnapshot(body, displayed: view.threadID)
                 web.callAsyncJavaScript("""
                     window.nativeChat.reply(id, raw ? {ok:true, result:JSON.parse(raw)}
                         : {ok:false, error:{code:"unavailable", message:reason}});

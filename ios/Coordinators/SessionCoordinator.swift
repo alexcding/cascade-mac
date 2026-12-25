@@ -12,7 +12,7 @@ final class SessionCoordinator {
     var pendingTool: ComposerTool?
 
     var notice: String?
-    private var drafts = [String: (chat: String, line: String)]()
+    private var drafts = [String: (chat: ChatDraft, line: String)]()
     private let container: AppContainer
     private let mac: PairedMac
 
@@ -30,15 +30,18 @@ final class SessionCoordinator {
     }
 
     func select(_ session: Session?, run: String?) {
-        if let old = selected {
-            let text = conversation?.draft ?? ""
-            let line = terminal?.draft ?? drafts[old.id]?.line ?? ""
-            drafts[old.id] = text.isEmpty && line.isEmpty ? nil : (text, line)
-        }
         let changed = selected?.id != session?.id
-        if session != selected {
+        if let old = conversation {
+            let id = old.session.id
+            let line = terminal?.draft ?? drafts[id]?.line ?? ""
+            drafts[id] = old.draft.isEmpty && !old.sending && line.isEmpty ? nil : (old.delivery, line)
+        }
+        if changed {
             conversation = session.map { container.conversation(mac, session: $0) }
-            conversation?.draft = session.flatMap { drafts[$0.id]?.chat } ?? ""
+            if let session, let saved = drafts[session.id] { conversation?.delivery = saved.chat }
+        } else if let session {
+            // A rename keeps the existing poller, snapshot and pending delivery.
+            conversation?.session = session
         }
         if changed || terminal?.run != run {
             pendingTool = nil

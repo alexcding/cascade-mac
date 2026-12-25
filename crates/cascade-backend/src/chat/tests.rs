@@ -103,6 +103,13 @@ async fn a_chat_is_created_read_and_sent_a_turn_through_the_rpc() {
     assert_eq!(snapshot["thread"]["id"], "chat-1");
     assert_eq!(snapshot["thread"]["workingDirectory"], work.path().to_string_lossy().as_ref());
 
+    let (_, same) = rpc_call(&router, "orchestration.getThreadDetailSnapshot",
+        json!({ "threadId": "chat-1", "sinceSequence": created_sequence })).await;
+    assert_eq!(same["result"], json!({"snapshotSequence": created_sequence, "unchanged": true}));
+    let (_, stale) = rpc_call(&router, "orchestration.getThreadDetailSnapshot",
+        json!({ "threadId": "chat-1", "sinceSequence": created_sequence + 1 })).await;
+    assert_eq!(stale["result"]["thread"]["id"], "chat-1");
+
     let (_, missing) = rpc_call(&router, "orchestration.getThreadDetailSnapshot", json!({ "threadId": "none" })).await;
     assert_eq!(missing, json!({ "result": null }));
 

@@ -1,18 +1,29 @@
 import SwiftUI
 
 @Observable @MainActor
+final class ChatDraft {
+    var text = ""
+    var sending = false
+    var error: String?
+}
+
+@Observable @MainActor
 final class ConversationViewModel {
     let mac: PairedMac
-    let session: Session
+    var session: Session
     private let remote: any RemoteServing
     let suggestions: ComposerSuggestions
     private(set) var snapshot: String?
     private(set) var revision: String?
     private(set) var error: String?
-    private(set) var sending = false
-    private(set) var sendError: String?
+    var delivery = ChatDraft()
+    var sending: Bool { delivery.sending }
+    var sendError: String? { delivery.error }
     var renderError: String?
-    var draft = ""
+    var draft: String {
+        get { delivery.text }
+        set { delivery.text = newValue }
+    }
     var composerTool: ComposerTool?
 
     init(mac: PairedMac, session: Session, remote: any RemoteServing) {
@@ -42,14 +53,14 @@ final class ConversationViewModel {
     func send(run: String) async {
         let text = draft
         guard !sending, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        sending = true
-        sendError = nil
-        defer { sending = false }
+        delivery.sending = true
+        delivery.error = nil
+        defer { delivery.sending = false }
         do {
             try await remote.message(on: mac, task: session.id, run: run, text: text)
             if text == draft { draft = "" }
         } catch {
-            sendError = error.localizedDescription
+            delivery.error = error.localizedDescription
         }
     }
 }

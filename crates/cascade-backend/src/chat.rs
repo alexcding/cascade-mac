@@ -366,8 +366,16 @@ struct ThreadParams {
 }
 
 async fn thread_detail(app: &AppState, raw: Value) -> RpcResult {
+    let since = raw["sinceSequence"].as_u64().filter(|n| *n != 0);
     let ThreadParams { thread_id } = params(raw)?;
-    let detail = engine(app)?.thread_detail(ThreadId::new(thread_id)).await.map_err(RpcError::internal)?;
+    let engine = engine(app)?;
+    let id = ThreadId::new(thread_id);
+    if let Some(since) = since {
+        if engine.thread_sequence(id.clone()).await.map_err(RpcError::internal)? == since {
+            return Ok(json!({ "snapshotSequence": since, "unchanged": true }));
+        }
+    }
+    let detail = engine.thread_detail(id).await.map_err(RpcError::internal)?;
     Ok(match detail {
         Some((thread, sequence)) => json!({ "snapshotSequence": sequence, "thread": thread }),
         None => Value::Null,

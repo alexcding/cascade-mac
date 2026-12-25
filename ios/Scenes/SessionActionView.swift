@@ -70,7 +70,7 @@ final class SessionActionModel {
             return .init(op: .create, project: project, args: .init(branch: branch, cli: agent.rawValue,
                          prompt: agent == .shell ? nil : prompt))
         case .project:
-            guard let path = folders?.path, let detection, !trimmed.isEmpty else { return nil }
+            guard let path = folders?.path, let detection, detection.git != false, !trimmed.isEmpty else { return nil }
             return .init(op: .createProject, args: .init(name: trimmed, workspace: path, repo: repo,
                          ide: detection.ide, initGit: false, createFolder: false))
         case .rename(let session):
@@ -167,7 +167,7 @@ struct SessionActionView: View {
                     TextField("Project name", text: $form.name)
                     TextField("GitHub owner/repo (optional)", text: $form.repo)
                         .autocorrectionDisabled().textInputAutocapitalization(.never)
-                    if form.detection?.git == false { Text("This folder has no Git repository.").foregroundStyle(.secondary) }
+                    if form.detection?.git == false { Text("Choose a Git repository or initialize this folder on the Mac first.").foregroundStyle(.secondary) }
                 } else {
                     Button("Choose This Folder") { Task { await form.detect() } }
                     if let parent = folder.parent {

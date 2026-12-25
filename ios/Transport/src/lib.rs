@@ -220,13 +220,21 @@ async fn perform(request: Request) -> Result<Value> {
                     Method::POST,
                     "/api/chat/rpc",
                     Some(&json!({
-                        "method":"orchestration.getThreadDetailSnapshot","params":{"threadId":task}
+                        "method":"orchestration.getThreadDetailSnapshot",
+                        "params":{"threadId":task, "sinceSequence":since.as_deref().and_then(|s| s.parse::<u64>().ok())}
                     })),
                 )
                 .await?;
             let raw = &reply["result"];
-            anyhow::ensure!(raw["thread"]["id"] == task, "Chat is no longer available.");
-            let revision = raw["snapshotSequence"].to_string();
+            let revision = raw["snapshotSequence"]
+                .as_u64()
+                .context("Chat is no longer available.")?
+                .to_string();
+            anyhow::ensure!(
+                raw["thread"]["id"] == task
+                    || (raw["unchanged"] == true && since.as_deref() == Some(&revision)),
+                "Chat is no longer available."
+            );
             if since.as_deref() == Some(&revision) {
                 Ok(json!({"revision": revision}))
             } else {
