@@ -7,8 +7,8 @@ struct PairedMac: Codable, Identifiable, Hashable, Sendable {
     let token: String
 }
 
-struct SessionSnapshot: Decodable, Sendable {
-    struct Project: Decodable, Sendable {
+struct SessionSnapshot: Decodable, Equatable, Sendable {
+    struct Project: Decodable, Equatable, Sendable {
         let id: String
         let name: String
     }
@@ -35,7 +35,7 @@ struct Session: Decodable, Identifiable, Hashable, Sendable {
     }
 }
 
-struct SessionState: Decodable, Sendable {
+struct SessionState: Decodable, Equatable, Sendable {
     let live: Bool
     let busy: Bool
     let needsInput: Bool
@@ -70,7 +70,20 @@ struct ChatSummary: Decodable, Sendable {
     let worktreePath: String?
     let updatedAt: String?
 
-    var session: Session? {
+    struct Turn: Decodable, Sendable { let state: String? }
+    struct Runtime: Decodable, Sendable { let status: String? }
+    var latestTurn: Turn?
+    var session: Runtime?
+    var hasPendingApprovals: Bool?
+    var hasPendingUserInput: Bool?
+
+    var state: SessionState {
+        let busy = latestTurn?.state == "running" || session?.status == "running" || session?.status == "starting"
+        return SessionState(live: true, busy: busy, needsInput: hasPendingApprovals == true || hasPendingUserInput == true,
+                            runId: nil, said: nil, active: nil)
+    }
+
+    var listedSession: Session? {
         guard (parentThreadId ?? "").isEmpty, (worktreePath ?? "").isEmpty else { return nil }
         return Session(id: "chat:\(id)", projectId: projectId, name: title.isEmpty ? "Untitled chat" : title,
                        title: title, branch: "", worktree: workingDirectory ?? "", cli: "", chatID: id)

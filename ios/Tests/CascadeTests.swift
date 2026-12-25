@@ -24,7 +24,11 @@ private struct Discovery: Discovering {
 private actor Remote: RemoteServing {
     func chats(on mac: PairedMac) -> [ChatSummary] { [] }
     func chat(on mac: PairedMac, thread: String, since: String?) -> Transcript { Transcript(revision: "1", snapshot: nil) }
-    func command(on mac: PairedMac, _ command: SessionCommand) -> CommandReply { CommandReply() }
+    var commandHosts = [String]()
+    func command(on mac: PairedMac, _ command: SessionCommand) -> CommandReply {
+        commandHosts.append(mac.id)
+        return CommandReply()
+    }
     func completions(on mac: PairedMac, task: String, files: String?) -> CompletionReply {
         CompletionReply(commands: [.init(name: "help", description: "Help", hint: "")],
                         entries: [.init(path: "My File.swift", kind: "file")])
@@ -186,10 +190,8 @@ private actor Remote: RemoteServing {
     @Test func projectSearchAndStoppedSessions() async {
         let model = container.sessions(mac)
         await model.refresh()
-        model.search = "CaScAdE"
-        #expect(model.groups.first?.sessions == [session])
-        model.search = "missing"
-        #expect(model.groups.isEmpty)
+        #expect(model.groups(search: "CaScAdE").first?.sessions == [session])
+        #expect(model.groups(search: "missing").isEmpty)
         let stopped = SessionState(live: false, busy: false, needsInput: false, runId: "old", said: nil, active: nil)
         #expect(stopped.terminal == nil)
     }
@@ -213,6 +215,92 @@ private actor Remote: RemoteServing {
         #expect(coordinator.macID == nil)
     }
 
+    @Test func sidebarMonitorsAllMacsButKeepsOnlyOneDetail() async throws {
+        let other = PairedMac(id: "other", name: "Mini", address: "mini.local:8000", token: "other")
+        let app = AppCoordinator()
+        app.focus(mac)
+        let list = SessionDirectory(macs: [mac, other], app: app, container: container)
+        let first = list.hosts[0], second = list.hosts[1]
+        #expect(list.monitored.map { $0.model.mac } == [mac])
+        list.sidebar = true
+        #expect(list.monitored.map { $0.model.mac } == [mac, other])
+        await list.refreshAll()
+        list.reconcile()
+        #expect(first.workspace.selected == session)
+        #expect(second.model.snapshot?.tasks == [session])
+        #expect(second.workspace.conversation == nil)
+        #expect(await remote.cursors.isEmpty)
+
+        first.workspace.select(session, run: "live")
+        first.workspace.conversation?.draft = "first draft"
+        first.workspace.terminal?.draft = "first command"
+        list.select(session, on: second)
+        #expect(first.workspace.conversation == nil)
+        #expect(first.workspace.terminal == nil)
+        #expect(second.workspace.conversation?.mac == other)
+        #expect(second.workspace.conversation?.draft == "")
+        #expect(list.monitored.map { $0.model.mac } == [other])
+        second.workspace.conversation?.draft = "second draft"
+        list.select(session, on: first)
+        first.workspace.select(session, run: "live")
+        #expect(first.workspace.conversation?.draft == "first draft")
+        #expect(first.workspace.terminal?.draft == "first command")
+        #expect(second.workspace.conversation == nil)
+        app.tab = .settings
+        #expect(list.monitored.isEmpty)
+    }
+
+    @Test func offlineMacDoesNotBlockSessionsAndActionsOnAnotherMac() async throws {
+        let other = PairedMac(id: "other", name: "Mini", address: "mini.local:8000", token: "other")
+        let app = AppCoordinator()
+        app.focus(mac)
+        let list = SessionDirectory(macs: [mac, other], app: app, container: container)
+        let first = list.hosts[0], second = list.hosts[1]
+        await remote.disconnect()
+        await first.model.refresh()
+        await second.model.refresh()
+        #expect(first.model.error != nil)
+        #expect(second.model.snapshot?.tasks == [session])
+        list.form = .init(host: second, action: .start(session))
+        let form = try #require(list.form)
+        _ = try await form.host.model.perform(.init(op: .start, task: session.id))
+        #expect(await remote.commandHosts == [other.id])
+        #expect(app.macID == mac.id)
+        list.sync([mac])
+        #expect(list.form == nil)
+        #expect(list.active === first)
+    }
+
+    @Test func replacingCredentialsDropsOldSessionState() async {
+        let app = AppCoordinator()
+        app.focus(mac)
+        let list = SessionDirectory(macs: [mac], app: app, container: container)
+        let old = list.hosts[0]
+        await list.refreshAll()
+        list.reconcile()
+        #expect(old.workspace.selected == session)
+        let replacement = PairedMac(id: mac.id, name: mac.name, address: mac.address, token: "replacement")
+        list.sync([replacement])
+        #expect(old.workspace.selected == nil)
+        #expect(list.active?.model.mac == replacement)
+        #expect(list.active?.model.snapshot == nil)
+    }
+
+    @Test func sidebarUsesMacPreviewAndChatStatus() throws {
+        func state(_ said: String?, busy: Bool = false, waiting: Bool = false) -> SessionState {
+            SessionState(live: true, busy: busy, needsInput: waiting, runId: nil, said: said, active: 100)
+        }
+        #expect(state(nil).preview == nil)
+        #expect(state("").preview == "No messages yet")
+        #expect(state("", busy: true).preview == "Thinking")
+        #expect(state("", busy: true, waiting: true).preview == "Waiting for your answer")
+        #expect(state("Ready").preview == "Ready")
+        #expect(state("").age(now: Date(timeIntervalSince1970: 120)) == "now")
+        let chat = try JSONDecoder().decode(ChatSummary.self, from: Data(#"{"id":"a","projectId":"p","title":"Test","session":{"status":"starting"},"hasPendingUserInput":true}"#.utf8))
+        #expect(chat.state.busy)
+        #expect(chat.state.needsInput)
+    }
+
     @Test func transientErrorKeepsLastSnapshotAndAllowsFurtherRefresh() async {
         let model = container.sessions(mac)
         await model.refresh()
@@ -220,10 +308,10 @@ private actor Remote: RemoteServing {
         await remote.disconnect()
         await model.refresh()
         #expect(model.error != nil)
-        #expect(model.groups.first?.sessions == [session])
+        #expect(model.groups().first?.sessions == [session])
         await model.refresh()
         #expect(model.error == nil)
-        #expect(model.revision > previous)
+        #expect(model.revision == previous)
     }
 
     @Test func changingSessionsKeepsDraftsSeparateAndNeverSends() async {
@@ -279,7 +367,7 @@ private actor Remote: RemoteServing {
     @Test func standaloneChatsExcludeSubagentsAndWorktrees() {
         func chat(parent: String? = nil, worktree: String? = nil) -> Session? {
             ChatSummary(id: "a", projectId: "p", title: "First", workingDirectory: nil,
-                        parentThreadId: parent, worktreePath: worktree, updatedAt: nil).session
+                        parentThreadId: parent, worktreePath: worktree, updatedAt: nil).listedSession
         }
         #expect(chat()?.chatID == "a")
         #expect(chat(parent: "parent") == nil)

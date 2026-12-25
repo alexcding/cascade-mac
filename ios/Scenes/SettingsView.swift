@@ -3,7 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     let connections: ConnectionsViewModel
     let coordinator: AppCoordinator
-    @AppStorage("chat.fontSize") private var fontSize = 18
+    @AppStorage("chat.fontSize") private var fontSize = 20
     @AppStorage("terminal.wrapLines") private var wrap = true
     @AppStorage("sidebar.previews") private var previews = true
     @AppStorage("sidebar.sort") private var sort = "recent"

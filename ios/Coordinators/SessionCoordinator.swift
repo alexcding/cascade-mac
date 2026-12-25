@@ -6,12 +6,9 @@ final class SessionCoordinator {
     private(set) var terminal: TerminalViewModel?
     var selected: Session? { conversation?.session }
     var showingTerminal = false
-    var sidebar = false
-    var action: SessionAction?
     var showingActions = false
     var pendingTool: ComposerTool?
 
-    var notice: String?
     private var drafts = [String: (chat: ChatDraft, line: String)]()
     private let container: AppContainer
     private let mac: PairedMac
@@ -55,11 +52,10 @@ final class SessionCoordinator {
         }
     }
 
-    func reconcile(_ model: SessionsViewModel, preferred: String? = nil) {
+    func reconcile(_ model: SessionsViewModel) {
         guard let snapshot = model.snapshot else { return }
         let tasks = snapshot.tasks
-        let next = preferred.flatMap { id in tasks.first { $0.id == id } }
-            ?? tasks.first { $0.id == selected?.id }
+        let next = tasks.first { $0.id == selected?.id }
             ?? model.chats.first { $0.id == selected?.id }
             ?? tasks.filter { !$0.cli.isEmpty }.max {
                 (snapshot.states[$0.id]?.active ?? 0) < (snapshot.states[$1.id]?.active ?? 0)

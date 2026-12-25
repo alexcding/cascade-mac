@@ -15,7 +15,7 @@ struct ChatTranscriptView: UIViewRepresentable {
     }
 
     @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
-    @AppStorage("chat.fontSize") private var fontSize = 18
+    @AppStorage("chat.fontSize") private var fontSize = 20
     private var typeSize: CGFloat { CGFloat(fontSize) * scale }
     let revision: String
     @Environment(\.colorScheme) private var scheme

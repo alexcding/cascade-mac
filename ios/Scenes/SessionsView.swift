@@ -10,7 +10,7 @@ final class SessionsViewModel {
     private(set) var chatError: String?
     private(set) var revision = 0
     private var request = 0
-    var search = ""
+    private(set) var chatStates = [String: SessionState]()
 
     init(mac: PairedMac, remote: any RemoteServing) {
         self.mac = mac
@@ -23,9 +23,7 @@ final class SessionsViewModel {
         let sessions: [Session]
     }
 
-    var groups: [Group] { groups(sortedBy: "recent") }
-
-    func groups(sortedBy sort: String) -> [Group] {
+    func groups(sortedBy sort: String = "recent", search: String = "") -> [Group] {
         guard let snapshot else { return [] }
         let projects = Dictionary(snapshot.projects.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
         let sessions = snapshot.tasks.filter {
@@ -33,18 +31,35 @@ final class SessionsViewModel {
                 $0.localizedCaseInsensitiveContains(search)
             }
         }
-        return Dictionary(grouping: sessions, by: \.projectId).map { id, items in
-            Group(id: id, name: projects[id] ?? "Other", sessions: items.sorted {
+        func sorted(_ items: [Session]) -> [Session] {
+            items.sorted {
                 let left = snapshot.states[$0.id], right = snapshot.states[$1.id]
-                if sort == "status", (left?.needsInput == true) != (right?.needsInput == true) {
-                    return left?.needsInput == true
+                if sort == "status" {
+                    func rank(_ state: SessionState?) -> Int { state?.needsInput == true ? 0 : state?.busy == true ? 1 : 2 }
+                    if rank(left) != rank(right) { return rank(left) < rank(right) }
                 }
                 if sort != "name", (left?.active ?? 0) != (right?.active ?? 0) {
                     return (left?.active ?? 0) > (right?.active ?? 0)
                 }
                 return $0.label.localizedStandardCompare($1.label) == .orderedAscending
-            })
-        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            }
+        }
+        let byProject = Dictionary(grouping: sessions, by: \.projectId)
+        var groups = snapshot.projects.compactMap { project -> Group? in
+            let items = byProject[project.id] ?? []
+            guard !items.isEmpty || search.isEmpty || project.name.localizedCaseInsensitiveContains(search) else { return nil }
+            return Group(id: project.id, name: project.name, sessions: sorted(items))
+        }
+        let others = sessions.filter { projects[$0.projectId] == nil }
+        if !others.isEmpty { groups.append(Group(id: "", name: "", sessions: sorted(others))) }
+        return groups
+    }
+
+    func poll() async {
+        while !Task.isCancelled {
+            await refresh()
+            try? await Task.sleep(for: .seconds(error == nil ? 10 : 20))
+        }
     }
 
     func refresh() async {
@@ -53,9 +68,11 @@ final class SessionsViewModel {
         do {
             let next = try await remote.sessions(on: mac)
             guard !Task.isCancelled, current == request else { return }
-            snapshot = next
+            if snapshot != next {
+                snapshot = next
+                revision += 1
+            }
             error = nil
-            revision += 1
         } catch {
             if !Task.isCancelled, current == request { self.error = error.localizedDescription }
             return
@@ -63,9 +80,14 @@ final class SessionsViewModel {
         do {
             let threads = try await remote.chats(on: mac)
             guard !Task.isCancelled, current == request else { return }
-            chats = threads.sorted { ($0.updatedAt ?? "") > ($1.updatedAt ?? "") }.compactMap(\.session)
+            let listed = threads.sorted { ($0.updatedAt ?? "") > ($1.updatedAt ?? "") }.compactMap(\.listedSession)
+            if chats != listed {
+                chats = listed
+                revision += 1
+            }
+            let states = Dictionary(threads.map { ("chat:\($0.id)", $0.state) }, uniquingKeysWith: { first, _ in first })
+            if chatStates != states { chatStates = states }
             chatError = nil
-            revision += 1
         } catch {
             if !Task.isCancelled, current == request { chatError = error.localizedDescription }
         }
@@ -77,91 +99,115 @@ final class SessionsViewModel {
 }
 
 struct SessionsView: View {
-    @State private var model: SessionsViewModel
-    @State private var workspace: SessionCoordinator
+    let macs: [PairedMac]
+    let app: AppCoordinator
+    @State private var directory: SessionDirectory
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(model: SessionsViewModel, container: AppContainer) {
-        _model = State(initialValue: model)
-        _workspace = State(initialValue: SessionCoordinator(container: container, mac: model.mac))
+    init(macs: [PairedMac], app: AppCoordinator, container: AppContainer) {
+        self.macs = macs
+        self.app = app
+        _directory = State(initialValue: SessionDirectory(macs: macs, app: app, container: container))
     }
 
     var body: some View {
+        @Bindable var directory = directory
         GeometryReader { frame in
             let width = min(frame.size.width * 0.86, 364)
             ZStack(alignment: .leading) {
-                if workspace.sidebar {
-                    SessionSidebar(model: model, workspace: workspace)
+                if directory.sidebar {
+                    SessionSidebar(directory: directory)
                         .frame(width: width)
                         .transition(.move(edge: .leading))
                 }
-                VStack(spacing: 0) {
-                    header
-                    if let error = model.error {
-                        HStack {
-                            Text(error).font(.footnote).lineLimit(3)
-                            Button("Try Again") { Task { await model.refresh() } }
-                        }.padding(.horizontal)
-                    }
-                    detail.frame(maxWidth: .infinity, maxHeight: .infinity)
+                if let host = directory.active {
+                    SessionDetail(host: host, directory: directory)
+                        .id(host.id)
+                        .transition(.identity)
+                        .background(Color(uiColor: .systemBackground))
+                        .disabled(directory.sidebar)
+                        .accessibilityHidden(directory.sidebar)
+                        .overlay {
+                            if directory.sidebar {
+                                Color.black.opacity(0.18).ignoresSafeArea()
+                                    .onTapGesture { directory.sidebar = false }
+                            }
+                        }
+                        .offset(x: directory.sidebar ? width : 0)
                 }
-                .background(Color(uiColor: .systemBackground))
-                .disabled(workspace.sidebar)
-                .accessibilityHidden(workspace.sidebar)
-                .overlay {
-                    if workspace.sidebar {
-                        Color.black.opacity(0.18).ignoresSafeArea()
-                            .onTapGesture { workspace.sidebar = false }
-                    }
-                }
-                .offset(x: workspace.sidebar ? width : 0)
             }
             .simultaneousGesture(DragGesture(minimumDistance: 22).onEnded { drag in
                 let dx = drag.translation.width
                 guard abs(dx) > abs(drag.translation.height) * 1.5 else { return }
-                if workspace.sidebar && dx < -52 { workspace.sidebar = false }
-                else if drag.startLocation.x < 28 && dx > 52 { workspace.sidebar = true }
+                if directory.sidebar && dx < -52 { directory.sidebar = false }
+                else if drag.startLocation.x < 28 && dx > 52 { directory.sidebar = true }
             })
-            .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: workspace.sidebar)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: directory.sidebar)
         }
-        .onChange(of: workspace.sidebar) { _, visible in
+        .onChange(of: macs) { directory.sync(macs) }
+        .onChange(of: app.macID) {
+            directory.sidebar = false
+            directory.reconcile()
+        }
+        .onChange(of: directory.sidebar) { _, visible in
             if visible { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
         }
-        .task(id: phase) {
-            guard phase == .active else { return }
-            while !Task.isCancelled {
-                await model.refresh()
-                try? await Task.sleep(for: .seconds(model.error == nil ? 10 : 20))
+        // Keep the selected list task alive when the drawer opens or closes.
+        .background {
+            if phase == .active {
+                ForEach(directory.monitored) { host in
+                    Color.clear.task { await host.model.poll() }
+                }
             }
         }
-        .onChange(of: model.revision) { workspace.reconcile(model) }
-        .sheet(item: $workspace.action) { action in
-            NavigationStack { SessionActionView(action: action, model: model, done: completed) }
+        .sheet(item: $directory.form) { target in
+            NavigationStack {
+                SessionActionView(action: target.action, model: target.host.model) {
+                    directory.completed($0, on: target.host)
+                }
+            }
+        }
+        .alert("Session", isPresented: Binding(get: { directory.notice != nil },
+                                              set: { if !$0 { directory.notice = nil } })) {
+            Button("OK") { directory.notice = nil }
+        } message: { Text(directory.notice ?? "") }
+    }
+}
+
+private struct SessionDetail: View {
+    let host: SessionHost
+    let directory: SessionDirectory
+    private var model: SessionsViewModel { host.model }
+    private var workspace: SessionCoordinator { host.workspace }
+
+    var body: some View {
+        @Bindable var workspace = workspace
+        VStack(spacing: 0) {
+            header
+            if let error = model.error {
+                HStack {
+                    Text(error).font(.footnote).lineLimit(3)
+                    Button("Try Again") { Task { await model.refresh() } }
+                }.padding(.horizontal)
+            }
+            VStack(spacing: 0) { detail }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .onChange(of: model.revision, initial: true) {
+            if directory.active === host { workspace.reconcile(model) }
         }
         .sheet(isPresented: $workspace.showingActions, onDismiss: workspace.finishActions) {
-            SessionActionsSheet(model: model, workspace: workspace, done: completed)
+            SessionActionsSheet(model: model, workspace: workspace) { directory.completed($0, on: host) }
         }
-        .alert("Session", isPresented: Binding(get: { workspace.notice != nil },
-                                              set: { if !$0 { workspace.notice = nil } })) {
-            Button("OK") { workspace.notice = nil }
-        } message: { Text(workspace.notice ?? "") }
     }
 
-    private func completed(_ reply: CommandReply) {
-        workspace.action = nil
-        workspace.showingActions = false
-        workspace.sidebar = false
-        workspace.notice = reply.warning
-        Task {
-            await model.refresh()
-            workspace.reconcile(model, preferred: reply.task)
-        }
+    private func present(_ action: SessionAction) {
+        directory.form = .init(host: host, action: action)
     }
 
     private var header: some View {
         HStack(spacing: 12) {
-            Button { workspace.sidebar.toggle() } label: {
+            Button { directory.sidebar.toggle() } label: {
                 VStack(alignment: .leading, spacing: 5) {
                     Capsule().fill(Color.primary).frame(width: 20, height: 2)
                     Capsule().fill(Color.primary).frame(width: 13, height: 2)
@@ -172,7 +218,8 @@ struct SessionsView: View {
                 let state = workspace.selected.flatMap { model.snapshot?.states[$0.id] }
                 HStack(spacing: 5) {
                     if let state { StatusDot(state: state) }
-                    Text(workspace.showingTerminal ? "Terminal" : model.mac.name)
+                    Text(model.mac.name)
+                    if workspace.showingTerminal { Text("· Terminal") }
                     if let state { Text("· \(state.status)") }
                     else if workspace.selected?.chatID != nil { Text("· Read only") }
                 }.font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -195,7 +242,7 @@ struct SessionsView: View {
             } else {
                 if session.chatID == nil {
                     if workspace.terminal == nil {
-                        Button("Start Session", systemImage: "play") { workspace.action = .start(session) }
+                        Button("Start Session", systemImage: "play") { present(.start(session)) }
                             .buttonStyle(.glass)
                     } else if model.snapshot?.states[session.id]?.needsInput == true {
                         Button("Respond in Terminal", systemImage: "terminal") { workspace.showingTerminal = true }
@@ -213,8 +260,8 @@ struct SessionsView: View {
                 Label("No sessions", systemImage: "bubble.left.and.bubble.right")
             } actions: {
                 if model.snapshot?.projects.isEmpty == true {
-                    Button("Add Project") { workspace.action = .project }
-                } else { Button("New Session") { workspace.action = .create(nil) } }
+                    Button("Add Project") { present(.project) }
+                } else { Button("New Session") { present(.create(nil)) } }
             }
         } else { Spacer() }
     }

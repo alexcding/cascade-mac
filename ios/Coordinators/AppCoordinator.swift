@@ -23,6 +23,10 @@ final class AppCoordinator {
 
     func paired(_ mac: PairedMac) {
         pairing = false
+        focus(mac)
+    }
+
+    func focus(_ mac: PairedMac) {
         macID = mac.id
         tab = .sessions
     }
