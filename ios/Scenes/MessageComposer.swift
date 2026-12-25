@@ -63,13 +63,14 @@ struct MessageComposer: View {
     @State private var dismissed: ComposerSuggestions.Word?
     var sending = false
     var enabled = true
+    var canSubmit = true
     let send: () -> Void
     @FocusState private var focused: Bool
     @State private var showKeys = false
     var key: ((String) -> Void)?
 
     private var canSend: Bool {
-        enabled && !sending && (mode == .terminal || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        enabled && canSubmit && !sending && (mode == .terminal || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
     private var word: ComposerSuggestions.Word? {
@@ -169,7 +170,7 @@ struct MessageComposer: View {
                         }
                         .padding(4)
                     }
-                    .glassEffect(.regular, in: .capsule).disabled(!enabled)
+                    .glassEffect(.regular, in: .capsule).disabled(!enabled || !canSubmit || sending)
                 }
                 HStack(alignment: .bottom, spacing: 9) {
                     accessory
@@ -187,7 +188,9 @@ struct MessageComposer: View {
                         .textFieldStyle(.plain).font(.body)
                         .focused($focused).padding(.vertical, 8).padding(.leading, 11)
                         .frame(minHeight: 38)
-                        .disabled(sending || !enabled)
+                        // Disabling a focused field makes iOS hide the keyboard
+                        // and show it again when the Mac acknowledges the send.
+                        .disabled(!enabled)
                         if focused && draft.isEmpty && mode == .chat {
                             Button { focused = false } label: {
                                 Image(systemName: "keyboard.chevron.compact.down").frame(width: 38, height: 38)

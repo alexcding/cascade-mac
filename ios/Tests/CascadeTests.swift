@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import WebKit
 @testable import Cascade
 
 private let mac = PairedMac(id: "host", name: "Studio", address: "studio.local:8010", token: "new")
@@ -31,6 +32,8 @@ private actor Remote: RemoteServing {
     }
     var sidebar: [SidebarGroup]?
     var tasks = [session]
+    var sessionStates = [String: SessionState]()
+    func setState(_ state: SessionState) { sessionStates[session.id] = state }
     var threads: [ChatSummary] = []
     func arrange(_ order: [SidebarGroup], tasks: [Session], threads: [ChatSummary]) {
         sidebar = order
@@ -64,12 +67,15 @@ private actor Remote: RemoteServing {
     }
     func chat(on mac: PairedMac, thread: String, since: String?) -> Transcript {
         threadReads.append(thread)
-        return Transcript(revision: "1", snapshot: nil)
+        return Transcript(revision: "1", snapshot: since == "1" ? nil : "snapshot", latestTurn: latestTurn)
     }
     var commandHosts = [String]()
     func command(on mac: PairedMac, _ command: SessionCommand) -> CommandReply {
         commandHosts.append(mac.id)
         return CommandReply()
+    }
+    func browserFrame(on mac: PairedMac, _ request: RemoteBrowserRequest) -> RemoteBrowserFrame {
+        .init(cursor: mac.id, tab: "tab", tabs: [])
     }
     func completions(on mac: PairedMac, task: String, files: String?) -> CompletionReply {
         CompletionReply(commands: [.init(name: "help", description: "Help", hint: "")],
@@ -78,6 +84,12 @@ private actor Remote: RemoteServing {
 
     var previous: [String: String]?
     var cursors = [String?]()
+    var transcriptVersion = "v1"
+    var latestTurn: ChatSummary.Turn?
+    func setTranscriptVersion(_ version: String, turn: ChatSummary.Turn? = nil) {
+        transcriptVersion = version
+        latestTurn = turn
+    }
 
     func pair(address: String, code: String, label: String, held: [String: String]) -> PairedMac {
         previous = held
@@ -92,12 +104,13 @@ private actor Remote: RemoteServing {
             failNext = false
             throw RemoteError(message: "Connection lost")
         }
-        return SessionSnapshot(projects: [.init(id: "p", name: "Cascade")], tasks: tasks, states: [:], sidebar: sidebar)
+        return SessionSnapshot(projects: [.init(id: "p", name: "Cascade")], tasks: tasks, states: sessionStates, sidebar: sidebar)
     }
 
     func transcript(on mac: PairedMac, task: String, since: String?) throws -> Transcript {
         cursors.append(since)
-        return Transcript(revision: "v1", snapshot: since == nil ? "snapshot" : nil)
+        return Transcript(revision: transcriptVersion, snapshot: since == transcriptVersion ? nil : "snapshot",
+                          latestTurn: latestTurn)
     }
 
     var messages: [String] = []
@@ -201,6 +214,46 @@ private actor Remote: RemoteServing {
         #expect(reopened.mac(mac.id)?.token == mac.token)
         await reopened.forget(mac.id)
         #expect(await store.saved.map(\.id) == [other.id])
+    }
+
+    @Test func deviceOrderPersistsWithoutSwitchingSessionsOrLosingDrafts() async throws {
+        let other = PairedMac(id: "other", name: mac.name, address: "mini.local:8000", token: "other")
+        try await store.save([mac, other])
+        let devices = container.connections()
+        await devices.load()
+        let app = AppCoordinator()
+        app.restore(devices, lastMacID: mac.id)
+        let directory = SessionDirectory(macs: devices.macs, app: app, container: container)
+        let current = try #require(directory.active)
+        directory.select(session, on: current)
+        current.workspace.conversation?.draft = "in progress"
+        app.tab = .settings
+        await devices.move(from: [0], to: 2)
+        directory.sync(devices.macs)
+        #expect(directory.hosts.map { $0.model.mac } == [other, mac])
+        #expect(directory.active === current && app.tab == .settings)
+        #expect(current.workspace.conversation?.draft == "in progress")
+
+        let restored = container.connections()
+        await restored.load()
+        #expect(restored.macs == [other, mac])
+        restored.address = mac.address
+        restored.code = "123456"
+        _ = await restored.pair(label: "iPhone")
+        #expect(restored.macs == [other, mac])
+        await restored.move(from: [1], to: 0)
+        #expect(await store.saved == [mac, other])
+    }
+
+    @Test func failedDeviceReorderKeepsTheSavedOrder() async throws {
+        let other = PairedMac(id: "other", name: "Mini", address: "mini.local:8000", token: "other")
+        try await store.save([mac, other])
+        let devices = container.connections()
+        await devices.load()
+        await store.rejectChanges()
+        await devices.move(from: [1], to: 0)
+        #expect(devices.macs == [mac, other])
+        #expect(devices.error != nil && !devices.saving)
     }
 
     @Test func launchRestoresLastMacAndRespectsSettingsTab() async throws {
@@ -387,6 +440,222 @@ private actor Remote: RemoteServing {
         #expect(model.groups().isEmpty)
     }
 
+    @Test func sidebarIndicatorsFollowAgentAndTurnState() async throws {
+        let model = container.sessions(mac)
+        let decoder = JSONDecoder()
+        var state = try decoder.decode(SessionState.self, from: Data(#"{"live":true,"busy":true,"needsInput":false,"cli":"codex"}"#.utf8))
+        #expect(SessionIndicator.status(state, fallbackCLI: "claude") == .working(.codex))
+        state.cli = nil
+        #expect(SessionIndicator.status(state, fallbackCLI: "claude") == .working(.claude))
+        #expect(SessionIndicator.status(state, fallbackCLI: "other") == .working(nil))
+        let waiting = SessionState(live: true, busy: true, needsInput: true, runId: nil, said: nil, active: nil)
+        #expect(SessionIndicator.status(waiting, fallbackCLI: "claude") == .needsInput)
+        for live in [true, false] {
+            let quiet = SessionState(live: live, busy: false, needsInput: false, runId: nil, said: nil, active: nil)
+            #expect(SessionIndicator.status(quiet, fallbackCLI: "codex") == nil)
+        }
+        let chat = try decoder.decode(ChatSummary.self, from: Data(#"{"id":"c","projectId":"p","title":"Work","modelSelection":{"provider":"claudeAgent"},"latestTurn":{"state":"running"}}"#.utf8))
+        #expect(SessionIndicator.status(chat.state, fallbackCLI: "") == .working(.claude))
+
+        for time in [100.0, 200.0] {
+            await remote.setState(.init(live: true, busy: false, needsInput: false, runId: "live", said: "OK", active: time, done: true))
+            await model.refresh()
+            #expect(model.indicator(for: session) == .done)
+            model.markSeen(session)
+            await model.refresh()
+            #expect(model.indicator(for: session) == nil)
+        }
+    }
+
+    @Test func unseenRepliesSurviveRelaunchAndStayLocalToThePairedMac() async throws {
+        let suite = "chat-test-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var app = container
+        app.defaults = defaults
+        func model() async -> SessionsViewModel {
+            let sessions = app.sessions(mac)
+            await sessions.refresh()
+            return sessions
+        }
+        let finished = SessionState(live: true, busy: false, needsInput: false, runId: "r",
+                                    said: "private reply", active: 100, done: true)
+        await remote.setState(finished)
+        #expect(await model().indicator(for: session) == .done)
+        // The host's own user read the same message while iOS was closed.
+        var readOnMac = finished
+        readOnMac.done = false
+        await remote.setState(readOnMac)
+        let reopened = await model()
+        #expect(reopened.indicator(for: session) == .done)
+        #expect(ChatReadState(mac: "other", defaults: defaults).unread(session.id) == nil)
+        reopened.markSeen(session)
+        #expect(await model().indicator(for: session) == nil)
+        await remote.setState(.init(live: true, busy: false, needsInput: false, runId: "r",
+                                    said: "private reply", active: 200, done: false))
+        #expect(await model().indicator(for: session) == .done)
+        let bytes = try #require(defaults.data(forKey: "chat.receipts.\(mac.id)"))
+        #expect(!String(decoding: bytes, as: UTF8.self).contains("private reply"))
+        try await store.save([mac])
+        let connections = app.connections()
+        await connections.load()
+        await connections.forget(mac.id)
+        #expect(ChatReadState(mac: mac.id, defaults: defaults).unread(session.id) == nil)
+    }
+
+    @Test func taskReceiptsDistinguishFastCompletionsAndIgnoreOlderPreviews() throws {
+        var receipts = ChatReadState(mac: mac.id, defaults: nil)
+        func report(_ at: Double?, _ completion: String? = nil, done: Bool = false) {
+            let state = SessionState(live: true, busy: false, needsInput: false, runId: "r",
+                                     said: at == nil ? nil : "reply", active: at, done: done, completionId: completion)
+            receipts.update(tasks: [session], states: [session.id: state])
+        }
+        receipts.update(tasks: [session], states: [:])
+        report(nil)
+        report(100)
+        #expect(receipts.unread(session.id) == nil)
+        report(101, "first")
+        #expect(receipts.unread(session.id) != nil)
+        receipts.markSeen(session.id)
+        report(101, "first", done: true)
+        #expect(receipts.unread(session.id) == nil)
+        report(101, "second")
+        #expect(receipts.unread(session.id) == "turn:second")
+        receipts.markSeen(session.id)
+        report(99)
+        report(101)
+        #expect(receipts.unread(session.id) == nil)
+    }
+
+    @Test func onlyTheLoadedAndRenderedReplyCanBeMarkedSeen() async throws {
+        let sessions = container.sessions(mac)
+        let chat = container.conversation(mac, session: session)
+        func finish(at time: Double) async {
+            await remote.setState(.init(live: true, busy: false, needsInput: false, runId: "r",
+                                        said: "reply", active: time, done: true))
+            await sessions.refresh()
+        }
+        await finish(at: 100)
+        await remote.setTranscriptVersion("v1", turn: .init(state: "completed", turnId: "one",
+                                                            completedAt: "1970-01-01T00:01:40.250Z"))
+        let monitor = Task { await chat.watch(sessions) }
+        defer { monitor.cancel() }
+        for _ in 0..<100 where chat.revision == nil { try await Task.sleep(for: .milliseconds(5)) }
+        let revision = try #require(chat.revision)
+        #expect(chat.displayedReceipt(renderedRevision: nil, sessions: sessions) == nil)
+        #expect(chat.displayedReceipt(renderedRevision: "old", sessions: sessions) == nil)
+        chat.renderError = "failed"
+        #expect(chat.displayedReceipt(renderedRevision: revision, sessions: sessions) == nil)
+        chat.renderError = nil
+        #expect(chat.displayedReceipt(renderedRevision: revision, sessions: sessions) != nil)
+        await finish(at: 200)
+        let receipt = try #require(sessions.receipts.unread(session.id))
+        await chat.refresh()
+        #expect(chat.displayedReceipt(renderedRevision: revision, sessions: sessions) == nil)
+        await remote.setTranscriptVersion("working", turn: .init(state: "running", turnId: "two"))
+        await chat.refresh()
+        #expect(chat.displayedReceipt(renderedRevision: "working", sessions: sessions) == nil)
+        await remote.setTranscriptVersion("v2", turn: .init(state: "completed", turnId: "two",
+                                                            completedAt: "1970-01-01T00:03:20Z"))
+        await chat.refresh()
+        #expect(chat.displayedReceipt(renderedRevision: revision, sessions: sessions) == nil)
+        #expect(chat.displayedReceipt(renderedRevision: "v2", sessions: sessions) == receipt)
+        #expect(sessions.indicator(for: session) == .done)
+    }
+
+    @Test func firstTaskLoadRequiresEvidenceOfTheReportedCompletion() async throws {
+        let sessions = container.sessions(mac)
+        let chat = container.conversation(mac, session: session)
+        await remote.setState(.init(live: true, busy: false, needsInput: false, runId: "r", said: "reply",
+                                    active: 200, done: true, completionId: "hook", completionStartedAt: 150))
+        await sessions.refresh()
+        let receipt = try #require(sessions.receipts.unread(session.id))
+        await remote.setTranscriptVersion("older", turn: .init(state: "completed", turnId: "A",
+                                                               completedAt: "1970-01-01T00:01:40Z"))
+        await chat.refresh()
+        #expect(chat.displayedReceipt(renderedRevision: "older", sessions: sessions) == nil)
+        await remote.setTranscriptVersion("unknown")
+        await chat.refresh()
+        #expect(chat.displayedReceipt(renderedRevision: "unknown", sessions: sessions) == nil)
+        await remote.setTranscriptVersion("new", turn: .init(state: "completed", turnId: "B",
+                                                             completedAt: "1970-01-01T00:03:19.980Z"))
+        await chat.refresh()
+        #expect(chat.displayedReceipt(renderedRevision: "new", sessions: sessions) == receipt)
+    }
+
+    @Test func standaloneReceiptCanArriveAfterThePageRendered() async throws {
+        let sessions = container.sessions(mac)
+        var summary = ChatSummary(id: "c", projectId: "p", title: "Chat", workingDirectory: nil,
+                                  parentThreadId: nil, worktreePath: nil, updatedAt: nil,
+                                  latestTurn: .init(state: "completed", turnId: "A"))
+        let selected = Session(id: "chat:c", projectId: "p", name: "", title: "Chat",
+                               branch: "", worktree: "", cli: "", chatID: "c")
+        let chat = container.conversation(mac, session: selected)
+        await remote.arrange([], tasks: [session], threads: [summary])
+        await sessions.refresh()
+        summary.latestTurn = .init(state: "completed", turnId: "B")
+        await remote.setTranscriptVersion("1", turn: summary.latestTurn)
+        await chat.refresh()
+        #expect(chat.displayedReceipt(renderedRevision: "1", sessions: sessions) == nil)
+        await remote.arrange([], tasks: [session], threads: [summary])
+        await sessions.refresh()
+        await chat.refresh()
+        #expect(chat.displayedReceipt(renderedRevision: "1", sessions: sessions) == "B")
+    }
+
+    @Test func standaloneChatTracksFinishedTurnsWithoutMarkingHistoryOrRenames() throws {
+        let suite = "thread-test-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var receipts = ChatReadState(mac: mac.id, defaults: defaults)
+        func chat(_ turn: String, _ status: String, _ updated: String) -> ChatSummary {
+            ChatSummary(id: "c", projectId: "p", title: "Chat", workingDirectory: nil,
+                        parentThreadId: nil, worktreePath: nil, updatedAt: updated, latestTurn: .init(state: status, turnId: turn))
+        }
+        receipts.update(chats: [chat("one", "completed", "1")])
+        receipts.update(chats: [chat("one", "completed", "2")])
+        receipts.update(chats: [chat("two", "running", "3")])
+        #expect(receipts.unread("chat:c") == nil)
+        receipts.update(chats: [chat("two", "completed", "4")])
+        var reopened = ChatReadState(mac: mac.id, defaults: defaults)
+        #expect(reopened.unread("chat:c") == "two")
+        reopened.markSeen("chat:c")
+        #expect(ChatReadState(mac: mac.id, defaults: defaults).unread("chat:c") == nil)
+        reopened.update(chats: [chat("three", "completed", "5")])
+        reopened.update(chats: [])
+        #expect(ChatReadState(mac: mac.id, defaults: defaults).unread("chat:c") == nil)
+    }
+
+    @Test func transcriptZoomReflowsWithinTheDeviceViewport() async throws {
+        #expect(ChatTextSize.pinched(20, scale: 0.9) == 18)
+        #expect(ChatTextSize.pinched(20, scale: 0.1) == 14)
+        #expect(ChatTextSize.pinched(20, scale: 3) == 24)
+        let config = WKWebViewConfiguration()
+        config.setURLSchemeHandler(ChatAssets(), forURLScheme: "cascade-chat")
+        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 620), configuration: config)
+        web.load(URLRequest(url: ChatAssets.index))
+        for _ in 0..<300 where web.isLoading { try await Task.sleep(for: .milliseconds(20)) }
+        try #require(web.url == ChatAssets.index && !web.isLoading)
+        for width in [390, 700] {
+            web.frame.size = CGSize(width: width, height: 390)
+            web.layoutIfNeeded()
+            let fits = try await web.callAsyncJavaScript("""
+                \(ChatTextSize.zoomScript)
+                // Changing the native frame reaches the web process asynchronously.
+                for (let i = 0; i < 40 && (innerWidth !== \(width) || innerHeight !== 390); i++) {
+                    await new Promise(resolve => setTimeout(resolve, 25));
+                }
+                const chat = document.getElementById('chat');
+                const rect = chat.getBoundingClientRect();
+                const fits = document.documentElement.scrollWidth <= window.innerWidth + 1 &&
+                    Math.abs(rect.width - \(width)) < 2 && Math.abs(rect.height - 390) < 2 &&
+                    Math.abs(chat.offsetWidth * (24 / 18) - \(width)) < 2;
+                return fits ? "fit" : JSON.stringify({innerWidth, innerHeight, rect, layout: chat.offsetWidth});
+                """, arguments: ["zoom": ChatTextSize.zoom(for: 24)], contentWorld: .page)
+            #expect(fits as? String == "fit")
+        }
+    }
+
     @Test func projectSearchAndStoppedSessions() async {
         let model = container.sessions(mac)
         await model.refresh()
@@ -422,7 +691,10 @@ private actor Remote: RemoteServing {
         let list = SessionDirectory(macs: [mac, other], app: app, container: container)
         let first = list.hosts[0], second = list.hosts[1]
         #expect(list.monitored.map { $0.model.mac } == [mac])
+        #expect(list.showsDetail(of: first))
+        #expect(!list.showsDetail(of: second))
         list.sidebar = true
+        #expect(!list.showsDetail(of: first))
         #expect(list.monitored.map { $0.model.mac } == [mac, other])
         await list.refreshAll()
         list.reconcile()
@@ -447,6 +719,7 @@ private actor Remote: RemoteServing {
         #expect(first.workspace.terminal?.draft == "first command")
         #expect(second.workspace.conversation == nil)
         app.tab = .settings
+        #expect(!list.showsDetail(of: first))
         #expect(list.monitored.isEmpty)
     }
 
@@ -574,6 +847,66 @@ private actor Remote: RemoteServing {
         #expect(chat(worktree: "/work") == nil)
     }
 
+    @Test func viewingTabsSurvivesTerminalChangesUntilLeavingTheTask() {
+        let workspace = SessionCoordinator(container: container, mac: mac)
+        workspace.select(session, run: "old")
+        workspace.showingActions = true
+        workspace.showingTabs = true
+        workspace.select(session, run: nil)
+        #expect(workspace.showingTabs && workspace.showingActions)
+        workspace.select(session, run: "new")
+        #expect(workspace.showingTabs && workspace.showingActions)
+        workspace.select(nil, run: nil)
+        #expect(!workspace.showingTabs && !workspace.showingActions)
+    }
+
+    @Test func handoffMenuTargetsTheOtherAgentAndReplacesTheConversation() async throws {
+        func task(_ cli: String) -> Session {
+            Session(id: session.id, projectId: "p", name: "Work", title: "", branch: "fix",
+                    worktree: session.worktree, cli: cli)
+        }
+        let codex = task("codex"), claude = task("claude")
+        #expect(codex.handoffTargets == [.claude])
+        #expect(claude.handoffTargets == [.codex])
+        #expect(task("").handoffTargets.isEmpty)
+        #expect(task("unknown").handoffTargets.isEmpty)
+        var standalone = codex
+        standalone.chatID = "chat"
+        #expect(standalone.handoffTargets.isEmpty)
+        let model = container.sessions(mac)
+        await remote.arrange([], tasks: [codex], threads: [])
+        await model.refresh()
+        let form = SessionActionModel(action: .handoff(codex, .claude), sessions: model)
+        #expect(form.action.title == "Continue in Claude")
+        let command = try #require(form.command)
+        #expect(command.op == .handoff && command.task == codex.id)
+        #expect(command.args.from == "codex" && command.args.cli == "claude")
+        #expect(SessionActionModel(action: .handoff(codex, .codex), sessions: model).command == nil)
+        for busy in [true, false] {
+            await remote.setState(.init(live: true, busy: busy, needsInput: !busy, runId: "old", said: nil, active: nil))
+            await model.refresh()
+            #expect(form.command == nil)
+        }
+        let workspace = SessionCoordinator(container: container, mac: mac)
+        workspace.select(codex, run: "old")
+        let original = try #require(workspace.conversation)
+        original.draft = "draft"
+        workspace.showingActions = true
+        workspace.action = form.action
+        await remote.arrange([], tasks: [claude], threads: [])
+        await remote.setState(.init(live: true, busy: false, needsInput: false, runId: "new", said: nil, active: nil))
+        await model.refresh()
+        #expect(form.command == nil)
+        workspace.reconcile(model)
+        #expect(workspace.conversation !== original)
+        #expect(workspace.conversation?.draft == "draft")
+        #expect(workspace.terminal?.run == "new")
+        #expect(workspace.showingActions)
+        let back = SessionActionModel(action: .handoff(claude, .codex), sessions: model)
+        #expect(back.action.title == "Continue in Codex")
+        #expect(back.command?.args.cli == "codex")
+    }
+
     @Test func remoteCommandsRequireAProjectOrCompleteRemovalPlan() async {
         let model = container.sessions(mac)
         await model.refresh()
@@ -675,6 +1008,21 @@ private actor Remote: RemoteServing {
         #expect(form.command?.args.initGit == false)
     }
 
+    @Test func pendingChatSendPreservesEditsAndBlocksDuplicateSubmission() async {
+        let model = container.conversation(mac, session: session)
+        let gate = await remote.pauseSends()
+        defer { gate.finish() }
+        model.draft = "first"
+        let send = Task { await model.send(run: "live") }
+        while !model.sending { await Task.yield() }
+        model.draft = "second"
+        await model.send(run: "live")
+        gate.finish()
+        await send.value
+        #expect(model.draft == "second")
+        #expect(await remote.messages == ["first"])
+    }
+
     @Test func chatPreservesUnsentTextAndSendsOnce() async {
         let model = container.conversation(mac, session: session)
         model.draft = "one\ntwo"
@@ -739,6 +1087,25 @@ private actor Remote: RemoteServing {
         #expect(terminal.writes == ["make install"])
     }
 
+    @Test func interruptedLineKeepsTheNewDraftEditableUntilRestore() async throws {
+        let model = container.terminal(mac, session: session, run: "pty")
+        let watcher = Task { await model.watch() }
+        for _ in 0..<100 where !model.connected { try? await Task.sleep(for: .milliseconds(5)) }
+        try #require(model.connected)
+        model.draft = "make install"
+        model.submit()
+        model.draft = "make test"
+        watcher.cancel()
+        await watcher.value
+        #expect(model.canEdit && !model.canWrite)
+        model.resolveLine(restore: true)
+        #expect(model.draft == "make test" && model.input.unconfirmed == "make install")
+        model.draft = ""
+        model.resolveLine(restore: true)
+        #expect(model.draft == "make install" && model.input.unconfirmed == nil)
+        #expect(terminal.writes == ["make install"])
+    }
+
     @Test func interruptedLineCanBeDismissedWithoutReplayingReturn() async throws {
         let model = container.terminal(mac, session: session, run: "pty")
         let watcher = Task { await model.watch() }
@@ -783,4 +1150,16 @@ private actor Remote: RemoteServing {
         #expect(!model.connected)
         #expect(terminal.writes.count == 1)
     }
+}
+
+@Test func browserUsesTheReceiverPaneAndBoundsLargeViewports() throws {
+    #expect(RemoteBrowserRequest.viewport(CGSize(width: 390, height: 698)) == CGSize(width: 390, height: 698))
+    #expect(RemoteBrowserRequest.viewport(CGSize(width: 3000, height: 1500)) == CGSize(width: 2048, height: 1024))
+    #expect(RemoteBrowserRequest.viewport(.zero) == .zero)
+    let request = RemoteBrowserRequest(task: "one", tab: "page", width: 390, height: 698,
+                                       cursor: "view", input: .init(x: 0.3, y: 0.7))
+    let body = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any])
+    #expect(body["task"] as? String == "one")
+    #expect(body["viewer"] == nil && body["url"] == nil)
+    #expect(body["input"] != nil)
 }

@@ -40,6 +40,8 @@ final class TerminalSession: Identifiable {
     private(set) var shellPID: UInt32?
     private(set) var termID: String?
     let agentTurns = AgentTurnTracker()
+    /// Only the leased right-panel terminal keeps drawing when its host window is hidden.
+    @ObservationIgnored weak var captureViewport: BrowserViewport?
     var agentBusy: Bool { agentTurns.busy }
     /// When this app started the agent in a shell it created. A startup question (trust this
     /// folder, review hooks) comes before the agent's prompt, so until the agent is seen there
@@ -80,10 +82,11 @@ final class TerminalSession: Identifiable {
     @ObservationIgnored private var client: PtydClient?
     @ObservationIgnored private var host: PtydHost?
     @ObservationIgnored private var hello: PtyHello?
-    @ObservationIgnored private var started = false
+    @ObservationIgnored private(set) var started = false
     @ObservationIgnored private var stopped = false
     @ObservationIgnored private var startTask: Task<Void, Never>?
     @ObservationIgnored private var launchTask: Task<Void, Never>?
+    var checkingLaunch: Bool { launchTask != nil }
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
     @ObservationIgnored private var commandWrites = 0
     @ObservationIgnored private let configuration: PtydConfiguration?
@@ -564,6 +567,30 @@ final class TerminalSession: Identifiable {
             do { try await host.stopExisting() }
             catch { setError(error.localizedDescription) }
         }
+    }
+
+    /// Read the daemon's active grid even if Ghostty is scrolled or hidden.
+    /// An older daemon cannot verify the prompt, so never fall back to history.
+    func liveGridText() async -> String? {
+        guard ready, let client, let termID else { return nil }
+        let text: String? = try? await client.request(.init(op: "activeText", term: termID))
+        guard self.client === client, self.termID == termID, ready else { return nil }
+        return text
+    }
+
+    /// Only the daemon can atomically check for host input and shell ownership.
+    func retireFailedLaunch() async {
+        guard remote == nil, ready, let client, let termID, agentStartedAt != nil,
+              !checkingLaunch, launchedAgentForeground == nil else { return }
+        let retired: Bool? = try? await client.request(.init(op: "retireUnusedShell", term: termID))
+        guard retired == true, self.client === client, self.termID == termID else { return }
+        // Wait for removal from the daemon list before a peer can retry Start.
+        for _ in 0..<100 {
+            guard self.client === client, let list: [PtyInfo] = try? await client.request(.init(op: "list")),
+                  list.contains(where: { $0.id == termID }) else { break }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        if self.client === client { disconnect() }
     }
 
     func viewportText() async -> String? {

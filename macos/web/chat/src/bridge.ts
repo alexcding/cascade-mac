@@ -109,7 +109,9 @@ export interface DeviceContext {
   appearance: "light" | "dark";
   surface?: string;
   locale: string;
-  /** The tab is on screen: DevicePanel streams only while visible. */
+  /** The host is streaming this tab even if WebKit hides its local document. */
+  remoteCapture?: boolean;
+  /** DevicePanel streams only while visible to a local or remote viewer. */
   visible: boolean;
   /**
    * Where Synara's frame socket is (`/ws/device-frames`): the backend's loopback origin, and the

@@ -19,10 +19,25 @@ final class SessionsViewModel {
     private(set) var revision = 0
     private var request = 0
     private(set) var chatStates = [String: SessionState]()
+    private(set) var receipts: ChatReadState
 
-    init(mac: PairedMac, remote: any RemoteServing) {
+    func state(for session: Session) -> SessionState? {
+        session.chatID == nil ? snapshot?.states[session.id] : chatStates[session.id]
+    }
+
+    func indicator(for session: Session) -> SessionIndicator? {
+        .status(state(for: session), fallbackCLI: session.cli, unread: receipts.unread(session.id) != nil)
+    }
+
+    // Reading a turn here leaves other devices' unread state alone.
+    func markSeen(_ session: Session?) {
+        if let session { receipts.markSeen(session.id) }
+    }
+
+    init(mac: PairedMac, remote: any RemoteServing, defaults: UserDefaults? = nil) {
         self.mac = mac
         self.remote = remote
+        receipts = ChatReadState(mac: mac.id, defaults: defaults)
     }
 
     struct Group: Identifiable {
@@ -121,6 +136,7 @@ final class SessionsViewModel {
                 }
                 guard !Task.isCancelled, current == request else { return }
                 if snapshot != next {
+                    receipts.update(tasks: next.tasks, states: next.states)
                     snapshot = next
                     revision += 1
                 }
@@ -140,6 +156,7 @@ final class SessionsViewModel {
             guard !Task.isCancelled, current == request else { return }
             let usingMacSidebar = snapshot?.sidebar != nil
             let listed = threads.compactMap { $0.listedSession(usingMacSidebar: usingMacSidebar) }
+            receipts.update(chats: threads)
             if !loadedChats || chatError != nil || chats != listed {
                 chats = listed
                 revision += 1
@@ -154,6 +171,10 @@ final class SessionsViewModel {
             loadedChats = true
             chatError = error.localizedDescription
         }
+    }
+
+    var browserRead: RemoteBrowserRead {
+        { [remote, mac] request in try await remote.browserFrame(on: mac, request) }
     }
 
     func perform(_ command: SessionCommand) async throws -> CommandReply {
@@ -208,7 +229,7 @@ struct SessionsView: View {
             })
             .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: directory.sidebar)
         }
-        .onChange(of: connections.macs) { _, macs in directory.sync(macs) }
+        .onChange(of: connections.macs, initial: true) { _, macs in directory.sync(macs) }
         .onChange(of: app.macID) {
             directory.sidebar = false
             directory.reconcile()
@@ -238,7 +259,7 @@ struct SessionsView: View {
                 }
             }
         }
-        .alert("Session", isPresented: Binding(get: { directory.notice != nil },
+        .alert("Task", isPresented: Binding(get: { directory.notice != nil },
                                               set: { if !$0 { directory.notice = nil } })) {
             Button("OK") { directory.notice = nil }
         } message: { Text(directory.notice ?? "") }
@@ -282,16 +303,18 @@ private struct SessionDetail: View {
                     Capsule().fill(Color.primary).frame(width: 20, height: 2)
                     Capsule().fill(Color.primary).frame(width: 13, height: 2)
                 }.frame(width: 44, height: 44).glassEffect(.regular.interactive(), in: .circle)
-            }.accessibilityLabel("Show sessions")
+            }.accessibilityLabel("Show tasks")
             VStack(spacing: 2) {
-                Text(workspace.selected?.label ?? "Sessions").font(.headline).lineLimit(1)
-                let state = workspace.selected.flatMap { model.snapshot?.states[$0.id] }
+                Text(workspace.selected?.label ?? "Tasks").font(.headline).lineLimit(1)
+                let state = workspace.selected.flatMap(model.state)
                 HStack(spacing: 5) {
-                    if let state { StatusDot(state: state) }
+                    if let selected = workspace.selected, let indicator = model.indicator(for: selected) {
+                        StatusDot(indicator: indicator)
+                    }
                     Text(model.mac.name)
                     if workspace.showingTerminal { Text("· Terminal") }
-                    if let state { Text("· \(state.status)") }
-                    else if workspace.selected?.chatID != nil { Text("· Read only") }
+                    if workspace.selected?.chatID != nil { Text("· Read only") }
+                    else if let state { Text("· \(state.status)") }
                 }.font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }.frame(maxWidth: .infinity)
             Button {
@@ -299,7 +322,7 @@ private struct SessionDetail: View {
             } label: {
                 Image(systemName: "ellipsis").font(.title3.weight(.semibold))
                     .frame(width: 44, height: 44).glassEffect(.regular.interactive(), in: .circle)
-            }.accessibilityLabel("Session options")
+            }.accessibilityLabel("Task options")
         }.buttonStyle(.plain).padding(.horizontal, 14).padding(.vertical, 6)
     }
 
@@ -312,7 +335,7 @@ private struct SessionDetail: View {
             } else {
                 if session.chatID == nil {
                     if workspace.terminal == nil {
-                        Button("Start Session", systemImage: "play") { present(.start(session)) }
+                        Button("Start Task", systemImage: "play") { present(.start(session)) }
                             .buttonStyle(.glass)
                     } else if model.snapshot?.states[session.id]?.needsInput == true {
                         Button("Respond in Terminal", systemImage: "terminal") { workspace.showingTerminal = true }
@@ -320,7 +343,10 @@ private struct SessionDetail: View {
                     }
                 }
                 if !session.cli.isEmpty || session.chatID != nil {
-                    ConversationView(model: chat, terminal: workspace.terminal, sessions: model).id(session.id)
+                    ConversationView(model: chat, terminal: workspace.terminal, sessions: model,
+                                     visible: directory.showsDetail(of: host)) {
+                        workspace.showingTerminal = true
+                    }.id(ObjectIdentifier(chat))
                 } else { ContentUnavailableView("Shell stopped", systemImage: "terminal") }
             }
         } else if model.waitingForFirstChat && model.error == nil {
@@ -329,11 +355,11 @@ private struct SessionDetail: View {
             ProgressView("Connecting…")
         } else if model.snapshot != nil {
             ContentUnavailableView {
-                Label("No sessions", systemImage: "bubble.left.and.bubble.right")
+                Label("No tasks", systemImage: "bubble.left.and.bubble.right")
             } actions: {
                 if model.snapshot?.projects.isEmpty == true {
                     Button("Add Project") { present(.project) }
-                } else { Button("New Session") { present(.create(nil)) } }
+                } else { Button("New Task") { present(.create(nil)) } }
             }
         } else { Spacer() }
     }

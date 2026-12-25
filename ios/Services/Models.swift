@@ -39,6 +39,11 @@ struct Session: Decodable, Identifiable, Hashable, Sendable {
     let cli: String
     var chatID: String?
 
+    var handoffTargets: [SessionAgent] {
+        guard chatID == nil, let current = SessionAgent(rawValue: cli), current != .shell else { return [] }
+        return SessionAgent.allCases.filter { $0 != .shell && $0 != current }
+    }
+
     var label: String {
         [name, (worktree as NSString).lastPathComponent, title, id]
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -53,6 +58,10 @@ struct SessionState: Decodable, Equatable, Sendable {
     let runId: String?
     let said: String?
     let active: Double?
+    var cli: String?
+    var done: Bool?
+    var completionId: String?
+    var completionStartedAt: Double?
 
     var status: String {
         if !live { return "Stopped" }
@@ -70,6 +79,7 @@ struct Transcript: Decodable, Sendable {
     let revision: String
     /// Absent on an unchanged revision. An empty string clears the displayed thread.
     let snapshot: String?
+    var latestTurn: ChatSummary.Turn?
 }
 
 struct ChatSummary: Decodable, Sendable {
@@ -81,8 +91,15 @@ struct ChatSummary: Decodable, Sendable {
     let worktreePath: String?
     let updatedAt: String?
 
-    struct Turn: Decodable, Sendable { let state: String? }
+    struct Turn: Decodable, Sendable {
+        let state: String?
+        var turnId: String?
+        var assistantMessageId: String?
+        var completedAt: String?
+    }
     struct Runtime: Decodable, Sendable { let status: String? }
+    struct ModelSelection: Decodable, Sendable { let provider: String? }
+    var modelSelection: ModelSelection?
     var latestTurn: Turn?
     var session: Runtime?
     var hasPendingApprovals: Bool?
@@ -91,7 +108,7 @@ struct ChatSummary: Decodable, Sendable {
     var state: SessionState {
         let busy = latestTurn?.state == "running" || session?.status == "running" || session?.status == "starting"
         return SessionState(live: true, busy: busy, needsInput: hasPendingApprovals == true || hasPendingUserInput == true,
-                            runId: nil, said: nil, active: nil)
+                            runId: nil, said: nil, active: nil, cli: SessionAgent(provider: modelSelection?.provider)?.rawValue)
     }
 
     func listedSession(usingMacSidebar: Bool) -> Session? {
@@ -104,13 +121,14 @@ struct ChatSummary: Decodable, Sendable {
 
 struct SessionCommand: Encodable, Sendable {
     enum Operation: String, Encodable {
-        case rename, start, removal, remove, fork, create, folders, detect
+        case rename, start, removal, remove, fork, handoff, create, folders, detect
         case createProject = "create-project"
     }
     struct Arguments: Encodable, Sendable {
         var name: String?
         var branch: String?
         var cli: String?
+        var from: String?
         var prompt: String?
         var sessions: [String]?
         var path: String?
@@ -161,4 +179,12 @@ struct CompletionReply: Decodable, Sendable {
 enum SessionAgent: String, CaseIterable {
     case claude, codex, shell = ""
     var label: String { self == .shell ? "Shell only" : rawValue.capitalized }
+
+    init?(provider: String?) {
+        switch provider {
+        case "claudeAgent": self = .claude
+        case "codex": self = .codex
+        default: return nil
+        }
+    }
 }

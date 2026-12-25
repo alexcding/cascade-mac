@@ -15,6 +15,7 @@ final class ConversationViewModel {
     let suggestions: ComposerSuggestions
     private(set) var snapshot: String?
     private(set) var revision: String?
+    private var loadedTurn: ChatSummary.Turn?
     private(set) var error: String?
     var delivery = ChatDraft()
     var sending: Bool { delivery.sending }
@@ -39,7 +40,8 @@ final class ConversationViewModel {
 
     func changed(_ changes: RemoteChanges, sessions: SessionsViewModel) {
         if let thread = session.chatID {
-            if changes.full || changes.threads.contains(thread) { wake?.yield(()) }
+            if changes.full || changes.threads.contains(thread)
+                || (changes.chats && sessions.receipts.unread(session.id) != nil) { wake?.yield(()) }
         } else if changes.full || (changes.status && sessions.snapshot?.states[session.id] != lastState) {
             wake?.yield(())
         }
@@ -54,12 +56,21 @@ final class ConversationViewModel {
         return .seconds(15)
     }
 
+    func displayedReceipt(renderedRevision: String?, sessions: SessionsViewModel) -> String? {
+        guard error == nil, renderError == nil, let renderedRevision, renderedRevision == revision,
+              snapshot?.isEmpty == false else { return nil }
+        // The list and detail requests can finish in either order.
+        return sessions.receipts.matchingReceipt(session, turn: loadedTurn)
+    }
+
     func watch(_ sessions: SessionsViewModel) async {
         let (signals, output) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         wake = output
         defer { output.finish() }
         var iterator = signals.makeAsyncIterator()
         var earliest = ContinuousClock.now
+        var pendingReceipt: String?
+        var pendingSince = earliest
         while !Task.isCancelled {
             // A timer and its matching event can arrive together. Keep a
             // single in-flight read and one buffered wake for changes during it.
@@ -69,9 +80,16 @@ final class ConversationViewModel {
             }
             earliest = .now.advanced(by: .seconds(2))
             lastState = sessions.snapshot?.states[session.id]
+            let receipt = sessions.receipts.unread(session.id)
             await refresh()
             guard !Task.isCancelled else { return }
-            let delay = refreshDelay(eventsLive: sessions.eventsLive, busy: lastState?.busy == true)
+            if pendingReceipt != receipt {
+                pendingReceipt = receipt
+                pendingSince = .now
+            }
+            let waiting = receipt != nil && sessions.receipts.matchingReceipt(session, turn: loadedTurn) == nil
+                && error == nil && pendingSince.duration(to: .now) < .seconds(10)
+            let delay = waiting ? .seconds(2) : refreshDelay(eventsLive: sessions.eventsLive, busy: lastState?.busy == true)
             let timer = Task {
                 try await Task.sleep(for: delay)
                 output.yield(())
@@ -90,8 +108,13 @@ final class ConversationViewModel {
                 response = try await remote.transcript(on: mac, task: session.id, since: revision)
             }
             try Task.checkCancellation()
-            if let snapshot = response.snapshot { self.snapshot = snapshot }
-            revision = response.revision
+            // A completion hook can precede the CLI's final transcript write.
+            // A successful poll with no new content must not relabel the old page.
+            if let snapshot = response.snapshot, response.revision != revision {
+                loadedTurn = snapshot.isEmpty ? nil : response.latestTurn
+                self.snapshot = snapshot
+                revision = response.revision
+            }
             error = nil
         } catch {
             if !Task.isCancelled { self.error = error.localizedDescription }
@@ -119,8 +142,16 @@ struct ConversationView: View {
     @Bindable var model: ConversationViewModel
     let terminal: TerminalViewModel?
     let sessions: SessionsViewModel
+    let visible: Bool
+    let openTerminal: () -> Void
     @State private var retry = 0
+    @State private var renderedRevision: String?
     @Environment(\.scenePhase) private var phase
+
+    private var displayedReceipt: String? {
+        guard visible, phase == .active else { return nil }
+        return model.displayedReceipt(renderedRevision: renderedRevision, sessions: sessions)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -130,7 +161,7 @@ struct ConversationView: View {
             }
             if let raw = model.snapshot, !raw.isEmpty, let revision = model.revision {
                 ChatTranscriptView(session: model.session, snapshot: raw, revision: revision,
-                                   failure: $model.renderError)
+                                   failure: $model.renderError, renderedRevision: $renderedRevision)
                     .id(retry)
             } else if model.revision == nil && model.error == nil {
                 ProgressView().frame(maxHeight: .infinity)
@@ -139,11 +170,18 @@ struct ConversationView: View {
             }
             if let terminal {
                 if let error = model.sendError {
-                    Text(error).font(.footnote).foregroundStyle(.secondary).padding(.horizontal)
+                    VStack(spacing: 6) {
+                        Text(error).foregroundStyle(.secondary)
+                        Button("Open Terminal", systemImage: "terminal", action: openTerminal)
+                    }
+                    .font(.footnote).padding(.horizontal)
                 }
                 MessageComposer(mode: .chat, draft: $model.draft, tool: $model.composerTool, placeholder: "Message \(model.session.cli.capitalized)",
                                 suggestions: model.suggestions, sending: model.sending, send: { Task { await model.send(run: terminal.run) } })
             }
+        }
+        .onChange(of: displayedReceipt, initial: true) {
+            if displayedReceipt != nil { sessions.markSeen(model.session) }
         }
         .task(id: phase == .active ? retry : nil) {
             guard phase == .active else { return }

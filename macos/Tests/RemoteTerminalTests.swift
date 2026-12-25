@@ -53,6 +53,7 @@ import Testing
     }
     #expect(await local.viewportText()?.contains("REMOTE_42") == true)
     #expect(await remote.viewportText()?.contains("REMOTE_42") == true)
+    #expect(await remote.liveGridText()?.contains("REMOTE_42") == true)
 
     func grid(of term: String) async throws -> [UInt16] {
         let snapshot = try await PtySnapshotDownloader(client: control).fetch(term: term)
@@ -80,7 +81,21 @@ import Testing
     // Over, so the app attaches afresh on the next look or Reconnect rather than keep this one.
     let session = WorkspaceSession(id: "not-running", projectId: "p", workspace: "/w", worktree: "/elsewhere",
                                    title: "Gone", branch: "b", url: "", createdAt: nil)
-    #expect(RemoteTerminalModel(peer: "ab", session: session, macName: "Mac mini", terminal: remote).isOver)
+    let model = RemoteTerminalModel(peer: "ab", session: session, macName: "Mac mini", terminal: remote)
+    #expect(model.isOver)
+    var state = RemoteSessionStatus(live: true, cli: "old", runID: "before")
+    var retries = 0
+    model.agentState = { state }
+    model.onReconnect = { _ in retries += 1 }
+    model.reattachIfReady()
+    state.cli = model.agent.rawValue
+    state.runID = nil
+    model.reattachIfReady()
+    #expect(retries == 0)
+    state.runID = "replacement"
+    model.reattachIfReady()
+    model.reattachIfReady()
+    #expect(retries == 1)
     let terminals: [PtyInfo] = try await control.request(.init(op: "list"))
     #expect(terminals.isEmpty, "nothing was created")
 }

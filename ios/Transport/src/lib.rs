@@ -1,6 +1,8 @@
 // Compile the same wire client as the Mac without pulling in its server or SQLite.
 #[path = "../../../crates/cascade-backend/src/remote/client.rs"]
 mod client;
+#[path = "../../../crates/cascade-backend/src/remote/compression.rs"]
+mod compression;
 mod events;
 #[path = "../../../crates/cascade-backend/src/remote/handshake.rs"]
 mod handshake;
@@ -43,7 +45,10 @@ impl Mac {
                 body.and_then(|request| request["method"].as_str()),
                 Some("chat.listThreads" | "orchestration.getThreadDetailSnapshot")
             );
-        let (status, value) = if method == Method::GET || read_rpc {
+        let (status, value) = if method == Method::GET
+            || read_rpc
+            || (path == "/api/session-browser" && body.is_some_and(|b| b["input"].is_null()))
+        {
             pool::read(self, method, path, body).await?
         } else {
             client::request(
@@ -60,7 +65,12 @@ impl Mac {
         match status {
             StatusCode::OK | StatusCode::ACCEPTED => Ok(value),
             StatusCode::UNAUTHORIZED => bail!("Access was revoked. Pair this Mac again."),
-            StatusCode::NOT_FOUND => bail!("This session is no longer available."),
+            StatusCode::NOT_FOUND
+                if path == "/api/session-browser" && value["error"] == "Not found" =>
+            {
+                bail!("Update Cascade on the Mac to stream a browser tab.")
+            }
+            StatusCode::NOT_FOUND => bail!("This task is no longer available."),
             _ => match value["error"]
                 .as_str()
                 .or_else(|| value["error"]["message"].as_str())
@@ -99,6 +109,10 @@ enum Request {
         task: String,
         since: Option<String>,
     },
+    Browser {
+        mac: Mac,
+        browser: Value,
+    },
     Completions {
         mac: Mac,
         task: String,
@@ -135,6 +149,7 @@ async fn command_result(mac: &Mac, command: &Value) -> Result<Value> {
     let client::Open {
         response,
         connection: _connection,
+        packed,
     } = client::open(
         &mac.address,
         identity::pinned_client_config(&mac.id)?,
@@ -163,8 +178,8 @@ async fn command_result(mac: &Mac, command: &Value) -> Result<Value> {
         let Ok(bytes) = piece?.into_data() else {
             continue;
         };
-        for item in parser.push(&bytes) {
-            let Ok(event) = serde_json::from_str::<Value>(&item) else {
+        for item in parser.events(&bytes, packed) {
+            let Ok(event) = serde_json::from_str::<Value>(&item?) else {
                 continue;
             };
             if event["type"] != "session-command-done" || event["key"] != key {
@@ -269,8 +284,12 @@ async fn perform(request: Request) -> Result<Value> {
             if since.as_deref() == Some(&revision) {
                 Ok(json!({"revision": revision}))
             } else {
-                Ok(json!({"revision": revision, "snapshot": raw.to_string()}))
+                Ok(json!({"revision": revision, "snapshot": raw.to_string(), "latestTurn": raw["thread"]["latestTurn"]}))
             }
+        }
+        Request::Browser { mac, browser } => {
+            mac.request(Method::POST, "/api/session-browser", Some(&browser))
+                .await
         }
         Request::Completions { mac, task, files } => {
             let mut path = format!(
@@ -285,7 +304,11 @@ async fn perform(request: Request) -> Result<Value> {
         }
         Request::Transcript { mac, task, since } => {
             let mut reply = mac.get(&transcript_path(&task, since.as_deref())).await?;
-            // Keep Synara's full snapshot opaque to Swift. Missing means unchanged.
+            // Keep the full snapshot opaque. Only turn identity and lifecycle
+            // are needed to associate a rendered reply with its unread receipt.
+            if let Some(turn) = reply.pointer("/snapshot/thread/latestTurn").cloned() {
+                reply["latestTurn"] = turn;
+            }
             if let Some(snapshot) = reply.get_mut("snapshot") {
                 *snapshot = Value::String(if snapshot["thread"].is_null() {
                     String::new()

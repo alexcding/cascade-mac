@@ -7,6 +7,8 @@ final class SessionCoordinator {
     var selected: Session? { conversation?.session }
     var showingTerminal = false
     var showingActions = false
+    var showingTabs = false
+    var action: SessionAction?
     var pendingTool: ComposerTool?
 
     private var drafts = [String: (chat: ChatDraft, terminal: TerminalDraft)]()
@@ -29,6 +31,8 @@ final class SessionCoordinator {
 
     // Wait for the sheet to close before the composer requests keyboard focus.
     func finishActions() {
+        showingTabs = false
+        action = nil
         defer { pendingTool = nil }
         guard let tool = pendingTool else { return }
         if showingTerminal { terminal?.composerTool = tool }
@@ -36,7 +40,10 @@ final class SessionCoordinator {
     }
 
     func select(_ session: Session?, run: String?) {
-        let changed = selected?.id != session?.id
+        // A handoff keeps its task and draft, but replaces the transcript,
+        // completion provider and terminal even if status arrives separately.
+        let sameTask = session != nil && selected?.id == session?.id
+        let changed = !sameTask || selected?.cli != session?.cli
         let replaceTerminal = changed || terminal?.run != run
         if replaceTerminal { terminal?.detach() }
         if let old = conversation {
@@ -53,7 +60,12 @@ final class SessionCoordinator {
         }
         if replaceTerminal {
             pendingTool = nil
-            showingActions = false
+            // Keep a pending handoff visible through the old run ending
+            // so the Mac can still report a failure in its sheet.
+            if !sameTask || (!showingTabs && action?.handoffID != session?.id) {
+                showingTabs = false
+                showingActions = false
+            }
             terminal = nil
             if let session, let run, session.chatID == nil {
                 terminal = container.terminal(mac, session: session, run: run)
@@ -75,16 +87,23 @@ final class SessionCoordinator {
 
 enum SessionAction: Identifiable, Hashable {
     case create(String?), project, rename(Session), remove(Session), fork(Session), start(Session)
+    case handoff(Session, SessionAgent)
+
+    var handoffID: String? {
+        if case .handoff(let session, _) = self { return session.id }
+        return nil
+    }
 
     var id: String { title }
     var title: String {
         switch self {
-        case .create: "New Session"
+        case .create: "New Task"
         case .project: "Add Project"
-        case .rename: "Rename Session"
-        case .remove: "Remove Session"
-        case .fork: "Fork Session"
-        case .start: "Start Session"
+        case .rename: "Rename Task"
+        case .remove: "Remove Task"
+        case .fork: "Fork Task"
+        case .start: "Start Task"
+        case .handoff(_, let target): "Continue in \(target.label)"
         }
     }
 }

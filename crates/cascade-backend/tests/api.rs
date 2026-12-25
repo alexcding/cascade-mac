@@ -270,6 +270,14 @@ async fn a_stop_with_background_work_running_keeps_the_turn_going() {
     let mut told = Vec::new();
     while told.last().map(String::as_str) != Some("agent-turn-done") {
         let event = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv()).await.unwrap().unwrap();
+        if event["type"] == "agent-turn-done" {
+            let id = event["completionId"].as_str().expect("a turn receipt");
+            assert!(uuid::Uuid::parse_str(id).is_ok());
+            assert_eq!(last_hook_type(&app, "pty1-1", "agent-turn-done").await, "agent-turn-done");
+            let (_, replay) = json_request(&app, "GET", "/api/agent/last-hook?runId=pty1-1", Value::Null).await;
+            assert_eq!(replay["event"]["completionId"], id);
+            assert!(replay["event"].get("payload").is_none());
+        }
         told.extend(event["type"].as_str().filter(|kind| kind.starts_with("agent-")).map(str::to_owned));
     }
     assert_eq!(told, ["agent-turn-done"]);

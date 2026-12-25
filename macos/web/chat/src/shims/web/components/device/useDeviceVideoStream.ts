@@ -1,4 +1,4 @@
-// Shim of apps/web/src/components/device/useDeviceVideoStream.ts: Synara's file, two changes.
+// Shim of apps/web/src/components/device/useDeviceVideoStream.ts: Synara's file with three changes.
 //
 // 1. Synara clears `dimensions` when the stream is turned off (the tab hidden), and sets them again
 // only when a frame's size differs from the canvas's. The canvas stays mounted with its old size,
@@ -12,7 +12,9 @@
 // keyframe ever came, and the picture stayed on an old screen until the tab was switched. Here a
 // stream that waits for a keyframe asks again, less and less often, until a picture is decoded.
 //
-// Remove this shim once Synara fixes both.
+// 3. Remote capture keeps the frame source live and paints decoded frames
+// even when WebKit hides the document and suspends animation callbacks.
+import { latestPush, onPush, type DeviceContext } from "../../../../bridge";
 import type { DeviceGeometry, DeviceUdid } from "@synara/contracts";
 import type { DeviceFrame, DeviceFrameTouchPhase } from "@synara/shared/deviceFrame";
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
@@ -191,6 +193,7 @@ export function useDeviceVideoStream(input: {
     let pendingParameterSets: Uint8Array | null = null;
     let configuredParameterSets: Uint8Array | null = null;
     let paused = false;
+    const remoteCapture = () => latestPush<DeviceContext>("context")?.remoteCapture === true;
 
     setStatus({ kind: "connecting" });
 
@@ -275,7 +278,9 @@ export function useDeviceVideoStream(input: {
           keyframeRetries = 0;
           pendingFrame?.close();
           pendingFrame = videoFrame;
-          if (paintRequest === null) paintRequest = requestAnimationFrame(paint);
+          // Offscreen WebKit can suspend animation callbacks indefinitely.
+          if (remoteCapture() && document.visibilityState === "hidden") paint();
+          else if (paintRequest === null) paintRequest = requestAnimationFrame(paint);
         },
         error: (error) => {
           if (decoder !== next || !isCurrent() || disposed) return;
@@ -401,17 +406,23 @@ export function useDeviceVideoStream(input: {
       source = openFrameSource();
     };
     const handleVisibilityChange = () => {
-      if (document.visibilityState === "hidden") pause();
-      else resume();
+      const hidden = document.visibilityState === "hidden";
+      if (hidden && !remoteCapture()) return pause();
+      if (hidden && paintRequest !== null) {
+        cancelAnimationFrame(paintRequest);
+        paint();
+      }
+      resume();
     };
     document.addEventListener("visibilitychange", handleVisibilityChange);
-
-    if (document.visibilityState === "hidden") paused = true;
-    else source = openFrameSource();
+    const unsubscribe = onPush("context", handleVisibilityChange);
+    paused = true;
+    handleVisibilityChange();
 
     return () => {
       disposed = true;
       generationRef.current += 1;
+      unsubscribe();
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       stopKeyframeRetry();
       if (reconnectTimer !== null) clearTimeout(reconnectTimer);

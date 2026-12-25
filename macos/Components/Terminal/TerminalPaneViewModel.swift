@@ -85,7 +85,8 @@ extension TerminalSession: TerminalPaneServing {
     func applyPresentation(focus: Bool) {
         let view = surface.attachedPlatformView
         let visible = (view?.window?.occlusionState.contains(.visible) ?? true) && view?.isHiddenOrHasHiddenAncestor != true
-        if surface.isSurfaceVisible != visible { surface.isSurfaceVisible = visible }
+        let drawing = visible || captureViewport != nil
+        if surface.isSurfaceVisible != drawing { surface.isSurfaceVisible = drawing }
         // Already outside the update pass. Avoid queuing a focus request that could
         // later steal focus after this workspace is hidden.
         if visible && focus { _ = view?.acquireProgrammaticFocus() }

@@ -890,6 +890,21 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
     coordinator.update(value)
     let offered = coordinator.menu(for: try node("session:agent"))?.items.map(\.title).filter { $0.hasPrefix("Continue in") }
     #expect(offered == ["Continue in Codex"])
+
+    // A paired session uses the same menu, addressed by peer and task.
+    agent.cli = "codex"
+    let section = SidebarRemoteSection(peer: .init(id: "ab", name: "Mini", reach: .online),
+                                       sessions: [agent, sessions[1]], states: ["agent": .init(cli: "claude")])
+    value = CocoaSidebar(entries: SidebarEntry.make(projects: [], sessions: [], remote: [section]),
+                         selection: .overview, onSelect: { _ in })
+    value.onContinueSession = { continued.append("\($0) in \($1)") }
+    coordinator.update(value)
+    let paired = coordinator.menu(for: try node("remote-session:ab:agent"))?.items ?? []
+    let handoff = try #require(paired.first { $0.title == "Continue in Claude" })
+    #expect(!paired.contains { $0.title == "Continue in Codex" })
+    _ = (handoff.target as? NSObject)?.perform(try #require(handoff.action), with: handoff)
+    #expect(continued.last == "remote-session:ab:agent in claude")
+    #expect(coordinator.menu(for: try node("remote-session:ab:shell"))?.items.contains { $0.title.hasPrefix("Continue in") } == false)
 }
 
 /// A stopped session offers Reattach Session, first among its session items; a live or busy one does not.

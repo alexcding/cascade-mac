@@ -145,6 +145,12 @@ extension Destination {
             if model.canShowChat {
                 toolbar.trailing = [.agentMode(showsChat: model.showsChat) { model.setChatShown($0) }]
             }
+            if model.browserRead != nil {
+                let label = String(localized: "Tabs")
+                toolbar.trailing.append(.button("remote-browser", label: label, symbol: "square.on.square", help: label) { _ in
+                    model.toggleBrowser()
+                })
+            }
             return toolbar
         case .terminal(let root), .session(_, let root):
             return WindowToolbar(leading: [.title(root.title)])

@@ -242,8 +242,8 @@ async fn listen(state: &AppState, id: &str, generation: u64, seen: Option<&str>)
         if peer.addresses.first().map(String::as_str) != Some(address) {
             remember(state, &peer, address).await;
         }
-        let client::Open { response, connection: _connection } = open;
-        let ended = relay(state, id, response.into_body()).await;
+        let client::Open { response, connection: _connection, packed } = open;
+        let ended = relay(state, id, response.into_body(), packed).await;
         super::log(state, "info", "peer_stream_ended", json!({ "peer": super::short(id), "name": peer.name, "address": address, "reason": ended }));
         return Ok(true);
     }
@@ -270,7 +270,7 @@ async fn remember(state: &AppState, peer: &store::Peer, address: &str) {
 /// Passes each `data:` event of an SSE body on as `Event::Remote`, until the body ends, breaks,
 /// or is silent past `SILENT`.
 /// Answers why it ended, for the log.
-async fn relay(state: &AppState, id: &str, mut body: hyper::body::Incoming) -> &'static str {
+async fn relay(state: &AppState, id: &str, mut body: hyper::body::Incoming, packed: bool) -> &'static str {
     let mut parser = client::Sse::default();
     loop {
         let frame = match tokio::time::timeout(SILENT, body.frame()).await {
@@ -280,7 +280,8 @@ async fn relay(state: &AppState, id: &str, mut body: hyper::body::Incoming) -> &
             Err(_) => return "silent",
         };
         let Ok(data) = frame.into_data() else { continue };
-        for data in parser.push(&data) {
+        for data in parser.events(&data, packed) {
+            let Ok(data) = data else { return "invalid compressed event" };
             if let Ok(event) = serde_json::from_str::<Value>(&data) {
                 state.publish(Event::Remote { peer: id.to_owned(), relayed: event });
             }
@@ -334,7 +335,7 @@ pub async fn forward(
             // A changed certificate is the failure told, over an address that did not answer.
             Err(error) => {
                 // A command may have been done though its answer was lost: asked again it would be done twice.
-                let asked = path == "/api/session-command" && error.is::<client::Unanswered>();
+                let asked = matches!(path, "/api/session-command" | "/api/session-browser") && error.is::<client::Unanswered>();
                 if asked || failure.as_ref().is_none_or(|failure: &anyhow::Error| !failure.is::<client::CertificateChanged>()) {
                     failure = Some(error);
                 }

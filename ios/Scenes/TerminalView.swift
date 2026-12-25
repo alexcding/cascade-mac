@@ -23,7 +23,8 @@ final class TerminalViewModel {
         get { input.text }
         set { input.text = newValue }
     }
-    var canWrite: Bool { connected && !sending && input.unconfirmed == nil }
+    var canEdit: Bool { connected || input.unconfirmed != nil }
+    var canWrite: Bool { connected && input.unconfirmed == nil && !sending }
     var composerTool: ComposerTool?
     var writeError: String?
 
@@ -151,7 +152,7 @@ struct TerminalView: View {
             }
             if let error = model.writeError { Text(error).font(.footnote).foregroundStyle(.secondary) }
             MessageComposer(mode: .terminal, draft: $model.draft, tool: $model.composerTool, placeholder: "Type in Terminal",
-                            suggestions: suggestions, sending: model.sending, enabled: model.canWrite, send: model.submit, key: { _ = model.send($0) })
+                            suggestions: suggestions, sending: model.sending, enabled: model.canEdit, canSubmit: model.canWrite, send: model.submit, key: { _ = model.send($0) })
         }
         .task(id: phase == .active ? retry : nil) {
             if phase == .active { await model.watch() }

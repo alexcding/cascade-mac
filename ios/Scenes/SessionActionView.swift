@@ -61,6 +61,18 @@ final class SessionActionModel {
         } catch { self.error = error.localizedDescription }
     }
 
+    var handoffProblem: String? {
+        guard case .handoff(let session, let target) = action else { return nil }
+        guard session.handoffTargets.contains(target),
+              sessions.snapshot?.tasks.first(where: { $0.id == session.id })?.cli == session.cli else {
+            return "The task changed. Reopen its menu to switch agents."
+        }
+        let state = sessions.state(for: session)
+        if state?.needsInput == true { return "Answer the question in Terminal before switching agents." }
+        if state?.busy == true { return "Wait for the agent to finish before switching." }
+        return nil
+    }
+
     var command: SessionCommand? {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         switch action {
@@ -81,6 +93,9 @@ final class SessionActionModel {
             return .init(op: .remove, task: session.id, args: .init(sessions: ids))
         case .start(let session): return .init(op: .start, task: session.id)
         case .fork(let session): return .init(op: .fork, task: session.id)
+        case .handoff(let session, let target):
+            guard handoffProblem == nil else { return nil }
+            return .init(op: .handoff, task: session.id, args: .init(cli: target.rawValue, from: session.cli))
         }
     }
 
@@ -128,10 +143,15 @@ struct SessionActionView: View {
                 }
             case .project: projectForm
             case .rename:
-                TextField("Session name", text: $form.name)
+                TextField("Task name", text: $form.name)
             case .remove(let session): removal(session)
             case .fork(let session):
                 Text("Fork “\(session.label)” into a new worktree and start a copy of the conversation?")
+            case .handoff(let session, let target):
+                Text("Continue “\(session.label)” in \(target.label)? The Mac will stop the current task’s shell, keep your changes in the same worktree and give \(target.label) a recap of the conversation.")
+                if let problem = form.handoffProblem, !form.busy {
+                    Text(problem).foregroundStyle(.secondary)
+                }
             case .start(let session):
                 Text("Start “\(session.label)” on \(form.sessions.mac.name)?")
             }
@@ -190,7 +210,7 @@ struct SessionActionView: View {
 
     @ViewBuilder private func removal(_ session: Session) -> some View {
         if let plan = form.plan {
-            Section("Sessions to remove") {
+            Section("Tasks to remove") {
                 ForEach(plan.sessions ?? [], id: \.self) { id in
                     Text(form.sessions.snapshot?.tasks.first { $0.id == id }?.label ?? id)
                 }

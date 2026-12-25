@@ -8,6 +8,7 @@ public struct ServerEvent: Decodable, Sendable, Equatable {
     public var runId: String? = nil
     public var cli: String? = nil
     public var sessionId: String? = nil
+    public var completionId: String? = nil
     public var source: String? = nil
     /// Snapshot domain; absent on inventory changes and events from older backends.
     public var scope: String? = nil

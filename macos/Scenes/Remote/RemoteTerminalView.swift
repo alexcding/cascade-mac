@@ -39,6 +39,14 @@ import SwiftUI
         self.terminal = terminal
     }
 
+    @ObservationIgnored var browserRead: RemoteBrowserRead?
+    private(set) var showsBrowser = false
+
+    func toggleBrowser() {
+        guard !retired, browserRead != nil else { return }
+        showsBrowser.toggle()
+    }
+
     var canShowChat: Bool { !retired && makeChat != nil }
     static let chatModePrefix = "remote.chatMode."
     private var chatModeKey: String { "\(Self.chatModePrefix)\(peer).\(sessionID)" }
@@ -51,6 +59,12 @@ import SwiftUI
         if shown, chat == nil { chat = makeChat?() }
         terminal.coveredByChat = shown
         if showsChat != shown { showsChat = shown }
+    }
+
+    func takeUnsent(from previous: TranscriptChatModel) {
+        guard canShowChat, previous.hasUnsent else { return }
+        if chat == nil { chat = makeChat?() }
+        chat?.takeUnsent(from: previous)
     }
 
     func update(session: WorkspaceSession, macName: String) {
@@ -77,6 +91,27 @@ import SwiftUI
     /// Never attached: the session is not running there, so it is started first.
     var neverAttached: Bool { terminal.shellPID == nil }
 
+    /// A task change can arrive before the host creates its replacement PTY.
+    /// Retry a failed attach once for each new live run, without starting a shell.
+    @ObservationIgnored var attemptedRun: String?
+    var availableRun: String? {
+        guard let state = agentState(), state.live, state.cli == agent.rawValue,
+              let run = state.runID, !run.isEmpty else { return nil }
+        return run
+    }
+
+    var replacementRun: String? {
+        guard !retired, !starting, isOver, let run = availableRun,
+              run != terminal.termID, run != attemptedRun else { return nil }
+        return run
+    }
+
+    func reattachIfReady() {
+        guard let run = replacementRun else { return }
+        attemptedRun = run
+        onReconnect(nil)
+    }
+
     /// Starts the session there if it is not running, then attaches afresh.
     func reconnect() {
         guard !retired, !starting else { return }
@@ -99,6 +134,8 @@ import SwiftUI
     func retire() {
         guard !retired else { return }
         retired = true
+        showsBrowser = false
+        browserRead = nil
         chat?.retire()
         terminal.disconnect()
     }
@@ -108,6 +145,17 @@ struct RemoteTerminalView: View {
     let model: RemoteTerminalModel
 
     var body: some View {
+        HSplitView {
+            terminal
+            if model.showsBrowser, let read = model.browserRead {
+                RemoteBrowserView(task: model.sessionID, read: read)
+                    .id(ObjectIdentifier(model))
+                    .frame(minWidth: 280, idealWidth: 420)
+            }
+        }
+    }
+
+    private var terminal: some View {
         TerminalPane(session: model.terminal)
             .allowsHitTesting(!model.showsChat)
             .overlay(alignment: .top) {
@@ -132,6 +180,7 @@ struct RemoteTerminalView: View {
                     .padding(16)
                 }
             }
+            .onChange(of: model.replacementRun, initial: true) { model.reattachIfReady() }
             .accessibilityIdentifier("remote-terminal")
     }
 }

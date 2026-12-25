@@ -49,7 +49,7 @@ import Testing
     var screen: [String]?
 
     /// Held strongly by what it builds: a send can finish after the test that started it.
-    func model() -> TranscriptChatModel {
+    func model(remoteDriver: (any AgentDriver)? = nil) -> TranscriptChatModel {
         TranscriptChatModel(
             agentName: "Claude",
             load: { _ in
@@ -70,6 +70,7 @@ import Testing
             commands: { self.commands },
             menus: screen == nil ? nil : AgentMenuModel(read: CodexMenu.read, promptLine: CodexMenu.promptLine, rows: { self.screen }, write: { _ in }),
             screen: { self.screen },
+            remoteDriver: remoteDriver,
             promptLine: { CodexMenu.promptLine($0) ?? ClaudePrompt.line($0) },
             permissions: .init(
                 runID: { self.runID },
@@ -840,4 +841,20 @@ private let pageReady: JSONValue = ["kind": "event", "name": "ready", "payload":
     chat.retire()
     chat.fork()
     #expect(fixture.forks == 1, "A retired chat forks nothing")
+}
+
+@MainActor @Test func pairedChatRequiresTheLiveGridAndAnEmptyComposer() async {
+    let fixture = ChatFixture()
+    let chat = fixture.model(remoteDriver: CodexDriver())
+    chat.setAgentState(busy: true, idle: false)
+    await chat.send("first")
+    #expect(fixture.typed.isEmpty)
+    fixture.screen = ["› ", "  existing draft"]
+    await chat.send("second")
+    #expect(fixture.typed.isEmpty)
+    fixture.screen = ["› Ask Codex to do anything"]
+    fixture.afterText = { fixture.screen = nil }
+    await chat.send("third")
+    #expect(fixture.typed == ["third"] && fixture.entered.isEmpty)
+    chat.retire()
 }

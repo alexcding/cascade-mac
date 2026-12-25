@@ -6,7 +6,7 @@ struct NewSessionMenu: View {
 
     var body: some View {
         Section {
-            Button("New Session", systemImage: "square.and.pencil") { select(.create(nil)) }
+            Button("New Task", systemImage: "square.and.pencil") { select(.create(nil)) }
             Button("Add Project", systemImage: "folder.badge.plus") { select(.project) }
         }
     }
@@ -21,11 +21,15 @@ struct SessionMenu: View {
     var body: some View {
         Section {
             if state?.terminal == nil && state?.busy != true {
-                Button("Start Session", systemImage: "play") { select(.start(session)) }
+                Button("Start Task", systemImage: "play") { select(.start(session)) }
             }
             Button("Rename", systemImage: "pencil") { select(.rename(session)) }
             if !session.cli.isEmpty {
                 Button("Fork", systemImage: "arrow.triangle.branch") { select(.fork(session)) }
+                ForEach(session.handoffTargets, id: \.self) { target in
+                    let action = SessionAction.handoff(session, target)
+                    Button(action.title, systemImage: "arrow.triangle.2.circlepath") { select(action) }
+                }
             }
             if !session.branch.isEmpty {
                 Button("Copy Branch", systemImage: "doc.on.doc") {
@@ -41,7 +45,7 @@ struct SessionMenu: View {
             }
         }
         Section {
-            Button("Remove Session", systemImage: "trash", role: .destructive) { select(.remove(session)) }
+            Button("Remove Task", systemImage: "trash", role: .destructive) { select(.remove(session)) }
         }
     }
 }
@@ -51,10 +55,10 @@ struct SessionActionsSheet: View {
     let workspace: SessionCoordinator
     let done: (CommandReply) -> Void
     @AppStorage("terminal.wrapLines") private var wrap = true
-    @State private var destination: SessionAction?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        @Bindable var workspace = workspace
         NavigationStack {
             List {
                 if let session = workspace.selected, session.chatID == nil,
@@ -79,10 +83,15 @@ struct SessionActionsSheet: View {
                         composerTools(chat.draft, mode: .chat, agent: true).disabled(chat.sending)
                     }
                 }
-                NewSessionMenu { destination = $0 }
+                if let session = workspace.selected, session.chatID == nil {
+                    Section {
+                        Button("Tabs", systemImage: "square.on.square") { workspace.showingTabs = true }
+                    }
+                }
+                NewSessionMenu { workspace.action = $0 }
                 if let session = workspace.selected, session.chatID == nil {
                     SessionMenu(session: session, state: model.snapshot?.states[session.id],
-                                select: { destination = $0 }, copied: { dismiss() })
+                                select: { workspace.action = $0 }, copied: { dismiss() })
                 }
             }
             .listSectionSpacing(14)
@@ -95,7 +104,15 @@ struct SessionActionsSheet: View {
                     Button("Close", systemImage: "xmark") { dismiss() }
                 }
             }
-            .navigationDestination(item: $destination) { action in
+            .navigationDestination(isPresented: $workspace.showingTabs) {
+                if let session = workspace.selected {
+                    RemoteBrowserView(task: session.id, read: model.browserRead)
+                        .id(session.id)
+                        .navigationTitle(session.label)
+                        .navigationBarTitleDisplayMode(.inline)
+                }
+            }
+            .navigationDestination(item: $workspace.action) { action in
                 SessionActionView(action: action, model: model, pushed: true, done: done)
             }
         }

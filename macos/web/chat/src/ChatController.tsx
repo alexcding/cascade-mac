@@ -53,6 +53,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useSyncExternalStore,
   useMemo,
   useRef,
   useState,
@@ -228,7 +229,7 @@ import { containedPath } from "./filePaths";
 import { setRouteThreadId } from "./shims/npm/@tanstack__react-router";
 import { readNativeApi } from "./shims/web/nativeApi";
 import { relatedThreads, useRelatedThreadSnapshots } from "./relatedThreads";
-import { hasSnapshot, refreshSnapshot, setStreamThread } from "./threadStream";
+import { hasSnapshot, refreshSnapshot, renderedSnapshotRevision, setStreamThread, subscribeSnapshot } from "./threadStream";
 import {
   NativeComposer,
   NativeComposerBlur,
@@ -424,6 +425,18 @@ export function ChatController({ context }: { context: ChatContext }) {
     useMemo(() => createProjectSelector(activeThread?.projectId ?? null), [activeThread?.projectId]),
   );
   const isServerThread = activeThread !== undefined;
+  const revision = useSyncExternalStore(subscribeSnapshot, renderedSnapshotRevision);
+  // React committed the applied snapshot. Wait for a paint opportunity and
+  // cancel the acknowledgement if this thread or revision is superseded.
+  useEffect(() => {
+    if (!revision || !isServerThread) return;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        if (renderedSnapshotRevision() === revision) emit("rendered", { threadId, revision });
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [threadId, revision, isServerThread]);
   const { expandedImage, setExpandedImage, closeExpandedImage, navigateExpandedImage } =
     useExpandedImagePreview();
 

@@ -42,7 +42,11 @@ import Observation
     /// Over the terminal `terminal` answers at the time; nil for a CLI whose lists the app does not read.
     convenience init?(cli: String, terminal: @escaping @MainActor () -> TerminalSession?) {
         guard let driver = AgentDrivers.of(cli), let read = driver.menuReader else { return nil }
-        self.init(read: read, promptLine: driver.promptLine, rows: { await terminal()?.viewportText()?.components(separatedBy: "\n") }, write: { keys in
+        self.init(read: read, promptLine: driver.promptLine, rows: {
+            guard let terminal = terminal() else { return nil }
+            let grid = terminal.remote == nil ? await terminal.viewportText() : await terminal.liveGridText()
+            return grid?.components(separatedBy: "\n")
+        }, write: { keys in
             guard let terminal = terminal() else { throw BackendError.operation(String(localized: "The terminal is not open.")) }
             try await terminal.writeAgentInput(keys)
         })

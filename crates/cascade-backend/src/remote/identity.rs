@@ -35,11 +35,21 @@ impl Identity {
     /// TLS 1.3 only, no client certificates: a client proves itself with its token.
     pub fn server_config(&self) -> Result<rustls::ServerConfig> {
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(self.key.clone()));
-        rustls::ServerConfig::builder_with_provider(provider())
+        let mut config = rustls::ServerConfig::builder_with_provider(provider())
             .with_protocol_versions(&[&rustls::version::TLS13])?
             .with_no_client_auth()
             .with_single_cert(vec![CertificateDer::from(self.cert.clone())], key)
-            .context("load the remote certificate")
+            .context("load the remote certificate")?;
+        config.alpn_protocols = protocols();
+        Ok(config)
+    }
+}
+
+fn protocols() -> Vec<Vec<u8>> {
+    if cfg!(target_vendor = "apple") {
+        vec![super::compression::PROTOCOL.to_vec(), b"http/1.1".to_vec()]
+    } else {
+        vec![b"http/1.1".to_vec()]
     }
 }
 
@@ -78,7 +88,9 @@ pub(crate) fn unhex(text: &str) -> Option<Vec<u8>> {
 /// A client's TLS configuration that trusts exactly the certificate with `fingerprint`, whatever
 /// name or dates it carries. A paired Mac connects with this.
 pub(crate) fn pinned_client_config(fingerprint: &str) -> Result<rustls::ClientConfig> {
-    client_config(Pinned { fingerprint: Some(fingerprint.to_owned()), seen: Arc::default(), provider: provider() })
+    let mut config = client_config(Pinned { fingerprint: Some(fingerprint.to_owned()), seen: Arc::default(), provider: provider() })?;
+    config.alpn_protocols = protocols();
+    Ok(config)
 }
 
 /// For pairing's first request only: any certificate is taken, as long as the server holds its

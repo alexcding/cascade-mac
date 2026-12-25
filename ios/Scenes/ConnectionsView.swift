@@ -9,7 +9,7 @@ struct ConnectionsView: View {
         Group {
             if model.loading {
                 ProgressView()
-            } else if let error = model.error {
+            } else if let error = model.error, model.macs.isEmpty {
                 ContentUnavailableView {
                     Label("Couldn’t load Macs", systemImage: "key")
                 } description: { Text(error) } actions: {
@@ -19,32 +19,36 @@ struct ConnectionsView: View {
                 WelcomeView { coordinator.pairing = true }
             } else {
                 List {
-                    Section("Paired Macs") {
+                    Section {
                         ForEach(model.macs) { mac in
-                            Button { coordinator.paired(mac) } label: {
-                                HStack {
-                                    Label {
-                                        VStack(alignment: .leading) {
-                                            Text(mac.name).font(.headline)
-                                            Text(mac.address).font(.subheadline).foregroundStyle(.secondary)
-                                        }
-                                    } icon: { Image(systemName: "desktopcomputer") }
-                                    Spacer()
-                                    if mac.id == coordinator.macID {
-                                        Image(systemName: "checkmark").foregroundStyle(.tint).accessibilityLabel("Selected")
-                                    }
-                                }.contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
+                            Label {
+                                VStack(alignment: .leading) {
+                                    Text(mac.name).font(.headline)
+                                    Text(mac.address).font(.subheadline).foregroundStyle(.secondary)
+                                }
+                            } icon: { Image(systemName: "desktopcomputer") }
                             .swipeActions {
                                 Button("Forget", role: .destructive) { removing = mac }
                             }
                         }
+                        .onMove { offsets, destination in
+                            Task { await model.move(from: offsets, to: destination) }
+                        }
+                    } header: {
+                        Text("Paired Macs")
+                    } footer: {
+                        if model.macs.count > 1 {
+                            Text("Drag Macs to change their order in the Tasks sidebar.")
+                        }
                     }
+                    if let error = model.error { Text(error).foregroundStyle(.red) }
                     Button("Pair a Mac", systemImage: "plus") { coordinator.pairing = true }
                 }
                 .disabled(model.saving)
                 .navigationTitle("Devices")
+                .toolbar {
+                    if model.macs.count > 1 { EditButton().disabled(model.saving) }
+                }
                 .confirmationDialog("Forget this Mac?", isPresented: Binding(
                     get: { removing != nil }, set: { if !$0 { removing = nil } }
                 ), presenting: removing) { mac in
@@ -74,7 +78,7 @@ private struct WelcomeView: View {
                     }
                     .accessibilityHidden(true)
                     Text("Cascade").font(.largeTitle.bold())
-                    Text("Follow agent sessions and control live terminals from this device.")
+                    Text("Follow tasks and control live terminals from this device.")
                         .font(.title3).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
                 VStack(alignment: .leading, spacing: 24) {
@@ -144,9 +148,11 @@ struct PairingView: View {
                 } header: { Text("Nearby") } footer: {
                     Text("If your Mac doesn’t appear, enter the address shown in its Remote settings.")
                 }
-                Section("Mac address") {
+                Section {
                     TextField("studio.local:12345", text: $model.address)
                         .autocorrectionDisabled().textInputAutocapitalization(.never).keyboardType(.URL)
+                } header: { Text("Mac address") } footer: {
+                    Text("For cellular access, use an address and port you can reach over your private VPN.")
                 }
                 Section {
                     TextField("Six-digit code", text: $model.code)

@@ -141,7 +141,7 @@ import Observation
     }
 
     /// Reads a Mac's sessions and chats; a read asked for while one is under way follows it.
-    private func read(_ id: String) {
+    func read(_ id: String) {
         guard let service else { return }
         if reading[id] != nil { again.insert(id); return }
         // The states by their own reads, one at a time: answered with the lists, a slow list

@@ -54,11 +54,36 @@ enum CodexMenu {
         return menu ?? AgentMenu(kind: .other)
     }
 
+    static func hasDraft(_ rows: [String]) -> Bool {
+        guard let index = rows.lastIndex(where: { $0.hasPrefix("›") }) else { return false }
+        // Previous messages also have a marker, above the live status line.
+        if rows[(index + 1)...].contains(where: { $0.hasPrefix("• Working") && $0.contains("esc to interrupt") }) {
+            return false
+        }
+        if promptLine(rows) != nil { return false }
+        return composerText(rows).map { !$0.isEmpty } ?? false
+    }
+
+    static func composerText(_ rows: [String]) -> String? {
+        guard let index = rows.lastIndex(where: { $0.hasPrefix("›") }) else { return nil }
+        // A draft may start with one or more line breaks. Only exclude the
+        // CLI's own footer when it is the last nonempty row.
+        var continuation = rows[(index + 1)...].map(text).filter { !$0.isEmpty }
+        if continuation.last?.hasPrefix("← for agents") == true { continuation.removeLast() }
+        if let last = continuation.last,
+           last == "? for shortcuts" || (last.lowercased().hasPrefix("gpt-") && last.contains(" · ")) {
+            continuation.removeLast()
+        }
+        return ([text(String(rows[index].dropFirst()))] + continuation).joined(separator: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// Its own empty prompt is up, where what is typed is a message, whether a turn is under way or not. Before
     /// its first one a new conversation tells of this no other way; what Codex asks looks nothing like it.
     static func promptLine(_ rows: [String]) -> AgentPromptLine? {
         let shown = rows.filter { !text($0).isEmpty }.suffix(12)
-        guard let prompt = shown.last(where: { $0.hasPrefix("›") }) else { return nil }
+        guard let prompt = shown.last(where: { $0.hasPrefix("›") }),
+              composerText(rows) == text(String(prompt.dropFirst())) else { return nil }
         // Codex draws faint moving dots about it, in Braille.
         let words = String(String.UnicodeScalarView(prompt.dropFirst().unicodeScalars.map { (0x2800...0x28ff).contains($0.value) ? " " : $0 }))
         guard text(words) == "Ask Codex to do anything" else { return nil }

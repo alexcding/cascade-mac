@@ -5,12 +5,14 @@
 //! port it had before when it can, and keeps serving across restarts until it is turned off.
 
 mod client;
+mod compression;
 mod handshake;
 mod identity;
 mod links;
 mod listener;
 mod pairing;
 pub(crate) mod routes;
+mod browser;
 mod store;
 pub(crate) mod commands;
 pub(crate) mod terminal;
@@ -33,6 +35,7 @@ use crate::{AppState, Event};
 const EVERYWHERE: IpAddr = IpAddr::V6(Ipv6Addr::UNSPECIFIED);
 
 pub struct Remote {
+    browser: browser::Pending,
     /// The server while it runs. An async lock: turning it on binds and stores the port under it,
     /// so an enable and a disable never interleave.
     running: Mutex<Option<Running>>,
@@ -81,7 +84,7 @@ impl Drop for Running {
 
 impl Default for Remote {
     fn default() -> Self {
-        Self { running: Mutex::new(None), revoked: broadcast::channel(16).0, pairing: std::sync::Mutex::new(None), links: links::Links::default(), replacing: Default::default(), log: Default::default(), seldom: Default::default(), terminals: std::sync::Arc::new(tokio::sync::Semaphore::new(terminal::TERMINALS)), stopped: tokio::sync::watch::channel(0).0, daemon: Default::default(), statuses: Default::default(), commands: Default::default() }
+        Self { browser: Default::default(), running: Mutex::new(None), revoked: broadcast::channel(16).0, pairing: std::sync::Mutex::new(None), links: links::Links::default(), replacing: Default::default(), log: Default::default(), seldom: Default::default(), terminals: std::sync::Arc::new(tokio::sync::Semaphore::new(terminal::TERMINALS)), stopped: tokio::sync::watch::channel(0).0, daemon: Default::default(), statuses: Default::default(), commands: Default::default() }
     }
 }
 

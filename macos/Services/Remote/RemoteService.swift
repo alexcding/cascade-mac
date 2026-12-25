@@ -76,6 +76,7 @@ protocol RemoteServing: Sendable {
     /// Each of the paired Mac's sessions' agent states, as its app draws them; an older Cascade
     /// there does not serve them, and the read fails.
     func sessionStatus(peer id: String) async throws -> [String: RemoteSessionStatus]
+    func browserFrame(peer id: String, _ request: RemoteBrowserRequest) async throws -> RemoteBrowserFrame
     /// A paired Mac's session's conversation, named by the session; with `thread`, as the chat
     /// page's read-only thread (`{revision, snapshot}`).
     func sessionTranscript(peer id: String, session: String, since: String?) async throws -> AgentTranscript
@@ -138,6 +139,13 @@ struct APIRemoteService: RemoteServing {
     }
     func sessionStatus(peer id: String) async throws -> [String: RemoteSessionStatus] {
         try await api.get(Routes.remotePeerSessionStatus(id), timeout: 20)
+    }
+    func browserFrame(peer id: String, _ request: RemoteBrowserRequest) async throws -> RemoteBrowserFrame {
+        do {
+            return try await api.request(Routes.remotePeerSessionBrowser(id), method: "POST", body: request, timeout: 25)
+        } catch BackendError.operation("Not found") {
+            throw BackendError.operation(String(localized: "Update Cascade on the Mac to stream a browser tab."))
+        }
     }
     func sessionTranscript(peer id: String, session: String, since: String?) async throws -> AgentTranscript {
         var query = ["task": session]
@@ -209,6 +217,10 @@ struct RemoteSessionStatus: Codable, Equatable, Sendable {
     var live = false
     var busy = false
     var needsInput = false
+    /// An unseen completed turn on the host. Older hosts omit it.
+    var done: Bool?
+    var completionID: String?
+    var completionStartedAt: Double?
     /// It may be showing a prompt in its terminal, which typed keys would answer
     /// (`AgentTurnTracker.mayBeAsking`): unlike `needsInput`, still so once it was seen there.
     /// Absent from an older Mac.
@@ -222,13 +234,15 @@ struct RemoteSessionStatus: Codable, Equatable, Sendable {
     var runID: String?
     /// Foreground group recorded when Cascade launched this agent. Absent on older hosts.
     var agentPGID: Int32?
+    /// The app can check the live terminal screen before a mobile chat write.
+    var promptCheck: Bool?
     /// What it asks, or last said, empty when that is nothing yet; and when it was last active, or since when
     /// it works, in whole seconds. Both absent from an older Mac.
     var said: String?
     var active: Double?
     var lastActive: Date? { active.map { Date(timeIntervalSince1970: $0) } }
 
-    enum CodingKeys: String, CodingKey { case live, busy, needsInput, asking, idle, cli, conversation, runID = "runId", agentPGID = "agentPgid", said, active }
+    enum CodingKeys: String, CodingKey { case live, busy, needsInput, done, completionID = "completionId", completionStartedAt, asking, idle, cli, conversation, runID = "runId", agentPGID = "agentPgid", promptCheck, said, active }
 }
 
 /// A paired Mac's project, as it shows one to this Mac: no path, repository or Jira.

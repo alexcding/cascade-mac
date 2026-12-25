@@ -552,6 +552,7 @@
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lcascade_backend",
+					"-lcompression",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.alexcding.cascade.terminalstress;
 				PRODUCT_NAME = CascadeTerminalStress;
@@ -584,6 +585,7 @@
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lcascade_backend",
+					"-lcompression",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.alexcding.cascade.tests;
 				PRODUCT_NAME = CascadeTests;
@@ -615,6 +617,7 @@
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lcascade_backend",
+					"-lcompression",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.alexcding.cascade.terminalstress;
 				PRODUCT_NAME = CascadeTerminalStress;
@@ -655,6 +658,7 @@
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lcascade_backend",
+					"-lcompression",
 				);
 				SWIFT_VERSION = 6.0;
 			};
@@ -674,6 +678,7 @@
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lcascade_backend",
+					"-lcompression",
 				);
 				SWIFT_VERSION = 6.0;
 			};
@@ -721,6 +726,7 @@
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lcascade_backend",
+					"-lcompression",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.alexcding.cascade.tests;
 				PRODUCT_NAME = CascadeTests;

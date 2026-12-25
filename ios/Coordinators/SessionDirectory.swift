@@ -36,6 +36,10 @@ final class SessionDirectory {
 
     var active: SessionHost? { hosts.first { $0.model.mac.id == app.macID } }
 
+    func showsDetail(of host: SessionHost) -> Bool {
+        app.tab == .sessions && active === host && !sidebar && form == nil && !host.workspace.showingActions
+    }
+
     var monitored: [SessionHost] {
         guard app.tab == .sessions else { return [] }
         return sidebar ? hosts : [active].compactMap { $0 }

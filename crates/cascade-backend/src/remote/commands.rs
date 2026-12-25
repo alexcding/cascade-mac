@@ -10,9 +10,9 @@ use serde_json::{json, Value};
 use crate::{error::ApiError, AppState};
 
 /// What this Mac's app does when a paired Mac asks: start a stopped session's agent (off screen),
-/// say what removing one would lose (`removal`), remove it, fork it, create one in a project, and
+/// say what removing one would lose (`removal`), remove it, fork it, change its agent, create one in a project, and
 /// make a project (`PROJECT_OPS`).
-pub(crate) const APP_OPS: &[&str] = &["start", "removal", "remove", "fork", "create", "folders", "detect", "create-project"];
+pub(crate) const APP_OPS: &[&str] = &["agent-prompt", "start", "removal", "remove", "fork", "handoff", "create", "folders", "detect", "create-project"];
 
 /// Of those, the ones about no session or project here yet: New Project on this Mac, which lists its
 /// folders, reads what one holds and makes the project.
@@ -99,6 +99,11 @@ pub struct Done {
 }
 
 pub fn done(state: &AppState, done: Done) {
+    // Video replies go only to the waiting request. Never put frames on SSE.
+    if done.key.starts_with("browser-") {
+        state.remote.browser.answer(&done.key, done.ok, done.data, done.error);
+        return;
+    }
     // Told only to the Mac that asked; an answer to nothing asked is dropped.
     let Some((client, _)) = state.remote.commands.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&done.key) else { return };
     state.publish(crate::Event::SessionCommandDone { key: done.key, client, ok: done.ok, error: done.error, data: done.data });

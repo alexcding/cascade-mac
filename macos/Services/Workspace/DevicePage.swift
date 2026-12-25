@@ -120,7 +120,26 @@ enum DevicePageEvent: Equatable {
     }
     /// The workspace showing the tab is on screen.
     var active = false { didSet { if active != oldValue { pushContext() } } }
-    var visible: Bool { shown && active }
+    /// A pinned Simulator remains visible to the peer while its WebKit
+    /// document is hidden locally. Restore WebKit's policy on release.
+    var remoteCapture = false {
+        didSet {
+            guard !retired, remoteCapture != oldValue else { return }
+            if remoteCapture { startPage() }
+            if let preferences = webView?.configuration.preferences {
+                if remoteCapture {
+                    schedulingBeforeCapture = preferences.inactiveSchedulingPolicy
+                    preferences.inactiveSchedulingPolicy = .none
+                } else if let schedulingBeforeCapture {
+                    preferences.inactiveSchedulingPolicy = schedulingBeforeCapture
+                    self.schedulingBeforeCapture = nil
+                }
+            }
+            pushContext()
+        }
+    }
+    @ObservationIgnored private var schedulingBeforeCapture: WKPreferences.InactiveSchedulingPolicy?
+    var visible: Bool { (shown && active) || remoteCapture }
     @ObservationIgnored var onEvent: (DevicePageEvent) -> Void = { _ in }
     /// Made when the tab is first shown (`startPage`).
     private(set) var webView: WKWebView?
@@ -168,6 +187,7 @@ enum DevicePageEvent: Equatable {
             "threadId": .string(owner), "appearance": .string(appearance.name),
             "locale": .string(Locale.current.identifier(.bcp47)), "visible": .bool(visible),
         ]
+        if remoteCapture { context["remoteCapture"] = .bool(true) }
         if let surface = appearance.surface { context["surface"] = .string(surface) }
         if let frameSocket { context["frameSocket"] = frameSocket.json }
         return .object(context)

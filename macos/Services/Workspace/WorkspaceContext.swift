@@ -112,6 +112,7 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
 @MainActor @Observable final class WorkspaceContext: @MainActor Identifiable {
     let id: String
     let sourceURL: String
+    var remotePanel: BrowserViewport?
     private(set) var pages: [BrowserPage] = []
     private(set) var documents: [EditorDocumentViewModel] = []
     private(set) var tools: [WorkspaceToolTab] = []
@@ -488,6 +489,7 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
     /// A tab closed while shown gives way to the strip's last tab, as Raycast Agents' panel does. The
     /// last one gone leaves the tabs' pane, where the bar opens a blank page.
     private func removeTab(_ id: String) {
+        if remotePanel?.tab == id { remotePanel?.end() }
         tabOrder.removeAll { $0 == id }; tabEdits += 1
         if activeID == id {
             activeID = tabOrder.last
@@ -798,6 +800,7 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
     func remove(id: String) async {
         if fileOpen.request?.contextID == id { fileOpen.cancel() }
         let context = contexts.removeValue(forKey: id)
+        context?.remotePanel?.end()
         context?.workspaceViewModel?.setActive(false)
         if let context { contextRemoved(context) }
         context?.changed = {}

@@ -131,6 +131,10 @@ protocol AgentDriver: Sendable {
     var menuReader: (@Sendable ([String]) -> AgentMenu?)? { get }
     /// The CLI's own prompt, if the terminal shows it: what is typed there is a message, not an answer.
     func promptLine(_ rows: [String]) -> AgentPromptLine?
+    /// A draft already in the CLI belongs to whoever typed it on the host.
+    func hasPromptDraft(_ rows: [String]) -> Bool
+    /// The text visible in the live composer, excluding the CLI's own decoration.
+    func composerText(_ rows: [String]) -> String?
 }
 
 enum AgentDrivers {
@@ -177,7 +181,7 @@ struct ClaudeDriver: AgentDriver {
     var chatPlaceholder: String { String(localized: "Ask Claude") }
     let asset = "AgentClaude"
     let chatProvider = "claudeAgent"
-    let brandColor: UInt32 = 0xd97757
+    let brandColor = SidebarStatusStyle.claude
     /// Claude Code's own asterisk in full bloom.
     let restingGlyph = "✻"
     var markGlyphFont: Font { .system(size: 14, weight: .ultraLight) }
@@ -193,6 +197,8 @@ struct ClaudeDriver: AgentDriver {
     let runsCommandAsFirstPrompt = true
 
     func promptLine(_ rows: [String]) -> AgentPromptLine? { ClaudePrompt.line(rows) }
+    func hasPromptDraft(_ rows: [String]) -> Bool { ClaudePrompt.hasDraft(rows) }
+    func composerText(_ rows: [String]) -> String? { ClaudePrompt.composerText(rows) }
 
     func launchCommand(sessionID: String?, fresh: Bool, selection: AgentCatalog.Model?, effort: String?,
                        statusLine: AgentStatusLine?) -> String {
@@ -247,8 +253,26 @@ struct ClaudeDriver: AgentDriver {
 
 /// Claude Code writes at a `❯` between two rules across the terminal; what it asks has no such place.
 enum ClaudePrompt {
+    private static func rule(_ row: String) -> Bool { row.trimmingCharacters(in: .whitespaces).hasPrefix("──────────") }
+
+    static func composerText(_ rows: [String]) -> String? {
+        guard let at = rows.lastIndex(where: { $0.hasPrefix("❯") }), at > 0, rule(rows[at - 1]),
+              let end = rows[(at + 1)...].firstIndex(where: rule) else { return nil }
+        return ([String(rows[at].dropFirst())] + rows[(at + 1)..<end]).joined(separator: "\n")
+    }
+
+    static func hasDraft(_ rows: [String]) -> Bool {
+        guard let at = rows.lastIndex(where: { $0.hasPrefix("❯") }) else { return false }
+        if at > 0, rule(rows[at - 1]), let end = rows[(at + 1)...].firstIndex(where: rule) {
+            if rows[(at + 1)..<end].contains(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) { return true }
+        } else if rows[(at + 1)...].contains(where: rule) {
+            // The last marker belongs to history above the composer.
+            return false
+        }
+        return !rows[at].dropFirst().trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
     static func line(_ rows: [String]) -> AgentPromptLine? {
-        func rule(_ row: String) -> Bool { row.trimmingCharacters(in: .whitespaces).hasPrefix("──────────") }
         guard let at = rows.lastIndex(where: { $0.hasPrefix("❯") }), at > 0, rule(rows[at - 1]),
               rows[(at + 1)...].contains(where: rule) else { return nil }
         return rows.contains { $0.contains("esc to interrupt") } ? .working : .idle
@@ -262,7 +286,7 @@ struct CodexDriver: AgentDriver {
     var chatPlaceholder: String { String(localized: "Ask Codex") }
     let asset = "AgentCodex"
     let chatProvider = "codex"
-    let brandColor: UInt32 = 0x707af0
+    let brandColor = SidebarStatusStyle.codex
     let restingGlyph = "⠿"
     var markGlyphFont: Font { .system(size: 16) }
     let installationGuide = URL(string: "https://github.com/openai/codex")!
@@ -286,6 +310,8 @@ struct CodexDriver: AgentDriver {
     let runsCommandAsFirstPrompt = false
     let menuReader: (@Sendable ([String]) -> AgentMenu?)? = CodexMenu.read
     func promptLine(_ rows: [String]) -> AgentPromptLine? { CodexMenu.promptLine(rows) }
+    func hasPromptDraft(_ rows: [String]) -> Bool { CodexMenu.hasDraft(rows) }
+    func composerText(_ rows: [String]) -> String? { CodexMenu.composerText(rows) }
 
     func launchCommand(sessionID: String?, fresh: Bool, selection: AgentCatalog.Model?, effort: String?,
                        statusLine: AgentStatusLine?) -> String {

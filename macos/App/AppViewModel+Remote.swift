@@ -130,6 +130,7 @@ extension AppViewModel {
     private func toldStates() -> [String: RemoteSessionStatus] {
         var states = sidebarStates
         for id in states.keys {
+            states[id]?.promptCheck = true
             let terminal = terminals["task:\(id)"]
             let turns = terminal?.agentTurns, said = latestSaid["session:\(id)"]
             if let terminal, let launched = terminal.launchedAgent, launched == states[id]?.cli,
@@ -149,6 +150,39 @@ extension AppViewModel {
             states[id]?.active = at?.timeIntervalSince1970.rounded(.down)
         }
         return states
+    }
+
+    /// Read the same screen and driver as Mac chat. Only the verdict and the
+    /// identity of the running turn go back to the requesting device.
+    func remoteAgentPrompt(task: String, run: String, pasted: String?) async throws -> JSONValue {
+        let key = "task:\(task)"
+        guard let record = sessions.first(where: { $0.id == task }),
+              let terminal = terminals[key], terminal.termID == run, terminal.isLive, terminal.ready,
+              let cli = terminal.launchedAgent, let driver = AgentDrivers.of(cli),
+              let pid = terminal.launchedAgentForeground?.pgid, pid > 0 else {
+            throw BackendError.operation(String(localized: "The Mac can’t verify the launched agent. Check Terminal."))
+        }
+        let turns = terminal.agentTurns
+        let revision = turns.revision
+        // Some CLI questions have no permission hook. Read again after paste
+        // before allowing Return, even when the turn revision did not change.
+        let conversation = [turns.sessionID, record.sessionId].compactMap { $0 }.first { !$0.isEmpty }
+        let transcript = try await agentTranscript(cli: cli, worktree: record.worktree, since: nil, conversation: conversation)
+        let screen = await terminal.liveGridText()
+        guard terminals[key] === terminal, terminal.termID == run, terminal.isLive, terminal.ready,
+              terminal.launchedAgent == cli, terminal.launchedAgentForeground?.pgid == pid,
+              (turns.cli ?? cli) == cli, turns.revision == revision else {
+            throw BackendError.operation(String(localized: "The task changed. Reopen it from the task list."))
+        }
+        let ready = try RemoteAgentPrompt.ready(driver: driver, turns: turns, screen: screen,
+                                                transcriptAsking: transcript.asking == true, pasted: pasted)
+        // The empty prompt can show work before the first hook arrives.
+        // Keep it separate from hook state: the paste hides that prompt.
+        let rows = screen?.components(separatedBy: "\n") ?? []
+        let working = driver.promptLine(rows) == .working
+        return ["runId": .string(run), "agentPgid": .number(Double(pid)), "ready": .bool(ready),
+                "screenWorking": .bool(working), "draft": .bool(pasted == nil && driver.hasPromptDraft(rows)),
+                "revision": .string(String(revision)), "busy": .bool(turns.busy), "asking": .bool(turns.mayBeAsking)]
     }
 
     /// This Mac is on Bonjour for as long as other Macs may connect: a Mac paired with it finds it
@@ -210,7 +244,9 @@ extension AppViewModel {
             self?.desktop.openBrowser(url)
         }
         let model = RemoteTerminalModel(peer: peer, session: session, macName: mac.name, terminal: terminal)
+        model.browserRead = { try await service.browserFrame(peer: peer, $0) }
         model.agentState = { [weak self] in self?.remotePeers.states[peer]?[id] }
+        model.attemptedRun = model.availableRun
         if let cli = session.cli, !cli.isEmpty {
             model.makeChat = { [weak self, weak model] in
                 Self.remoteChat(peer: peer, session: session, cli: cli, service: service, terminal: terminal,
@@ -219,9 +255,13 @@ extension AppViewModel {
             }
         }
         model.onStart = { [weak self] in try await self?.startRemoteSession(peer: peer, session: id) }
-        model.onReconnect = { [weak self] startError in
-            guard let self else { return }
-            if remoteTerminals[key] === model { model.retire(); remoteTerminals[key] = nil }
+        model.onReconnect = { [weak self, weak model] startError in
+            guard let self, let model, remoteTerminals[key] === model else { return }
+            remoteTerminals[key] = nil
+            if let chat = model.chat, chat.hasUnsent {
+                remoteTerminal(peer: peer, session: id)?.takeUnsent(from: chat)
+            }
+            model.retire()
             // Said by the screen that follows, the one on screen now; one left is not kept for later.
             if let startError, selection == .remoteSession(peer: peer, session: id) { remoteStartErrors[key] = startError }
             coordinator.refreshRoot()
@@ -245,7 +285,8 @@ extension AppViewModel {
             deliver: TranscriptChatModel.typing(into: { terminal }),
             interrupt: TranscriptChatModel.interrupting { terminal },
             menus: AgentMenuModel(cli: cli, terminal: { terminal }),
-            screen: { await terminal.viewportText()?.components(separatedBy: "\n") },
+            screen: { await terminal.liveGridText()?.components(separatedBy: "\n") },
+            remoteDriver: AgentDrivers.of(cli),
             promptLine: { AgentDrivers.of(cli)?.promptLine($0) },
             permissions: .init(
                 runID: { nil }, watch: { _, _ in }, unwatch: { _ in },
@@ -263,14 +304,18 @@ extension AppViewModel {
             interval: .seconds(2))
     }
 
-    /// Ends the terminals of sessions their Mac no longer lists, and of Macs forgotten.
+    /// A handoff keeps the session ID but replaces the terminal and chat driver.
     func pruneRemoteTerminals() {
         for (key, model) in remoteTerminals {
-            let listed = remotePeers.peer(model.peer) != nil
-                && remotePeers.sessions[model.peer]?.contains(where: { $0.id == model.sessionID }) == true
-            guard !listed else { continue }
-            model.retire()
+            let record = remotePeers.sessions[model.peer]?.first { $0.id == model.sessionID }
+            let paired = remotePeers.peer(model.peer) != nil
+            if paired, record?.agent == model.agent { continue }
             remoteTerminals[key] = nil
+            if paired, record != nil, let chat = model.chat, chat.hasUnsent,
+               let replacement = remoteTerminal(peer: model.peer, session: model.sessionID) {
+                replacement.takeUnsent(from: chat)
+            }
+            model.retire()
         }
     }
 

@@ -11,6 +11,7 @@ protocol RemoteServing: Sendable {
     func states(on mac: PairedMac) async throws -> SessionReport
     @MainActor func changes(on mac: PairedMac) throws -> RemoteFeed<RemoteChanges>
     func command(on mac: PairedMac, _ command: SessionCommand) async throws -> CommandReply
+    func browserFrame(on mac: PairedMac, _ request: RemoteBrowserRequest) async throws -> RemoteBrowserFrame
     func completions(on mac: PairedMac, task: String, files: String?) async throws -> CompletionReply
     func chats(on mac: PairedMac) async throws -> [ChatSummary]
     func chat(on mac: PairedMac, thread: String, since: String?) async throws -> Transcript
@@ -47,6 +48,7 @@ struct RemoteService: RemoteServing {
         var label: String?
         var held: [String: String]?
         var command: SessionCommand?
+        var browser: RemoteBrowserRequest?
         var files: String?
     }
 
@@ -91,6 +93,10 @@ struct RemoteService: RemoteServing {
 
     func chat(on mac: PairedMac, thread: String, since: String?) async throws -> Transcript {
         try await perform(Request(op: "chat", mac: mac, task: thread, since: since))
+    }
+
+    func browserFrame(on mac: PairedMac, _ request: RemoteBrowserRequest) async throws -> RemoteBrowserFrame {
+        try await perform(Request(op: "browser", mac: mac, browser: request))
     }
 
     func completions(on mac: PairedMac, task: String, files: String?) async throws -> CompletionReply {

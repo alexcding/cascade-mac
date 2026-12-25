@@ -64,6 +64,7 @@ extern "C" {
     ) -> i32;
     fn cascade_vt_snapshot(terminal: *mut c_void, write: Writer, userdata: *mut c_void) -> i32;
     fn cascade_vt_restore(bytes: *const u8, len: usize) -> *mut c_void;
+    fn cascade_vt_active_text(terminal: *mut c_void, write: Writer, userdata: *mut c_void) -> i32;
     fn cascade_vt_format(terminal: *mut c_void, write: Writer, userdata: *mut c_void) -> i32;
     fn cascade_vt_cursor(terminal: *mut c_void, x: *mut u16, y: *mut u16) -> i32;
     fn cascade_vt_mode(terminal: *mut c_void, number: u16, ansi: bool, value: *mut bool) -> i32;
@@ -258,6 +259,11 @@ impl Terminal {
         NonNull::new(unsafe { cascade_vt_restore(bytes.as_ptr(), bytes.len()) })
             .map(Self)
             .ok_or(Error("Invalid or incomplete terminal snapshot"))
+    }
+    /// Plain rows of the active grid, independent of any viewer's scrollback.
+    pub fn active_text(&mut self) -> Result<String, Error> {
+        let bytes = self.collect(cascade_vt_active_text, "Could not read the live terminal")?;
+        String::from_utf8(bytes).map_err(|_| Error("Invalid live terminal text"))
     }
     /// Diagnostic formatting, never used as a state-restoration format.
     pub fn formatted(&mut self) -> Result<Vec<u8>, Error> {
@@ -779,6 +785,17 @@ mod tests {
                 "mode {mode}"
             );
         }
+    }
+    #[test]
+    fn live_text_excludes_history_and_keeps_composer_rows() {
+        let mut term = Terminal::new(60, 4).unwrap();
+        term.feed("old menu\r\n\r\n\r\n› \r\n  draft 🦀".as_bytes());
+        let live = term.active_text().unwrap();
+        assert!(!live.contains("old menu"));
+        assert!(live.contains("›\n  draft 🦀"), "{live:?}");
+        term.feed(b"\x1b[?1049h\x1b[Hother screen");
+        let alternate = term.active_text().unwrap();
+        assert!(alternate.contains("other screen") && !alternate.contains("draft"));
     }
     #[test]
     fn restores_both_screens_modes_saved_cursor_and_future_behavior_after_large_output() {

@@ -25,6 +25,9 @@ import Observation
     private var handedToTerminal = false
     /// A turn ended and nobody has looked at the session since (`acknowledge`).
     private(set) var finishedUnseen = false
+    private(set) var completionID: String?
+    /// A transcript ending before this hook belongs to an earlier turn.
+    private(set) var completionStartedAt: Date?
     /// What it last asked, while `needsInput`, in the sidebar's words (`SidebarPreview`).
     private(set) var asked: String?
     /// When it was last heard to ask, or to begin or end a turn, and when this turn began.
@@ -39,7 +42,7 @@ import Observation
         invalidate()
         tools.reset()
         self.terminalID = terminalID; cli = nil; sessionID = nil; busy = false; betweenTurns = false
-        finishedUnseen = false; heardAt = nil; turnStarted = nil
+        completionStartedAt = nil; completionID = nil; finishedUnseen = false; heardAt = nil; turnStarted = nil
         closePrompts()
     }
 
@@ -84,6 +87,8 @@ import Observation
     func adopt(sessionID id: String, midTurn: Bool) {
         if !midTurn { busy = false; betweenTurns = true; finishedUnseen = false; closePrompts() }
         guard sessionID != id else { return }
+        completionStartedAt = nil
+        completionID = nil
         sessionID = id; revision &+= 1
     }
 
@@ -102,8 +107,14 @@ import Observation
         cli = incomingCLI
         if let incomingID { sessionID = incomingID }
         if event.type == "agent-turn-start" {
+            completionStartedAt = nil
+            completionID = nil
             revision &+= 1; busy = true; betweenTurns = false; finishedUnseen = false
         } else {
+            if completionID == nil || completionID != event.completionId {
+                completionStartedAt = busy ? turnStarted : heard
+            }
+            completionID = event.completionId
             busy = false; betweenTurns = true; finishedUnseen = true
         }
         heardAt = heard

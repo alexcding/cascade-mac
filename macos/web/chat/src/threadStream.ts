@@ -20,12 +20,22 @@ import { BridgeError, cancelPending, latestPush, onPush, request, type ChatConte
 import { decodeOrchestrationEvent, decodeThreadSnapshot } from "./decode";
 
 type StreamItem =
-  | { kind: "snapshot"; snapshot: unknown }
+  | { kind: "snapshot"; snapshot: unknown; revision?: string }
   | { kind: "event"; event: unknown };
 
 const PENDING_LIMIT = 2_000;
 
 let appliedSequence: number | undefined;
+// Only native viewers requesting a render receipt supply a revision.
+let appliedRevision: string | null = null;
+
+export function renderedSnapshotRevision(): string | null {
+  return appliedRevision;
+}
+
+export function subscribeSnapshot(listener: () => void): () => void {
+  return onPush("thread", listener);
+}
 let currentThreadId: string | null = null;
 let pending: OrchestrationEvent[] = [];
 let batch: OrchestrationEvent[] = [];
@@ -201,6 +211,7 @@ export function setStreamThread(threadId: string | null): void {
   if (threadId === currentThreadId) return;
   currentThreadId = threadId;
   appliedSequence = undefined;
+  appliedRevision = null;
   pending = [];
   batch = [];
   refreshAttempts = 0;
@@ -226,9 +237,16 @@ export function installThreadStream(client: QueryClient): void {
     if (!item || typeof item !== "object") return;
     if (item.kind === "snapshot") {
       const snapshot = decodeThreadSnapshot(item.snapshot);
-      if (currentThreadId && snapshot.thread.id !== currentThreadId) return;
+      if (currentThreadId && snapshot.thread.id !== currentThreadId) {
+        if (item.revision) throw new Error("The chat snapshot belongs to a different conversation.");
+        return;
+      }
       if (!currentThreadId) setStreamThread(snapshot.thread.id);
+      if (appliedSequence !== undefined && snapshot.snapshotSequence < appliedSequence && item.revision) {
+        throw new Error("The chat snapshot is older than the displayed conversation.");
+      }
       applySnapshot(snapshot);
+      appliedRevision = item.revision ?? null;
       return;
     }
     if (item.kind === "event") {

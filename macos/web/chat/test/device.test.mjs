@@ -189,6 +189,20 @@ test("a touch still lands after the tab is hidden and shown again", async () => 
   press(await stream(second, 20));
   await waitFor(() => touches(second).length === 2, "a touch over the second socket");
   assert.deepEqual(touches(second).map((t) => t.phase), ["down", "up"]);
+
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+  document.dispatchEvent(new window.Event("visibilitychange"));
+  await waitFor(() => second.readyState === 3, "ordinary background tab stops streaming");
+  page.push("context", { ...context, visible: true, remoteCapture: true });
+  const remote = await waitFor(() => sockets.at(-1) !== second && sockets.at(-1), "hidden capture reopens the socket");
+  press(await stream(remote, 30));
+  await waitFor(() => touches(remote).length === 2, "a frame painted in a hidden tab");
+  page.push("context", { ...context, visible: true, remoteCapture: false });
+  await waitFor(() => remote.readyState === 3, "releasing capture respects local visibility");
+  delete document.visibilityState;
+  document.dispatchEvent(new window.Event("visibilitychange"));
+  await waitFor(() => sockets.at(-1) !== remote && sockets.at(-1).readyState !== 3,
+    "returning to the visible local tab reopens its socket");
 });
 
 const resyncs = (socket) =>

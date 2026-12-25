@@ -259,6 +259,7 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/remote/peers/{id}/projects", get(remote::routes::peer_projects))
         .route("/api/remote/peers/{id}/session-status", get(remote::routes::peer_session_status))
         .route("/api/remote/peers/{id}/session-transcript", get(remote::routes::peer_session_transcript))
+        .route("/api/remote/peers/{id}/session-browser", post(remote::routes::peer_session_browser))
         .route("/api/remote/peers/{id}/session-command", post(remote::routes::peer_session_command))
         .route("/api/remote/command-result", post(remote::routes::command_result))
         .route("/api/remote/session-status", post(remote::routes::set_session_status))

@@ -58,6 +58,7 @@ private actor SessionBackend: BackendTransport {
         case Routes.PROJECTS: body = #"[{"id":"p","name":"Project","repo":"example/repo","workspace":"\#(worktree)"}]"#
         case Routes.TASKS:
             body = "[" + ids.map(task).joined(separator: ",") + "]"
+        case Routes.AGENT_TRANSCRIPT: body = #"{"revision":"r","turns":[],"asking":false}"#
         case Routes.AGENT_CONVERSATION:
             let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "id" }?.value ?? ""
             body = #"{"exists":\#(!missing.contains(id) || looked.insert(id).inserted)}"#
@@ -147,6 +148,15 @@ private actor SessionBackend: BackendTransport {
             shellFactory: NativeShellFeatureFactory(preferences: preferences, fileIcons: nil), platformFactory: SessionPlatform(fixture: fixture, refusedShell: refusedShell),
             welcomeStore: TransientWelcomeStore(shown: true),
             selectionStore: TransientSidebarSelectionStore(.overview), orderStore: TransientSidebarOrderStore())
+    }
+
+    func installIdlePrompts() throws {
+        for (name, prompt) in [("codex", "› Ask Codex to do anything"), ("claude", "────────────\n❯ \n────────────")] {
+            let file = fixture.directory.appendingPathComponent("bin/" + name)
+            let script = try String(contentsOf: file, encoding: .utf8)
+            try script.replacingOccurrences(of: "exec /bin/sleep", with: "printf '%s\\n' '\(prompt)'\nexec /bin/sleep")
+                .write(to: file, atomically: false, encoding: .utf8)
+        }
     }
 
     /// Starts the daemon, then Cascade, and waits for the sidebar to list the sessions.
@@ -367,6 +377,114 @@ private actor SessionBackend: BackendTransport {
     try await app.finish()
 }
 
+@MainActor @Test(.timeLimit(.minutes(1))) func aPeerCanHandOffAndReturnWithoutMovingTheHostWindow() async throws {
+    let app = try SessionHarness(sessions: ["a"])
+    defer { app.tearDown() }
+    try app.installIdlePrompts()
+    try await app.start()
+    let file = app.fixture.directory.appendingPathComponent("handoff.md")
+    try "FROM-PEER".write(to: file, atomically: true, encoding: .utf8)
+    await app.runtime.transport.tell(file.path)
+    let selection = app.model.selection
+    let warning = try await app.model.handoffSession("a", in: "codex", fromPeer: "claude")
+    #expect(warning == nil)
+    try await sessionEventually { app.terminal("a")?.launchedAgentForeground != nil && app.launches().count == 1 }
+    #expect(app.launches()[0].hasPrefix("codex ") && app.launches()[0].hasSuffix(" FROM-PEER"))
+    #expect(app.model.selection == selection)
+    let first = app.terminal("a")
+    for (from, to) in [("claude", "codex"), ("claude", "claude"), ("codex", "unknown")] {
+        await #expect(throws: BackendError.self) { try await app.model.handoffSession("a", in: to, fromPeer: from) }
+    }
+    let run = try #require(first?.termID)
+    let turns = try #require(first?.agentTurns)
+    turns.setStreamAvailable(true)
+    func hook(_ type: String) -> ServerEvent {
+        ServerEvent(type: type, projectId: nil, id: nil, runId: run, cli: "codex", sessionId: "codex-a")
+    }
+    #expect(!turns.idle)
+    await #expect(throws: BackendError.self) { try await app.model.handoffSession("a", in: "claude", fromPeer: "codex") }
+    #expect(turns.receive(hook("agent-turn-start")))
+    await #expect(throws: BackendError.self) { try await app.model.handoffSession("a", in: "claude", fromPeer: "codex") }
+    #expect(app.terminal("a") === first)
+    #expect(turns.receive(hook("agent-turn-done")))
+    _ = try await app.model.handoffSession("a", in: "claude", fromPeer: "codex")
+    try await sessionEventually { app.launches().count == 2 && app.terminal("a")?.launchedAgentForeground != nil }
+    #expect(app.launches()[1].hasPrefix("claude --resume conversation-a"))
+    #expect(app.model.sessions.first?.worktree == app.fixture.directory.path)
+    #expect(app.model.selection == selection)
+    let replacement = try #require(app.terminal("a"))
+    #expect(replacement.ready)
+    replacement.agentTurns.setStreamAvailable(true)
+    #expect(replacement.agentTurns.receive(ServerEvent(type: "agent-turn-done", projectId: nil, id: nil,
+        runId: replacement.termID, cli: "claude", sessionId: "conversation-a")))
+    await app.runtime.transport.refuseMove(true)
+    await #expect(throws: BackendError.self) { try await app.model.handoffSession("a", in: "codex", fromPeer: "claude") }
+    try await sessionEventually { app.launches().count == 3 }
+    #expect(app.launches()[2].hasPrefix("claude --resume conversation-a"))
+    #expect(app.model.selection == selection)
+    try await app.finish()
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func aPeerWaitsForTheReplacementInTheSelectedTask() async throws {
+    let app = try SessionHarness(sessions: ["a"])
+    defer { app.tearDown() }
+    try app.installIdlePrompts()
+    try await app.start()
+    try await app.model.startUnseen("a")
+    let old = try #require(app.terminal("a"))
+    #expect(old.ready && old.termID != nil)
+    try await sessionEventually { old.launchedAgentForeground != nil }
+    app.model.select(.session("a"))
+    old.agentTurns.setStreamAvailable(true)
+    #expect(old.agentTurns.receive(ServerEvent(type: "agent-turn-done", projectId: nil, id: nil,
+        runId: old.termID, cli: "claude", sessionId: "conversation-a")))
+    // A stale turn-done hook cannot authorize stopping a different job.
+    let known = try #require(old.launchedAgentForeground)
+    old.launchedAgentForeground = .init(atShell: false, process: known.process, pgid: Int32.max)
+    await #expect(throws: BackendError.self) { try await app.model.handoffSession("a", in: "codex", fromPeer: "claude") }
+    #expect(app.terminal("a") === old && old.ready)
+    old.launchedAgentForeground = known
+    let file = app.fixture.directory.appendingPathComponent("handoff.md")
+    try "FROM-PEER".write(to: file, atomically: true, encoding: .utf8)
+    await app.runtime.transport.tell(file.path)
+    var answered = false
+    let handoff = Task {
+        defer { answered = true }
+        return try await app.model.handoffSession("a", in: "codex", fromPeer: "claude")
+    }
+    defer { handoff.cancel() }
+    try await sessionEventually { app.terminal("a") != nil && app.terminal("a") !== old }
+    let replacement = try #require(app.terminal("a"))
+    #expect(!answered && !replacement.ready)
+    try await app.open("a")
+    #expect(try await handoff.value == nil)
+    #expect(replacement.ready && replacement.termID != nil)
+    #expect(replacement.launchedAgent == "codex" && replacement.launchedAgentForeground?.pgid != nil)
+    try await app.finish()
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func aPeerGetsAWarningIfTheReplacementAgentExitsAtLaunch() async throws {
+    let app = try SessionHarness(sessions: ["a"])
+    defer { app.tearDown() }
+    let stub = app.fixture.directory.appendingPathComponent("bin/codex")
+    let original = try String(contentsOf: stub, encoding: .utf8)
+    try "#!/bin/sh\nexit 1\n".write(to: stub, atomically: false, encoding: .utf8)
+    try await app.start()
+    let file = app.fixture.directory.appendingPathComponent("handoff.md")
+    try "FROM-PEER".write(to: file, atomically: true, encoding: .utf8)
+    await app.runtime.transport.tell(file.path)
+    let warning = try await app.model.handoffSession("a", in: "codex", fromPeer: "claude")
+    #expect(warning != nil)
+    #expect(app.model.sessions.first?.cli == "codex")
+    #expect(app.terminal("a")?.launchedAgentForeground == nil)
+    #expect(app.terminal("a")?.isLive != true)
+    try original.write(to: stub, atomically: false, encoding: .utf8)
+    try await app.model.startUnseen("a")
+    try await sessionEventually { app.terminal("a")?.launchedAgentForeground != nil }
+    #expect(app.terminal("a")?.launchedAgent == "codex")
+    try await app.finish()
+}
+
 /// A refresh while a session is moving makes it no terminal, which would start the agent that is
 /// leaving in the shell the one that comes is to have.
 @MainActor @Test(.timeLimit(.minutes(1))) func aRefreshDuringAMoveDoesNotBringTheOldAgentBack() async throws {
@@ -445,4 +563,23 @@ private actor SessionBackend: BackendTransport {
     terminal.openLink(link, terminal.cwd, false)
     #expect(app.model.selection == .session("a") && behind.activePage?.url == link)
     try await app.finish()
+}
+
+@MainActor @Test func aFailedPeerMoveLeavesAnUnopenedTaskStopped() async throws {
+    let app = try SessionHarness(sessions: ["a"])
+    defer { app.tearDown() }
+    try await app.start()
+    await app.runtime.transport.refuseMove(true)
+    await #expect(throws: BackendError.self) { try await app.model.handoffSession("a", in: "codex", fromPeer: "claude") }
+    #expect(app.terminal("a")?.started != true && app.launches().isEmpty)
+    try await app.finish()
+}
+
+@MainActor @Test func aPeerCannotDiscardADraftOrInterruptWorkBeforeTheHookArrives() {
+    for screen in ["› host draft", "› \n  second line", "Continue?", "• Working (esc to interrupt)\n› Ask Codex to do anything"] {
+        #expect(!RemoteAgentPrompt.canLeave(driver: CodexDriver(), screen: screen))
+    }
+    for screen in ["❯", "────────────\n❯ host draft\n────────────", "esc to interrupt\n────────────\n❯\n────────────"] {
+        #expect(!RemoteAgentPrompt.canLeave(driver: ClaudeDriver(), screen: screen))
+    }
 }

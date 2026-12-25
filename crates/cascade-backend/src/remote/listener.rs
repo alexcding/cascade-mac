@@ -28,7 +28,10 @@ use tokio_stream::wrappers::BroadcastStream;
 use tower::Service;
 use tower_http::set_header::SetResponseHeaderLayer;
 
-use super::{pairing, store, terminal};
+use super::{compression, pairing, store, terminal};
+
+#[derive(Clone, Copy)]
+struct Packed(bool);
 use crate::{
     chat::{self, RpcError},
     error::ApiError,
@@ -135,9 +138,10 @@ const PAIR_BODY: Duration = if cfg!(test) { Duration::from_millis(500) } else { 
 
 /// The client a request was authorised as, for the handlers that need it.
 #[derive(Clone)]
-struct Client(String);
+pub(super) struct Client(pub(super) String);
 
 pub(crate) fn router(state: AppState) -> Router {
+    use tower_http::compression::{CompressionLayer, CompressionLevel, predicate::SizeAbove};
     let no_store = SetResponseHeaderLayer::overriding(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     Router::new()
         .route("/api/backend/health", get(health))
@@ -145,10 +149,15 @@ pub(crate) fn router(state: AppState) -> Router {
         .route("/api/projects", get(projects))
         .route("/api/session-status", get(session_status))
         .route("/api/session-transcript", get(session_transcript))
+        .route("/api/session-browser", post(super::browser::frame))
         .route("/api/session-completions", get(session_completions))
         .route("/api/session-command", post(session_command))
-        .route("/api/stream", get(stream))
         .route("/api/chat/rpc", post(chat_rpc))
+        // Decode authenticated requests before JSON extraction. Pairing and streams stay separate.
+        .route_layer(middleware::from_fn(decode_request))
+        // Negotiated per JSON response. Never buffer events, PTY upgrades or pairing.
+        .route_layer(CompressionLayer::new().quality(CompressionLevel::Fastest).compress_when(SizeAbove::new(1024)))
+        .route("/api/stream", get(stream))
         .route("/api/terminal", get(open_terminal))
         // Every route above needs a token; the two below are how a Mac gets one, and answer only
         // while the host's pairing window is open (`pairing`).
@@ -161,7 +170,7 @@ pub(crate) fn router(state: AppState) -> Router {
         )
         .fallback(|| async { ApiError::not_found("Not found") })
         .layer(no_store)
-        .layer(DefaultBodyLimit::max(1024 * 1024))
+        .layer(DefaultBodyLimit::max(compression::REQUEST_LIMIT))
         .with_state(state)
 }
 
@@ -177,6 +186,24 @@ async fn pairing_gate(State(state): State<AppState>, request: Request, next: Nex
         Ok(Err(_)) => ApiError::bad_request("bad body").into_response(),
         Err(_) => ApiError::status(StatusCode::REQUEST_TIMEOUT, "too slow").into_response(),
     }
+}
+
+async fn decode_request(request: Request, next: Next) -> Response {
+    let Some(encoding) = request.headers().get(header::CONTENT_ENCODING) else { return next.run(request).await };
+    if encoding != "gzip" || request.headers().get_all(header::CONTENT_ENCODING).iter().count() != 1
+        || !matches!(request.extensions().get::<Packed>(), Some(Packed(true))) {
+        return ApiError::status(StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported encoding").into_response();
+    }
+    let (mut parts, body) = request.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, compression::REQUEST_LIMIT).await else {
+        return ApiError::bad_request("invalid compressed body").into_response();
+    };
+    let Ok(Ok(decoded)) = tokio::task::spawn_blocking(move || compression::inflate(&bytes, compression::REQUEST_LIMIT)).await else {
+        return ApiError::bad_request("invalid compressed body").into_response();
+    };
+    parts.headers.remove(header::CONTENT_ENCODING);
+    parts.headers.remove(header::CONTENT_LENGTH);
+    next.run(Request::from_parts(parts, axum::body::Body::from(decoded))).await
 }
 
 async fn authorize(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
@@ -313,7 +340,7 @@ struct StreamOptions {
 }
 
 /// The loopback stream's events, only those a paired Mac may hear (`EVENTS`), until this client is revoked.
-async fn stream(State(state): State<AppState>, Extension(Client(id)): Extension<Client>, Query(options): Query<StreamOptions>) -> Response {
+async fn stream(State(state): State<AppState>, Extension(Client(id)): Extension<Client>, Query(options): Query<StreamOptions>, Extension(Packed(packed)): Extension<Packed>) -> Response {
     let listener = id.clone();
     // Listening before looking again: a revoke between `authorize` and here is seen either way.
     let mut revoked = state.remote.revocations();
@@ -341,6 +368,10 @@ async fn stream(State(state): State<AppState>, Extension(Client(id)): Extension<
     let initial = futures_util::stream::once(async {
         Ok::<_, Infallible>(Event::default().comment("connected").retry(Duration::from_secs(1)))
     });
+    let record = move |data: String| {
+        let bytes = if packed { compression::event(&data).unwrap_or(data) } else { data };
+        Event::default().data(bytes)
+    };
     let events = BroadcastStream::new(state.events.subscribe()).filter_map(move |message| {
         let listener = listener.clone();
         async move {
@@ -354,16 +385,16 @@ async fn stream(State(state): State<AppState>, Extension(Client(id)): Extension<
                     "sync" if value.get("scope").is_none() => json!({"type":kind}),
                     _ => return None,
                 };
-                Some(Ok(Event::default().data(data.to_string())))
+                Some(Ok(record(data.to_string())))
             }
             // An answer to a command goes to the Mac that asked, without saying who that was.
             Ok(mut value) if value["type"] == "session-command-done" => (value["client"].as_str() == Some(listener.as_str())).then(|| {
                 if let Some(fields) = value.as_object_mut() { fields.remove("client"); }
-                Ok(Event::default().data(value.to_string()))
+                Ok(record(value.to_string()))
             }),
             Ok(value) => (EVENTS.contains(&value["type"].as_str().unwrap_or_default())
                 || value["type"] == "sync" && value.get("scope").is_none())
-                .then(|| Ok(Event::default().data(value.to_string()))),
+                .then(|| Ok(record(value.to_string()))),
             Err(_) => Some(Ok(Event::default().data(crate::Event::lagged()))),
         }
         }
@@ -390,6 +421,7 @@ async fn chat_rpc(State(app): State<AppState>, request: Result<Json<chat::RpcReq
 /// `GET /api/terminal` with `Upgrade: cascade-pty`: the connection becomes a filtered line to
 /// this Mac's terminal daemon (`terminal`), until it closes or its client is revoked.
 async fn open_terminal(State(state): State<AppState>, Extension(Client(id)): Extension<Client>, mut request: Request) -> Response {
+    let packed = matches!(request.extensions().get::<Packed>(), Some(Packed(true)));
     let asked = request.headers().get(header::UPGRADE).and_then(|value| value.to_str().ok()) == Some(terminal::UPGRADE);
     if !asked {
         return ApiError::status(StatusCode::UPGRADE_REQUIRED, "upgrade to cascade-pty").into_response();
@@ -442,7 +474,7 @@ async fn open_terminal(State(state): State<AppState>, Extension(Client(id)): Ext
     tokio::spawn(async move {
         let _slot = slot;
         let Ok(upgraded) = upgrade.await else { return };
-        terminal::relay(state, TokioIo::new(upgraded), daemon, ended).await;
+        terminal::relay(state, TokioIo::new(upgraded), daemon, packed, ended).await;
     });
     Response::builder()
         .status(StatusCode::SWITCHING_PROTOCOLS)
@@ -484,7 +516,11 @@ pub(crate) async fn serve(state: AppState, listener: TcpListener, tls: rustls::S
                 connections.spawn(async move {
                     let _slots = (slot, source);
                     let Ok(Ok(tls)) = tokio::time::timeout(HANDSHAKE, acceptor.accept(stream)).await else { return };
-                    let service = hyper::service::service_fn(move |request| router.clone().call(request));
+                    let packed = Packed(tls.get_ref().1.alpn_protocol() == Some(compression::PROTOCOL));
+                    let service = hyper::service::service_fn(move |mut request: hyper::Request<hyper::body::Incoming>| {
+                        request.extensions_mut().insert(packed);
+                        router.clone().call(request)
+                    });
                     let _ = hyper::server::conn::http1::Builder::new()
                         .timer(TokioTimer::new())
                         .header_read_timeout(HEADER_READ)

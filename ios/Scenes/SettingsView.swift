@@ -4,6 +4,7 @@ struct SettingsView: View {
     let connections: ConnectionsViewModel
     let coordinator: AppCoordinator
     @AppStorage("chat.fontSize") private var fontSize = 20
+    @AppStorage("browser.lowData") private var lowData = false
     @AppStorage("terminal.wrapLines") private var wrap = true
     @AppStorage("sidebar.previews") private var previews = true
 
@@ -14,16 +15,18 @@ struct SettingsView: View {
                     NavigationLink {
                         ConnectionsView(model: connections, coordinator: coordinator)
                     } label: {
-                        LabeledContent {
-                            Text(connections.macs.first { $0.id == coordinator.macID }?.name ?? "")
-                                .lineLimit(1)
-                        } label: { Label("Devices", systemImage: "desktopcomputer") }
+                        Label("Devices", systemImage: "desktopcomputer")
                     }
                 }
                 Section("Chat") {
-                    Stepper("Text size  \(fontSize)", value: $fontSize, in: 14...24)
+                    Stepper("Text size  \(fontSize)", value: $fontSize, in: ChatTextSize.range)
                     Text("Follow conversations on your Mac.")
                         .font(.system(size: CGFloat(fontSize))).foregroundStyle(.secondary)
+                }
+                Section {
+                    Toggle("Always reduce streaming data", isOn: $lowData)
+                } header: { Text("Remote Tabs") } footer: {
+                    Text("Cascade reduces video resolution and frame rate automatically on cellular and in Low Data Mode.")
                 }
                 Section("Terminal") {
                     Toggle("Wrap lines", isOn: $wrap)

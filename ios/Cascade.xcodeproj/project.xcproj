@@ -21,6 +21,9 @@
         { "path": "AppIcon.icon", "target-membership": [ "Cascade/resources" ] },
       ],
     },
+    { "kind": "folder", "path": "../macos/Components/Sidebar/Status", "target-membership": [ "Cascade" ] },
+    { "kind": "folder", "path": "../macos/Scenes/Remote/Browser", "target-membership": [ "Cascade" ] },
+    { "kind": "folder", "path": "../macos/Services/Remote/Browser", "target-membership": [ "Cascade" ] },
     { "kind": "folder", "path": "Scenes", "target-membership": [ "Cascade" ] },
     { "kind": "folder", "path": "Services", "target-membership": [ "Cascade" ] },
     { "kind": "folder", "path": "Tests", "target-membership": [ "CascadeTests" ] },
@@ -81,6 +84,7 @@
         "OTHER_LDFLAGS": [
           "$(inherited)",
           "-lcascade_mobile",
+          "-lcompression",
           "-framework",
           "Security",
         ],

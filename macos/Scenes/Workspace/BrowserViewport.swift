@@ -1,0 +1,258 @@
+import AppKit
+import SwiftUI
+import WebKit
+
+/// The task's right pane has one live rendering size. Its surface is hosted
+/// either inside the Mac's scrollable pane or in a private offscreen window.
+@MainActor final class BrowserViewport {
+    private let owner: String
+    private let stream: String?
+    static let disconnectGrace: Duration = .seconds(30)
+    let tab: String
+    private weak var context: WorkspaceContext?
+    private weak var page: BrowserPage?
+    private weak var capturedTerminal: TerminalSession?
+    private let window: NSWindow
+    let surface: NSView
+    private let encoder = BrowserEncoder()
+    private var cursor: String?
+    private var document = UUID().uuidString
+    private var address: URL?
+    private var expiry: Task<Void, Never>?
+    private var capturing = false
+    private let original: CGRect
+    private let originalZoom: CGFloat
+    private let autoresizing: NSView.AutoresizingMask
+
+    private init(owner: String, stream: String?, context: WorkspaceContext, selected: WorkspaceTab, size: CGSize) throws {
+        self.owner = owner
+        self.stream = stream
+        self.context = context
+        tab = selected.id
+        switch selected {
+        case .page(let page):
+            let web = page.materialize()
+            guard web.superview == nil || web.superview is BrowserSurfaceHost else {
+                throw BackendError.operation(String(localized: "Exit full screen on the Mac to view this tab."))
+            }
+            self.page = page
+            surface = web
+            originalZoom = web.pageZoom
+            web.pageZoom = 1
+        default:
+            guard let model = context.workspaceViewModel else { throw Self.stale }
+            if case .tool(let tool) = selected, tool.tool == .terminal {
+                capturedTerminal = model.shell(for: tool)
+            }
+            let host = NSHostingView(rootView: SessionWorkspaceContextBody(context: context, model: model, pinned: selected))
+            host.sizingOptions = []
+            surface = host
+            originalZoom = 1
+        }
+        original = surface.frame
+        autoresizing = surface.autoresizingMask
+        window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless,
+                          backing: .buffered, defer: false)
+        capturedTerminal?.captureViewport = self
+        capturedTerminal?.applyPresentation(focus: false)
+        window.isReleasedWhenClosed = false
+        window.isExcludedFromWindowsMenu = true
+        surface.removeFromSuperview()
+        surface.isHidden = false
+        surface.frame = CGRect(origin: .zero, size: size)
+        window.contentView = surface
+        surface.autoresizingMask = []
+    }
+
+    func attach(to host: NSScrollView) {
+        guard context?.remotePanel === self, host.documentView !== surface else { return }
+        let size = surface.frame.size
+        if window.contentView === surface { window.contentView = nil }
+        host.documentView = surface
+        surface.autoresizingMask = []
+        surface.setFrameSize(size)
+    }
+
+    func detach(from host: NSScrollView) {
+        guard context?.remotePanel === self, host.documentView === surface else { return }
+        window.setContentSize(surface.frame.size)
+        host.documentView = nil
+        window.contentView = surface
+        surface.autoresizingMask = []
+    }
+
+    func end() {
+        guard let context, context.remotePanel === self else { return }
+        expiry?.cancel()
+        if let terminal = capturedTerminal, terminal.captureViewport === self {
+            terminal.captureViewport = nil
+            terminal.applyPresentation(focus: false)
+        }
+        if window.contentView === surface { window.contentView = nil }
+        else if let host = surface.enclosingScrollView, host.documentView === surface { host.documentView = nil }
+        surface.autoresizingMask = autoresizing
+        if let page, page.remoteViewport === self {
+            surface.frame = original
+            page.webView?.pageZoom = originalZoom
+            page.remoteViewport = nil
+        }
+        context.remotePanel = nil
+        context.workspaceViewModel?.documentStateChanged()
+    }
+
+    func navigationStarted() {
+        document = UUID().uuidString
+        address = nil
+    }
+
+    static func frame(in context: WorkspaceContext, viewer: String, request: RemoteBrowserRequest,
+                      prepare: (WorkspaceTab) -> Void = { _ in }) async throws -> RemoteBrowserFrame {
+        if request.close == true {
+            if let stream = request.stream, let old = context.remotePanel,
+               old.owner == viewer, old.stream == stream { old.end() }
+            return RemoteBrowserFrame(cursor: "", tab: "", tabs: [])
+        }
+        let available = context.tabs.filter { tab in
+            if case .page(let page) = tab { return safeWebURL(page.url) != nil && page.isOwned() }
+            guard let model = context.workspaceViewModel else { return false }
+            if case .tool(let tool) = tab, tool.tool == .terminal { return model.shell(for: tool) != nil }
+            return true
+        }
+        let selectedID = request.tab ?? context.activeID
+        guard let selected = available.first(where: { $0.id == selectedID }) ?? (request.tab == nil ? available.first : nil) else {
+            throw BackendError.operation(String(localized: "Open a tab in this task on the Mac."))
+        }
+        let size = CGSize(width: request.width, height: request.height)
+        if let old = context.remotePanel {
+            guard old.owner == viewer else {
+                throw BackendError.operation(String(localized: "Another device is using this task’s panel."))
+            }
+            guard !old.capturing else { throw stale }
+            if old.tab != selected.id || old.stream != request.stream {
+                guard request.cursor == nil, request.input == nil else { throw stale }
+                old.end()
+            }
+        }
+        if context.remotePanel == nil {
+            guard request.input == nil, request.cursor == nil else { throw stale }
+            let viewport = try BrowserViewport(owner: viewer, stream: request.stream, context: context, selected: selected, size: size)
+            context.remotePanel = viewport
+            viewport.page?.remoteViewport = viewport
+            if context.activeID != selected.id || context.pane == .off { context.select(selected) }
+            prepare(selected)
+            context.workspaceViewModel?.documentStateChanged()
+        }
+        guard let viewport = context.remotePanel else { throw stale }
+        let tabs = available.map { tab -> RemoteBrowserFrame.Tab in
+            if case .page(let page) = tab, page.title.isEmpty {
+                return .init(id: page.id, title: URL(string: page.url)?.host ?? "Browser")
+            }
+            if case .tool(let tool) = tab, tool.number > 1 {
+                return .init(id: tab.id, title: "\(tab.title) \(tool.number)")
+            }
+            return .init(id: tab.id, title: String(tab.title.prefix(120)))
+        }
+        return try await viewport.capture(context, size: size, request: request, tabs: tabs)
+    }
+
+    private static var stale: BackendError {
+        .operation(String(localized: "The panel changed. Reconnect to see its current state."))
+    }
+
+    private func renew() {
+        expiry?.cancel()
+        expiry = Task { [weak self] in
+            do { try await Task.sleep(for: Self.disconnectGrace) } catch { return }
+            self?.end()
+        }
+    }
+
+    private func capture(_ context: WorkspaceContext, size: CGSize, request: RemoteBrowserRequest,
+                         tabs: [RemoteBrowserFrame.Tab]) async throws -> RemoteBrowserFrame {
+        capturing = true
+        // A stalled web process must also eventually release the pane.
+        renew()
+        defer {
+            capturing = false
+            if context.remotePanel === self { renew() }
+        }
+        let view = surface as? WKWebView
+        let resize = surface.bounds.size != size
+        let restart = resize || cursor == nil || request.cursor != cursor
+        if restart && request.input != nil { throw Self.stale }
+        if resize {
+            window.setContentSize(size)
+            surface.setFrameSize(size)
+        }
+        guard surface.bounds.size == size else { throw Self.stale }
+        let lowData = request.lowData == true
+        let longest: CGFloat = lowData ? 1080 : 1920
+        let backing = surface.window?.backingScaleFactor ?? 1
+        let scale = min(backing, longest / max(size.width, size.height))
+        func snapshot(_ view: WKWebView) async throws -> CGImage {
+            let config = WKSnapshotConfiguration()
+            config.afterScreenUpdates = true
+            config.snapshotWidth = NSNumber(value: Double(size.width * scale / backing))
+            let image = try await view.takeSnapshot(configuration: config)
+            guard let bitmap = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { throw Self.stale }
+            return bitmap
+        }
+        var missedTap = false
+        if let input = request.input {
+            guard let view, let url = address, url == view.url, !view.isLoading, page?.dialogs.request == nil else { throw Self.stale }
+            let seen = document
+            cursor = nil
+            // The host may have scrolled, or a modal may have appeared, without
+            // navigation or another frame request. Never click through that change.
+            if input.scroll == nil {
+                let current = try await snapshot(view)
+                missedTap = try await !encoder.stillShows(current)
+                guard context.remotePanel === self, page?.webView === view, page?.isOwned() == true,
+                      surface.bounds.size == size, document == seen, url == view.url,
+                      !view.isLoading, page?.dialogs.request == nil else { throw Self.stale }
+            }
+            if !missedTap { try await deliver(input, to: view) }
+        }
+        let capturedDocument = document
+        let capturedURL = view?.isLoading == true ? nil : view?.url
+        let cg: CGImage
+        if let view { cg = try await snapshot(view) }
+        else { cg = try await PanelSnapshot.capture(surface, scale: scale) }
+        let skip = request.lowData != nil && !restart && request.input == nil && document == capturedDocument
+            && (view == nil || (address != nil && address == capturedURL))
+        let packet = try await encoder.encode(cg, reset: restart, lowData: lowData, skipIdentical: skip)
+        guard context.remotePanel === self, context.tab(tab) != nil, surface.bounds.size == size,
+              view == nil || (page?.isOwned() == true && page?.webView === view) else { throw Self.stale }
+        if packet != nil { cursor = UUID().uuidString }
+        guard let cursor else { throw Self.stale }
+        address = capturedDocument == document ? capturedURL : nil
+        return RemoteBrowserFrame(cursor: cursor, tab: tab, tabs: tabs, document: capturedDocument,
+                                  acceptsInput: address != nil && address == view?.url && page?.dialogs.request == nil,
+                                  packet: packet?.data, parameters: packet?.parameters, unchanged: packet == nil ? true : nil,
+                                  missedTap: missedTap ? true : nil)
+    }
+
+    private func deliver(_ input: RemoteBrowserRequest.Input, to view: WKWebView) async throws {
+        if let scroll = input.scroll {
+            // Scroll the innermost scrollable container at the drag origin.
+            _ = try await view.callAsyncJavaScript("""
+                let e = document.elementFromPoint(x * innerWidth, y * innerHeight);
+                while (e && (e.scrollHeight <= e.clientHeight || !/auto|scroll/.test(getComputedStyle(e).overflowY)))
+                    e = e.parentElement;
+                (e || window).scrollBy(0, dy * innerHeight);
+                """, arguments: ["x": input.x, "y": input.y, "dy": scroll], in: nil, contentWorld: .defaultClient)
+            return
+        }
+        // Target this web view directly, including cross-origin frames. Never post
+        // to the application event queue or drive the Mac's system pointer.
+        guard let window = view.window else { throw Self.stale }
+        let location = view.convert(NSPoint(x: input.x * view.bounds.width,
+                                            y: (view.isFlipped ? input.y : 1 - input.y) * view.bounds.height), to: nil)
+        for type: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
+            guard let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { throw Self.stale }
+            if type == .leftMouseDown { view.mouseDown(with: event) } else { view.mouseUp(with: event) }
+        }
+    }
+}

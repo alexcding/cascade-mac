@@ -15,7 +15,9 @@ use tokio::{
     sync::mpsc,
     time::{timeout, Instant},
 };
-use tokio_util::codec::{FramedRead, LinesCodec};
+use super::compression::{self, Records};
+use tokio_util::codec::FramedRead;
+const LINE: usize = 1024 * 1024;
 
 #[derive(Deserialize)]
 pub(super) struct Target {
@@ -97,10 +99,15 @@ impl Display {
 }
 
 async fn send(out: &mut (impl AsyncWrite + Unpin), value: Value) -> Result<()> {
+    send_record(out, value, false).await
+}
+
+async fn send_record(out: &mut (impl AsyncWrite + Unpin), value: Value, packed: bool) -> Result<()> {
     let mut frame = serde_json::to_vec(&value)?;
     frame.push(b'\n');
+    let encoded = if packed { compression::terminal(&frame) } else { None };
     timeout(Duration::from_secs(5), async {
-        out.write_all(&frame).await?;
+        out.write_all(encoded.as_deref().unwrap_or(&frame)).await?;
         out.flush().await
     })
     .await??;
@@ -109,12 +116,12 @@ async fn send(out: &mut (impl AsyncWrite + Unpin), value: Value) -> Result<()> {
 
 // The last attach replays all output up to its sequence number.
 async fn before_replay(
-    lines: &mut FramedRead<impl AsyncRead + Unpin, LinesCodec>,
+    lines: &mut FramedRead<impl AsyncRead + Unpin, Records>,
     id: u64,
 ) -> Result<Value> {
     loop {
         let frame: Value =
-            serde_json::from_str(&lines.next().await.context("Terminal disconnected.")??)?;
+            serde_json::from_slice(&lines.next().await.context("Terminal disconnected.")??)?;
         ensure!(frame["ev"] != "inputError", DELIVERY_ERROR);
         if frame["id"] == id {
             return Ok(frame);
@@ -124,12 +131,13 @@ async fn before_replay(
 
 async fn attach(
     stream: impl AsyncRead + AsyncWrite + Unpin,
+    packed: bool,
     target: Target,
     mut keys: mpsc::Receiver<Input>,
     publish: impl Fn(Value),
 ) -> Result<()> {
     let (reader, mut writer) = tokio::io::split(stream);
-    let mut lines = FramedRead::new(reader, LinesCodec::new_with_max_length(1024 * 1024));
+    let mut lines = FramedRead::new(reader, Records::new(packed, LINE));
     let mut display = Display {
         parser: vt100::Parser::default(),
         seq: 0,
@@ -224,7 +232,7 @@ async fn attach(
                 if delivery.is_some() {
                     request["linePart"] = json!("paste");
                 }
-                send(&mut writer, request).await.context(DELIVERY_ERROR)?;
+                send_record(&mut writer, request, packed).await.context(DELIVERY_ERROR)?;
             }
             _ = tokio::time::sleep_until(deadline), if delivery.is_some() => {
                 ensure!(matches!(delivery, Some(Delivery::Settling)), DELIVERY_ERROR);
@@ -234,7 +242,7 @@ async fn attach(
                 deadline = Instant::now() + ack_timeout;
             }
             line = lines.next() => {
-                let event: Value = serde_json::from_str(&line.context(DELIVERY_ERROR)?.context(DELIVERY_ERROR)?)?;
+                let event: Value = serde_json::from_slice(&line.context(DELIVERY_ERROR)?.context(DELIVERY_ERROR)?)?;
                 ensure!(event.get("err").is_none(), DELIVERY_ERROR);
                 if event.get("ok").is_some() {
                     match delivery {
@@ -285,7 +293,7 @@ pub(super) async fn connect(
     sink: &Sink,
 ) -> Result<()> {
     let stream = open(&target.mac).await?;
-    attach(stream, target, keys, |frame| sink.send(Ok(frame))).await
+    attach(stream.io, stream.packed, target, keys, |frame| sink.send(Ok(frame))).await
 }
 
 /// # Safety
@@ -324,28 +332,101 @@ fn check_session(list: &Value, target: &Target) -> Result<()> {
                 .is_some_and(|terms| terms.iter().any(|t| t["paired"] == true
                     && t["pairKey"] == target.task
                     && t["id"] == target.run)),
-        "This terminal has ended. Refresh the session list."
+        "This terminal has ended. Refresh the task list."
     );
     Ok(())
 }
 
-// A chat message goes only to an idle session agent. A terminal keystroke is a
-// separate, explicit action and is never used as a fallback for a refused prompt.
-fn agent(state: &Value, run: &str) -> Result<i64> {
+// A direct terminal keystroke is never a fallback for a refused chat message.
+fn launched_agent(state: &Value, run: &str) -> Result<i64> {
     ensure!(
         state["runId"] == run && state["live"] == true,
-        "The session changed. Reopen it from the session list."
-    );
-    ensure!(
-        state["idle"] == true
-            && state["busy"] == false
-            && state["asking"] == false
-            && state["needsInput"] == false,
-        "The agent isn’t at its prompt. Check Terminal."
+        "The task changed. Reopen it from the task list."
     );
     state["agentPgid"].as_i64().filter(|id| *id > 0).context(
         "This Mac can’t verify the launched agent. Update Cascade on the Mac or use Terminal.",
     )
+}
+
+// Older Macs have only the hook report. Keep the original idle requirement.
+fn agent(state: &Value, run: &str) -> Result<i64> {
+    let pid = launched_agent(state, run)?;
+    ensure!(
+        state["asking"] == false && state["needsInput"] == false,
+        "Check Terminal for a question or approval before sending."
+    );
+    ensure!(
+        state["busy"] == false && state["idle"] == true,
+        "This Mac hasn’t confirmed an idle prompt. Update Cascade on the Mac or use Terminal."
+    );
+    Ok(pid)
+}
+
+#[derive(Deserialize, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+struct Prompt {
+    run_id: String,
+    agent_pgid: i64,
+    revision: String,
+    busy: bool,
+    asking: bool,
+    ready: bool,
+    #[serde(default)]
+    screen_working: bool,
+    #[serde(default)]
+    draft: bool,
+}
+
+impl Prompt {
+    async fn read(target: &Target, pid: i64, pasted: Option<&str>) -> Result<Self> {
+        let mut command =
+            json!({"op":"agent-prompt","task":target.task,"args":{"runId":target.run}});
+        // Even a one-line paste must be identified in the live composer before Return.
+        if let Some(text) = pasted {
+            command["args"]["pasted"] = json!(text);
+        }
+        let reply = super::command_result(&target.mac, &command).await?;
+        let prompt: Self = serde_json::from_value(reply)?;
+        ensure!(
+            prompt.run_id == target.run && prompt.agent_pgid == pid,
+            "The task changed. Reopen it from the task list."
+        );
+        Ok(prompt)
+    }
+
+    fn before_paste(&self, text: &str) -> Result<()> {
+        // The reserved PTY writer only supports Return, not agent-specific
+        // queue keys. Never paste a command that might require another key.
+        ensure!(
+            !(self.busy || self.screen_working) || !text.trim_start().starts_with('/'),
+            "Wait for the agent to finish before sending a slash command."
+        );
+        ensure!(
+            !self.draft,
+            "There’s already text in the agent’s prompt. Check Terminal before sending."
+        );
+        ensure!(
+            self.ready,
+            "The Mac can’t see an agent input prompt. Open Terminal to check what’s on screen."
+        );
+        Ok(())
+    }
+
+    fn before_return(&self, current: &Self) -> Result<()> {
+        ensure!(
+            current.ready,
+            "The Mac couldn’t verify the pasted message. Check Terminal before sending."
+        );
+        ensure!(
+            self.run_id == current.run_id
+                && self.agent_pgid == current.agent_pgid
+                && self.revision == current.revision
+                && self.busy == current.busy
+                && self.asking == current.asking,
+            "The agent changed while the message was being typed."
+        );
+        Ok(())
+    }
 }
 
 fn foreground(frame: &Value, launched: i64) -> Result<i64> {
@@ -370,12 +451,13 @@ fn chat_paste(text: &str) -> String {
 }
 
 async fn ask(
-    stream: &mut FramedRead<client::Upgraded, LinesCodec>,
+    stream: &mut FramedRead<client::Socket, Records>,
     request: Value,
 ) -> Result<Value> {
-    send(stream.get_mut(), request.clone()).await?;
+    let packed = stream.decoder().packed;
+    send_record(stream.get_mut(), request.clone(), packed).await?;
     let mut answer: Value =
-        serde_json::from_str(&stream.next().await.context("Terminal disconnected.")??)?;
+        serde_json::from_slice(&stream.next().await.context("Terminal disconnected.")??)?;
     ensure!(
         answer["id"] == request["id"] && answer.get("ok").is_some(),
         "The Mac refused this request."
@@ -393,20 +475,26 @@ pub(super) async fn message(mac: Mac, task: String, run: String, text: String) -
         "Use up to 64 KB of text without terminal control characters."
     );
     let target = Target { mac, task, run };
-    let mut stream = FramedRead::new(
-        open(&target.mac).await?,
-        LinesCodec::new_with_max_length(1024 * 1024),
-    );
+    let socket = open(&target.mac).await?;
+    let mut stream = FramedRead::new(socket.io, Records::new(socket.packed, LINE));
     let listed = ask(&mut stream, json!({"op":"list","id":1})).await?;
     check_session(&listed, &target)?;
-    let check =
-        async |stream: &mut FramedRead<client::Upgraded, LinesCodec>, id: u64| -> Result<i64> {
-            let states = target.mac.get("/api/session-status").await?;
-            let launched = agent(&states[&target.task], &target.run)?;
-            let current = ask(stream, json!({"op":"foreground","id":id,"term":target.run})).await?;
-            foreground(&current["ok"], launched)
-        };
-    let pid = check(&mut stream, 2).await?;
+    let states = target.mac.get("/api/session-status").await?;
+    let state = &states[&target.task];
+    let (pid, prompt) = if state["promptCheck"] == true {
+        let pid = launched_agent(state, &target.run)?;
+        let prompt = Prompt::read(&target, pid, None).await?;
+        prompt.before_paste(&text)?;
+        (pid, Some(prompt))
+    } else {
+        (agent(state, &target.run)?, None)
+    };
+    let current = ask(
+        &mut stream,
+        json!({"op":"foreground","id":2,"term":target.run}),
+    )
+    .await?;
+    foreground(&current["ok"], pid)?;
     let uncertain = "Input may already be in the terminal. Check it before retrying.";
     // Same bracketed paste and settling times as TranscriptChatModel.typing on Mac.
     let paste = chat_paste(&text);
@@ -422,10 +510,29 @@ pub(super) async fn message(mac: Mac, task: String, run: String, text: String) -
         150
     }))
     .await;
-    ensure!(
-        check(&mut stream, 4).await.context(uncertain)? == pid,
-        uncertain
-    );
+    if let Some(prompt) = prompt {
+        let current = Prompt::read(&target, pid, Some(&text))
+            .await
+            .context(uncertain)?;
+        prompt.before_return(&current).context(uncertain)?;
+    } else {
+        let states = target
+            .mac
+            .get("/api/session-status")
+            .await
+            .context(uncertain)?;
+        ensure!(
+            agent(&states[&target.task], &target.run).context(uncertain)? == pid,
+            uncertain
+        );
+    }
+    let current = ask(
+        &mut stream,
+        json!({"op":"foreground","id":4,"term":target.run}),
+    )
+    .await
+    .context(uncertain)?;
+    foreground(&current["ok"], pid).context(uncertain)?;
     ask(
         &mut stream,
         json!({"op":"write","id":5,"term":target.run,"agentPgid":pid,"data":"\r"}),
@@ -452,6 +559,51 @@ fn chat_requires_live_idle_agent_and_matching_foreground() {
     assert!(foreground(&fg, 99).is_err());
     fg["atShell"] = json!(true);
     assert!(foreground(&fg, 42).is_err());
+}
+
+#[test]
+fn live_prompt_allows_the_first_message_but_never_reuses_a_changed_turn() {
+    let report = json!({"runId":"r","live":true,"agentPgid":42,"idle":false,"busy":false,
+                        "asking":false,"needsInput":false,"promptCheck":true});
+    assert!(agent(&report, "r").is_err());
+    assert_eq!(launched_agent(&report, "r").unwrap(), 42);
+    let mut response =
+        json!({"runId":"r","agentPgid":42,"revision":"1","busy":false,"asking":false,"ready":true});
+    let initial: Prompt = serde_json::from_value(response.clone()).unwrap();
+    initial.before_paste("/compact").unwrap();
+    let mut visible = response.clone();
+    visible["screenWorking"] = json!(true);
+    let visible: Prompt = serde_json::from_value(visible).unwrap();
+    assert!(visible.before_paste("/compact").is_err());
+    visible.before_paste("follow up").unwrap();
+    let mut drafted = response.clone();
+    drafted["draft"] = json!(true);
+    let drafted: Prompt = serde_json::from_value(drafted).unwrap();
+    assert!(drafted.before_paste("follow up").is_err());
+    let mut working = response.clone();
+    working["busy"] = json!(true);
+    let working: Prompt = serde_json::from_value(working).unwrap();
+    assert!(working.before_paste(" /compact").is_err());
+    working.before_paste("follow up").unwrap();
+    response["ready"] = json!(false);
+    let typed: Prompt = serde_json::from_value(response.clone()).unwrap();
+    assert!(typed.before_paste("hello").is_err());
+    assert!(initial.before_return(&typed).is_err());
+    response["ready"] = json!(true);
+    initial.before_return(&initial).unwrap();
+    for (field, value) in [
+        ("runId", json!("other")),
+        ("agentPgid", json!(43)),
+        ("revision", json!("2")),
+        ("busy", json!(true)),
+        ("asking", json!(true)),
+    ] {
+        let mut changed = response.clone();
+        changed[field] = value;
+        assert!(initial
+            .before_return(&serde_json::from_value(changed).unwrap())
+            .is_err());
+    }
 }
 
 #[test]
@@ -545,7 +697,7 @@ mod tests {
         };
         let _ = tokio::join!(
             host,
-            attach(stream, target(), keys, |frame| {
+            attach(stream, false, target(), keys, |frame| {
                 output.send_replace(Some(Ok(frame)));
             })
         );
@@ -586,7 +738,7 @@ mod tests {
         };
         let (_, result) = tokio::join!(
             host,
-            attach(stream, target(), keys, |frame| {
+            attach(stream, false, target(), keys, |frame| {
                 output.send_replace(Some(Ok(frame)));
             })
         );
@@ -662,10 +814,13 @@ mod tests {
         };
         let (_, result) = tokio::join!(
             host,
-            attach(stream, target(), keys, |frame| {
+            attach(stream, false, target(), keys, |frame| {
                 output.send_replace(Some(Ok(frame)));
             })
         );
         assert_eq!(result.unwrap_err().to_string(), DELIVERY_ERROR);
     }
 }
+
+#[cfg(test)]
+mod prompt_tests;

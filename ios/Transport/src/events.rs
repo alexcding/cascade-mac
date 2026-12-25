@@ -42,6 +42,7 @@ pub(super) async fn listen(mac: Mac, sink: &Sink) -> Result<()> {
     let client::Open {
         response,
         connection: _connection,
+        packed,
     } = client::open(
         &mac.address,
         identity::pinned_client_config(&mac.id)?,
@@ -81,8 +82,8 @@ pub(super) async fn listen(mac: Mac, sink: &Sink) -> Result<()> {
             piece = body.frame() => {
                 let Ok(bytes) = piece.context("Event stream ended")??.into_data() else {continue};
                 silent = Instant::now() + Duration::from_secs(45);
-                for item in parser.push(&bytes) {
-                    changes.add(&item);
+                for item in parser.events(&bytes, packed) {
+                    changes.add(&item?);
                     let batch = Instant::now() + Duration::from_millis(300);
                     flush = flush.min(batch.max(next_batch));
                 }

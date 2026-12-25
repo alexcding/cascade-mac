@@ -13,7 +13,7 @@ use serde_json::Value;
 use tokio::{net::TcpStream, task::JoinHandle};
 use tokio_rustls::TlsConnector;
 
-use super::identity;
+use super::{compression, identity};
 
 /// Connecting and the TLS handshake; then the answer's headers, and each piece of its body after
 /// them. A large answer that keeps coming is not cut off; pairing bounds its whole exchange itself.
@@ -61,6 +61,7 @@ pub(crate) const PAIRED_BODY: usize = 64 * 1024 * 1024;
 pub(crate) struct Open {
     pub response: Response<Incoming>,
     pub connection: Connection,
+    pub packed: bool,
 }
 
 /// The task driving a connection; dropping it closes the connection.
@@ -83,13 +84,14 @@ pub(crate) async fn open(
 ) -> Result<Open> {
     let mut channel = connect(address, tls).await?;
     let response = channel.send(method, path, token, body).await?;
-    Ok(Open { response, connection: channel.connection })
+    Ok(Open { response, connection: channel.connection, packed: channel.packed })
 }
 
 /// One HTTP/1 connection. Reuse only after consuming the whole response body.
 pub(crate) struct Channel {
     sender: hyper::client::conn::http1::SendRequest<Full<Bytes>>,
     connection: Connection,
+    packed: bool,
 }
 
 pub(crate) async fn connect(address: &str, tls: rustls::ClientConfig) -> Result<Channel> {
@@ -105,12 +107,13 @@ pub(crate) async fn connect(address: &str, tls: rustls::ClientConfig) -> Result<
     })
     .await
     .context("the other Mac did not answer")??;
+    let packed = stream.get_ref().1.alpn_protocol() == Some(compression::PROTOCOL);
     tokio::time::timeout(EXCHANGE, async {
         let (sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
         let connection = tokio::spawn(async move {
             let _ = connection.await;
         });
-        Ok::<_, anyhow::Error>(Channel { sender, connection: Connection(connection) })
+        Ok::<_, anyhow::Error>(Channel { sender, connection: Connection(connection), packed })
     })
     .await
     .context("the other Mac stopped answering")
@@ -127,8 +130,24 @@ impl Channel {
             .header(header::CONTENT_TYPE, "application/json");
         if let Some(token) = token {
             builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+            if !matches!(path.split('?').next(), Some("/api/stream" | "/api/terminal")) {
+                builder = builder.header(header::ACCEPT_ENCODING, "gzip");
+            }
         }
-        let body = body.map(Value::to_string).unwrap_or_default();
+        let mut body = body.map(Value::to_string).unwrap_or_default().into_bytes();
+        if self.packed && token.is_some() && (compression::MINIMUM..=compression::REQUEST_LIMIT).contains(&body.len()) {
+            let (plain, compressed) = tokio::task::spawn_blocking(move || {
+                let compressed = compression::gzip(&body);
+                (body, compressed)
+            }).await?;
+            body = match compressed {
+                Some(bytes) => {
+                    builder = builder.header(header::CONTENT_ENCODING, "gzip");
+                    bytes
+                }
+                None => plain,
+            };
+        }
         let request = builder.body(Full::new(Bytes::from(body)))?;
         tokio::time::timeout(EXCHANGE, async {
             self.sender.ready().await?;
@@ -152,12 +171,13 @@ pub(crate) async fn request(
     body: Option<&Value>,
     limit: usize,
 ) -> Result<(StatusCode, Value)> {
-    let Open { response, connection: _connection } = open(address, tls, method, path, token, body).await?;
+    let Open { response, connection: _connection, .. } = open(address, tls, method, path, token, body).await?;
     read_json(response, limit).await
 }
 
 pub(crate) async fn read_json(response: Response<Incoming>, limit: usize) -> Result<(StatusCode, Value)> {
     let status = response.status();
+    let gzip = response.headers().get(header::CONTENT_ENCODING).is_some_and(|v| v == "gzip");
     let mut body = response.into_body();
     let mut bytes = Vec::new();
     loop {
@@ -173,12 +193,20 @@ pub(crate) async fn read_json(response: Response<Incoming>, limit: usize) -> Res
             bytes.extend_from_slice(&data);
         }
     }
+    if gzip {
+        bytes = tokio::task::spawn_blocking(move || compression::inflate(&bytes, limit)).await.context(Unanswered)?.context(Unanswered)?;
+    }
     Ok((status, serde_json::from_slice(&bytes).unwrap_or(Value::Null)))
 }
 
 /// A connection to the other Mac's terminal daemon (`terminal`), upgraded from `GET path`: what
 /// is written to it and read from it is the daemon's protocol, through the other Mac's filter.
-pub(crate) type Upgraded = TokioIo<hyper::upgrade::Upgraded>;
+pub(crate) type Socket = TokioIo<hyper::upgrade::Upgraded>;
+
+pub(crate) struct Upgraded {
+    pub io: Socket,
+    pub packed: bool,
+}
 
 /// Opens `path` with `Upgrade: <protocol>` and answers the upgraded connection; an answer other
 /// than `101` is the status it came with, for the caller to read.
@@ -202,6 +230,7 @@ pub(crate) async fn upgrade(
     })
     .await
     .context("the other Mac did not answer")??;
+    let packed = stream.get_ref().1.alpn_protocol() == Some(compression::PROTOCOL);
     tokio::time::timeout(EXCHANGE, async {
         let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
         // Runs until the upgrade hands the connection over, then ends by itself.
@@ -220,7 +249,8 @@ pub(crate) async fn upgrade(
         if response.status() != StatusCode::SWITCHING_PROTOCOLS {
             return Ok(Err(response.status()));
         }
-        Ok(Ok(TokioIo::new(hyper::upgrade::on(response).await.context("the other Mac's terminal")?)))
+        let io = TokioIo::new(hyper::upgrade::on(response).await.context("the other Mac's terminal")?);
+        Ok(Ok(Upgraded { io, packed }))
     })
     .await
     .context("the other Mac stopped answering")?
@@ -250,7 +280,20 @@ pub(super) struct Sse {
 
 impl Sse {
     pub(super) fn oversized(&self) -> bool {
-        self.pending.len() > 16 * 1024 * 1024
+        self.pending.len() > compression::EVENT_LIMIT
+    }
+
+    // Decode one event at a time so many compressed events in a single HTTP chunk
+    // cannot allocate their combined expanded size.
+    pub(super) fn events(&mut self, piece: &[u8], packed: bool) -> impl Iterator<Item = Result<String>> + use<> {
+        self.push(piece).into_iter().map(move |event| {
+            if packed {
+                if let Some(bytes) = compression::unpack_event(&event)? {
+                    return Ok(String::from_utf8(bytes)?);
+                }
+            }
+            Ok(event)
+        })
     }
 
 

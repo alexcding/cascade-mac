@@ -721,6 +721,14 @@ struct CocoaSidebar: NSViewRepresentable {
                 item.target = self; item.representedObject = node
                 menu.addItem(item)
             }
+            func agentActions(_ cli: String) {
+                menu.addItem(.separator())
+                add("Fork", action: #selector(forkSession(_:)))
+                for driver in AgentDrivers.all where driver.cli != cli {
+                    add(String(localized: "Continue in \(driver.shortName)"), action: #selector(continueSession(_:)))
+                    menu.items.last?.identifier = NSUserInterfaceItemIdentifier(driver.cli)
+                }
+            }
             // A paired Mac's folder, which opens nothing.
             if node.entry.id.hasPrefix("remote-project:") {
                 add("New Task…", action: #selector(newRemoteTask(_:)))
@@ -734,10 +742,7 @@ struct CocoaSidebar: NSViewRepresentable {
                 }
                 add("Rename…", action: #selector(renameSession(_:)))
                 add("Remove…", action: #selector(removeSession(_:)))
-                if case .session(let status) = node.entry.role, SessionAgent(rawValue: status.cli ?? "")?.driver != nil {
-                    menu.addItem(.separator())
-                    add("Fork", action: #selector(forkSession(_:)))
-                }
+                if let cli = node.entry.remoteAgentCLI { agentActions(cli) }
                 return menu
             }
             // A folder's hover gear and New Task, for the keyboard and for anyone who opens its menu instead.
@@ -762,14 +767,7 @@ struct CocoaSidebar: NSViewRepresentable {
                 }
                 add("Rename…", action: #selector(renameSession(_:)))
                 add("Remove…", action: #selector(removeSession(_:)))
-                if let cli = parent.agentCLIs[id] {
-                    menu.addItem(.separator())
-                    add("Fork", action: #selector(forkSession(_:)))
-                    for driver in AgentDrivers.all where driver.cli != cli {
-                        add(String(localized: "Continue in \(driver.shortName)"), action: #selector(continueSession(_:)))
-                        menu.items.last?.identifier = NSUserInterfaceItemIdentifier(driver.cli)
-                    }
-                }
+                if let cli = parent.agentCLIs[id] { agentActions(cli) }
             }
             if case .chat = destination {
                 menu.addItem(.separator())
@@ -959,7 +957,7 @@ enum SidebarPalette {
     /// selection, so it reads as an edge and no more.
     static let scrollEdge = dynamic(0x1c1c1c, 0xf0f0f0, alpha: 0.06)
     static let text = dynamic(0x16181d, 0xe8e8e8)      // --text
-    static let text2 = dynamic(0x565d68, 0xa2a2a2)     // --text-2
+    static let text2 = dynamic(SidebarStatusStyle.neutral.light, SidebarStatusStyle.neutral.dark)     // --text-2
     /// A section's name, a folder's name and icon, the buttons in both, and a session's time, so
     /// the sessions' names are what is read. Cindy's muted list grey (black at 44%, white at 40%) as it falls on
     /// the sidebar, solid and no system colour: AppKit blends text in one of those with the sidebar's
@@ -973,10 +971,10 @@ enum SidebarPalette {
     static let success = dynamic(0x16a34a, 0x4ade80)
     static let warn = dynamic(0xd97706, 0xfbbf24)
     /// A session whose turn finished unseen: emerald, deeper on a light sidebar, where a small dot would fade.
-    static let done = dynamic(0x1f9d68, 0x44ba82)
+    static let done = dynamic(SidebarStatusStyle.done.light, SidebarStatusStyle.done.dark)
     /// A session waiting on a person: a strong yellow, which no one takes for Claude's orange beside
     /// it; a shade deeper on a light sidebar, where full yellow fades into the white.
-    static let waiting = dynamic(0xf5c000, 0xffd60a)
+    static let waiting = dynamic(SidebarStatusStyle.waiting.light, SidebarStatusStyle.waiting.dark)
     static let danger = dynamic(0xdc2626, 0xf87171)
 }
 
@@ -1143,8 +1141,8 @@ enum SidebarMetrics {
         case working(cli: String?)
     }
     /// Its slot, and the sign in it: a dot is solid, so it is drawn smaller than the ring to look its size.
-    static let size: CGFloat = 14, drawn: CGFloat = 12
-    private static let dot: CGFloat = 7, line: CGFloat = 1.5
+    static let size = SidebarStatusStyle.slot, drawn = SidebarStatusStyle.ring
+    private static let dot = SidebarStatusStyle.dot, line = SidebarStatusStyle.line
     /// The dot or the ring, and the arc that goes round on the ring.
     private let circle = CAShapeLayer(), arc = CAShapeLayer()
     private(set) var state: State?
@@ -1195,7 +1193,7 @@ enum SidebarMetrics {
         let spin = CABasicAnimation(keyPath: "transform.rotation.z")
         spin.fromValue = 0
         spin.toValue = -2 * CGFloat.pi // clockwise
-        spin.duration = 1.6
+        spin.duration = SidebarStatusStyle.revolution
         spin.repeatCount = .infinity
         arc.add(spin, forKey: Self.spinKey)
     }
@@ -1234,7 +1232,7 @@ enum SidebarMetrics {
         let inset = isWorking ? Self.line / 2 : (Self.drawn - Self.dot) / 2
         circle.path = CGPath(ellipseIn: circle.bounds.insetBy(dx: inset, dy: inset), transform: nil)
         circle.fillColor = isWorking ? nil : tint
-        circle.strokeColor = isWorking ? tint.copy(alpha: 0.25) : nil
+        circle.strokeColor = isWorking ? tint.copy(alpha: SidebarStatusStyle.trackOpacity) : nil
         arc.strokeColor = tint
         arc.isHidden = !isWorking
     }

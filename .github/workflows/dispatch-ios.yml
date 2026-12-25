@@ -7,8 +7,12 @@ on:
     paths:
       - 'ios/**'
       - 'crates/cascade-backend/src/remote/client.rs'
+      - 'crates/cascade-backend/src/remote/compression.rs'
       - 'crates/cascade-backend/src/remote/handshake.rs'
       - 'crates/cascade-backend/src/remote/identity.rs'
+      - 'macos/Components/Sidebar/Status/**'
+      - 'macos/Scenes/Remote/Browser/**'
+      - 'macos/Services/Remote/Browser/**'
       - 'macos/Resources/AppIcon.icon/**'
       - 'macos/Resources/ChatPage/**'
       - '.github/workflows/dispatch-ios.yml'

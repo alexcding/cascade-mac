@@ -62,6 +62,12 @@ private func backendState(version: Int, attached: String? = udid, phase: String?
     model.receive(message: ["kind": "event", "name": "ready", "payload": [:]])
     #expect(sent.last == .push(channel: "context", model.context))
     #expect(model.context["threadId"] == .string(owner) && model.context["visible"] == .bool(false))
+    model.remoteCapture = true
+    model.shown = false
+    #expect(model.context["remoteCapture"] == .bool(true) && model.visible)
+    model.remoteCapture = false
+    #expect(!model.visible)
+    model.shown = true
     model.active = true
     #expect(sent.last.map { if case .push("context", let context) = $0 { context["visible"] == .bool(true) } else { false } } == true)
 }

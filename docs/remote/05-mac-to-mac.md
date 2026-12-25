@@ -171,7 +171,10 @@ pairs or is revoked, `remote-peers` when this Mac pairs with or forgets one.
   `ChatServiceBackend` on `POST /api/remote/peers/{id}/chat/rpc`; only a web link the page names
   is followed, never a file.
 - Commands (`remote/commands.rs`, `AppViewModel.performRemoteCommand`): a paired Mac may rename, start, remove,
-  fork and create sessions here, and make a project: `folders` lists one of this Mac's folders, `detect` reads
+  fork, hand off and create sessions here. **Continue in…** sends `handoff` with `from` and `cli`. The host verifies
+  the recorded agent and refuses a busy session or a pending question before stopping its shell. The new
+  agent runs on the same Mac in the same worktree, with the handoff recap prepared there.
+  A peer can also make a project. `folders` lists one of this Mac's folders, `detect` reads
   what one holds, and `create-project` makes it from the fields New Project asks for
   (`RemoteProjectService.fields`), never a command it would run (a worktree
   setup script, a custom IDE's). A project made, changed or deleted here is told

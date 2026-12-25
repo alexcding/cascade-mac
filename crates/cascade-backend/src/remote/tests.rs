@@ -767,6 +767,24 @@ async fn a_peer_renames_a_session_here_and_asks_the_app_for_the_rest() {
     let done = events.recv().await.unwrap();
     assert_eq!((done["type"].as_str(), done["key"].as_str(), done["ok"].as_bool()), (Some("session-command-done"), Some(key.as_str()), Some(true)));
     assert!(done["client"].as_str().is_some_and(|client| !client.is_empty()), "kept for the asking Mac's stream alone: {done}");
+    // A prompt check is scoped to an existing session. The app checks the live run.
+    let probe = json!({"op":"agent-prompt","task":"session-1","args":{"runId":"r"}});
+    assert_eq!(post(router.clone(), command.clone(), json!({"op":"agent-prompt","task":"gone"})).await.0, 404);
+    let (code, accepted) = post(router.clone(), command.clone(), probe).await;
+    assert_eq!(code, 202);
+    let asked = events.recv().await.unwrap();
+    assert_eq!(asked["op"], "agent-prompt");
+    assert_eq!(asked["key"], accepted["key"]);
+    assert_eq!(asked["args"]["runId"], "r");
+    // A handoff is performed by the host app for an existing session only.
+    let args = json!({"from":"claude","cli":"codex"});
+    assert_eq!(post(router.clone(), command.clone(), json!({"op":"handoff","task":"gone","args":args})).await.0, 404);
+    let (code, accepted) = post(router.clone(), command.clone(), json!({"op":"handoff","task":"session-1","args":args})).await;
+    assert_eq!(code, 202);
+    let asked = events.recv().await.unwrap();
+    assert_eq!(asked["op"], "handoff");
+    assert_eq!(asked["key"], accepted["key"]);
+    assert_eq!(asked["args"], args);
     // A project there is asked for by no session or project: the app is told, with what it is given.
     let (code, accepted) = post(router.clone(), command.clone(), json!({ "op": "folders", "args": { "path": "/w" } })).await;
     assert_eq!(code, 202);
@@ -1020,6 +1038,7 @@ fn fake_daemon(path: &std::path::Path) -> tokio::sync::mpsc::UnboundedReceiver<V
                     }
                     let ok = match request["op"].as_str().unwrap() {
                         "hello" => json!({ "protocol": 2, "eventScope": request["eventScope"] }),
+                        "snapshotRead" => json!({"bytes": "Y29kZXg=".repeat(20000)}),
                         "list" => json!([
                             { "id": "pty1", "pairKey": "session-1", "paired": true },
                             { "id": "pty2", "pairKey": "shell:task:session-1:1", "paired": false },
@@ -1054,7 +1073,7 @@ async fn a_terminal_answer_reaches_the_paired_mac_with_nothing_sent_after_it() {
     let (daemon, relayed) = tokio::net::UnixStream::pair().unwrap();
     // Holds what it is given until it is flushed, as TLS does past a full socket.
     let held = BufWriter::with_capacity(1 << 20, theirs);
-    tokio::spawn(super::terminal::relay(state, held, relayed, std::future::pending()));
+    tokio::spawn(super::terminal::relay(state, held, relayed, false, std::future::pending()));
 
     let chunk = "A".repeat(174_764);
     let answer = chunk.clone();
@@ -1125,6 +1144,13 @@ async fn the_app_types_into_a_peers_session_terminal_through_its_own_socket() {
     assert_eq!(event["ev"], "data");
     assert_eq!(ask!(json!({ "id": 7, "op": "write", "term": "pty1", "data": "ls\r" }))["ok"], Value::Null);
 
+    // Cross the actual TLS bridge in both directions. The daemon sees a paste
+    // byte for byte and the next small key does not wait on a batch.
+    let paste = format!("\x1b[200~{}\x1b[201~", "line 一\r\n".repeat(1000));
+    assert_eq!(ask!(json!({"id":8,"op":"write","term":"pty1","data":paste}))["ok"], Value::Null);
+    assert_eq!(ask!(json!({"id":9,"op":"write","term":"pty1","data":"\t"}))["ok"], Value::Null);
+    assert_eq!(ask!(json!({"id":10,"op":"snapshotRead","token":1}))["ok"]["bytes"], "Y29kZXg=".repeat(20000));
+
     // What reached the daemon: nothing it refused.
     let mut requests = Vec::new();
     while let Ok(request) = heard.try_recv() {
@@ -1135,7 +1161,9 @@ async fn the_app_types_into_a_peers_session_terminal_through_its_own_socket() {
     assert_eq!(requests[0], json!({ "op": "hello", "eventScope": "attached", "backpressure": false }));
     assert_eq!(requests[1]["backpressure"], false);
     let ops: Vec<&str> = requests.iter().map(|request| request["op"].as_str().unwrap()).collect();
-    assert_eq!(ops, ["hello", "hello", "list", "attach", "write"]);
+    assert_eq!(ops, ["hello", "hello", "list", "attach", "write", "write", "write", "snapshotRead"]);
+    assert_eq!(requests[5]["data"], paste);
+    assert_eq!(requests[6]["data"], "\t");
     // The socket took its one connection and is gone.
     assert!(!path.exists());
 
@@ -1154,4 +1182,157 @@ async fn a_host_without_a_terminal_daemon_says_so() {
         Err(error) => error,
     };
     assert!(format!("{error:#}").contains("cannot open its terminals"), "{error:#}");
+}
+
+#[tokio::test]
+async fn paired_reads_negotiate_gzip_and_bound_the_decoded_size() {
+    use super::client;
+    use http_body_util::BodyExt;
+    use hyper::{header, Method};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (state, status) = listening(dir.path()).await;
+    let (_, token) = store::add_client(&state.db, "Phone").await.unwrap();
+    let rows: serde_json::Map<_, _> = (0..100).map(|i| (format!("task-{i}"),
+        json!({"said":format!("Read source file {i} and updated the tests"),"busy":false,"live":true,"cli":"codex","runId":format!("pty-{i}")}))).collect();
+    state.remote.statuses.lock().unwrap().sessions = rows.clone();
+    let expected = Value::Object(rows);
+    let path = "/api/session-status";
+    let pinned = || identity::pinned_client_config(status.fingerprint.as_deref().unwrap()).unwrap();
+    let open = client::open(&address(&status), pinned(), Method::GET, path, Some(&token), None).await.unwrap();
+    assert_eq!(open.response.headers()[header::CONTENT_ENCODING], "gzip");
+    let compressed = open.response.into_body().collect().await.unwrap().to_bytes();
+    let len = expected.to_string().len();
+    eprintln!("100 tasks: {len} JSON bytes, {} gzip bytes", compressed.len());
+    assert!(compressed.len() < len / 2);
+    let read = |limit| { let addr = address(&status); let token = token.clone(); let tls = pinned();
+        async move { client::request(&addr, tls, Method::GET, path, Some(&token), None, limit).await }
+    };
+    assert_eq!(read(len).await.unwrap().1, expected);
+    assert!(read(len - 1).await.is_err());
+    assert_eq!(call(&status, "GET", path, Some(&token), None).await.1, expected);
+}
+
+#[tokio::test]
+async fn browser_frames_only_answer_the_requesting_device() {
+    use axum::{body::Body, http::Request};
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    let (host_dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (host, status, other, peer) = paired(host_dir.path(), client_dir.path()).await;
+    let (phone, token) = store::add_client(&host.db, "Phone").await.unwrap();
+    let session = crate::domain::Session { id: "s".into(), project_id: "p".into(), workspace: "/w".into(),
+        worktree: "/wt".into(), ..Default::default() };
+    assert!(host.db.upsert_task(&session).await.unwrap());
+    let path = "/api/session-browser";
+    let ask = |body| call(&status, "POST", path, Some(&token), Some(body));
+    let stream = uuid::Uuid::new_v4().to_string();
+    let body = json!({"task":"s","width":390,"height":700,"lowData":true,"stream":stream});
+    assert_eq!(ask(json!({"task":"s","width":390,"height":700,"close":true})).await.0, 400);
+    assert_eq!(call(&status, "POST", path, None, Some(body.clone())).await.0, 401);
+    assert_eq!(ask(json!({"task":"s","width":65535,"height":700})).await.0, 400);
+    assert_eq!(ask(json!({"task":"s","width":390,"height":700,"input":{"x":0.2,"y":0.5}})).await.0, 400);
+    assert_eq!(ask(json!({"task":"missing","width":390,"height":700})).await.0, 404);
+    for field in ["url", "viewer", "script"] {
+        let mut injected = body.clone();
+        injected[field] = json!("unexpected");
+        assert_ne!(ask(injected).await.0, 200);
+    }
+    let mut events = host.events.subscribe();
+    let router = crate::build_app(other);
+    let proxy = |origin| router.clone().oneshot(Request::post(format!("/api/remote/peers/{peer}/session-browser"))
+        .header("Content-Type", "application/json").header("Origin", origin)
+        .body(Body::from(body.to_string())).unwrap());
+    assert_eq!(proxy("https://example.com").await.unwrap().status(), 403);
+    let pending = tokio::spawn(proxy("http://localhost"));
+    let command = tokio::time::timeout(Duration::from_secs(2), events.recv()).await.unwrap().unwrap();
+    assert_eq!(command["op"], "browser-frame");
+    assert_eq!(command["args"]["width"], 390);
+    assert_eq!(command["args"]["lowData"], true);
+    assert_eq!(command["args"]["stream"], stream);
+    assert_ne!(command["args"]["viewer"], phone);
+    let answer = |key: &Value| super::commands::done(&host, serde_json::from_value(
+        json!({"key":key,"ok":true,"data":{"packet":"private"}})).unwrap());
+    answer(&command["key"]);
+    let response = pending.await.unwrap().unwrap();
+    assert_eq!(response.status(), 200);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["packet"], "private");
+    assert!(events.try_recv().is_err(), "no browser content on the event bus");
+
+    let request = ask(body.clone());
+    let revoke = async {
+        let command = events.recv().await.unwrap();
+        assert_eq!(command["args"]["viewer"], phone);
+        assert_eq!(ask(body.clone()).await.0, 429);
+        assert!(super::revoke(&host, &phone).await.unwrap());
+        answer(&command["key"]);
+    };
+    let (result, ()) = tokio::join!(request, revoke);
+    assert_eq!(result.0, 401);
+}
+
+#[cfg(target_vendor = "apple")]
+#[tokio::test]
+async fn paired_stream_compresses_an_event_only_when_negotiated() {
+    use super::client;
+    use http_body_util::BodyExt;
+    use hyper::Method;
+    let dir = tempfile::tempdir().unwrap();
+    let (state, status) = listening(dir.path()).await;
+    let (_, token) = store::add_client(&state.db, "Phone").await.unwrap();
+    let addr = address(&status);
+    let pinned = || identity::pinned_client_config(status.fingerprint.as_deref().unwrap()).unwrap();
+    for packed in [true, false] {
+        let mut tls = pinned();
+        if !packed { tls.alpn_protocols.clear(); }
+        let mut stream = client::open(&addr, tls.clone(), Method::GET, "/api/stream", Some(&token), None).await.unwrap();
+        assert_eq!(stream.packed, packed);
+        let text = "Updated one file\n".repeat(500);
+        let mut received = state.events.subscribe();
+        let command = json!({"op":"folders", "args":{"text":text}});
+        let (status, accepted) = client::request(&addr, tls, Method::POST, "/api/session-command",
+            Some(&token), Some(&command), client::PAIRED_BODY).await.unwrap();
+        assert_eq!(status, 202);
+        let request = received.recv().await.unwrap();
+        assert_eq!(request["args"], command["args"]);
+        super::commands::done(&state, serde_json::from_value(json!({
+            "key":accepted["key"],"ok":true,"data":{"text":text}
+        })).unwrap());
+        let mut parser = client::Sse::default();
+        let mut wire = Vec::new();
+        let event = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let frame = stream.response.body_mut().frame().await.unwrap().unwrap().into_data().unwrap();
+                wire.extend_from_slice(&frame);
+                if let Some(item) = parser.events(&frame, packed).next() { break item.unwrap(); }
+            }
+        }).await.unwrap();
+        assert_eq!(wire.windows(4).any(|w| w == b"lz4:"), packed);
+        let event: Value = serde_json::from_str(&event).unwrap();
+        assert_eq!(event["key"], accepted["key"]);
+        assert_eq!(event["data"]["text"], text);
+        assert!(event.get("client").is_none());
+    }
+}
+
+#[cfg(target_vendor = "apple")]
+#[tokio::test]
+async fn invalid_or_oversized_compressed_posts_never_dispatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, status) = listening(dir.path()).await;
+    let (_, token) = store::add_client(&state.db, "Phone").await.unwrap();
+    let mut events = state.events.subscribe();
+    let huge = json!({"op":"folders", "args":{"text":"A".repeat(super::compression::REQUEST_LIMIT)}});
+    for body in [b"invalid gzip".to_vec(), super::compression::gzip(huge.to_string().as_bytes()).unwrap()] {
+        let mut stream = connect(&status, status.fingerprint.as_deref().unwrap()).await.unwrap();
+        let head = format!("POST /api/session-command HTTP/1.1\r\nHost: cascade\r\nAuthorization: Bearer {token}\r\nContent-Encoding: gzip\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+        stream.write_all(head.as_bytes()).await.unwrap();
+        stream.write_all(&body).await.unwrap();
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).await.unwrap();
+        assert!(raw.starts_with(b"HTTP/1.1 400"));
+    }
+    assert!(events.try_recv().is_err());
 }

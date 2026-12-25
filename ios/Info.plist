@@ -9,6 +9,6 @@
         <string>_cascade._tcp</string>
     </array>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Cascade finds and connects to your Mac to show its sessions and terminals.</string>
+    <string>Cascade finds and connects to your Mac to show its tasks and terminals.</string>
 </dict>
 </plist>

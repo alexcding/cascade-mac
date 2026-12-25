@@ -358,8 +358,9 @@ extension WorkspaceServing {
     }
     func documentStateChanged() {
         let state = state
+        let streamed = context?.remotePanel?.tab
         let visible = active && context != nil
-        let reviewing = visible && showsChanges && state.connected
+        let reviewing = ((visible && showsChanges) || streamed == WorkspaceTool.changes.id) && state.connected
         if presentedDiff !== state.diff { presentedDiff?.presentation.active = false; presentedDiff?.reviewing = false }
         if presentedHistory !== state.history { presentedHistory?.presentation.active = false }
         presentedDiff = state.diff; presentedHistory = state.history
@@ -370,17 +371,18 @@ extension WorkspaceServing {
                                             appearance: state.appearance, font: state.documentFont)
         // On any pane: the panel itself says whether it is shown, and a hidden session streams
         // nothing once the pane's short grace is over.
+        state.simulator?.remoteCapture = streamed == WorkspaceTool.simulator.id
         state.simulator?.active = visible
         // Once each, not per page or document: every one of these rebuilds the workspace state.
         let shownPage = visible && showsBrowser ? context?.activePage : nil
         let shownDocument = visible && showsBrowser ? context?.activeDocument : nil
         for page in context?.pages ?? [] {
-            let activePage = page === shownPage
+            let activePage = page === shownPage || page.id == streamed
             page.controls.active = activePage
             page.dialogs.active = activePage
         }
         for document in context?.documents ?? [] {
-            document.presentation = .init(active: document === shownDocument,
+            document.presentation = .init(active: document === shownDocument || document.id == streamed,
                                            appearance: state.appearance, font: state.documentFont, editor: state.editorStyle)
         }
     }

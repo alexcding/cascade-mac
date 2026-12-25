@@ -113,7 +113,10 @@ test("the page says it is ready before anything is pushed", () => {
 test("a thread at an approval shows the user's message, the tool and the approval card", async () => {
   page.push("context", context);
   page.push("providers", providers);
-  page.push("thread", { kind: "snapshot", snapshot: fixture.atApproval });
+  page.push("thread", { kind: "snapshot", snapshot: fixture.atApproval, revision: "approval" });
+  assert.equal(events("rendered").length, 0);
+  await waitFor(() => events("rendered").some(({ payload }) =>
+    payload.revision === "approval" && payload.threadId === context.threadId), "the committed snapshot");
 
   await waitFor(() => text().includes("Run the shell command"), "the user's message");
   await waitFor(() => text().includes("Approve this command?"), "the approval card");
@@ -809,4 +812,11 @@ test("nothing failed: no page errors and every push matched Synara's contract", 
   assert.deepEqual(events("error"), []);
   const decodeFailures = events("log").filter((message) => /does not match Synara's contract/.test(message.payload.message));
   assert.deepEqual(decodeFailures, []);
+});
+
+test("a rejected snapshot reports an error without a render acknowledgement", async () => {
+  page.push("thread", { kind: "snapshot", snapshot: fixture.atApproval, revision: "wrong-thread" });
+  await waitFor(() => events("error").length > 0, "the rejected snapshot");
+  await new Promise((resolve) => setTimeout(resolve, 75));
+  assert.equal(events("rendered").some(({ payload }) => payload.revision === "wrong-thread"), false);
 });

@@ -180,6 +180,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     private static let startsWithin: TimeInterval = 8
     /// The terminal's rows; nil when it has none to show.
     @ObservationIgnored private let screen: () async -> [String]?
+    @ObservationIgnored private let remoteDriver: (any AgentDriver)?
     /// The CLI's own prompt, if those rows show it.
     @ObservationIgnored private let promptLine: ([String]) -> AgentPromptLine?
     @ObservationIgnored private var watchingMenus: Task<Void, Never>?
@@ -247,6 +248,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
          commands: (() async -> [AgentCommand])? = nil,
          menus: AgentMenuModel? = nil,
          screen: @escaping () async -> [String]? = { nil },
+         remoteDriver: (any AgentDriver)? = nil,
          promptLine: @escaping ([String]) -> AgentPromptLine? = { _ in nil },
          permissions: Permissions,
          thread: Thread,
@@ -266,6 +268,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         self.commands = commands
         self.menus = menus
         self.screen = screen
+        self.remoteDriver = remoteDriver
         self.promptLine = promptLine
         self.permissions = permissions
         var thread = thread
@@ -653,7 +656,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
             // The agent can put up a prompt between one key and the next, so each looks for one.
             try await deliver(message.text, message.files, submit) { [weak self] in
                 guard let self else { return }
-                let asked = await asksNow(message)
+                let asked = try await asksNow(message)
                 guard !retired, !stopTyping else { throw TypingStopped() }
                 if asked { throw Asked() }
                 typedSome = true
@@ -699,7 +702,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         let until = Date().addingTimeInterval(Self.startsWithin)
         while true {
             guard !retired, !stopTyping else { throw TypingStopped() }
-            if await asksNow(message) { throw Asked() }
+            if try await asksNow(message) { throw Asked() }
             updateReady()
             guard !ready, Date() < until else { return }
             try await Task.sleep(for: .milliseconds(200))
@@ -709,9 +712,17 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     /// Whether the terminal shows a question or a list now: by its own screen, and by what the hooks and the
     /// transcript tell of. Neither hears of an answer given in the terminal, so the CLI's own prompt on the
     /// screen outweighs them, once a question just asked has had its time to be drawn.
-    private func asksNow(_ message: Message) async -> Bool {
+    private func asksNow(_ message: Message) async throws -> Bool {
         if permission != nil { return true }
         let rows = await screen()
+        if let remoteDriver {
+            guard let rows, rows.contains(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
+                throw BackendError.operation(String(localized: "Can’t check the remote terminal. Reconnect before sending."))
+            }
+            if !typedSome && remoteDriver.hasPromptDraft(rows) {
+                throw BackendError.operation(String(localized: "There’s a draft in the remote terminal. Check it before sending."))
+            }
+        }
         if let rows, promptLine(rows) != nil {
             ready = true
             if let askedAt, Date().timeIntervalSince(askedAt) < drawsWithin { return !atPrompt }
@@ -721,11 +732,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         if askedAt != nil, !atPrompt, !promptSeen { return true }
         guard let rows else { return false }
         if !typedSome, menus?.read(rows) != nil { return true }
-        // What is typed of a message that is a numbered list looks like a question itself.
-        guard let menu = TerminalText.menu(in: rows) else { return false }
-        func words(_ text: String) -> String { text.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
-        let written = words(message.text)
-        return !typedSome || !menu.choices.allSatisfy { written.contains(words($0.label)) }
+        return TerminalText.hasMenu(in: rows, excludingPaste: typedSome ? message.text : nil)
     }
 
     // MARK: The page's composer

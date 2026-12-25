@@ -92,6 +92,7 @@ final class BrowserWebView: WKWebView {
     private(set) var canGoBack = false
     private(set) var canGoForward = false
     private(set) var error: String?
+    var remoteViewport: BrowserViewport?
     private(set) var webView: WKWebView?
     private(set) var found: Bool?
     /// Mute is a property of the tab, not the document: it outlives navigation.
@@ -170,6 +171,7 @@ final class BrowserWebView: WKWebView {
 
     /// Closes the page's web view for good: nothing it was showing is kept.
     func evict() {
+        remoteViewport?.end()
         dialogs.cancel()
         // The download delegate is weak: a transfer outliving its page would finish unseen.
         for download in downloads { download.cancel() }
@@ -352,6 +354,7 @@ final class BrowserWebView: WKWebView {
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         guard self.webView === webView else { return }
+        remoteViewport?.navigationStarted()
         dialogs.cancel(); error = nil; update()
     }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { error = nil; update(); finished() }

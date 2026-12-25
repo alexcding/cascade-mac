@@ -753,6 +753,10 @@ async fn relay(app: AppState, query: HookQuery, body: Value, kind: &str) -> Stat
     // where the agent stands. Written and then told off the request: the hook's `curl` gives up
     // after two seconds, and a handler cancelled at an await must not lose the broadcast.
     let run = event["runId"].as_str().filter(|run| is_run_id(run)).map(str::to_owned);
+    // Use the same receipt when replaying a completed turn after reattachment.
+    if kind == "agent-turn-done" {
+        event["completionId"] = json!(uuid::Uuid::new_v4().to_string());
+    }
     let stored = event.clone();
     // What the agent said as its turn ended, for the session's row in the sidebar.
     if let Some(said) = body["last_assistant_message"].as_str() {

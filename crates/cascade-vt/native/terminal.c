@@ -182,6 +182,24 @@ void *cascade_vt_restore(const uint8_t *bytes, size_t len) {
     if (!valid) { ghostty_terminal_free(terminal); return NULL; }
     return terminal;
 }
+// A formatter selection does not alter the terminal selection or scroll position.
+int cascade_vt_active_text(void *terminal, GhosttyWriterFn write, void *userdata) {
+    uint16_t cols = 0, rows = 0;
+    if (ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_COLS, &cols) != GHOSTTY_SUCCESS ||
+        ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_ROWS, &rows) != GHOSTTY_SUCCESS ||
+        !cols || !rows) return -1;
+    GhosttyPoint first = { .tag = GHOSTTY_POINT_TAG_ACTIVE, .value = { .coordinate = { .x = 0, .y = 0 } } };
+    GhosttyPoint last = { .tag = GHOSTTY_POINT_TAG_ACTIVE, .value = { .coordinate = { .x = cols - 1, .y = rows - 1 } } };
+    GhosttySelection cells = {0};
+    if (ghostty_terminal_grid_ref(terminal, first, &cells.start) != GHOSTTY_SUCCESS ||
+        ghostty_terminal_grid_ref(terminal, last, &cells.end) != GHOSTTY_SUCCESS) return -1;
+    GhosttyFormatter formatter = NULL;
+    int result = ghostty_formatter_terminal_new(NULL, &formatter, terminal);
+    if (result == GHOSTTY_SUCCESS) result = ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_SELECTION, &cells);
+    if (result == GHOSTTY_SUCCESS) result = ghostty_formatter_format(formatter, (GhosttyWriter){ .write = write, .userdata = userdata });
+    ghostty_formatter_free(formatter);
+    return result;
+}
 int cascade_vt_format(void *terminal, GhosttyWriterFn write, void *userdata) {
     GhosttyFormatter formatter = NULL;
     GhosttyFormatterFormat emit = GHOSTTY_FORMATTER_FORMAT_VT;

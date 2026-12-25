@@ -1,11 +1,11 @@
-import Foundation
-import Observation
+import SwiftUI
 
 @Observable @MainActor
 final class ConnectionsViewModel {
     private let remote: any RemoteServing
     private let store: any MacStoring
     private let discovery: any Discovering
+    private let defaults: UserDefaults?
     private(set) var macs: [PairedMac] = []
     private(set) var nearby: [NearbyMac] = []
     private(set) var loading = true
@@ -15,8 +15,9 @@ final class ConnectionsViewModel {
     var error: String?
     var pairingError: String?
 
-    init(remote: any RemoteServing, store: any MacStoring, discovery: any Discovering) {
+    init(remote: any RemoteServing, store: any MacStoring, discovery: any Discovering, defaults: UserDefaults? = nil) {
         self.remote = remote
+        self.defaults = defaults
         self.store = store
         self.discovery = discovery
     }
@@ -57,7 +58,7 @@ final class ConnectionsViewModel {
             let moved = PairedMac(id: original.id, name: original.name, address: match.address, token: original.token)
             do {
                 _ = try await remote.states(on: moved)
-                // Pairing and forgetting write the same Keychain item.
+                // Pairing, reordering and forgetting write the same Keychain item.
                 while saving { try await Task.sleep(for: .milliseconds(50)) }
                 guard !Task.isCancelled, let index = macs.firstIndex(of: original) else { return }
                 saving = true
@@ -81,9 +82,16 @@ final class ConnectionsViewModel {
         do {
             let held = Dictionary(uniqueKeysWithValues: macs.map { ($0.id, $0.token) })
             let mac = try await remote.pair(address: endpoint, code: code, label: label, held: held)
-            let updated = [mac] + macs.filter { $0.id != mac.id }
+            var updated = macs
+            if let index = updated.firstIndex(where: { $0.id == mac.id }) {
+                updated[index] = mac
+            } else {
+                updated.insert(mac, at: 0)
+            }
             try await store.save(updated)
+            if let old = held[mac.id], old != mac.token { ChatReadState.forget(mac.id, defaults: defaults) }
             macs = updated
+            error = nil
             return mac
         } catch {
             pairingError = error.localizedDescription
@@ -91,14 +99,26 @@ final class ConnectionsViewModel {
         }
     }
 
+    func move(from offsets: IndexSet, to destination: Int) async {
+        guard !saving, offsets.allSatisfy(macs.indices.contains), (0...macs.count).contains(destination) else { return }
+        var updated = macs
+        updated.move(fromOffsets: offsets, toOffset: destination)
+        await save(updated)
+    }
+
     func forget(_ id: String) async {
-        guard !saving else { return }
+        await save(macs.filter { $0.id != id })
+        if mac(id) == nil { ChatReadState.forget(id, defaults: defaults) }
+    }
+
+    private func save(_ updated: [PairedMac]) async {
+        guard !saving, updated != macs else { return }
         saving = true
         defer { saving = false }
         do {
-            let updated = macs.filter { $0.id != id }
             try await store.save(updated)
             macs = updated
+            error = nil
         } catch { self.error = error.localizedDescription }
     }
 }

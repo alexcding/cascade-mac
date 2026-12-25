@@ -198,7 +198,8 @@ struct BrowserPane: View {
                 BrowserDownloadRow(download: download) { page.dismiss(download) }
             }
             ZStack {
-                BrowserSurfaceStack(webViews: context.pages.compactMap(\.webView), active: model.isBlank ? nil : page.webView)
+                BrowserSurfaceStack(webViews: context.pages.compactMap { $0.remoteViewport == nil ? $0.webView : nil },
+                                    active: model.isBlank || page.remoteViewport != nil ? nil : page.webView)
                     .accessibilityHidden(page.dialogs.request != nil)
                 if model.isBlank && model.showsAddressRow {
                     // Made a web page: its favorites and this session's history, until it loads one.
@@ -332,8 +333,32 @@ struct SessionWorkspaceContextBody: View {
     let context: WorkspaceContext
     let model: SessionWorkspaceViewModel
 
+    // Keep the receiver on its chosen tab even if someone opens another locally.
+    var pinned: WorkspaceTab? = nil
+    private var selected: WorkspaceTab? { pinned ?? context.activeID.flatMap(context.tab) }
+    private var tool: WorkspaceToolTab? {
+        if case .tool(let tab) = selected { return tab }
+        return nil
+    }
+
     @ViewBuilder var body: some View {
-        if model.showsChanges {
+        if pinned == nil, let viewport = context.remotePanel, viewport.tab == context.activeID {
+            VStack(spacing: 0) {
+                HStack {
+                    Label("Sized for remote device", systemImage: "rectangle.connected.to.line.below")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("End Remote View") { viewport.end() }
+                }.padding(6)
+                LockedPanelSurface(viewport: viewport).id(ObjectIdentifier(viewport))
+            }
+        } else {
+            content
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        if pinned == nil ? model.showsChanges : tool?.tool == .changes {
             // The review row above carries the Changes/History switch and the commit action; the diff
             // fills the pane.
             Group {
@@ -353,20 +378,20 @@ struct SessionWorkspaceContextBody: View {
                 }
                 else { Color.clear }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if model.shownPane == .term, let document = context.activeDocument {
+        } else if case .file(let document) = selected {
             WorkspaceFileBrowser(context: context, model: model, document: document)
-        } else if model.shownPane == .term, let page = context.activePage {
+        } else if case .page(let page) = selected {
             // Not keyed by page: a new identity would rebuild the surface and re-parent the web views.
             BrowserPane(page: page, context: context, model: page.controls, workspace: model)
-        } else if model.shownPane == .simulator, let simulator = model.simulator {
+        } else if tool?.tool == .simulator, let simulator = model.simulator {
             DevicePageView(model: simulator)
-        } else if context.activeTool == .files {
+        } else if let tool, tool.tool == .files {
             // Keyed by tab: each Files tab has its own tree, and a crumb's card left open belongs
             // to the tab it was opened in.
             WorkspaceFileBrowser(context: context, model: model, document: nil,
-                                 filesTab: context.activeID.flatMap(WorkspaceToolTab.init(id:)))
-                .id(context.activeID)
-        } else if context.activeTool == .terminal, let tab = context.activeID.flatMap(WorkspaceToolTab.init(id:)) {
+                                 filesTab: tool)
+                .id(tool.id)
+        } else if let tab = tool, tab.tool == .terminal {
             // Keyed by tab: each Terminal tab is a shell of its own in the worktree.
             Group {
                 if let shell = model.shell(for: tab) {
@@ -378,11 +403,11 @@ struct SessionWorkspaceContextBody: View {
             // Asked again whenever the tab has no shell and may get one: a removal that failed
             // after ending the session's shells leaves its tabs to start new ones.
             .task(id: ShellRequest(tab: tab, missing: model.shell(for: tab) == nil, removing: model.removingSession)) {
-                await model.prepareShell(tab)
+                if pinned == nil { await model.prepareShell(tab) }
             }
-        } else if context.activeTool == .chat, let tab = context.activeID.flatMap(WorkspaceToolTab.init(id:)) {
+        } else if let tab = tool, tab.tool == .chat {
             // Keyed by tab: each Chat tab shows its own chat.
-            PaneChatView(tab: tab, workspace: model).id(context.activeID)
+            PaneChatView(tab: tab, workspace: model).id(tab.id)
         } else {
             BlankPane(context: context, model: model)
         }

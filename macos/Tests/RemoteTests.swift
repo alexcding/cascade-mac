@@ -60,6 +60,10 @@ private final class FakeRemote: RemoteServing, @unchecked Sendable {
         guard let states = lock.withLock({ _states[id] }) else { throw BackendError.http(404) }
         return states
     }
+    func browserFrame(peer id: String, _ request: RemoteBrowserRequest) async throws -> RemoteBrowserFrame {
+        log("browser \(id) \(request.task)")
+        return .init(cursor: id, tab: "tab", tabs: [])
+    }
     func sessionTranscript(peer id: String, session: String, since: String?) async throws -> AgentTranscript {
         log("transcript \(id) \(session)")
         return AgentTranscript(revision: "", turns: [], hooks: nil)
@@ -221,10 +225,12 @@ private func event(_ json: String) throws -> ServerEvent {
     #expect(states()["s2"]?.live == false)
 
     // It says they changed: read again.
-    remote.set(states: ["s2": RemoteSessionStatus(live: true, needsInput: true)], for: "ab")
+    remote.set(states: ["s1": RemoteSessionStatus(done: true), "s2": RemoteSessionStatus(live: true, needsInput: true)], for: "ab")
     store.receive(try event(#"{"type":"remote","peer":"ab","relayed":{"type":"session-status"}}"#))
     await store.settle()
     #expect(states()["s1"]?.live == false && states()["s2"]?.needsInput == true)
+
+    #expect(states()["s1"]?.done == true)
 
     // An older Cascade there reports none: drawn live, as opening one is how to find out.
     let older = SidebarRemoteSection(peer: peer, sessions: [session("s1", title: "Build")])
@@ -253,6 +259,19 @@ private func event(_ json: String) throws -> ServerEvent {
 
     model.setChatShown(false)
     #expect(!model.showsChat && !terminal.coveredByChat && !model.chosenChat)
+
+    let typing = try await chat.accept("keep this draft")
+    let nextTerminal = TerminalSession(pairKey: "s1", cwd: "/elsewhere", paired: true)
+    let next = RemoteTerminalModel(peer: "ab", session: session("s1", title: "Build"), macName: "Mac mini", terminal: nextTerminal)
+    defer { next.retire() }
+    next.makeChat = {
+        AppViewModel.remoteChat(peer: "ab", session: session("s1", title: "Build"), cli: "codex", service: remote,
+                                terminal: nextTerminal, showTerminal: {}, openLink: { _ in true })
+    }
+    next.takeUnsent(from: chat)
+    model.retire()
+    await typing.value
+    #expect(next.chat?.returned?.text == "keep this draft")
 }
 
 @MainActor @Test func aPairedMacsSessionsAreInItsProjectsFolders() {

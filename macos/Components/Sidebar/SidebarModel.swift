@@ -136,6 +136,8 @@ struct SidebarEntry: Equatable {
     var tooltip: String?
     /// A session made by forking another, marked after its name.
     var forked = false
+    /// Agent recorded by the paired Mac, independent of what is currently running in its shell.
+    var remoteAgentCLI: String?
     /// Secondary text after the title: a session's project, where sessions are not listed by project.
     var subtitle = ""
     /// A heading that opens and closes what is under it: whether it is open. Nil for every other row.
@@ -340,11 +342,12 @@ struct SidebarEntry: Equatable {
         let peer = section.peer
         func row(_ session: WorkspaceSession) -> Row {
             let told = section.states.map { $0[session.id] ?? RemoteSessionStatus() }
-            let state = told.map { SidebarSessionStatus(live: $0.live, busy: $0.busy, needsInput: $0.needsInput, cli: $0.cli ?? session.cli) }
+            let state = told.map { SidebarSessionStatus(live: $0.live, busy: $0.busy, needsInput: $0.needsInput, done: $0.done == true, cli: $0.cli ?? session.cli) }
                 ?? SidebarSessionStatus(live: true, cli: session.cli)
             var entry = Self(id: "remote-session:\(peer.id):\(session.id)", title: session.label, symbol: "",
                              destination: .remoteSession(peer: peer.id, session: session.id), role: .session(state))
                 .withTip(String(localized: "Runs on \(peer.name): \(session.worktree)"))
+            entry.remoteAgentCLI = session.agent.driver?.cli
             // A Mac that does not say what its agents are at has nothing for a second line.
             entry.twoLines = list.twoLines && told?.said != nil
             let created = session.createdAt.flatMap(backendTimestamp) ?? .distantPast, last = told?.lastActive

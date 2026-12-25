@@ -148,6 +148,88 @@ private func permission(_ type: String, _ id: String, outcome: String? = nil, te
     let tracker = connectedTurns(), then = Date(timeIntervalSinceNow: -259_200)
     tracker.receive(hook("agent-turn-start"), at: then)
     #expect(tracker.heardAt == then && tracker.turnStarted == then)
-    tracker.receive(hook("agent-turn-done"), at: then)
+    var stop = hook("agent-turn-done")
+    stop.completionId = "completion"
+    tracker.receive(stop, at: then)
     #expect(tracker.heardAt == then && tracker.turnStarted == nil)
+    tracker.acknowledge()
+    #expect(tracker.completionID == "completion" && tracker.completionStartedAt == then)
+    tracker.receive(hook("agent-turn-start"))
+    #expect(tracker.completionID == nil && tracker.completionStartedAt == nil)
+}
+
+@MainActor @Test func mobileChatAcceptsClaudeFollowUpsButStopsForApproval() throws {
+    let turns = connectedTurns()
+    let driver = ClaudeDriver()
+    let screen = "✻ Working… (3s · esc to interrupt)"
+    #expect(try !RemoteAgentPrompt.ready(driver: driver, turns: turns, screen: screen))
+    turns.receive(hook("agent-turn-start", cli: driver.cli))
+    #expect(try RemoteAgentPrompt.ready(driver: driver, turns: turns, screen: screen))
+    for draft in ["❯ local draft", "────────────\n❯ \n  second line\n────────────"] {
+        #expect(try !RemoteAgentPrompt.ready(driver: driver, turns: turns, screen: draft))
+    }
+    turns.receivePermission(permission("agent-permission", "approval"))
+    #expect(throws: BackendError.self) {
+        try RemoteAgentPrompt.ready(driver: driver, turns: turns, screen: screen)
+    }
+    turns.receive(hook("agent-turn-done", cli: driver.cli))
+    #expect(try RemoteAgentPrompt.ready(driver: driver, turns: turns, screen: "❯ "))
+}
+
+@MainActor @Test func mobileChatChecksTheActualPromptBeforeTheFirstTurnAndAfterReconnect() throws {
+    let turns = connectedTurns()
+    let input = "› Ask Codex to do anything\n  GPT-6.3 Astra low · work"
+    func ready(_ text: String?) throws -> Bool {
+        try RemoteAgentPrompt.ready(driver: CodexDriver(), turns: turns, screen: text)
+    }
+    #expect(!turns.idle)
+    #expect(try ready(input))
+    #expect(try !ready("Starting…"))
+    #expect(try !ready("› existing draft"))
+    #expect(try RemoteAgentPrompt.ready(driver: ClaudeDriver(), turns: turns, screen: "────────────\n❯ \n────────────"))
+    turns.setStreamAvailable(false)
+    #expect(throws: BackendError.self) { try ready(input) }
+    turns.setStreamAvailable(true)
+    #expect(turns.mayBeAsking)
+    #expect(try ready(input))
+    #expect(try !ready("Continue?"))
+    #expect(try !RemoteAgentPrompt.ready(driver: CodexDriver(), turns: turns, screen: "Continue?", pasted: "hello"))
+    #expect(try RemoteAgentPrompt.ready(driver: CodexDriver(), turns: turns, screen: "› hello", pasted: "hello"))
+    turns.receive(hook("agent-turn-start", cli: "codex"))
+    #expect(try ready("• Working (2s • esc to interrupt)\n" + input))
+    #expect(try ready("Working…"))
+    for screen in ["Continue?", "› different", "› hello\nContinue?"] {
+        #expect(try !RemoteAgentPrompt.ready(driver: CodexDriver(), turns: turns, screen: screen, pasted: "hello"))
+    }
+    #expect(try RemoteAgentPrompt.ready(driver: ClaudeDriver(), turns: turns,
+        screen: "────────────\n❯ hello\n────────────", pasted: "hello"))
+    #expect(throws: BackendError.self) { try ready("  \n ") }
+    #expect(try ready("› previous message\n• Working (2s • esc to interrupt)"))
+    #expect(try !ready("› existing draft"))
+    for text in [nil, "pasted"] as [String?] {
+        #expect(throws: BackendError.self) {
+            try RemoteAgentPrompt.ready(driver: CodexDriver(), turns: turns, screen: "Working…",
+                                        transcriptAsking: true, pasted: text)
+        }
+    }
+    #expect(try !ready("› \n  existing local text"))
+    #expect(try !ready("› \n\n  existing local text\n  GPT-6.3 Astra · work"))
+    let numbered = "› 1. fix it\n  2. test it"
+    #expect(throws: BackendError.self) { try ready(numbered) }
+    #expect(try RemoteAgentPrompt.ready(driver: CodexDriver(), turns: turns, screen: numbered,
+                                        pasted: "1. fix it\n2. test it"))
+    #expect(throws: BackendError.self) {
+        try RemoteAgentPrompt.ready(driver: CodexDriver(), turns: turns, screen: numbered, pasted: "1. fix it\n2. stop")
+    }
+    #expect(try ready("• Working (12s • esc to interrupt)\n› \n  GPT-6.3 Astra · work"))
+    #expect(throws: BackendError.self) { try ready("› 1. Save\n  2. Cancel\n  enter select · esc back") }
+    #expect(throws: BackendError.self) { try ready("❯ 1. Yes\n  2. No") }
+    turns.receivePermission(permission("agent-permission", "approval"))
+    #expect(throws: BackendError.self) { try ready(input) }
+    turns.receive(hook("agent-turn-done", cli: "codex"))
+    #expect(try !ready("› existing draft"))
+    #expect(try RemoteAgentPrompt.ready(driver: CodexDriver(), turns: turns, screen: "› pasted draft", pasted: "pasted draft"))
+    #expect(throws: BackendError.self) { try ready("› 1. Save\n  2. Cancel\n  enter select · esc back") }
+    #expect(throws: BackendError.self) { try ready("❯ 1. Yes\n  2. No") }
+    #expect(throws: BackendError.self) { try ready(nil) }
 }

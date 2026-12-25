@@ -17,20 +17,66 @@ extension SessionState {
     }
 }
 
+enum SessionIndicator: Equatable {
+    case working(SessionAgent?), needsInput, done
+
+    static func status(_ state: SessionState?, fallbackCLI: String, unread: Bool = false) -> Self? {
+        if state?.needsInput == true { return .needsInput }
+        if state?.busy == true { return .working(SessionAgent(rawValue: state?.cli ?? fallbackCLI)) }
+        return unread ? .done : nil
+    }
+}
+
+private extension Color {
+    init(sidebarRGB value: UInt32) {
+        self.init(.sRGB, red: Double(value >> 16 & 255) / 255, green: Double(value >> 8 & 255) / 255,
+                  blue: Double(value & 255) / 255)
+    }
+
+    static func sidebar(_ pair: (light: UInt32, dark: UInt32), _ scheme: ColorScheme) -> Color {
+        Color(sidebarRGB: scheme == .dark ? pair.dark : pair.light)
+    }
+}
+
 struct StatusDot: View {
-    let state: SessionState?
+    let indicator: SessionIndicator
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var scheme
+    private typealias Style = SidebarStatusStyle
+
+    private func tint(_ agent: SessionAgent?) -> Color {
+        switch agent {
+        case .claude: Color(sidebarRGB: Style.claude)
+        case .codex: Color(sidebarRGB: Style.codex)
+        case .shell, nil: .sidebar(Style.neutral, scheme)
+        }
+    }
 
     var body: some View {
         Group {
-            if state?.busy == true && state?.needsInput != true {
-                ProgressView().controlSize(.mini).tint(.accentColor)
-            } else {
-                Circle().fill(state?.needsInput == true ? Color.orange : .secondary)
-                    .frame(width: 8, height: 8)
+            switch indicator {
+            case .working(let agent):
+                Circle().strokeBorder(lineWidth: Style.line).opacity(Style.trackOpacity)
+                    .overlay {
+                        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { tick in
+                            let phase = tick.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: Style.revolution)
+                            Circle().inset(by: Style.line / 2).trim(from: 0, to: 0.25)
+                                .stroke(style: StrokeStyle(lineWidth: Style.line, lineCap: .round))
+                                .rotationEffect(.degrees(reduceMotion ? -90 : 360 * phase / Style.revolution - 90))
+                        }
+                    }
+                    .frame(width: Style.ring, height: Style.ring)
+                    .foregroundStyle(tint(agent))
+                    .accessibilityLabel("Working")
+            case .needsInput:
+                Circle().fill(Color.sidebar(Style.waiting, scheme))
+                    .frame(width: Style.dot, height: Style.dot).accessibilityLabel("Needs input")
+            case .done:
+                Circle().fill(Color.sidebar(Style.done, scheme))
+                    .frame(width: Style.dot, height: Style.dot).accessibilityLabel("Done")
             }
         }
-        .frame(width: 16, height: 16)
-        .accessibilityLabel(state?.status ?? "Stopped")
+        .frame(width: Style.slot, height: Style.slot)
     }
 }
 
@@ -40,7 +86,7 @@ struct SessionSidebar: View {
     var body: some View {
         VStack(spacing: 8) {
             HStack {
-                Text("Sessions").font(.title2.bold())
+                Text("Tasks").font(.title2.bold())
                 Spacer()
                 Button { directory.sidebar = false } label: {
                     Image(systemName: "xmark").frame(width: 44, height: 44)
@@ -48,7 +94,7 @@ struct SessionSidebar: View {
             }.padding(.leading, 8)
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search sessions", text: $directory.search).autocorrectionDisabled()
+                TextField("Search tasks", text: $directory.search).autocorrectionDisabled()
                 if !directory.search.isEmpty {
                     Button { directory.search = "" } label: { Image(systemName: "xmark.circle.fill") }
                         .accessibilityLabel("Clear search")
@@ -104,11 +150,11 @@ private struct HostSection: View {
                 Button("Retry", systemImage: "arrow.clockwise") { Task { await model.refresh() } }
                     .font(.footnote).foregroundStyle(.secondary)
             } else if model.snapshot == nil {
-                ProgressView().controlSize(.small).padding(.trailing, 12)
+                StatusDot(indicator: .working(nil)).frame(width: 44, height: 44).accessibilityLabel("Connecting")
             } else {
                 Menu { NewSessionMenu(select: present) } label: {
                     Image(systemName: "plus").frame(width: 44, height: 44)
-                }.accessibilityLabel("New session or project on \(model.mac.name)")
+                }.accessibilityLabel("New task or project on \(model.mac.name)")
             }
         }.padding(.leading, 6).padding(.top, 8)
         if open {
@@ -122,7 +168,7 @@ private struct HostSection: View {
                 }
                 if model.chatError != nil { message("Chats unavailable") }
                 if groups.isEmpty && model.chatError == nil {
-                    message(search.isEmpty ? "No sessions yet" : "No matching sessions")
+                    message(search.isEmpty ? "No tasks yet" : "No matching tasks")
                 }
             }
         }
@@ -156,7 +202,7 @@ private struct HostSection: View {
         }
         .contextMenu {
             if id != "chats" {
-                Button("New Session", systemImage: "plus") { present(.create(id)) }
+                Button("New Task", systemImage: "plus") { present(.create(id)) }
             }
         }
         if open { rows(items) }
@@ -164,10 +210,11 @@ private struct HostSection: View {
 
     private func rows(_ items: [Session]) -> some View {
         ForEach(items) { session in
-            let state = session.chatID == nil ? model.snapshot?.states[session.id] : model.chatStates[session.id]
+            let state = model.state(for: session)
             let selected = directory.active === host && host.workspace.selected?.id == session.id
             Button { directory.select(session, on: host) } label: {
-                SessionRow(session: session, state: state, previews: previews)
+                SessionRow(session: session, state: state, previews: previews,
+                           indicator: model.indicator(for: session))
                     .padding(.leading, 32).padding(.trailing, 14).padding(.vertical, 8)
                     .frame(minHeight: 44).contentShape(Rectangle())
                     .background(selected ? Color.primary.opacity(0.08) : .clear, in: .rect(cornerRadius: 14))
@@ -184,6 +231,8 @@ private struct SessionRow: View {
     let session: Session
     let state: SessionState?
     let previews: Bool
+    let indicator: SessionIndicator?
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         let preview = previews ? state?.preview : nil
@@ -196,14 +245,14 @@ private struct SessionRow: View {
                     TimelineView(.periodic(from: .now, by: 60)) { tick in
                         Text(state.age(now: tick.date)).font(.caption).foregroundStyle(.secondary)
                     }.fixedSize()
-                } else if preview == nil { StatusDot(state: state) }
+                } else if preview == nil, let indicator { StatusDot(indicator: indicator) }
             }
             if let preview {
                 HStack {
                     Text(preview).font(.subheadline).lineLimit(1)
-                        .foregroundStyle(state?.needsInput == true ? Color.orange : .secondary)
+                        .foregroundStyle(indicator == .needsInput ? Color.sidebar(SidebarStatusStyle.waiting, scheme) : .secondary)
                     Spacer(minLength: 0)
-                    StatusDot(state: state)
+                    if let indicator { StatusDot(indicator: indicator) }
                 }
             }
         }

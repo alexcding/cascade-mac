@@ -1222,6 +1222,7 @@ impl Daemon {
     let (input, wake, manifest) = {
       let mut map = self.terms.lock().unwrap();
       let Some(t) = map.get_mut(id) else { return Err("terminal no longer exists".into()) };
+      if t.killed.load(Ordering::SeqCst) { return Err("terminal is closing".into()); }
       let manifest = if !t.info.has_context {
         t.info.has_context = true;
         Some(t.info.clone())
@@ -1308,6 +1309,24 @@ impl Daemon {
   // Kill a terminal: signal the child and flag the I/O thread, which owns teardown (reap, remove
   // from the registry — closing the master fd only once nobody polls it — manifest, exit event).
   // The registry entry stays until then so a second kill/write can't race a half-torn-down term.
+  // Only a new shell whose startup command exited without anyone typing
+  // into it. Keep the term lock through the check and retirement so a write
+  // cannot be accepted between them. Never exposed by the remote relay.
+  fn retire_unused_shell(&self, id: &str) -> bool {
+    let map = self.terms.lock().unwrap();
+    let Some(t) = map.get(id) else { return false };
+    if !t.info.paired || t.info.has_context { return false; }
+    let master = t.master.lock().unwrap();
+    let Some(fd) = master.as_raw_fd() else { return false };
+    let group = unsafe { libc::tcgetpgrp(fd) };
+    if group <= 0 || group as u32 != t.info.pid { return false; }
+    if !t.killed.swap(true, Ordering::SeqCst) {
+      let _ = t.child.lock().unwrap().kill();
+      poke(t.wake_w);
+    }
+    true
+  }
+
   fn kill(&self, id: &str) -> bool {
     let map = self.terms.lock().unwrap();
     match map.get(id) {
@@ -1496,11 +1515,23 @@ impl Daemon {
         self.flow(cid, &sid(), req.get("pause").and_then(Value::as_bool).unwrap_or(false));
         Ok(Value::Null)
       }
+      "retireUnusedShell" => Ok(json!(self.retire_unused_shell(&sid()))),
       "kill" => Ok(json!(self.kill(&sid()))),
       "killAll" => Ok(json!(self.kill_all())),
       "list" => Ok(serde_json::to_value(self.list()).unwrap()),
       "attach" => Ok(self.attach(cid, &sid())),
       "foreground" => Ok(self.foreground(&sid())),
+      #[cfg(feature = "terminal-snapshots")]
+      "activeText" => {
+        if !_session.snapshot_negotiated { return Err("negotiate the snapshot revision first".into()); }
+        let ring = self.terms.lock().unwrap().get(&sid()).ok_or("terminal no longer exists")?.ring.clone();
+        let mut ring = ring.lock().unwrap();
+        let terminal = ring.terminal.as_mut().map_err(|e| e.clone())?;
+        let text = terminal.active_text().map_err(|e| e.to_string())?;
+        drop(ring);
+        if text.len() > 512 * 1024 { return Err("terminal grid too large".into()); }
+        Ok(Value::String(text))
+      }
       #[cfg(feature = "terminal-snapshots")]
       "snapshotBegin" | "snapshotRead" | "snapshotEnd" => {
         if !_session.snapshot_negotiated { return Err("negotiate the snapshot revision first".into()); }

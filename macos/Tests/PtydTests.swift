@@ -491,6 +491,10 @@ private final class EventLog: @unchecked Sendable {
         try await Task.sleep(for: .milliseconds(10))
     }
     #expect(await second.viewportText()?.hasPrefix("history 0 ") == true)
+    let liveGrid = await second.liveGridText()
+    #expect(liveGrid?.contains("AFTER_SAVED_CURSOR") == true)
+    #expect(liveGrid?.contains("history 0 ") == false)
+    #expect(await second.viewportText()?.hasPrefix("history 0 ") == true)
     // The view keeps its physical size while the daemon changes the logical
     // grid. Subsequent output and its cursor query must observe the ordered grid.
     let observer = TerminalSession(pairKey: "app-snapshot", cwd: directory.path, configuration: config)

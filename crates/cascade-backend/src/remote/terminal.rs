@@ -33,6 +33,9 @@ use tokio::{
 };
 
 use crate::AppState;
+use super::compression::{self, Records};
+use futures_util::StreamExt;
+use tokio_util::codec::FramedRead;
 
 /// The `Upgrade` token both ends name.
 pub(crate) const UPGRADE: &str = "cascade-pty";
@@ -41,8 +44,8 @@ pub(crate) const UPGRADE: &str = "cascade-pty";
 pub(crate) const TERMINALS: usize = if cfg!(test) { 2 } else { 8 };
 
 /// The ops a paired Mac may send, and of them the ones that name a terminal.
-pub(crate) const OPS: &[&str] = &["hello", "list", "attach", "write", "foreground", "snapshotBegin", "snapshotRead", "snapshotEnd"];
-const TERM_OPS: &[&str] = &["attach", "write", "foreground", "snapshotBegin"];
+pub(crate) const OPS: &[&str] = &["hello", "list", "attach", "write", "foreground", "activeText", "snapshotBegin", "snapshotRead", "snapshotEnd"];
+const TERM_OPS: &[&str] = &["attach", "write", "foreground", "activeText", "snapshotBegin"];
 
 /// The most requests one connection may have waiting on the daemon, and the longest id one may
 /// be asked with (a number, or a string this long), so what is kept for them stays small.
@@ -248,9 +251,41 @@ async fn sessions(state: &AppState) -> HashSet<String> {
     state.db.tasks().await.map(|tasks| tasks.into_iter().map(|task| task.id).collect()).unwrap_or_default()
 }
 
+/// Translate the paired connection at the boundary. The local app always
+/// speaks the original daemon protocol, even when the peer uses LZ4.
+pub(super) async fn bridge(mut app: UnixStream, mut peer: super::client::Upgraded) -> std::io::Result<()> {
+    if !peer.packed {
+        tokio::io::copy_bidirectional(&mut app, &mut peer.io).await?;
+        return Ok(());
+    }
+    let (app_read, mut app_write) = app.split();
+    let (peer_read, mut peer_write) = tokio::io::split(peer.io);
+    let requests = async {
+        let mut reader = FramedRead::new(app_read, Records::new(false, LINE));
+        while let Some(line) = reader.next().await {
+            let mut line = line?;
+            line.extend_from_slice(b"\n");
+            let packed = compression::terminal(&line);
+            peer_write.write_all(packed.as_deref().unwrap_or(&line)).await?;
+            peer_write.flush().await?;
+        }
+        Ok(())
+    };
+    let answers = async {
+        let mut reader = FramedRead::new(peer_read, Records::new(true, LINE));
+        while let Some(line) = reader.next().await {
+            let mut bytes = line?;
+            bytes.extend_from_slice(b"\n");
+            app_write.write_all(&bytes).await?;
+        }
+        Ok(())
+    };
+    tokio::select! { r = requests => r, r = answers => r }
+}
+
 /// Relays `peer` (the upgraded connection) to `daemon` through the filter until either end
 /// closes or `ended` resolves.
-pub(crate) async fn relay<P>(state: AppState, peer: P, daemon: UnixStream, ended: impl std::future::Future<Output = ()>)
+pub(crate) async fn relay<P>(state: AppState, peer: P, daemon: UnixStream, packed: bool, ended: impl std::future::Future<Output = ()>)
 where
     P: AsyncRead + AsyncWrite + Send + 'static,
 {
@@ -269,7 +304,8 @@ where
         while let Some(bytes) = outbox.recv().await {
             // Flushed each time: TLS keeps what the socket would not take until the next write, and
             // over a quiet terminal there is none, as the paired Mac waits for the rest of this.
-            if peer_write.write_all(&bytes).await.is_err() || peer_write.flush().await.is_err() {
+            let encoded = if packed { compression::terminal(&bytes) } else { None };
+            if peer_write.write_all(encoded.as_deref().unwrap_or(&bytes)).await.is_err() || peer_write.flush().await.is_err() {
                 return;
             }
         }
@@ -277,9 +313,8 @@ where
     let requests = {
         let (seen, to_peer) = (seen.clone(), to_peer.clone());
         async move {
-            let mut reader = BufReader::new(peer_read);
-            let mut buffer = Vec::new();
-            while let Ok(true) = read_line(&mut reader, &mut buffer).await {
+            let mut reader = FramedRead::new(peer_read, Records::new(packed, LINE));
+            while let Some(Ok(buffer)) = reader.next().await {
                 match judge(&seen, &buffer) {
                     Verdict::Pass(bytes) => {
                         if daemon_write.write_all(&bytes).await.is_err() {

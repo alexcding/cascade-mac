@@ -412,7 +412,9 @@ public final class AppViewModel {
             status[session.id] = state
             // For paired Macs: the row's state, and what their Chat mode reads the session by.
             states[session.id] = RemoteSessionStatus(
-                live: state.live, busy: state.busy, needsInput: state.needsInput, asking: turns?.mayBeAsking == true,
+                live: state.live, busy: state.busy, needsInput: state.needsInput, done: state.done,
+                completionID: turns?.completionID, completionStartedAt: turns?.completionStartedAt?.timeIntervalSince1970,
+                asking: turns?.mayBeAsking == true,
                 idle: turns?.idle == true, cli: state.cli,
                 conversation: [turns?.sessionID, session.sessionId].compactMap { $0 }.first { !$0.isEmpty },
                 runID: terminal?.termID)
@@ -1798,52 +1800,109 @@ public final class AppViewModel {
     /// written all it said and none of its hooks speak for the one that comes; a move that fails
     /// brings it back where it was.
     func continueSession(_ id: String, in cli: String) {
-        guard let operations = sessionOperations, let record = sessions.first(where: { $0.id == id }),
-              let leaving = record.agent.driver, let target = AgentDrivers.of(cli), target.cli != leaving.cli,
-              !forkingSessions.contains(id), !changingSessions.contains(id) else { return }
-        let key = "task:\(id)"
-        guard terminals[key]?.agentBusy != true else {
-            showSession(id, saying: String(localized: "\(leaving.shortName) is still working. Wait for it to finish, or stop it, then continue in \(target.shortName)."), briefly: true)
+        if let (peer, session) = Self.remoteSession(id) {
+            guard let source = remotePeers.sessions[peer]?.first(where: { $0.id == session })?.agent.driver,
+                  source.cli != cli else { return }
+            Task {
+                do {
+                    let result = try await remotePeers.perform(peer: peer, RemoteCommand(
+                        op: "handoff", task: session, args: ["from": .string(source.cli), "cli": .string(cli)]))
+                    remotePeers.read(peer)
+                    selectWhenListed(peer: peer, session: session)
+                    if let warning = result["warning"]?.string { error = warning }
+                } catch { self.error = error.localizedDescription }
+            }
             return
         }
-        changingSessions.insert(id); continuingSessions.insert(id)
-        // What the last try said.
-        viewer.contexts[key]?.error = nil
         Task {
-            defer { changingSessions.remove(id); continuingSessions.remove(id) }
             do {
-                // A shell that outlived a relaunch, not opened since: whether its agent is mid-turn is
-                // not known here, so it is shown rather than ended.
-                if terminals[key]?.termID == nil, try await terminalControl.pairedShells()[id] != nil {
-                    showSession(id, saying: String(localized: "\(leaving.shortName) may still be working in this session. Check its terminal, then continue in \(target.shortName)."), briefly: true)
-                    return
-                }
-                await terminals[key]?.stopConnecting()
-                try await terminalControl.stopPaired(keys: [id])
+                _ = try await handoffSession(id, in: cli)
+                showSession(id, saying: nil)
             } catch {
-                // One told to stop connecting never does again.
-                if terminals[key] != nil { terminals[key] = makeTerminal(record) }
-                showSession(id, saying: String(localized: "Could not continue in \(target.shortName): \(error.localizedDescription)"))
-                return
+                showSession(id, saying: error.localizedDescription, briefly: true)
             }
-            terminals[key] = nil
-            var problem: String?
-            do {
-                let moved = try await operations.continueSession(record, in: target.cli)
-                // A reload already in flight read the record before, and would bring the old agent back.
-                inventoryGenerations[.sessions] = UUID()
-                // A model of the agent that left; a prompt still waiting for its launch goes to the one that comes.
-                launchChoices[id] = nil
-                // The agent that left said it.
-                latestSaid["session:\(id)"] = nil
-                if let index = sessions.firstIndex(where: { $0.id == id }) { sessions[index] = moved }
-            } catch {
-                problem = String(localized: "Could not continue in \(target.shortName): \(error.localizedDescription)")
-            }
-            guard let latest = sessions.first(where: { $0.id == id }) else { return }
-            terminals[key] = makeTerminal(latest)
-            showSession(id, saying: problem)
         }
+    }
+
+    /// A peer names the agent it saw. A stale menu cannot switch a session back
+    /// after someone else has moved it. Keep the host's selection unchanged.
+    func handoffSession(_ id: String, in cli: String, fromPeer source: String? = nil) async throws -> String? {
+        guard let operations = sessionOperations, let record = sessions.first(where: { $0.id == id }),
+              let leaving = record.agent.driver, let target = AgentDrivers.of(cli), target.cli != leaving.cli,
+              source == nil || source == leaving.cli else {
+            throw BackendError.operation(String(localized: "Check the task and its current agent before switching."))
+        }
+        guard !forkingSessions.contains(id), !changingSessions.contains(id), startingUnseen[id] == nil else {
+            throw BackendError.operation(String(localized: "The task is being changed on this Mac. Try again."))
+        }
+        let key = "task:\(id)"
+        guard terminals[key]?.agentBusy != true, terminals[key]?.agentTurns.needsInput != true else {
+            throw BackendError.operation(String(localized: "\(leaving.shortName) is still working. Wait for it to finish, or stop it, then continue in \(target.shortName)."))
+        }
+        changingSessions.insert(id); continuingSessions.insert(id)
+        defer { changingSessions.remove(id); continuingSessions.remove(id) }
+        viewer.contexts[key]?.error = nil
+        // A shell that outlived a relaunch might be mid-turn.
+        if terminals[key]?.termID == nil || terminals[key]?.isLive == false, try await terminalControl.pairedShells()[id] != nil {
+            throw BackendError.operation(String(localized: "\(leaving.shortName) may still be working on this task. Check its terminal, then continue in \(target.shortName)."))
+        }
+        // Unopened tasks also have a placeholder in .connecting, with no start attempted.
+        let wasRunning = terminals[key].map { $0.started && $0.isLive } == true
+        if source != nil, wasRunning, let terminal = terminals[key] {
+            let revision = terminal.agentTurns.revision
+            let run = terminal.termID
+            guard terminal.ready, terminal.agentIdle, !terminal.agentTurns.mayBeAsking,
+                  terminal.launchedAgent == leaving.cli, let group = terminal.launchedAgentForeground?.pgid, group > 0,
+                  let transcript = try? await agentTranscript(cli: leaving.cli, worktree: record.worktree, since: nil,
+                                                            conversation: terminal.agentTurns.sessionID ?? record.sessionId),
+                  transcript.asking != true,
+                  let foreground = try? await terminal.foregroundProcess(), !foreground.atShell, foreground.pgid == group,
+                  let screen = await terminal.liveGridText(), RemoteAgentPrompt.canLeave(driver: leaving, screen: screen),
+                  terminals[key] === terminal, terminal.termID == run, terminal.ready, terminal.agentIdle,
+                  terminal.launchedAgent == leaving.cli,
+                  terminal.launchedAgentForeground?.pgid == group, terminal.agentTurns.revision == revision,
+                  !terminal.agentTurns.mayBeAsking else {
+                throw BackendError.operation(String(localized: "The Mac can’t confirm the original agent is idle in the foreground. Check Terminal before switching."))
+            }
+        }
+        do {
+            await terminals[key]?.stopConnecting()
+            try await terminalControl.stopPaired(keys: [id])
+        } catch {
+            if terminals[key] != nil { terminals[key] = makeTerminal(record) }
+            throw BackendError.operation(String(localized: "Could not continue in \(target.shortName): \(error.localizedDescription)"))
+        }
+        terminals[key] = nil
+        var problem: String?
+        do {
+            let moved = try await operations.continueSession(record, in: target.cli)
+            // An in-flight inventory read still names the previous agent.
+            inventoryGenerations[.sessions] = UUID()
+            launchChoices[id] = nil
+            latestSaid["session:\(id)"] = nil
+            if let index = sessions.firstIndex(where: { $0.id == id }) { sessions[index] = moved }
+        } catch {
+            problem = String(localized: "Could not continue in \(target.shortName): \(error.localizedDescription)")
+        }
+        guard let latest = sessions.first(where: { $0.id == id }) else {
+            throw BackendError.operation(String(localized: "That task is no longer on this Mac."))
+        }
+        if source != nil, !wasRunning, let problem {
+            throw BackendError.operation(problem)
+        }
+        let terminal = makeTerminal(latest)
+        terminals[key] = terminal
+        if source != nil {
+            do { try await startForPeer(terminal, id: id, expecting: latest.agent.driver?.cli) }
+            catch {
+                if let problem { throw BackendError.operation(problem) }
+                // The record already moved. Report a launch warning so the client
+                // refreshes its session and can retry Start without another move.
+                return String(localized: "Switched to \(target.shortName), but it could not start. \(error.localizedDescription)")
+            }
+        }
+        if let problem { throw BackendError.operation(problem) }
+        return nil
     }
 
     /// Shows the session, with `problem` over it: its screen draws its own context's error, never `error`.
@@ -2015,13 +2074,36 @@ public final class AppViewModel {
 
     private func performRemoteCommand(op: String, task: String?, project: String?, args: JSONValue) async throws -> JSONValue? {
         switch op {
+        case "handoff":
+            guard let task, let cli = args["cli"]?.string, let source = args["from"]?.string else { break }
+            let warning = try await handoffSession(task, in: cli, fromPeer: source)
+            var reply: [String: JSONValue] = ["task": .string(task)]
+            if let warning { reply["warning"] = .string(warning) }
+            return .object(reply)
+        case "agent-prompt":
+            guard let task, let run = args["runId"]?.string else { break }
+            return try await remoteAgentPrompt(task: task, run: run, pasted: args["pasted"]?.string)
+        case "browser-frame":
+            guard let task, let session = sessions.first(where: { $0.id == task }), let client = args["viewer"]?.string else {
+                throw BackendError.operation(String(localized: "Task unavailable."))
+            }
+            let request = try args.decode(RemoteBrowserRequest.self)
+            let id = "task:\(task)"
+            let context = viewer.contexts[id] ?? viewer.restore(id: id, url: session.url, title: session.title)
+            let frame = try await BrowserViewport.frame(in: context, viewer: client, request: request) { tab in
+                // A background task has no active workspace coordinator to prepare its tools.
+                guard case .tool(let tool) = tab else { return }
+                if tool.tool == .changes { self.prepareChanges(for: session, context: context) }
+                if tool.tool == .simulator { self.simulatorModel(for: session, context: context) }
+            }
+            return try JSONValue.from(frame)
         case "start":
             guard let task else { break }
             try await startUnseen(task)
             return nil
         case "removal", "remove":
             guard let task, let record = sessions.first(where: { $0.id == task }), let model = removalModel(for: record) else {
-                throw BackendError.operation(String(localized: "That session is not on this Mac any more."))
+                throw BackendError.operation(String(localized: "That task is no longer on this Mac."))
             }
             await model.load()
             guard let plan = model.plan else { throw BackendError.operation(model.error ?? String(localized: "The removal could not be prepared.")) }
@@ -2035,18 +2117,18 @@ public final class AppViewModel {
                 throw BackendError.operation(String(localized: "Tasks using this worktree changed. Close this dialog and review removal again."))
             }
             await model.remove()
-            guard model.completed else { throw BackendError.operation(model.error ?? String(localized: "The session could not be removed.")) }
+            guard model.completed else { throw BackendError.operation(model.error ?? String(localized: "The task could not be removed.")) }
             return nil
         case "fork":
             guard let task, let operations = sessionOperations, let record = sessions.first(where: { $0.id == task }),
                   record.agent.driver != nil else {
-                throw BackendError.operation(String(localized: "That session cannot be forked on this Mac."))
+                throw BackendError.operation(String(localized: "That task cannot be forked on this Mac."))
             }
             guard !changingSessions.contains(task) else {
-                throw BackendError.operation(String(localized: "The session is being changed on this Mac. Try again."))
+                throw BackendError.operation(String(localized: "The task is being changed on this Mac. Try again."))
             }
             guard forkingSessions.insert(task).inserted else {
-                throw BackendError.operation(String(localized: "The session is already being forked."))
+                throw BackendError.operation(String(localized: "The task is already being forked."))
             }
             let forked: ForkedSession
             do {
@@ -2111,22 +2193,33 @@ public final class AppViewModel {
     private func startingUnseenNow(_ id: String, fresh: Bool) async throws {
         let key = "task:\(id)"
         guard sessions.contains(where: { $0.id == id }) else {
-            throw BackendError.operation(String(localized: "That session is not on this Mac any more."))
+            throw BackendError.operation(String(localized: "That task is no longer on this Mac."))
         }
-        if terminals[key]?.isLive == true { return }
+        if let terminal = terminals[key], terminal.isLive, terminal.started {
+            try await terminal.waitUntilReady()
+            guard terminals[key] === terminal, terminal.termID != nil else {
+                throw BackendError.operation(String(localized: "The terminal changed before the task started."))
+            }
+            return
+        }
         guard changingSessions.insert(id).inserted else {
-            throw BackendError.operation(String(localized: "The session is being changed on this Mac. Try again."))
+            throw BackendError.operation(String(localized: "The task is being changed on this Mac. Try again."))
         }
         let terminal: TerminalSession
         do {
             defer { changingSessions.remove(id) }
             await terminals[key]?.stopConnecting()
             guard let record = sessions.first(where: { $0.id == id }) else {
-                throw BackendError.operation(String(localized: "That session is not on this Mac any more."))
+                throw BackendError.operation(String(localized: "That task is no longer on this Mac."))
             }
             terminal = makeTerminal(record, fresh: fresh)
             terminals[key] = terminal
         }
+        try await startForPeer(terminal, id: id)
+    }
+
+    private func startForPeer(_ terminal: TerminalSession, id: String, expecting agent: String? = nil) async throws {
+        let key = "task:\(id)"
         // On screen here, it starts as a session shown here does; otherwise in a window never shown.
         if selection != .session(id) {
             unseenTerminals.mount(terminal, key: key, size: Self.unseenTerminalSize)
@@ -2134,13 +2227,34 @@ public final class AppViewModel {
         }
         do {
             for _ in 0..<200 {
-                if terminal.isLive { return }
                 if let error = terminal.error { throw BackendError.operation(error) }
+                guard terminals[key] === terminal, terminal.isLive else {
+                    throw BackendError.operation(String(localized: "The terminal closed before the task started."))
+                }
+                if terminal.ready, terminal.termID != nil {
+                    guard let agent else { return }
+                    // The shell attaches before its startup command has taken
+                    // the foreground. Wait for noteAgent to verify that launch.
+                    if !terminal.checkingLaunch {
+                        guard terminal.launchedAgent == agent, let group = terminal.launchedAgentForeground?.pgid,
+                              group > 0 else {
+                            throw BackendError.operation(String(localized: "The replacement agent didn’t take the foreground. Check Terminal."))
+                        }
+                        let current = try await terminal.foregroundProcess()
+                        guard terminals[key] === terminal, terminal.ready, !current.atShell,
+                              current.pgid == group else {
+                            throw BackendError.operation(String(localized: "The replacement agent left the foreground. Check Terminal."))
+                        }
+                        return
+                    }
+                }
                 try await Task.sleep(for: .milliseconds(100))
             }
-            throw BackendError.operation(String(localized: "The session did not start in time."))
+            throw BackendError.operation(String(localized: "The task did not start in time."))
         } catch {
-            // Not left mounted where nothing shows it: opened here, it shows what went wrong.
+            if agent != nil, terminals[key] === terminal {
+                await terminal.retireFailedLaunch()
+            }
             unseenTerminals.release(key)
             throw error
         }

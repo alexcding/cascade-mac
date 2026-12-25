@@ -6,18 +6,19 @@ struct AppContainer {
     let store: any MacStoring
     let discovery: any Discovering
     let makeTerminal: () -> any TerminalServing
+    var defaults: UserDefaults?
 
     static func live() -> Self {
         Self(remote: RemoteService(), store: KeychainMacStore(),
-             discovery: BonjourDiscovery(), makeTerminal: { TerminalService() })
+             discovery: BonjourDiscovery(), makeTerminal: { TerminalService() }, defaults: .standard)
     }
 
     func connections() -> ConnectionsViewModel {
-        ConnectionsViewModel(remote: remote, store: store, discovery: discovery)
+        ConnectionsViewModel(remote: remote, store: store, discovery: discovery, defaults: defaults)
     }
 
     func sessions(_ mac: PairedMac) -> SessionsViewModel {
-        SessionsViewModel(mac: mac, remote: remote)
+        SessionsViewModel(mac: mac, remote: remote, defaults: defaults)
     }
 
     func conversation(_ mac: PairedMac, session: Session) -> ConversationViewModel {

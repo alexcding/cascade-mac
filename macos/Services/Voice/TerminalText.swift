@@ -103,6 +103,16 @@ enum TerminalText {
         return Menu(choices: found.map(\.item), words: over + found.map(\.item.label))
     }
 
+    /// A numbered message can look like a menu after the PTY echoes it.
+    /// Only discount choices accounted for by the text we just pasted.
+    static func hasMenu(in rows: [String], excludingPaste pasted: String?) -> Bool {
+        guard let menu = menu(in: rows) else { return false }
+        guard let pasted else { return true }
+        func words(_ text: String) -> String { text.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+        let written = words(pasted)
+        return !menu.choices.allSatisfy { written.contains(words($0.label)) }
+    }
+
     // MARK: Finding words
 
     /// Where `words` are, the nearest to a place: what the model read in a picture, found in the text.

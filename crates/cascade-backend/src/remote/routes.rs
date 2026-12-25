@@ -126,6 +126,13 @@ pub async fn peer_session_transcript(State(state): State<AppState>, headers: Hea
     forward(&state, &id, Method::GET, &path, None).await
 }
 
+pub async fn peer_session_browser(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>, Json(body): Json<Value>) -> Response {
+    if let Err(error) = local_only(&headers) {
+        return error.into_response();
+    }
+    forward(&state, &id, Method::POST, "/api/session-browser", Some(&body)).await
+}
+
 /// A command for a paired Mac's session or project (`commands`), answered at once; what its app
 /// did is told later as `session-command-done`.
 pub async fn peer_session_command(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>, Json(body): Json<Value>) -> Response {
@@ -252,9 +259,8 @@ pub async fn open_peer_terminal(State(state): State<AppState>, headers: HeaderMa
     tokio::spawn(async move {
         let accepted = tokio::time::timeout(TERMINAL_ACCEPT, listener.accept()).await;
         let _ = std::fs::remove_file(&socket);
-        let Ok(Ok((mut app, _))) = accepted else { return };
-        let mut peer = peer;
-        let _ = tokio::io::copy_bidirectional(&mut app, &mut peer).await;
+        let Ok(Ok((app, _))) = accepted else { return };
+        let _ = super::terminal::bridge(app, peer).await;
     });
     Json(json!({ "socket": path })).into_response()
 }

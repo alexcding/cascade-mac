@@ -1,6 +1,21 @@
 import SwiftUI
 import WebKit
 
+enum ChatTextSize {
+    static let range = 14...24
+    // Synara caps the transcript font here. Scale only the flex container
+    // above that size. WKWebView.pageZoom can crop the layout on iOS.
+    static let pageMaximum: CGFloat = 18
+    static let zoomScript = "document.getElementById('chat').style.zoom = zoom;"
+
+    static func zoom(for size: CGFloat) -> CGFloat { max(1, size / pageMaximum) }
+
+    static func pinched(_ start: Int, scale: CGFloat) -> Int {
+        let value = CGFloat(start) * scale
+        return Int(min(CGFloat(range.upperBound), max(CGFloat(range.lowerBound), value)).rounded())
+    }
+}
+
 /// A read-only host for the same Synara build as the desktop transcript overlay.
 /// Only native code contacts the Mac. Messages from the page cannot send terminal input.
 struct ChatTranscriptView: UIViewRepresentable {
@@ -21,12 +36,14 @@ struct ChatTranscriptView: UIViewRepresentable {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.openURL) private var openURL
     @Binding var failure: String?
+    @Binding var renderedRevision: String?
 
-    init(session: Session, snapshot: String, revision: String, failure: Binding<String?>) {
+    init(session: Session, snapshot: String, revision: String, failure: Binding<String?>, renderedRevision: Binding<String?>) {
         self.session = session
         self.snapshot = snapshot
         self.revision = revision
         self._failure = failure
+        self._renderedRevision = renderedRevision
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -41,6 +58,10 @@ struct ChatTranscriptView: UIViewRepresentable {
         web.scrollView.keyboardDismissMode = .interactive
         web.scrollView.contentInsetAdjustmentBehavior = .never
         web.scrollView.isScrollEnabled = false // Synara owns its virtualized scroll container.
+        // Magnify text within the pane. Native page magnification would pan
+        // the whole document and leave the edges outside the fixed viewport.
+        web.scrollView.pinchGestureRecognizer?.isEnabled = false
+        web.addGestureRecognizer(UIPinchGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.pinch(_:))))
         web.isOpaque = false
         web.backgroundColor = .clear
         web.load(URLRequest(url: ChatAssets.index))
@@ -64,33 +85,53 @@ struct ChatTranscriptView: UIViewRepresentable {
         private var lastRevision: String?
         private var lastScheme: ColorScheme?
         private var lastSize: CGFloat?
-        private static let unavailable = "Open Terminal to interact with this session."
+        private var pinchStart = 0
+        private static let unavailable = "Open Terminal to interact with this task."
 
         init(_ view: ChatTranscriptView) { self.view = view }
+
+        @objc func pinch(_ gesture: UIPinchGestureRecognizer) {
+            switch gesture.state {
+            case .began: pinchStart = view.fontSize
+            case .changed, .ended:
+                let next = ChatTextSize.pinched(pinchStart, scale: gesture.scale)
+                if view.fontSize != next { view.fontSize = next }
+            case .cancelled: view.fontSize = pinchStart
+            default: break
+            }
+        }
 
         func render(_ web: WKWebView) {
             guard ready, lastRevision != view.revision || lastScheme != view.scheme || lastSize != view.typeSize else { return }
             lastSize = view.typeSize
-            web.pageZoom = max(1, view.typeSize / 20)
+            let zoom = ChatTextSize.zoom(for: view.typeSize)
             let dark = view.scheme == .dark
             let context: [String: Any] = [
                 "threadId": view.threadID, "projectId": view.session.projectId,
                 "cwd": view.session.worktree, "projectName": view.session.label,
                 "readOnly": true, "appearance": dark ? "dark" : "light",
-                "locale": Locale.current.identifier(.bcp47), "chatFontSizePx": min(20, Int(view.typeSize.rounded())),
+                "locale": Locale.current.identifier(.bcp47), "chatFontSizePx": Int(min(ChatTextSize.pageMaximum, view.typeSize).rounded()),
                 "surface": dark ? "#000000" : "#ffffff"
             ]
-            let updated = lastRevision != view.revision
+            let revision = view.revision
+            let updated = lastRevision != revision
             lastScheme = view.scheme
             lastRevision = view.revision
             web.callAsyncJavaScript("""
+                \(ChatTextSize.zoomScript)
                 window.nativeChat.push('context', context);
                 window.nativeChat.push('providers', []);
-                if (raw) window.nativeChat.push('thread', {kind:'snapshot', snapshot:JSON.parse(raw)});
-                """, arguments: ["context": context, "raw": updated ? view.snapshot : ""],
+                if (raw) window.nativeChat.push('thread', {kind:'snapshot', snapshot:JSON.parse(raw), revision});
+                """, arguments: ["zoom": zoom, "context": context, "raw": updated ? view.snapshot : "", "revision": revision],
                 in: nil, in: .page) { [weak self] result in
-                    if case .failure = result { self?.view.failure = "Couldn’t render this conversation." }
+                    guard let self, lastRevision == revision else { return }
+                    if case .failure = result { renderFailed() }
                 }
+        }
+
+        private func renderFailed() {
+            view.renderedRevision = nil
+            view.failure = "Couldn’t render this conversation."
         }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -104,12 +145,18 @@ struct ChatTranscriptView: UIViewRepresentable {
                     ready = true
                     lastRevision = nil
                     render(web)
+                case "rendered":
+                    guard view.failure == nil, payload?["threadId"] as? String == view.threadID,
+                          let revision = payload?["revision"] as? String,
+                          revision == lastRevision, revision == view.revision else { return }
+                    view.renderedRevision = revision
                 case "copy":
                     if let text = payload?["text"] as? String { UIPasteboard.general.string = text }
                 case "openLink":
                     if let href = payload?["url"] as? String, let url = URL(string: href),
                        ["https", "http"].contains(url.scheme?.lowercased() ?? "") { view.openURL(url) }
                 case "error":
+                    renderFailed()
                     #if DEBUG
                     print("Chat page:", (payload?["message"] as? String ?? "").prefix(140))
                     #endif
@@ -134,6 +181,7 @@ struct ChatTranscriptView: UIViewRepresentable {
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
             ready = false
+            view.renderedRevision = nil
             webView.load(URLRequest(url: ChatAssets.index))
         }
 

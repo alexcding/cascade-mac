@@ -1,9 +1,12 @@
+import AppKit
 import Foundation
 import Observation
 import Testing
 
 @MainActor @Observable private final class WorkspaceFixture: WorkspaceServing {
     var state = SessionWorkspaceState()
+    var tabShell: TerminalSession?
+    func workspaceShell(_ tab: WorkspaceToolTab, in context: WorkspaceContext) -> TerminalSession? { tabShell }
     var actions: [SessionWorkspaceViewModel.Action] = []
     var contextIDs: [String] = []
     func workspaceState(in context: WorkspaceContext) -> SessionWorkspaceState { state }
@@ -361,4 +364,83 @@ import Testing
     #expect(!model.paneMaximized)
     model.setContextPresented(true)
     #expect(model.showsInspector && !model.paneMaximized)
+}
+
+@MainActor @Test func aNativeTabStreamsAtTheReceiversSizeWithoutAcceptingClicks() async throws {
+    let context = WorkspaceContext(id: "task:panel", sourceURL: "", title: "Panel")
+    let service = WorkspaceFixture()
+    context.configureWorkspace(factory: NativeWorkspaceFeatureFactory(), service: service)
+    context.openTool(.files)
+    let files = try #require(context.activeID)
+    context.openTool(.files, another: true)
+    let other = try #require(context.activeID)
+    defer { context.remotePanel?.end() }
+    var request = RemoteBrowserRequest(task: "panel", tab: files, width: 360, height: 720)
+    let frame = try await BrowserViewport.frame(in: context, viewer: "phone", request: request)
+    #expect(context.activeID == files)
+    #expect(frame.tabs.map(\.id).contains(other))
+    #expect(!frame.acceptsInput)
+    #expect(context.remotePanel?.surface.bounds.size == CGSize(width: 360, height: 720))
+    #expect(try frame.sample().numSamples == 1)
+    let surface = try #require(context.remotePanel?.surface)
+    let image = try await PanelSnapshot.capture(surface, scale: 1)
+    let bitmap = NSBitmapImageRep(cgImage: image)
+    let background = bitmap.colorAt(x: 0, y: 0)
+    let visible = stride(from: 0, to: image.height, by: 4).contains { y in
+        stride(from: 0, to: image.width, by: 4).contains { x in bitmap.colorAt(x: x, y: y) != background }
+    }
+    #expect(visible, "The captured Files pane contains more than its window background.")
+    context.select(try #require(context.tab(other)))
+    request.cursor = frame.cursor
+    let pinned = try await BrowserViewport.frame(in: context, viewer: "phone", request: request)
+    #expect(pinned.tab == files && context.activeID == other)
+    request.cursor = pinned.cursor
+    request.input = .init(x: 0.25, y: 0.25)
+    await #expect(throws: BackendError.self) {
+        _ = try await BrowserViewport.frame(in: context, viewer: "phone", request: request)
+    }
+    request = .init(task: "panel", tab: other, width: 720, height: 360)
+    let next = try await BrowserViewport.frame(in: context, viewer: "phone", request: request)
+    #expect(next.tab == other && next.cursor != frame.cursor)
+    #expect(context.remotePanel?.surface.bounds.size == CGSize(width: 720, height: 360))
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func aCapturedTerminalKeepsDrawingOffscreen() async throws {
+    _ = NSApplication.shared
+    let fixture = try DaemonFixture()
+    defer { fixture.remove() }
+    let control = PtydClient(onEvent: { _ in })
+    let daemon = try await PtydHost(configuration: fixture.config).connect(client: control).pid
+    defer { control.close(); _ = kill(daemon, SIGTERM) }
+    let context = WorkspaceContext(id: "task:term", sourceURL: "", title: "Terminal")
+    let service = WorkspaceFixture()
+    let shell = TerminalSession(pairKey: "panel", cwd: fixture.directory.path, paired: true,
+                                configuration: fixture.config, shellPath: fixture.shell)
+    service.tabShell = shell
+    context.configureWorkspace(factory: NativeWorkspaceFeatureFactory(), service: service)
+    context.openTool(.terminal)
+    defer { context.remotePanel?.end(); shell.disconnect() }
+    let request = RemoteBrowserRequest(task: "term", tab: context.activeID, width: 600, height: 400, lowData: false)
+    _ = try await BrowserViewport.frame(in: context, viewer: "phone", request: request)
+    let viewport = try #require(context.remotePanel)
+    #expect(viewport.surface.window?.occlusionState.contains(.visible) == false)
+    await shell.start()
+    try await shell.waitUntilReady()
+    shell.applyPresentation(focus: false)
+    #expect(shell.surface.isSurfaceVisible)
+    let initial = try await PanelSnapshot.capture(viewport.surface, scale: 1)
+    let before = try #require(shell.surface.surface?.submittedFrameCount)
+    try await shell.writeAgentInput("echo UPDATED_$((40+2))\r")
+    for _ in 0..<100 {
+        if let text = await shell.liveGridText(), text.contains("UPDATED_42"),
+           (shell.surface.surface?.submittedFrameCount ?? 0) > before { break }
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(await shell.liveGridText()?.contains("UPDATED_42") == true)
+    #expect(try #require(shell.surface.surface?.submittedFrameCount) > before)
+    let updated = try await PanelSnapshot.capture(viewport.surface, scale: 1)
+    #expect(!CFEqual(initial.dataProvider?.data, updated.dataProvider?.data))
+    viewport.end()
+    #expect(shell.captureViewport == nil)
+    #expect(!shell.surface.isSurfaceVisible)
 }
