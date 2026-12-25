@@ -13,7 +13,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 
-import { context, fixture, loadPage, providers, typeInComposer, unload, waitFor } from "./harness.mjs";
+import { composer, context, fixture, loadPage, providers, typeInComposer, unload, waitFor } from "./harness.mjs";
 import { failWrites } from "./indexeddb.mjs";
 
 const DRAFTS_KEY = "synara:composer-drafts:v1";
@@ -40,7 +40,8 @@ function push(thread) {
   page.push("thread", { kind: "snapshot", snapshot: { snapshotSequence: sequence, thread } });
 }
 const later = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
-const composer = () => document.querySelector("[data-chat-composer-form] [contenteditable]");
+const written = () => composer()?.text.value ?? "";
+const inTurnBox = () => /Ask for follow-up changes/.test(composer()?.placeholder ?? "");
 const slot = () => document.querySelector("[data-chat-composer-slot]");
 const capsule = () => document.querySelector('[data-testid="composer-pending-question-capsule"]');
 const turnStarts = () =>
@@ -133,10 +134,10 @@ test("a message that could not be sent goes back into the composer with its imag
   const before = turnStarts().length;
   submit();
   await waitFor(() => /The disk is full\./.test(document.body.textContent ?? ""), "the error");
-  await waitFor(() => composer().textContent.includes("Look at this."), "the text back");
+  await waitFor(() => written().includes("Look at this."), "the text back");
   await waitFor(() => draft().attachments?.map((a) => a.name).join() === "shot.png", "the image back");
   assert.equal(turnStarts().length, before, "nothing was sent");
-  assert.equal(slot().querySelectorAll("img").length, 1, "the image is drawn once");
+  assert.equal(composer().attachments.filter((each) => each.kind === "image").length, 1, "the image is shown once");
 
   page.answerWith("attachments.save", ({ type, name, mimeType }) => ({ type, id: `saved-${name}`, name, mimeType, sizeBytes: 8 }));
   submit();
@@ -161,7 +162,7 @@ test("a follow-up to a turn that has not begun is queued, then sent once, shown 
   await later(50);
   submit();
   await waitFor(() => draft().queuedTurns?.some((turn) => turn.prompt === "And then the tests."), "the queued follow-up");
-  await waitFor(() => !composer().textContent.includes("And then the tests."), "the composer to let it go");
+  await waitFor(() => !written().includes("And then the tests."), "the composer to let it go");
   assert.match(slot().textContent, /And then the tests\./, "it shows over the composer");
   assert.equal(turnStarts().length, before + 1, "held, not sent");
   assert.doesNotMatch(document.body.textContent ?? "", /still being sent/i);
@@ -199,7 +200,7 @@ test("a chat left before its turn begins still sends its queue once it is back",
   page.push("context", context);
   const inTurn = running(withSent(here, first), "turn-away");
   push(inTurn);
-  await waitFor(() => /Ask for follow-up changes/.test(slot()?.textContent ?? ""), "the running composer");
+  await waitFor(inTurnBox, "the running composer");
   await typeInComposer("Then this.");
   await later(50);
   submit();
@@ -225,14 +226,14 @@ test("a message the engine took is not put back when its answer is lost", async 
   page.hold("orchestration.dispatchCommand", false);
   for (const message of page.held.splice(0)) page.reply(message.id, { ok: false, error: { message: "No answer came." } });
   await later(200);
-  assert.doesNotMatch(composer().textContent, /Take this\./, "it is in the transcript already");
+  assert.doesNotMatch(written(), /Take this\./, "it is in the transcript already");
   push(over(running(shown, "turn-taken")));
   await later(100);
 });
 
 test("a follow-up whose image cannot be saved stays in the composer", async () => {
   push(running(shown, "turn-d"));
-  await waitFor(() => /Ask for follow-up changes/.test(slot().textContent), "the running composer");
+  await waitFor(inTurnBox, "the running composer");
   page.push("files", { paths: [], images: [image("late.png")] });
   await waitFor(() => draft().attachments?.length === 1, "the attached image");
   await typeInComposer("With this one.");
@@ -244,14 +245,14 @@ test("a follow-up whose image cannot be saved stays in the composer", async () =
   } finally {
     failWrites.on = false;
   }
-  assert.match(composer().textContent, /With this one\./);
+  assert.match(written(), /With this one\./);
   assert.deepEqual(draft().queuedTurns ?? [], []);
   submit();
   const [queued] = await waitFor(() => (draft().queuedTurns?.length ? draft().queuedTurns : null), "it queued once saving works");
   assert.equal(queued.images.length, 1);
   assert.ok(queued.images[0].blobKey, "the queue names the saved image");
   assert.equal(JSON.stringify(queued).includes("base64"), false, "and does not hold its bytes");
-  assert.equal(composer().textContent.includes("With this one."), false);
+  assert.equal(written().includes("With this one."), false);
 });
 
 test("WebKit's ResizeObserver notice is not reported as an error; a real one is", async () => {

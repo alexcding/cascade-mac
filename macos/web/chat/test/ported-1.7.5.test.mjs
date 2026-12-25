@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 
-import { context, fixture, loadPage, providers, typeInComposer, unload, waitFor } from "./harness.mjs";
+import { composer, context, fixture, loadPage, providers, tellComposer, typeInComposer, unload, waitFor } from "./harness.mjs";
 
 let page;
 before(async () => {
@@ -15,7 +15,7 @@ before(async () => {
   page.push("context", context);
   page.push("providers", providers);
   push(fixture.done.thread);
-  await waitFor(() => document.querySelector("[data-chat-composer-form] [contenteditable]"), "the composer");
+  await waitFor(composer, "the composer");
 });
 after(async () => {
   await new Promise((resolve) => setTimeout(resolve, 200));
@@ -29,7 +29,7 @@ function push(thread) {
 }
 const dispatched = (type) =>
   page.requests.filter((message) => message.method === "orchestration.dispatchCommand" && message.params?.command?.type === type);
-const resumeButton = () => document.querySelector('button[aria-label="Resume task"]');
+const resumes = () => composer().action?.kind === "resume" && composer().action.enabled;
 const RESUME_PROMPT =
   "Continue the interrupted task from the existing conversation and working state. First verify which operations have already completed; avoid repeating them and resume the remaining work.";
 
@@ -58,18 +58,15 @@ function resumedAndInterrupted(command, n) {
 }
 
 test("a completed turn offers no Resume", async () => {
-  await waitFor(() => document.querySelector('button[aria-label="Send message"]'), "the send button");
-  assert.equal(resumeButton(), null);
+  await waitFor(() => composer().action?.kind === "send", "the send button");
 });
 
 test("an interrupted turn offers Resume in an empty composer and sends Synara's continue prompt", async () => {
   push(interrupted());
-  const button = await waitFor(() => {
-    const found = resumeButton();
-    return found && !found.disabled ? found : null;
-  }, "the Resume button");
+  await waitFor(resumes, "the Resume button");
+  assert.equal(composer().action.label, "Resume task");
   const before = dispatched("thread.turn.start").length;
-  button.click();
+  tellComposer({ type: "resume" });
   const request = await waitFor(() => dispatched("thread.turn.start")[before], "the resumed turn");
   const { command } = request.params;
   assert.equal(command.threadId, context.threadId);
@@ -79,18 +76,15 @@ test("an interrupted turn offers Resume in an empty composer and sends Synara's 
 
 test("Enter in the empty composer resumes, and a draft turns Resume back into Send", async () => {
   // The resumed turn of the test above was stopped again.
-  await waitFor(() => resumeButton(), "the Resume button");
+  await waitFor(resumes, "the Resume button");
   const before = dispatched("thread.turn.start").length;
-  const editor = document.querySelector("[data-chat-composer-form] [contenteditable]");
-  editor.focus();
-  editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  tellComposer({ type: "key", key: "Enter" });
   const request = await waitFor(() => dispatched("thread.turn.start")[before], "the turn Enter resumed");
   assert.equal(request.params.command.message.text, RESUME_PROMPT);
   push(resumedAndInterrupted(request.params.command, 2));
-  await waitFor(() => resumeButton(), "the Resume button again");
+  await waitFor(resumes, "the Resume button again");
   await typeInComposer("a follow-up");
-  await waitFor(() => (resumeButton() === null ? true : null), "Send in place of Resume");
-  assert.ok(document.querySelector('button[aria-label="Send message"]'), "the send button");
+  await waitFor(() => composer().action?.kind === "send", "Send in place of Resume");
 });
 
 test("a running background task's row offers no Stop: the engine carries out no thread.task.stop", async () => {

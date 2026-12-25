@@ -224,19 +224,18 @@ struct ProjectPageView: View {
     }
 }
 
-/// Start: the question in the middle of the page, and at its foot what the session starts in — the
-/// project and the branch — over the field, whose own row picks the agent, its model and effort.
+/// Start: the question in the middle of the page, and at its foot the field, over the row of what the
+/// session starts in — the project and the branch — and with: the agent, its model and effort.
 struct ProjectComposerView: View {
     let project: Project
-    @Bindable var model: ProjectComposerModel
+    let model: ProjectComposerModel
     /// The projects Start can switch to, with what to do on a pick; empty on a project's own page.
     var projects: [Project] = []
     var onChooseProject: ((String) -> Void)?
     /// New Project, offered under the projects when Start can switch between them.
     var onNewProject: (() -> Void)?
-    /// New Task's Project | Chat switch, leading the tray; nil on a project's own page.
+    /// New Task's Project | Chat switch, under the question; nil on a project's own page.
     var modeControl: AnyView?
-    @FocusState private var focused: Bool
     @State private var choosingBranch = false
     @State private var choosingProjectFromTitle = false
 
@@ -266,7 +265,7 @@ struct ProjectComposerView: View {
                 Text(parts[1])
             }
             .lineLimit(1).minimumScaleFactor(0.6)
-            .onChange(of: choosingProjectFromTitle) { _, open in if !open { focused = true } }
+            .onChange(of: choosingProjectFromTitle) { _, open in if !open { model.requestFocus() } }
         } else {
             Text("What should we build in \(Text(project.name).underline(pattern: .dot))?")
         }
@@ -276,22 +275,18 @@ struct ProjectComposerView: View {
         VStack(spacing: 0) {
             Spacer(minLength: 24)
             title.font(.system(size: 32)).tracking(-0.6).multilineTextAlignment(.center)
+            if let modeControl { modeControl }
             Spacer(minLength: 24)
-            VStack(alignment: .leading, spacing: 6) {
-                // Where the session starts sits on a tray along the card's top, as the card's own header.
-                ComposerTray {
-                    if let modeControl { modeControl }
-                    projectChip
-                    if !model.branches.isEmpty { baseMenu }
-                    Spacer(minLength: 0)
-                    if model.busy { ProgressView().controlSize(.small).padding(.trailing, 8) }
-                    if !model.branches.isEmpty { newBranchToggle }
-                } card: {
-                    card
-                }
+            VStack(alignment: .leading, spacing: ComposerMetrics.messageGap) {
+                sheet
                 ComposerMessageLine {
                     if let error = model.error ?? model.referenceError {
                         Text(error).foregroundStyle(Theme.danger).textSelection(.enabled)
+                    } else if let hint = model.hint {
+                        Label(hint.text, systemImage: hint.isError ? "exclamationmark.triangle" : "arrow.turn.down.right")
+                            .truncationMode(.middle)
+                            .foregroundStyle(hint.isError ? Theme.danger : Color.secondary)
+                            .accessibilityIdentifier("project-composer-hint")
                     } else if project.workspace.isEmpty {
                         Text("Choose the project folder in Settings to start sessions.").foregroundStyle(.secondary)
                     }
@@ -301,36 +296,26 @@ struct ProjectComposerView: View {
         }
         .padding(.horizontal, 24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onAppear { focused = true; model.setShown(true) }
+        .onAppear { model.requestFocus(); model.setShown(true) }
         .onDisappear { model.setShown(false) }
-        .onChange(of: model.focusRequest) { _, _ in focused = true }
     }
 
-    private var card: some View {
-        ComposerCard {
-            ComposerTextField(placeholder: model.placeholderText, text: $model.text, focused: $focused,
-                              disabled: model.creating, identifier: "project-composer") { Task { await model.submit() } }
+    private var sheet: some View {
+        @Bindable var model = model
+        // Creates the session and sends the field as its first message.
+        return StartSheet(model: model, placeholder: model.placeholderText, name: "project-composer", field: "project-composer",
+                          enabled: model.canStart, busy: model.busy, label: String(localized: "Create Session")) {
             if model.showsPullRequestBranch {
                 TextField(String(localized: "Branch for that pull request"), text: $model.pullRequestBranch)
                     .textFieldStyle(.roundedBorder).font(.system(size: 13))
                     .onSubmit { Task { await model.submit() } }
                     .accessibilityIdentifier("project-composer-pr-branch")
             }
-            HStack(spacing: 12) {
-                // The hint shares the agent's row, so the card never grows or shrinks as it comes and goes.
-                if let hint = model.hint {
-                    Label(hint.text, systemImage: hint.isError ? "exclamationmark.triangle" : "arrow.turn.down.right")
-                        .font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
-                        .foregroundStyle(hint.isError ? Theme.danger : Color.secondary)
-                        .accessibilityIdentifier("project-composer-hint")
-                }
-                Spacer(minLength: 0)
-                ComposerAgentMenu(model: model)
-                // Creates the session and sends the field as its first message.
-                ComposerStartButton(enabled: model.canStart, label: String(localized: "Create Session"),
-                                    identifier: "project-composer-create") { Task { await model.submit() } }
-            }
-            .frame(minHeight: 32)
+        } chips: {
+            projectChip
+            if !model.branches.isEmpty { baseMenu }
+        } agent: {
+            ComposerAgentMenu(model: model)
         }
     }
 
@@ -339,26 +324,11 @@ struct ProjectComposerView: View {
         if switchesProject, let onChooseProject {
             ProjectChip(title: project.name, projects: projects, current: project.id, choose: onChooseProject,
                         newProject: onNewProject, help: String(localized: "The project the session starts in"),
-                        identifier: "project-composer-project") { focused = true }
+                        identifier: "project-composer-project") { model.requestFocus() }
         } else {
             ComposerChip(symbol: "folder", title: project.name, interactive: false)
                 .accessibilityIdentifier("project-composer-project")
         }
-    }
-
-    /// Whether the session forks a new branch from the chip's, or works on the chip's branch itself.
-    /// Either way it gets a worktree of its own. A link names its own branch, so it has no say then.
-    private var newBranchToggle: some View {
-        Toggle(String(localized: "New branch"), isOn: Binding(get: { !model.usesExistingBranch },
-                                                              set: { model.branchMode = $0 ? .newBranch : .existing }))
-            .toggleStyle(.checkbox).font(.system(size: 14)).tint(.primary)
-            .foregroundStyle(Color.primary.opacity(0.85))
-            .disabled(model.linkTyped)
-            .padding(.trailing, 8)
-            .help(model.linkTyped ? String(localized: "A link names its own branch. A new one forks from the branch you pick.")
-                  : model.usesExistingBranch ? String(localized: "The session works on the branch you pick, in a worktree of its own.")
-                  : String(localized: "The session gets a new branch, forked from the one you pick."))
-            .accessibilityIdentifier("project-composer-branch-mode")
     }
 
     /// The chosen branch: the one a new branch forks from, or, with New branch off, the one the session works on.
@@ -367,12 +337,12 @@ struct ProjectComposerView: View {
             ComposerChip(symbol: "arrow.triangle.branch",
                          title: model.usesExistingBranch
                             ? (model.workBranch.isEmpty ? String(localized: "Choose branch") : model.workBranch)
-                            : model.base,
+                            : String(localized: "New from \(model.base)"),
                          chevron: true, active: choosingBranch)
         }
         .buttonStyle(.plain).layoutPriority(1)
         // Back to the field when the popover closes, so Return starts the session.
-        .onChange(of: choosingBranch) { _, open in if !open { focused = true } }
+        .onChange(of: choosingBranch) { _, open in if !open { model.requestFocus() } }
         .popover(isPresented: $choosingBranch, arrowEdge: .top) {
             BranchChooser(model: model) { choosingBranch = false }
         }
@@ -560,6 +530,7 @@ private struct BranchChooser: View {
     var body: some View {
         let matches = matches
         VStack(alignment: .leading, spacing: 10) {
+            newBranchToggle
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.tertiary)
                 TextField(String(localized: "Filter branches"), text: $query)
@@ -593,6 +564,27 @@ private struct BranchChooser: View {
         .padding(14)
         .frame(width: 380)
         .onAppear { searching = true; model.pickerOpened() }
+    }
+
+    /// Whether the session forks a new branch from the one picked, or works on that branch itself. Either
+    /// way it gets a worktree of its own. A link names its own branch, so it has no say then.
+    private var newBranchToggle: some View {
+        Toggle(isOn: Binding(get: { !model.usesExistingBranch }, set: { model.branchMode = $0 ? .newBranch : .existing })) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("New branch").font(.system(size: 13, weight: .medium))
+                Text(model.linkTyped ? String(localized: "A link names its own branch. A new one forks from the branch you pick.")
+                     : model.usesExistingBranch ? String(localized: "The session works on the branch you pick, in a worktree of its own.")
+                     : String(localized: "The session gets a new branch, forked from the one you pick."))
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
+                    // Two lines whichever it says, so the list under it never moves.
+                    .lineLimit(2, reservesSpace: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .toggleStyle(.switch).controlSize(.small)
+        .disabled(model.linkTyped)
+        .padding(.horizontal, 4)
+        .accessibilityIdentifier("project-composer-branch-mode")
     }
 
     private func pick(_ branch: String) {

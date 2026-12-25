@@ -487,11 +487,6 @@ public final class AppViewModel {
         return listed?.commands ?? []
     }
 
-    func worktreeFiles(_ worktree: String, matching query: String) async -> [String] {
-        guard let api else { return [] }
-        return (try? await APIFileSearchService(api: api).files(in: worktree, matching: query)) ?? []
-    }
-
     /// The watcher takes the terminal's prompts over from whichever had them, which shows none now.
     func watchPermissions(runID: String, _ watcher: PermissionWatcher) {
         if let old = permissionWatchers[runID], old.id != watcher.id { old.show(nil) }
@@ -1148,6 +1143,7 @@ public final class AppViewModel {
         if model.composer.catalogSource == nil {
             model.composer.catalogSource = { [weak self] cli in await self?.agentCatalog(cli: cli) }
         }
+        model.composer.completion.source = .init(backendFactory.chat(api: api))
         return model
     }
 

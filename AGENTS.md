@@ -306,6 +306,16 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
   terminal moved past (the call ran, or a turn started or ended) is withdrawn, since an answer in
   Claude's own prompt leaves the hook waiting. A Codex session the app launches runs with `--yolo` unless Settings → CLIs → Codex
   permissions turns it off (`CodexDriver.yolo`): it asks nothing, so nothing reaches the bridge.
+- **A list a command opens in the terminal is shown in the chat** (Codex's `/review`: what to review, then a branch,
+  a commit or instructions). No hook tells of one, so the app reads it from the terminal's rows (`AgentDriver.menuReader`,
+  `CodexMenu`, told by the keys at the screen's foot) and draws it in the message box's place (`AgentMenuPanel`).
+  `AgentMenuModel` works it with the terminal's keys: an arrow at a time, looking after each, and Return only with the marker
+  seen on the choice. The same look
+  tells when Codex shows its own empty prompt (`AgentDriver.promptLine`), working or not. The chat has no queue
+  of its own: a message is typed as it is sent, mid-turn too, and the CLI queues it its way (`AgentProfile.queueKey`); it is drawn as sent until
+  the transcript has it. Into a question or a list on the screen none is typed, as its Enter would answer: it goes back into the box, as it does when the agent has gone and only its shell
+  would read it. Voice control picks from no list by itself, and a screen the app
+  cannot draw offers the terminal. Claude's lists are not read.
 - **Views present what the API returns.** No view computes `gh`/`acli`-shaped logic or
   reaches for a CLI; that belongs in the backend.
 - **Theme tokens only** (`Theme/`). The dark theme is a palette swap, never per-widget
@@ -361,12 +371,23 @@ at launch (`connect-src ws://127.0.0.1:*`).
   `macos/web/chat/SYNARA.md`). It asks native for what it needs and is pushed the rest: requests
   (`{kind:"request", method, params}`) are answered through `window.nativeChat.reply`, and
   `window.nativeChat.push` delivers the `context`, `providers` and `thread` channels, plus
-  `files`, what Finder files picked, dropped or pasted in add to the composer: a drop or paste of
+  `files`, what Finder files picked, dropped or pasted in add to the message: a drop or paste of
   Finder files is the app's whole (WebKit never delivers it), an image the agents take (PNG, JPEG,
   GIF, WebP) is read and sent to be uploaded, any other file or folder becomes an `@path` mention.
   `ChatPageModel` hosts it, `ChatPageAssets` serves it on `cascade-chat://`, and a
-  `ChatPageBackend` answers it: the chat RPC for a chat session, the terminal transcript (read
-  only) for a terminal session. The chat screen keeps one page across the chats it shows
+  `ChatPageBackend` answers it: the chat RPC for a chat session, the terminal transcript for a
+  terminal session, which is read only but for its message box, whose messages are typed into the
+  terminal's CLI (`TranscriptChatModel.composerRequest`, pushed back on the `terminal` channel; SYNARA.md,
+  "A terminal session's composer"). **The message box over every chat's foot is the app's**, of New Task's pieces
+  (`ChatPageView`: the page, and `ChatPageComposerView` under it). Its logic stays Synara's, in the page: drafts,
+  the queue, sending, the rows of `/` and `@`. The page says what to draw on the `composer` event and is told what
+  was done on the `composer` channel (`ChatPageComposer`, `src/nativeComposer.tsx`; SYNARA.md, "The message box");
+  nothing of a chat is decided in the view. New Task and the new-chat forms have the same box with no page behind it
+  (`StartSheet` over a `ChatComposing` model): its `/` and `@` are the app's own (`ComposerCompletion`), asked of the backend's
+  `provider.listCommands` and `projects.searchEntries`; `/` only where the CLI runs a command given as its first prompt
+  (`AgentDriver.runsCommandAsFirstPrompt`; Codex sends it as words). A task's files go in its first prompt as `@path`. The box
+  is one sheet of the system's Liquid Glass with nothing over it (`ComposerSheet`), the text on it and one row of controls at its foot, the conversation blurred and faint from its top edge down as it passes behind it, and gone at the foot of the margin under it, which is New Task's (`ComposerMetrics.foot`). A terminal's box shows Fork Session for the permission mode, which
+  the app does not know, and the session's own model and context. The chat screen keeps one page across the chats it shows
   (`ChatFeatureFactory.chatPage`), switched from chat to chat as Synara's own client switches
   threads, rather than booting a page per chat; a pane's Chat tab and a session's conversation
   have a page each. Only native reaches the backend; the page never does. The app
@@ -766,7 +787,7 @@ user collapses from the divider is told back to the workspace.
   The session toolbar is the run button and build title leading and Terminal / Chat trailing, with
   nothing in the middle: the agent's model and context are its own to show, in its status line in
   the terminal (Cascade's `cascade-statusline.sh` draws one for Claude when the person has none) and
-  in the composer in Chat; Compact and Clear are in the Product menu. Next Model (⌘D) and a preset's own key go
+  in the message box in Chat; Compact and Clear are in the Product menu. Next Model (⌘D) and a preset's own key go
   through the app's key monitor ahead of the terminal; over the terminal they move a pick in the
   switcher at its foot (`AgentSwitchNoticeView`), which switches when the modifiers are let go, as
   ⌘Tab does, and in Chat they switch at once. The presets are edited in Settings → Shortcuts. The session toolbar's trailing item is the Terminal / Chat switch

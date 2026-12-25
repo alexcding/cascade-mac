@@ -1,13 +1,14 @@
 import Foundation
 import WebKit
 
-/// A terminal session's conversation as the chat page reads it: read-only. The page is handed the
+/// A terminal session's conversation as the chat page reads it. The page is handed the
 /// transcript as a thread (`GET /api/agent/transcript?format=thread`), and may answer the tool
 /// approval or the questions the agent waits on, which go to `POST /api/agent/permission`. Its reads of the
 /// worktree (`ChatFileAccess.folderMethods`, for file-reference previews) go to the chat backend
 /// with the worktree as their folder and no thread, since the transcript's is not a chat it has.
-/// Anything else it asks is refused as unavailable, since the conversation is continued from the
-/// terminal.
+/// Its composer's requests (`composerMethods`, a message to send, Stop) go to the chat, which types
+/// into the terminal (`TranscriptChatModel.composerRequest`). Anything else it asks is refused as
+/// unavailable, since the conversation is the terminal's.
 struct TranscriptPageBackend: ChatPageBackend {
     /// `{snapshotSequence, thread}` read afresh, or null for a session with no transcript.
     let read: @Sendable () async throws -> JSONValue
@@ -21,6 +22,15 @@ struct TranscriptPageBackend: ChatPageBackend {
     var worktree = ""
     /// The chat backend's RPC, for those reads; nil refuses them.
     var files: (@Sendable (_ method: String, _ params: JSONValue) async throws -> JSONValue)?
+
+    /// The composer's requests, and the thread commands it dispatches under their types; nil
+    /// refuses them.
+    var compose: (@Sendable (_ method: String, _ params: JSONValue) async throws -> JSONValue)?
+
+    static let composerMethods: Set<String> = [
+        "attachments.save", "provider.getComposerCapabilities", "provider.listCommands", "terminal.returnedTaken", "terminal.dismissError",
+    ]
+    static let composerCommands: Set<String> = ["thread.turn.start", "thread.turn.interrupt"]
 
     static var unavailable: ChatRPCError {
         ChatRPCError(message: String(localized: "This conversation is continued from its terminal."), code: "unavailable")
@@ -59,6 +69,9 @@ struct TranscriptPageBackend: ChatPageBackend {
             return try await read()
         case "orchestration.dispatchCommand":
             let command = params["command"]
+            if let type = command?["type"]?.string, Self.composerCommands.contains(type), let command, let compose {
+                return try await compose(type, command)
+            }
             if command?["type"]?.string == "thread.user-input.respond" {
                 guard let answer, let id = command?["requestId"]?.string, !id.isEmpty,
                       let answers = Self.answers(command?["answers"])
@@ -70,6 +83,9 @@ struct TranscriptPageBackend: ChatPageBackend {
                   let decision = command?["decision"]?.string, Self.decision(decision) != nil
             else { throw ChatRPCError(message: String(localized: "The answer was not understood."), code: "invalid") }
             return try await respond(id, decision)
+        case _ where Self.composerMethods.contains(method):
+            guard let compose else { throw Self.unavailable }
+            return try await compose(method, params)
         case _ where ChatFileAccess.folderMethods.contains(method):
             guard let files, !worktree.isEmpty, case .object(var object) = params else { throw Self.unavailable }
             object["threadId"] = nil
@@ -80,7 +96,7 @@ struct TranscriptPageBackend: ChatPageBackend {
         }
     }
 
-    /// None: the page has no composer to pick a provider in.
+    /// None: the session's CLI is picked by the session, not in the page.
     func providers() async throws -> JSONValue { [] }
     func snapshot(threadID: String) async throws -> JSONValue { try await read() }
 }

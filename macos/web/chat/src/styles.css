@@ -49,13 +49,47 @@ body {
   flex-direction: column;
 }
 
-/* The composer's side margins, the session chat overlay's (TranscriptChatOverlay: 24pt either
-   side), in both the Chat screen and the pane's narrow tab, for the composer and Synara's status
-   row under it. The column keeps Synara's max width and centring (ComposerColumnFrame). */
+/* The side margins of what stands over the app's message box, the box's own (ChatPageComposerView:
+   24pt either side), in both the Chat screen and the pane's narrow tab. The column keeps Synara's max
+   width and centring (ComposerColumnFrame), as the box does. */
 [data-chat-composer-dock] {
   --app-density-chat-gutter-x: 24px;
   --app-density-chat-gutter-x-lg: 24px;
 }
+
+/* The app's message box is Liquid Glass over the page's foot (NativeComposerRoom), and the conversation
+   scrolls behind it. Synara's own box is opaque, so its list is faded out at the box's top edge; here it
+   runs on under the glass, faint so it does not vie with what is written on it, and goes at the window's foot.
+   --native-composer-room is the box and the margin under it (NativeComposerBlur). */
+.scroll-edge-fade[style*="--scroll-edge-fade-layer"] {
+  --scroll-edge-fade-b-progress: 0 !important;
+  --scroll-edge-fade-layer: linear-gradient(
+    to bottom,
+    #000 calc(100% - var(--native-composer-room, 0px)),
+    rgb(0 0 0 / 0.35) calc(100% - var(--native-composer-room, 0px) + 28px),
+    rgb(0 0 0 / 0.3) calc(100% - 52px),
+    transparent calc(100% - 4px)
+  ) !important;
+}
+/* From the box's top edge to the window's foot, as tall as the box and the margin under it: what passes
+   behind the glass is blurred from the start, and what comes out under it blurred well already. */
+[data-native-composer-blur] {
+  position: absolute;
+  inset: auto 0 0;
+  pointer-events: none;
+}
+[data-native-composer-blur] > i {
+  position: absolute;
+  inset: 0;
+  -webkit-backdrop-filter: blur(var(--blur));
+  backdrop-filter: blur(var(--blur));
+  -webkit-mask-image: linear-gradient(to bottom, transparent var(--from), #000 var(--to));
+  mask-image: linear-gradient(to bottom, transparent var(--from), #000 var(--to));
+}
+[data-native-composer-blur] > i:nth-child(1) { --blur: 6px; --from: 0%; --to: 10%; }
+[data-native-composer-blur] > i:nth-child(2) { --blur: 12px; --from: 4%; --to: 22%; }
+[data-native-composer-blur] > i:nth-child(3) { --blur: 16px; --from: 15%; --to: 45%; }
+[data-native-composer-blur] > i:nth-child(4) { --blur: 20px; --from: 45%; --to: 80%; }
 
 /* The Pull Requests page stands at the app's own pages' margins (ProjectsHomeView: 28pt in, 12pt under
    the toolbar), as its filter bar does (shims/web/components/githubInbox). Synara's are its window's. */

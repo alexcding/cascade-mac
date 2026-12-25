@@ -73,8 +73,6 @@ struct TranscriptThreadQuery: Equatable, Sendable {
     func agentTranscriptThread(_ query: TranscriptThreadQuery, since: String?) async throws -> JSONValue
     /// The CLI's slash commands in this worktree, for the chat's `/` suggestions.
     func agentCommands(cli: String, worktree: String) async -> [AgentCommand]
-    /// Files of the worktree matching a query, best first, for the chat's `@` suggestions.
-    func worktreeFiles(_ worktree: String, matching query: String) async -> [String]
     func watchPermissions(runID: String, _ watcher: PermissionWatcher)
     func unwatchPermissions(runID: String, watcher: UUID)
     func answerPermission(_ id: String, decision: String) async throws
@@ -125,7 +123,6 @@ extension WorkspaceServing {
         ["revision": "", "snapshot": nil]
     }
     func agentCommands(cli: String, worktree: String) async -> [AgentCommand] { [] }
-    func worktreeFiles(_ worktree: String, matching query: String) async -> [String] { [] }
     var paneChatsConnected: Bool { false }
     var paneChatsLoaded: Bool { false }
     func paneChatShell(_ id: String) -> ChatThreadShell? { nil }
@@ -679,7 +676,7 @@ extension WorkspaceServing {
         // The switcher is the terminal's; leaving it dismisses it, and a dismissed switcher switches.
         commitPresetChoice()
         UserDefaults.standard.set(shown, forKey: Self.chatModeKey(session.id))
-        // Another agent's chat: what was written in it and not sent is for the one that came.
+        // Another agent's chat: what was sent in it and never typed is for the one that came.
         var left: TranscriptChatModel?
         if chatCLI != cli { left = chat; chat = nil; chatCLI = cli }
         defer { left?.retire() }
@@ -693,9 +690,11 @@ extension WorkspaceServing {
                                                              conversation: self?.agentConversation)
                 },
                 deliver: TranscriptChatModel.typing(into: { [weak self] in self?.terminal }),
-                completions: .init(
-                    commands: { [weak self] in await self?.service?.agentCommands(cli: cli, worktree: worktree) ?? [] },
-                    files: { [weak self] query in await self?.service?.worktreeFiles(worktree, matching: query) ?? [] }),
+                interrupt: TranscriptChatModel.interrupting { [weak self] in self?.terminal },
+                commands: { [weak self] in await self?.service?.agentCommands(cli: cli, worktree: worktree) ?? [] },
+                menus: AgentMenuModel(cli: cli, terminal: { [weak self] in self?.terminal }),
+                screen: { [weak self] in await self?.terminal?.viewportText()?.components(separatedBy: "\n") },
+                promptLine: { AgentDrivers.of(cli)?.promptLine($0) },
                 permissions: .init(
                     // Read on every poll: a restarted session's terminal runs under a new id.
                     runID: { [weak self] in self?.terminal?.termID },

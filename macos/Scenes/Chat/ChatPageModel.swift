@@ -17,15 +17,32 @@ struct ChatPageContext: Encodable, Equatable, Sendable {
     var appearance: Appearance = .light
     /// BCP 47, as `Intl` requires.
     var locale = Locale.current.identifier(.bcp47)
-    /// Hides the composer: a terminal session's transcript, to read rather than continue.
+    /// Nothing in the conversation can be edited, undone or forked from: a terminal session's
+    /// transcript, a subagent's thread. No composer either, unless `terminal` gives it one.
     var readOnly = false
+    /// The message box of a terminal session's transcript, whose messages are typed into the terminal.
+    var terminal: Terminal? = nil
     var chatFontSizePx: Int? = nil
     var homeDir: String? = FileManager.default.homeDirectoryForCurrentUser.path
 
     /// The pane's colour in the page's appearance (`Theme.paneBackground`), `#rrggbb`. The page takes
     /// it as its theme's surface and draws no ground of its own, so it reads as the native surface it
-    /// stands on — the pane, or the session chat's composer under it — rather than Synara's darker one.
+    /// stands on, the pane's, rather than Synara's darker one.
     var surface: String? = nil
+
+    /// What a terminal session's message box offers, which does not change while it is up; what does is
+    /// `TerminalComposerState`.
+    struct Terminal: Encodable, Equatable, Sendable {
+        /// Files on this Mac can go with a message.
+        var takesFiles = true
+        /// Instead of the page's own, for a session with no files or commands to offer.
+        var placeholder: String? = nil
+    }
+
+    /// There is a message box under the page.
+    var hasComposer: Bool { !readOnly || terminal != nil }
+    /// A message takes files from the app.
+    var takesFiles: Bool { terminal?.takesFiles ?? !readOnly }
 
     static func surface(in appearance: NSAppearance) -> String {
         // sRGB either way: a component read off a catalog or grey colour throws.
@@ -137,6 +154,12 @@ enum ChatPageOutput: Equatable {
     /// A `ready` (or a reload) starts a new delivery; one started earlier stops where it is.
     @ObservationIgnored private var delivery = UUID()
     @ObservationIgnored private var requests: [String: Task<Void, Never>] = [:]
+    /// What became of a terminal session's messages (`TerminalComposerState`), told to a page that comes up.
+    @ObservationIgnored private var terminalState: JSONValue?
+    /// How much of the page's foot the message box covers, in the page's points; 0 until it is drawn.
+    @ObservationIgnored private var composerHeight: CGFloat = 0
+    /// The message box under the page.
+    let composer = ChatPageComposer()
 
     /// `output` takes what would go to a web view, and no web view is made: for tests.
     /// A chat in `page`, when one is given: the page is kept by whoever gave it, for the chats after
@@ -148,6 +171,8 @@ enum ChatPageOutput: Equatable {
         self.context = context
         self.backend = backend
         self.copy = copy
+        composer.tell = { [weak self] note in self?.tellComposer(note) }
+        composer.add = { [weak self] files in self?.receiveFiles(files) }
         if let output {
             // A test's output takes every value, as a page that ran it would.
             self.output = { [weak self] value in
@@ -259,6 +284,19 @@ enum ChatPageOutput: Equatable {
             guard let thread = payload["threadId"]?.string, !thread.isEmpty, thread.count <= 256,
                   thread != context.threadId else { return }
             onEvent(.openThread(thread))
+        case "composer":
+            guard payload["threadId"]?.string == context.threadId else { return }
+            composer.receive(payload["state"] ?? .null)
+        case "composerThumbnail":
+            guard let id = payload["id"]?.string, let image = payload["dataUrl"]?.string, image.utf8.count <= 4 << 20 else { return }
+            composer.receiveThumbnail(id: id, dataURL: image)
+        case "composerFocus":
+            composer.focusAsked(cursor: payload["cursor"]?.number.map { Int($0) }, page: webView)
+        case "composerKey":
+            guard let key = payload["key"]?.string else { return }
+            (composer.field?.delegate as? ChatPageComposerField.Coordinator)?.perform(key)
+        case "composerModelPanel":
+            composer.choosingModel = true
         case "copy":
             guard let text = payload["text"]?.string, text.utf8.count <= 16 << 20 else { return }
             copy(text)
@@ -299,6 +337,8 @@ enum ChatPageOutput: Equatable {
         stream = .loading
         failure = nil
         send(.push(channel: "context", try! JSONValue.from(context)))
+        if let terminalState { send(.push(channel: "terminal", terminalState)) }
+        if composerHeight > 0 { send(.push(channel: "composerHeight", .number(composerHeight))) }
         let backend = backend, threadID = context.threadId
         Task { [weak self] in
             // Asked for together, pushed in the order they were: the providers, then the thread.
@@ -415,12 +455,38 @@ enum ChatPageOutput: Equatable {
         if stream != .down { send(.push(channel: "context", try! JSONValue.from(context))) }
     }
 
-    /// Files and folders for the composer (`ChatPageFiles`): from the open panel, the paths of what
-    /// is not an image; from a drop or paste of Finder files, which the app takes whole, those
-    /// paths and the images read. The page mentions the paths (`@/abs/path`), never uploading them,
-    /// and attaches the images as it does a pasted one.
+    /// What became of a terminal session's messages: to the page now, or once it is up.
+    func setTerminalState(_ state: JSONValue) {
+        guard !retired, terminalState != state else { return }
+        terminalState = state
+        if stream != .down { send(.push(channel: "terminal", state)) }
+    }
+
+    /// The message box covers this much of the page's foot: the page keeps its last message clear of it.
+    func setComposerHeight(_ height: CGFloat) {
+        let height = height.rounded(.up)
+        guard !retired, height > 0, composerHeight != height else { return }
+        composerHeight = height
+        if stream != .down { send(.push(channel: "composerHeight", .number(height))) }
+    }
+
+    /// What the person did in the message box.
+    private func tellComposer(_ note: [String: JSONValue]) {
+        guard !retired, stream != .down else { return }
+        send(.push(channel: "composer", .object(note.merging(["threadId": .string(context.threadId)]) { $1 })))
+    }
+
+    /// The page's find bar, with the keyboard in it.
+    func find() {
+        guard let webView else { return }
+        webView.window?.makeFirstResponder(webView)
+        composer.find()
+    }
+
+    /// Files and folders for the message (`ChatPageFiles`), picked, dropped or pasted: the page mentions
+    /// the paths (`@/abs/path`), never uploading them, and attaches the images.
     func receiveFiles(_ files: ChatPageFiles) {
-        guard !retired, stream != .down, !context.readOnly, !files.isEmpty else { return }
+        guard takesFiles, !files.isEmpty else { return }
         send(.push(channel: "files", files.json))
     }
 
@@ -428,13 +494,14 @@ enum ChatPageOutput: Equatable {
     /// instead of WebKit.
     /// Not while the page is down (loading, or reloading after its process ended): the files
     /// could not reach it, so WebKit keeps the gesture as it would with no app in between.
-    var takesFiles: Bool { !retired && stream != .down && !context.readOnly }
+    var takesFiles: Bool { !retired && stream != .down && context.takesFiles }
 
     /// The page's content process ended; it reloads and says `ready` again.
     fileprivate func pageWentAway() {
         guard !retired else { return }
         stream = .down
         delivery = UUID()
+        composer.reset()
     }
 
     fileprivate func pageFailed(_ message: String) {
@@ -446,10 +513,10 @@ enum ChatPageOutput: Equatable {
     /// is off it from here, as a retired one is.
     fileprivate func pageTaken() { leavePage() }
 
-    /// The page took a push: a failure shown before is over. Not for `files`, which the person's
-    /// own pick, drop or paste sends, and says nothing of whether the page recovered.
+    /// The page took a push: a failure shown before is over. Not for `files`, `composer` and
+    /// `composerHeight`, which the person's own doing sends, and say nothing of whether the page recovered.
     fileprivate func delivered(_ value: ChatPageOutput) {
-        guard !retired, case .push(let channel, _) = value, channel != "files", failure != nil else { return }
+        guard !retired, case .push(let channel, _) = value, channel != "files", channel != "composer", channel != "composerHeight", failure != nil else { return }
         failure = nil
     }
 
@@ -475,6 +542,7 @@ enum ChatPageOutput: Equatable {
         requests = [:]
         onEvent = { _ in }
         output = { _ in }
+        composer.reset()
         appearanceObservation?.invalidate(); appearanceObservation = nil
         if ownsPage { host?.close() } else { host?.detach(self) }
         host = nil
@@ -484,30 +552,47 @@ enum ChatPageOutput: Equatable {
 
 /// One size for every chat page, kept across launches, as the terminal font is: a session's
 /// conversation, a Chat tab and a chat of its own alike. ⌘+ / ⌘− step it, ⌘0 goes back to actual
-/// size, and every open chat follows at once.
+/// size, and every open chat follows at once, its message box with it.
 @MainActor enum ChatPageZoom {
     private static let key = "workspace.chatZoom"
     private static let open = NSHashTable<WKWebView>.weakObjects()
+    @MainActor @Observable fileprivate final class Size {
+        var value = CGFloat(UserDefaults.standard.object(forKey: ChatPageZoom.key) as? Double ?? 1)
+    }
+    private static let size = Size()
+    /// Read by the views that follow it.
+    static var current: CGFloat { size.value }
 
     static func attach(_ webView: WKWebView) {
-        if let zoom = UserDefaults.standard.object(forKey: key) as? Double { webView.pageZoom = zoom }
+        if current != 1 { webView.pageZoom = current }
         open.add(webView)
     }
 
     static func step(_ delta: Double?, from webView: WKWebView) {
         let zoom = delta.map { min(3, max(0.5, webView.pageZoom + $0)) } ?? 1
         UserDefaults.standard.set(Double(zoom), forKey: key)
+        size.value = zoom
         for view in open.allObjects { view.pageZoom = zoom }
     }
 
-    /// The open chat page that has the key window's keyboard, if one does.
+    /// The open chat page that has the key window's keyboard, in it or in its message box.
     static var focused: WKWebView? {
         guard let responder = NSApp.keyWindow?.firstResponder as? NSView else { return nil }
+        if let field = responder as? ComposerTextView {
+            // The box stands beside its page, in the same chat. New Task's and a new chat's has no page.
+            guard field.composer is ChatPageComposerField.Coordinator else { return nil }
+            var view = responder.superview
+            while let around = view {
+                if let page = open.allObjects.first(where: { $0.isDescendant(of: around) }) { return page }
+                view = around.superview
+            }
+            return nil
+        }
         return open.allObjects.first { responder.isDescendant(of: $0) }
     }
 }
 
-/// What the app adds to the composer, pushed on the page's `files` channel: the paths it mentions,
+/// What the app adds to a message, pushed on the page's `files` channel: the paths it mentions,
 /// and the images it attaches as it does a pasted one (prepared, then uploaded with the message).
 struct ChatPageFiles: Sendable, Equatable {
     struct Image: Sendable, Equatable {
@@ -657,12 +742,12 @@ private final class ChatPageWebView: WKWebView {
     }
 }
 
-/// The WebKit side of a chat page: the web view, its scheme, its navigation policy, its open panel
-/// and its message handler. Held by its `ChatPageModel`, or by the screen that keeps it across the
+/// The WebKit side of a chat page: the web view, its scheme, its navigation policy and its message
+/// handler. Held by its `ChatPageModel`, or by the screen that keeps it across the
 /// chats it shows (`ChatFeatureFactory.chatPage`); never by a view. Synara's client takes a few
 /// hundred milliseconds to boot, so a page kept shows its next chat far sooner than a page made
 /// for it would.
-@MainActor final class ChatPageHost: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+@MainActor final class ChatPageHost: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     let webView: WKWebView
     fileprivate let assets: ChatPageAssets
     /// The model whose chat is in the page, if one is.
@@ -702,7 +787,6 @@ private final class ChatPageWebView: WKWebView {
         // Through a weak proxy: the controller holds its handlers strongly.
         config.userContentController.add(ChatPageMessageProxy(host: self), name: "chat")
         webView.navigationDelegate = self
-        webView.uiDelegate = self
         webView.takesFiles = { [weak self] in self?.owner?.takesFiles ?? false }
         // To the chat the files were dropped on, if it is still in the page once they are read.
         webView.onFiles = { [weak self] urls in
@@ -781,7 +865,7 @@ private final class ChatPageWebView: WKWebView {
         // completion holds the web view until the page has.
         let webView = webView
         webView.evaluateJavaScript("window.nativeChat?.flush?.()") { _, _ in _ = webView }
-        webView.stopLoading(); webView.navigationDelegate = nil; webView.uiDelegate = nil
+        webView.stopLoading(); webView.navigationDelegate = nil
         (webView as? ChatPageWebView)?.takesFiles = { false }
         (webView as? ChatPageWebView)?.onFiles = { _ in }
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "chat")
@@ -801,36 +885,6 @@ private final class ChatPageWebView: WKWebView {
         guard let url else { return false }
         if inMainFrame { return url == ChatPageAssets.pageURL }
         return url.absoluteString == "about:srcdoc" || url.absoluteString == "about:blank" || assets.isVisualDocument(url)
-    }
-
-    /// The composer's "Files and folders": files and folders alike, several at once when the input
-    /// allows it. Its input is the page's only one, and takes folders whatever it declares. The
-    /// images (`ChatPagePick.imageType`) go back to WebKit, which hands them to the page's file
-    /// input to upload; everything else goes to the page as paths, which it mentions.
-    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
-                 initiatedByFrame frame: WKFrameInfo,
-                 completionHandler: @escaping @MainActor @Sendable ([URL]?) -> Void) {
-        guard frame.isMainFrame, owner?.retired == false else { completionHandler(nil); return }
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
-        panel.resolvesAliases = true
-        panel.prompt = String(localized: "Add")
-        // To the chat that opened the panel, if it is still in the page when it closes.
-        let model = owner
-        let finish: @MainActor (NSApplication.ModalResponse) -> Void = { [weak self] response in
-            guard response == .OK, !panel.urls.isEmpty, let model, self?.owner === model else { completionHandler(nil); return }
-            let images = panel.urls.filter { ChatPagePick.imageType(of: $0) != nil }
-            let paths = panel.urls.filter { ChatPagePick.imageType(of: $0) == nil }.map(\.path)
-            completionHandler(images.isEmpty ? nil : images)
-            model.receiveFiles(ChatPageFiles(paths: paths))
-        }
-        if let window = webView.window {
-            panel.beginSheetModal(for: window) { response in MainActor.assumeIsolated { finish(response) } }
-        } else {
-            finish(panel.runModal())
-        }
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {

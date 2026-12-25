@@ -1,27 +1,14 @@
 import SwiftUI
 import WebKit
 
-/// A chat session's screen: its page, edge to edge. The page draws the conversation, the composer
-/// and its pickers; the toolbar above carries the title, the agent and the folder.
+/// A chat session's screen: its page, edge to edge, with the message box under it (`ChatPageView`); the
+/// toolbar above carries the title, the agent and the folder.
 struct ChatView: View {
     let model: ChatViewModel
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            if let webView = model.page.webView {
-                ChatPageSurface(webView: webView)
-            }
-            if let failure = model.page.failure {
-                Label(failure, systemImage: "exclamationmark.triangle")
-                    .font(.system(size: 12)).foregroundStyle(Theme.warn)
-                    .lineLimit(2).textSelection(.enabled)
-                    .padding(.horizontal, 12).padding(.vertical, 8)
-                    .background(Theme.warnBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .padding(12)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .accessibilityIdentifier("chat-screen")
+        ChatPageView(page: model.page)
+            .accessibilityIdentifier("chat-screen")
     }
 }
 
@@ -42,6 +29,20 @@ final class ChatPageSurfaceHost: NSView {
         webView.frame = bounds
         webView.autoresizingMask = [.width, .height]
         addSubview(webView)
+    }
+}
+
+/// What went wrong in a chat page, over it.
+struct ChatPageFailure: View {
+    let message: String
+
+    var body: some View {
+        Label(message, systemImage: "exclamationmark.triangle")
+            .font(.system(size: 12)).foregroundStyle(Theme.warn)
+            .lineLimit(2).textSelection(.enabled)
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(Theme.warnBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .padding(12)
     }
 }
 

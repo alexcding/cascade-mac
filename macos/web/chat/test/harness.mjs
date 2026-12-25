@@ -45,6 +45,9 @@ const MODELS = {
   ],
 };
 
+/** What the loaded page has posted. */
+let said = [];
+
 /** Answers a test puts in place of the recorded ones (method → (params) => result). */
 const overrides = new Map();
 
@@ -100,7 +103,7 @@ export async function loadPage({ storage = {}, images = {}, entry = "ChatPage", 
   for (const [name, axis] of [["clientHeight", "height"], ["offsetHeight", "height"], ["clientWidth", "width"], ["offsetWidth", "width"]]) {
     Object.defineProperty(window.HTMLElement.prototype, name, { configurable: true, get() { return sizeOf(this)[axis]; } });
   }
-  // Nor Web Animations: Base UI's popups (the composer's command menu) wait on getAnimations().
+  // Nor Web Animations: Base UI's popups wait on getAnimations().
   window.Element.prototype.getAnimations ??= function () {
     return [];
   };
@@ -146,6 +149,7 @@ export async function loadPage({ storage = {}, images = {}, entry = "ChatPage", 
   };
   window.HTMLElement.prototype.scroll = window.HTMLElement.prototype.scrollTo;
   const posted = [];
+  said = posted;
   const requests = [];
   // Methods the fake app leaves unanswered, and the requests it is sitting on.
   const holding = new Set();
@@ -196,21 +200,54 @@ export async function loadPage({ storage = {}, images = {}, entry = "ChatPage", 
   };
 }
 
-/** Puts `value` into the composer as a paste (happy-dom has no keyboard input). */
+/** The app's message box as the page has described it: the parts of every "composer" event of the
+ *  chat shown last, merged as the app merges them; null with no box. */
+export function composer() {
+  let threadId = null;
+  let state = null;
+  for (const message of said) {
+    if (message.kind !== "event" || message.name !== "composer") continue;
+    const { payload } = message;
+    if (payload.state === null) {
+      if (payload.threadId === threadId) state = null;
+      continue;
+    }
+    if (payload.threadId !== threadId) state = null;
+    threadId = payload.threadId;
+    state = { ...state, ...payload.state, threadId };
+  }
+  return state;
+}
+
+/** What the person does in the box. */
+export function tellComposer(note) {
+  const box = composer();
+  if (!box) throw new Error("there is no message box");
+  window.nativeChat.push("composer", { threadId: box.threadId, ...note });
+}
+
+let edits = 0;
+/** The box's whole text, as after a key. */
+export function editComposer(text, cursor = text.length) {
+  edits += 1;
+  tellComposer({ type: "edit", seq: edits, text, cursor, collapsed: true });
+}
+
+/** Types `value` at the end of what the box holds. */
 export async function typeInComposer(value) {
-  const editor = document.querySelector("[data-chat-composer-form] [contenteditable]");
-  if (!editor) throw new Error("the composer has no editor");
-  editor.focus();
-  const range = document.createRange();
-  range.selectNodeContents(editor.querySelector("p") ?? editor);
-  range.collapse(false);
-  window.getSelection().removeAllRanges();
-  window.getSelection().addRange(range);
-  document.dispatchEvent(new window.Event("selectionchange"));
+  editComposer((await waitFor(composer, "the message box")).text.value + value);
   await new Promise((resolve) => setTimeout(resolve, 50));
-  const data = new window.DataTransfer();
-  data.setData("text/plain", value);
-  editor.dispatchEvent(new window.ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+}
+
+/** Presses Send once it can be. */
+export async function pressSend() {
+  await waitFor(() => composer()?.action?.kind === "send" && composer().action.enabled, "Send");
+  tellComposer({ type: "send" });
+}
+
+/** The rows of the box's `/` or `@` menu. */
+export function menuRows() {
+  return composer()?.menu?.groups.flatMap((group) => group.rows) ?? [];
 }
 
 export async function waitFor(condition, what, timeoutMs = 10_000) {

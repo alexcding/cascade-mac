@@ -243,6 +243,10 @@ extension AppViewModel {
             agentName: SessionAgent(rawValue: cli)?.label ?? cli.capitalized,
             load: { since in try await service.sessionTranscript(peer: peer, session: session.id, since: since) },
             deliver: TranscriptChatModel.typing(into: { terminal }),
+            interrupt: TranscriptChatModel.interrupting { terminal },
+            menus: AgentMenuModel(cli: cli, terminal: { terminal }),
+            screen: { await terminal.viewportText()?.components(separatedBy: "\n") },
+            promptLine: { AgentDrivers.of(cli)?.promptLine($0) },
             permissions: .init(
                 runID: { nil }, watch: { _, _ in }, unwatch: { _ in },
                 answer: { _, _ in throw BackendError.operation(String(localized: "Answer it in the terminal.")) }),
@@ -255,6 +259,7 @@ extension AppViewModel {
             openLink: { url in ["http", "https"].contains(url.scheme?.lowercased()) ? openLink(url) : true },
             fork: nil,
             takesFiles: false,
+            placeholder: session.agent.chatPlaceholder,
             interval: .seconds(2))
     }
 
