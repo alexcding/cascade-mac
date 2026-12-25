@@ -73,7 +73,7 @@ VS Code, Cursor, Zed, JetBrains IDEs, Fork, and Tower.
 
 ### See what needs attention
 
-![Cascade Dashboard with pull request totals, agent usage, and sessions grouped by stage](docs/images/dashboard.png)
+![Cascade Dashboard with pull request totals, agent usage, and sessions grouped by stage](docs/images/dashboard-sessions.png)
 
 **Dashboard → Overview** shows your open pull requests, reviews and assignments,
 failing checks, and assigned tickets. Check Claude Code and Codex usage and spend,
