@@ -62,8 +62,9 @@ import UniformTypeIdentifiers
     struct Meter: Decodable, Equatable { var percent: Double?; let label, title: String; let lines: [String] }
     private struct Text: Decodable { let value: String; let cursor, seq: Int }
 
-    /// A recording that outlives this page must never edit the next draft.
+    /// Names the draft in the box. Dictation ends with it: one draft's words never go into the next.
     private(set) var draftID = UUID()
+    @ObservationIgnored let dictation: ComposerDictation
     private(set) var inputContext = ""
     var sharingDraft: Bool { editable && inputContext.isEmpty }
     /// The page has said what the box holds: until then it is drawn, empty, and takes nothing.
@@ -103,12 +104,15 @@ import UniformTypeIdentifiers
     @ObservationIgnored private var sent: [Int: String] = [:]
     @ObservationIgnored private var last: (text: String, cursor: Int, collapsed: Bool)?
 
+    init(dictation: ComposerDictation? = nil) { self.dictation = dictation ?? ComposerDictation() }
+
     // MARK: Page → box
 
     /// Parts of the box that changed; null for a chat with no box.
     func receive(_ state: JSONValue) {
         guard case .object(let parts) = state else { return reset() }
         if let context = parts["inputContext"]?.string, context != inputContext {
+            dictation.drop()
             draftID = UUID()
             inputContext = context
             sent = [:]
@@ -199,6 +203,7 @@ import UniformTypeIdentifiers
 
     /// Off the page, or the page went: nothing is known until it speaks again.
     func reset() {
+        dictation.drop()
         draftID = UUID()
         inputContext = ""
         told = false
@@ -209,15 +214,6 @@ import UniformTypeIdentifiers
     }
 
     // MARK: Box → page
-
-    func insertDictation(_ words: String, into id: UUID, send: Bool = false) {
-        guard editable, draftID == id else { return }
-        let result = DictationCapture.inserting(words, into: text, at: caret)
-        edit(result.text, cursor: result.caret, collapsed: true)
-        // The page applies edits synchronously before the next note. "send"
-        // invokes its regular submission handler, never the current Stop action.
-        if send, draftID == id { tell(["type": "send", "inputContext": .string(inputContext)]) } else { takeKeyboard() }
-    }
 
     /// The field's text and caret, as they are now.
     func edit(_ value: String, cursor: Int, collapsed: Bool) {
@@ -232,7 +228,7 @@ import UniformTypeIdentifiers
     }
 
     func press(_ key: String, _ modifiers: NSEvent.ModifierFlags = []) {
-        tell(["type": "key", "key": .string(key), "shift": .bool(modifiers.contains(.shift)), "meta": .bool(modifiers.contains(.command)),
+        tell(["type": "key", "inputContext": .string(inputContext), "key": .string(key), "shift": .bool(modifiers.contains(.shift)), "meta": .bool(modifiers.contains(.command)),
               "ctrl": .bool(modifiers.contains(.control)), "alt": .bool(modifiers.contains(.option))])
     }
 
@@ -323,6 +319,25 @@ import UniformTypeIdentifiers
         tell(["type": "paste", "text": .string(text)])
         return true
     }
+}
+
+extension ChatPageComposer: DictationField {
+    var dictationText: String { text }
+    var dictationCaret: Int? { caret }
+    var dictationSelects: Bool { last?.collapsed == false }
+    func showDictation(_ text: String, caret: Int) { edit(text, cursor: caret, collapsed: true) }
+    /// The page applies edits synchronously before the next note. "send" invokes its regular submission
+    /// handler, never the current Stop action. With ⌘ or ⌃ it is the page's own Return, which sends the
+    /// other way of the two (queued, or into the turn under way).
+    func sendDictation(_ keys: NSEvent.ModifierFlags) {
+        guard editable else { return }
+        if keys.isDisjoint(with: [.command, .control]) {
+            tell(["type": "send", "inputContext": .string(inputContext)])
+        } else {
+            press("Enter", keys)
+        }
+    }
+    func focusForDictation() { takeKeyboard() }
 }
 
 extension ChatPageFiles.Image {

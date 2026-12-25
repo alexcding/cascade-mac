@@ -349,7 +349,9 @@ private final class SessionRequestFixture: URLProtocol, @unchecked Sendable {
     await service.delayLookup(until: gate.stream)
     let model = ProjectComposerModel(project: scriptedProject, agent: .claude, operations: service)
     let capture = Task {
-        model.acceptDictation("https://acme.jira.com/browse/MW-137 review this", send: true)
+        let words = "https://acme.jira.com/browse/MW-137 review this"
+        model.showDictation(words, caret: words.utf16.count)
+        model.sendDictation([])
         try? await Task.sleep(for: .seconds(5))
     }
     for _ in 0..<200 where !model.creating { try await Task.sleep(for: .milliseconds(5)) }

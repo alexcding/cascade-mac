@@ -32,6 +32,7 @@ import Observation
     /// Files still being read or staged (a pasted screenshot, a dropped file); Start waits for them.
     private(set) var staging = 0
     let completion = ComposerCompletion()
+    let dictation = ComposerDictation()
     /// "Branch for that pull request" — only when a pasted PR's head branch couldn't be looked up.
     var pullRequestBranch = ""
     /// "Branch from": what a new branch forks from.

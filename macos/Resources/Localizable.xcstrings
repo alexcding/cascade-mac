@@ -21510,78 +21510,78 @@
         }
       }
     },
-    "Beside Settings at the foot of the sidebar; right-click it to see what it heard and did. Hidden, it still shows while voice control is on, so you always see when the app listens." : {
+    "Beside Settings at the foot of the sidebar. Hidden, it still shows while voice control is on, so you always see when the app listens." : {
       "localizations" : {
         "bn" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "সাইডবারের নিচে সেটিংসের পাশে; এটি কী শুনেছে ও করেছে দেখতে ডান-ক্লিক করুন। লুকানো থাকলেও ভয়েস কন্ট্রোল চালু থাকলে এটি দেখা যায়, যাতে অ্যাপ কখন শুনছে আপনি সবসময় বুঝতে পারেন।"
+            "value" : "সাইডবারের নিচে সেটিংসের পাশে। লুকানো থাকলেও ভয়েস কন্ট্রোল চালু থাকলে এটি দেখা যায়, যাতে অ্যাপ কখন শুনছে আপনি সবসময় বুঝতে পারেন।"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Junto a Ajustes, al pie de la barra lateral; haz clic derecho en él para ver qué ha oído y hecho. Aunque esté oculto, se muestra mientras el control por voz está activado, así que siempre ves cuándo la app está escuchando."
+            "value" : "Junto a Ajustes, al pie de la barra lateral. Aunque esté oculto, se muestra mientras el control por voz está activado, así que siempre ves cuándo la app está escuchando."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "À côté de Réglages, au bas de la barre latérale ; un clic droit montre ce qu’il a entendu et fait. Même masqué, il s’affiche tant que le contrôle vocal est activé, pour que vous voyiez toujours quand l’app écoute."
+            "value" : "À côté de Réglages, au bas de la barre latérale. Même masqué, il s’affiche tant que le contrôle vocal est activé, pour que vous voyiez toujours quand l’app écoute."
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "साइडबार के नीचे सेटिंग्स के बगल में; इसने क्या सुना और किया, यह देखने के लिए राइट-क्लिक करें। छिपा होने पर भी वॉइस कंट्रोल चालू रहते यह दिखता है, ताकि आपको हमेशा पता रहे कि ऐप कब सुन रहा है।"
+            "value" : "साइडबार के नीचे सेटिंग्स के बगल में। छिपा होने पर भी वॉइस कंट्रोल चालू रहते यह दिखता है, ताकि आपको हमेशा पता रहे कि ऐप कब सुन रहा है।"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Accanto a Impostazioni, in fondo alla barra laterale; fai clic con il tasto destro per vedere cosa ha sentito e fatto. Anche se nascosto, compare finché il controllo vocale è attivo, così vedi sempre quando l’app è in ascolto."
+            "value" : "Accanto a Impostazioni, in fondo alla barra laterale. Anche se nascosto, compare finché il controllo vocale è attivo, così vedi sempre quando l’app è in ascolto."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "サイドバー下部の「設定」の横にあります。右クリックすると、聞き取った内容と行った操作を確認できます。非表示にしても音声コントロールがオンの間は表示されるため、アプリが聞き取り中かどうかがいつでもわかります。"
+            "value" : "サイドバー下部の「設定」の横にあります。非表示にしても音声コントロールがオンの間は表示されるため、アプリが聞き取り中かどうかがいつでもわかります。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "사이드바 하단의 설정 옆에 있으며, 오른쪽 클릭하면 들은 내용과 한 일을 볼 수 있습니다. 가려도 음성 제어가 켜져 있는 동안에는 표시되므로 앱이 듣고 있는지 항상 알 수 있습니다."
+            "value" : "사이드바 하단의 설정 옆에 있습니다. 가려도 음성 제어가 켜져 있는 동안에는 표시되므로 앱이 듣고 있는지 항상 알 수 있습니다."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ao lado de Ajustes, na parte inferior da barra lateral; clique nele com o botão direito para ver o que ele ouviu e fez. Mesmo oculto, ele aparece enquanto o controle por voz está ativado, para você sempre ver quando o app está ouvindo."
+            "value" : "Ao lado de Ajustes, na parte inferior da barra lateral. Mesmo oculto, ele aparece enquanto o controle por voz está ativado, para você sempre ver quando o app está ouvindo."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Рядом с «Настройками» внизу боковой панели; щёлкните правой кнопкой, чтобы увидеть, что услышано и сделано. Даже скрытая, она отображается, пока включено управление голосом, поэтому всегда видно, что приложение слушает."
+            "value" : "Рядом с «Настройками» внизу боковой панели. Даже скрытая, она отображается, пока включено управление голосом, поэтому всегда видно, что приложение слушает."
           }
         },
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Bredvid Inställningar längst ned i sidofältet; högerklicka för att se vad den hört och gjort. Även om den är dold visas den medan röststyrningen är på, så att du alltid ser när appen lyssnar."
+            "value" : "Bredvid Inställningar längst ned i sidofältet. Även om den är dold visas den medan röststyrningen är på, så att du alltid ser när appen lyssnar."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "位于边栏底部的“设置”旁；右键点按可查看听到和执行的内容。即使隐藏，语音控制开启时仍会显示，因此你随时知道 App 是否在聆听。"
+            "value" : "位于边栏底部的“设置”旁。即使隐藏，语音控制开启时仍会显示，因此你随时知道 App 是否在聆听。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "位於側邊欄底部的「設定」旁；按右鍵可查看聽到和執行的內容。即使隱藏，語音控制開啟時仍會顯示，因此你隨時知道 App 是否正在聆聽。"
+            "value" : "位於側邊欄底部的「設定」旁。即使隱藏，語音控制開啟時仍會顯示，因此你隨時知道 App 是否正在聆聽。"
           }
         }
       }
@@ -58592,6 +58592,82 @@
         }
       }
     },
+    "Hide text under the pointer" : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "পয়েন্টারের নিচের লেখা লুকান"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ocultar texto bajo el puntero"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Masquer le texte sous le pointeur"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "पॉइंटर के नीचे का टेक्स्ट छिपाएँ"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nascondi testo sotto il puntatore"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ポインタの下のテキストを隠す"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "포인터 아래 텍스트 가리기"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ocultar texto sob o ponteiro"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Скрыть текст под указателем"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dölj text under pekaren"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏指针下方的文字"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隱藏指標下方的文字"
+          }
+        }
+      }
+    },
     "Hide the files" : {
       "localizations" : {
         "bn" : {
@@ -58741,82 +58817,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "隱藏權杖"
-          }
-        }
-      }
-    },
-    "Hide transcript" : {
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "কথোপকথনের লেখা লুকান"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ocultar transcripción"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Masquer la transcription"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ट्रांसक्रिप्ट छिपाएँ"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nascondi trascrizione"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "文字起こしを非表示"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "대화 내용 숨기기"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ocultar transcrição"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Скрыть расшифровку"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Dölj transkription"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "隐藏对话文字"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "隱藏對話文字"
           }
         }
       }
@@ -106335,83 +106335,6 @@
         }
       }
     },
-    "Right-click to talk to Codex." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Codex-এর সঙ্গে কথা বলতে ডান-ক্লিক করুন।"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Haz clic derecho para hablar con Codex."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Faites un clic droit pour parler à Codex."
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Codex से बात करने के लिए राइट-क्लिक करें।"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Fai clic con il tasto destro per parlare con Codex."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "右クリックして Codex と話します。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "오른쪽 클릭하여 Codex와 대화하세요."
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Clique com o botão direito para falar com o Codex."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Щёлкните правой кнопкой мыши, чтобы поговорить с Codex."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Högerklicka för att prata med Codex."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "右键点击可与 Codex 通话。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "按右鍵即可與 Codex 通話。"
-          }
-        }
-      }
-    },
     "Right-click “%@”" : {
       "localizations" : {
         "bn" : {
@@ -115231,82 +115154,6 @@
         }
       }
     },
-    "Show Details" : {
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "বিস্তারিত দেখান"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mostrar detalles"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Afficher les détails"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "विवरण दिखाएँ"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mostra dettagli"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "詳細を表示"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "세부사항 보기"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mostrar detalhes"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Показать подробности"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Visa detaljer"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "显示详细信息"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "顯示詳細資訊"
-          }
-        }
-      }
-    },
     "Show Files" : {
       "localizations" : {
         "bn" : {
@@ -115768,6 +115615,82 @@
         }
       }
     },
+    "Show text under the pointer" : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "পয়েন্টারের নিচে লেখা দেখান"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostrar texto bajo el puntero"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Afficher le texte sous le pointeur"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "पॉइंटर के नीचे टेक्स्ट दिखाएँ"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostra testo sotto il puntatore"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ポインタの下にテキストを表示"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "포인터 아래에 텍스트 표시"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostrar texto sob o ponteiro"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Показать текст под указателем"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Visa text under pekaren"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在指针下方显示文字"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在指標下方顯示文字"
+          }
+        }
+      }
+    },
     "Show the build log" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -116222,82 +116145,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "顯示語音按鈕"
-          }
-        }
-      }
-    },
-    "Show transcript" : {
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "কথোপকথনের লেখা দেখান"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mostrar transcripción"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Afficher la transcription"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ट्रांसक्रिप्ट दिखाएँ"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mostra trascrizione"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "文字起こしを表示"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "대화 내용 표시"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mostrar transcrição"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Показать расшифровку"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Visa transkription"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "显示对话文字"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "顯示對話文字"
           }
         }
       }
@@ -119977,6 +119824,82 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "停止"
+          }
+        }
+      }
+    },
+    "Stop All Voice Tasks" : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "সব ভয়েস কাজ থামান"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Detener todas las tareas de voz"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arrêter toutes les tâches vocales"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "सभी वॉइस कार्य रोकें"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interrompi tutte le attività vocali"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "すべての音声タスクを停止"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "모든 음성 작업 중지"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Parar todas as tarefas de voz"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Остановить все голосовые задачи"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stoppa alla röstuppgifter"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止所有语音任务"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止所有語音任務"
           }
         }
       }
@@ -152200,82 +152123,6 @@
         }
       }
     },
-    "You" : {
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "আপনি"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tú"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Vous"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "आप"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tu"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "あなた"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "나"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Você"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Вы"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Du"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你"
-          }
-        }
-      }
-    },
     "You are asked to review a PR." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -154262,82 +154109,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "建立日期"
-          }
-        }
-      }
-    },
-    "Waiting for speech…" : {
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "কথার অপেক্ষায়…"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Esperando a que alguien hable…"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "En attente de parole…"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "बोलने का इंतज़ार है…"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "In attesa della voce…"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "発話を待っています…"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "음성 대기 중…"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Aguardando fala…"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ожидание речи…"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Väntar på tal…"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "等待语音…"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "等待語音…"
           }
         }
       }

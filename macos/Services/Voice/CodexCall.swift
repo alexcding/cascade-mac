@@ -23,24 +23,6 @@ struct CallRequest: Encodable {
     func close()
 }
 
-/// Only completed speech from the current call. Never include delegation text.
-struct CallTranscriptLine: Identifiable, Equatable {
-    let id: String
-    let isUser: Bool
-    let text: String
-
-    init?(_ event: [String: Any]) {
-        guard event["type"] as? String == "turn.done", let turn = event["turn"] as? [String: Any],
-              let role = turn["role"] as? String, role == "user" || role == "assistant",
-              let turnID = turn["id"] as? String, !turnID.isEmpty,
-              let words = (turn["transcript"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !words.isEmpty, words.utf8.count <= 16384 else { return nil }
-        id = role + "/" + turnID
-        isUser = role == "user"
-        text = words
-    }
-}
-
 /// Delegations can arrive before the user has finished speaking. Only the final
 /// transcript from that same turn can authorize an action. Never use generated
 /// instructions from the delegation or the assistant's side of the conversation.
@@ -138,11 +120,15 @@ struct LiveControlTurns {
     enum State: Equatable {
         case idle, connecting, connected, failed(String)
     }
-    private(set) var state: State = .idle
+    private(set) var state: State = .idle {
+        // Its captions button is on screen only during a call, so it rules the pointer's text only then.
+        didSet { if !speaker { FakeCursor.shared.inCall = active } }
+    }
     var active: Bool { state == .connecting || state == .connected }
     private(set) var isMuted = false
-    private(set) var showsTranscript = false
-    private(set) var transcript: [CallTranscriptLine] = []
+    /// Shows what ChatGPT said under the pointer. Never what the person said, nor in the journal.
+    @ObservationIgnored var caption: @MainActor (String) -> Void = { VoiceControl.reply($0) }
+    @ObservationIgnored private var captioned: String?
 
     func toggleMute() {
         guard active, !speaker else { return }
@@ -150,9 +136,13 @@ struct LiveControlTurns {
         peer?.setMicrophoneMuted(isMuted)
     }
 
-    func showTranscript(_ shown: Bool) {
-        showsTranscript = shown && active && !speaker
-        if !showsTranscript { transcript.removeAll() }
+    /// A finished reply of the model's, with its turn's ID.
+    static func reply(_ event: [String: Any]) -> (id: String, text: String)? {
+        guard event["type"] as? String == "turn.done", let turn = event["turn"] as? [String: Any],
+              turn["role"] as? String == "assistant", let id = turn["id"] as? String, !id.isEmpty,
+              let text = (turn["transcript"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !text.isEmpty, text.utf8.count <= 16384 else { return nil }
+        return (id, text)
     }
 
     typealias MakePeer = @MainActor (Bool, @escaping @MainActor (Bool) -> Void) throws -> any VoicePeer
@@ -240,12 +230,11 @@ struct LiveControlTurns {
                 if !speaker {
                     peer.receive = { [weak self] data in
                         guard let self, self.id == id, self.state == .connected,
-                              control != nil || self.showsTranscript, data.count <= 65536,
+                              data.count <= 65536,
                               let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
-                        if self.showsTranscript, let line = CallTranscriptLine(event),
-                           !self.transcript.contains(where: { $0.id == line.id }) {
-                            if self.transcript.count == 40 { self.transcript.removeFirst() }
-                            self.transcript.append(line)
+                        if let reply = Self.reply(event), reply.id != self.captioned {
+                            self.captioned = reply.id
+                            self.caption(reply.text)
                         }
                         guard let control else { return }
                         let waiting = self.turns.waitingForTranscript
@@ -296,7 +285,7 @@ struct LiveControlTurns {
         peer?.close()
         peer = nil
         isMuted = false
-        showTranscript(false)
+        captioned = nil
         if let failure { voiceLog.error("Codex voice failed: \(failure, privacy: .private)") }
         state = failure.map(State.failed) ?? .idle
         if hasPeer, let id, let host {

@@ -22,13 +22,12 @@ in Settings → Voice to use the phrase recorder the next time you turn on liste
 
 During either kind of live call, click the **microphone** to mute or unmute.
 Muted calls send silence and still play replies. macOS may still show the microphone
-indicator. Click **Show transcript** to see both sides as each turn finishes.
-The card keeps up to 40 turns in memory while visible, including any dictated words.
-Closing the card, hiding the transcript or hanging up clears the display history.
-Each new call starts unmuted with the transcript hidden.
+indicator. Each reply is shown as text under the pointer as its turn finishes; the
+**captions** button turns the text under the pointer on or off, and is remembered.
+What you said is never shown. Each new call starts unmuted.
 
-If a permission blocks voice control, open the voice card with a right click
-or press ⌘, and select **Voice**. Under **Open Privacy Settings**, each shortcut
+If a permission blocks voice control, the voice card opens by itself. You can also
+press ⌘, and select **Voice**. Under **Open Privacy Settings**, each shortcut
 opens its own macOS pane. Microphone appears after a denial, Accessibility when
 **Control other apps** is enabled and needs access, and Screen Recording when
 pictures are enabled and no source is selected. Screen Recording is optional.
@@ -100,7 +99,7 @@ route to this command handler. Hanging up ends voice control of other apps.
 With **Send pictures when asked** enabled, connecting a live call selects the display
 under the pointer if macOS already grants screen access. Otherwise the system picker
 opens for one window or display. Cancel it to keep talking without screen access.
-To change the source, stop sharing, right-click the red phone and choose **Share Screen…**.
+To change the source, stop sharing and ask about your screen: the card opens with **Share Screen…**.
 Ask “Desktop, what does this chart show?” or
 “桌面，帮我解释这个错误”. Starting the question with “Desktop” or “桌面” makes the
 source explicit. Only an inspection request can capture a picture. Unsupported desktop
@@ -125,8 +124,9 @@ the focused editor. To dictate a question for someone else, start with “Dictat
 selection is required. Codex receives the original audio and is asked to reply in the speaker's
 language. Cascade leaves the voice choice to the service.
 
-Right-click the sidebar waveform with voice control off and choose **Talk to Codex**.
-Click the red phone to hang up. This opens a fresh conversation without the window snapshot
+**View → Talk to Codex** starts a separate voice chat while voice control is off. **View → Stop All Voice
+Tasks** ends what voice control works on by itself; say “stop that” to end one.
+Click the red phone to hang up. It opens a fresh conversation without the window snapshot
 or the current coding thread. A call never resumes automatically.
 
 Voice control uses **Speak replies with ChatGPT Voice** by default (Settings → Voice →
@@ -341,7 +341,7 @@ needs an API key.
   button's visibility, Fast answers and the pointer (microphone access stays in General). Toggle Voice Control (⌥⌘V, View
   menu) has no row under Shortcuts (`group` nil); its key is recorded in the Voice tab. `VoiceControl`
   supplies the switch state directly. Only the phrase recorder stores `voiceControlEnabled`. "Show the voice button" controls
-  visibility while voice control is off. Right-click the waveform to open the card.
+  visibility while voice control is off. A right click on the waveform does nothing.
   Changes to the phrase listening default are followed only once `restore` has run (the app's
   launch), so a `VoiceControl` a test makes never starts listening because another wrote the default. Voice never offers the
   command, as turned off by voice it could not be turned on again.
@@ -361,7 +361,7 @@ Proposed, not built (each needs the person's go-ahead):
 Plan allowance: a day of voice testing and benchmarks used about a third of a weekly ChatGPT plan
 allowance. A phrase reads
 15–21K tokens, mostly cached; Fast answers spends more allowance; a timer task spends a turn every wake.
-The microphone's card shows the tokens used since voice control was switched on, and the rate an hour.
+Each phrase's tokens are in the log (`cascade-control log`).
 
 Known gaps:
 
@@ -400,8 +400,8 @@ P=$PWD; open -n --env CASCADE_WORKTREES_DIR=$P/.build/dev-worktrees \
   --ptyd-path "$P/../crates/cascade-ptyd/target/release/cascade-ptyd" --data-dir "$P/.build/dev-data"
 ```
 
-Then click the waveform at the foot of the sidebar. Right-click it to see the status,
-the last phrases and what came of each, and the open tasks. Times and tokens are in the log, below.
+Then click the waveform at the foot of the sidebar. The status, what
+came of each phrase, times and tokens are in the log, below.
 
 Work the debug copy from a shell:
 

@@ -57,7 +57,7 @@ struct SidebarView: View {
             HStack(spacing: 0) {
                 SidebarAccountButton(shell: viewModel.shell, settings: viewModel.openSettings,
                                      sidebarWidth: sidebarWidth)
-                if let voice = viewModel.voice { VoiceFooterButton(voice: voice, card: voiceCard) }
+                if let voice = viewModel.voice { VoiceFooterButton(voice: voice) }
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { sidebarWidth = $0 }
         }

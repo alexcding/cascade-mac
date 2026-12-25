@@ -97,7 +97,7 @@ struct ChatPageComposerField: NSViewRepresentable {
                 textView.window?.selectPreviousKeyView(nil)
             case #selector(NSResponder.cancelOperation(_:)):
                 // Never the system's word completion, which Escape opens in a text view.
-                if menu { composer.closeMenu() } else { textView.nextResponder?.tryToPerform(#selector(NSResponder.cancelOperation(_:)), with: nil) }
+                if menu { composer.closeMenu() } else if composer.dictation.active { composer.dictation.cancel() } else { textView.nextResponder?.tryToPerform(#selector(NSResponder.cancelOperation(_:)), with: nil) }
             case #selector(NSResponder.complete(_:)):
                 break
             case #selector(NSResponder.insertNewline(_:)):
@@ -105,7 +105,7 @@ struct ChatPageComposerField: NSViewRepresentable {
                     insert("\n")
                 } else {
                     report()
-                    composer.press("Enter")
+                    if menu || !composer.dictation.takesSend() { composer.press("Enter") }
                 }
             case #selector(NSResponder.insertLineBreak(_:)), #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
                 insert("\n")
@@ -156,7 +156,7 @@ struct ChatPageComposerField: NSViewRepresentable {
             let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
             if [36, 76].contains(event.keyCode), !modifiers.isDisjoint(with: [.command, .control]) {
                 report()
-                composer.press("Enter", modifiers)
+                if composer.menu != nil || !composer.dictation.takesSend(modifiers) { composer.press("Enter", modifiers) }
                 return true
             }
             if modifiers == .command, event.charactersIgnoringModifiers == "f" { find(); return true }

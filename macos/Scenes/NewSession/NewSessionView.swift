@@ -85,7 +85,7 @@ struct NewTaskModeControl: View {
 
     var body: some View {
         PillSwitch(values: NewSessionViewModel.Mode.allCases, selection: model.switchThumb, title: \.title,
-                   id: "new-task-mode", height: 30, track: Theme.composerFill) { mode in
+                   id: "new-task-mode", height: 40, fontSize: 15, padding: 22, track: Theme.composerFill) { mode in
             // The side changes at once; only the thumb moves.
             withAnimation(nil) { model.setMode(mode) }
         }

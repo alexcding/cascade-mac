@@ -300,7 +300,7 @@ struct DictationTranscript {
         guard status == 200, let text = reply.text else {
             throw DictationFailure(reply.error ?? "GPT-6.3 Astra could not transcribe the recording.")
         }
-        guard !text.isEmpty else { throw DictationFailure("No speech was detected.") }
+        guard !text.isEmpty else { throw DictationFailure.silence }
         draft.receive(text)
         return draft.text
     }

@@ -91,6 +91,7 @@ import UniformTypeIdentifiers
     /// The last request the field acted on (`ChatComposing.focusTaken`); not drawn.
     @ObservationIgnored var focusTaken = 0
     let completion = ComposerCompletion()
+    let dictation = ComposerDictation()
     /// The chat made for a Start whose first message then failed: Start again sends it there
     /// rather than making another chat.
     private(set) var startedShell: ChatThreadShell?

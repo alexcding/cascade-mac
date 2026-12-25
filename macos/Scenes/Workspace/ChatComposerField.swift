@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 /// What `ChatComposerField` writes into: a message with one `ChatCompletion.fileMark` per attached
 /// file, the files in order, and what Return does.
-@MainActor protocol ChatComposing: AnyObject {
+@MainActor protocol ChatComposing: DictationField {
     /// The message can be written in now, and files added to it.
     var canEdit: Bool { get }
     var canAttach: Bool { get }
@@ -28,6 +28,7 @@ import UniformTypeIdentifiers
     var caret: Int? { get }
     /// The `/` and `@` menu over the box.
     var completion: ComposerCompletion { get }
+    var dictation: ComposerDictation { get }
 }
 
 extension ChatComposing {
@@ -156,6 +157,7 @@ struct ChatComposerField: NSViewRepresentable {
                 if let row { chat.complete(with: row) } else { textView.window?.selectNextKeyView(nil) }
             case #selector(NSResponder.cancelOperation(_:)):
                 if row != nil { chat.completion.dismiss(); break }
+                if chat.dictation.active { chat.dictation.cancel(); break }
                 // Never the system's word completion, which Escape opens in a text view: up the chain,
                 // to whatever holds the field (a sheet, a window that closes on it).
                 textView.nextResponder?.tryToPerform(#selector(NSResponder.cancelOperation(_:)), with: nil)
@@ -166,7 +168,7 @@ struct ChatComposerField: NSViewRepresentable {
                     insertNewline(in: textView)
                 } else if let row {
                     chat.complete(with: row)
-                } else {
+                } else if !chat.dictation.takesSend() {
                     Task { await chat.submit() }
                 }
             case #selector(NSResponder.insertLineBreak(_:)), #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
@@ -577,12 +579,13 @@ struct ChatFileChip: Sendable {
 }
 
 extension ChatComposing {
-    func acceptDictation(_ words: String, send: Bool) {
-        guard canEdit else { return }
-        let result = DictationCapture.inserting(words, into: draft, at: caret)
-        edit(result.text, files: attachments, caret: result.caret)
-        // Starting a submission disables the microphone and cancels capture.
-        // The accepted message now belongs to the composer.
-        if send { Task { await submit() } } else { requestFocus() }
+    var dictationText: String { draft }
+    var dictationCaret: Int? { caret }
+    var dictationSelects: Bool { caret == nil }
+    func showDictation(_ text: String, caret: Int) {
+        if canEdit { edit(text, files: attachments, caret: caret) }
     }
+    /// In a task of its own: a submission takes no more text, which ends the dictation that asked for it.
+    func sendDictation(_ keys: NSEvent.ModifierFlags) { if canEdit { Task { await submit() } } }
+    func focusForDictation() { requestFocus() }
 }

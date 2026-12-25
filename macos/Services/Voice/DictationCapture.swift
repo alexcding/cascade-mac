@@ -100,7 +100,56 @@ struct DictationDraft {
 
 struct DictationFailure: LocalizedError {
     let errorDescription: String?
+    /// Nothing was said, rather than something going wrong.
+    private(set) var silent = false
     init(_ message: String) { errorDescription = message }
+
+    static var silence: DictationFailure {
+        var failure = DictationFailure("No speech was detected. Try again.")
+        failure.silent = true
+        return failure
+    }
+}
+
+/// How loud the last seconds were, a bar for every twentieth of one, for the wave drawn while recording.
+struct DictationWave: Equatable {
+    static let rate = 20.0
+    private static let samplesPerBar = 800, kept = 400
+    private(set) var bars: [Float] = []
+    /// How many bars the last piece of sound brought, and when: they are drawn as they were said, not at once.
+    private(set) var arrived = 0
+    private(set) var at = Date.distantPast
+    private var sum: Float = 0
+    private var count = 0
+
+    /// 16 kHz mono samples, 16 bits each.
+    mutating func append(_ bytes: Data, at time: Date = .now) {
+        arrived = 0
+        at = time
+        bytes.withUnsafeBytes { raw in
+            for offset in stride(from: 0, to: raw.count - 1, by: 2) {
+                let sample = Float(raw.loadUnaligned(fromByteOffset: offset, as: Int16.self)) / 32_768
+                sum += sample * sample
+                count += 1
+                guard count == Self.samplesPerBar else { continue }
+                bars.append(Self.level(rms: (sum / Float(count)).squareRoot()))
+                arrived += 1
+                (sum, count) = (0, 0)
+            }
+        }
+        if bars.count > Self.kept { bars.removeFirst(bars.count - Self.kept) }
+    }
+
+    /// A quiet room is flat and a close voice full.
+    private static func level(rms: Float) -> Float {
+        guard rms > 0 else { return 0 }
+        return max(0, min(1, (20 * log10(rms) + 55) / 40))
+    }
+
+    /// How many of the newest bars are still to be shown at `time`.
+    func behind(at time: Date) -> Double {
+        max(0, Double(arrived) - max(0, time.timeIntervalSince(at)) * Self.rate)
+    }
 }
 
 /// One converter per tap, used only from the tap's serial audio callback.
@@ -150,6 +199,11 @@ private final class DictationTap: @unchecked Sendable {
     private(set) var phase = Phase.idle
     private var draft = DictationDraft()
     private(set) var recordingID: UUID?
+    private(set) var wave = DictationWave()
+    /// Told each time what was heard changes the words, for a field that shows them as they are said.
+    @ObservationIgnored var onPreview: ((String) -> Void)?
+    /// Nothing was said: true when that is no failure to tell of.
+    @ObservationIgnored var onSilence: (() -> Bool)?
     var editBase: String? { draft.editBase }
     func receivePreview(_ text: String, acknowledging proposed: String? = nil) {
         if !draft.needsReview, text == proposed, preview == proposed { draft = DictationDraft() }
@@ -157,8 +211,11 @@ private final class DictationTap: @unchecked Sendable {
     }
     private(set) var shouldSend = false
     private(set) var requiresReview = false
+    /// Off once the recording failed or needs a look: its words are kept, and a late Send does not send them.
+    private(set) var sendable = true
     func requireReview() {
         requiresReview = true
+        sendable = false
         shouldSend = false
         failure = "The transcript changed. Review both versions before sending."
     }
@@ -193,7 +250,9 @@ private final class DictationTap: @unchecked Sendable {
         Self.current = self
         failure = nil
         requiresReview = false
+        sendable = true
         draft = DictationDraft()
+        wave = DictationWave()
         shouldSend = false
         phase = .preparing
         let id = UUID()
@@ -219,13 +278,17 @@ private final class DictationTap: @unchecked Sendable {
                 }
                 for try await bytes in stream {
                     try Task.checkCancellation()
+                    wave.append(bytes)
                     let packets = try await encoder.encode(bytes)
                     if packets.isEmpty { continue }
                     try Task.checkCancellation()
                     sequence += 1
                     let result = try await exchange(.init(id: id, sequence: sequence, action: .audio, packets: packets))
                     try Task.checkCancellation()
-                    if !result.isEmpty { draft.receive(result) }
+                    if !result.isEmpty {
+                        draft.receive(result)
+                        onPreview?(preview)
+                    }
                 }
                 try Task.checkCancellation()
                 let tail = try await encoder.encode(Data(), finishing: true)
@@ -234,18 +297,20 @@ private final class DictationTap: @unchecked Sendable {
                 let text = try await exchange(.init(id: id, sequence: sequence, action: .finish, packets: tail))
                 try Task.checkCancellation()
                 opened = false
-                guard !Self.singleLine(text).isEmpty else { throw DictationFailure("No speech was detected. Try again.") }
+                guard !Self.singleLine(text).isEmpty else { throw DictationFailure.silence }
                 draft.receive(text)
                 if draft.needsReview { requireReview() }
                 let words = Self.singleLine(draft.text)
-                guard !words.isEmpty else { throw DictationFailure("No speech was detected. Try again.") }
+                guard !words.isEmpty else { throw DictationFailure.silence }
                 try await insert(words)
             } catch {
                 if opened {
                     let cancel = DictationFrame(id: id, sequence: sequence + 1, action: .cancel)
                     Task { _ = try? await exchange(cancel) }
                 }
-                if !Task.isCancelled {
+                let silent = (error as? DictationFailure)?.silent == true && preview.isEmpty
+                if !Task.isCancelled, !(silent && onSilence?() == true) {
+                    sendable = false
                     failure = error.localizedDescription
                     // A failed final pass keeps a usable preview for review.
                     if opened, !preview.isEmpty {
@@ -276,6 +341,8 @@ private final class DictationTap: @unchecked Sendable {
     }
 
     func finish(send: Bool = false) {
+        // Send pressed while the last words are being written still sends them.
+        if phase == .finishing, send, sendable { shouldSend = true }
         guard phase == .listening else { return }
         shouldSend = send
         phase = .finishing

@@ -340,38 +340,38 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         call.end()
     }
 
-    @Test func transcriptIsOptInAndClearedBetweenCalls() async throws {
+    @Test func aCallsRepliesAreCaptionedOnceAndNeverThePersonsWords() async throws {
         let host = Host(), peer = Peer()
         let call = CodexCall { _, changed in peer.changed = changed; return peer }
+        var said: [String] = []
+        call.caption = { said.append($0) }
         call.start(using: host, after: nil, permission: { true })
         defer { call.end() }
         await settle { !host.calls.isEmpty }
-        peer.changed?(true)
         let receive = try #require(peer.receive)
-        receive(done)
-        #expect(!call.showsTranscript && call.transcript.isEmpty)
-        call.showTranscript(true)
-        let answer = Data(#"{"type":"turn.done","turn":{"role":"assistant","id":"a1","transcript":"Hi there"}}"#.utf8)
-        for frame in [start, delegate, done, done, answer] { receive(frame) }
-        #expect(call.transcript.map(\.text) == ["Cascade, please open settings.", "Hi there"])
-        #expect(call.transcript.map(\.isUser) == [true, false])
-        #expect(peer.sent.isEmpty)
-        call.showTranscript(false)
+        let answer = Data(#"{"type":"turn.done","turn":{"role":"assistant","id":"a1","transcript":" Hi there "}}"#.utf8)
         receive(answer)
-        #expect(call.transcript.isEmpty)
-        call.showTranscript(true)
-        for i in 0..<43 {
-            receive(Data(#"{"type":"turn.done","turn":{"role":"assistant","id":"a\#(i)","transcript":"line \#(i)"}}"#.utf8))
-        }
-        #expect(call.transcript.count == 40 && call.transcript.first?.text == "line 3")
-        call.end()
-        #expect(call.transcript.isEmpty && !call.showsTranscript)
-        call.start(using: host, after: nil, permission: { true })
-        await settle { peer.receive != nil }
+        #expect(said.isEmpty)
         peer.changed?(true)
-        call.showTranscript(true)
+        for frame in [start, delegate, done, answer, answer] { receive(frame) }
+        #expect(said == ["Hi there"])
+        #expect(peer.sent.isEmpty)
+        call.end()
         receive(answer)
-        #expect(call.transcript.isEmpty)
+        #expect(said == ["Hi there"])
+    }
+
+    @Test func theCaptionsSwitchRulesThePointersTextOnlyDuringACall() {
+        let cursor = FakeCursor.shared, store = UserDefaults.standard, kept = store.object(forKey: FakeCursor.captionsKey)
+        let inCall = cursor.inCall
+        defer { cursor.inCall = inCall; store.set(kept, forKey: FakeCursor.captionsKey) }
+        store.removeObject(forKey: FakeCursor.captionsKey)
+        cursor.inCall = true
+        #expect(cursor.showsText)
+        store.set(false, forKey: FakeCursor.captionsKey)
+        #expect(!cursor.showsText)
+        cursor.inCall = false
+        #expect(cursor.showsText)
     }
 
     @Test func liveDelegationsNeedTheMatchingFinishedUserTurnAndRunOnce() {
@@ -427,7 +427,6 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         peer.changed?(true)
         #expect(sharingStarts == 1)
         let accept = try #require(peer.receive)
-        call.showTranscript(true)
         accept(start)
         accept(delegate)
         accept(delegate)
@@ -436,7 +435,6 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         #expect(String(decoding: try #require(peer.sent.first), as: UTF8.self).contains("One moment"))
         accept(done)
         await settle { peer.sent.count == 2 }
-        #expect(call.transcript.map(\.text) == ["Cascade, please open settings."])
         #expect(host.calls.count == 1)
         #expect(host.looks.isEmpty && host.asked.isEmpty && host.conversations == [.codex])
         #expect(host.performed == [.command(.settings)])
@@ -810,8 +808,7 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         #expect(host.calls.count == 1)
         #expect(host.calls.first?.speaker == true)
         speaker.toggleMute()
-        speaker.showTranscript(true)
-        #expect(peer.mutes.isEmpty && !speaker.showsTranscript && peer.receive == nil)
+        #expect(peer.mutes.isEmpty && peer.receive == nil)
         #expect(host.calls.first?.offer == "offer")
         peer.changed?(true)
         await settle { host.calls.count == 2 }
@@ -1170,7 +1167,7 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
     }
 
     /// The button as the sidebar has it, clicked by events of the app's own.
-    @Test(.timeLimit(.minutes(1))) func aClickOnlySwitchesItAndARightClickOpensTheCard() async throws {
+    @Test(.timeLimit(.minutes(1))) func aClickOnlySwitchesItAndARightClickDoesNothing() async throws {
         let listener = ScriptedListener(), host = Host()
         let voice = VoiceControl(listener: listener, defaults: defaults())
         voice.host = host
@@ -1185,7 +1182,7 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
                 Button("Privacy test") {}.accessibilityIdentifier(VoicePrivacyPane.screen.identifier)
                 Toggle("Mic test", isOn: .constant(false)).accessibilityIdentifier(VoiceControl.settingsIdentifier)
                 Spacer()
-                VoiceFooterButton(voice: voice, card: card)
+                VoiceFooterButton(voice: voice)
             }
         }.voiceCard(voice, card))
         window.showAside()
@@ -1225,8 +1222,9 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         #expect(!card.shown)
 
         try await click(.rightMouseDown, microphone)
-        #expect(card.shown)
+        #expect(!card.shown)
         #expect(voice.enabled)
+        card.open()
         // Its Stops are the person's: voice and `cascade-control` are never offered them.
         voice.applyTasks([VoiceTaskChange(op: "open", title: "answer with yes", wake: ["agent_finished"])])
         try await Task.sleep(for: .milliseconds(200))
@@ -1243,38 +1241,27 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         #expect(!card.shown)
         try await Task.sleep(for: .milliseconds(500))
         #expect(!VoiceCardRegion.holds(onCard, in: window))
-
-        try await click(.rightMouseDown, microphone)
-        #expect(card.shown)
-        try await click(.rightMouseDown, microphone)
-        #expect(!card.shown)
     }
 
-    @Test func aRightClickOpensTheCardAndAnotherClosesIt() {
-        let card = VoiceCardState()
-        card.toggle()
-        #expect(card.shown)
-        card.toggle()
-        #expect(!card.shown)
-    }
-
-    @Test func liveFooterTogglesMicrophoneAndTranscriptByHandOnly() async throws {
+    @Test func liveFooterTogglesMicrophoneAndCaptionsByHandOnly() async throws {
         let host = Host(), peer = Peer(), card = VoiceCardState()
         let call = CodexCall { _, changed in peer.changed = changed; return peer }
         let voice = VoiceControl(listener: ScriptedListener(), defaults: defaults(), call: call, microphonePermission: { true })
         voice.host = host
-        defer { call.end() }
+        let store = UserDefaults.standard, kept = store.object(forKey: FakeCursor.captionsKey)
+        store.removeObject(forKey: FakeCursor.captionsKey)
+        defer { call.end(); store.set(kept, forKey: FakeCursor.captionsKey) }
         _ = NSApplication.shared
         let width = MainWindowMetrics.sidebarMin
         let window = NSWindow(contentRect: NSRect(x: 200, y: 200, width: width, height: 520), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: VStack(spacing: 0) {
             Button("Visible") {}
-            DictationButton()
+            DictationButton {}
             Spacer()
             HStack(spacing: 0) {
                 SidebarAccountButton(shell: ShellStore(preferences: defaults()), settings: {}, sidebarWidth: width)
-                VoiceFooterButton(voice: voice, card: card)
+                VoiceFooterButton(voice: voice)
             }
         }.voiceCard(voice, card))
         window.showAside()
@@ -1299,19 +1286,18 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         try await Task.sleep(for: .milliseconds(400))
         let mute = width - 42 - 15, captions = mute - 30
         try await press(captions)
-        #expect(card.shown && call.showsTranscript)
-        peer.receive?(done)
+        // It switches the text under the pointer and opens nothing.
+        #expect(store.object(forKey: FakeCursor.captionsKey) as? Bool == false && !card.shown)
         try await press(mute)
-        #expect(call.isMuted && call.transcript.count == 1 && card.shown)
+        #expect(call.isMuted && !card.shown)
         let offered = await AppControl().look().map(\.label)
         #expect(offered.contains("Visible"))
         #expect(!offered.contains(String(localized: "Dictate text")))
         #expect(!offered.contains(String(localized: "Unmute microphone")))
-        #expect(!offered.contains(String(localized: "Hide transcript")))
-        #expect(!offered.contains { $0.contains("please open settings") })
+        #expect(!offered.contains(String(localized: "Show text under the pointer")))
         try await press(mute)
         try await press(captions)
-        #expect(!card.shown && !call.showsTranscript && call.transcript.isEmpty)
+        #expect(store.object(forKey: FakeCursor.captionsKey) as? Bool == true && !card.shown)
         #expect(peer.mutes == [true, false] && !call.isMuted && call.state == .connected)
         try await press(width - 21)
         #expect(call.state == .idle && peer.closed)
@@ -1715,6 +1701,14 @@ private enum VoiceRecordingFixture {
         voice.wake(VoiceWake(kind: .agentPermission, session: "s1", text: "asks"))
         await settle(seconds: 3) { voice.journal.contains { $0.text.hasPrefix("Task stopped before") } }
         #expect(host.performed == [.press("e1")])
+    }
+
+    @Test func everyTaskIsStoppedAtOnce() async {
+        let (voice, _) = await listening()
+        voice.applyTasks([watch, VoiceTaskChange(op: "open", title: "tell me", wake: ["agent_finished"])])
+        #expect(voice.tasks.open.count == 2)
+        voice.stopAllTasks()
+        #expect(voice.tasks.open.isEmpty && voice.enabled)
     }
 
     /// Closed by the model in the answer that acts for it: the actions are still done.

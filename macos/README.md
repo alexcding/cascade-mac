@@ -461,11 +461,22 @@ worktree files and unsaved editor buffers require separate preservation.
 
 ## Dictation
 
-End any live call and turn off sidebar Voice Control before using the Mac microphone. Click the mic in a composer to
-record, correct the text in the preview, then choose **Stop** to keep it or **Send**
-to submit. In Terminal, **Stop** allows review before **Insert**. **Send** submits
-a line, so review shell commands first. **Cancel** discards the take. A noisy room
-or an unavailable speech language can limit the preview.
+End any live call and turn off sidebar Voice Control before using the Mac microphone. Click the mic in a
+message box to record: the words are written in the box at the caret as they are said, where they can be
+corrected, and the voice shows as a wave in the row under them. Nothing opens over the box. The check stops and
+keeps the text, the arrow or Return stops and sends it, and the cross or Escape takes the words back. When the
+recording ends its own transcript replaces the live words, keeping what was corrected (`ComposerDictation`). Only
+a change among the words corrects them: text written beside them is the person's, and the cross leaves it. The words
+stand still while text is selected. Return with nothing said sends what was typed. Switching chats, or a list of the agent's over the box, ends it. A
+noisy room or an unavailable speech language can limit the live words.
+
+A terminal's mic is at its bottom trailing corner, with the wave beside it while it listens. The words are typed at
+the prompt as they are said, and a word heard differently is taken back with Backspace and typed again
+(`PromptDictation`). The check leaves them at the prompt; the arrow presses Return too, which sends them to the
+agent or runs them in a shell. A key of the person's own ends the dictation and leaves the words as
+they stand; the cross takes them back. The words go in pieces of 100 characters, since agents fold a long write into
+one "[Pasted text]". The last letter reserves the prompt, so Return goes only to the program the words were typed
+into. A paired phone dictating there ends the Mac's own dictation. Words that could not be typed are told in the banner with the reason.
 
 `DictationCapture.swift` and `DictationAAC.swift` are shared with iOS. Each device
 encodes 16 kHz mono audio as AAC-LC at 24 kbps. Stop and Send flush the encoder's

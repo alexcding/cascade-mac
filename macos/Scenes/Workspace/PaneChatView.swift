@@ -155,21 +155,31 @@ struct StartSheet<Below: View, Chips: View, Agent: View>: View {
                               identifier: field)
         } below: {
             below
+            DictationFailureLine(dictation: model.dictation)
         } leading: {
             ChatAttachButton(chat: model,
                              help: String(localized: "Attach files or folders. Images go with the message; other files are named by their path."),
                              identifier: "\(name)-attach")
         } chips: {
-            chips
+            if !model.dictation.active { chips }
         } agent: {
-            agent
-            DictationButton { words, send in
-                model.acceptDictation(words, send: send)
+            if model.dictation.active {
+                DictationStrip(capture: model.dictation.capture) { model.dictation.cancel() }.layoutPriority(1)
+            } else {
+                agent
+                DictationButton { model.dictation.start(in: model) }.disabled(!model.canEdit || busy)
             }
-            .id(ObjectIdentifier(model)).disabled(!model.canEdit || busy)
         } start: {
-            ComposerStartButton(enabled: enabled, busy: busy, label: label, identifier: "\(name)-create") { Task { await model.submit() } }
+            if model.dictation.active {
+                DictationSendButton(capture: model.dictation.capture)
+            } else {
+                ComposerStartButton(enabled: enabled, busy: busy, label: label, identifier: "\(name)-create") {
+                    model.dictation.clearFailure()
+                    Task { await model.submit() }
+                }
+            }
         }
+        .dictationEnds(model.dictation, enabled: model.canEdit)
         // Files and images dropped anywhere on the box land in its message, the box ringed while they are over it.
         .composerDropRing(dropTargeted)
         .chatAttachmentDrop(into: model, targeted: $dropTargeted)

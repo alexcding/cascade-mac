@@ -38,6 +38,9 @@ final class TerminalPipe: @unchecked Sendable {
     private var lastStateSequence: UInt64?
     private var ended = false
     private var inputEnqueues = 0
+    /// Told when the person types or pastes, while something is being written at the prompt for them.
+    private var typingWatch: (@Sendable () -> Void)?
+    private var typed = false
     private var latestViewport: InMemoryTerminalViewport?
     private var ownsGeometryResponses = false
     private var ownsAppearanceResponses = false
@@ -412,6 +415,30 @@ final class TerminalPipe: @unchecked Sendable {
         error(message)
     }
 
+    /// Watches for the person's own keys from now on; nil stops.
+    func watchTyping(_ told: (@Sendable () -> Void)?) {
+        lock.withLock { typingWatch = told; typed = false }
+    }
+
+    /// The person has typed since the watch began: known before their key is on its way.
+    var personTyped: Bool { lock.withLock { typed } }
+
+    /// The terminal's own answers to what a program asks (its colours, the cursor's place, what it can do)
+    /// and the reports a program turned on (the pointer, the focus) go the way keys do, and are no typing.
+    static func isReport(_ data: Data) -> Bool {
+        let bytes = Array(data.prefix(64))
+        // Option with one of these keys is the two bytes alone.
+        guard bytes.count > 2, bytes[0] == 0x1b else { return false }
+        // Strings: OSC, DCS, APC, PM and SOS.
+        if [UInt8(ascii: "]"), UInt8(ascii: "P"), UInt8(ascii: "_"), UInt8(ascii: "^"), UInt8(ascii: "X")].contains(bytes[1]) { return true }
+        guard bytes[1] == UInt8(ascii: "[") else { return false }
+        // No key begins its numbers with one of these; a kitty key's are plain.
+        if (UInt8(ascii: "<")...UInt8(ascii: "?")).contains(bytes[2]) { return true }
+        guard let final = bytes[2...].first(where: { $0 >= 0x40 }) else { return false }
+        if final == bytes[2] { return [UInt8(ascii: "I"), UInt8(ascii: "O"), UInt8(ascii: "M")].contains(final) }
+        return [UInt8(ascii: "R"), UInt8(ascii: "c"), UInt8(ascii: "n"), UInt8(ascii: "t"), UInt8(ascii: "y"), UInt8(ascii: "M")].contains(final)
+    }
+
     private func write(_ data: Data) {
         lock.lock()
         // The drain fence keeps replies to historical terminal queries from being
@@ -419,7 +446,10 @@ final class TerminalPipe: @unchecked Sendable {
         guard !replaying, !failed, !ended, termID != nil else { lock.unlock(); return }
         let input = input
         inputEnqueues += 1
+        var told: (@Sendable () -> Void)?
+        if let typingWatch, !typed, !Self.isReport(data) { typed = true; told = typingWatch }
         lock.unlock()
+        told?()
         input?.enqueue(data)
         lock.lock(); inputEnqueues -= 1; lock.unlock()
     }

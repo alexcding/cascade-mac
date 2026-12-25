@@ -6,10 +6,10 @@ import SwiftUI
 /// the app hears; it pulses while the model reads a phrase. Then for a moment a check when something
 /// was done, or a dash when nothing was. A failure is a crossed-out microphone whose tooltip says why;
 /// what to say instead of a phrase nothing could be done for is said under the AI's pointer
-/// (`FakeCursor.say`). A click only switches it; a right click opens its card (`VoiceCard`).
+/// (`FakeCursor.say`). A click only switches it, and a right click does nothing: its card (`VoiceCard`)
+/// opens by itself, when a permission or the shared screen needs the person.
 struct VoiceFooterButton: View {
     let voice: VoiceControl
-    let card: VoiceCardState
     /// The footer's height, which the card floats above.
     static let height: CGFloat = 42
 
@@ -29,6 +29,7 @@ struct VoiceFooterButton: View {
     }
 
     @AppStorage(VoiceControl.buttonKey) private var showsButton = true
+    @AppStorage(FakeCursor.captionsKey) private var captions = true
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -63,12 +64,11 @@ struct VoiceFooterButton: View {
 
     private var callControls: some View {
         HStack(spacing: 0) {
-            callButton(voice.call.showsTranscript ? "captions.bubble.fill" : "captions.bubble",
-                       title: voice.call.showsTranscript ? String(localized: "Hide transcript") : String(localized: "Show transcript"),
-                       highlighted: voice.call.showsTranscript, identifier: "voice-call-transcript") {
-                let show = !voice.call.showsTranscript
-                voice.call.showTranscript(show)
-                if show { card.open() } else { card.close() }
+            callButton(captions ? "captions.bubble.fill" : "captions.bubble",
+                       title: captions ? String(localized: "Hide text under the pointer") : String(localized: "Show text under the pointer"),
+                       highlighted: captions, identifier: "voice-call-captions") {
+                captions.toggle()
+                FakeCursor.shared.captionsChanged()
             }
             if voice.desktop.selection != nil {
                 Button { voice.desktop.stop() } label: {
@@ -105,7 +105,7 @@ struct VoiceFooterButton: View {
         .help("End Codex Call")
         .accessibilityLabel(Text("End Codex Call"))
         .accessibilityValue(voice.call.state == .connecting ? Text("Connecting…") : Text("Connected"))
-        .overlay(VoiceCardRegion(rightClicked: card.toggle))
+        .overlay(VoiceCardRegion(ignoresRightClick: true))
     }
 
     private func callButton(_ symbol: String, title: String, highlighted: Bool, identifier: String,
@@ -152,10 +152,8 @@ struct VoiceFooterButton: View {
         // A footer button, as Settings beside it: never takes the keyboard focus, so no focus ring.
         .focusable(false)
         .focusEffectDisabled()
-        .help(voice.enabled ? help : help + "\n" + String(localized: "Right-click to talk to Codex."))
-        .overlay(VoiceCardRegion(rightClicked: card.toggle))
-        // For VoiceOver and the keyboard, which have no right click here.
-        .accessibilityAction(named: Text("Show Details")) { card.toggle() }
+        .help(help)
+        .overlay(VoiceCardRegion(ignoresRightClick: true))
         .accessibilityLabel(Text("Voice Control"))
         .accessibilityIdentifier(VoiceControl.footerIdentifier)
         .accessibilityValue(Text(voice.enabled ? (voice.tasks.open.isEmpty ? "On" : "On, \(voice.tasks.open.count) tasks") : "Off"))

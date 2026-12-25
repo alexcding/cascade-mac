@@ -68,7 +68,12 @@ import Observation
 
     func startCall() {
         guard !enabled, let host else { return }
-        call.start(using: host, after: lifecycle, permission: requestMicrophone)
+        call.start(using: host, after: lifecycle, ended: { [weak self] in self?.sayFailedCall() }, permission: requestMicrophone)
+    }
+
+    /// Why a call did not start or ended by itself, under the pointer: the sidebar may be hidden.
+    private func sayFailedCall() {
+        if case .failed(let reason) = call.state { Self.reply(reason) }
     }
 
     /// A live microphone is always started by hand. It owns both audio directions
@@ -96,6 +101,7 @@ import Observation
             desktop.stop()
             liveControl = false
             setEnabled(false)
+            sayFailedCall()
         }, stopSharing: { [weak self] in self?.desktop.stop() }, permission: requestMicrophone)
     }
 
@@ -905,7 +911,7 @@ import Observation
     private func describeDesktop(_ question: String, selection: UUID?, run: Int) async -> String? {
         guard let selection, desktop.selection == selection, VoicePictures.allowed, let host else {
             if VoicePictures.allowed, desktop.selection == nil { permissionHelp += 1 }
-            return "No screen is shared. Right-click the red phone and choose Share Screen."
+            return "No screen is shared. Choose Share Screen at the foot of the sidebar."
         }
         let unavailable = String(localized: "Couldn’t read the shared screen.")
         guard let picture = await desktop.picture(for: selection) else { return unavailable }
@@ -992,6 +998,8 @@ import Observation
         stopped.insert(id)
         note("Task \(task.id) stopped by you: \(task.title)")
     }
+
+    func stopAllTasks() { for task in tasks.open { stopTask(task.id) } }
 
     /// Something happened that tasks may wait on: those it wakes are asked about it once the events
     /// of a moment are gathered.

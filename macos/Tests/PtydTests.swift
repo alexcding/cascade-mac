@@ -124,6 +124,16 @@ private final class EventLog: @unchecked Sendable {
     let intended = try await session.draftDestination()
     try await session.deliverDraft("voice message", send: true, to: intended)
     #expect(try await log.receives("\u{1b}[200~voice message\u{1b}[201~\r"))
+    // Dictation taken back between its last letter and its Return: no Return, and the prompt is free at once.
+    let prompt = PromptDictation(session: session, target: intended)
+    let sending = Task { try await prompt.settle("said to it", send: true) }
+    #expect(try await log.receives("said to it"))
+    try await prompt.settle("")
+    await #expect(throws: CancellationError.self) { try await sending.value }
+    #expect(try await log.receives("said to it" + String(repeating: "\u{7f}", count: 10)))
+    #expect(!log.text.contains("said to it\r") && prompt.typed.isEmpty)
+    try await prompt.settle("said again", send: true)
+    #expect(try await log.receives("said again\r"))
     let request = DictationSend(target: target, recording: UUID(), line: "paired message", shared: false)
     // Exercise recording start and consumption, substituting a deterministic
     // transcript for the external recognizer.

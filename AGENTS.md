@@ -564,7 +564,7 @@ resumes if left on and sends each phrase to GPT-6.3 Astra through the Codex CLI.
   behind it, and a phrase being read goes first. A woken task acts only once mouse and keys have been left alone
   two seconds anywhere on the Mac (`secondsIdle`), with an arrow of its own that never moves yours and a caption
   that says "Task:", and stops at your click or key as a phrase does. Each task is held to 30 wakes an hour; the
-  microphone's card lists them with a Stop each, and turning voice off ends them all. Tasks are written after the
+  person ends them with Stop All Voice Tasks in the View menu or one by saying so, and turning voice off ends them all. Tasks are written after the
   actions in the answer, so a phrase that opens none waits no longer; a turn answered early tells its tasks in a
   `voice-tasks` event. What a task or `cascade-control` does is unattended (`run(_:on:unattended:)`): it never
   answers a permission prompt, known first by what it is: a chat page's tool approval is refused where the page
@@ -691,7 +691,7 @@ resumes if left on and sends each phrase to GPT-6.3 Astra through the Codex CLI.
 - **Background conversation is ignored.** The model also says whether a phrase was said to the app at all
   (`for_app`). For a request it could do nothing for, the AI's pointer says what
   was heard and what to say instead (`FakeCursor.say`), where it last was or at the real pointer. The
-  button's click opens nothing; a right click opens its card. A phrase cut at a pause ("keep typing in the…")
+  button's click opens nothing, and a right click does nothing. A phrase cut at a pause ("keep typing in the…")
   is answered `unfinished`, the last property so no phrase that acts waits for it: nothing is done or said,
   and the next phrase within ten seconds is sent as its end (`continues`).
 - **The model hears the voice itself** (`SpeechVoiceListener` with `recording`, `voice/intent.rs`). Voice control
@@ -707,7 +707,7 @@ resumes if left on and sends each phrase to GPT-6.3 Astra through the Codex CLI.
   Apple's speech recogniser is not used: it failed system-wide for hours ("IOSurfaceSharedEvent creation
   failed") and needs one recogniser per language. Claude takes no audio.
 - **ChatGPT Voice through Codex** (`Services/Voice/CodexCall.swift`, `voice/intent/call.rs`).
-  With voice control off, the microphone card offers Talk to Codex, an ephemeral conversation
+  With voice control off, Talk to Codex in the View menu (`VoiceMenuItems`) starts an ephemeral conversation
   in an empty folder. Live Voice Control streams on a separate, manually started call.
   `LiveControlTurns` joins a client delegation to a finished user turn by ID. The app
   uses the user's transcript for actions and sends the result over the same data channel.
@@ -726,18 +726,20 @@ resumes if left on and sends each phrase to GPT-6.3 Astra through the Codex CLI.
   Accessibility trees local. Never expose these commands to the planner, background
   tasks or `cascade-control`. The settings switch itself stays out of `AppControl.walk`.
   Muting disables the outgoing WebRTC audio track while keeping playback connected.
-  Only the person can unmute or enable the temporary transcript. It displays up to 40
-  completed turns and clears on hiding or ending the call. Keep the footer controls and
-  transcript out of unattended automation and the transcript out of the journal.
+  Each finished reply is shown as text under the pointer (`CodexCall.caption`), never what the person
+  said, and neither is in the journal. The captions button turns the text under the pointer on or off
+  (`FakeCursor.captionsKey`, kept for the next call) and opens nothing. Only the person can unmute;
+  keep the footer controls out of unattended automation.
   The pointer speaker uses the same WebRTC transport with a disabled
   outgoing audio track and `thread/realtime/appendSpeech`. Only one is active at a time.
   All use Codex's ChatGPT login. The direct WebSocket transport requires an API key.
-- **A right click on the waveform opens its card. A click starts voice control and the red phone ends a call** (`VoiceCard`): Liquid
+- **A click on the waveform starts voice control and the red phone ends a call; a right click does nothing.** Its card (`VoiceCard`)
+  opens by itself when a permission is missing or the shared screen fails: Liquid
   Glass over the sidebar's foot, never wider than the sidebar, that grows out of the button and goes back into it.
   It shows the status and the microphone's level, the last three phrases with what came of each
   (`VoiceControl.exchanges`; of dictation only that it was, and only while it is the last), the open tasks with a Stop
   each, and voice control's own tokens since it was switched on with what that comes to an hour (`VoiceControl.Tally`);
-  never the plan's share, which counts all Codex use on the account. Switched off, it says only that. Another right click, or a click on it or anywhere else, closes it, and still does what it was for;
+  never the plan's share, which counts all Codex use on the account. Switched off, it says only that. A click on it or anywhere else closes it, and still does what it was for;
   one on the button or the card is no taking over (`VoiceCardRegion`). What is on the card is
   never offered to voice or `cascade-control` (`VoiceCard.identifier`). Times, each phrase's tokens and each `cascade-control`
   request are in the log alone (`cascade-control log`).

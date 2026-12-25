@@ -144,10 +144,10 @@ your ChatGPT plan. Dictation sends no screenshots or session context.
 
 **Live Voice Control.** Click the sidebar waveform to start a call with Codex.
 Ask a question, switch tasks, or discuss a draft and say “type that here”.
-Use the microphone to mute, the captions button to see the transcript, and the
-red phone to hang up. For conversation alone, turn off Voice Control, right-click
-the waveform, and choose **Talk to Codex**. All modes use the Codex CLI’s ChatGPT
-sign-in.
+Replies are also shown as text under the pointer. Use the captions button to turn
+that text on or off, the microphone to mute, and the red phone to hang up.
+**View → Talk to Codex** starts a voice chat that does nothing in the app. All
+modes use the Codex CLI’s ChatGPT sign-in.
 
 - With pictures enabled, a screen question sends Codex a fresh still. Cascade
   selects the display under the pointer if it has permission. Otherwise macOS

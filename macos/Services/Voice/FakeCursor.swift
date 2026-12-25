@@ -23,6 +23,14 @@ import QuartzCore
     func holdOwnArrow() { ownArrowHolds += 1 }
     func releaseOwnArrow() { ownArrowHolds = max(0, ownArrowHolds - 1) }
 
+    /// Whether a call shows text under the pointer: its captions button. On unless switched off, and
+    /// kept for the next call. Outside a call, where there is no such button, the text always shows.
+    static let captionsKey = "voiceControlCaptions"
+    var inCall = false
+    var showsText: Bool { !inCall || UserDefaults.standard.object(forKey: Self.captionsKey) as? Bool ?? true }
+    /// The button was pressed: text on screen now goes, or comes back, at once.
+    func captionsChanged() { plate?.isHidden = !showsText }
+
     private var panel: NSPanel?
     private var ring: CALayer?
     private var caption: NSTextField?
@@ -151,6 +159,7 @@ import QuartzCore
     /// instead of a phrase nothing could be done for. Where it last was while it still shows, else
     /// where the real pointer is; it stays long enough to be read.
     func say(_ text: String) async {
+        guard showsText else { return }
         let panel = self.panel ?? make()
         fade?.cancel()
         let real = Self.movesRealPointer && !ownArrow
@@ -193,6 +202,7 @@ import QuartzCore
 
     private func show(_ text: String) {
         guard let caption, let plate, let panel else { return }
+        plate.isHidden = !showsText
         caption.stringValue = text
         // Wrapped to the widest line, all of it; the plate hangs under the arrow's tip, and the
         // panel grows to hold it, its tip where it was.

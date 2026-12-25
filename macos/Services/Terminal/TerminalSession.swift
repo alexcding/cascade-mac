@@ -70,8 +70,11 @@ final class TerminalSession: Identifiable {
     private(set) var noticeDismissed = false
     private(set) var inputNotice: String?
 
-    private func inputBusy() {
-        inputNotice = PtyError.inputBusy.localizedDescription
+    private func inputBusy() { showInputNotice(PtyError.inputBusy.localizedDescription) }
+
+    /// Says over the terminal why something was not typed into it.
+    func showInputNotice(_ text: String) {
+        inputNotice = text
         noticeDismissed = false
     }
     @ObservationIgnored private var pipe: TerminalPipe!
@@ -659,6 +662,43 @@ extension TerminalSession {
         guard ready, termID == target.run, surfaceGeneration == target.surface,
               launchedAgent == target.agent else { throw PtyError.closed }
         try target.validate(current, launched: launchedAgentForeground, asking: agentTurns.mayBeAsking, rows: rows)
+    }
+
+    /// Types at the prompt for dictation, unless the person has typed there since. `reserving` keeps the
+    /// prompt for the Return that follows (`submitDraft`): the daemon takes no one else's keys until then,
+    /// and an agent's words only while that agent is in the foreground, checked as it writes them.
+    func typeDraft(_ data: String, to target: DraftDestination, reserving: Bool = false) async throws {
+        try await writeDraft(data, part: reserving ? .paste : nil, to: target)
+        // A key pressed now is refused, so it is no reason to stop.
+        if reserving { pipe.watchTyping(nil) }
+    }
+
+    /// Presses Return on a prompt that was reserved, and on no other.
+    func submitDraft(to target: DraftDestination) async throws {
+        try await writeDraft("\r", part: .return, to: target)
+    }
+
+    /// Lets go of an agent's reserved prompt with no Return pressed. The daemon has no word for it: it drops a
+    /// reservation, writing nothing, when the group its Return is for is not in the foreground, and 1 never is.
+    func releaseDraft(to target: DraftDestination) async {
+        guard let client, !target.process.atShell else { return }
+        _ = try? await client.request(.init(op: "write", term: target.run, data: "\r", agentPgid: 1)) as Bool?
+    }
+
+    private func writeDraft(_ data: String, part: PtyRequest.LinePart?, to target: DraftDestination) async throws {
+        guard let client, commandWrites == 0 else { throw PtyError.inputBusy }
+        commandWrites += 1
+        defer { commandWrites -= 1 }
+        try await checkDestination(target)
+        guard !pipe.personTyped else { throw CancellationError() }
+        let shell = target.process.atShell
+        let _: Bool? = try await client.request(.init(op: "write", term: target.run, data: data,
+            agentPgid: part != nil && !shell ? target.process.pgid : nil, linePart: shell ? part : nil))
+    }
+
+    /// Calls `typed` once when the person types here themselves; nil stops watching.
+    func watchTyping(_ typed: (@MainActor @Sendable () -> Void)?) {
+        pipe.watchTyping(typed.map { typed in { @Sendable in Task { @MainActor in typed() } } })
     }
 
     /// Check again after the paste settles. Return must never pick a menu item

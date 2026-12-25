@@ -116,10 +116,19 @@ struct ComposerStartButton: View {
     let identifier: String
     let action: () -> Void
 
+    /// Stop's square is drawn as large as the "+" (`ComposerPlus`).
+    private var glyphSize: CGFloat {
+        switch symbol {
+        case "arrow.up": 15
+        case "stop.fill": 14
+        default: 12
+        }
+    }
+
     var body: some View {
         Button(action: action) {
             // Start's own colour is the text's, not the accent: black on a light page, white on a dark one.
-            Image(systemName: symbol).font(.system(size: symbol == "arrow.up" ? 15 : 12, weight: .semibold))
+            Image(systemName: symbol).font(.system(size: glyphSize, weight: .semibold))
                 .foregroundStyle(Theme.onProminent)
                 .frame(width: ComposerMetrics.control, height: ComposerMetrics.control)
                 .background(Circle().fill(enabled ? Theme.prominent : Color(nsColor: .tertiaryLabelColor)))

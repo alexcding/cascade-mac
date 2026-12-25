@@ -79,6 +79,7 @@ struct ChatPageComposerView: View {
     let composer: ChatPageComposer
     let terminal: Terminal?
     let find: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
     @State private var dropTargeted = false
     @State private var picking = false
     @State private var adding = false
@@ -97,26 +98,36 @@ struct ChatPageComposerView: View {
             if let recording = terminal?.input?.recording {
                 MobileDictationField(recording: recording)
             }
+            DictationFailureLine(dictation: composer.dictation)
         } leading: {
             addButton
         } chips: {
-            if let terminal { fork(terminal) } else { permission }
-            if let mode = composer.mode { modeChip(mode) }
-        } agent: {
-            model
-            meter
-            DictationButton { [id = composer.draftID] words, send in
-                composer.insertDictation(words, into: id, send: send)
+            if !composer.dictation.active {
+                if let terminal { fork(terminal) } else { permission }
+                if let mode = composer.mode { modeChip(mode) }
             }
-            .id(composer.draftID).disabled(!composer.editable || terminal?.input?.recording != nil)
+        } agent: {
+            if composer.dictation.active {
+                DictationStrip(capture: composer.dictation.capture) { composer.dictation.cancel() }.layoutPriority(1)
+            } else {
+                model
+                meter
+                DictationButton { composer.dictation.start(in: composer) }.disabled(!dictates)
+            }
         } start: {
-            if let action = composer.action {
+            if composer.dictation.active {
+                DictationSendButton(capture: composer.dictation.capture)
+            } else if let action = composer.action {
                 ComposerStartButton(enabled: action.enabled, busy: action.busy, symbol: Self.symbol(action.kind), label: action.label,
-                                    identifier: "chat-composer-\(action.kind.rawValue)") { composer.act() }
+                                    identifier: "chat-composer-\(action.kind.rawValue)") {
+                    composer.dictation.clearFailure()
+                    composer.act()
+                }
             } else if !composer.told {
                 ComposerStartButton(enabled: false, label: String(localized: "Send"), identifier: "chat-composer-send") {}
             }
         }
+        .dictationEnds(composer.dictation, enabled: dictates)
         .modifier(ChatInputSync(composer: composer, input: terminal?.input))
         .composerDropRing(dropTargeted && composer.takesFiles)
         .composerMenu(composer.menu, highlight: composer.highlight, pick: composer.pick)
@@ -128,6 +139,9 @@ struct ChatPageComposerView: View {
         }
         .onChange(of: metering) { _, open in composer.meterOpened(open) }
     }
+
+    /// Not while a paired phone is dictating here, or a list of the agent's stands in the box's place.
+    private var dictates: Bool { isEnabled && composer.editable && terminal?.input?.recording == nil }
 
     // MARK: "+" and the arrow
 

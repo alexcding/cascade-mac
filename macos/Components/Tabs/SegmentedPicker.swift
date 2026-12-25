@@ -93,6 +93,9 @@ struct PillSwitch<Value: Hashable & Identifiable>: View {
     var count: (Value) -> Int? = { _ in nil }
     let id: String
     var height = Theme.Size.toolbarControl
+    var fontSize: CGFloat = 13
+    /// Either side of each title.
+    var padding: CGFloat = 12
     var track = Theme.surfaceHover
     let select: (Value) -> Void
     @Namespace private var slide
@@ -114,8 +117,8 @@ struct PillSwitch<Value: Hashable & Identifiable>: View {
                                 .foregroundStyle(selected ? Theme.ink2 : Theme.ink3)
                         }
                     }
-                    .font(.system(size: 13))
-                    .padding(.horizontal, 12)
+                    .font(.system(size: fontSize))
+                    .padding(.horizontal, padding)
                     .frame(maxHeight: .infinity)
                     .contentShape(Capsule())
                 }
