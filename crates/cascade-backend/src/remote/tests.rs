@@ -1349,8 +1349,12 @@ async fn dictation_is_private_to_the_paired_request_and_bounded() {
     assert!(state.remote.dictation.set(Box::new(move |client, bytes, reply| {
         assert_eq!(client, id);
         let request = serde_json::from_slice::<Value>(bytes).unwrap();
+        if request["compose"]["action"] == "commands" {
+            let _ = reply.send(Ok(json!({"items":[]}).to_string()));
+            return;
+        }
         assert!(request["frame"]["audio"] == "AAA=" || request["input"]["target"]["run"] == "test"
-            || request["delivery"]["id"] == "test");
+            || request["delivery"]["id"] == "test" || request["chat"]["text"] == "hello");
         let _ = reply.send(Ok("partial".to_owned()));
     })).is_ok());
     assert_eq!(call(&status, "POST", path, Some(&token), Some(frame)).await, (200, json!({"ok":true})));
@@ -1359,6 +1363,12 @@ async fn dictation_is_private_to_the_paired_request_and_bounded() {
     let input = json!({"target":{"run":"test"}});
     assert_eq!(call(&status, "POST", "/api/session-input", None, Some(input.clone())).await.0, 401);
     assert_eq!(call(&status, "POST", "/api/session-input", Some(&token), Some(input)).await, (200, json!({"text":"partial"})));
+    let compose = json!({"action":"commands"});
+    assert_eq!(call(&status, "POST", "/api/session-input/compose", None, Some(compose.clone())).await.0, 401);
+    assert_eq!(call(&status, "POST", "/api/session-input/compose", Some(&token), Some(compose)).await, (200, json!({"items":[]})));
+    let chat = json!({"target":{"run":"test"}, "text":"hello"});
+    assert_eq!(call(&status, "POST", "/api/session-input/send", None, Some(chat.clone())).await.0, 401);
+    assert_eq!(call(&status, "POST", "/api/session-input/send", Some(&token), Some(chat)).await, (200, json!(true)));
     let send = "/api/dictation/send";
     let delivery = json!({"id":"test"});
     assert_eq!(call(&status, "POST", send, None, Some(delivery.clone())).await.0, 401);

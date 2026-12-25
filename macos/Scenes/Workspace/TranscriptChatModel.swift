@@ -596,6 +596,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     /// waited for. Answers with the typing under way.
     @discardableResult func accept(_ text: String, files: [ChatAttachment] = []) async throws -> Task<Void, Never> {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if sharedSend == text, files.isEmpty { throw PtyError.inputBusy }
         guard !text.isEmpty || !files.isEmpty else { throw ChatRPCError(message: String(localized: "The answer was not understood."), code: "invalid") }
         let before = givenBack
         while sending, !retired { try await Task.sleep(for: .milliseconds(50)) }
@@ -648,6 +649,45 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     /// The terminal shows a question, which the message's Enter would answer.
     private struct Asked: Error {}
 
+    @ObservationIgnored private var sharedSend: String?
+
+    /// The paired device keeps the draft until acknowledgement. Use the same delivery and
+    /// pending-message handling as a local send, without returning another copy on failure.
+    static func sendShared(_ draft: String, in chat: TranscriptChatModel?, deliver: Deliver,
+                           check: @escaping @MainActor (String?) async throws -> Void) async throws {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let message = Message(text: text, files: [])
+        if let chat {
+            guard !chat.retired, !chat.sending, chat.permission == nil, chat.returned == nil else { throw PtyError.inputBusy }
+            chat.sharedSend = text
+            chat.stopTyping = false
+            chat.sendError = nil
+            chat.outgoing = message
+        }
+        defer {
+            chat?.sharedSend = nil
+            if chat?.outgoing?.id == message.id { chat?.outgoing = nil }
+        }
+        var pasted: String?
+        try await deliver(text, [], "\r") {
+            try await check(pasted)
+            if let chat, chat.retired || chat.stopTyping || chat.permission != nil { throw PtyError.inputBusy }
+            pasted = text
+        }
+        if let chat, !chat.retired { chat.sent(message) }
+    }
+
+    private func sent(_ message: Message) {
+        var sent = message
+        sent.sentAt = Date()
+        if sent.text.hasPrefix("/") { commandAt = sent.sentAt }
+        menus?.leftPrompt()
+        busySince = sent.sentAt
+        pending.append(sent)
+        outgoing = nil
+        ready = true
+    }
+
     private func typeOut(_ message: Message) async {
         do {
             try await reachPrompt(message)
@@ -662,16 +702,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
                 typedSome = true
             }
             guard !retired, outgoing?.id == message.id else { return }
-            var sent = message
-            sent.sentAt = Date()
-            if sent.text.hasPrefix("/") { commandAt = sent.sentAt }
-            menus?.leftPrompt()
-            // It is working on this now, whatever the transcript last said.
-            busySince = sent.sentAt
-            pending.append(sent)
-            outgoing = nil
-            // Past its start, whether or not it ever says so.
-            ready = true
+            sent(message)
             await refresh()
         } catch {
             guard !retired else { return }
@@ -846,7 +877,7 @@ extension TranscriptChatModel {
 
     /// Types a message into the agent's terminal, the one `terminal` answers at the time: its files
     /// first, pasted as a drop onto the terminal pastes them, then the text, then the key that sends it.
-    static func typing(into terminal: @escaping @MainActor () -> TerminalSession?) -> Deliver {
+    static func typing(into terminal: @escaping @MainActor () -> TerminalSession?, agentPgid: Int32? = nil) -> Deliver {
         { text, files, submit, clear in
             guard let terminal = terminal() else { throw BackendError.operation(String(localized: "The terminal is not open.")) }
             // A message ending in an @ mention gets a space, which closes the file list the
@@ -855,6 +886,8 @@ extension TranscriptChatModel {
             // With the agent gone, or never come, its shell would run the message as a command.
             let ready = { @MainActor in
                 try await clear()
+                // The daemon checks the reserved agent group atomically with each paired write.
+                if agentPgid != nil { return }
                 guard try await !terminal.atShell() else { throw PtyError.connection(String(localized: "No agent is running in this terminal.")) }
             }
             // A command must open the line, so its files follow it, as its arguments. Any
@@ -875,18 +908,26 @@ extension TranscriptChatModel {
             // Pasted, one line too: typed at this speed, Codex takes the Enter as a line break
             // (`TerminalSession.paste`). Claude Code takes an Enter that follows a paste of
             // several lines closely as part of it, so that Enter waits longer.
-            if let pasted {
+            var reservedRun: String?
+            do {
+                if let pasted {
+                    try await ready()
+                    let run = terminal.termID
+                    try await terminal.writeAgentInput(pasted, agentPgid: agentPgid)
+                    if agentPgid != nil { reservedRun = run }
+                    try await Task.sleep(for: multiline ? .milliseconds(600) : TerminalSession.linePasteSettles)
+                }
+                if let paths, command {
+                    try await ready()
+                    try await terminal.writeAgentInput(paths)
+                    try await Task.sleep(for: .milliseconds(600))
+                }
                 try await ready()
-                try await terminal.writeAgentInput(pasted)
-                try await Task.sleep(for: multiline ? .milliseconds(600) : TerminalSession.linePasteSettles)
+                try await terminal.writeAgentInput(submit, agentPgid: agentPgid)
+            } catch {
+                if let reservedRun { await terminal.releaseAgentReservation(run: reservedRun) }
+                throw error
             }
-            if let paths, command {
-                try await ready()
-                try await terminal.writeAgentInput(paths)
-                try await Task.sleep(for: .milliseconds(600))
-            }
-            try await ready()
-            try await terminal.writeAgentInput(submit)
         }
     }
 }

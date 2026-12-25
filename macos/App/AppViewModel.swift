@@ -2089,7 +2089,7 @@ public final class AppViewModel {
             return .object(reply)
         case "agent-prompt":
             guard let task, let run = args["runId"]?.string else { break }
-            return try await remoteAgentPrompt(task: task, run: run, pasted: args["pasted"]?.string)
+            return try await JSONValue.from(remoteAgentPrompt(task: task, run: run, pasted: args["pasted"]?.string))
         case "browser-frame":
             guard let task, let session = sessions.first(where: { $0.id == task }), let client = args["viewer"]?.string else {
                 throw BackendError.operation(String(localized: "Task unavailable."))
@@ -2348,6 +2348,14 @@ public final class AppViewModel {
             api = connectedAPI
             DictationService.shared.api = connectedAPI
             DictationService.shared.voice = voice
+            DictationService.shared.compose = { [weak self] request in
+                guard let self else { throw PtyError.closed }
+                return try await self.remoteCompose(request)
+            }
+            DictationService.shared.sendChat = { [weak self] target, text in
+                guard let self else { throw PtyError.closed }
+                try await self.sendRemoteChat(target, text: text)
+            }
             DictationService.shared.resolve = { [weak self] target in
                 guard let terminal = self?.terminals["task:\(target.task)"], terminal.ready, terminal.termID == target.run else { return nil }
                 if target.mode == .chat { return terminal.chatInput }

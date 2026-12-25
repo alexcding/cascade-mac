@@ -161,20 +161,6 @@ struct CommandReply: Decodable, Sendable {
     var git: Bool?
 }
 
-struct CompletionReply: Decodable, Sendable {
-    struct Command: Decodable, Sendable {
-        let name: String
-        let description: String
-        let hint: String
-    }
-    struct Entry: Decodable, Sendable {
-        let path: String
-        let kind: String
-    }
-    var commands: [Command]?
-    var entries: [Entry]?
-}
-
 /// The same choices as the Mac's SessionAgent. The host owns launch behavior.
 enum SessionAgent: String, CaseIterable {
     case claude, codex, shell = ""

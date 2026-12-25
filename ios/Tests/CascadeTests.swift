@@ -93,9 +93,14 @@ private actor Remote: RemoteServing {
     func browserFrame(on mac: PairedMac, _ request: RemoteBrowserRequest) -> RemoteBrowserFrame {
         .init(cursor: mac.id, tab: "tab", tabs: [])
     }
-    func completions(on mac: PairedMac, task: String, files: String?) -> CompletionReply {
-        CompletionReply(commands: [.init(name: "help", description: "Help", hint: "")],
-                        entries: [.init(path: "My File.swift", kind: "file")])
+    func compose(on mac: PairedMac, request: ComposerRequest) -> ComposerReply {
+        switch request.action {
+        case .commands: .init(items: [.init(title: "/help", detail: "Help", insert: "/help ", kind: .command)])
+        case .files: .init(items: [.init(title: "My File.swift", detail: "", insert: "@\"My File.swift\" ", kind: .file)])
+        case .edit where request.tool == .clear:
+            request.text.isEmpty ? .init(draft: "", caret: 0) : .init()
+        case .edit: .init(draft: "Mac edit of " + request.text)
+        }
     }
 
     var previous: [String: String]?
@@ -130,17 +135,21 @@ private actor Remote: RemoteServing {
     }
 
     var messages: [String] = []
+    var composerRequests = 0
+    func sendChat(on mac: PairedMac, target: InputTarget, text: String) async throws {
+        composerRequests += 1
+        guard target.mode == .chat, target.task == session.id, target.run == "live", sharedDraft == text else {
+            throw RemoteError(message: "Session or draft changed")
+        }
+        messages.append(text)
+        if let gate { for await _ in gate {} }
+        if sharedDraft == text { sharedDraft = "" }
+    }
     private var gate: AsyncStream<Void>?
     func pauseSends() -> AsyncStream<Void>.Continuation {
         let (stream, continuation) = AsyncStream<Void>.makeStream()
         gate = stream
         return continuation
-    }
-
-    func message(on mac: PairedMac, task: String, run: String, text: String) async throws {
-        guard task == session.id, run == "live" else { throw RemoteError(message: "Session changed") }
-        messages.append(text)
-        if let gate { for await _ in gate {} }
     }
 }
 
@@ -980,22 +989,33 @@ private actor Remote: RemoteServing {
         #expect(create.command == nil)
     }
 
+    @Test func clearOmitsAnOversizedDraftFromTheMacRequest() async throws {
+        let suggestions = ComposerSuggestions(mac: mac, task: session.id, remote: remote)
+        let target = InputTarget(task: session.id, run: "live", mode: .chat)
+        let large = String(repeating: "a", count: 200 * 1024)
+        let edit = try await suggestions.edit(.clear, draft: large, target: target)
+        #expect(edit.draft == "" && edit.caret == 0)
+    }
+
     @Test func commandAndFileSuggestionsFollowTheCaret() async throws {
         let suggestions = ComposerSuggestions(mac: mac, task: session.id, remote: remote)
         func word(_ text: String) -> ComposerSuggestions.Word? { .init(text, at: text.endIndex) }
         #expect(word("path /tmp") == nil)
         #expect(word("user@host") == nil)
         #expect(word("/tmp/file") == nil)
-        await suggestions.update(word("/he"))
+        let target = InputTarget(task: session.id, run: "live", mode: .chat)
+        let edit = try await suggestions.edit(.mention, draft: "hello", target: target)
+        #expect(edit.draft == "Mac edit of hello")
+        await suggestions.update(word("/he"), target: target)
         #expect(suggestions.items.first?.insert == "/help ")
         let draft = "Check @MyFile before committing"
         let caret = draft.index(draft.startIndex, offsetBy: 9)
         let match = try #require(ComposerSuggestions.Word(draft, at: caret))
         #expect(match.query == "My")
         #expect(draft[match.range] == "@MyFile")
-        await suggestions.update(match)
-        #expect(suggestions.items.first?.insert == "@My\\ File.swift ")
-        await suggestions.update(nil)
+        await suggestions.update(match, target: target)
+        #expect(suggestions.items.first?.insert == "@\"My File.swift\" ")
+        await suggestions.update(nil, target: target)
         #expect(suggestions.items.isEmpty)
     }
 
@@ -1044,11 +1064,72 @@ private actor Remote: RemoteServing {
         #expect(await remote.sharedDraft.isEmpty)
     }
 
-    @Test func successfulSendPreservesConcurrentMacEdit() async {
+    @Test func aConflictingMacDraftStopsSend() async {
         let chat = container.conversation(mac, session: session)
         chat.draft = "submitted"
         await remote.setDraft("new Mac draft")
         await chat.send(run: "live")
+        #expect(await remote.sharedDraft == "new Mac draft")
+        #expect(chat.draft == "submitted" && chat.sendError != nil)
+        #expect(await remote.messages.isEmpty)
+    }
+
+    @Test func rejectedSyncedDraftNeedsAChoiceOnTheNextRead() async throws {
+        let chat = container.conversation(mac, session: session)
+        let target = InputTarget(task: session.id, run: "live", mode: .chat)
+        let sync = chat.delivery.sync
+        sync.select(target.run)
+        chat.draft = "phone"
+        try await sync.flushChat(chat.draft, target: target, using: chat.input)
+        #expect(sync.lastSynced == chat.draft)
+        // Hold a read of the old matching draft until after the rejection.
+        let gate = AsyncStream<Void>.makeStream()
+        var reading = false
+        let stale = Task {
+            try await sync.exchange(.init(target: target)) { _ in
+                reading = true
+                for await _ in gate.stream {}
+                return "phone"
+            }
+        }
+        while !reading { await Task.yield() }
+        await remote.setDraft("Mac")
+        await chat.send(run: target.run)
+        gate.continuation.finish()
+        await #expect(throws: CancellationError.self) { try await stale.value }
+        #expect(chat.sendError != nil && chat.draft == "phone")
+        #expect(await remote.composerRequests == 1)
+        #expect(await remote.messages.isEmpty)
+
+        let local = chat.draft
+        let other = try await sync.exchange(.init(target: target), using: chat.input)
+        #expect(other == "Mac")
+        #expect(!sync.merge(sent: local, current: chat.draft, remote: other))
+        #expect(sync.lastSynced == "phone")
+        // Choosing the phone draft permits a compare-and-swap against the Mac version we saw.
+        sync.resolveConflict(with: other)
+        try await sync.flushChat(local, target: target, using: chat.input)
+        #expect(await remote.sharedDraft == "phone")
+        #expect(sync.merge(sent: local, current: local, remote: "next Mac edit"))
+    }
+
+    @Test func sendFlushesTheLastEditAndPreservesTheNextMacDraft() async {
+        let chat = container.conversation(mac, session: session)
+        chat.delivery.sync.select("live")
+        chat.delivery.sync.lastSynced = "par"
+        await remote.setDraft("par")
+        chat.draft = "paragraph"
+        let gate = await remote.pauseSends()
+        let send = Task { await chat.send(run: "live") }
+        for _ in 0..<1000 {
+            if await remote.composerRequests > 0 { break }
+            await Task.yield()
+        }
+        #expect(await remote.sharedDraft == "paragraph")
+        await remote.setDraft("new Mac draft")
+        gate.finish()
+        await send.value
+        #expect(await remote.messages == ["paragraph"])
         #expect(await remote.sharedDraft == "new Mac draft")
         #expect(chat.draft.isEmpty)
     }
@@ -1091,6 +1172,7 @@ private actor Remote: RemoteServing {
         model.draft = "one\ntwo"
         await model.send(run: "stopped")
         #expect(model.sendError != nil)
+        #expect(await remote.messages.isEmpty)
         #expect(model.draft == "one\ntwo")
         await model.send(run: "live")
         await model.send(run: "live")

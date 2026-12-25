@@ -71,11 +71,20 @@ enum CodexMenu {
         var continuation = rows[(index + 1)...].map(text).filter { !$0.isEmpty }
         if continuation.last?.hasPrefix("← for agents") == true { continuation.removeLast() }
         if let last = continuation.last,
-           last == "? for shortcuts" || (last.lowercased().hasPrefix("gpt-") && last.contains(" · ")) {
+           last == "? for shortcuts" || (last.lowercased().hasPrefix("gpt-") && last.contains(" · "))
+            || compactFooter(last, after: index, in: rows) {
             continuation.removeLast()
         }
         return ([text(String(rows[index].dropFirst()))] + continuation).joined(separator: "\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// In a narrow pane only the model and effort may fit. Require the empty row
+    /// separating the footer from the input so a model name in a draft stays text.
+    private static func compactFooter(_ last: String, after prompt: Int, in rows: [String]) -> Bool {
+        guard let end = rows.lastIndex(where: { text($0) == last }), end > prompt + 1,
+              text(rows[end - 1]).isEmpty else { return false }
+        return last.wholeMatch(of: /GPT-[0-9.]+(?: [A-Za-z0-9-]+)? (?:low|medium|high|xhigh)/) != nil
     }
 
     /// Its own empty prompt is up, where what is typed is a message, whether a turn is under way or not. Before

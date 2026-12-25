@@ -249,6 +249,32 @@ import Testing
     #expect(shared.isEmpty && sync.lastSynced.isEmpty)
 }
 
+@MainActor @Test func chatSendWaitsForAnEditAlreadyOnTheWire() async throws {
+    let target = InputTarget(task: "task", run: "live", mode: .chat)
+    let sync = DraftSync()
+    sync.select(target.run)
+    let gate = AsyncStream<Void>.makeStream()
+    var started = false
+    var shared = ""
+    let input: MessageComposer.Input = { request in
+        if request.replacement == "part" {
+            started = true
+            for await _ in gate.stream {}
+        }
+        if let text = request.replacement, request.previous == shared { shared = text }
+        return shared
+    }
+    let edit = Task {
+        try await sync.exchange(.init(target: target, previous: "", replacement: "part"), using: input)
+    }
+    while !started { await Task.yield() }
+    edit.cancel()
+    let flush = Task { try await sync.flushChat("part two", target: target, using: input) }
+    gate.continuation.finish()
+    try await flush.value
+    #expect(shared == "part two" && sync.lastSynced == shared)
+}
+
 @MainActor @Test func privateTerminalDraftNeverReachesTheSharedChannel() async throws {
     let target = InputTarget(task: "task", run: "run", mode: .terminal)
     let sync = DraftSync()

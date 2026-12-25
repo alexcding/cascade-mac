@@ -39,8 +39,7 @@ struct PaneChatView: View {
 /// New Chat inside a tab, as New Task's Start: the question, and the composer under it — the
 /// worktree, the session-knowledge option, and the agent and model in its row. Start makes the
 /// chat in the session's worktree and sends what is typed as its first message; closing the tab is
-/// how it is cancelled. Under the composer, the worktree's chats no tab shows, which lists leave out:
-/// one is opened in this tab instead.
+/// how it is cancelled. Above the composer, the worktree's chats with no open tab can be reopened here.
 struct PaneChatComposer: View {
     @Bindable var model: NewChatViewModel
     var existing: [ChatThreadShell] = []
@@ -54,7 +53,17 @@ struct PaneChatComposer: View {
             Text("What should we chat about?").font(.system(size: 24)).tracking(-0.4)
                 .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.7)
             Spacer(minLength: 20)
+            if !existing.isEmpty { existingChats.frame(maxWidth: ComposerMetrics.width).padding(.bottom, 14) }
             VStack(alignment: .leading, spacing: ComposerMetrics.messageGap) {
+                ComposerMessageLine {
+                    if let error = model.error {
+                        Text(error).foregroundStyle(Theme.danger).textSelection(.enabled)
+                    } else if let reason = model.knowledgeUnavailableReason {
+                        Text(reason).foregroundStyle(.secondary)
+                    } else if let chosen, !chosen.usable, let note = chosen.note {
+                        Text(note).foregroundStyle(.secondary)
+                    }
+                }
                 StartChatSheet(model: model, placeholder: AgentDrivers.of(model.agent)?.chatPlaceholder ?? String(localized: "Ask anything"),
                                name: "pane-chat") {
                     ComposerChip(symbol: "folder", title: (model.folder as NSString).lastPathComponent, interactive: false)
@@ -69,28 +78,18 @@ struct PaneChatComposer: View {
                     }
                 }
                 .zIndex(1)
-                ComposerMessageLine {
-                    if let error = model.error {
-                        Text(error).foregroundStyle(Theme.danger).textSelection(.enabled)
-                    } else if let reason = model.knowledgeUnavailableReason {
-                        Text(reason).foregroundStyle(.secondary)
-                    } else if let chosen, !chosen.usable, let note = chosen.note {
-                        Text(note).foregroundStyle(.secondary)
-                    }
-                }
             }
             .frame(maxWidth: ComposerMetrics.width)
-            if !existing.isEmpty { existingChats.frame(maxWidth: ComposerMetrics.width).padding(.top, 14) }
-            Spacer(minLength: 24)
         }
         .padding(.horizontal, 16)
+        .padding(.bottom, ComposerMetrics.foot)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear { model.requestFocus() }
         .task { await model.load() }
     }
 
     /// Start with what the session's agent knows: off until turned on, and greyed with its reason
-    /// beneath when the agent has nothing to start from.
+    /// above when the agent has nothing to start from.
     private var knowledgeChip: some View {
         Toggle(String(localized: "What \(model.knowledgeAgentName) knows"),
                isOn: Binding(get: { model.includeKnowledge }, set: { model.includeKnowledge = $0 }))
@@ -118,8 +117,8 @@ struct PaneChatComposer: View {
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
-            // As tall as its rows, up to a limit, so the composer keeps its place.
-            .frame(height: min(CGFloat(existing.count) * 35, 35 * 5))
+            // Show up to five rows, scrolling sooner when the composer needs the room.
+            .frame(minHeight: 35, maxHeight: CGFloat(min(existing.count, 5)) * 35)
         }
     }
 

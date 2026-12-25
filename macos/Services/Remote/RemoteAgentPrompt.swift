@@ -1,6 +1,14 @@
 import Foundation
 
 @MainActor enum RemoteAgentPrompt {
+    struct Status: Encodable {
+        let runId: String
+        let agentPgid: Int32
+        let ready, screenWorking, draft: Bool
+        let revision: String
+        let busy, asking: Bool
+    }
+
     /// Destructive handoffs require the CLI's positively identified empty, idle composer.
     static func canLeave(driver: any AgentDriver, screen: String) -> Bool {
         let rows = screen.components(separatedBy: "\n")

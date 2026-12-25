@@ -69,8 +69,7 @@ extension View {
     }
 }
 
-/// The message line: over the sheet at the foot of New Task, under it in a pane's form. It is always there,
-/// so the page never moves as one comes and goes.
+/// Reserve a line above the sheet in New Task and New Chat so a message doesn't shift the layout.
 struct ComposerMessageLine<Content: View>: View {
     @ViewBuilder let content: Content
 

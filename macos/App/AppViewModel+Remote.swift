@@ -160,9 +160,73 @@ extension AppViewModel {
         return states
     }
 
+    /// Resolve the agent and folder here, exactly as for the workspace's own composer.
+    func remoteCompose(_ request: ComposerRequest) async throws -> ComposerReply {
+        let target = request.target
+        guard let session = sessions.first(where: { $0.id == target.task }),
+              let terminal = terminals["task:\(target.task)"], terminal.ready, terminal.termID == target.run,
+              let cli = session.cli, AgentDrivers.of(cli) != nil, session.worktree.hasPrefix("/") else { throw PtyError.closed }
+        let query = request.text
+        if request.action == .edit {
+            guard target.mode == .chat, query.utf8.count <= 64 * 1024, let edit = request.tool?.edit(query) else {
+                throw BackendError.operation("This action is unavailable for the current draft.")
+            }
+            return edit
+        }
+        guard query.utf8.count <= 512 else { throw BackendError.operation("Search text is too long.") }
+        let items: [ComposerReply.Item]
+        if request.action == .commands {
+            let commands = await agentCommands(cli: cli, worktree: session.worktree)
+            items = ComposerCompletion.commandItems(query, commands: commands)
+        } else {
+            let answer = try await chatFolderRead("projects.searchEntries", params: [
+                "cwd": .string(session.worktree), "query": .string(query), "limit": 40
+            ])
+            items = ComposerCompletion.fileItems(answer, mode: target.mode)
+        }
+        guard terminal.ready, terminal.termID == target.run else { throw PtyError.closed }
+        return ComposerReply(items: items)
+    }
+
+    /// Submit the synchronized draft through the Mac chat, even when its tab isn't mounted.
+    func sendRemoteChat(_ target: InputTarget, text: String) async throws {
+        let key = "task:\(target.task)"
+        guard target.mode == .chat, let terminal = terminals[key], terminal.termID == target.run,
+              let group = terminal.launchedAgentForeground?.pgid, group > 0 else { throw PtyError.closed }
+        let revision = terminal.agentTurns.revision
+        let chat = viewer.contexts[key].flatMap { coordinator.workspaceCoordinator(for: $0)?.model.chat }
+        let deliver = TranscriptChatModel.typing(into: { terminal }, agentPgid: group)
+        try await terminal.chatInput.sendChat(text) { version in
+            var initial: RemoteAgentPrompt.Status?
+            try await TranscriptChatModel.sendShared(text, in: chat, deliver: deliver) { [self] pasted in
+                let prompt = try await remoteAgentPrompt(task: target.task, run: target.run, pasted: pasted)
+                guard terminals[key] === terminal, terminal.launchedAgentForeground?.pgid == group,
+                      terminal.agentTurns.revision == revision else { throw PtyError.closed }
+                if pasted == nil {
+                    initial = prompt
+                    guard terminal.chatInput.version == version else {
+                        throw DictationFailure("The Mac draft changed. Review Chat before sending.")
+                    }
+                    if text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/"),
+                       prompt.busy || prompt.screenWorking {
+                        throw DictationFailure("Wait for the agent to finish before sending a slash command.")
+                    }
+                } else if initial?.busy != prompt.busy || initial?.asking != prompt.asking {
+                    // Stop and permission hooks can change the prompt without advancing the revision.
+                    throw DictationFailure("The agent changed state after the paste. Check Terminal before retrying.")
+                }
+                guard prompt.ready else {
+                    throw DictationFailure(pasted == nil
+                        ? "Check Terminal for an unfinished message before sending."
+                        : "The Mac couldn't verify the pasted message. Check Terminal before retrying.")
+                }
+            }
+        }
+    }
+
     /// Read the same screen and driver as Mac chat. Only the verdict and the
     /// identity of the running turn go back to the requesting device.
-    func remoteAgentPrompt(task: String, run: String, pasted: String?) async throws -> JSONValue {
+    func remoteAgentPrompt(task: String, run: String, pasted: String?) async throws -> RemoteAgentPrompt.Status {
         let key = "task:\(task)"
         guard let record = sessions.first(where: { $0.id == task }),
               let terminal = terminals[key], terminal.termID == run, terminal.isLive, terminal.ready,
@@ -188,9 +252,9 @@ extension AppViewModel {
         // Keep it separate from hook state: the paste hides that prompt.
         let rows = screen?.components(separatedBy: "\n") ?? []
         let working = driver.promptLine(rows) == .working
-        return ["runId": .string(run), "agentPgid": .number(Double(pid)), "ready": .bool(ready),
-                "screenWorking": .bool(working), "draft": .bool(pasted == nil && driver.hasPromptDraft(rows)),
-                "revision": .string(String(revision)), "busy": .bool(turns.busy), "asking": .bool(turns.mayBeAsking)]
+        return .init(runId: run, agentPgid: pid, ready: ready, screenWorking: working,
+                     draft: pasted == nil && driver.hasPromptDraft(rows), revision: String(revision),
+                     busy: turns.busy, asking: turns.mayBeAsking)
     }
 
     /// This Mac is on Bonjour for as long as other Macs may connect: a Mac paired with it finds it

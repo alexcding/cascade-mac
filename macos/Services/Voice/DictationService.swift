@@ -25,11 +25,20 @@ struct DictationTranscript {
     private var sessions: [String: Recognition] = [:]
 
     var resolve: (InputTarget) -> SessionInput? = { _ in nil }
+    var sendChat: (InputTarget, String) async throws -> Void = { _, _ in throw PtyError.closed }
+    var compose: (ComposerRequest) async throws -> ComposerReply = { _ in throw PtyError.closed }
+
+    private struct ChatSend: Decodable {
+        let target: InputTarget
+        let text: String
+    }
 
     private struct Envelope: Decodable {
         let input: InputRequest?
         let frame: DictationFrame?
         let delivery: DictationSend?
+        let chat: ChatSend?
+        let compose: ComposerRequest?
     }
 
     func deliver(_ request: DictationSend, client: String) async throws {
@@ -81,6 +90,12 @@ struct DictationTranscript {
                     let envelope = try JSONDecoder().decode(Envelope.self, from: data)
                     if let request = envelope.input {
                         text = try DictationService.shared.input(request, client: owner)
+                    } else if let request = envelope.compose {
+                        let result = try await DictationService.shared.compose(request)
+                        text = String(decoding: try JSONEncoder().encode(result), as: UTF8.self)
+                    } else if let chat = envelope.chat {
+                        try await DictationService.shared.sendChat(chat.target, chat.text)
+                        text = ""
                     } else if let delivery = envelope.delivery {
                         try await DictationService.shared.deliver(delivery, client: owner)
                         text = ""

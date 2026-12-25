@@ -212,6 +212,71 @@ private actor SessionBackend: BackendTransport {
     }
 }
 
+@MainActor struct RemoteChatDeliveryTests {
+    enum AfterPaste: Sendable { case unchanged, turnEnded, promptUncertain }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [AfterPaste.unchanged, .turnEnded, .promptUncertain])
+    func phoneSubmitsOnlyToTheSamePrompt(_ change: AfterPaste) async throws {
+        let app = try SessionHarness(sessions: ["mobile-chat"])
+        defer { app.tearDown() }
+        let stub = app.fixture.directory.appendingPathComponent("bin/claude")
+        let received = app.fixture.directory.appendingPathComponent("received")
+        // Redraw the paste and record the very next key, whether Return or manual recovery.
+        try """
+            #!/bin/bash
+            stty -echo -icanon -icrnl min 1 time 0
+            printf '────────────\\n❯ \\n────────────\\n'
+            paste=$(dd bs=1 count=17 2>/dev/null)
+            printf '────────────\\n❯ %s\\n────────────\\n' "${paste:6:5}"
+            printf '%s' "$paste" > '\(received.path).tmp'
+            dd bs=1 count=1 >> '\(received.path).tmp' 2>/dev/null
+            mv '\(received.path).tmp' '\(received.path)'
+            exec /bin/sleep 60
+            """.write(to: stub, atomically: false, encoding: .utf8)
+        try await app.start()
+        try await app.open("mobile-chat")
+        let terminal = try #require(app.terminal("mobile-chat"))
+        try await sessionEventually { terminal.launchedAgentForeground != nil }
+        terminal.agentTurns.setStreamAvailable(true)
+        let target = InputTarget(task: "mobile-chat", run: try #require(terminal.termID), mode: .chat)
+        let input = terminal.chatInput
+        input.text = "hel"
+        let edit = try await app.model.remoteCompose(.init(target: target, action: .edit, text: "hel", tool: .mention))
+        #expect(edit.draft == "hel @")
+        #expect(input.text == "hel")
+        #expect(try input.exchange(.init(target: target, previous: "hel", replacement: "hello")) == "hello")
+        let turns = terminal.agentTurns
+        func hook(_ type: String) -> ServerEvent {
+            ServerEvent(type: type, projectId: nil, id: nil, runId: target.run, cli: "claude", sessionId: "conversation-mobile-chat")
+        }
+        #expect(turns.receive(hook("agent-turn-start")))
+        let revision = turns.revision
+        let sending = Task { try await app.model.sendRemoteChat(target, text: "hello") }
+        if change == .unchanged {
+            try await sending.value
+            #expect(input.text.isEmpty)
+            await #expect(throws: DictationFailure.self) { try await app.model.sendRemoteChat(target, text: "hello") }
+        } else {
+            try await sessionEventually { FileManager.default.fileExists(atPath: received.path + ".tmp") }
+            if change == .turnEnded {
+                #expect(turns.receive(hook("agent-turn-done")))
+            } else {
+                turns.promptsUnheard()
+            }
+            #expect(turns.revision == revision)
+            await #expect(throws: DictationFailure.self) { try await sending.value }
+            #expect(input.text == "hello")
+            // No wait for the daemon's five-second reservation timeout.
+            try await terminal.writeAgentInput("x")
+        }
+        try await sessionEventually { FileManager.default.fileExists(atPath: received.path) }
+        let bytes = try Data(contentsOf: received)
+        let expected = try TerminalSession.paste("hello") + (change == .unchanged ? "\r" : "x")
+        #expect(Array(bytes) == Array(expected.utf8))
+        try await app.finish()
+    }
+}
+
 /// The shell starts the agent itself once its startup files have run, so it is never typed ahead of
 /// the prompt, where it would echo twice, and it starts once.
 @MainActor @Test(.timeLimit(.minutes(1))) func theShellStartsTheAgentItselfOnce() async throws {

@@ -10,6 +10,21 @@ import Observation
     private(set) var version = UUID()
     @ObservationIgnored weak var terminal: TerminalSession?
     @ObservationIgnored var pending: PendingSend?
+    @ObservationIgnored private var sendingChat = false
+
+    /// Only an explicit Send can consume the shared draft. A second device cannot send
+    /// it again while the first is waiting for the agent, or clear a newer edit.
+    func sendChat(_ expected: String, submit: (UUID) async throws -> Void) async throws {
+        guard !sendingChat, recording == nil, text == expected,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw DictationFailure("The Mac draft changed or is in use. Review Chat before sending.")
+        }
+        let submitted = version
+        sendingChat = true
+        defer { sendingChat = false }
+        try await submit(submitted)
+        if version == submitted { text = "" }
+    }
 
     struct PendingSend {
         let client: String

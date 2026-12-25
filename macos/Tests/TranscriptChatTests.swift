@@ -94,6 +94,70 @@ import Testing
     }
 }
 
+@MainActor struct SharedChatSendTests {
+    @Test func macResolvesComposerOptions() {
+        let commands = ["explain", "plan", "help"].map {
+            AgentCommand(name: $0, description: "", hint: "", source: "builtin", plugin: nil)
+        }
+        #expect(ComposerCompletion.commandItems("pl", commands: commands).map(\.insert) == ["/plan ", "/explain "])
+        let files: JSONValue = ["entries": [["path": "My File.swift"], ["path": "unusable\nname"]]]
+        #expect(ComposerCompletion.fileItems(files, mode: .chat).map(\.insert) == ["@\"My File.swift\" "])
+        #expect(ComposerCompletion.fileItems(files, mode: .terminal).map(\.insert) == ["@My\\ File.swift "])
+        let block = ComposerTool.code.edit("你好")
+        #expect(block?.draft == "你好\n```\n\n```")
+        #expect(block?.caret == 7)
+        #expect(ComposerTool.commands.edit("started") == nil)
+    }
+
+    @Test func compactCodexFooterIsNotDraftText() {
+        let footer = "  GPT-6.3 Astra low"
+        #expect(!CodexMenu.hasDraft(["› Ask Codex to do anything", "", footer]))
+        #expect(CodexMenu.composerText(["› hello", "", footer]) == "hello")
+        #expect(CodexMenu.hasDraft(["› ", footer]))
+        #expect(CodexMenu.hasDraft(["› ", "  my draft", "", footer]))
+    }
+
+    @Test func onlyTheSyncedDraftCanBeSentOnce() async throws {
+        let input = SessionInput()
+        input.text = "from phone"
+        await #expect(throws: DictationFailure.self) {
+            try await input.sendChat("stale") { _ in Issue.record("Stale draft was submitted") }
+        }
+        let chat = ChatFixture().model()
+        var checked: [String?] = []
+        try await input.sendChat("from phone") { _ in
+            try await TranscriptChatModel.sendShared(input.text, in: chat) { text, files, key, check in
+                try await check()
+                #expect(text == "from phone" && files.isEmpty && key == "\r")
+                #expect(chat.sending)
+                await #expect(throws: DictationFailure.self) {
+                    try await input.sendChat("from phone") { _ in Issue.record("Duplicate submission") }
+                }
+                try await check()
+            } check: { checked.append($0) }
+        }
+        #expect(checked == [nil, "from phone"])
+        #expect(input.text.isEmpty && !chat.sending && chat.pendingPrompts == ["from phone"])
+    }
+
+    @Test func rejectedSendKeepsOneDraftAndSuccessKeepsNewEdits() async throws {
+        let input = SessionInput()
+        input.text = "review"
+        let chat = ChatFixture().model()
+        await #expect(throws: PtyError.self) {
+            try await input.sendChat("review") { _ in
+                try await TranscriptChatModel.sendShared(input.text, in: chat) { _, _, _, check in
+                    try await check()
+                    try await check()
+                } check: { pasted in if pasted != nil { throw PtyError.inputBusy } }
+            }
+        }
+        #expect(input.text == "review" && !chat.hasUnsent && chat.pendingPrompts.isEmpty)
+        try await input.sendChat("review") { _ in input.text = "next" }
+        #expect(input.text == "next")
+    }
+}
+
 private extension TranscriptChatModel {
     /// A message sent from the composer, until it is typed or given back.
     func send(_ text: String, files: [ChatAttachment] = []) async {

@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SwiftUI
 import Testing
 @testable import Cascade
 
@@ -92,6 +93,31 @@ private struct QuietPageBackend: ChatPageBackend {
 }
 
 @MainActor struct PaneChatTests {
+    @Test func newChatFieldStaysAtTheBottomAsThePaneAndChatListGrow() throws {
+        func field(_ view: NSView) -> ComposerScrollView? {
+            if let composer = view as? ComposerScrollView { return composer }
+            return view.subviews.lazy.compactMap(field).first
+        }
+        func distanceFromBottom(height: CGFloat, chats: Int) throws -> CGFloat {
+            let model = NativeChatFeatureFactory().paneChat(projectID: "proj", projectName: "P", worktree: "/repo-wt/s1",
+                                                           agent: "codex", conversation: nil, service: RecordingChat())
+            let host = NSHostingView(rootView: PaneChatComposer(model: model, existing: (0..<chats).map { shell(String($0)) }))
+            let rect = NSRect(x: 0, y: 0, width: 598, height: height)
+            let window = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
+            window.contentView = host
+            host.frame = rect
+            host.layoutSubtreeIfNeeded()
+            let composer = try #require(field(host))
+            return composer.convert(composer.bounds, to: nil).minY
+        }
+
+        let baseline = try distanceFromBottom(height: 500, chats: 0)
+        for (height, count) in [(920, 1), (920, 6), (400, 6)] {
+            let distance = try distanceFromBottom(height: CGFloat(height), chats: count)
+            #expect(abs(distance - baseline) <= 1)
+        }
+    }
+
     @Test func chatTabsAreManyAndKeepTheirChatsAcrossARelaunch() throws {
         let context = WorkspaceContext(id: "task:s1", sourceURL: "session:s1", title: "")
         let page = try #require(context.open("https://example.com/home", title: "Home"))

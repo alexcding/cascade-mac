@@ -48,7 +48,7 @@ impl Mac {
         let retry = method == Method::GET
             || read_rpc
             || (path == "/api/session-browser" && body.is_some_and(|b| b["input"].is_null()));
-        let (status, value) = if retry || matches!(path, "/api/dictation" | "/api/session-input") {
+        let (status, value) = if retry || matches!(path, "/api/dictation" | "/api/session-input" | "/api/session-input/compose") {
             pool::exchange(self, method, path, body, retry).await?
         } else {
             client::request(
@@ -72,6 +72,9 @@ impl Mac {
             }
             StatusCode::NOT_FOUND if matches!(path, "/api/dictation" | "/api/dictation/send") => {
                 bail!("Update Cascade on your Mac to use dictation.")
+            }
+            StatusCode::NOT_FOUND if path.starts_with("/api/session-input") => {
+                bail!("Update Cascade on your Mac to use the shared composer.")
             }
             StatusCode::NOT_FOUND => bail!("This task is no longer available."),
             _ => match value["error"]
@@ -97,6 +100,7 @@ enum Request {
     Dictation { mac: Mac, frame: Value },
     SendDictation { mac: Mac, delivery: Value },
     SessionInput { mac: Mac, input: Value },
+    SendChat { mac: Mac, chat: Value },
     Sessions {
         mac: Mac,
     },
@@ -119,17 +123,7 @@ enum Request {
         mac: Mac,
         browser: Value,
     },
-    Completions {
-        mac: Mac,
-        task: String,
-        files: Option<String>,
-    },
-    Message {
-        mac: Mac,
-        task: String,
-        run: String,
-        text: String,
-    },
+    Compose { mac: Mac, compose: Value },
     Transcript {
         mac: Mac,
         task: String,
@@ -241,6 +235,10 @@ async fn perform(request: Request) -> Result<Value> {
         Request::SessionInput { mac, input } => {
             mac.request(Method::POST, "/api/session-input", Some(&input)).await
         }
+        Request::SendChat { mac, chat } => {
+            // The Mac owns submission. Never repeat a lost acknowledgement as a terminal write.
+            mac.request(Method::POST, "/api/session-input/send", Some(&chat)).await
+        }
         Request::SendDictation { mac, delivery } => {
             // A lost reply could mean Return already arrived. Never retry.
             mac.request(Method::POST, "/api/dictation/send", Some(&delivery)).await
@@ -307,16 +305,8 @@ async fn perform(request: Request) -> Result<Value> {
             mac.request(Method::POST, "/api/session-browser", Some(&browser))
                 .await
         }
-        Request::Completions { mac, task, files } => {
-            let mut path = format!(
-                "/api/session-completions?task={}",
-                utf8_percent_encode(&task, NON_ALPHANUMERIC)
-            );
-            if let Some(files) = files {
-                path.push_str("&files=");
-                path.push_str(&utf8_percent_encode(&files, NON_ALPHANUMERIC).to_string());
-            }
-            mac.get(&path).await
+        Request::Compose { mac, compose } => {
+            mac.request(Method::POST, "/api/session-input/compose", Some(&compose)).await
         }
         Request::Transcript { mac, task, since } => {
             let mut reply = mac.get(&transcript_path(&task, since.as_deref())).await?;
@@ -333,20 +323,6 @@ async fn perform(request: Request) -> Result<Value> {
                 });
             }
             Ok(reply)
-        }
-        Request::Message {
-            mac,
-            task,
-            run,
-            text,
-        } => {
-            tokio::time::timeout(
-                std::time::Duration::from_secs(18),
-                terminal::message(mac, task, run, text),
-            )
-            .await
-            .context("Delivery timed out. Check Terminal before retrying.")??;
-            Ok(Value::Bool(true))
         }
     }
 }

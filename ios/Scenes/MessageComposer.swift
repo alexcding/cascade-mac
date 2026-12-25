@@ -1,7 +1,6 @@
 import SwiftUI
 
-enum ComposerTool: CaseIterable {
-    case commands, mention, code, keys, clear
+extension ComposerTool {
 
     var title: String {
         switch self {
@@ -98,8 +97,53 @@ struct ComposerTools: View {
     private var pendingClear: Set<String> = []
     var clearing: Bool { !pendingClear.isEmpty }
     private var generation = 0
+    private var preserveUnsent = false
     var lastSynced = ""
     var run: String?
+
+    /// Send can beat the next sync tick, including when the previous edit is still on the wire.
+    func flushChat(_ text: String, target: InputTarget, using input: @escaping MessageComposer.Input) async throws {
+        let version = generation
+        if let edit {
+            let accepted = try await edit.task.value
+            guard generation == version else { throw CancellationError() }
+            if accepted == edit.text { lastSynced = accepted }
+            self.edit = nil
+        }
+        try Task.checkCancellation()
+        guard target.mode == .chat, target.run == run else { throw CancellationError() }
+        if lastSynced != text {
+            let actual = try await exchange(.init(target: target, previous: lastSynced, replacement: text), using: input)
+            edit = nil
+            guard actual == text else {
+                throw RemoteError(message: "The Mac draft changed. Review both drafts before sending.")
+            }
+            lastSynced = actual
+        }
+    }
+
+    /// The Mac cleared this version on delivery. Another edit may already have taken its place.
+    func chatSent() {
+        generation += 1
+        edit = nil
+        preserveUnsent = false
+        lastSynced = ""
+    }
+
+    /// A rejected message is still a local edit, even if it was synced before Send.
+    /// A different Mac draft must go through the conflict picker on the next read.
+    func chatSendFailed() {
+        // A read started before Send may still report the old matching draft.
+        generation += 1
+        edit = nil
+        preserveUnsent = true
+    }
+
+    func resolveConflict(with remote: String) {
+        lastSynced = remote
+        preserveUnsent = false
+        edit = nil
+    }
 
     func select(_ run: String) {
         if self.run != run {
@@ -107,6 +151,7 @@ struct ComposerTools: View {
             generation += 1
             self.run = run
             edit = nil
+            preserveUnsent = false
             cleanup = nil
             pendingClear = []
             lastSynced = ""
@@ -175,9 +220,10 @@ struct ComposerTools: View {
     }
 
     func merge(sent: String, current: String, remote: String) -> Bool {
-        guard remote == sent || remote == current || (sent == lastSynced && current == sent) else {
+        guard remote == sent || remote == current || (!preserveUnsent && sent == lastSynced && current == sent) else {
             return false
         }
+        preserveUnsent = false
         lastSynced = remote
         edit = nil
         return true
@@ -210,6 +256,7 @@ struct MessageComposer: View {
     let placeholder: String
     let suggestions: ComposerSuggestions?
     @State private var selection: TextSelection?
+    @State private var pendingTool: ComposerTool?
     @State private var dismissed: ComposerSuggestions.Word?
     var sending = false
     var enabled = true
@@ -222,7 +269,7 @@ struct MessageComposer: View {
     @State private var confirmSharing = false
 
     private var canSend: Bool {
-        enabled && canSubmit && !sending && !voice.active && !sync.reviewing && conflict == nil && (mode == .terminal || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        enabled && canSubmit && !sending && pendingTool == nil && !voice.active && !sync.reviewing && conflict == nil && (mode == .terminal || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
     private var word: ComposerSuggestions.Word? {
@@ -245,18 +292,19 @@ struct MessageComposer: View {
     private func apply(_ tool: ComposerTool) {
         guard enabled, !sending,
               ComposerTool.available(draft: draft, mode: mode, agent: suggestions != nil).contains(tool) else { return }
-        switch tool {
-        case .commands: append("/")
-        case .mention: append(draft.isEmpty || draft.last?.isWhitespace == true ? "@" : " @")
-        case .code:
-            let fence = "\u{60}\u{60}\u{60}"
-            append((draft.isEmpty ? "" : "\n") + fence + "\n\n" + fence)
-            selection = TextSelection(insertionPoint: draft.index(draft.endIndex, offsetBy: -4))
-        case .keys: showKeys = true
-        case .clear:
-            draft = ""
-            selection = nil
+        if tool == .keys { showKeys = true; return }
+        if mode == .terminal {
+            if let change = tool.edit(draft) { apply(change) }
+        } else if pendingTool == nil {
+            pendingTool = tool
         }
+    }
+
+    private func apply(_ change: ComposerReply) {
+        guard let next = change.draft, let caret = change.caret, (0...next.utf16.count).contains(caret) else { return }
+        draft = next
+        selection = next.isEmpty ? nil : TextSelection(insertionPoint: String.Index(utf16Offset: caret, in: next))
+        if !next.isEmpty { focused = true }
     }
 
     private func matches(_ suggestions: ComposerSuggestions, word: ComposerSuggestions.Word) -> some View {
@@ -330,11 +378,11 @@ struct MessageComposer: View {
                     VStack {
                         Text("The Mac draft also changed. Choose which one to keep.")
                         HStack {
-                            Button("Keep this draft") { sync.lastSynced = conflict; self.conflict = nil }
+                            Button("Keep this draft") { sync.resolveConflict(with: conflict); self.conflict = nil }
                             Button("Use Mac draft") {
                                 selection = nil
                                 draft = conflict
-                                sync.lastSynced = conflict
+                                sync.resolveConflict(with: conflict)
                                 self.conflict = nil
                             }
                         }
@@ -368,9 +416,21 @@ struct MessageComposer: View {
                 apply(next)
             }
         }
+        .task(id: pendingTool) {
+            guard let pendingTool else { return }
+            defer { self.pendingTool = nil }
+            let original = draft
+            do {
+                guard let result = try await suggestions?.edit(pendingTool, draft: original, target: target),
+                      !Task.isCancelled, draft == original else { return }
+                apply(result)
+            } catch {
+                if !Task.isCancelled { voice.failure = error.localizedDescription }
+            }
+        }
         .task(id: word) {
             if dismissed != word { dismissed = nil }
-            await suggestions?.update(word)
+            await suggestions?.update(word, target: target)
         }
         .frame(maxWidth: 760)
         .padding(.horizontal, 14).padding(.vertical, 8)
@@ -520,7 +580,7 @@ struct MessageComposer: View {
                     Image(systemName: "mic").frame(width: 38, height: 38)
                 }
                 .accessibilityLabel("Dictate with paired Mac")
-                .disabled(sending || !enabled || !canSubmit || sync.reviewing || conflict != nil)
+                .disabled(sending || pendingTool != nil || !enabled || !canSubmit || sync.reviewing || conflict != nil)
                 if focused && draft.isEmpty && mode == .chat {
                     Button { focused = false } label: {
                         Image(systemName: "keyboard.chevron.compact.down").frame(width: 38, height: 38)
@@ -565,7 +625,7 @@ struct MessageComposer: View {
                 Image(systemName: "plus").font(.title2.weight(.medium))
                     .frame(width: 50, height: 50).glassEffect(.regular.interactive(), in: .circle)
             }
-            .accessibilityLabel("Message options").buttonStyle(.plain).disabled(sending || !enabled)
+            .accessibilityLabel("Message options").buttonStyle(.plain).disabled(sending || pendingTool != nil || !enabled)
         }
     }
 

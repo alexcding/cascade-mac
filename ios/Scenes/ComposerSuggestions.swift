@@ -2,13 +2,7 @@ import SwiftUI
 
 @MainActor @Observable
 final class ComposerSuggestions {
-    struct Item: Identifiable {
-        let title: String
-        let detail: String
-        let symbol: String
-        let insert: String
-        var id: String { insert }
-    }
+    typealias Item = ComposerReply.Item
 
     struct Word: Equatable {
         let prefix: Character
@@ -31,7 +25,6 @@ final class ComposerSuggestions {
     private let mac: PairedMac
     private let task: String
     private let remote: any RemoteServing
-    private var cache: (Date, [CompletionReply.Command])?
     private(set) var items: [Item] = []
     private(set) var notice: String?
     private(set) var loading = false
@@ -44,7 +37,14 @@ final class ComposerSuggestions {
         self.remote = remote
     }
 
-    func update(_ word: Word?) async {
+    func edit(_ tool: ComposerTool, draft: String, target: InputTarget) async throws -> ComposerReply {
+        guard target.task == task, target.mode == .chat else { throw CancellationError() }
+        // Clear has no input, even when the pasted draft exceeds the sync or request limit.
+        let text = tool == .clear ? "" : draft
+        return try await remote.compose(on: mac, request: .init(target: target, action: .edit, text: text, tool: tool))
+    }
+
+    func update(_ word: Word?, target: InputTarget) async {
         self.current = word
         generation += 1
         let current = generation
@@ -54,42 +54,24 @@ final class ComposerSuggestions {
         guard let word else { return }
         defer { if current == generation { loading = false } }
         do {
-            let found: [Item]
-            if word.prefix == "/" {
-                let commands: [CompletionReply.Command]
-                if let cache, Date().timeIntervalSince(cache.0) < 30 {
-                    commands = cache.1
-                } else {
-                    try await Task.sleep(for: .milliseconds(120))
-                    commands = try await remote.completions(on: mac, task: task, files: nil).commands ?? []
-                    try Task.checkCancellation()
-                    cache = (Date(), commands)
-                }
-                let query = word.query.lowercased()
-                let candidates = commands.filter {
-                    query.isEmpty || $0.name.lowercased().contains(query) || $0.description.lowercased().contains(query)
-                }.sorted { $0.name.lowercased().hasPrefix(query) && !$1.name.lowercased().hasPrefix(query) }
-                found = candidates.prefix(40).map { command in
-                    Item(title: "/" + command.name, detail: [command.hint, command.description].filter { !$0.isEmpty }.joined(separator: " "),
-                         symbol: "command", insert: "/" + command.name + " ")
-                }
-            } else {
-                try await Task.sleep(for: .milliseconds(180))
-                let entries = try await remote.completions(on: mac, task: task, files: word.query).entries ?? []
-                found = entries.compactMap { entry in
-                    guard !entry.path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { return nil }
-                    let escaped = entry.path.reduce(into: "") { text, ch in
-                        if "\\ ()[]{}<>\"'`!#$&;|*?".contains(ch) { text.append("\\") }
-                        text.append(ch)
-                    }
-                    return Item(title: (entry.path as NSString).lastPathComponent, detail: entry.path,
-                                symbol: entry.kind == "directory" ? "folder" : "doc", insert: "@" + escaped + " ")
-                }
-            }
+            try await Task.sleep(for: .milliseconds(120))
+            guard target.task == task else { return }
+            let request = ComposerRequest(target: target, action: word.prefix == "/" ? .commands : .files, text: word.query)
+            let result = try await remote.compose(on: mac, request: request)
             guard !Task.isCancelled, generation == current else { return }
-            items = found
+            items = result.items
         } catch {
             if !Task.isCancelled, generation == current { notice = "Suggestions unavailable. You can still type your own." }
+        }
+    }
+}
+
+extension ComposerReply.Item {
+    var symbol: String {
+        switch kind {
+        case .command: "command"
+        case .folder: "folder"
+        case .file: "doc"
         }
     }
 }

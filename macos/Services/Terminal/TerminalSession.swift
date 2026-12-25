@@ -526,13 +526,17 @@ final class TerminalSession: Identifiable {
         guard ready, let client, let termID else { throw PtyError.closed }
         return try await client.request(.init(op: "foreground", term: termID))
     }
-    func writeAgentInput(_ data: String) async throws {
+    func writeAgentInput(_ data: String, agentPgid: Int32? = nil) async throws {
         guard ready, let client, let termID else { throw PtyError.closed }
         guard commandWrites == 0 else { throw BackendError.operation(String(localized: "Another terminal command is being delivered.")) }
         commandWrites += 1
         defer { commandWrites -= 1 }
         do {
-            let _: Bool? = try await client.request(.init(op: "write", term: termID, data: data))
+            let _: Bool? = try await client.request(.init(op: "write", term: termID, data: data, agentPgid: agentPgid))
+        } catch let error as CancellationError where agentPgid != nil && data != "\r" {
+            // PtydClient checks cancellation after the daemon acknowledges the paste.
+            await releaseAgentReservation(run: termID)
+            throw error
         } catch PtyError.inputBusy {
             inputBusy()
             throw PtyError.inputBusy
@@ -678,11 +682,16 @@ extension TerminalSession {
         try await writeDraft("\r", part: .return, to: target)
     }
 
-    /// Lets go of an agent's reserved prompt with no Return pressed. The daemon has no word for it: it drops a
-    /// reservation, writing nothing, when the group its Return is for is not in the foreground, and 1 never is.
     func releaseDraft(to target: DraftDestination) async {
-        guard let client, !target.process.atShell else { return }
-        _ = try? await client.request(.init(op: "write", term: target.run, data: "\r", agentPgid: 1)) as Bool?
+        guard !target.process.atShell else { return }
+        await releaseAgentReservation(run: target.run)
+    }
+
+    /// The daemon drops our reservation without writing Return when the group is not in the
+    /// foreground. Group 1 can never be the foreground agent of this PTY.
+    func releaseAgentReservation(run: String) async {
+        guard let client else { return }
+        _ = try? await client.request(.init(op: "write", term: run, data: "\r", agentPgid: 1)) as Bool?
     }
 
     private func writeDraft(_ data: String, part: PtyRequest.LinePart?, to target: DraftDestination) async throws {

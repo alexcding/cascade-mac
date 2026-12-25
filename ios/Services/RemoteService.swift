@@ -15,10 +15,10 @@ protocol RemoteServing: Sendable {
     @MainActor func changes(on mac: PairedMac) throws -> RemoteFeed<RemoteChanges>
     func command(on mac: PairedMac, _ command: SessionCommand) async throws -> CommandReply
     func browserFrame(on mac: PairedMac, _ request: RemoteBrowserRequest) async throws -> RemoteBrowserFrame
-    func completions(on mac: PairedMac, task: String, files: String?) async throws -> CompletionReply
+    func compose(on mac: PairedMac, request: ComposerRequest) async throws -> ComposerReply
     func chats(on mac: PairedMac) async throws -> [ChatSummary]
     func chat(on mac: PairedMac, thread: String, since: String?) async throws -> Transcript
-    func message(on mac: PairedMac, task: String, run: String, text: String) async throws
+    func sendChat(on mac: PairedMac, target: InputTarget, text: String) async throws
     func transcript(on mac: PairedMac, task: String, since: String?) async throws -> Transcript
 }
 
@@ -39,12 +39,15 @@ private func decode<Value: Decodable>(_ pointer: UnsafeMutablePointer<CChar>?) t
 }
 
 struct RemoteService: RemoteServing {
+    private struct ChatSend: Encodable, Sendable {
+        let target: InputTarget
+        let text: String
+    }
+
     private struct Request: Encodable, Sendable {
         let op: String
         var mac: PairedMac?
         var task: String?
-        var run: String?
-        var text: String?
         var since: String?
         var address: String?
         var code: String?
@@ -52,10 +55,11 @@ struct RemoteService: RemoteServing {
         var held: [String: String]?
         var command: SessionCommand?
         var browser: RemoteBrowserRequest?
-        var files: String?
+        var compose: ComposerRequest?
         var frame: DictationFrame?
         var delivery: DictationSend?
         var input: InputRequest?
+        var chat: ChatSend?
     }
 
     private func perform<Value: Decodable & Sendable>(_ request: Request) async throws -> Value {
@@ -121,12 +125,13 @@ struct RemoteService: RemoteServing {
         try await perform(Request(op: "browser", mac: mac, browser: request))
     }
 
-    func completions(on mac: PairedMac, task: String, files: String?) async throws -> CompletionReply {
-        try await perform(Request(op: "completions", mac: mac, task: task, files: files))
+    func compose(on mac: PairedMac, request: ComposerRequest) async throws -> ComposerReply {
+        try await perform(Request(op: "compose", mac: mac, compose: request))
     }
 
-    func message(on mac: PairedMac, task: String, run: String, text: String) async throws {
-        let _: Bool = try await perform(Request(op: "message", mac: mac, task: task, run: run, text: text))
+    func sendChat(on mac: PairedMac, target: InputTarget, text: String) async throws {
+        let sent: Bool = try await perform(Request(op: "sendChat", mac: mac, chat: .init(target: target, text: text)))
+        guard sent else { throw RemoteError(message: "The Mac didn’t confirm delivery. Check Chat before retrying.") }
     }
 
     func transcript(on mac: PairedMac, task: String, since: String?) async throws -> Transcript {

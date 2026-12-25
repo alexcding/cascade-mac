@@ -119,6 +119,28 @@ import Observation
         return begins + named.filter { row in !begins.contains { $0.id == row.id } }
     }
 
+    /// The paired phone displays the rows and inserts the Mac's exact token.
+    static func commandItems(_ query: String, commands: [AgentCommand]) -> [ComposerReply.Item] {
+        let rows = commands.map { command in
+            let detail = [command.hint, command.description].filter { !$0.isEmpty }.joined(separator: " ")
+            return Menu.Row(id: command.name, kind: "provider-native-command", title: "/" + command.name,
+                            detail: detail, name: command.name)
+        }
+        return matching(query, in: rows).prefix(40).map {
+            .init(title: $0.title, detail: $0.detail ?? "", insert: $0.title + " ", kind: .command)
+        }
+    }
+
+    static func fileItems(_ answer: JSONValue, mode: InputTarget.Mode) -> [ComposerReply.Item] {
+        (answer["entries"]?.array ?? []).compactMap { entry in
+            guard let path = entry["path"]?.string, !path.isEmpty,
+                  !path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { return nil }
+            let token = mode == .chat ? ChatFirstMessage.mention(path) : "@" + TerminalPastePayload.escape(path)
+            return .init(title: (path as NSString).lastPathComponent, detail: path, insert: token + " ",
+                         kind: entry["kind"]?.string == "directory" ? .folder : .file)
+        }
+    }
+
     // MARK: Keys and the pointer
 
     func move(by step: Int) {

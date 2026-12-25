@@ -42,7 +42,10 @@ through Codex for the final transcript. Use the current Mac app with its default
 backend and a Codex CLI signed in with access to that model. If transcription fails,
 review the available preview and send it manually.
 
-Chat shares its draft with the Mac. Terminal starts private. To share one terminal
+Chat shares its draft with the Mac. Update both apps to use writing tools,
+suggestions and Send. The Mac prepares the edits and suggestions. Send syncs
+the last edit and asks the Mac’s chat composer to submit it. If the Mac draft changed, review
+both drafts before sending. Terminal starts private. To share one terminal
 line, tap **Share draft** with an empty field and confirm. Other paired devices can
 then see and edit the line before Return. Never enable sharing for passwords or
 other secrets. Sharing switches off after sending, leaving the terminal or putting

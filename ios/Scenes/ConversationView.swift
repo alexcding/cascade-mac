@@ -142,14 +142,14 @@ final class ConversationViewModel {
         delivery.error = nil
         defer { delivery.sending = false }
         do {
-            try await remote.message(on: mac, task: session.id, run: run, text: text)
+            try await delivery.sync.flushChat(text, target: target, using: input)
+            try await remote.sendChat(on: mac, target: target, text: text)
             sentAt = .now
             wake?.yield(())
             if text == delivery.text { delivery.text = "" }
-            if delivery.sync.run == run {
-                await delivery.sync.delivered(text, to: target, using: input).value
-            }
+            if delivery.sync.run == run { delivery.sync.chatSent() }
         } catch {
+            if delivery.sync.run == run { delivery.sync.chatSendFailed() }
             delivery.error = error.localizedDescription
         }
     }
@@ -198,7 +198,9 @@ struct ConversationView: View {
                 }
                 MessageComposer(mode: .chat, dictate: model.dictate, input: model.input, target: .init(task: model.session.id, run: terminal.run, mode: .chat),
                             sync: model.delivery.sync, draft: $model.draft, tool: $model.composerTool, placeholder: "Message \(model.session.cli.capitalized)",
-                                suggestions: model.suggestions, sending: model.sending, send: { Task { await model.send(run: terminal.run) } })
+                                suggestions: model.suggestions, sending: model.sending) {
+                    Task { await model.send(run: terminal.run) }
+                }
                     .id(terminal.run)
             }
         }

@@ -160,6 +160,8 @@ pub(crate) fn router(state: AppState) -> Router {
         .route("/api/stream", get(stream))
         .route("/api/terminal", get(open_terminal))
         .route("/api/session-input", post(session_input).layer(DefaultBodyLimit::max(160 * 1024)))
+        .route("/api/session-input/compose", post(compose).layer(DefaultBodyLimit::max(160 * 1024)))
+        .route("/api/session-input/send", post(send_chat).layer(DefaultBodyLimit::max(160 * 1024)))
         .route("/api/dictation/send", post(send_dictation).layer(DefaultBodyLimit::max(160 * 1024)))
         .route("/api/dictation", post(dictation).layer(DefaultBodyLimit::max(48 * 1024)))
         // Every route above needs a token; the two below are how a Mac gets one, and answer only
@@ -261,6 +263,21 @@ async fn session_status(State(state): State<AppState>, Query(options): Query<Sta
 async fn session_input(State(state): State<AppState>, Extension(Client(id)): Extension<Client>, Json(input): Json<Value>) -> Result<Json<Value>, ApiError> {
     let bytes = json!({ "input": input }).to_string();
     super::dictation::exchange(&state.remote.dictation, &id, bytes.as_bytes()).await
+}
+
+// Native composer operations return suggestions or an edit. They cannot submit a message.
+async fn compose(State(state): State<AppState>, Extension(Client(id)): Extension<Client>, Json(request): Json<Value>) -> Result<Json<Value>, ApiError> {
+    let bytes = json!({ "compose": request }).to_string();
+    let reply = super::dictation::exchange(&state.remote.dictation, &id, bytes.as_bytes()).await?;
+    serde_json::from_str(reply["text"].as_str().unwrap_or_default()).map(Json)
+        .map_err(|_| ApiError::status(StatusCode::BAD_GATEWAY, "Invalid composer response"))
+}
+
+// A separate, explicit submit. Draft updates never press Send and the text stays off the event stream.
+async fn send_chat(State(state): State<AppState>, Extension(Client(id)): Extension<Client>, Json(chat): Json<Value>) -> Result<Json<Value>, ApiError> {
+    let bytes = json!({ "chat": chat }).to_string();
+    let _ = super::dictation::exchange(&state.remote.dictation, &id, bytes.as_bytes()).await?;
+    Ok(Json(json!(true)))
 }
 
 async fn send_dictation(State(state): State<AppState>, Extension(Client(id)): Extension<Client>, Json(delivery): Json<Value>) -> Result<Json<Value>, ApiError> {
