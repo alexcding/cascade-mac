@@ -428,7 +428,7 @@ private final class LinkMetrics: @unchecked Sendable {
     let window = NSWindow(contentRect: container.frame, styleMask: [.borderless], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false; window.contentView = container
     defer { window.contentView = nil; window.close() }
-    window.showAside()
+    window.showInSight()
     memory.receive("KEPT_TEXT")
     for _ in 0..<100 where !holdsFrame(view) { try await Task.sleep(for: .milliseconds(20)) }
     #expect(holdsFrame(view))
@@ -485,7 +485,7 @@ private final class LinkMetrics: @unchecked Sendable {
     let window = NSWindow(contentRect: page.frame, styleMask: [.borderless], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false; window.contentView = page
     defer { window.contentView = nil; window.close() }
-    window.showAside()
+    window.showInSight()
     memory.receive("KEPT_TEXT")
     for _ in 0..<100 where !holdsFrame(view) { try await Task.sleep(for: .milliseconds(20)) }
     #expect(holdsFrame(view))

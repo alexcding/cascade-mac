@@ -1200,7 +1200,7 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         window.contentView = effect
-        window.showAside()
+        window.showInSight()
         defer { window.close() }
         coordinator.outline = outline
         coordinator.update(value)
@@ -1213,13 +1213,19 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
         row.setPointed(true)
         window.displayIfNeeded()
         try await Task.sleep(for: .milliseconds(300))
-        let bitmap = NSBitmapImageRep(cgImage: try #require(capture(.null, 1 << 3, UInt32(window.windowNumber), 1 | 8)?.takeRetainedValue()))
+        func picture() throws -> NSBitmapImageRep { NSBitmapImageRep(cgImage: try #require(capture(.null, 1 << 3, UInt32(window.windowNumber), 1 | 8)?.takeRetainedValue())) }
+        var bitmap = try picture()
         let scale = CGFloat(bitmap.pixelsWide) / 260
         // Inside the plate, past the title: the plate's own colour.
         func luminance(_ id: String) throws -> CGFloat {
             let rect = outline.convert(outline.rect(ofRow: try index(id)), to: nil)
             let color = try #require(bitmap.colorAt(x: Int(240 * scale), y: bitmap.pixelsHigh - Int(rect.midY * scale))?.usingColorSpace(.sRGB))
             return color.greenComponent
+        }
+        // Drawn once the selection shows, which on a busy machine is later.
+        for _ in 0..<50 where abs(try luminance("overview") - luminance("project:p1")) <= 0.015 {
+            try await Task.sleep(for: .milliseconds(100))
+            bitmap = try picture()
         }
         let rest = try luminance("project:p1"), selected = try luminance("overview"), hovered = try luminance("automation")
         // The plate stops short of its row's edge: the row's last line of pixels is the sidebar's.

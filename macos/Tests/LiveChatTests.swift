@@ -37,9 +37,9 @@ import Testing
     #expect(done(), "never: \(what)")
 }
 
-@MainActor private func open(_ backend: ThreadBackend, readOnly: Bool = false) async throws -> LiveChat {
-    UserDefaults.standard.removeObject(forKey: "chat.draft.t1")
-    let live = LiveChat(context: ChatPageContext(threadId: "t1", projectId: "p", cwd: "/work", projectName: "Project", readOnly: readOnly), backend: backend)
+@MainActor private func open(_ backend: ThreadBackend, as id: String = "t1", readOnly: Bool = false) async throws -> LiveChat {
+    UserDefaults.standard.removeObject(forKey: "chat.draft." + id)
+    let live = LiveChat(context: ChatPageContext(threadId: id, projectId: "p", cwd: "/work", projectName: "Project", readOnly: readOnly), backend: backend)
     // No chat view draws it here.
     live.chat.onFail = {}
     try await eventually("read") { live.thread != nil }
@@ -84,15 +84,16 @@ private func activity(_ kind: String, _ payload: JSONValue) -> JSONValue { ["id"
     }
 
     @Test func aMessageRefusedAfterTheChatIsLeftIsItsDraft() async throws {
-        let backend = ThreadBackend(), live = try await open(backend), box = live.chat.box
-        defer { UserDefaults.standard.removeObject(forKey: "chat.draft.t1") }
+        // A chat of its own: the draft is looked at, and the other tests' chats share theirs.
+        let backend = ThreadBackend(), live = try await open(backend, as: "left"), box = live.chat.box
+        defer { UserDefaults.standard.removeObject(forKey: "chat.draft.left") }
         try await eventually("the models") { box.model?.agents.first?.loading == false }
         backend.refuses = "Provider offline"
         write("Hello", in: box)
         box.act()
         write("and more", in: box)
         live.retire()
-        try await eventually("kept") { UserDefaults.standard.string(forKey: "chat.draft.t1") == "Hello\nand more" }
+        try await eventually("kept") { UserDefaults.standard.string(forKey: "chat.draft.left") == "Hello\nand more" }
     }
 
     @Test func whatStoppedTheFirstReadIsGoneOnceItIsRead() async throws {

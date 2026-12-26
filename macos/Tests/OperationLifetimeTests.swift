@@ -634,9 +634,10 @@ private func operationSession(_ id: String, scheme: String? = nil, simulator: St
     let runtime = BuildWorkspaceViewModel(service: service, project: project,
         session: operationSession("quick", scheme: "Fixture", simulator: "fixture-simulator"), terminalFactory: { OperationBuildTerminal() })
     await runtime.loadDestinations()
-    async let first: Void = runtime.choose(simulator: "second-simulator")
-    async let second: Void = runtime.choose(simulator: "fixture-simulator")
-    _ = await (first, second)
+    // Tasks of the main actor's begin in the order they are made, as clicks do; `async let` promises no order.
+    let first = Task { await runtime.choose(simulator: "second-simulator") }
+    let second = Task { await runtime.choose(simulator: "fixture-simulator") }
+    await first.value; await second.value
     #expect(await service.savedSimulators == ["second-simulator", "fixture-simulator"])
     let coordinator = AppCoordinator(factory: NativeCreationFlowFactory(chooseFolder: { nil }))
     coordinator.runBuild { runtime }

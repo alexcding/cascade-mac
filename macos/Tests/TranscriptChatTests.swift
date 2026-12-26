@@ -533,8 +533,11 @@ private func command(_ name: String, _ description: String = "", hint: String = 
     chat.setAgentState(busy: false, idle: true)
     fixture.show(chat)
     defer { chat.retire() }
+    // Looked at as it is typed: a while after, a command its agent is done with goes by itself.
+    var bubbles: [String] = []
+    fixture.afterText = { [weak chat] in bubbles = chat?.sendingPrompts ?? [] }
     await chat.send("/review")
-    #expect(fixture.typed == ["/review"] && chat.pendingPrompts == ["/review"])
+    #expect(fixture.typed == ["/review"] && bubbles == ["/review"])
     fixture.screen = ["  Select a review preset", "", "› 1. Review a commit", "  2. Custom review instructions", "", "  enter select · esc back"]
     // Before the chat has looked again: it looks as it is about to type.
     await chat.send("next")
