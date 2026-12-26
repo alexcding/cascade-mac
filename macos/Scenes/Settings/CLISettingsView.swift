@@ -190,7 +190,7 @@ struct CodexChatSection: View {
     var body: some View {
         Section("Codex chats") {
             SettingsRow(title: String(localized: "Use ACP for Codex chats"),
-                        caption: String(localized: "Experimental. Chats with Codex go through the codex-acp program. Plan mode, reviews and chats that ask before everything still use Codex directly. Applies the next time a chat’s agent starts; terminal sessions are not affected.")) {
+                        caption: String(localized: "Experimental. Chats with Codex go through the codex-acp program. Chats that ask before everything still use Codex directly. Applies the next time a chat’s agent starts; terminal sessions are not affected.")) {
                 Toggle("Use ACP for Codex chats", isOn: Binding(get: { model.usesACP ?? false },
                                                                 set: { value in Task { await model.setUsesACP(value) } }))
                     .toggleStyle(.switch).labelsHidden()

@@ -5,5 +5,6 @@ pub mod adapter;
 pub mod connection;
 pub mod events;
 pub mod permissions;
+pub mod questions;
 
 pub use adapter::CodexAcpAdapter;

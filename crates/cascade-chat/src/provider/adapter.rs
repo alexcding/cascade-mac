@@ -83,25 +83,25 @@ pub enum SessionCommand {
 pub struct ProviderSessionHandle {
     pub thread_id: ThreadId,
     commands: mpsc::UnboundedSender<SessionCommand>,
+    over_acp: bool,
 }
 
 impl ProviderSessionHandle {
     pub fn new(thread_id: ThreadId, commands: mpsc::UnboundedSender<SessionCommand>) -> Self {
-        Self { thread_id, commands }
+        Self { thread_id, commands, over_acp: false }
+    }
+
+    /// One driven over ACP, which takes commands the CLI's own protocol does not.
+    pub fn new_over_acp(thread_id: ThreadId, commands: mpsc::UnboundedSender<SessionCommand>) -> Self {
+        Self { over_acp: true, ..Self::new(thread_id, commands) }
+    }
+
+    pub fn is_over_acp(&self) -> bool {
+        self.over_acp
     }
 
     pub fn is_alive(&self) -> bool {
         !self.commands.is_closed()
-    }
-
-    /// Hands on a command made for another handle; one the session is gone for goes unanswered, which
-    /// its asker hears as that.
-    pub(crate) fn pass(&self, command: SessionCommand) {
-        let _ = self.commands.send(command);
-    }
-
-    pub(crate) async fn ended(&self) {
-        self.commands.closed().await;
     }
 
     async fn ask<T>(&self, command: impl FnOnce(Reply<T>) -> SessionCommand) -> Result<T> {

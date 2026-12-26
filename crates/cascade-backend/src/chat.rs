@@ -899,8 +899,8 @@ async fn list_commands(app: &AppState, raw: Value) -> RpcResult {
 }
 
 /// Compaction is a turn whose prompt the CLI takes as its compact command (`/compact` for Claude
-/// Code, which runs it in a headless session as in a terminal). A CLI with no such prompt, Codex
-/// among them, answers `unavailable`, and its composer does not offer it.
+/// Code, which runs it in a headless session as in a terminal). A CLI with no such prompt, Codex by
+/// its own protocol, answers `unavailable`.
 async fn compact_thread(app: &AppState, raw: Value) -> RpcResult {
     let ThreadParams { thread_id } = params(raw)?;
     let engine = engine(app)?;
@@ -913,8 +913,18 @@ async fn compact_thread(app: &AppState, raw: Value) -> RpcResult {
         .as_str()
         .unwrap_or_default()
         .to_owned();
+    // Codex has one over ACP alone, which the Ask mode is never driven over. A session that runs
+    // keeps the way it has, whatever the setting says since.
+    let over_acp = provider == "codex"
+        && thread.runtime_mode != cascade_chat::contracts::orchestration::RuntimeMode::ApprovalRequired
+        && engine
+            .over_acp(ThreadId::new(&thread_id))
+            .await
+            .map_err(RpcError::internal)?
+            .unwrap_or_else(|| app.chat.codex_over_acp.load(Ordering::Relaxed));
     let prompt = Agent::of_chat_provider(&provider)
         .and_then(|agent| agent.profile().compact_prompt)
+        .or(over_acp.then_some("/compact"))
         .ok_or_else(|| RpcError::unavailable("This provider cannot compact a conversation."))?;
     let command: ClientThreadCommand = serde_json::from_value(json!({
         "type": "thread.turn.start",

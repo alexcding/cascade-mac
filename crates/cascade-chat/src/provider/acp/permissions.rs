@@ -11,6 +11,8 @@ use crate::contracts::{
 
 pub struct Approval {
     pub id: ApprovalRequestId,
+    /// The subagent that asks, by its session.
+    pub who: Option<String>,
     pub kind: CanonicalRequestType,
     options: Vec<Value>,
     responder: Responder<Value>,
@@ -44,10 +46,10 @@ pub fn choose(decision: ProviderApprovalDecision, options: &[Value]) -> Option<&
 impl Approval {
     /// The approval `params` asks for, and what it shows. `known` is the call's row so far (its
     /// `data`): a tool's approval names only the call.
-    pub fn read(params: &Value, responder: Responder<Value>, known: Option<&Value>) -> (Self, RequestOpenedPayload) {
+    pub fn read(params: &Value, responder: Responder<Value>, who: Option<String>, known: Option<&Value>) -> (Self, RequestOpenedPayload) {
         let options = params["options"].as_array().cloned().unwrap_or_default();
         let (kind, payload) = opened(params, &options, known);
-        (Self { id: ApprovalRequestId::new(uuid::Uuid::new_v4().to_string()), kind, options, responder }, payload)
+        (Self { id: ApprovalRequestId::new(uuid::Uuid::new_v4().to_string()), who, kind, options, responder }, payload)
     }
 
     /// Whether allowing it for the chat lifts every later question, as it does with today's driver

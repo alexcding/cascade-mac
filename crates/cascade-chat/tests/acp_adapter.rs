@@ -1,7 +1,8 @@
 //! Codex over ACP against a recorded `codex-acp` 2.18.0 session
 //! (`fixtures/codex-acp-turn-with-approval.jsonl`: Codex 0.180.0 on a fake model, one turn that runs
-//! a command after an approval; the lists of models and commands are cut short), then against
-//! messages of the same shapes: what goes wrong, and which driver a chat gets.
+//! a command after an approval; the lists of models and commands are cut short) and another with two
+//! subagents (`fixtures/codex-acp-subagents.jsonl`), then against messages of the same shapes: what
+//! goes wrong, and which driver a chat gets.
 
 use std::{
     path::Path,
@@ -38,6 +39,7 @@ use tokio::{
 };
 
 const FIXTURE: &str = include_str!("fixtures/codex-acp-turn-with-approval.jsonl");
+const SUBAGENTS: &str = include_str!("fixtures/codex-acp-subagents.jsonl");
 const SESSION: &str = "01a2b38a-06c0-7d43-b8c9-318fc111c490";
 const WAIT: Duration = Duration::from_secs(10);
 const THREAD: &str = "thread-acp";
@@ -392,7 +394,7 @@ async fn a_turn_codex_began_by_itself_ends_when_it_fails() {
     chat.stop(agent).await;
 }
 
-/// A subagent's tool asks with no name, arguments or question: there is nothing a person could allow.
+/// A tool that asks with no name, arguments or question: there is nothing a person could allow.
 #[tokio::test]
 async fn a_tool_that_cannot_be_shown_is_not_allowed() {
     let (mut chat, mut agent, prompt) = Chat::working(start_input(RuntimeMode::Auto)).await;
@@ -613,25 +615,274 @@ async fn an_adapter_that_dies_mid_turn_fails_the_turn_and_says_why() {
     assert!(chat.handle.send_turn(message("again")).await.is_err());
 }
 
-/// Plan mode is today's driver's: the conversation goes on there, once the adapter has let go of it.
+impl Agent {
+    async fn child(&mut self, session: &str, state: Value) {
+        self.update(json!({ "sessionUpdate": "subagent_update", "sessionId": session, "title": "Helper", "state": state })).await;
+    }
+
+    async fn question(&mut self, id: i64, properties: Value, meta: Value) {
+        let schema = json!({ "type": "object", "properties": properties });
+        let params = json!({ "sessionId": SESSION, "mode": "form", "message": "Which?", "requestedSchema": schema, "_meta": meta });
+        self.write(json!({ "jsonrpc": "2.0", "id": id, "method": "elicitation/create", "params": params })).await;
+    }
+}
+
+fn place() -> Value {
+    let about = json!({ "codex": { "isOther": true, "isSecret": false } });
+    let options = json!([{ "const": "Here", "title": "Here", "description": "this folder" }, { "const": "None of the above", "title": "None of the above" }]);
+    json!({
+        "where": { "title": "Which place?", "description": "Place", "_meta": about, "type": "string", "oneOf": options },
+        "where_note": { "type": "string", "title": "Additional answer or note", "_meta": { "codex": { "questionId": "where", "role": "user_note" } } }
+    })
+}
+
+/// The recorded subagents, in the engine: each has a thread of its own with its words and its command,
+/// what it asks is asked in the chat, and it works on past the turn that started it.
 #[tokio::test]
-async fn plan_mode_goes_on_with_todays_driver() {
+async fn recorded_subagents_have_threads_of_their_own() {
+    let (data, workspace) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let spawner = ScriptedSpawner::new();
+    let config = ChatEngineConfig {
+        spawner: Arc::new(spawner.clone()),
+        codex_over_acp: Arc::new(AtomicBool::new(true)),
+        ..ChatEngineConfig::new(data.path().to_path_buf(), Arc::new(|_| {}))
+    };
+    let engine = ChatEngine::start(config).await.unwrap();
+    engine.dispatch(create(workspace.path())).await.unwrap();
+    engine.dispatch(turn_start(1)).await.unwrap();
+    let mut agent = Agent::spawned(&spawner).await;
+    agent.open().await;
+    let mut prompt = agent.expect_past("session/prompt").await;
+    let thread = |id: &str| engine.thread(ThreadId::new(id));
+    let child_id = |session: &str| format!("subagent:{THREAD}:{}", session.rsplit(':').next().unwrap());
+    let mut turn = 1;
+    let mut children = Vec::new();
+    for line in SUBAGENTS.lines() {
+        let message: Value = serde_json::from_str(line).unwrap();
+        if message.get("result").is_some() {
+            agent.end_turn(&prompt, "end_turn").await;
+            turn += 1;
+            if turn == 2 {
+                engine.dispatch(turn_start(2)).await.unwrap();
+                prompt = agent.expect_past("session/prompt").await;
+            }
+            continue;
+        }
+        let asks = message.get("id").is_some();
+        let child = message["params"]["sessionId"].as_str().map(child_id);
+        agent.write(message).await;
+        if !asks {
+            continue;
+        }
+        let child = child.unwrap();
+        let deadline = tokio::time::Instant::now() + WAIT;
+        let row = loop {
+            let asked = thread(THREAD).await.unwrap().unwrap().activities.into_iter().filter(|row| row.kind == "approval.requested");
+            let found = asked.skip(children.len()).next();
+            if let Some(row) = found {
+                break row;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "nothing was asked for {child}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        let shown = ["/bin/zsh -lc 'touch made.txt && echo made'\nAsked by the subagent Second", "cascade: probe_tool\n{\"a\":1}\nAsked by the subagent Helper 31081"][children.len()];
+        assert_eq!(row.payload["detail"], shown);
+        let answer = json!({ "type": "thread.approval.respond", "commandId": format!("answer-{child}"), "threadId": THREAD,
+            "requestId": row.payload["requestId"], "decision": "accept", "createdAt": "2026-12-26T10:05:00.000Z" });
+        engine.dispatch(command(answer)).await.unwrap();
+        assert_eq!(agent.read().await.unwrap()["result"]["outcome"]["optionId"], "allow_once");
+        children.push(child);
+    }
+    let title = ["Second", "Helper 31081"];
+    let deadline = tokio::time::Instant::now() + WAIT;
+    for (child, title) in children.iter().zip(title) {
+        let child = loop {
+            let child = thread(child).await.unwrap().unwrap();
+            if child.latest_turn.as_ref().is_some_and(|turn| turn.state == OrchestrationLatestTurnState::Completed) {
+                break child;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "{}", serde_json::to_string_pretty(&child).unwrap());
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        assert_eq!((child.title.as_str(), child.parent_thread_id.as_ref().map(ThreadId::as_str)), (title, Some(THREAD)));
+        assert_eq!(child.messages.iter().map(|message| message.text.trim()).collect::<Vec<_>>(), ["All done after the tool."]);
+        assert!(child.activities.iter().any(|row| row.kind == "tool.completed"));
+    }
+    let parent = thread(THREAD).await.unwrap().unwrap();
+    assert_eq!(parent.latest_turn.unwrap().state, OrchestrationLatestTurnState::Completed);
+    assert_eq!(parent.activities.iter().filter(|row| row.kind == "approval.resolved").count(), 2);
+    // The chat's rows open them.
+    let opens: Vec<String> = parent.activities.iter().filter_map(|row| row.payload["data"]["item"]["receiverThreadIds"][0].as_str()).map(child_id).collect();
+    assert_eq!(opens, children);
+    let ended = tokio::spawn(async move { while agent.read().await.is_some() {} let _ = agent.exit.send(Some(0)); });
+    engine.shutdown().await;
+    ended.await.unwrap();
+}
+
+/// One subagent is stopped by itself, and the turn that started it goes on; the chat's end ends them all.
+#[tokio::test]
+async fn one_subagent_is_stopped_and_the_turn_goes_on() {
     let (mut chat, mut agent, prompt) = Chat::working(start_input(RuntimeMode::Auto)).await;
+    let session = |name: &str| format!("{SESSION}:subagent:{name}");
+    for name in ["one", "two"] {
+        agent.child(&session(name), json!({ "state": "running" })).await;
+    }
+    let of = |event: &ProviderRuntimeEvent| event.provider_refs.as_ref().and_then(|refs| refs.provider_thread_id.clone());
+    chat.until("turn.started").await;
+    chat.until("turn.started").await;
+    chat.until("turn.started").await;
+    let handle = chat.handle.clone();
+    let stopping = tokio::spawn(async move { handle.interrupt_subagent(None, "one".into()).await });
+    let cancel = agent.expect("session/cancel").await;
+    assert_eq!(cancel["params"]["sessionId"], session("one"));
+    stopping.await.unwrap().unwrap();
+    agent.child(&session("one"), json!({ "state": "idle", "stopReason": "cancelled" })).await;
+    let ended = chat.until("turn.completed").await.pop().unwrap();
+    assert_eq!((of(&ended).as_deref(), payload(&ended)["state"].as_str()), (Some("one"), Some("interrupted")));
+    agent.end_turn(&prompt, "end_turn").await;
+    let ended = chat.until("turn.completed").await.pop().unwrap();
+    assert_eq!((of(&ended), payload(&ended)["state"].as_str()), (None, Some("completed")));
+
+    // Asked after the turn that started it was over, and taken back with it.
+    let options = json!([{ "optionId": "allow_once", "kind": "allow_once" }, { "optionId": "cancel", "kind": "reject_once" }]);
+    let call = json!({ "toolCallId": "e", "kind": "execute", "rawInput": { "command": "ls" } });
+    agent
+        .write(json!({ "jsonrpc": "2.0", "id": 9, "method": "session/request_permission", "params": { "sessionId": session("two"), "toolCall": call, "options": options } }))
+        .await;
+    assert_eq!(payload(&chat.until("request.opened").await.pop().unwrap())["detail"], "ls\nAsked by the subagent Helper");
+    let handle = chat.handle.clone();
+    let stopping = tokio::spawn(async move { handle.stop().await });
+    assert_eq!(agent.read().await.unwrap()["result"]["outcome"]["optionId"], "cancel");
+    timeout(WAIT, agent.closed()).await.unwrap();
+    let ended = chat.until("turn.completed").await.pop().unwrap();
+    assert_eq!((of(&ended).as_deref(), payload(&ended)["state"].as_str()), (Some("two"), Some("interrupted")));
+    stopping.await.unwrap().unwrap();
+}
+
+/// Codex's app-server died under the adapter: no `idle` will follow.
+#[tokio::test]
+async fn a_lost_subagent_is_not_left_at_work() {
+    let (mut chat, mut agent, _prompt) = Chat::working(start_input(RuntimeMode::Auto)).await;
+    let session = format!("{SESSION}:subagent:one");
+    agent.child(&session, json!({ "state": "running" })).await;
+    chat.until("turn.started").await;
+    chat.until("turn.started").await;
+    agent.child(&session, json!({ "state": "unknown" })).await;
+    let ended = chat.until("turn.completed").await.pop().unwrap();
+    assert_eq!(ended.provider_refs.as_ref().unwrap().provider_thread_id.as_deref(), Some("one"));
+    assert_eq!(payload(&ended)["state"], "interrupted");
+}
+
+#[tokio::test]
+async fn a_question_is_answered_or_taken_back() {
+    let (mut chat, mut agent, prompt) = Chat::working(start_input(RuntimeMode::Auto)).await;
+    agent.question(1, place(), json!({ "codex": { "autoResolutionMs": null } })).await;
+    let asked = chat.until("user-input.requested").await.pop().unwrap();
+    let options = json!([{ "label": "Here", "description": "this folder" }]);
+    assert_eq!(payload(&asked)["questions"], json!([{ "id": "where", "header": "Place", "question": "Which place?", "options": options }]));
+    let answers = serde_json::from_value(json!({ "where": "Elsewhere" })).unwrap();
+    chat.handle.respond_to_user_input(request_id(&asked), answers).await.unwrap();
+    let answer = agent.read().await.unwrap();
+    assert_eq!(answer["result"], json!({ "action": "accept", "content": { "where": "None of the above", "where_note": "Elsewhere" } }));
+    assert_eq!(payload(&chat.until("user-input.resolved").await.pop().unwrap())["answers"], json!({ "where": "Elsewhere" }));
+
+    // Codex goes on without an answer after a while.
+    agent.question(2, place(), json!({})).await;
+    let asked = chat.until("user-input.requested").await.pop().unwrap();
+    agent.write(json!({ "jsonrpc": "2.0", "method": "$/cancel_request", "params": { "requestId": 2 } })).await;
+    let taken = chat.until("user-input.resolved").await.pop().unwrap();
+    assert_eq!(taken.request_id, asked.request_id);
+    assert_eq!(agent.read().await.unwrap()["id"], 2);
+
+    // One Codex does not wait for is a message already; an MCP server's form is not ours to fill in.
+    agent.question(3, place(), json!({ "codex": { "delivery": "async" } })).await;
+    agent.question(4, json!({ "token": { "type": "string", "title": "Token" } }), json!({})).await;
+    let declined = agent.read().await.unwrap();
+    assert_eq!((&declined["id"], &declined["result"]["action"]), (&json!(4), &json!("decline")));
+    assert!(chat.until("runtime.warning").await.iter().all(|event| kind(event) != "user-input.requested"));
+
+    // Stop takes an open one off the screen.
+    agent.question(5, place(), json!({})).await;
+    chat.until("user-input.requested").await;
+    chat.handle.interrupt_turn(None).await.unwrap();
+    assert_eq!(agent.read().await.unwrap()["result"]["action"], "cancel");
+    agent.expect("session/cancel").await;
+    chat.until("user-input.resolved").await;
+    agent.end_turn(&prompt, "cancelled").await;
+    chat.until("turn.completed").await;
+    chat.stop(agent).await;
+}
+
+/// A plan ends its turn: the adapter's own question whether to build it is never answered with yes.
+#[tokio::test]
+async fn plan_mode_ends_with_a_plan_and_builds_nothing() {
+    let (mut chat, mut agent, prompt) = Chat::working(start_input(RuntimeMode::Auto)).await;
+    let planning = || ProviderSendTurnInput { interaction_mode: Some(ProviderInteractionMode::Plan), ..message("plan it") };
+    // Not into a turn that may change things.
+    assert!(chat.handle.steer_turn(planning()).await.is_err());
     agent.end_turn(&prompt, "end_turn").await;
     chat.until("turn.completed").await;
-    let _planned = chat.send(ProviderSendTurnInput { interaction_mode: Some(ProviderInteractionMode::Plan), ..message("plan it") });
-    timeout(WAIT, agent.closed()).await.unwrap();
-    let mut native = Agent::spawned(&chat.spawner).await;
-    assert_eq!((native.spec.program.as_str(), native.spec.args.as_slice()), ("codex", ["app-server".to_owned()].as_slice()));
-    let resume = loop {
-        let asked = native.read().await.unwrap();
-        match asked["method"].as_str().unwrap() {
-            "thread/resume" => break asked,
-            _ if asked.get("id").is_some() => native.answer(&asked, json!({})).await,
-            _ => {}
+
+    let sent = chat.send(planning());
+    let set = agent.expect("session/set_config_option").await;
+    assert_eq!((&set["params"]["configId"], &set["params"]["value"]), (&json!("collaboration_mode"), &json!("plan")));
+    let mut planned = session();
+    for option in planned["configOptions"].as_array_mut().unwrap() {
+        if option["id"] == "collaboration_mode" {
+            option["currentValue"] = json!("plan");
         }
-    };
-    assert_eq!(resume["params"]["threadId"], SESSION);
+    }
+    agent.answer(&set, planned).await;
+    let prompt = agent.expect("session/prompt").await;
+    sent.await.unwrap().unwrap();
+    for content in ["# The", "# The plan"] {
+        agent.update(json!({ "sessionUpdate": "plan_update", "plan": { "type": "markdown", "planId": "p", "content": content } })).await;
+    }
+    let options = json!([{ "optionId": "implement_plan", "kind": "allow_once" }, { "optionId": "revise_plan", "kind": "reject_once" }]);
+    let call = json!({ "toolCallId": "plan-review:p", "kind": "switch_mode", "status": "pending", "title": "Implement this plan?", "rawInput": { "plan": "# The plan" } });
+    agent
+        .write(json!({ "jsonrpc": "2.0", "id": 9, "method": "session/request_permission", "params": { "sessionId": SESSION, "toolCall": call, "options": options } }))
+        .await;
+    assert_eq!(agent.read().await.unwrap()["result"]["outcome"]["optionId"], "revise_plan");
+    agent.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "plan-review:p", "status": "completed", "rawOutput": "User kept the session in plan mode." })).await;
+    agent.end_turn(&prompt, "end_turn").await;
+    let seen = chat.until("turn.completed").await;
+    assert_eq!(seen.iter().map(kind).collect::<Vec<_>>(), ["turn.started", "turn.proposed.completed", "turn.completed"]);
+    assert_eq!(payload(&seen[1])["planMarkdown"], "# The plan");
+
+    // The next message may change things again.
+    let sent = chat.send(message("build it"));
+    assert_eq!(agent.expect("session/set_config_option").await["params"]["value"], "default");
+    drop(sent);
+    agent.die(1);
+}
+
+#[tokio::test]
+async fn a_review_and_compacting_are_commands_of_the_adapters() {
+    let (mut chat, mut agent, prompt) = Chat::working(start_input(RuntimeMode::Auto)).await;
+    let target = |value: Value| serde_json::from_value(value).unwrap();
+    assert!(chat.handle.start_review(target(json!({ "type": "uncommittedChanges" }))).await.is_err(), "not into a turn at work");
+    agent.end_turn(&prompt, "end_turn").await;
+    chat.until("turn.completed").await;
+    for (asked, sent) in [(json!({ "type": "uncommittedChanges" }), "/review"), (json!({ "type": "baseBranch", "branch": "main" }), "/review-branch main")] {
+        chat.handle.start_review(target(asked)).await.unwrap();
+        let prompt = agent.expect("session/prompt").await;
+        assert_eq!(prompt["params"]["prompt"], json!([{ "type": "text", "text": sent }]));
+        agent.end_turn(&prompt, "end_turn").await;
+        chat.until("turn.completed").await;
+    }
+    let sent = chat.send(message("/compact"));
+    let prompt = agent.expect("session/prompt").await;
+    sent.await.unwrap().unwrap();
+    assert_eq!(prompt["params"]["prompt"], json!([{ "type": "text", "text": "/compact" }]));
+    agent.update(json!({ "sessionUpdate": "tool_call", "toolCallId": "k", "kind": "think", "title": "Compact conversation", "status": "in_progress" })).await;
+    agent.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "k", "status": "completed" })).await;
+    agent.end_turn(&prompt, "end_turn").await;
+    let seen = chat.until("turn.completed").await;
+    let rows: Vec<Value> = seen.iter().filter(|event| kind(event).starts_with("item.")).map(payload).collect();
+    assert_eq!(rows.iter().map(|row| (row["itemType"].as_str().unwrap(), row["status"].as_str().unwrap())).collect::<Vec<_>>(),
+        [("context_compaction", "inProgress"), ("context_compaction", "completed")]);
+    chat.stop(agent).await;
 }
 
 /// Off, and in the mode ACP has no equal of, a chat is started exactly as it is without any of this.
@@ -912,7 +1163,7 @@ async fn live_chat_through_both_drivers() {
 
     send(7, "plan something", json!({ "interactionMode": "plan" })).await.unwrap();
     ended(7, "completed").await;
-    said("6 plan mode, handed to today's driver");
+    said("6 plan mode");
     stop(2).await.unwrap();
     send(8, "hello again", quiet.clone()).await.unwrap();
     ended(8, "completed").await;
@@ -922,6 +1173,136 @@ async fn live_chat_through_both_drivers() {
     said("8 'ask', by today's driver, at once after ACP");
     let failures: Vec<&Value> = thread["activities"].as_array().unwrap().iter().filter(|a| a["tone"] == "error").collect();
     assert!(failures.is_empty(), "{failures:#?}");
-    assert_eq!(*started.lock().unwrap(), ["codex", "codex-acp", "codex", "codex-acp", "codex"]);
+    assert_eq!(*started.lock().unwrap(), ["codex", "codex-acp", "codex-acp", "codex"]);
+    engine.shutdown().await;
+}
+
+/// What came after the first turns, by the real programs: subagents and one stopped by itself, a question,
+/// plan mode, a review and compacting. As the test above, on a fake model that has cues for them.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn live_the_rest_of_codex_over_acp() {
+    let root = std::path::PathBuf::from(std::env::var("CASCADE_ACP_LIVE").expect("set CASCADE_ACP_LIVE"));
+    let (data, workspace) = (root.join("data"), root.join("work"));
+    for dir in [&data, &workspace] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let napping = || std::process::Command::new("pgrep").args(["-qf", "^sleep 611$"]).status().unwrap().success();
+    assert!(!napping(), "one is there from an earlier run");
+    let git = "git init -q && echo a > a.txt && git add . && git -c user.name=a -c user.email=a@a commit -qm x && echo b >> a.txt";
+    assert!(std::process::Command::new("sh").args(["-c", git]).current_dir(&workspace).status().unwrap().success());
+    let config = ChatEngineConfig {
+        spawner: Arc::new(ProcessSpawner),
+        codex_over_acp: Arc::new(AtomicBool::new(true)),
+        ..ChatEngineConfig::new(data, Arc::new(|_| {}))
+    };
+    let engine = ChatEngine::start(config).await.unwrap();
+    engine.dispatch(create(&workspace)).await.unwrap();
+    let clock = std::time::Instant::now();
+    let said = |what: &str| println!("{:>6} ms  {what}", clock.elapsed().as_millis());
+    let now = |id: String| {
+        let engine = &engine;
+        async move { engine.thread(ThreadId::new(id)).await.unwrap().map(|thread| serde_json::to_value(thread).unwrap()).unwrap_or_default() }
+    };
+    // The chat, or a thread of it, once it is as wanted.
+    let until = |id: String, what: &'static str, done: fn(&Value) -> bool| async move {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let thread = now(id.clone()).await;
+            if done(&thread) {
+                return thread;
+            }
+            assert!(tokio::time::Instant::now() < deadline && thread["session"]["status"] != "error", "{what}: {}", serde_json::to_string_pretty(&thread).unwrap());
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    };
+    let over = |thread: &Value| thread["latestTurn"]["state"] != "running" && ["ready", "interrupted"].contains(&thread["session"]["status"].as_str().unwrap_or("")) && thread["session"]["activeTurnId"].is_null();
+    let send = |turn: usize, text: &str, mode: &str| {
+        let mut start = serde_json::to_value(turn_start(turn)).unwrap();
+        start["message"]["text"] = json!(text);
+        start["interactionMode"] = json!(mode);
+        let before = engine.dispatch(command(start));
+        async move {
+            before.await.unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    };
+    let tell = |value: Value| engine.dispatch(command(value));
+    let children = |thread: &Value| -> Vec<String> {
+        let rows = thread["activities"].as_array().unwrap().iter();
+        rows.filter_map(|row| row["payload"]["data"]["item"]["receiverThreadIds"][0].as_str()).map(|id| format!("subagent:{THREAD}:{id}")).collect()
+    };
+    let at = "2026-12-26T10:00:00.000Z";
+
+    send(1, "hello", "default").await;
+    until(THREAD.into(), "hello", over).await;
+    send(2, "CUE_spawnwait", "default").await;
+    let thread = until(THREAD.into(), "a subagent", over).await;
+    let child = until(children(&thread)[0].clone(), "the subagent's end", |thread| thread["latestTurn"]["state"] == "completed").await;
+    assert_eq!(child["title"], "Second");
+    assert!(workspace.join("made.txt").exists() && child["activities"].to_string().contains("touch made.txt"));
+    said("a subagent ran a command, in a thread of its own");
+
+    send(3, "CUE_ask", "plan").await;
+    let asked = |thread: &Value| thread["activities"].as_array().is_some_and(|rows| rows.iter().any(|row| row["kind"] == "user-input.requested"));
+    let thread = until(THREAD.into(), "a question", asked).await;
+    let ask = thread["activities"].as_array().unwrap().iter().find(|row| row["kind"] == "user-input.requested").unwrap()["payload"].clone();
+    tell(json!({ "type": "thread.user-input.respond", "commandId": "answer", "threadId": THREAD, "requestId": ask["requestId"], "answers": { "where": "On the moon" }, "createdAt": at })).await.unwrap();
+    until(THREAD.into(), "the answer", over).await;
+    said("a question, answered in the person's own words");
+    send(4, "PLANNOW", "plan").await;
+    let thread = until(THREAD.into(), "a plan", |thread| thread["proposedPlans"].as_array().is_some_and(|plans| !plans.is_empty()) && thread["session"]["activeTurnId"].is_null()).await;
+    assert!(thread["proposedPlans"][0]["planMarkdown"].as_str().unwrap().contains("1. One"));
+    said("plan mode");
+
+    let mut review = serde_json::to_value(turn_start(5)).unwrap();
+    review["reviewTarget"] = json!({ "type": "uncommittedChanges" });
+    review["message"]["text"] = json!("Review my changes");
+    tell(review).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let thread = until(THREAD.into(), "a review", over).await;
+    assert_eq!(thread["latestTurn"]["state"], "completed");
+    said("a review");
+    assert_eq!(engine.over_acp(ThreadId::new(THREAD)).await.unwrap(), Some(true));
+    send(6, "/compact", "default").await;
+    let thread = until(THREAD.into(), "compacting", over).await;
+    assert!(thread["activities"].as_array().unwrap().iter().any(|row| row["kind"] == "context-compaction" && row["summary"] == "Context compacted"));
+    said("compacting");
+
+    let nap = |want: bool| async move {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        while napping() != want {
+            assert!(tokio::time::Instant::now() < deadline, "the subagent's command should be {}", if want { "there" } else { "gone" });
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    };
+    for (turn, whole) in [(7, false), (8, true)] {
+        // The second waits for its subagent, so the chat's turn is at work when it is stopped.
+        send(turn, if whole { "CUE_spawnnapwait" } else { "CUE_spawnnap" }, "default").await;
+        nap(true).await;
+        let child = children(&now(THREAD.into()).await).pop().unwrap();
+        let stop = if whole { THREAD.to_owned() } else { child.clone() };
+        tell(json!({ "type": "thread.turn.interrupt", "commandId": format!("stop-{turn}"), "threadId": stop, "createdAt": at })).await.unwrap();
+        nap(false).await;
+        until(child, "the subagent stopped", |thread| thread["latestTurn"]["state"] == "interrupted").await;
+        let thread = until(THREAD.into(), "the chat after it", over).await;
+        assert_eq!(thread["latestTurn"]["state"], if whole { "interrupted" } else { "completed" });
+        said(&format!("{} stopped: the chat's turn {}", if whole { "the chat" } else { "one subagent" }, thread["latestTurn"]["state"]));
+    }
+    // Work a session ends with ends too: a command of the chat's, and one of a subagent the chat no longer waits for.
+    for (turn, text) in [(9, "now NAP"), (10, "CUE_spawnnap")] {
+        send(turn, text, "default").await;
+        nap(true).await;
+        if turn == 10 {
+            until(THREAD.into(), "the chat, its subagent still at work", over).await;
+        }
+        tell(json!({ "type": "thread.session.stop", "commandId": format!("end-{turn}"), "threadId": THREAD, "createdAt": at })).await.unwrap();
+        nap(false).await;
+        until(THREAD.into(), "the end of the session", |thread| thread["session"]["status"] == "stopped").await;
+        said(&format!("the session ended in {text:?}: its command is gone"));
+    }
+    let thread = now(THREAD.into()).await;
+    let failures: Vec<&Value> = thread["activities"].as_array().unwrap().iter().filter(|row| row["tone"] == "error").collect();
+    assert!(failures.is_empty(), "{failures:#?}");
     engine.shutdown().await;
 }

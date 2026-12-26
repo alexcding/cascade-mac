@@ -1,5 +1,5 @@
 //! One agent process and the ACP connection over its pipes. What the agent says comes out of one
-//! channel in the order it said it, its permission requests among its updates.
+//! channel in the order it said it, what it asks among its updates.
 //!
 //! Messages stay JSON here, as the other adapters read them: an update of a kind this version does
 //! not know is then one more to pass over, never a connection that fails.
@@ -35,6 +35,8 @@ pub enum AcpIncoming {
     Update(Value),
     /// `session/request_permission`: the agent waits until `responder` is answered.
     Permission { params: Value, responder: Responder<Value> },
+    /// `elicitation/create`, which waits likewise.
+    Question { params: Value, responder: Responder<Value> },
     /// The last there is: why the connection ended.
     Closed(String),
 }
@@ -70,11 +72,13 @@ impl AcpConnection {
             )
             .on_receive_request(
                 async move |message: UntypedMessage, responder: Responder<Value>, _cx| {
-                    if message.method != "session/request_permission" {
-                        // Files, terminals and forms: capabilities this client does not declare.
-                        return responder.respond_with_error(Error::method_not_found());
-                    }
-                    let _ = requests.send(AcpIncoming::Permission { params: message.params, responder });
+                    let params = message.params;
+                    let _ = requests.send(match message.method.as_str() {
+                        "session/request_permission" => AcpIncoming::Permission { params, responder },
+                        "elicitation/create" => AcpIncoming::Question { params, responder },
+                        // Files and terminals: capabilities this client does not declare.
+                        _ => return responder.respond_with_error(Error::method_not_found()),
+                    });
                     Ok(())
                 },
                 agent_client_protocol::on_receive_request!(),

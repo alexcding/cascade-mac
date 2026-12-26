@@ -12,6 +12,8 @@ use crate::contracts::provider_runtime::*;
 const OUTPUT_KEPT: usize = 256 * 1024;
 /// Codex's automatic reviews of its own calls, which `codex-acp` reports as calls.
 const REVIEW: &str = "guardian_assessment:";
+/// Its question whether to build the plan it made, which the driver answers.
+const PLAN_REVIEW: &str = "plan-review:";
 
 /// An event, and the item it is about.
 pub type Told = (Option<String>, ProviderRuntimeEventBody);
@@ -25,6 +27,8 @@ pub struct AcpEvents {
     used: HashSet<String>,
     /// The last model call's tokens (`token_usage`), for the context's size that follows it.
     tokens: Value,
+    /// The plan written in plan mode, as last told.
+    plan: Option<String>,
 }
 
 struct Said {
@@ -102,7 +106,21 @@ fn read_call(id: &str, call: &Value) -> Call {
         let item = json!({ "type": "webSearch", "id": id, "query": input["query"], "action": input["action"] });
         return row(CanonicalItemType::WebSearch, "Web search", Some(title), json!({ "toolCallId": id, "input": { "query": input["query"] }, "item": item }));
     }
+    if input["receiverThreadIds"].is_array() {
+        // What Codex does with its subagents, one named only when it is about that one.
+        let mut data = json!({ "toolCallId": id, "toolName": title, "input": {} });
+        if let Some(prompt) = text(&input["prompt"]) {
+            data["input"] = json!({ "prompt": prompt });
+        }
+        if input["receiverThreadIds"][0].is_string() {
+            data["item"] = json!({ "type": "collabAgentToolCall", "id": id, "receiverThreadIds": input["receiverThreadIds"], "prompt": input["prompt"] });
+        }
+        return row(CanonicalItemType::CollabAgentToolCall, title, None, data);
+    }
     match call["kind"].as_str() {
+        Some("think") if title == "Compact conversation" => {
+            row(CanonicalItemType::ContextCompaction, "Context compaction", Some("Compacting context"), json!({ "toolCallId": id }))
+        }
         Some("edit" | "delete" | "move") => {
             let diffs = || call["content"].as_array().into_iter().flatten().filter(|part| part["type"] == "diff");
             let changes: Vec<Value> = paths.iter().map(|path| {
@@ -149,8 +167,9 @@ impl AcpEvents {
             }
             "tool_call" => self.start_call(update, &mut told),
             "tool_call_update" => self.update_call(update, &mut told),
-            "plan" => {
-                let tasks = update["entries"].as_array().into_iter().flatten().filter_map(|entry| {
+            "plan_update" if update["plan"]["type"] == "markdown" => self.plan = text(&update["plan"]["content"]).map(str::to_owned),
+            "plan_update" if update["plan"]["type"] == "items" => {
+                let tasks = update["plan"]["entries"].as_array().into_iter().flatten().filter_map(|entry| {
                     let status = match entry["status"].as_str() {
                         Some("completed") => RuntimeTaskStatus::Completed,
                         Some("in_progress") => RuntimeTaskStatus::InProgress,
@@ -194,6 +213,12 @@ impl AcpEvents {
         }
     }
 
+    /// The plan its turn ended with.
+    pub fn take_plan(&mut self) -> Option<Told> {
+        let plan_markdown = self.plan.take()?;
+        Some((None, ProviderRuntimeEventBody::TurnProposedCompleted(TurnProposedCompletedPayload { plan_markdown })))
+    }
+
     /// The calls a turn cut short left open.
     pub fn end_calls(&mut self, told: &mut Vec<Told>) {
         for (id, mut call) in self.calls.drain() {
@@ -225,6 +250,9 @@ impl AcpEvents {
                 let message = text(&review["rationale"]).unwrap_or("Codex's automatic review stopped a call.").to_owned();
                 told.push((None, ProviderRuntimeEventBody::RuntimeWarning(RuntimeWarningPayload { message, detail: None })));
             }
+            return;
+        }
+        if id.starts_with(PLAN_REVIEW) {
             return;
         }
         if !self.calls.contains_key(id) {
@@ -259,6 +287,9 @@ impl AcpEvents {
         let item = &mut call.data["item"];
         if item.is_object() {
             item["status"] = json!(if status == RuntimeItemStatus::Failed { "failed" } else { "completed" });
+        }
+        if call.item == CanonicalItemType::ContextCompaction {
+            call.detail = None;
         }
         match call.item {
             CanonicalItemType::CommandExecution => {

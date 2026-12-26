@@ -172,6 +172,7 @@ enum Request {
     ShellSnapshot { reply: oneshot::Sender<Result<OrchestrationShellSnapshot>> },
     Conversations { reply: oneshot::Sender<Result<HashSet<String>>> },
     RunningTurn { thread_id: ThreadId, reply: oneshot::Sender<Result<Option<TurnId>>> },
+    OverAcp { thread_id: ThreadId, reply: oneshot::Sender<Option<bool>> },
     LiveTurnPatch {
         thread_id: ThreadId,
         turn_id: TurnId,
@@ -423,6 +424,11 @@ impl ChatEngine {
     /// `callerWriteAuthority`).
     pub async fn running_turn(&self, thread_id: ThreadId) -> Result<Option<TurnId>> {
         self.ask(|reply| Request::RunningTurn { thread_id, reply }).await?
+    }
+
+    /// Whether the thread's session is driven over ACP, or `None` with no session running.
+    pub async fn over_acp(&self, thread_id: ThreadId) -> Result<Option<bool>> {
+        self.ask(|reply| Request::OverAcp { thread_id, reply }).await
     }
 
     /// Appends `activity` to the thread for `turn_id`, as Synara's gateway does with
@@ -751,6 +757,9 @@ impl Actor {
             }
             Request::Conversations { reply } => {
                 let _ = reply.send(self.store.provider_conversation_ids().await);
+            }
+            Request::OverAcp { thread_id, reply } => {
+                let _ = reply.send(self.live_session(&thread_id).map(|live| live.handle.is_over_acp()));
             }
             Request::RunningTurn { thread_id, reply } => {
                 let running = |thread: &OrchestrationThread| {

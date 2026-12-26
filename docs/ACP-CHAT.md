@@ -2,7 +2,7 @@
 
 The plan for driving Cascade's own chats over the [Agent Client Protocol](https://agentclientprotocol.com)
 (ACP) instead of each CLI's private protocol. Written 2026-12-26 to be read cold. "ADC" in older notes
-means ACP. **Phase 1 is built and off by default** (see [Phase 1 as built](#phase-1-as-built)); the rest is a plan.
+means ACP. **Codex is built, off by default** (phases 1 and 2, see [Codex as built](#codex-as-built)); the rest is a plan.
 `docs/ACP-WORKERS.md` is a different feature that also uses ACP.
 
 ## What changes, and what does not
@@ -44,7 +44,8 @@ says how to run it): claude-agent-acp 0.119.2 with Claude Code 2.1.358, codex-ac
 | Our MCP server is reached, with its token | yes | yes |
 | Extra memory for the adapter, per running chat | 99 MB | 130 to 136 MB |
 
-**Not tested:** more than one short turn on a real account, questions, subagents, compaction and a sign-in that expires.
+Questions, subagents, plan mode, reviews and compaction were tested the same way later that day, for Codex.
+**Not tested:** more than one short turn on a real account, and a sign-in that expires.
 
 ## What is lost
 
@@ -52,24 +53,26 @@ says how to run it): claude-agent-acp 0.119.2 with Claude Code 2.1.358, codex-ac
 | --- | --- | --- |
 | Automatic retry after a 401 or 403 | Claude | Measure in phase 3. Retry once from the adapter if it is common |
 | Changed files updating during a turn | Codex | Accept. The git checkpoint still gives them at the end |
-| Native `/review` by target | Codex | Send the adapter's `/review`, `/review-branch`, `/review-commit` |
+| A review's own start and end marks | Codex | Accept. The adapter's `/review` and `/review-branch` give the result as a message, and no app shows the marks |
 | One program per chat | both | Adapter needs Node 22+, or a standalone build (phase 4) |
 
-## Phase 1 as built
+## Codex as built
 
 Settings → Integrations → "Use ACP for Codex chats" (`chat_acp_codex`, off). `CodexDriver`
 (`provider/codex_driver.rs`) is the one adapter for Codex and holds both drivers. A session picks one when it is
-first sent something and keeps it until it ends; both keep the same cursor, `{threadId}`, so a chat changes
-driver whenever a session of it starts.
+started and keeps it until it ends; both keep the same cursor, `{threadId}`, so a chat changes driver whenever a
+session of it starts. Everything goes over ACP but the Ask mode (`ApprovalRequired`), which always takes today's
+driver. A missing `codex-acp` is said in the chat, and nothing else is tried.
 
-| Over ACP | Today's driver, picked by itself |
-| --- | --- |
-| Messages, thinking, commands, file edits, approvals, Stop, a message mid-turn | Plan mode |
-| Model, effort, speed, pictures, files, forks, the session's knowledge, Cascade's tools, usage | `/review` |
-| `Auto` and `FullAccess` | Ask (`ApprovalRequired`) |
-
-Plan mode or a review asked of a running ACP session ends that session between turns and goes on, on the same
-conversation, with today's driver. A missing `codex-acp` is said in the chat, and nothing else is tried.
+- **Subagents** (`Child` in `acp/adapter.rs`): each is a session of its own inside the chat's, `<chat>:subagent:<thread>`, and fills the
+  engine's `subagent:<parent>:<thread>`. Its turns are told by its state, `running` to `idle` (or `unknown`, when Codex has lost it), and it may work on past the turn that
+  started it. What it asks is asked in the chat, saying which subagent asks, as its own thread takes no answers. One is stopped
+  by `session/cancel` on its session. Stop while the chat's turn runs stops them all, and so does the session's end.
+- **Questions** (`acp/questions.rs`): a form whose fields are the questions. One Codex does not wait for (`delivery: "async"`) is already a
+  message in the chat: the form is held unanswered, and the next message answers it. An MCP server's own form is declined, as today.
+- **Plan mode**: the `collaboration_mode` option, set before each turn. The adapter then asks whether to build the plan. It is always
+  told to revise, which ends the turn; building is a turn the chat starts. Without the option the turn is refused, never run.
+- **Compacting**: `/compact` is sent as the adapter's command, and taken only from a chat that is driven over ACP, or will be. Today's driver has none, and says so.
 
 What the adapter (codex-acp 2.18.0, Codex 0.180.0) taught us:
 
@@ -84,10 +87,10 @@ What the adapter (codex-acp 2.18.0, Codex 0.180.0) taught us:
 - A read, list or search is told by its title alone, with no output.
 - **A cancel reaches only a prompt's turn.** One Codex began by itself (a command it left running ended) goes on through it, so Stop
   ends the agent there, and the next message opens the conversation again.
-- **A subagent's Cascade or MCP tool asks without its name or arguments.** The adapter tells a subagent's calls only to its own editor. What
-  cannot be shown is not allowed, and the chat says so; with today's driver it is shown and can be. To settle before ACP is the default.
+- **A client that does not declare `subagents` hears nothing of them**, and is still asked to approve their tools with neither name nor
+  arguments. What cannot be shown is never allowed.
 
-Tests: `tests/acp_adapter.rs`, on a recorded session. `live_chat_through_both_drivers` there runs the real programs
+Tests: `tests/acp_adapter.rs`, on recorded sessions. The two `live_` tests there run the real programs
 on a fake model. One short turn on a real account, from the built app, ran
 a command and answered (2026-12-26, 7.5 s).
 
@@ -155,7 +158,7 @@ setting. Record a wire log as a fixture and play it through a scripted `Spawner`
 *Gate:* with the setting off nothing changes; with it on, a new and an old Codex chat both work, and an old
 chat still works after switching back.
 
-**2. The rest of Codex.** Questions, plan mode, compaction, subagents, `/review`.
+**2. The rest of Codex. Built 2026-12-26, the checklist still to be gone through by hand.** Questions, plan mode, compaction, subagents, `/review`.
 *Gate:* the checklist below on the Mac and the iPhone.
 
 **3. Claude.** The same adapter with Claude's differences: `resumeSessionAt`, slash commands sent bare, the

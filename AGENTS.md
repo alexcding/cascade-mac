@@ -510,8 +510,8 @@ files' upstream diffs by hand.
 Codex's chats have a second driver, off by default: ACP, through the `codex-acp` program (`provider/acp/`,
 ours, not Synara's; Settings → Integrations → "Use ACP for Codex chats", `chat_acp_codex`). `CodexDriver`
 (`provider/codex_driver.rs`) picks one as a session starts; both name a conversation the same way, so a chat
-moves between them. Plan mode, `/review` and the Ask mode always take today's driver, as ACP has no equal of
-them: never let one fall to a mode that asks less. An approval is answered by what an option is, never by
+moves between them. The Ask mode always takes today's driver, as ACP has no equal of
+it: never let one fall to a mode that asks less. An approval is answered by what an option is, never by
 its place, and never with one that writes a rule for later conversations. `docs/ACP-CHAT.md` has the plan.
 
 A session's pane has Chat tabs too (`PaneChatModel`, `PaneChatView`): each starts a chat from its

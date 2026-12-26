@@ -11,14 +11,9 @@ use std::{
     },
 };
 
-use tokio::sync::mpsc;
-
 use super::{
-    acp::{
-        adapter::{needs_native, permission_mode},
-        CodexAcpAdapter,
-    },
-    adapter::{EventSink, ProviderAdapter, ProviderAdapterCapabilities, ProviderModel, ProviderSessionHandle, SessionCommand},
+    acp::{adapter::permission_mode, CodexAcpAdapter},
+    adapter::{EventSink, ProviderAdapter, ProviderAdapterCapabilities, ProviderModel, ProviderSessionHandle},
     codex::CodexAdapter,
     process::Spawner,
 };
@@ -55,38 +50,6 @@ impl ProviderAdapter for CodexDriver {
         if !self.over_acp.load(Ordering::Relaxed) || permission_mode(input.runtime_mode).is_none() {
             return self.native.start_session(input, events, spawner);
         }
-        let (commands_tx, commands) = mpsc::unbounded_channel();
-        let handle = ProviderSessionHandle::new(input.thread_id.clone(), commands_tx);
-        tokio::spawn(run(self.native.clone(), self.acp.clone(), input, events, spawner, commands));
-        handle
-    }
-}
-
-async fn run(
-    native: CodexAdapter,
-    acp: CodexAcpAdapter,
-    mut input: ProviderSessionStartInput,
-    events: EventSink,
-    spawner: Arc<dyn Spawner>,
-    mut commands: mpsc::UnboundedReceiver<SessionCommand>,
-) {
-    // What the session is first asked says which way it goes: a session is started to be sent something.
-    let Some(mut command) = commands.recv().await else { return };
-    if !needs_native(&command) {
-        let Some(over) = acp.run(input.clone(), events.clone(), spawner.clone(), command, &mut commands).await else { return };
-        command = over.command;
-        input.resume_cursor = Some(over.cursor);
-        input.fork_source_resume_cursor = None;
-    }
-    let session = native.start_session(input, events, spawner);
-    session.pass(command);
-    loop {
-        tokio::select! {
-            command = commands.recv() => match command {
-                Some(command) => session.pass(command),
-                None => return,
-            },
-            _ = session.ended() => return,
-        }
+        self.acp.start_session(input, events, spawner)
     }
 }
