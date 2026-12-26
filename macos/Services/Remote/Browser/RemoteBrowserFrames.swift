@@ -95,6 +95,8 @@ struct RemoteLive: Decodable, Sendable {
     // Its simulator: a frame as its encoder made it, and the screen's size in its own points.
     var frame: Data?
     var geometry: Geometry?
+    /// `device.frame.paused`: no more for now, as the Mac shows another device.
+    var type: String?
 }
 
 /// What a viewer says on one.

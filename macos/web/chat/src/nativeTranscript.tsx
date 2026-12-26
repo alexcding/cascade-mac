@@ -11,7 +11,7 @@ import type { Thread } from "~/types";
 import type { TimelineEntry } from "~/workLog";
 
 import { emit, onPush } from "./bridge";
-import { REVIEW, setLocale, toggleItem, transcriptItems, type TranscriptLive } from "./transcriptItems";
+import { REVIEW, setLocale, toggleItem, transcriptItems, type TranscriptLive, written } from "./transcriptItems";
 
 /** What the reader did in the app's drawing. */
 export type TranscriptNote = { kind: "toggle"; key: string } | { kind: "link"; url: string } | { kind: "atEnd"; atEnd: boolean };
@@ -68,7 +68,7 @@ export function NativeTranscript({ thread, page, foot, covered, surface, error, 
     cancelAnimationFrame(frame.current);
     frame.current = requestAnimationFrame(() => {
       // Only what follows the items that are as they were: a reply grows many times a second, under a long conversation.
-      const items = transcriptItems(threadId, now.current.page).map((item) => JSON.stringify(item));
+      const items = transcriptItems(threadId, now.current.page).map(written);
       const had = said.current;
       let keep = 0;
       while (keep < items.length && items[keep] === had[keep]) keep += 1;

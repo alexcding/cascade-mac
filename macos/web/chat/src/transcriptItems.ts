@@ -5,7 +5,7 @@
 // Every decision is Synara's own code: the store, the work log, the timeline's rows, which lines a row folds into, each
 // line's words and icon. What is written here is MessagesTimeline.tsx's and TimelineWorkEntryRow.tsx's drawing, said as
 // items rather than as elements; the numbers are its classes', in points at a text size of 14.
-import type { ThreadId } from "@synara/contracts";
+import { PROVIDER_DISPLAY_NAMES, type ThreadId } from "@synara/contracts";
 
 import { filterSidechatTranscriptMessages, enrichSubagentWorkEntries, isWaitingOnUserWorkingLabel, resolveWorkingLabel } from "~/components/ChatView.logic";
 import { createRelevantWorkLogThreadsSelector } from "~/components/ChatView.selectors";
@@ -268,7 +268,7 @@ function itemsOf(stored: Thread, page?: TranscriptLive): Item[] {
   const rows = stable.result;
 
   const label = page?.workingLabel ?? resolveWorkingLabel({
-    isSendBusy: false, turnTakenOver: true, isConnecting: phase === "connecting", providerName: thread.session?.provider === "codex" ? "Codex" : "Claude",
+    isSendBusy: false, turnTakenOver: true, isConnecting: phase === "connecting", providerName: PROVIDER_DISPLAY_NAMES[thread.session?.provider ?? thread.modelSelection.provider],
     awaitingApproval: derivePendingApprovals(activities).length > 0, awaitingUserInput: derivePendingUserInputs(activities).length > 0,
   });
   const claim = resolveLiveTailClaim(rows, label === "Thinking");
@@ -355,4 +355,11 @@ export function transcriptItems(threadId: string, page?: TranscriptLive): Item[]
 /** Opens what `key` names, or closes it if it was open. */
 export function toggleItem(key: string): void {
   if (!opened.delete(key)) opened.add(key);
+}
+
+/** An item as the view reads it. A label cut in the middle of an emoji is no text to it, and it would read none of the items. */
+export function written(item: Item): string {
+  const json = JSON.stringify(item);
+  // A lone half is the only thing JSON writes so.
+  return json.includes("\\ud") ? JSON.stringify(item, (_, value) => (typeof value === "string" ? value.replace(/\p{Surrogate}/gu, "\ufffd") : value)) : json;
 }

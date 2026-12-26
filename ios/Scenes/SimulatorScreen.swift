@@ -56,6 +56,7 @@ struct SimulatorScreen<Panel: View>: View {
                         break
                     }
                     if let geometry = told.geometry { points = CGSize(width: geometry.pointWidth, height: geometry.pointHeight) }
+                    if told.type == "device.frame.paused" { ready = false }
                     if let frame = told.frame {
                         show(frame)
                         // The Mac sends no more while this one is behind, and then goes on from the screen as it is.
@@ -77,7 +78,7 @@ struct SimulatorScreen<Panel: View>: View {
             video.restart()
         }
         do {
-            guard let sample = try video.sample(of: frame) else { return resync() }
+            guard let sample = try video.sample(of: frame) else { return }
             if let size = sample.formatDescription?.dimensions { pixels = CGSize(width: Int(size.width), height: Int(size.height)) }
             renderer.enqueue(sample)
             if !ready || refused { (ready, refused) = (true, false) }
@@ -118,7 +119,7 @@ struct SimulatorVideo {
 
     mutating func restart() { waiting = true }
 
-    /// Nil for one that only describes the video, or that cannot be shown yet.
+    /// Nil for one that only describes the video. Throws for one that cannot be shown yet.
     mutating func sample(of record: Data) throws -> CMSampleBuffer? {
         let bytes = [UInt8](record)
         guard bytes.count > 17, bytes[0] == 0x46, bytes[1] == 0x53, bytes[2] == 1, bytes.count >= 17 + Int(bytes[16]) else {
@@ -140,7 +141,7 @@ struct SimulatorVideo {
         }
         guard !pictures.isEmpty else { return nil }
         if key { waiting = false }
-        guard let format, !waiting else { return nil }
+        guard let format, !waiting else { throw CocoaError(.coderValueNotFound) }
         let buffer = try CMBlockBuffer(length: pictures.count)
         try pictures.withUnsafeBytes { try buffer.replaceDataBytes(with: $0) }
         let timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()), decodeTimeStamp: .invalid)

@@ -622,6 +622,7 @@ impl Drop for FrameSubscription {
                 let udid = self.udid.clone();
                 runtime.spawn(async move {
                     let _ = manager.stop_stream_if_unwatched(&udid).await;
+                    manager.resume_watched_stream().await;
                 });
             }
         }
@@ -1750,6 +1751,22 @@ impl DeviceManager {
             return Ok(());
         }
         self.start_stream(udid).await.map(|_| ())
+    }
+
+    /// A frame that needs none before it, for one viewer that let some go: the others' go on as they are.
+    pub(crate) async fn fresh_frame(&self, udid: &str) {
+        if self.is_streaming(udid).await && self.shared.backend.request_keyframe(udid).await.is_err() {
+            let _ = self.request_keyframe(udid).await;
+        }
+    }
+
+    /// One device streams at a time, the one a viewer came to last. Once nobody watches that one, a device whose
+    /// viewers it was taken from streams again.
+    async fn resume_watched_stream(&self) {
+        let idle = self.with(|state| !state.disposed && state.desired_stream.is_none() && state.active_stream.is_none()).await;
+        if let Some(udid) = self.shared.transport.watched().filter(|_| idle) {
+            self.start_for_viewer(&udid).await;
+        }
     }
 
     async fn stop_stream(&self, udid: &str) -> DeviceResult<()> {

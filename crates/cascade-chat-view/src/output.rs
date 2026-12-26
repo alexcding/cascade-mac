@@ -45,7 +45,7 @@ impl Event {
 
 /// A message on its way, which the thread does not have yet: it shows at once, until the thread has it.
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]
-pub struct Sent { pub id: String, pub text: String }
+pub struct Sent { pub id: String, pub text: String, #[serde(default)] pub had: Option<usize> }
 /// One of those, and how many of the same words the thread had when it was sent: with more, it is there.
 struct Pending { sent: Sent, had: usize, there: bool }
 
@@ -197,7 +197,11 @@ impl Output {
         let Ok(all) = serde_json::from_str::<Value>(json) else { return false };
         let thread = if all["thread"].is_object() { &all["thread"] } else { &all };
         let Some(id) = thread["id"].as_str() else { return false };
-        if self.id != id { *self = Self { id: id.into(), ..Self::default() } }
+        if self.id != id {
+            // Nameless until its first message is there: that one is still on its way.
+            let pending = if self.id.is_empty() { std::mem::take(&mut self.pending) } else { vec![] };
+            *self = Self { id: id.into(), pending, ..Self::default() }
+        }
         self.take(thread);
         for i in 0..self.pending.len() { self.pending[i].there |= self.said(&self.pending[i].sent.text) > self.pending[i].had }
         true
@@ -207,7 +211,10 @@ impl Output {
         let mut were = std::mem::take(&mut self.pending);
         for sent in all {
             let had = self.said(&sent.text) + self.pending.iter().filter(|p| !p.there && one_line(&p.sent.text) == one_line(&sent.text)).count();
-            self.pending.push(match were.iter().position(|p| p.sent.id == sent.id) { Some(i) => were.swap_remove(i), None => Pending { sent, had, there: false } });
+            self.pending.push(match were.iter().position(|p| p.sent.id == sent.id) { Some(i) => were.swap_remove(i), None => {
+                let had = sent.had.unwrap_or(had);
+                Pending { there: self.said(&sent.text) > had, sent, had }
+            } });
         }
     }
     /// How often the person said `text`.
@@ -517,7 +524,7 @@ mod tests {
 
     #[test]
     fn a_message_sent_shows_until_the_thread_has_it() {
-        let sent = |id: &str| Sent { id: id.into(), text: "Again".into() };
+        let sent = |id: &str| Sent { id: id.into(), text: "Again".into(), had: None };
         let mut o = Output::default();
         o.read(&thread(false, &["Again"]));
         // The same words said before are not it.
@@ -528,6 +535,20 @@ mod tests {
         o.sending(vec![sent("1"), sent("2")]);
         assert_eq!(ids(&o).last().unwrap(), "sending:2");
         o.read(&thread(false, &["Again", "Again", "Again"]));
+        assert!(!ids(&o).iter().any(|i| i.starts_with(SENDING)));
+        // The first of a chat, there by the time the chat is first read.
+        let mut o = Output::default();
+        o.read(&thread(false, &["Again"]));
+        o.sending(vec![Sent { had: Some(0), ..sent("1") }]);
+        assert!(!ids(&o).iter().any(|i| i.starts_with(SENDING)));
+        // Sent into one with nothing in it, which has no name yet.
+        let mut o = Output::default();
+        assert!(o.read(r#"{"id":""}"#));
+        o.sending(vec![Sent { had: Some(0), ..sent("1") }]);
+        assert_eq!(ids(&o), ["sending:1"]);
+        o.read(&thread(false, &["Hello"]));
+        assert_eq!(ids(&o).last().unwrap(), "sending:1");
+        o.read(&thread(false, &["Hello", "Again"]));
         assert!(!ids(&o).iter().any(|i| i.starts_with(SENDING)));
     }
 

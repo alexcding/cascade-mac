@@ -237,6 +237,8 @@ pub(super) async fn push(
     let show = async {
         let (mut number, mut cursor, mut tab, mut document) = (None, None::<String>, None::<String>, Value::Null);
         let (mut interactive, mut still, mut failures) = (false, 0u32, 0u32);
+        // The tabs, and whether the page takes input, as the phone was last told.
+        let mut facts = (Value::Null, false);
         let mut began = Instant::now();
         loop {
             // The next picture, once it may be made; else what to wait for besides a word.
@@ -290,12 +292,22 @@ pub(super) async fn push(
                 Err(ApiError::bad_request("Invalid browser viewport or input."))
             };
             match answer {
-                Ok(picture) if picture["unchanged"] == true => (still, failures) = ((still + 1).min(4), 0),
+                Ok(picture) if picture["unchanged"] == true => {
+                    (still, failures) = ((still + 1).min(4), 0);
+                    interactive = picture["acceptsInput"] == true;
+                    // The page looks the same, yet a dialog went or a tab was opened.
+                    let now = (picture["tabs"].clone(), interactive);
+                    if (now != facts || picture["missedTap"] == true) && out.send(json!({ "view": number, "picture": picture })).await.is_err() {
+                        return;
+                    }
+                    facts = now;
+                }
                 Ok(picture) => {
                     (still, failures) = (0, 0);
                     cursor = picture["cursor"].as_str().map(str::to_owned);
                     tab = picture["tab"].as_str().map(str::to_owned);
                     interactive = picture["acceptsInput"] == true;
+                    facts = (picture["tabs"].clone(), interactive);
                     {
                         let mut wanted = wanted.lock().unwrap_or_else(|p| p.into_inner());
                         if wanted.view.as_ref().map(|view| view.number) != number {

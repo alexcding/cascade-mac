@@ -158,7 +158,7 @@ final class ConversationViewModel {
         delivery.sending = true
         delivery.error = nil
         // It is in the chat at once, and out of the box. A slash command is never in the transcript as it was typed.
-        let message = SentMessage(text: text)
+        let message = SentMessage(text: text, had: snapshot?.isEmpty == true ? 0 : nil)
         if !text.hasPrefix("/") { sent.append(message) }
         sends += 1
         delivery.text = ""
@@ -167,6 +167,8 @@ final class ConversationViewModel {
             try await delivery.sync.flushChat(text, target: target, using: remote.draft(on: mac))
             try await remote.sendChat(on: mac, target: target, text: text)
             wake?.yield(())
+            // The web page, which VoiceOver reads, shows it only once the Mac has it.
+            AccessibilityNotification.Announcement("Message sent").post()
             if delivery.sync.run == run { delivery.sync.chatSent() }
             Task { [weak self] in await self?.expire(message) }
         } catch {
@@ -236,6 +238,8 @@ struct ConversationView: View {
     /// The chat's name in the view.
     private var thread: String { "\(model.mac.id)/\(model.session.chatID ?? "\(model.session.id)/\(model.session.cli)")" }
     private var empty: Bool { model.snapshot?.isEmpty != false }
+    /// A chat with nothing in it yet still has the message on its way.
+    private var rows: String? { empty ? (model.sent.isEmpty || model.revision == nil ? nil : #"{"id":""}"#) : model.snapshot }
 
     @ViewBuilder private var problem: some View {
         if let error = model.error ?? model.renderError {
@@ -248,7 +252,7 @@ struct ConversationView: View {
     @ViewBuilder private func transcript(_ insets: EdgeInsets?) -> some View {
         if let insets {
             // One view for every chat: switching to another changes what it shows.
-            ChatRowsView(thread: thread, snapshot: empty ? nil : model.snapshot, revision: model.revision ?? "", sending: model.sent, sends: model.sends,
+            ChatRowsView(thread: thread, snapshot: rows, revision: model.revision ?? "", sending: model.sent, sends: model.sends,
                          insets: insets, renderedRevision: $renderedRevision, away: $away, jumps: jumps) { undrawable = true }
                 .overlay { if empty { nothing.padding(insets) } }
                 .overlay(alignment: .bottom) { LatestMessageButton(shown: away) { jumps += 1 }.padding(.bottom, insets.bottom) }

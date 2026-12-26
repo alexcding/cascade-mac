@@ -214,6 +214,13 @@ import Network
                     if told.refused != nil { return false }
                     if let error = told.error { throw RefusedByMac(errorDescription: error) }
                     guard let frame = told.picture, told.view == view.number else { continue }
+                    if frame.unchanged == true {
+                        if frame.missedTap == true { missedTap = frame.cursor }
+                        if tabs != frame.tabs { tabs = frame.tabs }
+                        if !frame.acceptsInput { coasting?.cancel() }
+                        interactive = frame.acceptsInput
+                        continue
+                    }
                     if decoding != view.number { (decoder, decoding) = (BrowserVideoDecoder(), view.number) }
                     let image = try await decoder.decode(frame)
                     guard !Task.isCancelled, started == generation else { return true }

@@ -79,6 +79,11 @@ fn picture(count: u64) -> Value {
     json!({ "cursor": format!("c{count}"), "tab": "one", "tabs": [], "document": "d", "acceptsInput": true, "packet": "AAAA" })
 }
 
+/// The same picture, taking input or not.
+fn still(takes: bool) -> Value {
+    json!({ "cursor": "c1", "tab": "one", "tabs": [], "document": "d", "acceptsInput": takes, "unchanged": true })
+}
+
 fn view(number: u32) -> Value {
     json!({ "view": { "number": number, "tab": "one", "width": 390, "height": 700 } })
 }
@@ -182,17 +187,20 @@ async fn a_still_page_sends_nothing_and_a_panel_that_changed_begins_afresh() {
     let host = host().await;
     let mut asked = host.app(|count, _| match count {
         1 => Some(picture(1)),
-        2 => Some(json!({ "cursor": "c1", "unchanged": true })),
-        3 => None,
+        2 => Some(still(true)),
+        // A dialog came up on it.
+        3 => Some(still(false)),
+        4 => None,
         _ => Some(picture(count)),
     });
     let mut line = host.open("s", "tabs", &host.token).await.unwrap();
     say(&mut line, view(1)).await;
     hear(&mut line).await;
     say(&mut line, json!({ "shown": "c1" })).await;
-    assert_eq!(hear(&mut line).await["picture"]["cursor"], "c4");
+    assert_eq!(hear(&mut line).await["picture"]["acceptsInput"], false);
+    assert_eq!(hear(&mut line).await["picture"]["cursor"], "c5");
     let cursors: Vec<Value> = std::iter::from_fn(|| asked.try_recv().ok()).map(|args| args["cursor"].clone()).collect();
-    assert_eq!(cursors[..4], [Value::Null, json!("c1"), json!("c1"), Value::Null]);
+    assert_eq!(cursors[..5], [Value::Null, json!("c1"), json!("c1"), json!("c1"), Value::Null]);
 }
 
 #[tokio::test]
@@ -245,6 +253,20 @@ async fn a_simulators_own_stream_comes_through_and_takes_touches() {
         while backend.count("touch") < 2 { tokio::time::sleep(Duration::from_millis(10)).await }
     }).await.expect("the touches never came");
     assert_eq!(backend.calls_of("touch"), [touch(DeviceTouchPhase::Down, 10.0), touch(DeviceTouchPhase::Up, 40.0)]);
+
+    // The Mac turns to another device: the phone is told, and has its own back once that is no longer watched.
+    let other = manager.subscribe_frames(DEVICE_B).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let record = line.next().await.unwrap().unwrap();
+            if serde_json::from_slice::<Value>(&record).is_ok_and(|told| told["type"] == "device.frame.paused") { break }
+            say(&mut line, json!({ "shown": "" })).await;
+        }
+    }).await.expect("a picture stands still and nobody says so");
+    drop(other);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !manager.is_streaming(DEVICE_A).await { tokio::time::sleep(Duration::from_millis(10)).await }
+    }).await.expect("the phone's device does not stream again");
 
     // Another device in its place is another line.
     manager.attach(&owner, DEVICE_B).await;

@@ -4,6 +4,8 @@ import Foundation
 struct SentMessage: Codable, Equatable, Identifiable {
     var id = UUID()
     let text: String
+    /// How often the chat had the same words before, where that is known: 0 for its first message.
+    var had: Int?
 }
 
 /// Chats as the rows the chat view draws, made by that view's own code (`crates/cascade-chat-view/src/output.rs`) off the
@@ -24,6 +26,7 @@ actor ChatRows {
         let pointer: UnsafeMutableRawPointer
         let library: ChatLibrary
         var revision: String?
+        var sending = false
         init(_ library: ChatLibrary) { self.library = library; pointer = library.new() }
         deinit { library.free(pointer) }
     }
@@ -41,7 +44,8 @@ actor ChatRows {
         } else {
             thread = Thread(library)
             threads.append((id, thread))
-            if threads.count > Self.kept { threads.removeFirst() }
+            // One with a message on its way knows what it had before that.
+            if threads.count > Self.kept, let old = threads.dropLast().firstIndex(where: { !$0.thread.sending }) { threads.remove(at: old) }
         }
         // Told before what is new is read: a message is there once the thread has it once more than it had.
         let first = thread.revision == nil
@@ -67,6 +71,7 @@ actor ChatRows {
     }
 
     private func tell(_ sending: [SentMessage], to thread: Thread) {
+        thread.sending = !sending.isEmpty
         guard let json = try? JSONEncoder().encode(sending) else { return }
         json.withUnsafeBytes { thread.library.sending(thread.pointer, $0.bindMemory(to: UInt8.self).baseAddress, $0.count) }
     }

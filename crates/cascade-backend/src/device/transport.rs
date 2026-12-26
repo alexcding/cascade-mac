@@ -157,6 +157,12 @@ impl FrameTransport {
         self.viewers.lock().unwrap().viewers.values().filter(|viewer| viewer.device == device).count()
     }
 
+    /// The device of the viewer that came last.
+    pub fn watched(&self) -> Option<String> {
+        let viewers = self.viewers.lock().unwrap();
+        viewers.viewers.iter().max_by_key(|(id, _)| **id).map(|(_, viewer)| viewer.device.clone())
+    }
+
     /// Whether a keyframe is cached for `device`, which a new viewer is primed with.
     pub fn has_keyframe(&self, device: &str) -> bool {
         self.viewers.lock().unwrap().latest_keyframe.contains_key(device)

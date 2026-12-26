@@ -422,9 +422,10 @@ private func decodeBrowserFrames(_ frames: [RemoteBrowserFrame]) throws {
         return try #require(bitmap.makeImage())
     }
     let encoder = BrowserEncoder()
-    for at in 0..<12 { _ = try await encoder.encode(image(CGFloat(at) / 20), as: "\(at)", reset: at == 0, lowData: false, live: true, skipIdentical: false) }
+    for at in 0..<16 { _ = try await encoder.encode(image(CGFloat(at) / 20), as: "\(at)", reset: at == 0, lowData: false, live: true, skipIdentical: false) }
     let now = try image(0.9), moved = CGPoint(x: 0.2, y: 0.5), still = CGPoint(x: 0.8, y: 0.5)
     #expect(try await encoder.stillShows(now, near: still, within: 10, seen: "8"))
     #expect(try await !encoder.stillShows(now, near: moved, within: 10, seen: "8"))
-    #expect(try await !encoder.stillShows(now, near: still, within: 10, seen: "1"), "too long ago to know")
+    #expect(try await !encoder.stillShows(now, near: still, within: 10, seen: "2"), "too long ago to know")
+    #expect(try await encoder.stillShows(now, near: still, within: 10, seen: "3"), "as many as may be on their way")
 }

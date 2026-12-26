@@ -495,6 +495,18 @@ private final class Unheard: NSObject, WKScriptMessageHandler {
         await launch(on: mac).select(second, run: nil)
         await remote.arrange([.init(folder: "p", items: ["s"])], tasks: [session], threads: [])
         #expect(await launch(on: mac).selected?.id == "s")
+        // Missing from the list kept on the phone, it is opened once the Mac names it.
+        await launch(on: mac).select(second, run: nil)
+        let model = app.sessions(mac), workspace = SessionCoordinator(container: app, mac: mac)
+        await model.refresh()
+        workspace.select(session, run: nil, kept: false)
+        await remote.arrange([.init(folder: "p", items: ["s", "s2"])], tasks: [session, second], threads: [])
+        await model.refresh()
+        workspace.reconcile(model)
+        #expect(workspace.selected?.id == "s2")
+        workspace.select(session, run: nil)
+        workspace.reconcile(model)
+        #expect(workspace.selected?.id == "s", "chosen by hand")
         SessionCoordinator.forget(other.id, defaults: defaults)
         #expect(defaults.stringArray(forKey: "session.last") == [mac.id, "s"])
         SessionCoordinator.forget(mac.id, defaults: defaults)
@@ -1406,5 +1418,8 @@ private final class Unheard: NSObject, WKScriptMessageHandler {
     #expect(throws: (any Error).self) { try video.sample(of: Data("nothing of the kind".utf8)) }
     // A picture of others that were never seen is not shown.
     let header: [UInt8] = [0x46, 0x53, 1, 0] + [UInt8](repeating: 0, count: 12) + [1, 0x41]
-    #expect(try video.sample(of: Data(header + [0, 0, 1, 0x41, 7])) == nil && video.waiting)
+    #expect(throws: (any Error).self) { try video.sample(of: Data(header + [0, 0, 1, 0x41, 7])) }
+    #expect(video.waiting)
+    // What only describes the video asks for nothing.
+    #expect(try video.sample(of: Data(header + [0, 0, 1, 0x68, 7])) == nil)
 }

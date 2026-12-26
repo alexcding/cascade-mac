@@ -268,7 +268,7 @@ import WebKit
               view == nil || (page?.isOwned() == true && page?.webView === view) else { throw Self.stale }
         if packet != nil {
             cursor = made
-            if capturedDocument == document { pictures = pictures.suffix(7) + [made] }
+            if capturedDocument == document { pictures = pictures.suffix(BrowserEncoder.kept - 1) + [made] }
         }
         guard let cursor else { throw Self.stale }
         address = capturedDocument == document ? capturedURL : nil

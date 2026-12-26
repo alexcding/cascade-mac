@@ -23,6 +23,7 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, OnceLock,
     },
+    time::Duration,
 };
 
 use axum::{
@@ -36,7 +37,7 @@ use axum::{
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tokio::sync::mpsc;
+use tokio::{sync::mpsc, time::Instant};
 
 use super::{backend::DeviceTouchPhase, contracts::DeviceGeometry, manager::DeviceManager, transport::FrameRecord};
 use crate::{flow::Flow, AppState};
@@ -229,6 +230,8 @@ pub(crate) struct Pace {
 /// The most frames kept for a viewer that is waited for, a quarter of a second of them. Past it they are let go,
 /// for one of the screen as it is by then: that is whole, so a short wait is better caught up on.
 const BEHIND: usize = 15;
+/// Such a frame is large: a network too slow for the video is asked to take one no oftener than this.
+const FRESH: Duration = Duration::from_secs(1);
 
 impl Pace {
     fn flow(&self) -> std::sync::MutexGuard<'_, Flow<()>> {
@@ -289,21 +292,29 @@ pub(crate) async fn relay(
     let (errors, mut touch_errors) = mpsc::unbounded_channel::<()>();
     let writer = async {
         let mut last_geometry: Option<DeviceGeometry> = None;
+        // When a fresh frame was asked for last, or is about to be.
+        let mut fresh: Option<Instant> = None;
+        let mut paused = false;
         loop {
             if let Some(pace) = &pace {
                 if !pace.ready().await {
                     return;
                 }
-                if manager.transport().skip(id, BEHIND) {
+                let now = Instant::now();
+                if manager.transport().skip(id, BEHIND) && fresh.is_none_or(|at| at <= now) {
+                    let at = fresh.map_or(now, |at| now.max(at + FRESH));
+                    fresh = Some(at);
                     let (manager, udid) = (manager.clone(), udid.clone());
                     tokio::spawn(async move {
-                        let _ = manager.request_keyframe(&udid).await;
+                        tokio::time::sleep_until(at).await;
+                        manager.fresh_frame(&udid).await;
                     });
                 }
             }
             tokio::select! {
                 record = manager.transport().next(id) => {
                     let Some(record) = record else { return };
+                    paused = false;
                     // Announce the helper's point bounds independently of the encoded scale.
                     let geometry = manager.frame_geometry(&udid);
                     if geometry.is_some() && geometry != last_geometry {
@@ -317,6 +328,14 @@ pub(crate) async fn relay(
                         pace.flow().sent(());
                     }
                     if sink.send(Told::Envelope(record)).await.is_err() {
+                        return;
+                    }
+                }
+                // Another device's viewer has the stream (`resume_watched_stream`), or it is starting again: a
+                // picture that stands still would look like the device's.
+                () = tokio::time::sleep(Duration::from_secs(1)), if pace.is_some() && !paused => {
+                    paused = !manager.is_streaming(&udid).await;
+                    if paused && sink.send(Told::Text(json!({ "type": "device.frame.paused" }).to_string())).await.is_err() {
                         return;
                     }
                 }

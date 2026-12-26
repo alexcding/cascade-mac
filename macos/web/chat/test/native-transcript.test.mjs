@@ -48,6 +48,15 @@ test("a row opened in the app's drawing comes back opened", async () => {
   await waitFor(() => items().find((item) => item.toggle === row.toggle)?.open === true, "the row opened");
 });
 
+test("text cut in the middle of an emoji is still read", async () => {
+  const thread = structuredClone(fixture.done.thread);
+  thread.messages.find((message) => message.role === "user").text = "Whole \u{1f600}, half \ud83d";
+  show({}, thread);
+  await waitFor(() => items().some((item) => item.text === "Whole \u{1f600}, half \ufffd"), "the message");
+  assert.ok(events("transcript").every((told) => !told.items.includes("\\ud83d")));
+  show();
+});
+
 test("a link goes out, and a file goes to the app's editor", async () => {
   page.push("transcript", { kind: "link", url: "https://example.com/a" });
   await waitFor(() => events("openLink").some((each) => each.url === "https://example.com/a"), "the link");

@@ -18,7 +18,8 @@ actor BrowserEncoder {
     private var sequence: Int64 = 0
     /// The last pictures, the newest last: a phone that is pushed them taps on one a few before it.
     private var recent = [(id: String, pixels: CVPixelBuffer)]()
-    private static let kept = 8
+    /// As many as may be on their way at once (`AWAY` in `flow.rs`), and the one under the finger.
+    static let kept = 13
     private var lowData = false
 
     // Exact comparison avoids both video traffic and unnecessary keyframes

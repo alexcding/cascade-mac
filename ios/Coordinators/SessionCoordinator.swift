@@ -70,9 +70,13 @@ final class SessionCoordinator {
         conversation?.composerTool = tool
     }
 
+    /// Shown until the Mac says whether it has the one shown last.
+    private var standsIn = false
+
     /// `kept`: it is the one to open on next time.
     func select(_ session: Session?, run: String?, kept: Bool = true) {
-        if kept, let session, selected?.id != session.id { last = session.id }
+        standsIn = !kept
+        if kept, let session, last != session.id { last = session.id }
         // A handoff keeps its task and draft, but replaces the transcript and
         // completion provider even if status arrives separately.
         let sameTask = session != nil && selected?.id == session?.id
@@ -127,13 +131,17 @@ final class SessionCoordinator {
         guard let snapshot = model.snapshot, selected != nil || !model.waitingForFirstChat else { return }
         let rows = snapshot.tasks + model.chats
         let kept = rows.first { $0.id == selected?.id }
-        let before = selected == nil ? last : nil
-        let next = kept ?? neighbor(in: rows) ?? rows.first { $0.id == before }
+        // One being written to stays.
+        let open = selected == nil || (standsIn && conversation?.draft.isEmpty != false)
+        let before = open ? last : nil
+        let next = rows.first { $0.id == before } ?? kept ?? neighbor(in: rows)
             ?? model.groups().lazy.compactMap { $0.sessions.first }.first
         listed = model.groups()
         let run = next.flatMap { snapshot.states[$0.id]?.terminal }
         // One missing from the list of last time may yet be in what the Mac says now.
-        if next != selected || run != self.run { select(next, run: run, kept: model.answered || next?.id == before) }
+        if next != selected || run != self.run || (standsIn && model.answered) {
+            select(next, run: run, kept: model.answered || next?.id == before)
+        }
     }
 }
 

@@ -212,15 +212,17 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         self.snapshot = snapshot
         self.revision = revision
         self.sending = sending
-        if snapshot != nil { read() } else if shownThread != thread { empty() }
+        if snapshot != nil { read() } else { reading?.cancel(); waiting = nil; empty() }
     }
 
-    /// The chat before goes once the next one is waited for.
+    /// What is shown goes once the next chat is waited for, or this one has nothing any more.
     private func empty() {
         emptying?.cancel()
         emptying = Task { [weak self] in
             try? await Task.sleep(for: Self.patience)
-            guard !Task.isCancelled, let self, shownThread != thread else { return }
+            guard !Task.isCancelled, let self, snapshot == nil else { return }
+            // Shown no longer: going back to it opens it again.
+            shownThread = nil
             UIView.animate(withDuration: Self.fade) { self.scroller.alpha = 0 }
         }
     }

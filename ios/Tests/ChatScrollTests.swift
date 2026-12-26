@@ -88,6 +88,29 @@ struct ChatScrollTests {
         }
     }
 
+    /// A task with nothing in it yet takes the chat before off the screen, and that one is there again on the way back.
+    @Test func aChatIsThereAgainAfterOneWithNothingInIt() async throws {
+        let stage = try await stage()
+        defer { strike(stage) }
+        let page = stage.page, chat = Self.thread("back", turns: 3)
+        for _ in 0..<2 {
+            page.take(thread: "back", snapshot: chat, revision: "1", sending: [])
+            try await Task.sleep(for: .seconds(1))
+            #expect(stage.scroller.alpha == 1)
+            page.take(thread: "new", snapshot: nil, revision: "", sending: [])
+            try await Task.sleep(for: .seconds(1))
+            #expect(stage.scroller.alpha == 0)
+        }
+        // Its first message shows before the Mac has it.
+        page.take(thread: "new", snapshot: #"{"id":""}"#, revision: "", sending: [SentMessage(text: "First", had: 0)])
+        try await Task.sleep(for: .seconds(1))
+        #expect(stage.scroller.alpha == 1 && stage.scroller.contentSize.height > 30)
+        // Cleared, it goes too.
+        page.take(thread: "new", snapshot: nil, revision: "2", sending: [])
+        try await Task.sleep(for: .seconds(1))
+        #expect(stage.scroller.alpha == 0)
+    }
+
     @Test func aMessageSentGlidesInAndTheMacsOwnTakesItsPlace() async throws {
         let stage = try await stage()
         defer { strike(stage) }
