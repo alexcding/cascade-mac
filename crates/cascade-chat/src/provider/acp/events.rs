@@ -1,12 +1,20 @@
 //! `session/update`, as the runtime events the engine reads. A tool's row carries the data today's
-//! Codex driver gives it (`data.item`, in Codex's own names), so nothing past here knows which
-//! driver ran the chat.
+//! driver of the same agent gives it (Codex's `data.item`, in its own names; Claude's tool, input and
+//! result), so nothing past here knows which driver ran the chat.
 
 use std::collections::{HashMap, HashSet};
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
-use crate::contracts::provider_runtime::*;
+use super::{claude, AcpAgent};
+use crate::{
+    agent_gateway::{parse_turn_plan_steps, CLAUDE_UPDATE_PLAN_TOOL_NAME},
+    contracts::provider_runtime::*,
+    provider::claude::adapter::{
+        classify_tool_item_type, extract_proposed_plan_markdown, extract_text_content, is_client_surfaced_claude_tool, subagent_receiver_data,
+        summarize_tool_request, title_for_tool, tool_result_stream_kind,
+    },
+};
 
 /// How much of a command's output is kept for its row, which shows far less.
 const OUTPUT_KEPT: usize = 256 * 1024;
@@ -18,8 +26,8 @@ const PLAN_REVIEW: &str = "plan-review:";
 /// An event, and the item it is about.
 pub type Told = (Option<String>, ProviderRuntimeEventBody);
 
-#[derive(Default)]
 pub struct AcpEvents {
+    agent: AcpAgent,
     /// The message or thought being said.
     said: Option<Said>,
     calls: HashMap<String, Call>,
@@ -29,6 +37,8 @@ pub struct AcpEvents {
     tokens: Value,
     /// The plan written in plan mode, as last told.
     plan: Option<String>,
+    /// Whether the turn at work only plans, and may then give its plan in a message's tags (Claude's).
+    pub planning: bool,
 }
 
 struct Said {
@@ -79,6 +89,46 @@ impl Call {
 
 fn text(value: &Value) -> Option<&str> {
     value.as_str().filter(|text| !text.is_empty())
+}
+
+/// A call of Claude's, as today's driver tells it.
+fn read_claude_call(id: &str, tool: &str, call: &Value) -> Call {
+    if tool == claude::COMPACT {
+        return Call {
+            item: CanonicalItemType::ContextCompaction,
+            title: "Context compaction".into(),
+            detail: Some("Compacting context".into()),
+            data: json!({ "toolCallId": id }),
+            output: String::new(),
+        };
+    }
+    let input = call["rawInput"].as_object().cloned().unwrap_or_default();
+    let item = classify_tool_item_type(tool);
+    let detail = Some(summarize_tool_request(tool, &input, None));
+    let mut data = Map::new();
+    if item == CanonicalItemType::CollabAgentToolCall {
+        data = subagent_receiver_data(id, &input);
+    }
+    for (name, value) in [("toolCallId", json!(id)), ("callId", json!(id)), ("toolName", json!(tool)), ("input", Value::Object(input))] {
+        data.insert(name.into(), value);
+    }
+    Call { item, title: title_for_tool(item).into(), detail, data: Value::Object(data), output: String::new() }
+}
+
+/// The row of a subagent of Claude's, under the call that started it. One that needed no leave is not
+/// told as a call.
+pub fn claude_subagent(id: &str, input: Map<String, Value>) -> ItemLifecyclePayload {
+    read_claude_call(id, "Agent", &json!({ "rawInput": input })).payload(RuntimeItemStatus::Completed)
+}
+
+/// What Claude Code says beside its own words, as today's driver tells it.
+fn notice(update: &Value) -> Option<ProviderRuntimeEventBody> {
+    let title = text(&update["title"])?;
+    if update["severity"] == "info" || title.to_lowercase().starts_with("stop says:") {
+        return None;
+    }
+    let message = text(&update["description"]).map_or_else(|| title.to_owned(), |more| format!("{title}: {more}"));
+    Some(ProviderRuntimeEventBody::RuntimeWarning(RuntimeWarningPayload { message, detail: None }))
 }
 
 /// A call's row from what the agent says of it (`tool_call`, or all its updates put together).
@@ -152,6 +202,10 @@ fn read_call(id: &str, call: &Value) -> Call {
 }
 
 impl AcpEvents {
+    pub fn new(agent: AcpAgent) -> Self {
+        Self { agent, said: None, calls: HashMap::new(), used: HashSet::new(), tokens: Value::Null, plan: None, planning: false }
+    }
+
     /// What a call's row holds so far, for the approval that names it.
     pub fn call(&self, id: &str) -> Option<&Value> {
         self.calls.get(id).map(|call| &call.data)
@@ -160,14 +214,18 @@ impl AcpEvents {
     pub fn read(&mut self, update: &Value) -> Vec<Told> {
         let mut told = Vec::new();
         match update["sessionUpdate"].as_str().unwrap_or_default() {
+            "notice" => told.extend(notice(update).map(|notice| (None, notice))),
             kind @ ("agent_message_chunk" | "agent_thought_chunk") => {
                 if let Some(delta) = text(&update["content"]["text"]) {
                     self.say(kind == "agent_thought_chunk", update["messageId"].as_str(), delta, &mut told);
                 }
             }
+            "tool_call" if self.agent == AcpAgent::Claude => self.start_claude_call(update, &mut told),
+            "tool_call_update" if self.agent == AcpAgent::Claude => self.update_claude_call(update, &mut told),
             "tool_call" => self.start_call(update, &mut told),
             "tool_call_update" => self.update_call(update, &mut told),
-            "plan_update" if update["plan"]["type"] == "markdown" => self.plan = text(&update["plan"]["content"]).map(str::to_owned),
+            // Claude's is taken from its request to have it approved.
+            "plan_update" if update["plan"]["type"] == "markdown" && self.agent == AcpAgent::Codex => self.plan = text(&update["plan"]["content"]).map(str::to_owned),
             "plan_update" if update["plan"]["type"] == "items" => {
                 let tasks = update["plan"]["entries"].as_array().into_iter().flatten().filter_map(|entry| {
                     let status = match entry["status"].as_str() {
@@ -208,9 +266,20 @@ impl AcpEvents {
     /// ACP does not say when a message ends: the next thing said or done does.
     pub fn end_said(&mut self, told: &mut Vec<Told>) {
         if let Some(said) = self.said.take() {
+            if let Some(plan) = extract_proposed_plan_markdown(&said.text).filter(|_| self.planning && !said.thought) {
+                self.plan = Some(plan);
+            }
             let payload = said.payload(RuntimeItemStatus::Completed, Some(said.text.clone()));
             told.push((Some(said.id), ProviderRuntimeEventBody::ItemCompleted(payload)));
         }
+    }
+
+    pub fn set_plan(&mut self, plan: &str) {
+        self.plan = Some(plan.to_owned());
+    }
+
+    pub fn has_plan(&self) -> bool {
+        self.plan.is_some()
     }
 
     /// The plan its turn ended with.
@@ -220,12 +289,72 @@ impl AcpEvents {
     }
 
     /// The calls a turn cut short left open.
+    /// Whether something it was told to do still runs.
+    pub fn has_calls(&self) -> bool {
+        !self.calls.is_empty()
+    }
+
     pub fn end_calls(&mut self, told: &mut Vec<Told>) {
         for (id, mut call) in self.calls.drain() {
             if let Some(item) = call.data.get_mut("item").and_then(Value::as_object_mut) {
                 item.insert("status".into(), json!("failed"));
             }
             told.push((Some(id), ProviderRuntimeEventBody::ItemCompleted(call.payload(RuntimeItemStatus::Failed))));
+        }
+    }
+
+    fn start_claude_call(&mut self, update: &Value, told: &mut Vec<Told>) {
+        let (Some(id), Some(tool)) = (text(&update["toolCallId"]), claude::tool(update)) else { return };
+        // Asked of the person in ways of their own.
+        if is_client_surfaced_claude_tool(tool) {
+            return;
+        }
+        self.end_said(told);
+        let call = read_claude_call(id, tool, update);
+        told.push((Some(id.to_owned()), ProviderRuntimeEventBody::ItemStarted(call.payload(RuntimeItemStatus::InProgress))));
+        self.calls.insert(id.to_owned(), call);
+        if matches!(update["status"].as_str(), Some("completed" | "failed")) {
+            self.update_claude_call(update, told);
+        }
+    }
+
+    /// What Claude asks of a tool is told once it has written it. More may be said of a call that is
+    /// over, which is passed by.
+    fn update_claude_call(&mut self, update: &Value, told: &mut Vec<Told>) {
+        let Some(id) = text(&update["toolCallId"]) else { return };
+        let Some(call) = self.calls.get_mut(id) else { return };
+        let item = || Some(id.to_owned());
+        let tool = call.data["toolName"].as_str().map(str::to_owned);
+        if let (Some(tool), Some(input)) = (&tool, update["rawInput"].as_object()) {
+            if call.data["input"] != update["rawInput"] && !input.is_empty() {
+                *call = read_claude_call(id, tool, update);
+                told.push((item(), ProviderRuntimeEventBody::ItemUpdated(call.payload(RuntimeItemStatus::InProgress))));
+            }
+        }
+        let status = match update["status"].as_str() {
+            Some("completed") => RuntimeItemStatus::Completed,
+            Some("failed") => RuntimeItemStatus::Failed,
+            _ => return,
+        };
+        let mut call = self.calls.remove(id).expect("just found");
+        let failed = status == RuntimeItemStatus::Failed;
+        let result = if update["rawOutput"].is_null() { &update["content"] } else { &update["rawOutput"] };
+        let Some(tool) = tool else {
+            call.detail = None;
+            return told.push((item(), ProviderRuntimeEventBody::ItemCompleted(call.payload(status))));
+        };
+        call.data["result"] = json!({ "type": "tool_result", "tool_use_id": id, "content": result, "is_error": failed });
+        let output = extract_text_content(result);
+        if let Some(stream_kind) = tool_result_stream_kind(call.item).filter(|_| !output.is_empty()) {
+            let delta = ContentDeltaPayload { stream_kind, delta: output, content_index: None, summary_index: None };
+            told.push((item(), ProviderRuntimeEventBody::ContentDelta(delta)));
+        }
+        told.push((item(), ProviderRuntimeEventBody::ItemCompleted(call.payload(status))));
+        // Shown once it was taken, so one refused never is.
+        if tool == CLAUDE_UPDATE_PLAN_TOOL_NAME && !failed {
+            if let Some(tasks) = parse_turn_plan_steps(&call.data["input"]).ok().filter(|tasks| !tasks.is_empty()) {
+                told.push((None, ProviderRuntimeEventBody::TurnTasksUpdated(TurnTasksUpdatedPayload { explanation: None, tasks })));
+            }
         }
     }
 

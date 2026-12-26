@@ -12,7 +12,7 @@ use std::{
 };
 
 use super::{
-    acp::{adapter::permission_mode, CodexAcpAdapter},
+    acp::{adapter::permission_mode, AcpAdapter, AcpAgent},
     adapter::{EventSink, ProviderAdapter, ProviderAdapterCapabilities, ProviderModel, ProviderSessionHandle},
     codex::CodexAdapter,
     process::Spawner,
@@ -21,7 +21,7 @@ use crate::contracts::{orchestration::ProviderKind, provider::ProviderSessionSta
 
 pub struct CodexDriver {
     native: CodexAdapter,
-    acp: CodexAcpAdapter,
+    acp: AcpAdapter,
     /// Read as each session starts: one already running keeps the way it has.
     over_acp: Arc<AtomicBool>,
 }
@@ -29,7 +29,7 @@ pub struct CodexDriver {
 impl CodexDriver {
     pub fn new(attachments_dir: impl Into<PathBuf>, over_acp: Arc<AtomicBool>) -> Self {
         let attachments_dir = attachments_dir.into();
-        Self { native: CodexAdapter::with_attachments_dir(attachments_dir.clone()), acp: CodexAcpAdapter::new(attachments_dir), over_acp }
+        Self { native: CodexAdapter::with_attachments_dir(attachments_dir.clone()), acp: AcpAdapter::new(AcpAgent::Codex, attachments_dir), over_acp }
     }
 }
 

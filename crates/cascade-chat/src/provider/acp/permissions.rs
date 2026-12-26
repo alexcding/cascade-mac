@@ -1,6 +1,6 @@
 //! `session/request_permission`: what an approval shows, and which of the agent's options answers it.
 
-use agent_client_protocol::v1::Responder;
+use agent_client_protocol::{v1::Responder, RequestCancellation};
 use serde_json::{json, Map, Value};
 
 use crate::contracts::{
@@ -14,6 +14,10 @@ pub struct Approval {
     /// The subagent that asks, by its session.
     pub who: Option<String>,
     pub kind: CanonicalRequestType,
+    /// Told when the agent no longer waits for an answer.
+    pub withdrawn: RequestCancellation,
+    /// What "Always allow" holds for, when it is less than everything (Claude's).
+    pub lasting: Option<String>,
     options: Vec<Value>,
     responder: Responder<Value>,
 }
@@ -44,12 +48,17 @@ pub fn choose(decision: ProviderApprovalDecision, options: &[Value]) -> Option<&
 }
 
 impl Approval {
+    pub fn new(kind: CanonicalRequestType, options: Vec<Value>, responder: Responder<Value>, who: Option<String>, lasting: Option<String>) -> Self {
+        let id = ApprovalRequestId::new(uuid::Uuid::new_v4().to_string());
+        Self { id, who, kind, withdrawn: responder.cancellation(), lasting, options, responder }
+    }
+
     /// The approval `params` asks for, and what it shows. `known` is the call's row so far (its
     /// `data`): a tool's approval names only the call.
     pub fn read(params: &Value, responder: Responder<Value>, who: Option<String>, known: Option<&Value>) -> (Self, RequestOpenedPayload) {
         let options = params["options"].as_array().cloned().unwrap_or_default();
         let (kind, payload) = opened(params, &options, known);
-        (Self { id: ApprovalRequestId::new(uuid::Uuid::new_v4().to_string()), who, kind, options, responder }, payload)
+        (Self::new(kind, options, responder, who, None), payload)
     }
 
     /// Whether allowing it for the chat lifts every later question, as it does with today's driver
@@ -59,6 +68,11 @@ impl Approval {
             self.kind,
             CanonicalRequestType::CommandExecutionApproval | CanonicalRequestType::FileReadApproval | CanonicalRequestType::FileChangeApproval
         )
+    }
+
+    /// Whether the agent offers to have it allowed once.
+    pub fn can_allow(&self) -> bool {
+        choose(ProviderApprovalDecision::Accept, &self.options).is_some()
     }
 
     /// Answers it. An answer the agent has no option for takes the request back, which allows nothing.

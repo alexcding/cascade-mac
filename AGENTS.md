@@ -507,10 +507,10 @@ its `parentThreadId`: lists leave it out (`ChatListStore.visible`), its row in t
 it shows read-only. To take Synara's newer code, port the mapped Rust
 files' upstream diffs by hand.
 
-Codex's chats have a second driver, off by default: ACP, through the `codex-acp` program (`provider/acp/`,
-ours, not Synara's; Settings → Integrations → "Use ACP for Codex chats", `chat_acp_codex`). `CodexDriver`
-(`provider/codex_driver.rs`) picks one as a session starts; both name a conversation the same way, so a chat
-moves between them. The Ask mode always takes today's driver, as ACP has no equal of
+Chats have a second driver, off by default for each agent: ACP, through the `codex-acp` and `claude-agent-acp` programs (`provider/acp/`,
+ours, not Synara's; Settings → Integrations → "Use ACP for Codex chats" and "Use ACP for Claude chats", `chat_acp_codex`, `chat_acp_claude`). `CodexDriver`
+and `ClaudeDriver` (`provider/codex_driver.rs`, `claude_driver.rs`) pick one as a session starts; both name a conversation the same way, so a chat
+moves between them. Codex's Ask mode always takes today's driver, as ACP has no equal of
 it: never let one fall to a mode that asks less. An approval is answered by what an option is, never by
 its place, and never with one that writes a rule for later conversations. `docs/ACP-CHAT.md` has the plan.
 

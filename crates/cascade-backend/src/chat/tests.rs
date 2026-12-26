@@ -29,7 +29,7 @@ async fn app_with_engine(dir: &Path, spawner: &ScriptedSpawner) -> AppState {
         data_dir: dir.join("chat"),
         spawner: Arc::new(spawner.clone()),
         adapters: None,
-        codex_over_acp: Default::default(),
+        over_acp: Default::default(),
         publish: publisher(app.events.clone()),
         git: None,
         text_generation: None,
@@ -921,7 +921,7 @@ async fn the_first_message_is_titled_by_a_headless_claude_on_sonnet() {
             data_dir: dir.path().join("chat"),
             spawner: Arc::new(spawner.clone()),
             adapters: None,
-            codex_over_acp: Default::default(),
+            over_acp: Default::default(),
             publish: publisher(app.events.clone()),
             git: None,
             text_generation: Some(Arc::new(titles::CliTitles::new())),
@@ -1159,40 +1159,52 @@ async fn a_panes_chats_go_with_the_last_session_on_its_worktree() {
     app.chat.shutdown().await;
 }
 
-/// Settings' "Use ACP for Codex chats": off on a clean install, heard by the next chat to start,
+/// Settings' "Use ACP for … chats": off on a clean install, heard by the next chat to start,
 /// and read back when the backend starts.
 #[tokio::test]
-async fn codex_chats_go_over_acp_only_once_it_is_turned_on() {
+async fn chats_go_over_acp_only_once_it_is_turned_on() {
+    for (setting, model, direct, over_acp) in [
+        ("chat_acp_codex", json!({ "provider": "codex", "model": "gpt-6-astra" }), "codex", "codex-acp"),
+        ("chat_acp_claude", json!({ "provider": "claudeAgent", "model": "claude-opus-5-6" }), "claude", "claude-agent-acp"),
+    ] {
+        goes_over_acp(setting, model, direct, over_acp).await;
+    }
+}
+
+async fn goes_over_acp(setting: &str, model: Value, direct: &str, over_acp: &str) {
     let dir = tempfile::tempdir().unwrap();
     let spawner = ScriptedSpawner::new();
+    let model = &model;
     let started = |router: Router, spawner: ScriptedSpawner, thread: &'static str| async move {
         let mut create = create_without_folder(thread);
-        create["command"]["modelSelection"] = json!({ "provider": "codex", "model": "gpt-6-astra" });
-        create["command"]["runtimeMode"] = json!("auto");
-        assert_eq!(rpc_call(&router, "orchestration.dispatchCommand", create).await.0, StatusCode::OK);
+        create["command"]["modelSelection"] = model.clone();
+        create["command"]["runtimeMode"] = json!("full-access");
+        let (status, said) = rpc_call(&router, "orchestration.dispatchCommand", create).await;
+        assert_eq!(status, StatusCode::OK, "{said}");
         let turn = json!({ "command": {
             "type": "thread.turn.start", "commandId": format!("turn-{thread}"), "threadId": thread,
             "message": { "messageId": format!("msg-{thread}"), "role": "user", "text": "Hello", "attachments": [] },
-            "runtimeMode": "auto", "interactionMode": "default", "createdAt": T0,
+            "runtimeMode": "full-access", "interactionMode": "default", "createdAt": T0,
         } });
-        assert_eq!(rpc_call(&router, "orchestration.dispatchCommand", turn).await.0, StatusCode::OK);
+        let (status, said) = rpc_call(&router, "orchestration.dispatchCommand", turn).await;
+        assert_eq!(status, StatusCode::OK, "{said}");
         timeout(WAIT, spawner.next()).await.unwrap().spec.program
     };
     let app = app_with_engine(dir.path(), &spawner).await;
     let router = build_app(app.clone());
-    assert_eq!(started(router.clone(), spawner.clone(), "chat-off").await, "codex");
-    assert_eq!(post(&router, "/api/config", json!({ CODEX_OVER_ACP: "true" })).await.0, StatusCode::OK);
-    assert_eq!(started(router.clone(), spawner.clone(), "chat-on").await, "codex-acp");
+    assert_eq!(started(router.clone(), spawner.clone(), "chat-off").await, direct);
+    assert_eq!(post(&router, "/api/config", json!({ setting: "true" })).await.0, StatusCode::OK);
+    assert_eq!(started(router.clone(), spawner.clone(), "chat-on").await, over_acp);
     // A save of something else leaves it as it is.
     post(&router, "/api/config", json!({ "poll_interval": "90" })).await;
-    assert_eq!(started(router.clone(), spawner.clone(), "chat-still-on").await, "codex-acp");
+    assert_eq!(started(router.clone(), spawner.clone(), "chat-still-on").await, over_acp);
     app.chat.shutdown().await;
     drop((app, router));
 
     let app = app_with_engine(dir.path(), &spawner).await;
     let router = build_app(app.clone());
-    assert_eq!(started(router.clone(), spawner.clone(), "chat-after").await, "codex-acp");
-    post(&router, "/api/config", json!({ CODEX_OVER_ACP: "false" })).await;
-    assert_eq!(started(router, spawner, "chat-off-again").await, "codex");
+    assert_eq!(started(router.clone(), spawner.clone(), "chat-after").await, over_acp);
+    post(&router, "/api/config", json!({ setting: "false" })).await;
+    assert_eq!(started(router, spawner, "chat-off-again").await, direct);
     app.chat.shutdown().await;
 }

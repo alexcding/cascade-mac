@@ -2399,6 +2399,7 @@ public final class AppViewModel {
                 settings?.connect(backendFactory.settings(api: api))
                 settings?.clis.connect(backendFactory.cliSettings(api: api))
                 settings?.webhooks.connect(backendFactory.automation(api: api))
+                settings?.claudeChat.connect(backendFactory.settings(api: api))
                 settings?.codexChat.connect(backendFactory.settings(api: api))
                 settings?.worktrees.connect(self)
                 settings?.diagnostics.connect(backendFactory.diagnostics(api: api))

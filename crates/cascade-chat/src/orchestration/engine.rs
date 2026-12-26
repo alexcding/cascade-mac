@@ -17,7 +17,7 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
-    sync::{atomic::AtomicBool, Arc},
+    sync::Arc,
     time::Duration,
 };
 
@@ -49,7 +49,8 @@ use crate::{
         attachment_projection::{
             attachment_relative_path, resolve_attachment_path_by_id, resolve_attachment_relative_path, StoredAttachment,
         },
-        claude::ClaudeAdapter,
+        acp::OverAcp,
+        claude_driver::ClaudeDriver,
         codex_driver::CodexDriver,
         process::Spawner,
     },
@@ -81,8 +82,8 @@ pub struct ChatEngineConfig {
     pub spawner: Arc<dyn Spawner>,
     /// The providers; `None` is Claude and Codex, reading attachments from `data_dir/attachments`.
     pub adapters: Option<Vec<Arc<dyn ProviderAdapter>>>,
-    /// Whether Codex's sessions start over ACP; read as each starts.
-    pub codex_over_acp: Arc<AtomicBool>,
+    /// Whose sessions start over ACP; read as each starts.
+    pub over_acp: OverAcp,
     /// Hears every [`ChatEngineEvent`], on the engine's task: it must not block.
     pub publish: Arc<dyn Fn(ChatEngineEvent) + Send + Sync>,
     /// How checkpoints run git; `None` is the `git` on `PATH`.
@@ -101,7 +102,7 @@ impl ChatEngineConfig {
             data_dir: data_dir.into(),
             spawner: Arc::new(crate::provider::process::ProcessSpawner),
             adapters: None,
-            codex_over_acp: Default::default(),
+            over_acp: Default::default(),
             publish,
             git: None,
             text_generation: None,
@@ -209,8 +210,8 @@ impl ChatEngine {
         let store = ChatStore::open(&config.data_dir.join("chat.db"))?;
         let adapters: Vec<Arc<dyn ProviderAdapter>> = config.adapters.unwrap_or_else(|| {
             vec![
-                Arc::new(ClaudeAdapter::new(attachments_dir.clone())) as Arc<dyn ProviderAdapter>,
-                Arc::new(CodexDriver::new(attachments_dir.clone(), config.codex_over_acp.clone())),
+                Arc::new(ClaudeDriver::new(attachments_dir.clone(), config.over_acp.claude.clone())) as Arc<dyn ProviderAdapter>,
+                Arc::new(CodexDriver::new(attachments_dir.clone(), config.over_acp.codex.clone())),
             ]
         });
         let live_diff: HashSet<String> = adapters

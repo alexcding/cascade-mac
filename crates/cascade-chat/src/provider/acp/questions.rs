@@ -1,16 +1,17 @@
-//! `elicitation/create`: Codex's questions to the person, as a form. Every question is a field, and one
+//! `elicitation/create`: an agent's questions to the person, as a form. Every question is a field, and one
 //! that takes an answer of the person's own has a second field for it.
 
 use agent_client_protocol::{v1::Responder, RequestCancellation};
 use serde_json::{json, Map, Value};
 
+use super::AcpAgent;
 use crate::contracts::{
     base::ApprovalRequestId,
     orchestration::{ProviderUserInputAnswer, ProviderUserInputAnswers},
     provider_runtime::{UserInputQuestion, UserInputQuestionOption},
 };
 
-/// What the form has the person choose to answer in their own words, in the field beside it.
+/// What Codex's form has the person choose to answer in their own words, in the field beside it.
 const OTHER: &str = "None of the above";
 
 pub struct Questions {
@@ -28,6 +29,10 @@ struct Field {
     options: Vec<String>,
     /// The field an answer of the person's own goes in.
     note: Option<String>,
+    /// What is chosen beside an answer of one's own, where the form will have something chosen.
+    other: Option<&'static str>,
+    /// Whether several may be chosen, which are then a list however many there are.
+    many: bool,
 }
 
 /// Whether Codex goes on without the answer. The question is then a message of its own in the chat
@@ -68,23 +73,57 @@ fn read(params: &Value) -> Option<(Vec<Field>, Vec<UserInputQuestion>)> {
                 (note.is_none() || label != OTHER).then(|| UserInputQuestionOption { label: label.into(), description: description.into() })
             })
             .collect();
-        fields.push(Field { id: id.clone(), options: options.iter().map(|option| option.label.clone()).collect(), note });
+        fields.push(Field { id: id.clone(), options: options.iter().map(|option| option.label.clone()).collect(), note, other: Some(OTHER), many: false });
         let header = field["description"].as_str().unwrap_or("Question").to_owned();
         questions.push(UserInputQuestion { id: id.clone(), header, question, options, multi_select: None });
     }
     (!questions.is_empty()).then_some((fields, questions))
 }
 
+/// Claude's form: `question_0`, with `question_0_custom` for an answer of one's own. A question asked
+/// alone is the form's message.
+fn read_claude(params: &Value) -> Option<(Vec<Field>, Vec<UserInputQuestion>)> {
+    const OWN: &str = "_custom";
+    let properties = params["requestedSchema"]["properties"].as_object()?;
+    let (mut fields, mut questions) = (Vec::new(), Vec::new());
+    for (id, field) in properties {
+        let number = id.strip_prefix("question_")?;
+        if number.strip_suffix(OWN).is_some_and(|number| properties.contains_key(&format!("question_{number}"))) {
+            continue;
+        }
+        let note = properties.contains_key(&format!("{id}{OWN}")).then(|| format!("{id}{OWN}"))?;
+        let many = field["type"] == "array";
+        let offered = if many { &field["items"]["anyOf"] } else { &field["oneOf"] };
+        let options: Vec<UserInputQuestionOption> = offered
+            .as_array()?
+            .iter()
+            .filter_map(|option| {
+                let label = option["const"].as_str()?.to_owned();
+                Some(UserInputQuestionOption { description: option["description"].as_str().unwrap_or_default().into(), label })
+            })
+            .collect();
+        let question = field["description"].as_str().or_else(|| params["message"].as_str())?.to_owned();
+        fields.push(Field { id: id.clone(), options: options.iter().map(|option| option.label.clone()).collect(), note: Some(note), other: None, many });
+        let header = field["title"].as_str().unwrap_or("Question").to_owned();
+        questions.push(UserInputQuestion { id: id.clone(), header, question, options, multi_select: Some(many) });
+    }
+    (!questions.is_empty()).then_some((fields, questions))
+}
+
 impl Questions {
-    pub fn read(params: &Value, responder: Responder<Value>, who: Option<String>) -> Result<(Self, Vec<UserInputQuestion>), Responder<Value>> {
-        let Some((fields, questions)) = read(params) else { return Err(responder) };
+    pub fn read(agent: AcpAgent, params: &Value, responder: Responder<Value>, who: Option<String>) -> Result<(Self, Vec<UserInputQuestion>), Responder<Value>> {
+        let read = match agent {
+            AcpAgent::Codex => read(params),
+            AcpAgent::Claude => read_claude(params),
+        };
+        let Some((fields, questions)) = read else { return Err(responder) };
         let id = ApprovalRequestId::new(uuid::Uuid::new_v4().to_string());
         Ok((Self { id, who, withdrawn: responder.cancellation(), fields, responder }, questions))
     }
 
     pub fn answer(self, answers: &ProviderUserInputAnswers) -> Result<(), String> {
         let content = content(&self.fields, answers);
-        // With nothing answered Codex goes on without an answer.
+        // With nothing answered the agent goes on without an answer.
         let answer = if content.is_empty() { json!({ "action": "decline" }) } else { json!({ "action": "accept", "content": content }) };
         self.responder.respond(answer).map_err(|error| error.message)
     }
@@ -106,8 +145,8 @@ fn content(fields: &[Field], answers: &ProviderUserInputAnswers) -> Map<String, 
         let (chosen, own): (Vec<&str>, Vec<&str>) = given.partition(|answer| field.note.is_none() || field.options.iter().any(|option| option == answer));
         match chosen[..] {
             [] if own.is_empty() => continue,
-            [] => content.insert(field.id.clone(), json!(OTHER)),
-            [one] => content.insert(field.id.clone(), json!(one)),
+            [] => field.other.and_then(|other| content.insert(field.id.clone(), json!(other))),
+            [one] if !field.many => content.insert(field.id.clone(), json!(one)),
             _ => content.insert(field.id.clone(), json!(chosen)),
         };
         if let Some(note) = field.note.as_ref().filter(|_| !own.is_empty()) {
@@ -150,6 +189,27 @@ mod tests {
         assert_eq!(said("There"), json!({ "where": "There", "name": "x" }));
         assert_eq!(said("Elsewhere"), json!({ "where": OTHER, "where_note": "Elsewhere", "name": "x" }));
         assert_eq!(said(" "), json!({ "name": "x" }));
+    }
+
+    /// As recorded from `claude-agent-acp` 0.119.2.
+    #[test]
+    fn claudes_form_is_its_questions_too() {
+        let own = json!({ "type": "string", "title": "Other", "description": "Type your own answer" });
+        let here = json!({ "type": "string", "title": "Place", "description": "Which place?", "oneOf": [{ "const": "Here", "title": "Here", "description": "this folder" }] });
+        let many = json!({ "type": "array", "title": "Ones", "description": "Which ones?", "items": { "anyOf": [{ "const": "A", "title": "A" }, { "const": "B", "title": "B" }] } });
+        let form = json!({ "message": "Please answer the following questions.", "requestedSchema": { "properties": {
+            "question_0": here, "question_0_custom": own, "question_1": many, "question_1_custom": own } } });
+        let (fields, questions) = read_claude(&form).unwrap();
+        assert_eq!(questions.iter().map(|asked| (asked.header.as_str(), asked.question.as_str(), asked.multi_select)).collect::<Vec<_>>(),
+            [("Place", "Which place?", Some(false)), ("Ones", "Which ones?", Some(true))]);
+        let answers = [("question_0", ProviderUserInputAnswer::Text("Elsewhere".into())), ("question_1", ProviderUserInputAnswer::Many(vec!["A".into(), "mine".into()]))];
+        let said = content(&fields, &answers.map(|(id, answer)| (id.to_owned(), answer)).into());
+        assert_eq!(Value::Object(said), json!({ "question_0_custom": "Elsewhere", "question_1": ["A"], "question_1_custom": "mine" }));
+        // Asked alone, the question is the message.
+        let mut alone = json!({ "message": "Which place?", "requestedSchema": { "properties": { "question_0": here, "question_0_custom": own } } });
+        alone["requestedSchema"]["properties"]["question_0"].as_object_mut().unwrap().remove("description");
+        assert_eq!(read_claude(&alone).unwrap().1[0].question, "Which place?");
+        assert!(read_claude(&json!({ "requestedSchema": { "properties": { "token": { "type": "string", "title": "Token" } } } })).is_none());
     }
 
     #[test]

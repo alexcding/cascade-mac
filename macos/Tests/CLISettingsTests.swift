@@ -110,16 +110,17 @@ actor CLIFixture: CLISettingsService {
     #expect(CLIAvailability(present: true).label(for: .acli) == "Installed; sign-in status unavailable")
 }
 
-@MainActor @Test(.timeLimit(.minutes(1))) func codexChatsUseACPOnlyWhenTurnedOnAndSaveAtOnce() async throws {
+@MainActor @Test(.timeLimit(.minutes(1)), arguments: [(ChatACPSettingsViewModel.Agent.claude, "chat_acp_claude"), (.codex, "chat_acp_codex")])
+func chatsUseACPOnlyWhenTurnedOnAndSaveAtOnce(agent: ChatACPSettingsViewModel.Agent, key: String) async throws {
     let service = SettingsFixture()
-    let model = CodexChatSettingsViewModel()
+    let model = ChatACPSettingsViewModel(agent)
     #expect(model.usesACP == nil)
     model.connect(service); model.refresh()
     while model.usesACP == nil { try await Task.sleep(for: .milliseconds(5)) }
     #expect(model.usesACP == false)
     await model.setUsesACP(true)
     #expect(model.usesACP == true && !model.saving)
-    #expect(await service.writes == [["chat_acp_codex": "true"]])
+    #expect(await service.writes == [[key: "true"]])
     // A failed save leaves the switch where it was, and says why.
     await service.fail(true)
     await model.setUsesACP(false)
@@ -129,6 +130,6 @@ actor CLIFixture: CLISettingsService {
     model.retire()
     await model.setUsesACP(false)
     #expect(await service.writes.count == 1)
-    #expect(ManagedCLI.webhooks == [.ghWebhook] && !ManagedCLI.required.contains(.codexAcp))
-    #expect(CLIAvailability(present: false).label(for: .codexAcp) == "Not installed")
+    #expect(ManagedCLI.webhooks == [.ghWebhook] && !ManagedCLI.required.contains(model.program))
+    #expect(CLIAvailability(present: false).label(for: model.program) == "Not installed")
 }

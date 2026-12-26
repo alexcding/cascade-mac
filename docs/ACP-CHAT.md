@@ -2,7 +2,8 @@
 
 The plan for driving Cascade's own chats over the [Agent Client Protocol](https://agentclientprotocol.com)
 (ACP) instead of each CLI's private protocol. Written 2026-12-26 to be read cold. "ADC" in older notes
-means ACP. **Codex is built, off by default** (phases 1 and 2, see [Codex as built](#codex-as-built)); the rest is a plan.
+means ACP. **Codex and Claude are built, each off by default** (phases 1 to 3, see [Codex as built](#codex-as-built) and
+[Claude as built](#claude-as-built)); the rest is a plan.
 `docs/ACP-WORKERS.md` is a different feature that also uses ACP.
 
 ## What changes, and what does not
@@ -44,14 +45,16 @@ says how to run it): claude-agent-acp 0.119.2 with Claude Code 2.1.358, codex-ac
 | Our MCP server is reached, with its token | yes | yes |
 | Extra memory for the adapter, per running chat | 99 MB | 130 to 136 MB |
 
-Questions, subagents, plan mode, reviews and compaction were tested the same way later that day, for Codex.
-**Not tested:** more than one short turn on a real account, and a sign-in that expires.
+Questions, subagents, plan mode and compaction were tested the same way later that day for both, and reviews for Codex.
+**Not tested:** more than one short turn on a real Codex account, any on a real Claude account, and a sign-in that expires.
 
 ## What is lost
 
 | Loss | Agent | Plan |
 | --- | --- | --- |
-| Automatic retry after a 401 or 403 | Claude | Measure in phase 3. Retry once from the adapter if it is common |
+| Automatic retry after a 401 or 403 | Claude | Accept until it is seen. The turn fails and says so, and the next message tries again |
+| Thinking on or off in the middle of a session | Claude | None: there is no option for it, so the session is started again, and goes on in its conversation |
+| `/clear` typed in the box | Claude | Accept. The adapter refuses it. `/plugin` and `/remote-control` it runs itself |
 | Changed files updating during a turn | Codex | Accept. The git checkpoint still gives them at the end |
 | A review's own start and end marks | Codex | Accept. The adapter's `/review` and `/review-branch` give the result as a message, and no app shows the marks |
 | One program per chat | both | Adapter needs Node 22+, or a standalone build (phase 4) |
@@ -94,6 +97,37 @@ Tests: `tests/acp_adapter.rs`, on recorded sessions. The two `live_` tests there
 on a fake model. One short turn on a real account, from the built app, ran
 a command and answered (2026-12-26, 7.5 s).
 
+## Claude as built
+
+Settings → Integrations → "Use ACP for Claude chats" (`chat_acp_claude`, off), beside Codex's. `ClaudeDriver`
+(`provider/claude_driver.rs`) holds both drivers as `CodexDriver` does. Every permission mode goes over ACP. The session, its turns and its
+subagents are the same code as Codex's (`acp/adapter.rs`, `AcpAgent` tells them apart); what is only Claude's is in `acp/claude.rs`, made with
+today's driver's own functions, so a tool, an approval and a subagent look the same whichever ran them. Both write today's cursor,
+`{threadId, resume, turnCount}`, without `resumeSessionAt`, so a chat changes driver whenever a session of it starts.
+
+- **How it is started** is in `_meta` of `session/new`, `session/resume` and `session/fork` (`claude::meta`): the system prompt's addition, the model, the effort, the
+  context window and thinking. Model, mode, effort, ultracode and fast are set again before a turn, in that order, as the first decides what the others offer.
+  What the chat never set is left as the person's own Claude settings have it.
+- **A mode that is not taken** becomes `default`, which asks. The adapter would take `acceptEdits` for Auto on a model without it. Plan has no substitute: the turn is refused.
+- **"Always allow" is kept by Cascade** and answered `allow_once` each time. The adapter's `allow_always` options write a rule to the person's settings.
+- **A plan** comes with Claude's request to have it approved. It is kept for the person and the request refused, which ends the turn; building is the next turn.
+- **Questions**: `question_N`, and `question_N_custom` for an answer of the person's own. A question asked alone is the form's message.
+- **Subagents** name themselves by the session, and are known in the chat by the call that started them (`session_message`, its `messageId`), as with today's driver. Stop leaves them at work, as today.
+- **A turn Claude begins by itself** (a command or a subagent it left running came back) has no start or end in the protocol. It begins with the first words or tool, and ends with the `usage_update`
+  that has a `cost`, after a Stop too. A message of the person's takes its place. When the service would not answer there is no cost, so it also ends after a minute
+  in which nothing is heard and nothing of it runs. Notices are asked for as such (`session.notices`), or they would come as Claude's words and begin one.
+
+What the adapter (claude-agent-acp 0.119.2, Claude Code 2.1.358) taught us:
+
+- `CLAUDE_CODE_EXECUTABLE` may be a bare name on the PATH.
+- A model that is not in its list is tried with a request to the service before it is taken. Given at the start, it is not.
+- `ExitPlanMode` is asked about only when the plan's file exists; Claude writes it itself.
+- A subagent that needed no leave is not told as a tool call of the chat's, only as the subagent.
+- An error is `Internal error: ` before what Claude Code said, which is all that is shown.
+
+Tests: `tests/acp_claude/mod.rs`, on recorded turns (`fixtures/claude-acp-turns.jsonl`). `live_claude_through_both_drivers` runs the real programs on a fake
+model: from today's driver to ACP and back, with everything above on the way. It refuses any address but this Mac's.
+
 ## How it fits the code
 
 `ProviderAdapter` and `SessionCommand` (`provider/adapter.rs`) are already the right seam: one task per
@@ -110,9 +144,9 @@ session owns its process, takes commands and emits `ProviderRuntimeEvent`s. Copy
   (`reactor.rs` `fork_source_resume_cursor`), so a new kind would cut old chats off. The engine keeps one adapter
   per kind; give it one that holds both drivers and picks in `start_session`.
 - **Cursor:** both drivers name the same stored conversation. Codex keeps `{threadId}`; Claude keeps
-  `{resume, …}`. Write the same fields and add `driver: "acp"`. Claude's `resumeSessionAt` must be dropped
-  after an ACP turn, or today's driver would resume before it.
-- **Setting:** `chat_acp_codex` in the backend's settings, read when a session starts. Claude gets one of its own in phase 3.
+  `{resume, …}`. Write the same fields, but Claude's `resumeSessionAt`, or today's driver would resume before
+  what was said over ACP.
+- **Setting:** `chat_acp_codex` in the backend's settings, read when a session starts, and `chat_acp_claude` for Claude.
 
 | ACP v1 | Runtime event or command |
 | --- | --- |
@@ -161,7 +195,7 @@ chat still works after switching back.
 **2. The rest of Codex. Built 2026-12-26, the checklist still to be gone through by hand.** Questions, plan mode, compaction, subagents, `/review`.
 *Gate:* the checklist below on the Mac and the iPhone.
 
-**3. Claude.** The same adapter with Claude's differences: `resumeSessionAt`, slash commands sent bare, the
+**3. Claude. Built 2026-12-26, the checklist and the week of use still to come.** The same adapter with Claude's differences: `resumeSessionAt`, slash commands sent bare, the
 plan tool (`synara_update_plan`), 401 and 403. *Gate:* the same checklist, and a week of daily use without going back.
 
 **4. Installing the adapters.** Until here both must be on the PATH, as project automations need. Before it can be the

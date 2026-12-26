@@ -43,8 +43,10 @@ pub async fn set_config(
     if object.get(crate::automation::PAUSED).is_some_and(|v| v == true || v == "true") {
         state.worker_stops.cancel_matching(None);
     }
-    if let Some(on) = object.get(crate::chat::CODEX_OVER_ACP) {
-        state.chat.set_codex_over_acp(on == true || on == "true");
+    for (setting, agent) in crate::chat::OVER_ACP {
+        if let Some(on) = object.get(setting) {
+            state.chat.set_over_acp(agent, on == true || on == "true");
+        }
     }
     for key in object.keys() {
         if let Some(id) = key.strip_prefix("board_query_") {

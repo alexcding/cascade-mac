@@ -453,7 +453,8 @@ impl Actor {
             let provider_changed = live.provider != desired_provider;
             let workspace_changed = live.cwd != cwd;
             let options_changed = live.provider_options != provider_options;
-            let profile_changed = claude_selection_requires_restart(&live.model_selection, &desired_selection);
+            let over_acp = live.handle.is_over_acp();
+            let profile_changed = claude_selection_requires_restart(&live.model_selection, &desired_selection, over_acp);
             if !(runtime_changed || provider_changed || workspace_changed || options_changed || profile_changed) {
                 // Both providers switch models in session: the next turn carries the model.
                 let live = self.sessions.get_mut(&thread_id).expect("checked live");
@@ -2239,7 +2240,7 @@ async fn take_back_ranges(
 
 /// Synara `claudeSelectionRequiresRestart` (shared/model.ts:931): a Claude session is spawned
 /// with its maximum effort and its auto-compact window, so a change to either restarts it.
-fn claude_selection_requires_restart(previous: &ModelSelection, next: &ModelSelection) -> bool {
+fn claude_selection_requires_restart(previous: &ModelSelection, next: &ModelSelection, over_acp: bool) -> bool {
     let ModelSelection::ClaudeAgent(next) = next else { return false };
     let ModelSelection::ClaudeAgent(previous) = previous else { return true };
     let profile = |selection: &ClaudeModelSelection| {
@@ -2247,6 +2248,8 @@ fn claude_selection_requires_restart(previous: &ModelSelection, next: &ModelSele
         (
             options.and_then(|o| o.effort) == Some(crate::contracts::model::ClaudeCodeEffort::Max),
             options.and_then(|o| o.auto_compact_window.clone().or_else(|| o.context_window.clone())),
+            // ACP has no option for it: it is said as the session starts.
+            options.and_then(|o| o.thinking).filter(|_| over_acp),
         )
     };
     profile(previous) != profile(next)

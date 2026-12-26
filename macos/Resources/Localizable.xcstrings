@@ -235,6 +235,82 @@
         }
       }
     },
+    "Claude chats" : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude চ্যাট"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chats de Claude"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Discussions Claude"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude चैट"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chat di Claude"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claudeのチャット"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude 채팅"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conversas do Claude"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Чаты Claude"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude-chattar"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude 聊天"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude 聊天"
+          }
+        }
+      }
+    },
     "Codex chats" : {
       "localizations" : {
         "bn" : {
@@ -464,6 +540,82 @@
         }
       }
     },
+    "Experimental. Chats with Claude go through the claude-agent-acp program. Applies the next time a chat’s agent starts; terminal sessions are not affected." : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "পরীক্ষামূলক। Claude-এর সঙ্গে চ্যাট claude-agent-acp প্রোগ্রামের মাধ্যমে চলে। চ্যাটের এজেন্ট পরের বার শুরু হলে কার্যকর হয়; টার্মিনাল সেশনে কোনো প্রভাব পড়ে না।"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Experimental. Los chats con Claude pasan por el programa claude-agent-acp. Se aplica la próxima vez que se inicie el agente de un chat; las sesiones de terminal no cambian."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Expérimental. Les discussions avec Claude passent par le programme claude-agent-acp. S’applique au prochain démarrage de l’agent d’une discussion ; les sessions de terminal ne sont pas concernées."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "प्रायोगिक। Claude के साथ चैट claude-agent-acp प्रोग्राम से होकर जाती हैं। यह चैट का एजेंट अगली बार शुरू होने पर लागू होता है; टर्मिनल सेशन पर असर नहीं पड़ता।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sperimentale. Le chat con Claude passano per il programma claude-agent-acp. Si applica al prossimo avvio dell’agente di una chat; le sessioni di terminale non cambiano."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "試験的な機能です。Claudeとのチャットはclaude-agent-acpプログラムを経由します。チャットのエージェントが次に起動したときに適用され、ターミナルのセッションには影響しません。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "실험적 기능입니다. Claude와의 채팅이 claude-agent-acp 프로그램을 거칩니다. 채팅의 에이전트가 다음에 시작될 때 적용되며 터미널 세션에는 영향이 없습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Experimental. As conversas com o Claude passam pelo programa claude-agent-acp. Vale a partir da próxima vez que o agente de uma conversa iniciar; as sessões de terminal não são afetadas."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Экспериментально. Чаты с Claude идут через программу claude-agent-acp. Применяется при следующем запуске агента чата; сеансы терминала не затрагиваются."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Experimentellt. Chattar med Claude går via programmet claude-agent-acp. Gäller nästa gång en chatts agent startar; terminalsessioner påverkas inte."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "实验性功能。与 Claude 的聊天会通过 claude-agent-acp 程序进行。在聊天的代理下次启动时生效；终端会话不受影响。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "實驗性功能。與 Claude 的聊天會透過 claude-agent-acp 程式進行。在聊天的代理下次啟動時生效；終端機工作階段不受影響。"
+          }
+        }
+      }
+    },
     "Experimental. Chats with Codex go through the codex-acp program. Chats that ask before everything still use Codex directly. Applies the next time a chat’s agent starts; terminal sessions are not affected." : {
       "localizations" : {
         "bn" : {
@@ -536,6 +688,82 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "實驗性功能。與 Codex 的聊天會透過 codex-acp 程式進行。每步都先詢問的聊天仍直接使用 Codex。在聊天的代理下次啟動時生效；終端機工作階段不受影響。"
+          }
+        }
+      }
+    },
+    "Install claude-agent-acp, or Claude chats cannot start." : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "claude-agent-acp ইনস্টল করুন, নইলে Claude চ্যাট শুরু হবে না।"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Instala claude-agent-acp; sin él, los chats de Claude no pueden iniciarse."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Installez claude-agent-acp, sinon les discussions Claude ne peuvent pas démarrer."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "claude-agent-acp इंस्टॉल करें, नहीं तो Claude चैट शुरू नहीं हो सकतीं।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Installa claude-agent-acp, altrimenti le chat di Claude non possono avviarsi."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "claude-agent-acpをインストールしてください。ないとClaudeのチャットを開始できません。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "claude-agent-acp를 설치하세요. 없으면 Claude 채팅을 시작할 수 없습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Instale o claude-agent-acp; sem ele, as conversas do Claude não podem começar."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Установите claude-agent-acp, иначе чаты Claude не запустятся."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Installera claude-agent-acp, annars kan Claude-chattar inte starta."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请安装 claude-agent-acp，否则 Claude 聊天无法启动。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請安裝 claude-agent-acp，否則 Claude 聊天無法啟動。"
           }
         }
       }
@@ -146137,6 +146365,82 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "無法取得用量"
+          }
+        }
+      }
+    },
+    "Use ACP for Claude chats" : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude চ্যাটের জন্য ACP ব্যবহার করুন"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usar ACP para los chats de Claude"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Utiliser ACP pour les discussions Claude"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude चैट के लिए ACP का उपयोग करें"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usa ACP per le chat di Claude"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ClaudeのチャットにACPを使用"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude 채팅에 ACP 사용"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usar ACP nas conversas do Claude"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Использовать ACP для чатов Claude"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Använd ACP för Claude-chattar"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude 聊天使用 ACP"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude 聊天使用 ACP"
           }
         }
       }

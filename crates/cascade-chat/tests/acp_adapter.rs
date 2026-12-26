@@ -4,6 +4,9 @@
 //! subagents (`fixtures/codex-acp-subagents.jsonl`), then against messages of the same shapes: what
 //! goes wrong, and which driver a chat gets.
 
+#[path = "acp_claude/mod.rs"]
+mod claude;
+
 use std::{
     path::Path,
     sync::{
@@ -25,6 +28,7 @@ use cascade_chat::{
         provider_runtime::ProviderRuntimeEvent,
     },
     provider::{
+        acp::OverAcp,
         adapter::{ProviderAdapter, ProviderSessionHandle},
         codex_driver::CodexDriver,
         process::{ChildProcess, ProcessSpawner, ScriptedSpawner, SpawnSpec, Spawner},
@@ -46,6 +50,10 @@ const THREAD: &str = "thread-acp";
 
 fn recorded() -> Vec<Value> {
     FIXTURE.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+}
+
+fn codex(codex: Arc<AtomicBool>) -> OverAcp {
+    OverAcp { codex, ..OverAcp::default() }
 }
 
 fn start_input(runtime_mode: RuntimeMode) -> ProviderSessionStartInput {
@@ -644,7 +652,7 @@ async fn recorded_subagents_have_threads_of_their_own() {
     let spawner = ScriptedSpawner::new();
     let config = ChatEngineConfig {
         spawner: Arc::new(spawner.clone()),
-        codex_over_acp: Arc::new(AtomicBool::new(true)),
+        over_acp: codex(Arc::new(AtomicBool::new(true))),
         ..ChatEngineConfig::new(data.path().to_path_buf(), Arc::new(|_| {}))
     };
     let engine = ChatEngine::start(config).await.unwrap();
@@ -909,7 +917,7 @@ async fn a_chat_goes_from_one_driver_to_the_other_and_back() {
     let started = |spawner: ScriptedSpawner| {
         let (dir, over_acp) = (data.path().to_path_buf(), over_acp.clone());
         async move {
-            let config = ChatEngineConfig { codex_over_acp: over_acp, ..ChatEngineConfig::new(dir, Arc::new(|_| {})) };
+            let config = ChatEngineConfig { over_acp: codex(over_acp), ..ChatEngineConfig::new(dir, Arc::new(|_| {})) };
             ChatEngine::start(ChatEngineConfig { spawner: Arc::new(spawner), ..config }).await.unwrap()
         }
     };
@@ -1063,7 +1071,7 @@ async fn live_chat_through_both_drivers() {
     let started = Arc::new(std::sync::Mutex::new(Vec::new()));
     let config = ChatEngineConfig {
         spawner: Arc::new(Noted(started.clone())),
-        codex_over_acp: over_acp.clone(),
+        over_acp: codex(over_acp.clone()),
         agent_gateway: Some(Arc::new(Tools(tools))),
         ..ChatEngineConfig::new(data, Arc::new(|_| {}))
     };
@@ -1193,7 +1201,7 @@ async fn live_the_rest_of_codex_over_acp() {
     assert!(std::process::Command::new("sh").args(["-c", git]).current_dir(&workspace).status().unwrap().success());
     let config = ChatEngineConfig {
         spawner: Arc::new(ProcessSpawner),
-        codex_over_acp: Arc::new(AtomicBool::new(true)),
+        over_acp: codex(Arc::new(AtomicBool::new(true))),
         ..ChatEngineConfig::new(data, Arc::new(|_| {}))
     };
     let engine = ChatEngine::start(config).await.unwrap();

@@ -20,7 +20,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::Ordering,
         Arc, OnceLock,
     },
     time::Duration,
@@ -43,6 +43,7 @@ use cascade_chat::{
             ThreadTurnDiff, PROVIDER_SEND_TURN_MAX_FILE_BYTES, PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
         },
     },
+    provider::acp::{AcpAgent, OverAcp},
     provider::attachment_projection::is_attachment_id,
     provider::process::{ChildProcess, ProcessSpawner, SpawnSpec, Spawner},
     ChatEngine, ChatEngineConfig, ChatEngineEvent, ChatError,
@@ -67,13 +68,13 @@ pub struct Chat {
     /// The engine's attachments root, `<data>/chat/attachments`, under which the agent gateway
     /// keeps inline visuals (`gateway/visuals/store.rs`).
     attachments: OnceLock<PathBuf>,
-    /// `CODEX_OVER_ACP`, as the engine reads it.
-    codex_over_acp: Arc<AtomicBool>,
+    /// `OVER_ACP`, as the engine reads it.
+    over_acp: OverAcp,
 }
 
 impl Default for Chat {
     fn default() -> Self {
-        Self { engine: OnceLock::new(), statuses: flight::Flights::new(STATUS_TTL, 1), files: workspace::Index::default(), scratch: OnceLock::new(), attachments: OnceLock::new(), codex_over_acp: Arc::default() }
+        Self { engine: OnceLock::new(), statuses: flight::Flights::new(STATUS_TTL, 1), files: workspace::Index::default(), scratch: OnceLock::new(), attachments: OnceLock::new(), over_acp: OverAcp::default() }
     }
 }
 
@@ -92,8 +93,8 @@ const STATUS_TTL: Duration = Duration::from_secs(120);
 /// How long `--version` may take.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The setting that has Codex's chats driven over ACP; "true" or anything else, which is off.
-pub(crate) const CODEX_OVER_ACP: &str = "chat_acp_codex";
+/// The settings that have an agent's chats driven over ACP; "true" or anything else, which is off.
+pub(crate) const OVER_ACP: [(&str, AcpAgent); 2] = [("chat_acp_codex", AcpAgent::Codex), ("chat_acp_claude", AcpAgent::Claude)];
 
 impl Chat {
     pub fn engine(&self) -> Option<&ChatEngine> {
@@ -106,8 +107,8 @@ impl Chat {
     }
 
     /// Heard by the next session to start: a chat at work keeps the driver it has.
-    pub(crate) fn set_codex_over_acp(&self, on: bool) {
-        self.codex_over_acp.store(on, Ordering::Relaxed);
+    pub(crate) fn set_over_acp(&self, agent: AcpAgent, on: bool) {
+        self.over_acp.of(agent).store(on, Ordering::Relaxed);
     }
 
     /// Stops every chat's CLI and saves what is unsaved. The engine refuses calls afterwards.
@@ -125,7 +126,7 @@ pub async fn start(state: &AppState, data_dir: &Path) {
         data_dir: data_dir.join("chat"),
         spawner: Arc::new(CliSpawner),
         adapters: None,
-        codex_over_acp: Default::default(),
+        over_acp: Default::default(),
         publish: publisher(state.events.clone()),
         git: Some(Arc::new(CliGit)),
         text_generation: Some(Arc::new(titles::CliTitles::new())),
@@ -141,9 +142,11 @@ pub(crate) async fn start_with(state: &AppState, mut config: ChatEngineConfig) -
     let scratch = config.data_dir.join(SCRATCH_FOLDER);
     let attachments = config.data_dir.join("attachments");
     config.publish = crate::device::service::releasing_devices(state, removing_visuals(attachments.clone(), config.publish));
-    let over_acp = state.db.config_value(CODEX_OVER_ACP).await?;
-    state.chat.set_codex_over_acp(over_acp.as_deref() == Some("true"));
-    config.codex_over_acp = state.chat.codex_over_acp.clone();
+    for (setting, agent) in OVER_ACP {
+        let on = state.db.config_value(setting).await?;
+        state.chat.set_over_acp(agent, on.as_deref() == Some("true"));
+    }
+    config.over_acp = state.chat.over_acp.clone();
     let engine = ChatEngine::start(config).await?;
     if let Err(engine) = state.chat.engine.set(engine) {
         engine.shutdown().await;
@@ -921,7 +924,7 @@ async fn compact_thread(app: &AppState, raw: Value) -> RpcResult {
             .over_acp(ThreadId::new(&thread_id))
             .await
             .map_err(RpcError::internal)?
-            .unwrap_or_else(|| app.chat.codex_over_acp.load(Ordering::Relaxed));
+            .unwrap_or_else(|| app.chat.over_acp.codex.load(Ordering::Relaxed));
     let prompt = Agent::of_chat_provider(&provider)
         .and_then(|agent| agent.profile().compact_prompt)
         .or(over_acp.then_some("/compact"))

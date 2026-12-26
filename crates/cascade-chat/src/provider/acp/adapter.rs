@@ -1,10 +1,10 @@
-//! Codex over ACP, through `codex-acp`. A session is one task, as with today's driver
-//! (`codex/adapter.rs`): it owns the process, takes [`SessionCommand`]s and what the agent says in
+//! Codex or Claude over ACP, each through its own adapter. A session is one task, as with today's
+//! drivers (`codex/adapter.rs`, `claude/adapter.rs`): it owns the process, takes [`SessionCommand`]s and what the agent says in
 //! turn, and tells the sink.
 //!
 //! ACP has no turn of its own: a turn here is one `session/prompt`, from when it is sent until it is
 //! answered, under an id made for it. A subagent is a session of its own inside the chat's, with turns
-//! told by its state ([`Child`]).
+//! told by its state ([`Child`]). What only Claude does is in `claude.rs`.
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -15,7 +15,7 @@ use std::{
     time::Duration,
 };
 
-use agent_client_protocol::{v1::Responder, Error};
+use agent_client_protocol::{v1::Responder, Error, RequestCancellation};
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 use tokio::{
@@ -24,16 +24,18 @@ use tokio::{
 };
 
 use super::{
+    claude::{self, Claude},
     connection::{describe, is_gone, AcpConnection, AcpIncoming, Answer},
-    events::{AcpEvents, Told},
+    events::{claude_subagent, AcpEvents, Told},
     permissions::Approval,
     questions::{is_async, Questions},
+    AcpAgent,
 };
 use crate::{
     contracts::{
         base::{now_iso, EventId, RuntimeItemId, RuntimeRequestId, TurnId},
         orchestration::{
-            ChatAttachment, ProviderApprovalDecision, ProviderInteractionMode, ProviderKind, ProviderReviewTarget, ProviderUserInputAnswers, RuntimeMode,
+            ChatAttachment, ProviderApprovalDecision, ProviderInteractionMode, ProviderReviewTarget, ProviderUserInputAnswers, RuntimeMode,
         },
         provider::{ProviderSendTurnInput, ProviderSessionStartInput, ProviderTurnStartResult},
         provider_runtime::*,
@@ -41,7 +43,9 @@ use crate::{
     provider::{
         adapter::{EventSink, ProviderSessionHandle, SessionCommand},
         attachment_projection::{append_file_attachments_prompt_block, resolve_provider_attachment_path, ProjectedAttachments, StoredAttachment},
-        claude::adapter::base64_encode,
+        claude::adapter::{
+            base64_encode, claude_assistant_error_message, claude_permission_mode, claude_selection, is_claude_compaction_command, strip_claude_context_window_suffix,
+        },
         codex::{
             adapter::codex_model_selection_overrides,
             app_server_manager::{format_codex_thread_resume_error, normalize_codex_model_slug, read_resume_cursor_thread_id},
@@ -50,19 +54,18 @@ use crate::{
     },
 };
 
-/// The program Codex is driven through, and how a person gets it.
-pub const PROGRAM: &str = "codex-acp";
-pub const INSTALL: &str = "npm install -g @agentclientprotocol/codex-acp@2.18.0";
 /// How long a stopped turn may take to end before the agent is taken to be stuck.
 const STOP_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// How long nothing is heard in a turn of Claude's own, with nothing of it running, before it is over.
+const QUIET: Duration = Duration::from_secs(60);
 /// `ResourceNotFound`: a conversation the agent does not have.
 const NOT_FOUND: i32 = -32002;
 const AUTH_REQUIRED: i32 = -32000;
 /// Codex's own command that makes a conversation's context smaller.
 const COMPACT: &str = "/compact";
-const STOPPED: &str = "The chat was stopped before Codex took this message.";
 
-/// The adapter's name for what a runtime mode allows; `None` for one it has no equal of. Codex's
+/// `codex-acp`'s name for what a runtime mode allows; `None` for one it has no equal of. Codex's
 /// "ask before everything" (`untrusted`) is one the adapter cannot ask for: its `read-only` leaves
 /// it to Codex when to ask, which is less often.
 pub fn permission_mode(mode: RuntimeMode) -> Option<&'static str> {
@@ -79,12 +82,14 @@ fn plans(input: &ProviderSendTurnInput) -> bool {
 }
 
 #[derive(Clone, Debug)]
-pub struct CodexAcpAdapter {
+pub struct AcpAdapter {
+    agent: AcpAgent,
     attachments_dir: PathBuf,
 }
 
 /// A session's events, with what every one of them carries.
 struct Out {
+    agent: AcpAgent,
     sink: EventSink,
     input: ProviderSessionStartInput,
 }
@@ -105,7 +110,7 @@ impl Out {
     ) {
         let event = ProviderRuntimeEvent {
             event_id: EventId::new(uuid::Uuid::new_v4().to_string()),
-            provider: ProviderKind::Codex.into(),
+            provider: self.agent.provider().into(),
             provider_instance_id: self.input.provider_instance_id.clone(),
             thread_id: self.input.thread_id.clone(),
             created_at: now_iso(),
@@ -164,9 +169,13 @@ struct Turn {
 
 /// A subagent, which the engine keeps a thread of its own for.
 struct Child {
-    /// Its conversation, as Codex names it.
+    /// Its conversation, as today's driver names it: Codex's own id, or the call of Claude's that
+    /// started it, which is empty until Claude has said which.
     thread: String,
     title: Option<String>,
+    /// What kind of agent it is, and what it was told to do (Claude's).
+    role: Option<String>,
+    prompt: Option<String>,
     events: AcpEvents,
     turn: Option<TurnId>,
     last_turn: Option<TurnId>,
@@ -175,16 +184,18 @@ struct Child {
 }
 
 impl Child {
-    fn new(session: &str) -> Self {
-        let thread = session.rsplit_once(":subagent:").map_or(session, |(_, thread)| thread).to_owned();
-        Self { thread, title: None, events: AcpEvents::default(), turn: None, last_turn: None, shown: false }
+    fn new(agent: AcpAgent, session: &str) -> Self {
+        let thread = match agent {
+            AcpAgent::Codex => session.rsplit_once(":subagent:").map_or(session, |(_, thread)| thread).to_owned(),
+            AcpAgent::Claude => String::new(),
+        };
+        Self { thread, title: None, role: None, prompt: None, events: AcpEvents::new(agent), turn: None, last_turn: None, shown: false }
     }
 }
 
-/// The first of `questions` that the agent no longer waits for.
-fn withdrawn(questions: &[Questions]) -> impl Future<Output = usize> + Send + use<> {
-    let waits = questions.iter().map(|question| question.withdrawn.clone());
-    let mut all: Vec<_> = waits.map(|withdrawn| Box::pin(async move { withdrawn.cancelled().await })).collect();
+/// The first of what was asked that the agent no longer waits for.
+fn withdrawn<I: Iterator<Item = RequestCancellation>>(asked: I) -> impl Future<Output = usize> + Send + use<I> {
+    let mut all: Vec<_> = asked.map(|withdrawn| Box::pin(async move { withdrawn.cancelled().await })).collect();
     poll_fn(move |cx| all.iter_mut().position(|one| one.as_mut().poll(cx).is_ready()).map_or(Poll::Pending, Poll::Ready))
 }
 
@@ -198,6 +209,8 @@ struct Session {
     /// The permission mode the session runs in, and the one its next turn is to.
     mode: &'static str,
     wanted_mode: &'static str,
+    /// What is only Claude's, in a session of its.
+    claude: Option<Claude>,
     events: AcpEvents,
     turn: Option<Turn>,
     last_turn: Option<TurnId>,
@@ -209,6 +222,8 @@ struct Session {
     held: Vec<Responder<Value>>,
     /// When a turn that was stopped must have ended.
     stop_by: Option<Instant>,
+    /// When something was last heard.
+    heard: Instant,
     /// Messages meant for a turn that could no longer take them: each is one of its own next.
     next: VecDeque<(ProviderSendTurnInput, TurnReply)>,
     steers: mpsc::UnboundedSender<Steered>,
@@ -225,9 +240,9 @@ struct Steered {
     answer: Result<Value, Error>,
 }
 
-impl CodexAcpAdapter {
-    pub fn new(attachments_dir: impl Into<PathBuf>) -> Self {
-        Self { attachments_dir: attachments_dir.into() }
+impl AcpAdapter {
+    pub fn new(agent: AcpAgent, attachments_dir: impl Into<PathBuf>) -> Self {
+        Self { agent, attachments_dir: attachments_dir.into() }
     }
 
     pub fn start_session(&self, input: ProviderSessionStartInput, events: EventSink, spawner: Arc<dyn Spawner>) -> ProviderSessionHandle {
@@ -243,8 +258,9 @@ impl CodexAcpAdapter {
         let commands = &mut commands;
         // It starts with the first thing asked, which is then told why when it cannot.
         let Some(first) = commands.recv().await else { return };
-        let out = Out { sink, input };
-        out.state(RuntimeSessionState::Starting, "Starting Codex over ACP").await;
+        let agent = self.agent;
+        let out = Out { agent, sink, input };
+        out.state(RuntimeSessionState::Starting, &format!("Starting {} over ACP", agent.name())).await;
         let (steers, mut steered) = mpsc::unbounded_channel();
         // A chat deleted or stopped while its agent starts does not wait for it.
         let mut early = VecDeque::from([first]);
@@ -270,7 +286,8 @@ impl CodexAcpAdapter {
                 options,
                 mode,
                 wanted_mode: mode,
-                events: AcpEvents::default(),
+                claude: (agent == AcpAgent::Claude).then(|| Claude::new(&out.input)),
+                events: AcpEvents::new(agent),
                 turn: None,
                 last_turn: None,
                 children: HashMap::new(),
@@ -278,6 +295,7 @@ impl CodexAcpAdapter {
                 questions: Vec::new(),
                 held: Vec::new(),
                 stop_by: None,
+                heard: Instant::now(),
                 next: VecDeque::new(),
                 steers,
                 stopped: None,
@@ -296,7 +314,7 @@ impl CodexAcpAdapter {
             }
         };
         session.out.state(RuntimeSessionState::Ready, &format!("Connected to thread {}", session.id)).await;
-        let started = SessionStartedPayload { message: Some(format!("Codex session ready for thread {}", session.id)), resume: None };
+        let started = SessionStartedPayload { message: Some(format!("{} session ready for thread {}", agent.name(), session.id)), resume: None };
         session.out.tell(None, None, None, ProviderRuntimeEventBody::SessionStarted(started)).await;
         for command in early {
             match session.command(command).await {
@@ -306,6 +324,7 @@ impl CodexAcpAdapter {
         }
         loop {
             let stop_by = session.stop_by;
+            let quiet_by = session.quiet_by();
             let answer = async {
                 match session.turn.as_mut().and_then(|turn| turn.prompt.as_mut()) {
                     Some(prompt) => prompt.await,
@@ -330,7 +349,11 @@ impl CodexAcpAdapter {
                     }
                     session.finish(answer).await;
                 }
-                at = withdrawn(&session.questions) => {
+                at = withdrawn(session.approvals.iter().map(|approval| approval.withdrawn.clone())) => {
+                    let approval = session.approvals.remove(at);
+                    let _ = session.resolve(approval, ProviderApprovalDecision::Cancel).await;
+                }
+                at = withdrawn(session.questions.iter().map(|question| question.withdrawn.clone())) => {
                     let question = session.questions.remove(at);
                     let _ = session.resolve_question(question, None).await;
                 }
@@ -342,8 +365,18 @@ impl CodexAcpAdapter {
                         Next::Stopped | Next::Halted => return session.end(None, commands).await,
                     }
                 },
+                _ = async { sleep_until(quiet_by.expect("only polled with one")).await }, if quiet_by.is_some() => {
+                    session.end_turn(RuntimeTurnState::Completed, None, None).await;
+                    session.send_next().await;
+                }
                 _ = async { sleep_until(stop_by.expect("only polled with one")).await }, if stop_by.is_some() => {
-                    return session.end(Some("Codex did not stop when it was told to, so it was ended.".into()), commands).await;
+                    // Nothing of it runs on, so only the word that it is over is missing.
+                    if session.claude.is_some() && session.on_its_own() && !session.events.has_calls() {
+                        session.end_turn(RuntimeTurnState::Interrupted, None, None).await;
+                        session.send_next().await;
+                        continue;
+                    }
+                    return session.end(Some(format!("{} did not stop when it was told to, so it was ended.", agent.name())), commands).await;
                 }
             }
         }
@@ -355,32 +388,49 @@ impl CodexAcpAdapter {
         out: &Out,
         spawner: Arc<dyn Spawner>,
     ) -> Result<(AcpConnection, String, Vec<Value>, &'static str), String> {
-        let input = &out.input;
-        let mode = permission_mode(input.runtime_mode).ok_or("This permission mode is not offered over ACP.")?;
-        let codex = input.provider_options.as_ref().and_then(|options| options.codex.clone()).unwrap_or_default();
-        let mut env: Vec<(String, String)> = codex.environment.unwrap_or_default().into_iter().collect();
-        // The person's own Codex, not the one the adapter brings.
-        env.push(("CODEX_PATH".into(), codex.binary_path.unwrap_or_else(|| "codex".into())));
-        let spec = SpawnSpec { program: PROGRAM.into(), args: vec![], cwd: input.cwd.clone().map(Into::into), env, env_remove: vec![] };
+        let (agent, input) = (self.agent, &out.input);
+        let (name, program, install) = (agent.name(), agent.program(), agent.install());
+        let provider = input.provider_options.as_ref();
+        // The person's own agent, not the one the adapter brings.
+        let (mode, environment, own) = match agent {
+            AcpAgent::Codex => {
+                let mode = permission_mode(input.runtime_mode).ok_or("This permission mode is not offered over ACP.")?;
+                let codex = provider.and_then(|options| options.codex.clone()).unwrap_or_default();
+                (mode, codex.environment, ("CODEX_PATH", codex.binary_path.unwrap_or_else(|| "codex".into())))
+            }
+            AcpAgent::Claude => {
+                let claude = provider.and_then(|options| options.claude_agent.clone()).unwrap_or_default();
+                let binary = claude.binary_path.unwrap_or_else(|| "claude".into());
+                (claude::permission_mode(input), claude.environment, ("CLAUDE_CODE_EXECUTABLE", binary))
+            }
+        };
+        let mut env: Vec<(String, String)> = environment.unwrap_or_default().into_iter().collect();
+        env.push((own.0.into(), own.1));
+        // As today's Claude driver.
+        let env_remove = if agent == AcpAgent::Claude { vec!["NODE_OPTIONS".into()] } else { vec![] };
+        let spec = SpawnSpec { program: program.into(), args: vec![], cwd: input.cwd.clone().map(Into::into), env, env_remove };
         let connection = AcpConnection::open(spawner, &spec).await.map_err(|error| {
             let missing = error.kind() == std::io::ErrorKind::NotFound && !error.to_string().starts_with("Working directory");
             if missing {
-                format!("Codex chats are set to use ACP, but {PROGRAM} is not installed. Install it with `{INSTALL}`, or turn off \"Use ACP for Codex chats\" in Settings → Integrations.")
+                format!("{name} chats are set to use ACP, but {program} is not installed. Install it with `{install}`, or turn off \"Use ACP for {name} chats\" in Settings → Integrations.")
             } else {
-                format!("Failed to start {PROGRAM}: {error}")
+                format!("Failed to start {program}: {error}")
             }
         })?;
-        match Self::open_conversation(&connection, input, mode).await {
+        match self.open_conversation(&connection, input, mode).await {
             Ok((id, options)) => Ok((connection, id, options, mode)),
             Err(error) => {
-                let mut why = describe(&error);
+                let mut why = if agent == AcpAgent::Claude { claude::describe(&error) } else { describe(&error) };
                 let mut connection = connection;
                 if is_gone(&error) {
-                    why = format!("{PROGRAM} ended while it was starting: {}", connection.last_words().await);
+                    why = format!("{program} ended while it was starting: {}", connection.last_words().await);
                 }
                 connection.stop().await;
                 if i32::from(error.code) == AUTH_REQUIRED {
-                    why = "Codex is not signed in. Run `codex login` in a terminal, then send the message again.".into();
+                    why = signed_out(agent).into();
+                }
+                if agent == AcpAgent::Claude {
+                    return Err(why);
                 }
                 let conversation = read_resume_cursor_thread_id(input.resume_cursor.as_ref()).unwrap_or_default();
                 Err(format_codex_thread_resume_error(&why, &conversation))
@@ -388,16 +438,21 @@ impl CodexAcpAdapter {
         }
     }
 
-    async fn open_conversation(connection: &AcpConnection, input: &ProviderSessionStartInput, mode: &str) -> Result<(String, Vec<Value>), Error> {
+    async fn open_conversation(&self, connection: &AcpConnection, input: &ProviderSessionStartInput, mode: &str) -> Result<(String, Vec<Value>), Error> {
+        let (agent, program) = (self.agent, self.agent.program());
         let client = json!({ "name": "cascade", "title": "Cascade", "version": env!("CARGO_PKG_VERSION") });
-        let capabilities = json!({
+        let mut capabilities = json!({
             "session": { "tokenUsage": {} }, "subagents": {}, "plan": {}, "elicitation": { "form": {} },
         });
+        if agent == AcpAgent::Claude {
+            // Or they come as Claude's own words.
+            capabilities["session"]["notices"] = json!({});
+        }
         let hello = connection
             .request("initialize", json!({ "protocolVersion": 1, "clientInfo": client, "clientCapabilities": capabilities }))
             .await?;
         if hello["protocolVersion"] != 1 {
-            return Err(Error::internal_error().data(json!({ "details": format!("{PROGRAM} speaks another version of ACP. Update it with `{INSTALL}`.") })));
+            return Err(Error::internal_error().data(json!({ "details": format!("{program} speaks another version of ACP. Update it with `{}`.", agent.install()) })));
         }
         let servers: Vec<Value> = input
             .agent_gateway
@@ -412,16 +467,23 @@ impl CodexAcpAdapter {
             if let Some(from) = from {
                 params["sessionId"] = json!(from);
             }
+            if agent == AcpAgent::Claude {
+                params["_meta"] = claude::meta(input);
+            }
             connection.request(method, params)
         };
-        let source = read_resume_cursor_thread_id(input.fork_source_resume_cursor.as_ref());
-        let own = read_resume_cursor_thread_id(input.resume_cursor.as_ref());
+        let conversation = |cursor: Option<&Value>| match agent {
+            AcpAgent::Codex => read_resume_cursor_thread_id(cursor),
+            AcpAgent::Claude => claude::conversation(cursor),
+        };
+        let source = conversation(input.fork_source_resume_cursor.as_ref());
+        let own = conversation(input.resume_cursor.as_ref());
         let (session, resumed) = match (source, own) {
             (Some(source), _) => (open("session/fork", Some(source)).await?, None),
             (None, Some(own)) => match open("session/resume", Some(own.clone())).await {
                 // As today's driver: a conversation that is gone is begun again.
                 Err(error) if i32::from(error.code) == NOT_FOUND => {
-                    tracing::warn!(conversation = %own, "chat: Codex has no such conversation over ACP; a new one was started");
+                    tracing::warn!(conversation = %own, agent = agent.name(), "chat: there is no such conversation over ACP; a new one was started");
                     (open("session/new", None).await?, None)
                 }
                 answer => (answer?, Some(own)),
@@ -430,10 +492,20 @@ impl CodexAcpAdapter {
         };
         let id = resumed
             .or_else(|| session["sessionId"].as_str().filter(|id| !id.is_empty()).map(str::to_owned))
-            .ok_or_else(|| Error::internal_error().data(json!({ "details": format!("{PROGRAM} opened no conversation.") })))?;
-        // The adapter picks a mode of its own, or the one the conversation was left in.
-        connection.request("session/set_mode", json!({ "sessionId": id, "modeId": mode })).await?;
+            .ok_or_else(|| Error::internal_error().data(json!({ "details": format!("{program} opened no conversation.") })))?;
+        // The adapter picks a mode of its own, or the one the conversation was left in. Claude's depends
+        // on the model, and is set with it before anything is asked.
+        if agent == AcpAgent::Codex {
+            connection.request("session/set_mode", json!({ "sessionId": id, "modeId": mode })).await?;
+        }
         Ok((id, session["configOptions"].as_array().cloned().unwrap_or_default()))
+    }
+}
+
+fn signed_out(agent: AcpAgent) -> &'static str {
+    match agent {
+        AcpAgent::Codex => "Codex is not signed in. Run `codex login` in a terminal, then send the message again.",
+        AcpAgent::Claude => claude_assistant_error_message("authentication_failed"),
     }
 }
 
@@ -467,6 +539,12 @@ fn spawned(child: &Child) -> ItemLifecyclePayload {
     }
 }
 
+/// The same of Claude's.
+fn spawned_by_claude(child: &Child) -> ItemLifecyclePayload {
+    let asked = [("description", &child.title), ("subagent_type", &child.role), ("prompt", &child.prompt)];
+    claude_subagent(&child.thread, asked.into_iter().filter_map(|(name, value)| Some((name.to_owned(), json!(value.as_ref()?)))).collect())
+}
+
 fn completed(state: RuntimeTurnState, reason: Option<String>, error_message: Option<String>) -> TurnCompletedPayload {
     TurnCompletedPayload {
         state,
@@ -484,7 +562,26 @@ fn completed(state: RuntimeTurnState, reason: Option<String>, error_message: Opt
 
 impl Session {
     fn cursor(&self) -> Value {
-        json!({ "threadId": self.id })
+        match &self.claude {
+            None => json!({ "threadId": self.id }),
+            Some(claude) => json!({ "threadId": self.out.input.thread_id, "resume": self.id, "turnCount": claude.turns }),
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        self.out.agent.name()
+    }
+
+    /// When a turn of Claude's own is taken to be over though it did not say so, as when all there was to
+    /// say is that the service would not answer.
+    fn quiet_by(&self) -> Option<Instant> {
+        let waits = self.events.has_calls() || !self.approvals.is_empty() || !self.questions.is_empty() || self.stop_by.is_some();
+        (self.claude.is_some() && self.on_its_own() && !waits).then(|| self.heard + QUIET)
+    }
+
+    /// Whether the agent is in a turn it was not asked for.
+    fn on_its_own(&self) -> bool {
+        self.turn.as_ref().is_some_and(|turn| turn.prompt.is_none())
     }
 
     /// The turn an event belongs to: the one at work, else the last, whose words may come late.
@@ -536,6 +633,7 @@ impl Session {
     }
 
     async fn hear(&mut self, incoming: AcpIncoming) {
+        self.heard = Instant::now();
         match incoming {
             AcpIncoming::Update(params) => {
                 let update = &params["update"];
@@ -543,12 +641,27 @@ impl Session {
                 if update["sessionUpdate"] == "subagent_update" {
                     return self.child_changed(update).await;
                 }
+                if self.claude.is_some() && update["sessionUpdate"] == "session_message" {
+                    return self.child_told(update).await;
+                }
                 let who = self.who(&params);
+                if let Some(child) = &who {
+                    self.name_child(child, &update["_meta"]).await;
+                }
                 if who.is_none() && params["sessionId"] != self.id.as_str() {
                     return;
                 }
+                if self.claude.is_some() && who.is_none() && self.turn.is_none() && claude::begins(update) {
+                    self.begin(None, false).await;
+                }
                 match (update["sessionUpdate"].as_str(), &who) {
                     (Some("config_option_update"), None) => self.take_options(update),
+                    (Some("current_mode_update"), None) => self.take_mode(&update["currentModeId"]),
+                    (Some("available_commands_update"), None) => {
+                        if let Some(claude) = &mut self.claude {
+                            claude.takes(update);
+                        }
+                    }
                     (Some("session_info_update"), None) => self.status(update["_meta"]["codex"]["threadStatus"]["type"].as_str()).await,
                     _ => {
                         let (events, at_work) = match who.as_ref().and_then(|who| self.children.get_mut(who)) {
@@ -561,6 +674,11 @@ impl Session {
                             events.end_said(&mut told);
                         }
                         self.tell_all(who.as_deref(), told).await;
+                        if self.claude.is_some() && who.is_none() && self.on_its_own() && claude::ends(update) {
+                            let state = if self.stop_by.is_some() { RuntimeTurnState::Interrupted } else { RuntimeTurnState::Completed };
+                            self.end_turn(state, None, None).await;
+                            self.send_next().await;
+                        }
                     }
                 }
             }
@@ -571,6 +689,9 @@ impl Session {
     }
 
     async fn asked(&mut self, params: Value, responder: Responder<Value>) {
+        if self.claude.is_some() {
+            return self.asked_by_claude(params, responder).await;
+        }
         if params["toolCall"]["kind"] == "switch_mode" {
             // Whether to build the plan now. The chat offers that itself, as a turn of its own, so
             // here the plan's turn ends.
@@ -581,11 +702,42 @@ impl Session {
         let who = self.who(&params);
         let events = who.as_ref().and_then(|who| self.children.get(who)).map_or(&self.events, |child| &child.events);
         let known = params["toolCall"]["toolCallId"].as_str().and_then(|id| events.call(id));
-        let (approval, mut shown) = Approval::read(&params, responder, who, known);
+        let (approval, shown) = Approval::read(&params, responder, who, known);
+        self.ask(approval, shown).await;
+    }
+
+    async fn asked_by_claude(&mut self, params: Value, responder: Responder<Value>) {
+        let who = self.who(&params);
+        match &who {
+            Some(child) => self.name_child(child, &params["toolCall"]["_meta"]).await,
+            None if self.turn.is_none() => self.begin(None, false).await,
+            None => {}
+        }
+        let mode = self.claude.as_ref().map_or(self.out.input.runtime_mode, |claude| claude.runtime_mode);
+        let (approval, shown) = claude::approval(&params, responder, who, mode);
+        if let Some(plan) = claude::plan(&params["toolCall"]) {
+            // As today's driver: the plan is the person's to answer, in a turn of its own. Kept from it,
+            // Claude stops here.
+            if let Some(plan) = plan.filter(|_| approval.who.is_none()) {
+                self.events.set_plan(plan);
+            }
+            let _ = approval.answer(ProviderApprovalDecision::Decline);
+            return;
+        }
+        let tool = claude::tool(&params["toolCall"]).unwrap_or_default();
+        if approval.can_allow() && self.claude.as_ref().is_some_and(|claude| !tool.is_empty() && claude.allows(tool, &approval)) {
+            let _ = approval.answer(ProviderApprovalDecision::Accept);
+            return;
+        }
+        self.ask(approval, shown).await;
+    }
+
+    /// Asks the person.
+    async fn ask(&mut self, approval: Approval, mut shown: RequestOpenedPayload) {
         let who = approval.who.clone();
         if shown.detail.is_none() {
             // What cannot be shown is not the person's to allow.
-            let message = "Codex asked to use a tool without saying which one. It was not allowed.".to_owned();
+            let message = format!("{} asked to use a tool without saying which one. It was not allowed.", self.name());
             let _ = approval.answer(ProviderApprovalDecision::Decline);
             let warning = RuntimeWarningPayload { message, detail: None };
             return self.tell(who.as_deref(), None, ProviderRuntimeEventBody::RuntimeWarning(warning)).await;
@@ -603,7 +755,12 @@ impl Session {
             return;
         }
         let who = self.who(&params);
-        match Questions::read(&params, responder, who) {
+        match &who {
+            Some(child) => self.name_child(child, &Value::Null).await,
+            None if self.claude.is_some() && self.turn.is_none() => self.begin(None, false).await,
+            None => {}
+        }
+        match Questions::read(self.out.agent, &params, responder, who) {
             Ok((question, mut questions)) => {
                 if let Some(asker) = self.asker(question.who.as_deref()) {
                     questions.iter_mut().for_each(|question| question.header = format!("{asker}: {}", question.header));
@@ -623,22 +780,18 @@ impl Session {
     /// `subagent_update`: a subagent's name, and when it starts and ends its work.
     async fn child_changed(&mut self, update: &Value) {
         let Some(session) = update["sessionId"].as_str() else { return };
-        let child = self.children.entry(session.to_owned()).or_insert_with(|| Child::new(session));
+        let agent = self.out.agent;
+        let child = self.children.entry(session.to_owned()).or_insert_with(|| Child::new(agent, session));
         if let Some(title) = update["title"].as_str().map(str::trim).filter(|title| !title.is_empty()) {
             child.title = Some(title.to_owned());
         }
+        if let Some(role) = update["description"].as_str().filter(|role| agent == AcpAgent::Claude && !role.is_empty()) {
+            child.role = Some(role.to_owned());
+        }
         let state = &update["state"];
         match state["state"].as_str() {
-            Some("running" | "requires_action") if child.turn.is_none() => {
-                let turn = TurnId::new(uuid::Uuid::new_v4().to_string());
-                child.turn = Some(turn);
-                let row = (!std::mem::replace(&mut child.shown, true)).then(|| spawned(child));
-                if let Some(row) = row {
-                    // The chat's row for it, which opens its thread and gives that its name.
-                    self.tell(None, Some(uuid::Uuid::new_v4().to_string()), ProviderRuntimeEventBody::ItemCompleted(row)).await;
-                }
-                self.tell(Some(session), None, ProviderRuntimeEventBody::TurnStarted(TurnStartedPayload { model: None, effort: None })).await;
-            }
+            // Claude's begins once it is named, by what comes next.
+            Some("running" | "requires_action") if !child.thread.is_empty() => self.begin_child(session).await,
             Some("idle") => {
                 let (ended, message) = match state["stopReason"].as_str() {
                     Some("cancelled") => (RuntimeTurnState::Interrupted, None),
@@ -647,10 +800,47 @@ impl Session {
                 };
                 self.end_child(session, ended, message).await;
             }
-            // Codex lost it, and says nothing more of it.
+            // It was lost, and nothing more is said of it.
             Some("unknown") => self.end_child(session, RuntimeTurnState::Interrupted, None).await,
             _ => {}
         }
+    }
+
+    async fn begin_child(&mut self, session: &str) {
+        let Some(child) = self.children.get_mut(session).filter(|child| child.turn.is_none()) else { return };
+        child.turn = Some(TurnId::new(uuid::Uuid::new_v4().to_string()));
+        let row = (!std::mem::replace(&mut child.shown, true)).then(|| match self.out.agent {
+            AcpAgent::Codex => (uuid::Uuid::new_v4().to_string(), spawned(child)),
+            AcpAgent::Claude => (child.thread.clone(), spawned_by_claude(child)),
+        });
+        if let Some((id, row)) = row {
+            // The chat's row for it, which opens its thread and gives that its name.
+            let mut told = Vec::new();
+            if self.claude.is_some() {
+                self.events.end_said(&mut told);
+            }
+            told.push((Some(id), ProviderRuntimeEventBody::ItemCompleted(row)));
+            self.tell_all(None, told).await;
+        }
+        self.tell(Some(session), None, ProviderRuntimeEventBody::TurnStarted(TurnStartedPayload { model: None, effort: None })).await;
+    }
+
+    /// `session_message`: what Claude told a subagent, under the call that told it. The first is the one
+    /// that started it, whose id is the subagent's in the chat, as with today's driver.
+    async fn child_told(&mut self, message: &Value) {
+        let (Some(session), Some(id)) = (message["recipientSessionId"].as_str(), message["messageId"].as_str()) else { return };
+        let Some(child) = self.children.get_mut(session).filter(|child| child.thread.is_empty()) else { return };
+        let said = message["content"].as_array().into_iter().flatten().filter_map(|part| part["text"].as_str());
+        child.prompt = Some(said.collect::<String>()).filter(|said| !said.is_empty());
+        child.thread = id.to_owned();
+        self.begin_child(session).await;
+    }
+
+    /// Names a subagent heard of before Claude said who it is.
+    async fn name_child(&mut self, session: &str, meta: &Value) {
+        let Some(child) = self.children.get_mut(session).filter(|child| child.thread.is_empty()) else { return };
+        child.thread = meta["claudeCode"]["parentToolUseId"].as_str().unwrap_or(session).to_owned();
+        self.begin_child(session).await;
     }
 
     async fn end_child(&mut self, session: &str, state: RuntimeTurnState, error_message: Option<String>) {
@@ -696,7 +886,15 @@ impl Session {
     async fn begin(&mut self, prompt: Option<Answer>, plan: bool) {
         let id = TurnId::new(uuid::Uuid::new_v4().to_string());
         self.turn = Some(Turn { id: id.clone(), prompt, plan });
-        let started = TurnStartedPayload { model: self.chosen("model"), effort: self.chosen("reasoning_effort") };
+        let started = match &mut self.claude {
+            None => TurnStartedPayload { model: self.chosen("model"), effort: self.chosen("reasoning_effort") },
+            Some(claude) => {
+                claude.turns += 1;
+                self.events.planning = plan;
+                let model = claude.model.as_deref().map(|model| strip_claude_context_window_suffix(model).to_owned());
+                TurnStartedPayload { model, effort: None }
+            }
+        };
         self.out.tell(Some(id), None, None, ProviderRuntimeEventBody::TurnStarted(started)).await;
     }
 
@@ -705,12 +903,18 @@ impl Session {
         match answer {
             Ok(answer) => {
                 let reason = answer["stopReason"].as_str().unwrap_or("end_turn").to_owned();
-                let state = if reason == "cancelled" { RuntimeTurnState::Interrupted } else { RuntimeTurnState::Completed };
+                // Claude's turn is over so when its plan was kept for the person to answer.
+                let planned = self.claude.is_some() && self.stop_by.is_none() && self.events.has_plan();
+                let state = if reason == "cancelled" && !planned { RuntimeTurnState::Interrupted } else { RuntimeTurnState::Completed };
                 self.end_turn(state, Some(reason), None).await;
             }
             Err(_) if self.stop_by.is_some() => self.end_turn(RuntimeTurnState::Interrupted, None, None).await,
             Err(error) => {
-                let message = describe(&error);
+                let message = match self.out.agent {
+                    agent if i32::from(error.code) == AUTH_REQUIRED => signed_out(agent).to_owned(),
+                    AcpAgent::Codex => describe(&error),
+                    AcpAgent::Claude => claude::describe(&error),
+                };
                 let payload = RuntimeErrorPayload { message: message.clone(), class: Some(RuntimeErrorClass::ProviderError), detail: None };
                 self.out.tell(self.turn_id(), None, None, ProviderRuntimeEventBody::RuntimeError(payload)).await;
                 self.end_turn(RuntimeTurnState::Failed, None, Some(message)).await;
@@ -745,8 +949,13 @@ impl Session {
     }
 
     async fn resolve(&mut self, approval: Approval, decision: ProviderApprovalDecision) -> Result<(), String> {
+        self.resolve_as(approval, decision, decision).await
+    }
+
+    /// Tells that the person decided on `decision`, and the agent `answer`.
+    async fn resolve_as(&mut self, approval: Approval, decision: ProviderApprovalDecision, answer: ProviderApprovalDecision) -> Result<(), String> {
         let (id, who, request_type) = (approval.id.to_string(), approval.who.clone(), approval.kind);
-        let answered = approval.answer(decision);
+        let answered = approval.answer(answer);
         let decision = serde_json::to_value(decision).ok().and_then(|decision| decision.as_str().map(str::to_owned));
         let body = RequestResolvedPayload { request_type, decision, resolution: None };
         self.tell_request(who.as_deref(), id, ProviderRuntimeEventBody::RequestResolved(body)).await;
@@ -789,16 +998,28 @@ impl Session {
     }
 
     async fn command(&mut self, command: SessionCommand) -> Next {
+        let name = self.name();
+        // What Claude does by itself gives way to the person, as with today's driver.
+        if self.claude.is_some() && self.on_its_own() && matches!(command, SessionCommand::SendTurn { .. } | SessionCommand::SteerTurn { .. }) {
+            self.end_turn(RuntimeTurnState::Completed, None, None).await;
+        }
         match command {
             SessionCommand::SendTurn { reply, .. } if self.turn.is_some() => {
-                let _ = reply.send(Err(anyhow!("Codex is still working on the last message.")));
+                let _ = reply.send(Err(anyhow!("{name} is still working on the last message.")));
             }
             SessionCommand::SendTurn { input, reply } => self.send_turn(input, reply).await,
             // Sent into the turn it would be worked on with leave to change things.
-            SessionCommand::SteerTurn { input, reply } if plans(&input) && self.turn.as_ref().is_some_and(|turn| !turn.plan) => {
+            SessionCommand::SteerTurn { input, reply } if self.claude.is_none() && plans(&input) && self.turn.as_ref().is_some_and(|turn| !turn.plan) => {
                 let _ = reply.send(Err(anyhow!("Plan mode can start once Codex has finished.")));
             }
+            // A command of Claude's is no message for the turn at work: it is the next one.
+            SessionCommand::SteerTurn { input, reply } if self.claude.is_some() && self.turn.is_some() && is_claude_compaction_command(input.input.as_deref()) => {
+                self.next.push_back((input, reply));
+            }
             SessionCommand::SteerTurn { input, reply } => self.steer(input, reply).await,
+            SessionCommand::StartReview { reply, .. } if self.claude.is_some() => {
+                let _ = reply.send(Err(anyhow!("Provider 'claudeAgent' does not support native review.")));
+            }
             SessionCommand::StartReview { reply, .. } if self.turn.is_some() => {
                 let _ = reply.send(Err(anyhow!("A review can start once Codex has finished.")));
             }
@@ -809,7 +1030,7 @@ impl Session {
                 let child = self.children.iter().find(|(_, child)| child.thread == thread).map(|(session, _)| session.clone());
                 let _ = reply.send(match child {
                     Some(child) => self.interrupt_child(&child).await,
-                    None => Err(anyhow!("Codex has no such subagent at work.")),
+                    None => Err(anyhow!("{name} has no such subagent at work.")),
                 });
             }
             SessionCommand::InterruptTurn { reply, .. } => {
@@ -833,6 +1054,9 @@ impl Session {
                     None => Err(anyhow!("Unknown pending user-input request: {request_id}")),
                 });
             }
+            SessionCommand::SetRuntimeMode { mode, reply } if self.claude.is_some() => {
+                let _ = reply.send(self.set_runtime_mode(mode).await);
+            }
             SessionCommand::SetRuntimeMode { mode, reply } => {
                 let _ = reply.send(match permission_mode(mode) {
                     Some(mode) => {
@@ -854,6 +1078,15 @@ impl Session {
 
     async fn respond(&mut self, at: usize, decision: ProviderApprovalDecision) -> Result<()> {
         let approval = self.approvals.remove(at);
+        if let Some(claude) = &mut self.claude {
+            if decision == ProviderApprovalDecision::AcceptForSession {
+                claude.allow_always(&approval);
+            }
+            // Declined as well when it is cancelled: ACP keeps "cancelled" for a turn that is stopped, and
+            // this one goes on.
+            let answer = if decision == ProviderApprovalDecision::Cancel { ProviderApprovalDecision::Decline } else { decision };
+            return self.resolve_as(approval, decision, answer).await.map_err(|why| anyhow!(why));
+        }
         let lifts = decision == ProviderApprovalDecision::AcceptForSession && approval.widens();
         let ends = decision == ProviderApprovalDecision::Cancel && !approval.widens();
         let who = approval.who.clone();
@@ -881,14 +1114,28 @@ impl Session {
         self.connection.notify("session/cancel", json!({ "sessionId": session })).map_err(|error| anyhow!(describe(&error)))
     }
 
+    fn stopped_before(&self) -> String {
+        format!("The chat was stopped before {} took this message.", self.name())
+    }
+
     async fn interrupt(&mut self) -> Result<()> {
         let Some(turn) = &self.turn else { return Ok(()) };
+        let stopped = self.stopped_before();
+        if self.claude.is_some() {
+            // Told first, so that what it still asks is taken as stopped, not refused. Its subagents work
+            // on, as with today's driver.
+            self.connection.notify("session/cancel", json!({ "sessionId": self.id })).map_err(|error| anyhow!(describe(&error)))?;
+            self.stop_by.get_or_insert_with(|| Instant::now() + STOP_TIMEOUT);
+            self.end_waiting(&stopped);
+            self.settle(Whose::Agent).await;
+            return Ok(());
+        }
         let asked = turn.prompt.is_some();
         // The adapter stops only what it was asked for: one Codex began by itself goes on through a
         // cancel, so the agent is ended with it. The next message opens the conversation again.
         self.halted = !asked;
         // What waited to be said after this turn is not said either.
-        self.end_waiting(STOPPED);
+        self.end_waiting(&stopped);
         // An agent waiting for an answer would not hear that it is to stop. Its subagents stop with it.
         self.settle(Whose::All).await;
         if asked {
@@ -916,19 +1163,29 @@ impl Session {
         }
     }
 
+    /// The mode Claude is in now, which it may change by itself.
+    fn take_mode(&mut self, mode: &Value) {
+        if let Some(option) = self.options.iter_mut().find(|option| option["id"] == "mode") {
+            option["currentValue"] = mode.clone();
+        }
+    }
+
     async fn set_option(&mut self, id: &str, value: &str) -> Result<()> {
         if self.option(id).is_some_and(|option| option["currentValue"] == value) {
             return Ok(());
         }
         let asked = self.connection.request("session/set_config_option", json!({ "sessionId": self.id, "configId": id, "value": value })).await;
         // Its answer says only "Invalid params".
-        let answer = asked.map_err(|error| anyhow!("Codex would not take \"{value}\" for {}: {}", id.replace(['_', '-'], " "), describe(&error)))?;
+        let answer = asked.map_err(|error| anyhow!("{} would not take \"{value}\" for {}: {}", self.name(), id.replace(['_', '-'], " "), describe(&error)))?;
         self.take_options(&answer);
         Ok(())
     }
 
     /// The message as ACP content, once the session is set as the message asks.
     async fn prepare(&mut self, input: &ProviderSendTurnInput) -> Result<Vec<Value>> {
+        if self.claude.is_some() {
+            return self.prepare_claude(input).await;
+        }
         let prompt = self.prompt(input)?;
         self.set_modes(plans(input)).await?;
         let wanted = codex_model_selection_overrides(input.model_selection.as_ref());
@@ -946,6 +1203,74 @@ impl Session {
         Ok(prompt)
     }
 
+    async fn prepare_claude(&mut self, input: &ProviderSendTurnInput) -> Result<Vec<Value>> {
+        let prompt = self.prompt(input)?;
+        let wanted = claude_selection(input.model_selection.as_ref()).map(claude::wanted);
+        let Some(claude) = &self.claude else { return Ok(prompt) };
+        let (model, effort, fast, ultracode) = (claude.model.clone(), claude.effort, claude.fast, claude.ultracode);
+        // The model first: which modes and efforts there are is the model's.
+        if let Some(wanted) = wanted.as_ref().filter(|wanted| model.as_ref() != Some(&wanted.model)) {
+            self.set_option("model", &wanted.model).await?;
+            self.claude.iter_mut().for_each(|claude| claude.model = Some(wanted.model.clone()));
+        }
+        self.set_claude_mode(plans(input)).await?;
+        let Some(wanted) = wanted else { return Ok(prompt) };
+        // What the chat never set stays as the person's own Claude settings have it.
+        if let Some(level) = wanted.effort.or(effort.map(|_| "default")).filter(|level| self.offers("effort", level)) {
+            self.set_option("effort", level).await?;
+        }
+        for (id, on, was) in [("ultracode", wanted.ultracode, ultracode), ("fast", wanted.fast, fast)] {
+            let value = if on { "on" } else { "off" };
+            if (on || was) && self.offers(id, value) {
+                self.set_option(id, value).await?;
+            }
+        }
+        if let Some(claude) = &mut self.claude {
+            (claude.effort, claude.fast, claude.ultracode) = (wanted.effort, wanted.fast, wanted.ultracode);
+        }
+        Ok(prompt)
+    }
+
+    /// Puts Claude in the mode its next work is for. A mode it would not take is never made up for by
+    /// one that asks less.
+    async fn set_claude_mode(&mut self, plan: bool) -> Result<()> {
+        let wanted = if plan { claude::PLAN } else { self.wanted_mode };
+        let answer = self.set_option("mode", wanted).await;
+        if answer.is_ok() && self.chosen("mode").as_deref() == Some(wanted) {
+            return Ok(());
+        }
+        if !plan && wanted != claude::ASKS {
+            // The adapter has a model without Auto accept every edit instead. What full access allows is
+            // allowed all the same, as it is asked (`Claude::allows`).
+            self.set_option("mode", claude::ASKS).await?;
+            if self.chosen("mode").as_deref() == Some(claude::ASKS) {
+                return Ok(());
+            }
+        }
+        answer?;
+        Err(anyhow!("Claude would not change its permissions."))
+    }
+
+    /// As today's driver: at once, but in a turn that only plans.
+    async fn set_runtime_mode(&mut self, mode: RuntimeMode) -> Result<()> {
+        let Some(claude) = &mut self.claude else { return Ok(()) };
+        claude.runtime_mode = mode;
+        if mode != RuntimeMode::FullAccess {
+            claude.allows_all = false;
+            claude.allowed.clear();
+        }
+        self.wanted_mode = claude_permission_mode(mode, None).unwrap_or(claude::ASKS);
+        if !self.turn.as_ref().is_some_and(|turn| turn.plan) {
+            self.set_claude_mode(false).await?;
+        }
+        if mode == RuntimeMode::FullAccess {
+            for approval in std::mem::take(&mut self.approvals) {
+                self.resolve(approval, ProviderApprovalDecision::Accept).await.map_err(|why| anyhow!(why))?;
+            }
+        }
+        Ok(())
+    }
+
     /// What Codex may do in the next turn, and whether it only plans in it.
     async fn set_modes(&mut self, plan: bool) -> Result<()> {
         if self.mode != self.wanted_mode {
@@ -957,13 +1282,16 @@ impl Session {
             self.set_option("collaboration_mode", if plan { "plan" } else { "default" }).await
         } else if plan {
             // Never a turn that may change things in place of one that may not.
-            Err(anyhow!("This version of {PROGRAM} has no plan mode. Update it with `{INSTALL}`."))
+            Err(anyhow!("This version of {} has no plan mode. Update it with `{}`.", self.out.agent.program(), self.out.agent.install()))
         } else {
             Ok(())
         }
     }
 
     fn prompt(&self, input: &ProviderSendTurnInput) -> Result<Vec<Value>> {
+        if let Some(claude) = &self.claude {
+            return claude::prompt(input, &self.attachments_dir, claude.commands.as_ref());
+        }
         let attachments = input.attachments.as_deref().unwrap_or_default();
         let words = append_file_attachments_prompt_block(
             input.input.as_deref(),
@@ -1045,6 +1373,16 @@ impl Session {
                 return;
             }
         };
+        // Claude can go in and out of planning at work.
+        let plan = plans(&input);
+        if self.claude.is_some() && self.turn.as_ref().is_some_and(|turn| turn.plan != plan) {
+            if let Err(error) = self.set_claude_mode(plan).await {
+                let _ = reply.send(Err(error));
+                return;
+            }
+            self.events.planning = plan;
+            self.turn.iter_mut().for_each(|turn| turn.plan = plan);
+        }
         let params = json!({ "sessionId": self.id, "prompt": prompt, "_meta": { "steering": { "idleBehavior": "promptRequired" } } });
         let (asked, steers) = (self.connection.send("_session/steering", params), self.steers.clone());
         tokio::spawn(async move {
@@ -1064,13 +1402,13 @@ impl Session {
             }
             // Stopped while it was asked: no turn is to follow.
             Ok(Some("promptRequired")) if self.stop_by.is_some() => {
-                let _ = reply.send(Err(anyhow!(STOPPED)));
+                let _ = reply.send(Err(anyhow!(self.stopped_before())));
             }
             // The turn had ended, or was about to: the message is the next one.
             Ok(Some("promptRequired")) if self.turn.is_none() => self.send_turn(input, reply).await,
             Ok(Some("promptRequired")) => self.next.push_back((input, reply)),
             Ok(_) => {
-                let _ = reply.send(Err(anyhow!("Codex could not take the message while it was working.")));
+                let _ = reply.send(Err(anyhow!("{} could not take the message while it was working.", self.name())));
             }
             Err(error) => {
                 let _ = reply.send(Err(anyhow!(describe(error))));
@@ -1082,7 +1420,7 @@ impl Session {
     async fn lost(mut self, why: String, commands: &mut Commands) {
         self.connection.stop().await;
         commands.close();
-        let why = format!("{PROGRAM} ended unexpectedly: {why}");
+        let why = format!("{} ended unexpectedly: {why}", self.out.agent.program());
         self.settle(Whose::All).await;
         self.end_children().await;
         if self.turn.is_some() {
