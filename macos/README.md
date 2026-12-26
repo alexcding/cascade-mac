@@ -169,7 +169,8 @@ conversation with the turns it missed.
 
 A chat is drawn by the view shared with the iPhone app (`crates/cascade-chat-view`), with the app's own message box over its
 foot; no web page is behind it. The view is a library of its own in `Contents/Frameworks`, built by
-`scripts/build-chat-view.sh` with a newer Rust that rustup installs beside yours. A build without it shows no conversations.
+`scripts/build-chat-view.sh` with a newer Rust that rustup installs beside yours. That takes minutes, so each one built is kept in
+`~/Library/Caches/com.alexcding.cascade.build` and used again, by any checkout, for exactly the same source; delete the folder to build anew. A build without it shows no conversations.
 
 Each workspace retains its terminal and context panes as you switch tasks. Browser
 pages use WebKit with shared website storage, tabs, bookmarks, history, find, and

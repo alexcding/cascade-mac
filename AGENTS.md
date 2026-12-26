@@ -131,7 +131,8 @@ unexpected app exit; explicit Quit and update restart stop them.
 **Chat view** (`crates/cascade-chat-view`): every chat's conversation, drawn with GPUI by one view for the Mac and the iPhone,
 with Alma's motion and one style for both apps, which need not match Synara's. It reads a thread itself and lays its work out as Alma does
 (`src/output.rs`); both apps give it one through `Services/Chat/ChatRows.swift`. There is no web page behind a chat, and none to fall back
-to. `SOURCES.md` there says what is from where and how the vendored GPUI Kit is patched. See "The chat screen".
+to. `SOURCES.md` there says what is from where and how the vendored GPUI Kit is patched. Built, it is kept on the
+Mac that built it under a fingerprint of its source (`library.sh`), so a build that finds the same source takes it from there. See "The chat screen".
 
 **App** (`macos/`): see the native architecture sections below. In short — `App/`
 entry and lifetime, `Scenes/` view+view-model pairs, `Coordinators/` presentation

@@ -165,6 +165,14 @@ def main():
     # Loaded when a chat is first shown, so nothing else would miss it: every chat would be blank.
     if not (app / "Contents/Frameworks/libCascadeChatView.dylib").is_file():
         parser.error("The shared chat view was not built (build-chat-view.sh): missing Contents/Frameworks/libCascadeChatView.dylib")
+    # The library is one kept from an earlier build when its source is the same; say so again before it is given to anyone.
+    stamp = app / "Contents/Resources/ChatView.fingerprint"
+    profile = "ship" if info.get("CascadeBuildConfiguration") == "Release" else "release"
+    script = Path(__file__).resolve().parents[2] / "crates/cascade-chat-view/library.sh"
+    source = subprocess.run([str(script), "mac", profile, "--fingerprint"], check=True, capture_output=True, text=True).stdout
+    # The part before the dash is the source; the rest is the Xcode, and the one chosen here may not be the one that built it.
+    if not stamp.is_file() or stamp.read_text().strip().split("-")[0] != source.strip().split("-")[0]:
+        parser.error("The chat view in the app was not built from this source; build the app again")
     if (app / "Contents/Helpers/cascade-backend").exists():
         parser.error("Stale helper remains; rerun bundle-backend.sh: Contents/Helpers/cascade-backend")
     for relative in ["Contents/Helpers/cascade-node", "Contents/Resources/backend"]:

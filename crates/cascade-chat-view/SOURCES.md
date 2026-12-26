@@ -20,7 +20,8 @@ The folders: `src/` is the view; `mac/` the library the Mac app loads (`lib.rs`;
 app's build) and a window for it by itself (`chat-page`, `chat-bench`); `ios/` the library an
 iPhone app loads (`ios/build.sh` by itself, `ios/scripts/build-chat-view.sh` in the app's build). **Both of Cascade's
 apps draw every chat with it.** It needs the Rust that `rust-toolchain.toml` names, newer than the rest of Cascade does;
-rustup installs that one beside the others and leaves the default as it is.
+rustup installs that one beside the others and leaves the default as it is. Both apps get the library from `library.sh`, which keeps
+each one it builds under a fingerprint of all that went into it and builds only what it has not kept; `library-test.sh` checks that.
 
 What to draw is a list of items (`item.rs`): each a kind, its words and the room under it. `output.rs` makes it from a
 thread as Cascade's backend gives it, laid out as Alma lays out an agent's work (`Agents/AgentChatItems.swift`): a run of tool
