@@ -3,10 +3,10 @@ import SwiftUI
 
 extension View {
     /// Where a chat's message box stands: centred over the conversation and a little wider than its column,
-    /// close over the window's foot. What stands over the box is as wide.
-    func composerColumn(zoom: Double, foot: CGFloat = ComposerMetrics.foot) -> some View {
-        frame(maxWidth: ComposerMetrics.width * zoom)
-            .padding(.horizontal, 24 * zoom).padding(.bottom, foot)
+    /// close over the window's foot. What stands over the box is as wide. ⌘+ and ⌘− scale the conversation alone.
+    func composerColumn(foot: CGFloat = ComposerMetrics.foot) -> some View {
+        frame(maxWidth: ComposerMetrics.width)
+            .padding(.horizontal, 24).padding(.bottom, foot)
             .frame(maxWidth: .infinity)
     }
 }
@@ -42,12 +42,11 @@ struct ChatPageComposerView: View {
     @State private var metering = false
 
     var body: some View {
-        let zoom = ChatPageZoom.current
         ComposerSheet {
             VStack(alignment: .leading, spacing: 10) {
                 if !composer.attachments.isEmpty || composer.preparing != nil { attachments }
                 ChatPageComposerField(composer: composer, text: composer.text, caret: composer.caret, placeholder: composer.placeholder,
-                                      editable: composer.editable, fontSize: ComposerMetrics.font * zoom, dropTargeted: $dropTargeted)
+                                      editable: composer.editable, fontSize: ComposerMetrics.font, dropTargeted: $dropTargeted)
             }
         } below: {
             if let recording = terminal?.input?.recording {
@@ -86,7 +85,7 @@ struct ChatPageComposerView: View {
         .modifier(ChatInputSync(composer: composer, input: terminal?.input))
         .composerDropRing(dropTargeted && composer.takesFiles)
         .composerMenu(composer.menu, highlight: composer.highlight, pick: composer.pick)
-        .composerColumn(zoom: zoom)
+        .composerColumn()
         .onDrop(of: ChatAttachmentReader.dropTypes, isTargeted: $dropTargeted) { composer.addDropped($0) }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.item, .folder], allowsMultipleSelection: true) { result in
             if case .success(let urls) = result { composer.add(urls) }

@@ -120,6 +120,9 @@ done
 # not rerun the line on a resize; the launch's `refreshInterval` brings it to a new width.
 columns=$(number "$COLUMNS")
 room=$((columns - 4))
+# In Cascade's own terminal the dictation mic floats over the last 44 points of the corner this line
+# ends in (`TerminalPane`): six more columns end it short of the mic, down to a 10-point font.
+[ -n "$CASCADE_RUN_ID" ] && room=$((room - 6))
 taken=$(width "$left")
 right=
 for part in "$@"; do

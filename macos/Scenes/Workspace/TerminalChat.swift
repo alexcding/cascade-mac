@@ -153,14 +153,14 @@ struct TerminalChatView: View {
     @State private var panelHeight: CGFloat = 0
 
     var body: some View {
-        let zoom = ChatPageZoom.current, asks = session.permission != nil || menu != nil
+        let asks = session.permission != nil || menu != nil
         let foot = asks && panelHeight > 0 ? panelHeight : readOnly ? 0 : boxHeight
         ZStack(alignment: .bottom) {
-            ChatSurface(transcript: chat.transcript, zoom: zoom)
+            ChatSurface(transcript: chat.transcript, zoom: ChatPageZoom.current)
             if foot > 0 { fade.frame(height: ComposerMetrics.foot).allowsHitTesting(false) }
             VStack(spacing: 8) {
                 ToEndButton(shown: !chat.atEnd) { chat.toEnd() }
-                if let error = session.error { failure(error).composerColumn(zoom: zoom, foot: 0) }
+                if let error = session.error { failure(error).composerColumn(foot: 0) }
                 ZStack(alignment: .bottom) {
                     if !readOnly {
                         ChatPageComposerView(composer: chat.box, terminal: terminal)
@@ -171,7 +171,7 @@ struct TerminalChatView: View {
                     Group {
                         if let prompt = session.permission { AgentPromptPanel(prompt: prompt, session: session).id(prompt.id) } else if let menu { menu }
                     }
-                    .composerColumn(zoom: zoom)
+                    .composerColumn()
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { panelHeight = $0 }
                 }
             }

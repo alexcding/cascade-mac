@@ -10,14 +10,14 @@ struct AutomationDryRunSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Dry Run").font(.system(size: 20, weight: .bold)).tracking(-0.4)
+                Text("Dry Run").font(Theme.Typography.dialogTitle)
                 Text("Plans every step against a sample. Lookups run; nothing is written.")
-                    .font(.system(size: 12.5)).foregroundStyle(Theme.ink3)
+                    .font(Theme.Typography.dialogText).foregroundStyle(Theme.ink3)
             }
             .padding(.bottom, 18)
             HStack(spacing: 10) {
                 let sampleTitle = model.sampleKind == "jira" ? String(localized: "Ticket") : String(localized: "Pull request")
-                Text(sampleTitle).font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.ink2)
+                Text(sampleTitle).font(Theme.Typography.dialogText).foregroundStyle(Theme.ink2)
                 // By id: a sample kept across a reload may carry an older title than the listed one.
                 ThemedChoice(title: sampleTitle,
                              options: model.samples.map { sample in
@@ -34,7 +34,7 @@ struct AutomationDryRunSheet: View {
             }
             if let types = model.draft?.trigger.types, types.count > 1 {
                 HStack(spacing: 10) {
-                    Text("As if").font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.ink2)
+                    Text("As if").font(Theme.Typography.dialogText).foregroundStyle(Theme.ink2)
                     ThemedChoice(title: String(localized: "As if"),
                                  options: types.map { ThemedOption($0, model.catalog?.trigger($0)?.localizedLabel ?? $0) },
                                  selection: Binding(get: { model.sampleEvent ?? types.first ?? "" }, set: { model.sampleEvent = $0 }))
@@ -43,17 +43,17 @@ struct AutomationDryRunSheet: View {
                 .padding(.top, 10)
             }
             if let error = model.samplesError {
-                Text(error).font(.system(size: 12.5)).foregroundStyle(Theme.warn).textSelection(.enabled).padding(.top, 10)
+                Text(error).font(Theme.Typography.dialogText).foregroundStyle(Theme.warn).textSelection(.enabled).padding(.top, 10)
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     if model.dryRunning { ProgressView().frame(maxWidth: .infinity).padding(.vertical, 30) }
                     if let error = model.dryRunError {
-                        Text(error).font(.system(size: 12.5)).foregroundStyle(Theme.warn).textSelection(.enabled)
+                        Text(error).font(Theme.Typography.dialogText).foregroundStyle(Theme.warn).textSelection(.enabled)
                     }
-                    if let trace = model.trace { AutomationTraceSteps(trace: trace) }
+                    if let trace = model.trace { AutomationTraceSteps(trace: trace, inDialog: true) }
                     else if !model.dryRunning && model.dryRunError == nil {
-                        Text("Choose a sample and run.").font(Theme.Typography.emptyHint).foregroundStyle(Theme.ink3)
+                        Text("Choose a sample and run.").font(Theme.Typography.dialogText).foregroundStyle(Theme.ink3)
                             .frame(maxWidth: .infinity).padding(.vertical, 40)
                     }
                 }
@@ -89,6 +89,8 @@ struct AutomationDryRunSheet: View {
 /// A trace, step by step: the trigger, then each filter and action with its outcome and commands.
 struct AutomationTraceSteps: View {
     let trace: AutomationTrace
+    /// In Dry Run the text is the dialog's one size; in the page's list of runs, the list's own.
+    var inDialog = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -100,7 +102,7 @@ struct AutomationTraceSteps: View {
             }
             if trace.status == "limited" {
                 Label("Held back: this automation already ran 30 times in the last hour.", systemImage: "hourglass")
-                    .font(.system(size: 12.5)).foregroundStyle(Theme.warn)
+                    .font(inDialog ? Theme.Typography.dialogText : .system(size: 12.5)).foregroundStyle(Theme.warn)
             }
         }
         .textSelection(.enabled)
@@ -111,15 +113,15 @@ struct AutomationTraceSteps: View {
             Image(systemName: symbol).font(.system(size: 12, weight: .semibold)).foregroundStyle(tint).frame(width: 16)
             VStack(alignment: .leading, spacing: 5) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(title).font(.system(size: 13.5, weight: .semibold))
-                    if let status { Text(status).font(.system(size: 12, weight: .medium)).foregroundStyle(tint) }
+                    Text(title).font(inDialog ? Theme.Typography.dialogLabel : .system(size: 13.5, weight: .semibold))
+                    if let status { Text(status).font(inDialog ? Theme.Typography.dialogText : .system(size: 12, weight: .medium)).foregroundStyle(tint) }
                 }
                 if !detail.isEmpty {
-                    Text(detail).font(.system(size: 12.5)).foregroundStyle(Theme.ink2)
+                    Text(detail).font(inDialog ? Theme.Typography.dialogText : .system(size: 12.5)).foregroundStyle(Theme.ink2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 ForEach(commands, id: \.self) { command in
-                    Text(command).font(.system(size: 11.5, design: .monospaced))
+                    Text(command).font(inDialog ? Theme.Typography.dialogCode : .system(size: 11.5, design: .monospaced))
                         .padding(.horizontal, 8).padding(.vertical, 5)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Theme.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))

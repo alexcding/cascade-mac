@@ -33,7 +33,7 @@ import AppKit
         spinner.controlSize = .small
         spinner.isDisplayedWhenStopped = false
 
-        note.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        note.font = .systemFont(ofSize: NSFont.systemFontSize)
         note.textColor = .secondaryLabelColor
         note.lineBreakMode = .byTruncatingTail
         note.isHidden = true
@@ -54,7 +54,7 @@ import AppKit
         stack.addArrangedSubview(row)
         stack.addArrangedSubview(note)
         note.widthAnchor.constraint(equalTo: row.widthAnchor).isActive = true
-        stack.frame = NSRect(x: 0, y: 0, width: 390, height: 44)
+        stack.frame = NSRect(x: 0, y: 0, width: 390, height: 46)
     }
 
     /// The prompt was answered: a name still on its way is not wanted.

@@ -52,7 +52,8 @@ enum ChatPageEvent: Equatable {
 }
 
 /// One size for every chat, kept across launches, as the terminal font is: a session's conversation, a Chat tab and a chat of
-/// its own alike. ⌘+ / ⌘− step it, ⌘0 goes back to actual size, and every open chat follows at once, its message box with it.
+/// its own alike. ⌘+ / ⌘− step it, ⌘0 goes back to actual size, and every open chat follows at once.
+/// The conversation alone: the message box, and what is asked in its place, keep their size.
 @MainActor enum ChatPageZoom {
     private static let key = "workspace.chatZoom"
     @MainActor @Observable fileprivate final class Size {
