@@ -1,53 +1,9 @@
 import AppKit
 import SwiftUI
-import WebKit
-
-/// A chat on screen: its page and, over the page's foot, its message box, the app's own as New Task's is.
-/// The conversation scrolls behind the box's glass; the page is told how much of it the box covers, and
-/// keeps its last message and its own panels clear of it. A page with nothing to write to (a subagent's
-/// thread) is the page alone.
-struct ChatPageView: View {
-    let page: ChatPageModel
-    /// A terminal session's own controls; a chat's come from its page.
-    var terminal: ChatPageComposerView.Terminal? = nil
-    /// The list its CLI has up in the terminal, in the message box's place while it is.
-    var menu: AgentMenuPanel? = nil
-    @State private var boxHeight: CGFloat = 0
-    @State private var menuHeight: CGFloat = 0
-
-    var body: some View {
-        ZStack(alignment: .bottom) {
-            if let webView = page.webView {
-                ChatPageSurface(webView: webView, transcript: page.transcript)
-                if page.context.hasComposer {
-                    let zoom = ChatPageZoom.current
-                    ChatPageComposerView(composer: page.composer, terminal: terminal, find: { page.find() })
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { boxHeight = $0 }
-                        // Kept under a list, with what is written in it.
-                        .opacity(menu == nil ? 1 : 0).disabled(menu != nil).accessibilityHidden(menu != nil)
-                    if let menu {
-                        menu.composerColumn(zoom: zoom)
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { menuHeight = $0 }
-                            .onDisappear { menuHeight = 0 }
-                    }
-                }
-            }
-            if let failure = page.failure {
-                ChatPageFailure(message: failure)
-                    .frame(maxHeight: .infinity, alignment: page.context.hasComposer ? .top : .bottom)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // In the page's own points, which its zoom scales.
-        .onChange(of: (menu != nil && menuHeight > 0 ? menuHeight : boxHeight) / ChatPageZoom.current) { _, height in
-            if height > 0 { page.setComposerHeight(height) }
-        }
-    }
-}
 
 extension View {
     /// Where a chat's message box stands: centred over the conversation and a little wider than its column,
-    /// close over the window's foot. What the page puts over the box is as wide (`styles.css`).
+    /// close over the window's foot. What stands over the box is as wide.
     func composerColumn(zoom: Double, foot: CGFloat = ComposerMetrics.foot) -> some View {
         frame(maxWidth: ComposerMetrics.width * zoom)
             .padding(.horizontal, 24 * zoom).padding(.bottom, foot)
@@ -78,7 +34,6 @@ struct ChatPageComposerView: View {
 
     let composer: ChatPageComposer
     let terminal: Terminal?
-    let find: () -> Void
     @Environment(\.isEnabled) private var isEnabled
     @State private var dropTargeted = false
     @State private var picking = false
@@ -92,7 +47,7 @@ struct ChatPageComposerView: View {
             VStack(alignment: .leading, spacing: 10) {
                 if !composer.attachments.isEmpty || composer.preparing != nil { attachments }
                 ChatPageComposerField(composer: composer, text: composer.text, caret: composer.caret, placeholder: composer.placeholder,
-                                      editable: composer.editable, fontSize: ComposerMetrics.font * zoom, dropTargeted: $dropTargeted, find: find)
+                                      editable: composer.editable, fontSize: ComposerMetrics.font * zoom, dropTargeted: $dropTargeted)
             }
         } below: {
             if let recording = terminal?.input?.recording {
@@ -123,7 +78,7 @@ struct ChatPageComposerView: View {
                     composer.dictation.clearFailure()
                     composer.act()
                 }
-            } else if !composer.told {
+            } else if !composer.editable {
                 ComposerStartButton(enabled: false, label: String(localized: "Send"), identifier: "chat-composer-send") {}
             }
         }
@@ -137,7 +92,6 @@ struct ChatPageComposerView: View {
             if case .success(let urls) = result { composer.add(urls) }
             composer.takeKeyboard()
         }
-        .onChange(of: metering) { _, open in composer.meterOpened(open) }
     }
 
     /// Not while a paired phone is dictating here, or a list of the agent's stands in the box's place.
@@ -199,7 +153,7 @@ struct ChatPageComposerView: View {
         FlowRow(spacing: 6, lineSpacing: 6) {
             ForEach(composer.attachments) { attachment in
                 ComposerAttachmentChip(attachment: attachment, thumbnail: composer.thumbnails[attachment.id],
-                                       open: { composer.open(attachment) }, remove: { composer.remove(attachment) })
+                                       remove: { composer.remove(attachment) })
             }
             if let preparing = composer.preparing {
                 HStack(spacing: 6) {
@@ -422,44 +376,27 @@ private struct ComposerDetailRow: View {
 private struct ComposerAttachmentChip: View {
     let attachment: ChatPageComposer.Attachment
     let thumbnail: NSImage?
-    let open: () -> Void
     let remove: () -> Void
-
-    private var opens: Bool { attachment.kind == "image" || attachment.show != nil }
 
     var body: some View {
         Group {
             if attachment.kind == "image" {
-                Button(action: open) {
-                    ZStack {
-                        Theme.surfaceHover
-                        if let thumbnail {
-                            Image(nsImage: thumbnail).resizable().scaledToFill()
-                        } else {
-                            Image(systemName: "photo").foregroundStyle(.secondary)
-                        }
-                    }
-                    .frame(width: 52, height: 52)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.border))
-                    .overlay(alignment: .bottomLeading) {
-                        if attachment.warning != nil {
-                            Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10)).foregroundStyle(Theme.warn).padding(4)
-                        }
+                ZStack {
+                    Theme.surfaceHover
+                    if let thumbnail {
+                        Image(nsImage: thumbnail).resizable().scaledToFill()
+                    } else {
+                        Image(systemName: "photo").foregroundStyle(.secondary)
                     }
                 }
-                .buttonStyle(.plain)
+                .frame(width: 52, height: 52)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.border))
                 .overlay(alignment: .topTrailing) { removeButton.background(Circle().fill(Theme.chatPanel)).padding(3) }
             } else {
                 HStack(spacing: 6) {
-                    Button(action: open) {
-                        HStack(spacing: 6) {
-                            icon.frame(width: 14)
-                            Text(attachment.label).font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain).disabled(!opens)
+                    FileIcon(name: attachment.label, size: 14) { Image(systemName: "doc").font(.system(size: 11)).foregroundStyle(.secondary) }.frame(width: 14)
+                    Text(attachment.label).font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
                     removeButton
                 }
                 .frame(maxWidth: 240).fixedSize()
@@ -467,26 +404,8 @@ private struct ComposerAttachmentChip: View {
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.surfaceHover))
             }
         }
-        .help([attachment.label, attachment.detail, attachment.warning, attachment.show].compactMap { $0 }.joined(separator: "\n"))
+        .help(attachment.label)
         .accessibilityLabel(attachment.label)
-    }
-
-    @ViewBuilder private var icon: some View {
-        if attachment.kind == "file" {
-            FileIcon(name: attachment.label, size: 14) { Image(systemName: "doc").font(.system(size: 11)).foregroundStyle(.secondary) }
-        } else {
-            Image(systemName: symbol).font(.system(size: 11)).foregroundStyle(.secondary)
-        }
-    }
-
-    private var symbol: String {
-        switch attachment.kind {
-        case "selections": "text.quote"
-        case "annotation": "scope"
-        case "comments": "text.bubble"
-        case "pullRequest": "arrow.triangle.pull"
-        default: "doc.plaintext"
-        }
     }
 
     private var removeButton: some View {
@@ -614,7 +533,7 @@ struct ComposerSuggestions: View {
     }
 }
 
-/// Bind only a session's own page, once it has restored its Synara draft.
+/// The draft a paired phone shares with a session's box, once the box has its own back.
 /// An incoming edit is never interpreted as a button press.
 private struct ChatInputSync: ViewModifier {
     let composer: ChatPageComposer
@@ -627,7 +546,7 @@ private struct ChatInputSync: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        let drafts = composer.sharingDraft ? input.map {
+        let drafts = composer.editable ? input.map {
             Drafts(id: composer.draftID, page: composer.text, shared: $0.text)
         } : nil
         content.onChange(of: drafts, initial: true) { _, drafts in

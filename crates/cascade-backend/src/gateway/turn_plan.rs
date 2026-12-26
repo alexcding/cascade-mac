@@ -164,3 +164,134 @@ mod tests {
         assert_eq!(UpdatePlan.definition().name, "synara_update_plan");
     }
 }
+
+/// The tool through the gateway: a Claude chat's alone, refused without a running turn, shown on one.
+#[cfg(test)]
+mod end_to_end {
+    use std::{sync::Arc, time::Duration};
+
+    use axum::{
+        body::{to_bytes, Body},
+        http::{Request, StatusCode},
+        Router,
+    };
+    use cascade_chat::{provider::process::ScriptedSpawner, AgentGateway, ChatEngineConfig};
+    use tokio::{
+        io::{AsyncBufReadExt, BufReader},
+        time::timeout,
+    };
+    use tower::ServiceExt;
+
+    use super::*;
+
+    const WAIT: Duration = Duration::from_secs(10);
+    const T0: &str = "2026-10-05T10:00:00.000Z";
+
+    async fn post(router: &Router, path: &str, token: Option<&str>, body: Value) -> (StatusCode, Value) {
+        let mut request = Request::post(path).header("content-type", "application/json");
+        if let Some(token) = token {
+            request = request.header("authorization", format!("Bearer {token}"));
+        }
+        let response = router.clone().oneshot(request.body(Body::from(body.to_string())).unwrap()).await.unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    async fn rpc(router: &Router, method: &str, params: Value) -> (StatusCode, Value) {
+        post(router, "/api/chat/rpc", None, json!({ "method": method, "params": params })).await
+    }
+
+    async fn thread(router: &Router, id: &str) -> Value {
+        rpc(router, "orchestration.getThreadDetailSnapshot", json!({ "threadId": id })).await.1["result"]["thread"].clone()
+    }
+
+    #[tokio::test]
+    async fn a_claude_chat_shows_its_plan_on_its_running_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let spawner = ScriptedSpawner::new();
+        let state = AppState::new(crate::Database::open(dir.path()).unwrap(), None);
+        state.gateway.configure(4321, dir.path()).unwrap();
+        state.gateway.register_all();
+        let config = ChatEngineConfig {
+            data_dir: dir.path().join("chat"),
+            spawner: Arc::new(spawner.clone()),
+            adapters: None,
+            publish: crate::chat::publisher(state.events.clone()),
+            git: None,
+            text_generation: None,
+            agent_gateway: Some(state.gateway.clone()),
+        };
+        crate::chat::start_with(&state, config).await.unwrap();
+        let router = crate::build_app(state.clone());
+
+        let create = json!({ "command": {
+            "type": "thread.create", "commandId": "create-p", "threadId": "chat-p",
+            "projectId": cascade_chat::STANDALONE_PROJECT_ID, "title": "New chat",
+            "modelSelection": { "provider": "claudeAgent", "model": "claude-opus-4-6" },
+            "runtimeMode": "approval-required", "branch": null, "worktreePath": null,
+            "workingDirectory": work.path().to_string_lossy(), "createdAt": T0,
+        }});
+        assert_eq!(rpc(&router, "orchestration.dispatchCommand", create).await.0, StatusCode::OK);
+        let token = state.gateway.connection(&cascade_chat::contracts::base::ThreadId::new("chat-p"), cascade_chat::contracts::orchestration::ProviderKind::ClaudeAgent).unwrap().bearer_token;
+
+        let (_, listed) = post(&router, crate::gateway::MCP_PATH, Some(&token), json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).await;
+
+        // e94b5c4cb: the plan tool is a Claude chat's alone, always loaded. A Codex chat's token
+        // and a terminal's are not offered it.
+        let plan_tool = |listed: &Value| {
+            listed["result"]["tools"].as_array().unwrap().iter().find(|tool| tool["name"] == "synara_update_plan").cloned()
+        };
+        assert_eq!(plan_tool(&listed).expect("a Claude chat is offered the plan")["_meta"], json!({ "anthropic/alwaysLoad": true }));
+        let codex = state
+            .gateway
+            .connection(&cascade_chat::contracts::base::ThreadId::new("chat-codex"), cascade_chat::contracts::orchestration::ProviderKind::Codex)
+            .unwrap()
+            .bearer_token;
+        let (_, codex_listed) = post(&router, crate::gateway::MCP_PATH, Some(&codex), json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" })).await;
+        assert!(plan_tool(&codex_listed).is_none(), "Codex keeps its own plan");
+        let plan_call = json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {
+            "name": "synara_update_plan", "arguments": { "items": [{ "content": "Plan it", "status": "in_progress" }] },
+        }});
+        let (_, refused_plan) = post(&router, crate::gateway::MCP_PATH, Some(&token), plan_call.clone()).await;
+        assert_eq!(refused_plan["result"]["isError"], true, "no turn runs: {refused_plan}");
+        let (_, codex_call) = post(&router, crate::gateway::MCP_PATH, Some(&codex), plan_call.clone()).await;
+        assert!(codex_call["error"]["message"].as_str().unwrap().contains("Unknown tool"), "{codex_call}");
+
+        let turn = json!({ "command": {
+            "type": "thread.turn.start", "commandId": "turn-p", "threadId": "chat-p",
+            "message": { "messageId": "message-p", "role": "user", "text": "plan it", "attachments": [] },
+            "assistantDeliveryMode": "streaming", "dispatchMode": "queue",
+            "runtimeMode": "approval-required", "interactionMode": "default", "createdAt": T0,
+        }});
+        assert_eq!(rpc(&router, "orchestration.dispatchCommand", turn).await.0, StatusCode::OK);
+        let child = timeout(WAIT, spawner.next()).await.expect("the engine started the CLI");
+        let mut stdin = BufReader::new(child.stdin).lines();
+        timeout(WAIT, async {
+            while let Some(line) = stdin.next_line().await.unwrap() {
+                if serde_json::from_str::<Value>(&line).is_ok_and(|v| v["type"] == "user") {
+                    return;
+                }
+            }
+        })
+        .await
+        .expect("the turn's message reached the CLI");
+        timeout(WAIT, async {
+            loop {
+                let latest = thread(&router, "chat-p").await["latestTurn"].clone();
+                if latest["state"] == "running" {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the turn runs");
+
+        let (_, plan_shown) = post(&router, crate::gateway::MCP_PATH, Some(&token), plan_call).await;
+        assert_eq!(plan_shown["result"]["content"][0]["text"], "Plan shown (1 step, 1 open).", "{plan_shown}");
+        drop(child.stdout);
+        state.chat.shutdown().await;
+    }
+}

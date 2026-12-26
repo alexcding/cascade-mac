@@ -1,4 +1,4 @@
-//! The chat page's reads of the folder a chat works in: the `@` menu (`projects.searchEntries`),
+//! A chat's reads of the folder a chat works in: the `@` menu (`projects.searchEntries`),
 //! file-reference previews (`projects.readFile`) and which references name a file
 //! (`projects.resolveWorkspaceFileReferences`). Each resolves against the chat's folder, which
 //! the caller works out (`chat::working_folder`: the thread's own working folder when the call

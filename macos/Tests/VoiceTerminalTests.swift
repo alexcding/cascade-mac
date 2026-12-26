@@ -224,46 +224,16 @@ import WebKit
         #expect(try await view.evaluateJavaScript("document.activeElement.value") as? String == "private")
     }
 
-    @Test(.timeLimit(.minutes(1))) func aPlaceInAChatsPictureIsClickedByItsWords() async throws {
-        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
-        view.loadHTMLString("""
-        <body style="margin:0"><button style="position:absolute;left:10px;top:10px" onclick="document.title='first'">Open file</button>
-        <button style="position:absolute;left:10px;top:200px" onclick="document.title='second'">Open file</button>
-        <button style="position:absolute;left:200px;top:10px;width:40px;height:40px" aria-label="Copy" onclick="document.title='icon'"></button>
-        <p style="position:absolute;left:200px;top:100px" onclick="document.title='words'">words</p></body>
-        """, baseURL: nil)
-        for _ in 0..<200 where view.isLoading { try await Task.sleep(for: .milliseconds(20)) }
-        let script = { (x: Double, y: Double, words: String) in
-            try await view.evaluateJavaScript(WebControl.click(x: x, y: y, words: words), in: nil, contentWorld: .defaultClient) as? Bool
-        }
-        // A little off the second: the nearest with those words.
-        #expect(try await script(0.1, 0.6, "open file") == true)
-        #expect(try await view.evaluateJavaScript("document.title") as? String == "second")
-        #expect(try await script(0.1, 0.06, "open file") == true)
-        #expect(try await view.evaluateJavaScript("document.title") as? String == "first")
-        // Other words are there by now: nothing is clicked, with those named or with none.
-        #expect(try await script(0.1, 0.06, "gone by now") == false)
-        #expect(try await script(0.1, 0.06, "") == false)
-        #expect(try await view.evaluateJavaScript("document.title") as? String == "first")
-        // An icon has no words to name.
-        #expect(try await script(0.55, 0.1, "") == true)
-        #expect(try await view.evaluateJavaScript("document.title") as? String == "icon")
-        #expect(try await script(0.52, 0.4, "words") == true)
-        #expect(try await view.evaluateJavaScript("document.title") as? String == "words")
-        #expect(try await script(0.95, 0.95, "") == false)
-    }
-
     // MARK: Pictures
 
     @Test(.timeLimit(.minutes(1))) func aPictureIsOfTheViewAloneAndGoesOnceAnswered() async throws {
-        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
-        let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false; window.contentView = view
-        defer { window.contentView = nil; window.close() }
-        view.loadHTMLString("<body style='background:#ff0000'></body>", baseURL: nil)
-        for _ in 0..<200 where view.isLoading { try await Task.sleep(for: .milliseconds(20)) }
-        let picture = try #require(await VoicePictures.take([("w1", view)]).first)
-        #expect(picture.id == "w1" && picture.width == 400 && picture.height == 300)
+        // As Ghostty's view is: its layer shows a surface.
+        let surface = try #require(IOSurface(properties: [.width: 800, .height: 600, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA]))
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        view.wantsLayer = true
+        view.layer?.contents = surface
+        let picture = try #require(await VoicePictures.take([("c1", view)]).first)
+        #expect(picture.id == "c1" && picture.width == 400 && picture.height == 300)
         #expect(picture.file.pathExtension == "jpg" && picture.file.deletingLastPathComponent().lastPathComponent == "CascadeVoice")
         let image = try #require(CIImage(contentsOf: picture.file))
         #expect(image.extent.size == CGSize(width: 400, height: 300))

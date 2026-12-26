@@ -54,7 +54,7 @@ struct ThemePalette: Sendable {
     let danger, dangerBackground: ThemeColor
     let merged, mergedBackground: ThemeColor
     let syntaxKeyword, syntaxString, syntaxComment, syntaxNumber, syntaxFunction: ThemeColor
-    /// The chat page's picker panel (Synara's, on its default theme), for the app's own pickers
+    /// Synara's picker panel, on its default theme, for the app's own pickers
     /// to read as the same: its fill, text, muted text, hairline, the fill under the pointer and
     /// under the pick, its accent, its star, and its shadow.
     let chatPanel, chatPanelText, chatPanelMuted, chatPanelBorder, chatPanelHover, chatPanelSelected: ThemeColor
@@ -99,7 +99,7 @@ extension ThemePalette {
         syntaxComment: .init(light: 0x6E7781, dark: 0x8B949E),
         syntaxNumber: .init(light: 0x0550AE, dark: 0x79C0FF),
         syntaxFunction: .init(light: 0x8250DF, dark: 0xD2A8FF),
-        // As the built chat page resolves them (`--popover`, `--color-text-foreground`,
+        // As Synara's page resolves them (`--popover`, `--color-text-foreground`,
         // `--muted-foreground`, `--border`, `--color-background-button-secondary-hover`,
         // `--color-background-elevated-secondary`, `--color-text-accent`, Tailwind's amber-400,
         // and the picker's own shadow) in light and dark.
@@ -183,7 +183,7 @@ enum Theme {
     /// What sits on `prominent`: the window's own colour, white in light and dark in dark.
     static var onProminent: Color { Color(nsColor: .windowBackgroundColor) }
 
-    /// The surface a content pane sits on, and the chat page's (`ChatPageContext.surface`). Follows the window appearance.
+    /// The surface a content pane sits on, and a chat's. Follows the window appearance.
     static var paneBackground: Color { Color(nsColor: .windowBackgroundColor) }
 
     /// Fixed tint over the title bar material in the main and Settings sidebars.

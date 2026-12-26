@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-/// The `/` and `@` menu of a message box with no chat page behind it: New Task's, and the new-chat
+/// The `/` and `@` menu of a message box with no chat behind it: New Task's, and the new-chat
 /// forms'. A chat's own comes from its page (`ChatPageComposer.menu`); both are drawn by
 /// `ComposerSuggestions`. `/` offers the agent's commands, where one opens the message; `@` the folder's
 /// files. A pick only writes text.
@@ -179,7 +179,7 @@ import Observation
 }
 
 extension ComposerCompletion.Source {
-    /// What the chat page asks for its own menu, asked of the same backend.
+    /// What Synara's page asks for its own menu, asked of the same backend.
     init(_ service: any ChatServing) {
         commands = { provider, folder in
             let answer = try? await service.rpc("provider.listCommands", params: ["provider": .string(provider), "cwd": .string(folder)])

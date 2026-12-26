@@ -456,7 +456,7 @@ private actor RefreshTransport: BackendTransport {
 }
 
 /// A subagent's thread is not a row of the sidebar or of Projects, but the app can go to it from
-/// its parent's page, where it opens read-only: it follows its parent's agent.
+/// its parent's chat, where it opens read-only: it follows its parent's agent.
 @MainActor @Test func aSubagentThreadOpensReadOnlyAndStaysOutOfTheLists() async throws {
     let suite = "refresh-subagent-\(UUID().uuidString)"
     let preferences = try #require(UserDefaults(suiteName: suite))
@@ -475,17 +475,16 @@ private actor RefreshTransport: BackendTransport {
     let chatIDs = model.root.entries.flatMap { [$0] + $0.children }.compactMap(\.chatID)
     #expect(chatIDs == ["parent"])
     #expect(model.rootState().chats.contains { $0.id == "subagent:parent:toolu_1" })
-    #expect(model.makeChatModel(threadID: "parent")?.page.context.readOnly == false)
+    #expect(model.makeChatModel(threadID: "parent")?.live.context.readOnly == false)
     let child = try #require(model.makeChatModel(threadID: "subagent:parent:toolu_1"))
-    #expect(child.page.context.readOnly && child.page.context.cwd == "/work")
+    #expect(child.live.context.readOnly && child.live.context.cwd == "/work")
     await model.stop()
 }
 
 /// A new chat is titled twice as its first turn runs (the first message, then the generated title),
 /// each a `chat-shell` event for the chat on screen: the title changes and nothing else. The screen,
-/// its page model and its web view are the ones New Task opened, so the page is not loaded again
-/// mid-turn.
-@MainActor @Test func aNewChatsTitlesChangeOnlyItsTitleNotItsPage() async throws {
+/// its chat and the view that shows it are the ones New Task opened.
+@MainActor @Test func aNewChatsTitlesChangeOnlyItsTitleNotItsScreen() async throws {
     let suite = "refresh-chat-titles-\(UUID().uuidString)"
     let preferences = try #require(UserDefaults(suiteName: suite))
     defer { preferences.removePersistentDomain(forName: suite) }
@@ -501,17 +500,14 @@ private actor RefreshTransport: BackendTransport {
                                                 modelSelection: selection, workingDirectory: "/scratch/new"))
     model.coordinator.navigate(to: .chat("new"))
     let screen = try #require(model.coordinator.chatCoordinator)
-    let page = screen.model.page
-    let view = try #require(page.webView)
-    // The real main window draws it, so a screen SwiftUI made again would put the page in a new host.
+    let live = screen.model.live
+    // The real main window draws it, so a screen SwiftUI made again would put the conversation in a new host.
     let window = MainWindowController(model: model)
     window.window?.moveAside(); window.window?.orderBack(nil)
     defer { window.window?.orderOut(nil) }
-    try await refreshEventually { view.window === window.window }
-    let host = try #require(view.superview)
-    var moves = 0
-    let observer = view.observe(\.superview, options: [.new]) { _, _ in MainActor.assumeIsolated { moves += 1 } }
-    defer { observer.invalidate() }
+    func host(in view: NSView?) -> ChatSurfaceHost? { view.flatMap { $0 as? ChatSurfaceHost ?? $0.subviews.lazy.compactMap(host).first } }
+    try await refreshEventually { host(in: window.window?.contentView)?.transcript === live.chat.transcript }
+    let shown = try #require(host(in: window.window?.contentView))
 
     func shellEvent(_ title: String, updated: String) throws -> ServerEvent {
         try JSONDecoder().decode(ServerEvent.self, from: Data(#"""
@@ -527,12 +523,10 @@ private actor RefreshTransport: BackendTransport {
 
     #expect(model.selection == .chat("new"))
     #expect(model.coordinator.chatCoordinator === screen && !screen.retired)
-    #expect(screen.model.page === page && !page.retired)
-    #expect(page.webView === view)
+    #expect(screen.model.live === live && !live.retired)
     try await Task.sleep(for: .milliseconds(300))
-    #expect(view.superview === host && view.window === window.window, "the page was put in another host")
-    #expect(moves == 0, "the page left its host \(moves) times")
-    if case .chatCoordinator(let shown) = model.coordinator.root { #expect(shown === screen) } else { Issue.record("no chat screen") }
+    #expect(host(in: window.window?.contentView) === shown && shown.transcript === live.chat.transcript, "the conversation was put in another host")
+    if case .chatCoordinator(let current) = model.coordinator.root { #expect(current === screen) } else { Issue.record("no chat screen") }
     await model.stop()
 }
 

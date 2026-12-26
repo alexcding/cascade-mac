@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 import UniformTypeIdentifiers
 
-/// What a chat page may name of the disk. The page draws what an agent wrote, so a path it asks
+/// What a chat may name of the disk. It draws what an agent wrote, so a path it asks
 /// to open or reveal is untrusted: it is followed only inside the chat's own folder (its working
 /// folder, or a session's worktree), after `..` and every symbolic link are resolved, and a file
 /// that would run something when opened is shown in Finder rather than opened.

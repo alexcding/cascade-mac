@@ -54,7 +54,7 @@ private func backendState(version: Int, attached: String? = udid, phase: String?
 // MARK: - The model, without a page
 
 @MainActor @Test func thePageIsToldItsOwnerAndWhetherItIsOnScreen() {
-    var sent: [ChatPageOutput] = []
+    var sent: [PageOutput] = []
     let model = DevicePageModel(owner: owner + "/", backend: DeviceBackendFixture(), output: { sent.append($0) })
     #expect(model.owner == owner, "keyed as the backend keys it")
     model.shown = true
@@ -73,7 +73,7 @@ private func backendState(version: Int, attached: String? = udid, phase: String?
 }
 
 @MainActor @Test func thePageIsToldWhereSynarasFrameSocketIs() async {
-    var sent: [ChatPageOutput] = []
+    var sent: [PageOutput] = []
     let backend = DeviceBackendFixture()
     let model = DevicePageModel(owner: owner, backend: backend, output: { sent.append($0) })
     model.receive(message: ["kind": "event", "name": "ready", "payload": [:]])
@@ -87,7 +87,7 @@ private func backendState(version: Int, attached: String? = udid, phase: String?
 }
 
 @MainActor @Test func theStateIsPushedInSynarasSpellingAndNamesTheTabsDevice() {
-    var sent: [ChatPageOutput] = []
+    var sent: [PageOutput] = []
     let model = DevicePageModel(owner: owner, backend: DeviceBackendFixture(), output: { sent.append($0) })
     model.receive(state: backendState(version: 1))
     #expect(sent.isEmpty && model.attachedDeviceUdid == udid, "kept, not pushed, before the page is up: the page asks for it")
@@ -103,7 +103,7 @@ private func backendState(version: Int, attached: String? = udid, phase: String?
 }
 
 @MainActor @Test func requestsGoToTheBackendAndAreAnsweredByTheirId() async {
-    var sent: [ChatPageOutput] = []
+    var sent: [PageOutput] = []
     let backend = DeviceBackendFixture()
     backend.answers["device.attach"] = ["threadId": .string(owner), "version": 3]
     backend.failing = ["device.boot"]
@@ -142,7 +142,7 @@ private final class SlowFirstBackend: DevicePageBackend, @unchecked Sendable {
 }
 
 @MainActor @Test func thePersonsInputReachesTheDeviceInTheOrderItWasMade() async {
-    var sent: [ChatPageOutput] = []
+    var sent: [PageOutput] = []
     let backend = SlowFirstBackend()
     let model = DevicePageModel(owner: owner, backend: backend, output: { sent.append($0) })
     let steps: [(String, JSONValue)] = [
@@ -159,7 +159,7 @@ private final class SlowFirstBackend: DevicePageBackend, @unchecked Sendable {
 }
 
 @MainActor @Test func aFailedAskForTheFrameSocketIsTriedAgain() async {
-    var sent: [ChatPageOutput] = []
+    var sent: [PageOutput] = []
     let backend = DeviceBackendFixture()
     backend.socketFailures = 1
     let model = DevicePageModel(owner: owner, backend: backend, output: { sent.append($0) })
@@ -171,7 +171,7 @@ private final class SlowFirstBackend: DevicePageBackend, @unchecked Sendable {
 }
 
 @MainActor @Test func anAgentsAskForThePaneWaitsForThePage() {
-    var sent: [ChatPageOutput] = []
+    var sent: [PageOutput] = []
     let model = DevicePageModel(owner: owner, backend: DeviceBackendFixture(), output: { sent.append($0) })
     model.agentOpened(udid: udid, reason: nil)
     #expect(sent.isEmpty, "no page yet")
@@ -188,7 +188,7 @@ private final class SlowFirstBackend: DevicePageBackend, @unchecked Sendable {
 }
 
 @MainActor @Test func aRunAttachesItsSimulatorThenBootsIt() async {
-    var sent: [ChatPageOutput] = []
+    var sent: [PageOutput] = []
     let backend = DeviceBackendFixture()
     backend.answers["device.attach"] = DeviceSpelling.synara(backendState(version: 1))
     let model = DevicePageModel(owner: owner, backend: backend, output: { sent.append($0) })
@@ -235,7 +235,7 @@ private final class SlowFirstBackend: DevicePageBackend, @unchecked Sendable {
 }
 
 @MainActor @Test func aRetiredPageModelDoesNothingMore() async {
-    var sent: [ChatPageOutput] = []
+    var sent: [PageOutput] = []
     let backend = DeviceBackendFixture()
     let model = DevicePageModel(owner: owner, backend: backend, output: { sent.append($0) })
     model.receive(message: ["kind": "event", "name": "ready", "payload": [:]])
@@ -323,7 +323,7 @@ private final class FrameSocketServer: @unchecked Sendable {
 /// app, draws Synara's panel for it, and opens Synara's frame socket for the attached device on the
 /// loopback origin, with the token, that the app hands it: a `cascade-chat://` page may.
 @MainActor @Test func theBuiltPageDrawsSynarasPanelAndOpensItsFrameSocket() async throws {
-    ChatPageAssets.useBuiltPage()
+    PageAssets.useBuiltPage()
     let server = FrameSocketServer(envelopes: [
         FrameSocketServer.envelope(sequence: 1, keyframe: false, config: true, payload: [0, 0, 0, 1, 0x67, 0x42]),
         FrameSocketServer.envelope(sequence: 2, keyframe: true, config: false, payload: [0, 0, 0, 1, 0x65, 0x88]),

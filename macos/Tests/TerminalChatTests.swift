@@ -3,9 +3,9 @@ import SwiftUI
 import XCTest
 @testable import Cascade
 
-/// A terminal session's chat with no page: its message box's own logic, and the whole of it in a window.
+/// A terminal session's chat: its message box's own logic, and the whole of it in a window.
 /// The window tests are skipped where the app beside the tests has no chat view. `CASCADE_CHAT_SHOTS=<folder>` keeps pictures of
-/// it, and `CASCADE_CHAT_SNAPSHOT=<file>` shows that thread snapshot in place of the page's fixture.
+/// it, and `CASCADE_CHAT_SNAPSHOT=<file>` shows that thread snapshot in place of the fixture.
 @MainActor final class TerminalChatTests: XCTestCase {
     private final class Sent {
         var messages: [(text: String, files: [String])] = [], stops = 0, failures: [String] = [], kept = ""
@@ -162,13 +162,11 @@ import XCTest
         var snapshot: JSONValue = .null, revision = 1, failure: (any Error)?
     }
 
-    /// A session's chat with the new chat view on, shown in a window aside.
+    /// A session's chat, shown in a window aside.
     private func show(_ terminal: Terminal, folder: String = "/tmp") async throws -> (chat: TranscriptChatModel, native: TerminalChat, window: NSWindow) {
         let library = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("Cascade.app/Contents/Frameworks/libCascadeChatView.dylib")
         guard FileManager.default.fileExists(atPath: library.path) else { throw XCTSkip("The chat view was not built.") }
         ChatTranscript.library = library.path
-        UserDefaults.standard.set(true, forKey: ChatTranscript.settingKey)
-        addTeardownBlock { UserDefaults.standard.removeObject(forKey: ChatTranscript.settingKey) }
         _ = NSApplication.shared
         let chat = TranscriptChatModel(
             agentName: "Claude",
@@ -180,8 +178,7 @@ import XCTest
                           read: { _ in ["revision": .string("t\(terminal.revision)"), "snapshot": terminal.snapshot] }),
             openLink: { terminal.links.append($0); return true },
             openFile: { path, line in terminal.opened.append("\(path) \(line ?? 0)") },
-            interval: .milliseconds(50),
-            makePage: { _, _ in fatalError("no page is made") })
+            interval: .milliseconds(50))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         let content = NSHostingView(rootView: TranscriptChatOverlay(chat: chat, workspace: nil, agent: .claude, busy: false, idle: true, asking: false, startedAt: nil, active: true))
@@ -199,11 +196,10 @@ import XCTest
         return try XCTUnwrap(read["done"]?["thread"] ?? read["snapshot"]?["thread"])
     }
 
-    func testASessionsChatIsDrawnWithNoPageAndSends() async throws {
+    func testASessionsChatIsDrawnAndSends() async throws {
         let terminal = Terminal()
         terminal.snapshot = ["snapshotSequence": 1, "thread": try fixture()]
         let (chat, native, window) = try await show(terminal)
-        XCTAssertNil(chat.page)
         let view = try XCTUnwrap(native.transcript.view)
         try await until("it fills the pane") { view.frame.size == CGSize(width: 900, height: 700) && !view.isHidden }
         func web(_ view: NSView) -> Bool { String(describing: type(of: view)).contains("WKWebView") || view.subviews.contains(where: web) }

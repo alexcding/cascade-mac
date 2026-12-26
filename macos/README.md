@@ -167,11 +167,9 @@ session. The session keeps its worktree, and the backend prepares a recap from
 the agents’ transcripts (`handoff.rs`). A returning agent resumes its own
 conversation with the turns it missed.
 
-A chat is drawn by its bundled page (`web/chat`). **Settings → General → New chat view**, off by default, has the
-conversation drawn by the view shared with the iPhone app instead, under the same page, which keeps the message box and
-the rest (`crates/cascade-chat-view`; its `SOURCES.md` lists what it does not do yet). It is a library of its own in
-`Contents/Frameworks`, built by `scripts/build-chat-view.sh` with a newer Rust that rustup installs beside yours, and
-loaded only with the setting on. A build without it is whole; the setting is then not offered.
+A chat is drawn by the view shared with the iPhone app (`crates/cascade-chat-view`), with the app's own message box over its
+foot; no web page is behind it. The view is a library of its own in `Contents/Frameworks`, built by
+`scripts/build-chat-view.sh` with a newer Rust that rustup installs beside yours. A build without it shows no conversations.
 
 Each workspace retains its terminal and context panes as you switch tasks. Browser
 pages use WebKit with shared website storage, tabs, bookmarks, history, find, and
@@ -179,7 +177,7 @@ navigation controls. Files open in native editor tabs. The session toolbar can
 open its worktree in the configured IDE or Git client. Xcode projects also support
 scheme/destination selection and build, launch, and Stop controls.
 
-The pane's **Simulator** tab is Synara's own device panel, in a page built beside the chat
+The pane's **Simulator** tab is Synara's own device panel, in a bundled
 page, over the backend's device layer (`/api/device/rpc`): its device picker, the attach phase
 while a device comes up, a badge while an agent drives it, and a setup checklist when Xcode, its
 licence or an iOS runtime is missing. The video is H.264 over Synara's own frame socket on the

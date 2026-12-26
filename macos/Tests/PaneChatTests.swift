@@ -46,15 +46,13 @@ private struct QuietPageBackend: ChatPageBackend {
     func snapshot(threadID: String) async throws -> JSONValue { .null }
 }
 
-/// The app as a session's pane sees it: a session, the chats the list has, and pages made with no
-/// web view.
+/// The app as a session's pane sees it: a session, the chats the list has, and chats made over a quiet backend.
 @MainActor @Observable private final class PaneChatFixture: WorkspaceServing {
     var state = SessionWorkspaceState()
     var shells: [String: ChatThreadShell] = [:]
     var started: [ChatThreadShell] = []
     var forwarded: [ChatViewModel.Action] = []
     @ObservationIgnored let chat = RecordingChat()
-    @ObservationIgnored var pages: [ChatPageModel] = []
 
     func workspaceState(in context: WorkspaceContext) -> SessionWorkspaceState { state }
     var paneChatsConnected: Bool { true }
@@ -62,10 +60,8 @@ private struct QuietPageBackend: ChatPageBackend {
     func paneChatShell(_ id: String) -> ChatThreadShell? { shells[id] }
     func makePaneChat(threadID: String, in context: WorkspaceContext) -> ChatViewModel? {
         guard let shell = shells[threadID] else { return nil }
-        let page = ChatPageModel(context: ChatPageContext(threadId: threadID, projectId: shell.projectId, cwd: shell.cwd, projectName: "P"),
-                                 backend: QuietPageBackend(), output: { _ in })
-        pages.append(page)
-        return ChatViewModel(threadID: threadID, shell: shell, projectName: "P", page: page)
+        return ChatViewModel(threadID: threadID, shell: shell, projectName: "P",
+                      live: LiveChat(context: ChatPageContext(threadId: threadID, projectId: shell.projectId, cwd: shell.cwd, projectName: "P"), backend: QuietPageBackend()))
     }
     func makePaneNewChat(in context: WorkspaceContext) -> NewChatViewModel? {
         guard let session = state.session else { return nil }
@@ -275,7 +271,7 @@ private struct QuietPageBackend: ChatPageBackend {
         #expect(Set(store.visible(excludingWorktrees: []).map(\.id)).contains("a"), "its session gone, it is listed again")
     }
 
-    @Test func anotherChatThePageOpensGetsATabOfItsOwn() throws {
+    @Test func anotherChatOpenedFromOneGetsATabOfItsOwn() throws {
         let context = WorkspaceContext(id: "task:s1", sourceURL: "session:s1", title: "")
         let service = PaneChatFixture(), model = SessionWorkspaceViewModel(context: context, service: service)
         service.state.session = session()
@@ -340,7 +336,7 @@ private struct QuietPageBackend: ChatPageBackend {
         #expect(form.retired && context.chatThread(for: tab) == service.started.first?.id)
     }
 
-    @Test func aChatTabsPageGoesWithItsTabAndItsSession() async throws {
+    @Test func aTabsChatGoesWithItsTabAndItsSession() async throws {
         let viewer = ViewerStore()
         let context = viewer.restore(id: "task:s1", url: "", title: "")
         let service = PaneChatFixture()
@@ -351,16 +347,16 @@ private struct QuietPageBackend: ChatPageBackend {
         let first = context.openChat(thread: "t1"), second = context.openChat(thread: "t2")
         model.preparePaneChat(first); model.preparePaneChat(second)
         let closing = try #require(model.paneChat(for: first))
-        let closingPage = try #require(closing.chat?.page)
+        let closingChat = try #require(closing.chat?.live)
         context.close(.tool(first))
-        #expect(closing.retired && closingPage.retired && model.paneChat(for: first) == nil, "closed with its tab")
+        #expect(closing.retired && closingChat.retired && model.paneChat(for: first) == nil, "closed with its tab")
         closing.show(chat: try #require(service.makePaneChat(threadID: "t1", in: context)))
         #expect(closing.chat == nil, "retired is terminal")
 
         let staying = try #require(model.paneChat(for: second))
-        let stayingPage = try #require(staying.chat?.page)
+        let stayingChat = try #require(staying.chat?.live)
         await viewer.remove(id: "task:s1")
-        #expect(staying.retired && stayingPage.retired, "closed with its session")
+        #expect(staying.retired && stayingChat.retired, "closed with its session")
         model.preparePaneChat(second)
         #expect(model.paneChat(for: second) == nil, "and never made again")
     }

@@ -76,10 +76,10 @@ enum DeviceSpelling {
 /// `cascade-chat://page/`. Its video is not served here: the page opens Synara's frame socket on
 /// the backend's loopback port, as Synara's page opens it on its server.
 @MainActor final class DevicePageAssets: NSObject, WKURLSchemeHandler {
-    nonisolated static let pageURL = URL(string: "\(ChatPageAssets.scheme)://page/DevicePage.html")!
+    nonisolated static let pageURL = URL(string: "\(PageAssets.scheme)://page/DevicePage.html")!
 
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
-        guard let url = task.request.url, let (data, type) = ChatPageAssets.data(for: url) else {
+        guard let url = task.request.url, let (data, type) = PageAssets.data(for: url) else {
             task.didFailWithError(URLError(.fileDoesNotExist)); return
         }
         let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
@@ -146,7 +146,7 @@ enum DevicePageEvent: Equatable {
     @ObservationIgnored private let makesPage: Bool
     @ObservationIgnored let assets: DevicePageAssets
     @ObservationIgnored private let backend: any DevicePageBackend
-    @ObservationIgnored private var output: (ChatPageOutput) -> Void = { _ in }
+    @ObservationIgnored private var output: (PageOutput) -> Void = { _ in }
     @ObservationIgnored private var ready = false
     @ObservationIgnored private var appearance: (name: String, surface: String?) = ("light", nil)
     @ObservationIgnored private var requests: [String: Task<Void, Never>] = [:]
@@ -157,7 +157,7 @@ enum DevicePageEvent: Equatable {
     /// `output` takes what would go to a web view, and no web view is made: for tests.
     /// `owner` is taken as the backend keys it, so the page's thread and the states pushed to it
     /// name the same owner.
-    init(owner: String, backend: any DevicePageBackend, output: ((ChatPageOutput) -> Void)? = nil) {
+    init(owner: String, backend: any DevicePageBackend, output: ((PageOutput) -> Void)? = nil) {
         self.owner = deviceOwner(owner)
         self.backend = backend
         assets = DevicePageAssets()
@@ -176,7 +176,7 @@ enum DevicePageEvent: Equatable {
         appearanceObservation = host.webView.observe(\.effectiveAppearance, options: [.initial, .new]) { [weak self] view, _ in
             MainActor.assumeIsolated {
                 let dark = view.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-                self?.setAppearance(dark ? "dark" : "light", surface: ChatPageContext.surface(in: view.effectiveAppearance))
+                self?.setAppearance(dark ? "dark" : "light", surface: PageAssets.surface(in: view.effectiveAppearance))
             }
         }
         host.load()
@@ -428,7 +428,7 @@ enum DevicePageEvent: Equatable {
     init(assets: DevicePageAssets) {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
-        config.setURLSchemeHandler(assets, forURLScheme: ChatPageAssets.scheme)
+        config.setURLSchemeHandler(assets, forURLScheme: PageAssets.scheme)
         webView = WKWebView(frame: .zero, configuration: config)
         super.init()
         // Through a weak proxy: the controller holds its handlers strongly.
@@ -450,7 +450,7 @@ enum DevicePageEvent: Equatable {
         model?.receive(message: message)
     }
 
-    func send(_ value: ChatPageOutput) {
+    func send(_ value: PageOutput) {
         guard !closed else { return }
         webView.evaluateJavaScript(value.script) { [weak model] _, error in
             guard let error else { return }

@@ -1,8 +1,7 @@
 import AppKit
 
-/// The other half of a terminal session's message box where its chat has no page (`TerminalChat`): what the box shows, and what
-/// is done in it. It hears the notes the chat's page would (`ChatPageComposer.tell`). A message goes to the session's chat, which
-/// types it into the terminal; `/` offers the CLI's own commands and `@` the worktree's files.
+/// The other half of a chat's message box (`TerminalChat`): what the box shows, and what is done in it. A message goes to the
+/// chat, which for a terminal session types it into the terminal; `/` offers the CLI's own commands and `@` the worktree's files.
 @MainActor final class TerminalComposer {
     /// What the session's chat does for it.
     struct Session {
@@ -16,6 +15,8 @@ import AppKit
         /// What was being written when the box was last here, and where it is kept for the next time.
         var draft = ""
         var keep: (String) -> Void = { _ in }
+        /// What else is done in the box: the model, the permission, resuming.
+        var other: ([String: JSONValue]) -> Void = { _ in }
     }
 
     let box: ChatPageComposer
@@ -26,6 +27,8 @@ import AppKit
     /// Images still being written to files.
     private var saving = 0
     private var running = false
+    /// An empty box offers to take up the turn that was stopped.
+    private var resumes = false
     /// The caret, none while text is selected.
     private var caret: Int?
     /// Which of the messages sent before is in the box, as Up and Down go through them, and what it said.
@@ -59,6 +62,7 @@ import AppKit
         session.keep(box.text)
         box.show(action: running && !hasContent
             ? .init(kind: .stop, enabled: true, busy: false, label: String(localized: "Stop"))
+            : resumes && !hasContent ? .init(kind: .resume, enabled: true, busy: false, label: String(localized: "Resume"))
             : .init(kind: .send, enabled: hasContent && saving == 0, busy: false, label: String(localized: "Send")))
         box.show(attachments: files.map { .init(kind: thumbnails[$0.id.uuidString] == nil ? "file" : "image", id: $0.id.uuidString, label: $0.name) },
                  thumbnails: thumbnails, preparing: saving > 0 ? String(localized: "Preparing image…") : nil)
@@ -68,6 +72,13 @@ import AppKit
     func setRunning(_ running: Bool) {
         guard running != self.running else { return }
         self.running = running
+        refresh()
+    }
+
+    func set(running: Bool, resumes: Bool) {
+        guard running != self.running || resumes != self.resumes else { return }
+        self.running = running
+        self.resumes = resumes
         refresh()
     }
 
@@ -92,7 +103,7 @@ import AppKit
             files.removeAll { $0.id.uuidString == id }
             thumbnails[id] = nil
             refresh()
-        default: break
+        default: session.other(note)
         }
     }
 

@@ -147,7 +147,7 @@ struct PullRequestAgentRequest: Equatable, Sendable {
     @ObservationIgnored private let makesPage: Bool
     @ObservationIgnored private var backend: (any PullRequestsBackend)?
     @ObservationIgnored private var projects: [Project] = []
-    @ObservationIgnored private var output: (ChatPageOutput) -> Void = { _ in }
+    @ObservationIgnored private var output: (PageOutput) -> Void = { _ in }
     /// A tab or an Overview total asked for before the page was up.
     @ObservationIgnored private var pendingShow: JSONValue?
     @ObservationIgnored private var appearance: (name: String, surface: String?) = ("light", nil)
@@ -159,7 +159,7 @@ struct PullRequestAgentRequest: Equatable, Sendable {
     /// `output` takes what would go to a web view, and no web view is made: for tests.
     init(pages: BrowserPageFactory = BrowserPageFactory(), preferences: UserDefaults? = nil,
          session: @escaping (_ host: String) async -> Date? = PullRequestsViewModel.webSession,
-         output: ((ChatPageOutput) -> Void)? = nil) {
+         output: ((PageOutput) -> Void)? = nil) {
         self.pages = pages
         self.preferences = preferences
         filter = preferences?.string(forKey: Self.filterKey).flatMap(PullRequestsFilter.init(rawValue:)) ?? .everything
@@ -556,7 +556,7 @@ struct PullRequestAgentRequest: Equatable, Sendable {
         appearanceObservation = host.webView.observe(\.effectiveAppearance, options: [.initial, .new]) { [weak self] view, _ in
             MainActor.assumeIsolated {
                 let dark = view.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-                self?.setAppearance(dark ? "dark" : "light", surface: ChatPageContext.surface(in: view.effectiveAppearance))
+                self?.setAppearance(dark ? "dark" : "light", surface: PageAssets.surface(in: view.effectiveAppearance))
             }
         }
         host.load()
@@ -670,7 +670,7 @@ struct PullRequestAgentRequest: Equatable, Sendable {
 
 /// The page's web view and its delegates.
 @MainActor private final class PullRequestsPageHost: NSObject, WKNavigationDelegate, WKUIDelegate {
-    static let pageURL = URL(string: "\(ChatPageAssets.scheme)://page/PullRequestsPage.html")!
+    static let pageURL = URL(string: "\(PageAssets.scheme)://page/PullRequestsPage.html")!
     /// The page's own persistent store: Synara keeps the list's filters, sort and folded sections in
     /// it. Apart from the chat pages', which write the same settings whole.
     static let dataStore = WKWebsiteDataStore(forIdentifier: UUID(uuidString: "B0D7C1E4-93A5-4E0F-8C52-6F1A2D7E9B31")!)
@@ -682,7 +682,7 @@ struct PullRequestAgentRequest: Equatable, Sendable {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = Self.dataStore
         // The same built files, on the same scheme, as the Simulator page's.
-        config.setURLSchemeHandler(DevicePageAssets(), forURLScheme: ChatPageAssets.scheme)
+        config.setURLSchemeHandler(DevicePageAssets(), forURLScheme: PageAssets.scheme)
         webView = WKWebView(frame: .zero, configuration: config)
         super.init()
         // Through a weak proxy: the controller holds its handlers strongly.
@@ -704,7 +704,7 @@ struct PullRequestAgentRequest: Equatable, Sendable {
         model?.receive(message: message)
     }
 
-    func send(_ value: ChatPageOutput) {
+    func send(_ value: PageOutput) {
         guard !closed else { return }
         webView.evaluateJavaScript(value.script) { [weak model] _, error in
             guard let error else { return }

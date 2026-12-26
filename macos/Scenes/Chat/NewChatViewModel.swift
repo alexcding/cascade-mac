@@ -53,7 +53,7 @@ import UniformTypeIdentifiers
     @ObservationIgnored private(set) var modelsLoad: Task<Void, Never>?
     private(set) var models: [ChatModelOption] = []
     var model: String? { didSet { if oldValue != model { Task { await refreshTraits() } } } }
-    /// The chosen model's traits, as the chat page's picker footer draws them (`ChatModelCatalog`).
+    /// The chosen model's traits, as Synara's picker footer draws them (`ChatModelCatalog`).
     private(set) var traits: ChatModelTraits?
     /// The models the CLI reported, with their descriptors, for the catalogue to read traits from.
     @ObservationIgnored private var reported: [ChatModelOption] = []
@@ -61,7 +61,7 @@ import UniformTypeIdentifiers
     /// effort is called.
     private(set) var ladders: [String: ChatModelLadder] = [:]
     /// Each provider's model options as set here (effort, speed, the context window), sent with
-    /// the chat; a provider's stay while another's are set, as the page's sticky selection does.
+    /// the chat; a provider's stay while another's are set, as Synara's sticky selection does.
     @ObservationIgnored private var optionsByProvider: [String: JSONValue] = [:]
     private(set) var loading = false
     private(set) var loadingModels = false
@@ -227,7 +227,7 @@ import UniformTypeIdentifiers
         await checkKnowledge()
     }
 
-    /// The chosen agent's models, as the chat page lists them: Synara's catalogue merged with what
+    /// The chosen agent's models, as Synara's page lists them: Synara's catalogue merged with what
     /// the CLI reports (`provider.listModels`, through `ChatModelCatalog`), Synara's default
     /// chosen until another is. With the catalogue out of reach, the CLI's list as it is; with no
     /// CLI list, the ones the agent's status names.
@@ -273,7 +273,7 @@ import UniformTypeIdentifiers
         traits = value
     }
 
-    /// The effort the chat runs at; a level the page sets through the prompt (Ultrathink) is not one.
+    /// The effort the chat runs at; a level Synara sets through the prompt (Ultrathink) is not one.
     func setEffort(_ value: String) async {
         guard !retired, let provider, let model else { return }
         guard let next = await ChatModelCatalog.shared.setEffort(provider: provider, model: model, runtime: reported,
@@ -428,7 +428,7 @@ import UniformTypeIdentifiers
         if let shell = previous.startedShell {
             startedShell = shell
             saved = previous.saved
-            // The chat works where it was made, which the page could not have moved since.
+            // The chat works where it was made, which nothing has moved since.
             if worktreePath == nil, previous.worktreePath == nil {
                 projectID = previous.projectID; projectName = previous.projectName; folder = previous.folder
             }
@@ -527,7 +527,7 @@ enum ChatFirstMessage {
                 guard FileManager.default.fileExists(atPath: path, isDirectory: &isFolder) else {
                     throw Failure(message: String(localized: "‘\(file.name)’ can no longer be found."))
                 }
-                // The type of the file a link leads to, as the chat page takes it (`ChatPagePick`).
+                // The type of the file a link leads to, as Synara's page takes it (`ChatPagePick`).
                 let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath()
                 let type = (try? resolved.resourceValues(forKeys: [.contentTypeKey]))?.contentType
                     ?? UTType(filenameExtension: resolved.pathExtension)
@@ -633,7 +633,7 @@ enum ChatFirstMessage {
     }
 
     /// `@path`, or `@"path"` when it holds a space or anything a mention would stop at: Synara's
-    /// `formatComposerMentionToken`, so the page reads it as the mention it would have written.
+    /// `formatComposerMentionToken`, so the engine reads it as the mention it would have written.
     static func mention(_ path: String) -> String {
         let quoted = path.unicodeScalars.contains { scalar in
             CharacterSet.whitespacesAndNewlines.contains(scalar) || "()@\"'`$\\".unicodeScalars.contains(scalar)

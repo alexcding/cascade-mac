@@ -4,7 +4,7 @@ import SwiftUI
 /// The session's conversation as a chat, drawn opaquely over its terminal (prototype). The
 /// terminal keeps running underneath at its own size, so switching back shows it unchanged.
 ///
-/// The conversation is the chat page's and the message box the app's, as in any chat (`ChatPageView`),
+/// The conversation is the shared view's and the message box the app's, as in any chat (`ChatSurface`),
 /// what is written there typed into the terminal (`TranscriptChatModel`). The agent, its model and how
 /// full it is are the session's own.
 ///
@@ -31,13 +31,13 @@ struct TranscriptChatOverlay: View {
     @State private var appearing = true
 
     private struct AgentState: Equatable { let busy: Bool, idle: Bool, asking: Bool, startedAt: Date? }
-    private struct Keyboard: Equatable { let active: Bool, request: Int, page: Bool }
+    private struct Keyboard: Equatable { let active: Bool, request: Int, shown: Bool }
 
     var body: some View {
         Group {
             if let native = chat.native {
                 TerminalChatView(chat: native, session: chat, terminal: controls, menu: panel)
-            } else if let page = chat.page { ChatPageView(page: page, terminal: controls, menu: panel) } else { Color.clear }
+            } else { Color.clear }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.paneBackground)
@@ -46,27 +46,20 @@ struct TranscriptChatOverlay: View {
         .onChange(of: AgentState(busy: busy, idle: idle, asking: asking, startedAt: startedAt), initial: true) { _, state in
             chat.setAgentState(busy: state.busy, idle: state.idle, asking: state.asking, startedAt: state.startedAt)
         }
-        .onChange(of: Keyboard(active: active, request: chat.focusRequest, page: chat.page != nil || chat.native != nil), initial: true) { takeKeyboard() }
+        .onChange(of: Keyboard(active: active, request: chat.focusRequest, shown: chat.native != nil), initial: true) { takeKeyboard() }
         .accessibilityIdentifier("transcript-chat")
     }
 
     /// Takes the keyboard from the terminal when it appears, and again when a session switched to by
     /// its shortcut asks for it: the terminal stays in the window underneath and would otherwise keep it.
     private func takeKeyboard() {
-        guard active, chat.native != nil || chat.page?.webView != nil, appearing || chat.focusRequest != chat.focusTaken else { return }
+        guard active, let native = chat.native, appearing || chat.focusRequest != chat.focusTaken else { return }
         appearing = false
         // After this update: the pass that shows the chat unhides it, and a hidden view cannot take
         // the keyboard.
         DispatchQueue.main.async {
-            if let native = chat.native {
-                if chat.menus?.menu != nil || chat.permission != nil || native.box.takeKeyboard() { chat.focusWasTaken() }
-                return
-            }
-            guard let webView = chat.page?.webView, let window = webView.window, !webView.isHiddenOrHasHiddenAncestor else { return }
-            // A list over the message box has the keyboard.
-            if chat.menus?.menu != nil { return chat.focusWasTaken() }
-            if chat.page?.composer.takeKeyboard() != true { window.makeFirstResponder(webView) }
-            chat.focusWasTaken()
+            // A list or a question in the message box's place has the keyboard.
+            if chat.menus?.menu != nil || chat.permission != nil || native.box.takeKeyboard() { chat.focusWasTaken() }
         }
     }
 

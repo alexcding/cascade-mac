@@ -61,12 +61,6 @@
         "resources",
         {
           "kind": "script",
-          "name": "Bundle shared chat page",
-          "run-on-every-build": true,
-          "shell": "/bin/sh",
-          "script": "bash \"$SRCROOT/scripts/bundle-chat.sh\"",
-        }, {
-          "kind": "script",
           "name": "Build shared chat view",
           "run-on-every-build": true,
           "shell": "/bin/sh",

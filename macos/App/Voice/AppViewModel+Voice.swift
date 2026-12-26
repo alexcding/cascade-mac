@@ -75,7 +75,7 @@ extension AppViewModel: VoiceHosting {
     func run(_ command: VoiceCommand, on control: AppControl, unattended: Bool = false) async throws {
         guard unattended else { return try await act(command, on: control) }
         try refuseForAPerson(command, on: control)
-        // While it runs, and a moment after, a chat page's answer to a permission prompt is refused.
+        // While it runs, and a moment after, a chat's answer to a permission prompt is refused.
         try await VoiceGuard.unattended { try await act(command, on: control) }
     }
 
@@ -168,7 +168,7 @@ extension AppViewModel: VoiceHosting {
         if control.mayAnswer(command) {
             throw BackendError.operation(String(localized: "An agent waits for a permission answer: only you can give it."))
         }
-        // The same words in a picture of a chat are its approval's button.
+        // The same words in a picture are a prompt's choice.
         if case .click(_, let words) = command, AppControl.needsPerson(words) {
             throw BackendError.operation(String(localized: "Say “yes” to press “\(words)”."))
         }
@@ -276,7 +276,7 @@ extension AppViewModel: VoiceHosting {
         }
         let kind = String(describing: type(of: responder))
         if kind.localizedCaseInsensitiveContains("terminal") || kind.localizedCaseInsensitiveContains("ghostty") { return "the terminal" }
-        if responder is WKWebView { return "a web page (a chat's conversation, the diff or a site): type into \"\" goes there" }
+        if responder is WKWebView { return "a web page (the diff or a site): type into \"\" goes there" }
         if responder is ComposerTextView { return "a message box" }
         if responder is NSTextView { return "a text area" }
         return "a \(kind)"

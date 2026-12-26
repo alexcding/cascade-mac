@@ -1,10 +1,22 @@
 import SwiftUI
 
+/// Whose agent asks, and takes the answer.
+@MainActor protocol ChatAsking: AnyObject {
+    var agentName: String { get }
+    var permission: AgentPermissionPrompt? { get }
+    /// `accept`, `acceptForSession` or `decline`.
+    func decide(_ prompt: AgentPermissionPrompt, _ decision: String) async throws
+    func reply(to prompt: AgentPermissionPrompt, answers: [String: [String]]) async throws
+    /// What did not go through, over the box until it is dismissed.
+    var error: String? { get }
+    func dismissError()
+}
+
 /// What the agent asks before it goes on, on the message box's own glass and in its place: a tool to allow or not, or its
 /// questions, one at a time. What is too long to show whole, and a plan, are approved in the terminal, which shows it all.
 struct AgentPromptPanel: View {
     let prompt: AgentPermissionPrompt
-    let session: TranscriptChatModel
+    let session: any ChatAsking
     @State private var at = 0
     @State private var picked: [String: Set<String>] = [:]
     @State private var written: [String: String] = [:]
@@ -21,7 +33,7 @@ struct AgentPromptPanel: View {
             if let error { Text(error).font(.system(size: 12)).foregroundStyle(Theme.warn).padding(.horizontal, 10) }
         }
         .padding(.top, 14).padding([.horizontal, .bottom], ComposerMetrics.inset)
-        .background { Color.clear.glassEffect(.regular, in: ComposerMetrics.shape) }
+        .background { ComposerGlass() }
         .disabled(answering)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("agent-prompt")

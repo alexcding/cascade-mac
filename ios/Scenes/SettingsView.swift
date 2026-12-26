@@ -5,7 +5,7 @@ struct SettingsView: View {
     let coordinator: AppCoordinator
     let push: PushNotifications
     @AppStorage("notifications") private var notifications = false
-    @AppStorage("chat.fontSize") private var fontSize = 20
+    @AppStorage("chat.fontSize") private var fontSize = 17
     @AppStorage("browser.lowData") private var lowData = false
     @AppStorage("sidebar.previews") private var previews = false
 

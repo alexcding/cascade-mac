@@ -67,8 +67,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let mainWindow = MainWindowController(model: model)
         self.mainWindow = mainWindow
         mainWindow.window?.makeKeyAndOrderFront(nil)
-        // The chat screen's page boots now, so the first chat opens as fast as the next.
-        model.loadChatPage()
         model.startVoiceControl()
         NotificationCenter.default.addObserver(self, selector: #selector(sheetDidEnd),
             name: NSWindow.didEndSheetNotification, object: nil)

@@ -17,11 +17,10 @@ The app and backend have two main languages:
 - **Rust** (`crates/`) — the API, poller, CLI integrations and SQLite stores, linked
   **into the app** as a static library and called over a C ABI.
 
-There is no Node or Tauri app host. The only bundled application JavaScript is four
-pages, the working-changes diff, the agent
-chat, the Simulator tab's device panel and Pull Requests (`macos/Resources/ChatPage/`, built from
-`macos/web/chat/`), plus one script built
-beside the chat page that the app runs in JavaScriptCore for the chat's model list
+There is no Node or Tauri app host. The only bundled application JavaScript is three
+pages, the working-changes diff, the Simulator tab's device panel and Pull Requests
+(`macos/Resources/ChatPage/`, built from `macos/web/chat/`), plus one script built
+beside them that the app runs in JavaScriptCore for the chat's model list
 (`ChatModelCatalog`); WebKit also hosts remote context pages. GitHub uses `gh`, Git uses `git`, and most Jira operations use
 `acli`. Optional Jira REST features, including board columns and Fix Versions, use
 `jira_api_token` from settings. Build tooling and terminal bridges also use shell,
@@ -129,12 +128,10 @@ xcodebuild test -project macos/Cascade.xcodeproj -scheme Cascade \
 headless Ghostty VT engine used for terminal snapshots. Shells can outlive an
 unexpected app exit; explicit Quit and update restart stop them.
 
-**Chat view** (`crates/cascade-chat-view`): a chat's conversation drawn with GPUI, one view for the Mac and the iPhone,
-with Synara's look and Alma's motion. The iPhone app draws its chats with it (`ios/Scenes/Chat`), and shows the web page where it cannot;
-the Mac app draws them with it only with Settings → General → New chat view on (off by default). It reads a thread itself and lays its work out as Alma does (`src/output.rs`), which the iPhone shows and,
-with that setting on, a terminal session's Chat on the Mac, which then has no page at all: `TerminalChat` holds the view and `TerminalComposer` is the message box's other half, where the page was (both apps read a thread through `Services/Chat/ChatRows.swift`).
-The Mac's other chats keep their page, which says what to draw under it (`ChatTranscript`, `nativeTranscript.tsx`, `macos/web/chat/src/transcriptItems.ts`). `SOURCES.md` there says what is from where, how the vendored
-GPUI Kit is patched and how to check it against Synara's page.
+**Chat view** (`crates/cascade-chat-view`): every chat's conversation, drawn with GPUI by one view for the Mac and the iPhone,
+with Alma's motion and one style for both apps, which need not match Synara's. It reads a thread itself and lays its work out as Alma does
+(`src/output.rs`); both apps give it one through `Services/Chat/ChatRows.swift`. There is no web page behind a chat, and none to fall back
+to. `SOURCES.md` there says what is from where and how the vendored GPUI Kit is patched. See "The chat screen".
 
 **App** (`macos/`): see the native architecture sections below. In short — `App/`
 entry and lifetime, `Scenes/` view+view-model pairs, `Coordinators/` presentation
@@ -373,14 +370,14 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
 ## Native app architecture
 
 The app is SwiftUI + AppKit over a Rust backend linked into the same process.
-Remote context pages use WebKit. **There are four bundled app pages**, each HTML + JS in a
+Remote context pages use WebKit. **There are three bundled app pages**, each HTML + JS in a
 `WKWebView`. Each is served on a scheme of its own and reports back through one message handler.
 None has network access (CSP `connect-src 'none'`; the Pull Requests page loads avatar images from
 GitHub's avatar host, and nothing else) but the device page, which opens one thing, as
 Synara's page does: Synara's frame socket on the backend's loopback port, admitted by a token made
 at launch (`connect-src ws://127.0.0.1:*`).
 
-- **Working-changes diff** (`DiffPage.*` beside the chat page, built from `macos/web/chat/src/diff`).
+- **Working-changes diff** (`macos/Resources/ChatPage/DiffPage.*`, built from `macos/web/chat/src/diff`).
   Drawn by the library Synara draws its diffs with (`@pierre/diffs`), in Synara's vendored styling and
   file header; the Discard buttons, the links to a file's line and the untracked list are ours.
   Push-only: `DiffViewModel` loads the snapshot through `APIClient` and hands it to
@@ -388,42 +385,38 @@ at launch (`connect-src ws://127.0.0.1:*`).
   `window.nativeDiff.reveal` scrolls it to a file of the changed-files list beside it. A Discard names
   its block by its place in the patch, so `src/diff/parse.ts` and the backend's `local/patch.rs` must
   split a patch the same way: both are held to `test/fixtures/discard-blocks.json`.
-- **Agent chat** (`macos/Resources/ChatPage/`, built). Synara's own web client
-  (`macos/web/chat/`, its files vendored verbatim under `vendor/synara` and never edited; see
-  `macos/web/chat/SYNARA.md`). It asks native for what it needs and is pushed the rest: requests
-  (`{kind:"request", method, params}`) are answered through `window.nativeChat.reply`, and
-  `window.nativeChat.push` delivers the `context`, `providers` and `thread` channels, plus
-  `files`, what Finder files picked, dropped or pasted in add to the message: a drop or paste of
-  Finder files is the app's whole (WebKit never delivers it), an image the agents take (PNG, JPEG,
-  GIF, WebP) is read and sent to be uploaded, any other file or folder becomes an `@path` mention.
-  `ChatPageModel` hosts it, `ChatPageAssets` serves it on `cascade-chat://`, and a
-  `ChatPageBackend` answers it: the chat RPC for a chat session, the terminal transcript for a
-  terminal session (all that was said, however long: a first read of a long one answers its end,
-  `partial`, and the rest is read right after; tool calls and thinking are kept for its last 4 MB alone,
-  `agents/transcript.rs`), which is read only but for its message box, whose messages are typed into the
-  terminal's CLI (`TranscriptChatModel.composerRequest`, pushed back on the `terminal` channel; SYNARA.md,
-  "A terminal session's composer"). **The message box over every chat's foot is the app's**, of New Task's pieces
-  (`ChatPageView`: the page, and `ChatPageComposerView` under it). Its logic stays Synara's, in the page: drafts,
-  the queue, sending, the rows of `/` and `@`. The page says what to draw on the `composer` event and is told what
-  was done on the `composer` channel (`ChatPageComposer`, `src/nativeComposer.tsx`; SYNARA.md, "The message box");
-  nothing of a chat is decided in the view. New Task and the new-chat forms have the same box with no page behind it
-  (`StartSheet` over a `ChatComposing` model): its `/` and `@` are the app's own (`ComposerCompletion`), asked of the backend's
-  `provider.listCommands` and `projects.searchEntries`; `/` only where the CLI runs a command given as its first prompt
-  (`AgentDriver.runsCommandAsFirstPrompt`; Codex sends it as words). A task's files go in its first prompt as `@path`. The box
-  is one sheet of the system's Liquid Glass with nothing over it (`ComposerSheet`), the text on it and one row of controls at its foot, the conversation blurred and faint from its top edge down as it passes behind it, and gone at the foot of the margin under it, 16 points, lower than New Task's box stands (`ComposerMetrics.foot`). A terminal's box shows Fork Session for the permission mode, which
-  the app does not know, and the session's own model and context. The chat screen keeps one page across the chats it shows
-  (`ChatFeatureFactory.chatPage`), switched from chat to chat as Synara's own client switches
-  threads, rather than booting a page per chat; a pane's Chat tab and a session's conversation
-  have a page each. Only native reaches the backend; the page never does. The app
-  ships only the built files: run `npm run build` there after changing it, and commit the output.
+- **Device panel** (`DevicePage.*`, built from the same project). Synara's own
+  `DevicePanel`, vendored verbatim (`macos/web/chat/SYNARA.md`); see "The Simulator pane".
 
-- **Device panel** (`DevicePage.*` beside the chat page, built from the same project). Synara's own
-  `DevicePanel`, vendored verbatim with the chat's files; see "The Simulator pane".
-
-- **Pull Requests** (`PullRequestsPage.*` beside the chat page, built from the same project). Synara's
+- **Pull Requests** (`PullRequestsPage.*`, built from the same project). Synara's
   own code review page, vendored verbatim; see "The Pull Requests page".
 
+`PageAssets` serves them, on `cascade-chat://`. The app ships only the built files: run `npm run build` in `macos/web/chat`
+after changing it, and commit the output.
+
 Do not add another page, and do not give a page any other way to reach the backend.
+
+## The chat screen
+
+A chat is native throughout: the conversation is the shared view, edge to edge (`ChatTranscript`, attached by `ChatSurface`), and
+the message box is the app's over its foot (`ChatPageComposerView`). `TerminalChat` holds the two together for both kinds of chat:
+
+- **A chat of our own** (`LiveChat`, made by `ChatViewModel` for the chat screen, `PaneChatModel` for a pane's Chat tab): `ChatThread`
+  keeps the thread, read from the chat RPC (`ChatPageBackend`) and moved on by its `chat-thread` events, and `LiveChat` sends
+  Synara's commands: a turn, Stop, the model, the permission and plan mode, an approval or an answer, `/compact`, `/fork`.
+  A follow-up is sent at once and the engine queues it. A turn's changed files open its diff in a sheet.
+- **A terminal session's** (`TranscriptChatModel`): the transcript as a thread (all that was said, however long: a first read of a long one
+  answers its end, `partial`, and the rest is read right after; tool calls and thinking are kept for its last 4 MB alone,
+  `agents/transcript.rs`), and what is written in the box is typed into the terminal's CLI.
+
+`TerminalComposer` is the box's logic for both: the draft (kept under the thread), files, Up and Down through what was sent, and
+the `/` and `@` menus (`ComposerCompletion`), asked of the backend's `provider.listCommands` and `projects.searchEntries`. New Task and the
+new-chat forms have the same box with no conversation behind it (`StartSheet` over a `ChatComposing` model); there `/` is offered only where the
+CLI runs a command given as its first prompt (`AgentDriver.runsCommandAsFirstPrompt`; Codex sends it as words). A task's files go in its first prompt as `@path`.
+An image the agents take (PNG, JPEG, GIF, WebP) goes with the message; any other file or folder becomes an `@path` mention (`ChatPagePick`).
+The box is one sheet of the system's Liquid Glass with nothing over it (`ComposerSheet`), what is behind it faint in the box's own shape (`ComposerGlass`), the text on it and one row of controls at its foot, the
+conversation gone at the foot of the margin under it, 16 points, lower than New Task's box stands (`ComposerMetrics.foot`). A terminal's box shows Fork Session for the permission
+mode, which the app does not know, and the session's own model and context.
 
 ## The Simulator pane
 
@@ -510,8 +503,8 @@ events. A chat belongs to a project (it works in the project's folder) or to non
 (`cascade-standalone`, in a folder the person picked); either way it is a thread in `chat.db`,
 not a task record, and has no worktree of its own. A subagent the agent runs (Claude's Task tool,
 a Codex child conversation) gets a thread of its own, `subagent:<parent>:<id>`, whose shell names
-its `parentThreadId`: lists leave it out (`ChatListStore.visible`), the parent's page opens it, and
-it shows read-only. To take Synara's newer code, re-vendor the page and port the mapped Rust
+its `parentThreadId`: lists leave it out (`ChatListStore.visible`), its row in the parent's chat opens it, and
+it shows read-only. To take Synara's newer code, port the mapped Rust
 files' upstream diffs by hand.
 
 A session's pane has Chat tabs too (`PaneChatModel`, `PaneChatView`): each starts a chat from its
@@ -557,7 +550,7 @@ resumes if left on and sends each phrase to GPT-6.3 Astra through the Codex CLI.
   the `control` and `voice-tasks` events in `event.rs`, the button, its card and `keepsSessionShortcuts` in `SidebarView` (drawn by `CocoaSidebar`'s `shownShortcuts`), `startVoiceControl()` in `AppDelegate`, `voice`/`receiveControl` in `AppViewModel`,
   `VoiceTerminals.register` in `TerminalSession` (a terminal is typed into through its shell, as Send writes,
   since it takes no text from outside a key press), `~/.cascade/bin` on the terminals' PATH in `cascade-ptyd`,
-  `VoiceGuard.check` in `ChatPageModel.request` and `PullRequestsViewModel.request`, and the `voiceControl` command (Toggle Voice Control, ⌥⌘V,
+  `VoiceGuard.check` in `LiveChat.dispatch`, `TranscriptChatModel`'s answers and `PullRequestsViewModel.request`, and the `voiceControl` command (Toggle Voice Control, ⌥⌘V,
   in the View menu; its key is set in Settings → Voice, not Shortcuts): its case in `ShellCommand`, its title,
   `nil` group and key in `ShortcutRegistry`, its `canPerform`/`perform` lines in `AppViewModel` and its line in
   `CascadeCommands`, and the Voice tab of Settings: `voice` in `SettingsSection`, its symbol in `SettingsSidebar`
@@ -586,8 +579,8 @@ resumes if left on and sends each phrase to GPT-6.3 Astra through the Codex CLI.
   person ends them with Stop All Voice Tasks in the View menu or one by saying so, and turning voice off ends them all. Tasks are written after the
   actions in the answer, so a phrase that opens none waits no longer; a turn answered early tells its tasks in a
   `voice-tasks` event. What a task or `cascade-control` does is unattended (`run(_:on:unattended:)`): it never
-  answers a permission prompt, known first by what it is: a chat page's tool approval is refused where the page
-  sends it to the app (`VoiceGuard`, while the action runs and two seconds after, unless you click or type), nothing
+  answers a permission prompt, known first by what it is: a chat's tool approval is refused where the chat
+  sends it (`VoiceGuard`, while the action runs and two seconds after, unless you click or type), nothing
   in a dialog, a sheet or a modal window is pressed (`AppControl.inDialog`), and nothing is typed into a terminal,
   named or focused, while an agent waits for a permission answer. A button whose words approve, allow or delete, in
   English, Chinese, Japanese or Korean, is not pressed either (`AppControl.needsPerson`), nor one of the app's own
@@ -600,8 +593,8 @@ resumes if left on and sends each phrase to GPT-6.3 Astra through the Codex CLI.
 - **A request can take steps** (`VoiceControl.read`, at most five): when its actions open something to act
   on, Astra answers `more`, and the app looks again and sends it the new screen, telling it to check what
   was done before repeating anything. It writes text to type itself from what was asked.
-- **Pages are reached too** (`WebControl`): the accessibility tree stops at a web view, so the chat, the
-  diff and web pages are asked for their controls by a script in the app's own script world, which marks
+- **Pages are reached too** (`WebControl`): the accessibility tree stops at a web view, so the
+  diff, Pull Requests and web pages are asked for their controls by a script in the app's own script world, which marks
   each and reports its place on screen; `press` and `type` go through the page (ids `w1.3`).
 - **One conversation per listening, never a CLI per phrase** (`crates/cascade-backend/src/voice/intent.rs`).
   Turning it on opens `claude -p` on stream-json, or `codex app-server` with one thread, in an empty
@@ -627,12 +620,12 @@ resumes if left on and sends each phrase to GPT-6.3 Astra through the Codex CLI.
   the open menu's own loop, where no Swift task runs); rows that share a menu are one line of the turn.
   Anything on screen may be right-clicked: with no item ("open the menu of …") the menu is left open for
   the person, and closes when they speak, so the phrase can be read.
-- **What a terminal or a chat shows can be clicked** (`TerminalText`, `TerminalControl`). The links, files,
+- **What a terminal shows can be clicked** (`TerminalText`, `TerminalControl`). The links, files,
   `[Image #1]` pictures and prompt choices in the terminals on screen are elements of the turn (`c1.3`), read from
-  their text; a chat's come from its page, pictures included. A link is ⌘-clicked through the terminal's own mouse
+  their text. Of a chat only its message box and buttons are reached: the conversation is drawn, and neither its text nor a picture of it is given. A link is ⌘-clicked through the terminal's own mouse
   handling, and a choice picked with the prompt's keys, its marker looked at after each and Return pressed only once
   it was seen to come there, and only while the prompt is the one that was looked at. **No picture goes with a phrase**: only when what is asked for is not listed does the model answer
-  `look`, and the next step brings a JPEG of each terminal and chat on screen (`VoicePictures`, never the window;
+  `look`, and the next step brings a JPEG of each terminal on screen (`VoicePictures`, never the window;
   Settings → Voice → Send pictures when asked), in which it names a place and the words there (`click`). Only a spoken
   phrase does any of it: a task and `cascade-control` are not told what is in a terminal.
 - **A step no one has seen does not confirm** (`AppViewModel.refuseUnseen`): in a step after a phrase's first, a

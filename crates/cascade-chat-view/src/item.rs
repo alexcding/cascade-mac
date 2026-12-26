@@ -1,6 +1,6 @@
 //! What a chat is made of, each thing in a row of its own: here is how each looks. `output.rs` makes them from a thread, as
-//! Alma lays out an agent's work; the Mac's page gives its own as JSON (`macos/web/chat/src/transcriptItems.ts`).
-//! Sizes are Synara's CSS pixels, scaled as everything is (`Metrics::unit`).
+//! Alma lays out an agent's work; the window for the view by itself (`mac/page.rs`) reads them as JSON.
+//! Sizes are for text of 16 points, scaled as everything is (`Metrics::unit`).
 use crate::{Metrics, Palette, markdown::{MONO, copy_button, icon}};
 use gpui_kit::{prelude::FluentBuilder as _, *};
 use serde::Deserialize;
@@ -32,15 +32,10 @@ pub enum Kind {
     Thought { text: String, #[serde(default)] inset: u8 },
     /// The conversation's last line while the agent works; with `since` it counts from then and has the sheen.
     Working { text: String, since: Option<f64> },
-    /// Over a turn: how long it worked. `since` is when it began, in milliseconds, while it still does.
-    Header { text: String, since: Option<f64>, toggle: Option<String>, #[serde(default)] open: bool, #[serde(default)] rule: bool },
-    Rule,
     Divider { text: String },
     Banner { title: String, text: String },
     /// What a tool call was given or gave back.
     Detail { title: Option<String>, text: String, note: Option<String>, #[serde(default)] failed: bool, #[serde(default)] inset: u8 },
-    /// The files a turn changed. With `review`, the app shows the changes: `[what it says, the key told]`, and a file's is `key:path`.
-    Files { title: String, #[serde(default)] added: u32, #[serde(default)] removed: u32, files: Vec<File>, more: Option<String>, toggle: Option<String>, review: Option<[String; 2]> },
     Plan { text: String },
     Note { text: String },
     /// Under a finished reply.
@@ -55,8 +50,6 @@ pub enum State { #[default] None, Runs, Done, Failed }
 /// What a turn changed; with `review` a press shows it, told as that key.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Changed { pub files: u32, pub added: u32, pub removed: u32, pub review: Option<String> }
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct File { pub path: String, #[serde(default)] pub added: u32, #[serde(default)] pub removed: u32 }
 
 /// What the reader did that is the app's to answer.
 #[derive(Clone, Debug, PartialEq)]
@@ -81,13 +74,11 @@ impl Item {
     }
     pub fn is_user(&self) -> bool { matches!(self.kind, Kind::User { .. }) }
     pub(crate) fn live(&self) -> bool { matches!(self.kind, Kind::Text { live: true, .. }) }
-    /// It moves by itself: a clock, or a sheen.
-    pub(crate) fn ticks(&self) -> Option<Tick> {
-        match self.kind { Kind::Line { shimmer: true, .. } | Kind::Line { state: State::Runs, .. } | Kind::Working { since: Some(_), .. } => Some(Tick::Sheen), Kind::Header { since: Some(_), .. } => Some(Tick::Clock), _ => None }
+    /// It moves by itself: a sheen passes over it, and it may count the time.
+    pub(crate) fn moves(&self) -> bool {
+        matches!(self.kind, Kind::Line { shimmer: true, .. } | Kind::Line { state: State::Runs, .. } | Kind::Working { since: Some(_), .. })
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Tick { Clock, Sheen }
 
 /// Synara's `formatClockDuration`.
 pub fn clock(ms: f64) -> String {
@@ -122,7 +113,7 @@ impl Look<'_> {
     fn dim(&self) -> Hsla { self.p.muted.opacity(0.8) }
     /// `color` as it looks on the page. GPUI lays a highlight's colour over the text's own, so a see-through one never makes it fainter.
     fn solid(&self, color: Hsla) -> Hsla { Hsla { a: 1., ..self.p.surface.blend(color) } }
-    fn small(&self) -> Pixels { px(self.m.body - self.m.unit) }
+    fn small(&self) -> Pixels { px(self.m.body * 0.875) }
     /// A line of a list, not of prose: `leading-5`.
     fn tight(&self) -> Pixels { px((self.m.body * 1.45).round()) }
     fn icon(&self, name: &str, size: f32, color: Hsla) -> Svg { icon(name, self.u(size), color) }
@@ -175,7 +166,7 @@ impl Look<'_> {
 
     /// Under a message: Synara's copy button and its time.
     pub fn foot(&self, id: &str, copy: &Option<String>, time: &Option<String>, right: bool, cx: &App) -> Stateful<Div> {
-        let copy = copy.clone().filter(|c| !c.is_empty()).map(|c| div().ml(self.u(if right { 0. } else { -8. })).child(copy_button("copy", c.into(), self.p, cx)));
+        let copy = copy.clone().filter(|c| !c.is_empty()).map(|c| div().ml(self.u(if right { 0. } else { -8. })).child(copy_button("copy", c.into(), 28., self.p, cx)));
         let time = time.clone().map(|t| div().text_size(self.small()).text_color(self.dim()).child(t));
         let row = div().id(SharedString::from(format!("foot:{id}"))).h(self.u(if self.m.touch { 33. } else { 23. })).flex().items_center().gap(self.u(4.));
         if right { row.justify_end().children(time).children(copy) } else { row.children(copy).children(time) }
@@ -208,13 +199,6 @@ impl Look<'_> {
                 let part = Part::of(match since { Some(at) => format!("{text}{}", clock(self.now - at)), None => text.clone() });
                 div().w_full().flex().text_color(self.dim()).line_height(self.tight()).child(self.words(&[part], self.step.filter(|_| since.is_some()))).into_any_element()
             }
-            Kind::Header { text, since, toggle, open, rule } => {
-                let text = match since { Some(at) => format!("{text}{}", clock(self.now - at)), None => text.clone() };
-                let row = div().flex().items_center().gap(self.u(4.)).text_color(self.dim()).line_height(self.tight()).child(div().min_w_0().truncate().child(text))
-                    .when(toggle.is_some(), |d| d.child(self.turning(*open)));
-                div().w_full().flex().flex_col().items_start().child(self.press(id, toggle, row)).when(*rule, |d| d.child(self.rule().mt(self.u(8.)))).into_any_element()
-            }
-            Kind::Rule => self.rule().into_any_element(),
             Kind::Divider { text } => div().w_full().flex().items_center().gap(self.u(16.)).py(self.u(12.)).text_size(self.small()).text_color(self.dim())
                 .child(self.rule().flex_1()).child(div().min_w_0().truncate().child(text.clone())).child(self.rule().flex_1()).into_any_element(),
             Kind::Banner { title, text } => div().w_full().px(self.u(14.)).py(self.u(10.)).rounded(self.u(12.)).border_1().border_color(p.destructive.opacity(0.25)).bg(p.destructive.opacity(0.06))
@@ -223,24 +207,9 @@ impl Look<'_> {
             Kind::Detail { title, text, note, failed, inset } => self.within(item, *inset).child(
                 div().w_full().overflow_hidden().rounded(self.u(10.)).bg(p.code).px(self.u(12.)).py(self.u(8.))
                     .children(title.clone().map(|t| div().pb(self.u(4.)).text_size(self.small()).line_height(self.tight()).text_color(self.dim()).child(t)))
-                    .child(div().font_family(MONO).text_size(px(self.m.code - self.m.unit)).line_height(px(self.m.code * 1.5)).text_color(if *failed { p.destructive } else { p.muted }).child(text.clone()))
+                    .child(div().font_family(MONO).text_size(px(self.m.code)).line_height(px(self.m.code * 1.6)).text_color(if *failed { p.destructive } else { p.muted }).child(text.clone()))
                     .children(note.clone().map(|t| div().pt(self.u(4.)).text_size(self.small()).text_color(self.dim()).child(t))),
             ).into_any_element(),
-            Kind::Files { title, added, removed, files, more, toggle, review } => {
-                let row = |d: Div| d.flex().items_center().gap(self.u(8.)).px(self.u(10.)).py(self.u(6.)).line_height(self.tight());
-                div().w_full().overflow_hidden().rounded(self.u(12.)).border_1().border_color(p.border)
-                    .child(div().flex().items_center().gap(self.u(10.)).px(self.u(10.)).py(self.u(8.)).border_b_1().border_color(p.border).line_height(self.tight())
-                        .child(div().size(self.u(32.)).flex().flex_shrink_0().items_center().justify_center().rounded(self.u(6.)).bg(p.fg.opacity(0.04)).child(self.icon("tool-changes", 16., p.muted)))
-                        .child(div().flex_1().min_w_0().child(div().truncate().font_weight(FontWeight::MEDIUM).child(title.clone())).children(self.counts(*added, *removed)))
-                        .children(review.as_ref().map(|[says, key]| self.press(&format!("{id}:review"), &Some(key.clone()), div().flex_shrink_0().text_color(p.muted).child(says.clone())))))
-                    .children(files.iter().map(|f| {
-                        let name = f.path.rsplit('/').next().unwrap_or(&f.path).to_string();
-                        let key = review.as_ref().map(|[_, key]| format!("{key}:{}", f.path));
-                        self.press(&format!("{id}:{}", f.path), &key, row(div())).child(self.icon(crate::file_icon(&f.path), 14., p.muted)).child(div().flex_1().min_w_0().truncate().child(name)).children(self.counts(f.added, f.removed))
-                    }))
-                    .children(more.clone().map(|text| self.press(id, toggle, row(div()).child(text))))
-                    .into_any_element()
-            }
             Kind::Note { text } => div().w_full().text_size(self.small()).text_color(self.dim()).child(text.clone()).into_any_element(),
             _ => div().into_any_element(),
         }
@@ -269,15 +238,15 @@ impl Look<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Item, Kind, Tick, clock, sheen};
+    use super::{Item, Kind, clock, sheen};
     #[test]
     fn reads_what_the_script_writes() {
         let items = Item::list(r#"[{"id":"a","kind":"user","gap":16,"text":"hi","copy":"hi","time":"9:41"},{"id":"b","kind":"line","gap":14,"inset":0,"icon":"tool-terminal","parts":[{"text":"Ran ls"},{"text":" · failed","failed":true}],"toggle":"b","open":false},
-            {"id":"c","kind":"header","gap":8,"text":"Working for ","since":1791222517343,"rule":true},{"id":"d","kind":"from-later"},{"id":"e","kind":"rule","gap":12},{"id":"f","kind":"text","gap":14,"text":"Done.","live":true}]"#);
+            {"id":"c","kind":"working","gap":8,"text":"Working for ","since":1791222517343},{"id":"d","kind":"from-later"},{"id":"e","kind":"divider","text":"","gap":12},{"id":"f","kind":"text","gap":14,"text":"Done.","live":true}]"#);
         assert_eq!(items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["a", "b", "c", "d", "e", "f"]);
         assert!(items[0].is_user() && items[5].live());
         assert!(matches!(&items[3].kind, Kind::Note { text } if text.is_empty()) && items[3].gap == 0.);
-        assert_eq!(items[2].ticks(), Some(Tick::Clock));
+        assert!(items[2].moves() && !items[1].moves());
         assert!(matches!(&items[1].kind, Kind::Line { parts, toggle: Some(_), .. } if parts[1].failed));
     }
     #[test]

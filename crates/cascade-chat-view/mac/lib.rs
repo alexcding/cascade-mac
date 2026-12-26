@@ -1,5 +1,5 @@
 //! The shared chat view (`cascade-chat-view`) for the Mac app: what its Swift calls, over a C ABI. Each chat on screen has a
-//! view of its own, by a number; it scrolls itself, runs its own frames and stands under the chat's page, which says where.
+//! view of its own, by a number; it scrolls itself, runs its own frames and stands under the app's message box.
 //! Everything here is for the main thread, and what is called back is called while the view is at work, so it answers later.
 extern crate gpui_kit as gpui;
 use cascade_chat_view::{Act, Acts, Assets, Chat, Item, Metrics, Palette, Scroll, install};
@@ -113,14 +113,7 @@ pub extern "C" fn cascade_chat_close(id: u32) {
 /// The view was put in a window or taken out of one, or that window was covered, shown, made key or moved to another screen.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cascade_chat_moved(view: *mut c_void) { unsafe { gpui_platform_macos::embed::host_changed(view.cast()) } }
-/// A chat's items after its first `keep`, which stay as they are; as `macos/web/chat/src/transcriptItems.ts` writes them. `fresh`
-/// opens it at its end.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cascade_chat_items(id: u32, p: *const u8, n: usize, keep: usize, fresh: bool) {
-    let items = Item::list(unsafe { text(p, n) });
-    chat(id, |c, cx| c.set_after(keep, items, fresh, cx))
-}
-// A conversation read into rows without the page, by the crate's own code (`thread.rs`), as in the iPhone's library.
+// A conversation read into rows by the crate's own code (`thread.rs`), as in the iPhone's library.
 cascade_chat_view::thread_functions!();
 /// Shows the rows `chat_thread_items` made, and takes them; `fresh` opens the chat at its end, else what changed is drawn again.
 #[unsafe(no_mangle)]
@@ -145,7 +138,7 @@ pub extern "C" fn cascade_chat_look(id: u32, dark: bool, surface: u32, body: f32
         if c.metrics.body != body { c.resize(metrics, cx) }
     })
 }
-/// What the page's own panels and the message box cover of the view, at its top and its foot.
+/// What the message box covers of the view, at its top and its foot.
 #[unsafe(no_mangle)]
 pub extern "C" fn cascade_chat_cover(id: u32, top: f32, bottom: f32) { chat(id, |c, cx| c.cover(top, bottom, cx)) }
 /// Goes to the latest message.

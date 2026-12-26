@@ -197,8 +197,6 @@ struct ConversationView: View {
     @State private var renderedRevision: String?
     @State private var away = false
     @State private var jumps = 0
-    @State private var undrawable = false
-    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.scenePhase) private var phase
 
     private var displayedReceipt: String? {
@@ -206,31 +204,23 @@ struct ConversationView: View {
         return model.displayedReceipt(renderedRevision: renderedRevision, sessions: sessions)
     }
 
-    /// Drawn by the view the Mac shares. VoiceOver reads only the web page, which also has whatever that view cannot draw.
-    private var drawn: Bool { !undrawable && !voiceOver && GPUIChat.shared != nil }
-
     var body: some View {
-        Group {
-            if drawn {
-                // The chat has all of the screen, and passes behind the bars.
-                GeometryReader { space in transcript(space.safeAreaInsets).ignoresSafeArea() }
-                    .safeAreaInset(edge: .bottom, spacing: 0) { VStack(spacing: 0) { problem; messageBox } }
-            } else {
-                VStack(spacing: 0) { problem; transcript(nil); messageBox }
+        // The chat has all of the screen, and passes behind the bars.
+        GeometryReader { space in transcript(space.safeAreaInsets).ignoresSafeArea() }
+            .safeAreaInset(edge: .bottom, spacing: 0) { VStack(spacing: 0) { problem; messageBox } }
+            .onChange(of: displayedReceipt, initial: true) {
+                if displayedReceipt != nil { sessions.markSeen(model.session) }
             }
-        }
-        .onChange(of: displayedReceipt, initial: true) {
-            if displayedReceipt != nil { sessions.markSeen(model.session) }
-        }
-        .onChange(of: ObjectIdentifier(model)) {
-            renderedRevision = nil
-            away = false
-            undrawable = false
-        }
-        .task(id: phase == .active ? Watch(chat: ObjectIdentifier(model), retry: retry) : nil) {
-            guard phase == .active else { return }
-            await model.watch(sessions)
-        }
+            .onChange(of: ObjectIdentifier(model)) {
+                renderedRevision = nil
+                away = false
+            }
+            // What could not be drawn may be, once it is another.
+            .onChange(of: model.revision) { model.renderError = nil }
+            .task(id: phase == .active ? Watch(chat: ObjectIdentifier(model), retry: retry) : nil) {
+                guard phase == .active else { return }
+                await model.watch(sessions)
+            }
     }
 
     private struct Watch: Hashable { let chat: ObjectIdentifier, retry: Int }
@@ -242,27 +232,23 @@ struct ConversationView: View {
     private var rows: String? { empty ? (model.sent.isEmpty || model.revision == nil ? nil : #"{"id":""}"#) : model.snapshot }
 
     @ViewBuilder private var problem: some View {
-        if let error = model.error ?? model.renderError {
+        if let error = model.error ?? model.renderError ?? (GPUIChat.shared == nil ? Self.undrawn : nil) {
             Text(error).font(.footnote).foregroundStyle(.secondary)
             Button("Try Again") { model.renderError = nil; away = false; retry += 1 }
         }
     }
 
-    /// `insets`: what the bars cover of it, where it runs under them.
-    @ViewBuilder private func transcript(_ insets: EdgeInsets?) -> some View {
-        if let insets {
+    /// `insets`: what the bars cover of it, as it runs under them.
+    @ViewBuilder private func transcript(_ insets: EdgeInsets) -> some View {
+        if model.renderError == nil, GPUIChat.shared != nil {
             // One view for every chat: switching to another changes what it shows.
             ChatRowsView(thread: thread, snapshot: rows, revision: model.revision ?? "", sending: model.sent, sends: model.sends,
-                         insets: insets, renderedRevision: $renderedRevision, away: $away, jumps: jumps) { undrawable = true }
+                         insets: insets, renderedRevision: $renderedRevision, away: $away, jumps: jumps) { model.renderError = Self.undrawn }
                 .overlay { if empty { nothing.padding(insets) } }
                 .overlay(alignment: .bottom) { LatestMessageButton(shown: away) { jumps += 1 }.padding(.bottom, insets.bottom) }
-        } else if let raw = model.snapshot, !raw.isEmpty, let revision = model.revision {
-            ChatTranscriptView(session: model.session, snapshot: raw, revision: revision,
-                               failure: $model.renderError, renderedRevision: $renderedRevision, away: $away, jumps: jumps)
-                .id(Watch(chat: ObjectIdentifier(model), retry: retry))
-                .overlay(alignment: .bottom) { LatestMessageButton(shown: away) { jumps += 1 } }
-        } else { nothing }
+        } else { Color.clear }
     }
+    private static let undrawn = "Couldn’t show this conversation."
 
     @ViewBuilder private var nothing: some View {
         if model.revision == nil && model.error == nil {

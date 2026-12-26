@@ -1,10 +1,9 @@
 import AppKit
 import CoreImage
-import WebKit
 
-/// A picture of a terminal or a chat on screen, as the model was sent it.
+/// A picture of a terminal on screen, as the model was sent it.
 struct VoicePicture: Equatable, Sendable {
-    /// The terminal ("c1") or page ("w2") it is of.
+    /// The terminal it is of ("c1").
     let id: String
     let file: URL
     /// In pixels: what a place in it is given in.
@@ -12,9 +11,9 @@ struct VoicePicture: Equatable, Sendable {
     let height: Int
 }
 
-/// Pictures of the terminals and chats on screen, taken only when the model asks for one (`look`):
+/// Pictures of the terminals on screen, taken only when the model asks for one (`look`):
 /// what a phrase names is mostly in their text, which costs no wait. Never of the window or of another
-/// app: a terminal's own surface is read, and a chat's page draws itself, so neither needs a permission.
+/// app: a terminal's own surface is read, which needs no permission.
 @MainActor enum VoicePictures {
     static let key = "voiceControlPictures"
     /// Whether the model may be sent any. On unless switched off in Settings.
@@ -37,13 +36,6 @@ struct VoicePicture: Equatable, Sendable {
     }
 
     private static func image(of view: NSView) async -> CIImage? {
-        if let page = view as? WKWebView {
-            let configuration = WKSnapshotConfiguration()
-            configuration.afterScreenUpdates = false
-            guard let image = try? await page.takeSnapshot(configuration: configuration),
-                  let bitmap = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
-            return CIImage(cgImage: bitmap)
-        }
         // Ghostty draws into a surface it hands its layer.
         guard let contents = view.layer?.contents, CFGetTypeID(contents as CFTypeRef) == IOSurfaceGetTypeID() else { return nil }
         return CIImage(ioSurface: contents as! IOSurfaceRef)

@@ -1,4 +1,4 @@
-/* The chat page's stylesheet: Synara's own theme and utilities (vendor/synara index.css,
+/* The pages' stylesheet: Synara's own theme and utilities (vendor/synara index.css,
    compiled by Tailwind v4 against the vendored sources), then what Cascade changes. */
 @import "../vendor/synara/apps/web/src/index.css";
 
@@ -36,10 +36,8 @@ body,
   margin: 0;
 }
 
-/* No ground of the page's own: Synara paints the body its darker "under" surface, a band apart
-   from the native surface the page stands on (the pane, the session chat's composer, the window's
-   backdrop while it is translucent). The web view draws no background either (ChatPageModel), so
-   that surface shows through; the theme's surface is the app's pane colour (`context.surface`). */
+/* No ground of the page's own: the web view draws no background either, so the native surface it stands
+   on shows through. */
 body {
   background: transparent;
 }
@@ -47,64 +45,6 @@ body {
 #chat {
   display: flex;
   flex-direction: column;
-}
-
-/* The side margins of what stands over the app's message box, the box's own (ChatPageComposerView:
-   24pt either side), in both the Chat screen and the pane's narrow tab, and its width
-   (ComposerMetrics.width), a little over the conversation's column. */
-[data-chat-composer-dock] {
-  --app-density-chat-gutter-x: 24px;
-  --app-density-chat-gutter-x-lg: 24px;
-  --app-chat-max-width: 810px;
-}
-
-/* The app's message box is Liquid Glass over the page's foot (NativeComposerRoom), and the conversation
-   scrolls behind it. Synara's own box is opaque, so its list is faded out at the box's top edge; here it
-   runs on under the glass, faint so it does not vie with what is written on it, and goes at the window's foot.
-   --native-composer-room is the box and the margin under it (NativeComposerBlur). */
-.scroll-edge-fade[style*="--scroll-edge-fade-layer"] {
-  --scroll-edge-fade-b-progress: 0 !important;
-  --scroll-edge-fade-layer: linear-gradient(
-    to bottom,
-    #000 calc(100% - var(--native-composer-room, 0px)),
-    rgb(0 0 0 / 0.35) calc(100% - var(--native-composer-room, 0px) + 28px),
-    rgb(0 0 0 / 0.3) calc(100% - 52px),
-    transparent calc(100% - 4px)
-  ) !important;
-}
-/* From the box's top edge to the window's foot, as tall as the box and the margin under it: what passes
-   behind the glass is blurred from the start, and what comes out under it blurred well already. */
-[data-native-composer-blur] {
-  position: absolute;
-  inset: auto 0 0;
-  pointer-events: none;
-}
-[data-native-composer-blur] > i {
-  position: absolute;
-  inset: 0;
-  -webkit-backdrop-filter: blur(var(--blur));
-  backdrop-filter: blur(var(--blur));
-  -webkit-mask-image: linear-gradient(to bottom, transparent var(--from), #000 var(--to));
-  mask-image: linear-gradient(to bottom, transparent var(--from), #000 var(--to));
-}
-[data-native-composer-blur] > i:nth-child(1) { --blur: 6px; --from: 0%; --to: 10%; }
-[data-native-composer-blur] > i:nth-child(2) { --blur: 12px; --from: 4%; --to: 22%; }
-[data-native-composer-blur] > i:nth-child(3) { --blur: 16px; --from: 15%; --to: 45%; }
-[data-native-composer-blur] > i:nth-child(4) { --blur: 20px; --from: 45%; --to: 80%; }
-
-/* The same faintness over the app's own drawing of the conversation, which a mask here does not reach (nativeTranscript.tsx). */
-[data-native-transcript-fade] {
-  position: absolute;
-  inset: auto 0 0;
-  height: var(--native-composer-room, 0px);
-  pointer-events: none;
-  background: linear-gradient(
-    to bottom,
-    transparent,
-    color-mix(in srgb, var(--surface, Canvas) 65%, transparent) 28px,
-    color-mix(in srgb, var(--surface, Canvas) 70%, transparent) calc(100% - 52px),
-    var(--surface, Canvas) calc(100% - 4px)
-  );
 }
 
 /* The Pull Requests page stands at the app's own pages' margins (ProjectsHomeView: 28pt in, 12pt under

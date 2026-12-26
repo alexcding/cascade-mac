@@ -21,7 +21,7 @@ use crate::{
     text::{
         CodeBlockActionsFn, CodeBlockHighlighterFn, Link, LinkClickHandlerFn, LinkFn,
         MarkdownExtensions, MarkdownNode, TableActionsFn, TaskToggleEvent, TaskToggleHandlerFn,
-        document::{NodeRenderOptions, PrevBlock, flow_position},
+        document::{NodeRenderOptions, PrevBlock, Within, flow_position},
         inline::{
             Inline, InlineHighlight, InlineState, code_insets, combine_highlights, fade_highlights,
             foreground_highlights, point_in_text_selection, text_runs, text_size_ranges,
@@ -2724,12 +2724,6 @@ impl Table {
                 }
             }
         }
-        self.column_aligns.resize(count.max(self.column_aligns.len()), ColumnumnAlign::None);
-        for (ix, kind) in kinds.iter().enumerate() {
-            if *kind == ColumnKind::Numeric {
-                self.column_aligns[ix] = ColumnumnAlign::Right;
-            }
-        }
         self.column_kinds = kinds;
     }
 }
@@ -3108,9 +3102,9 @@ impl CodeBlock {
         let block = div()
             .w_full()
             .min_w_0()
-            .px(u(9.6))
-            .pt(u(8.5))
-            .pb(u(7.5))
+            .px(u(20.))
+            .pb(u(12.))
+            .when(node_cx.render.code_block_actions.is_none(), |this| this.pt(u(12.)))
             .font_family(cx.theme().tokens.typography.mono.clone())
             .text_size(cx.theme().tokens.typography.mono_md.size)
             .line_height(relative(1.6))
@@ -3127,7 +3121,7 @@ impl CodeBlock {
             div()
                 .id("actions")
                 .w_full()
-                .h(u(31.2))
+                .h(u(48.))
                 .child(actions(&self, window, cx))
         });
         // The id scopes the caller's action ids per code block, so plain ids
@@ -3192,7 +3186,9 @@ impl CodeBlock {
             .id(block_element_id("codeblock-surface", self.span, options.ix))
             .w_full()
             .min_w_0()
-            .rounded(u(10.4))
+            .rounded(u(24.))
+            .border_1()
+            .border_color(faint(style))
             .bg(style.code_background())
             .children(actions)
             .child(block)
@@ -3435,8 +3431,8 @@ pub(crate) fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -
         }
     }
     let font_size_scale = match (mark.code, mark.script) {
-        (true, Some(_)) => Some(0.875 * 0.75),
-        (true, None) => Some(0.875),
+        (true, Some(_)) => Some(CODE_SCALE * 0.75),
+        (true, None) => Some(CODE_SCALE),
         (false, Some(_)) => Some(0.75),
         (false, None) => None,
     };
@@ -3824,17 +3820,21 @@ fn scroll_handle_for(
         .clone()
 }
 
-/// A link: the link colour at medium weight, no underline. Code in one keeps its own colour.
 fn tabular() -> gpui::FontFeatures {
     gpui::FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
 }
 
+/// A link: the text's colour, underlined in grey. Code in one keeps its own colour.
 fn style_link(style: &mut HighlightStyle, code: bool, node_cx: &NodeContext) {
+    let look = &node_cx.render.style;
     if !code {
-        style.color = Some(node_cx.render.style.link());
+        style.color = Some(look.link());
     }
-    style.font_weight = Some(FontWeight::MEDIUM);
+    style.underline = Some(gpui::UnderlineStyle { thickness: px(1.), color: Some(look.muted_foreground().opacity(0.6)), wavy: false });
 }
+
+/// Inline code's size, relative to the text around it.
+const CODE_SCALE: f32 = 0.92;
 
 /// The font size the blocks inherit, which heading sizes and the spacing of
 /// lists, tables and rules are proportional to (like CSS `em`), so a compact
@@ -3850,23 +3850,17 @@ fn body_font_size(node_cx: &NodeContext, window: &Window) -> Pixels {
     }
 }
 
-/// A heading's `(size scale, line height, section gap)`, the size relative to
-/// the body text and the gap above it relative to the heading itself.
-/// Hierarchy comes from weight rather than size: every level is semibold and
-/// the sizes step down gently from the body.
-fn heading_metrics(level: u8) -> (f32, f32, f32) {
+/// A heading's `(size scale, line height)`, the size relative to the body text and the line
+/// height to the heading's own size.
+fn heading_metrics(level: u8) -> (f32, f32) {
     match level {
-        1 => (1.75, 1.25, 1.1),
-        2 => (1.55, 1.25, 1.1),
-        3 => (1.35, 1.25, 1.1),
-        4 => (1.2, 1.25, 1.1),
-        5 => (1.1, 1.25, 1.1),
-        _ => (1., 1.25, 1.1),
+        1 => (1.5, 32. / 24.),
+        2 => (1.25, 28. / 20.),
+        3 => (1.125, 28. / 18.),
+        4 => (1., 24. / 16.),
+        _ => (1., 26. / 16.),
     }
 }
-
-/// The gap below a heading, relative to the heading's size.
-const HEADING_BOTTOM_GAP: f32 = 0.35;
 
 /// The size a heading renders at, including one a caller's heading
 /// refinement pins, which its gaps follow.
@@ -3883,29 +3877,36 @@ fn heading_size(level: u8, node_cx: &NodeContext, window: &Window) -> Pixels {
         )
 }
 
-/// The room above and below a horizontal rule.
-fn rule_space(body_font_size: Pixels) -> Pixels {
-    body_font_size * 1.6
-}
-
 /// The gap below a block: a paragraph gap, unless nothing follows it.
 fn block_gap(options: &NodeRenderOptions, style: &TextViewStyle) -> Rems {
     let _ = (options, style);
     rems(0.)
 }
 
-/// Synara's margins (`.chat-markdown`), collapsed as CSS collapses them.
-/// Synara's CSS pixels, in rems so that they scale with the platform's unit.
+/// ChatGPT's CSS pixels, at its 16 pixel text, in rems so that they scale with the text.
 fn u(v: f32) -> Rems {
     rems(v / 16.)
 }
-const RULE_MARGIN: f32 = 24.;
-const LIST_INDENT: f32 = 20.;
-const ITEM_GAP: f32 = 4.;
+/// Between a list item's marker and its words.
+const ITEM_LEAD: f32 = 6.;
+const BULLET_INDENT: f32 = 26. + ITEM_LEAD;
+const TASK_INDENT: f32 = 22.;
+
+/// How far a list's words stand in: a number takes the room of its digits and two more.
+fn list_indent(ordered: bool, last: usize) -> f32 {
+    if !ordered { return BULLET_INDENT; }
+    let digits = last.max(1).ilog10() as f32 + 1.;
+    ((digits + 2.) * 10.35).max(26.) + ITEM_LEAD
+}
+
+/// The thin line under a table's row and around a code block, beside the style's own border.
+fn faint(style: &TextViewStyle) -> Hsla {
+    style.border().opacity(if style.is_dark() { 0.25 } else { 0.34 })
+}
 
 impl BlockNode {
-    /// The space above this block: the larger of its own top margin and the previous block's
-    /// bottom one.
+    /// The space above this block, as ChatGPT's margins collapse: the larger of its own top one and the
+    /// previous block's bottom one.
     fn flow_gap(&self, options: &NodeRenderOptions, node_cx: &NodeContext, window: &Window) -> Pixels {
         if options.is_first
             || Self::draws_nothing(self)
@@ -3915,32 +3916,29 @@ impl BlockNode {
         }
         let rem = window.rem_size() / 16.;
         let paragraph = node_cx.render.style.paragraph_gap().to_pixels(window.rem_size());
+        let (document, item) = (options.within == Within::Document, options.within == Within::Item);
+        let after_paragraph = matches!(options.prev, PrevBlock::Paragraph(_));
         let above = match options.prev {
-            PrevBlock::Heading(level) => heading_size(level, node_cx, window) * HEADING_BOTTOM_GAP,
-            PrevBlock::Rule => rem * RULE_MARGIN,
-            PrevBlock::Other => paragraph,
+            PrevBlock::Heading(1) => rem * 8.,
+            PrevBlock::Heading(2 | 3) => rem * 4.,
+            PrevBlock::Rule => rem * 28.,
+            PrevBlock::Paragraph(true) if document => paragraph,
+            PrevBlock::Paragraph(false) if document => rem * 4.,
+            PrevBlock::Quote => rem * 8.,
+            PrevBlock::Code => rem * 20.,
+            _ => px(0.),
         };
         let own = match self {
-            BlockNode::Heading { level, .. } => {
-                let em = if matches!(options.prev, PrevBlock::Heading(_)) { 0.5 } else { 1.1 };
-                heading_size(*level, node_cx, window) * em
-            }
-            BlockNode::HorizontalRule { .. } => rem * RULE_MARGIN,
-            _ => paragraph,
+            BlockNode::Heading { level: 1..=4, .. } => rem * 16.,
+            BlockNode::HorizontalRule { .. } => rem * 28.,
+            BlockNode::Paragraph(_) if after_paragraph && options.within != Within::Quote => paragraph,
+            BlockNode::Paragraph(_) if document && !matches!(options.prev, PrevBlock::Heading(1..=4)) => rem * 8.,
+            BlockNode::CodeBlock(_) | BlockNode::Table(_) if item && after_paragraph => rem * 8.,
+            BlockNode::CodeBlock(_) => rem * 20.,
+            BlockNode::Table(_) => rem * 16.,
+            _ => px(0.),
         };
         above.max(own)
-    }
-
-    /// Whether the margin of a list item's first or last block shows between items. A tight item's
-    /// text has none.
-    fn item_edge_has_margin(&self, last: bool) -> bool {
-        let BlockNode::ListItem { children, spread, .. } = self else { return false };
-        let edge = if last { children.last() } else { children.first() };
-        match edge {
-            None => false,
-            Some(BlockNode::Paragraph(_)) => *spread,
-            Some(_) => true,
-        }
     }
 
     /// The list marker, hung in the indent.
@@ -3952,27 +3950,25 @@ impl BlockNode {
         task_toggle: Option<(Arc<TaskToggleHandlerFn>, TaskToggleEvent)>,
         style: &TextViewStyle,
         line_height: Pixels,
+        indent: f32,
     ) -> AnyElement {
         // The checkbox and the bullets follow the text's size.
-        let scale = f32::from(line_height) / 21.125;
-        let hang = div().absolute().top_0().left_0().w(u(LIST_INDENT)).h(line_height);
+        let scale = f32::from(line_height) / 26.;
+        let hang = div().absolute().top_0().left_0().h(line_height);
         if let Some(checked) = checked {
             let box_ = div()
                 .absolute()
-                .right(line_height * 0.277)
-                .top(line_height / 2. - px(5.36) * scale)
-                .size(px(12.35) * scale)
-                .rounded(px(4.))
+                .left_0()
+                .top((line_height - px(16.) * scale) / 2.)
+                .size(px(16.) * scale)
+                .rounded(px(2.) * scale)
+                .border_1()
+                .border_color(style.border())
+                .bg(if style.is_dark() { gpui::white().opacity(0.19) } else { gpui::white() })
                 .flex()
                 .items_center()
-                .justify_center();
-            let box_ = if checked {
-                box_.bg(style.foreground().opacity(0.03)).child(
-                    gpui::svg().path("synara/check.svg").size(px(12.35) * scale).text_color(style.foreground().opacity(0.5)),
-                )
-            } else {
-                box_.border(px(1.5)).border_color(style.foreground().opacity(0.25))
-            };
+                .justify_center()
+                .when(checked, |this| this.child(gpui::svg().path("synara/check.svg").size(px(12.) * scale).text_color(style.foreground())));
             return hang
                 .map(|this| match task_toggle {
                     Some((handler, event)) => this
@@ -3990,24 +3986,25 @@ impl BlockNode {
         if options.ordered {
             return hang
                 .font_features(tabular())
+                .font_weight(FontWeight::SEMIBOLD)
                 .left(u(-60.))
-                .w(u(LIST_INDENT + 60.))
-                .pr(px(3.7) * scale.sqrt())
+                .w(u(indent + 60.))
+                .pr(u(ITEM_LEAD + 4.1))
                 .flex()
                 .justify_end()
                 .when_some(style.list_style().text.color, |this, color| this.text_color(color))
-                .child(list_item_prefix(ix, options.list_start, true, options.depth).trim_end().to_string())
+                .child(list_item_prefix(ix, options.list_start, true, 0).trim_end().to_string())
                 .into_any_element();
         }
         let (depth, own) = (options.depth, style.list_style().text.color);
         // Painted, not laid out, so that it takes the text's colour where it stands: grey in a quote.
-        hang.child(
+        hang.w(u(indent)).child(
             gpui::canvas(
                 |_, _, _| {},
                 move |bounds, _, window, _| {
                     let color = own.unwrap_or(window.text_style().color);
-                    let size = px(if depth == 1 { 5.5 } else { 5. }) * scale;
-                    let center = gpui::point(bounds.right() - px(12.75) * scale.sqrt(), bounds.top() + line_height / 2. + px(0.65) * scale);
+                    let size = px(if depth == 1 { 6. } else { 5.5 }) * scale;
+                    let center = gpui::point(bounds.right() - px(ITEM_LEAD + 14.) * scale, bounds.top() + line_height / 2. + px(0.8) * scale);
                     let dot = Bounds::new(center - gpui::point(size / 2., size / 2.), gpui::size(size, size));
                     let round = if depth < 2 { size / 2. } else { px(0.) };
                     window.paint_quad(if depth == 1 {
@@ -4072,9 +4069,11 @@ fn table_cell_padding_x(style: &TextViewStyle, rem_size: Pixels) -> f32 {
     side(padding.left) + side(padding.right)
 }
 
+/// The room under a table's last row, where its copy button stands.
+const TABLE_FOOT: f32 = 24.;
 const CELL_PAD_PX: f32 = 0.0;
 const CELL_MIN_PX: f32 = 0.0;
-const CELL_LEAD_PX: f32 = 16.0; // before every column but the first
+const CELL_LEAD_PX: f32 = 24.0; // before every column but the first, and after the last
 const CELL_BORDER_PX: f32 = 0.0; // border_r_1 drawn by every column but the last
 
 /// The max-content width of every table column: the widest cell line,
@@ -4368,6 +4367,7 @@ impl BlockNode {
     fn render_list_item(
         item: &BlockNode,
         ix: usize,
+        indent: f32,
         options: NodeRenderOptions,
         node_cx: &NodeContext,
         window: &mut Window,
@@ -4384,7 +4384,8 @@ impl BlockNode {
             _ => None,
         };
         let line_height = window.line_height();
-        let marker = Self::list_marker(ix, &options, *checked, task_toggle, &node_cx.render.style, line_height);
+        let indent = if checked.is_some() { TASK_INDENT } else { indent };
+        let marker = Self::list_marker(ix, &options, *checked, task_toggle, &node_cx.render.style, line_height, indent);
         let blocks = children
             .iter()
             .enumerate()
@@ -4397,6 +4398,7 @@ impl BlockNode {
                         todo: checked.is_some(),
                         is_first,
                         prev,
+                        within: Within::Item,
                         is_last: true,
                         ..options
                     },
@@ -4411,7 +4413,7 @@ impl BlockNode {
             .w_full()
             .min_w_0()
             .min_h(line_height)
-            .pl(u(LIST_INDENT))
+            .pl(u(indent))
             .children(blocks)
             .child(marker)
             .into_any_element()
@@ -4479,7 +4481,7 @@ impl BlockNode {
             .iter()
             .enumerate()
             .map(|(ix, &w)| {
-                let lead = if ix == 0 { 0. } else { lead_px };
+                let lead = if ix == 0 { 0. } else { lead_px } + if ix + 1 == col_count { lead_px } else { 0. };
                 let w = w + lead;
                 // Numbers and short values stay on one line; prose wraps down to 6em.
                 let floor = match table.column_kinds.get(ix) {
@@ -4553,15 +4555,17 @@ impl BlockNode {
             .group("md-table")
             .pb(block_gap(options, style))
             .w_full()
-            // The copy button's row, above the table: 28 px buttons in a row of 24.
+            .relative()
+            .child(body)
+            // The copy button stands in the room under the last row.
             .children(node_cx.render.table_actions.clone().map(|f| {
                 div()
                     .id(block_element_id("table-actions", table.span, options.ix))
-                    .w_full()
-                    .h(u(24.))
+                    .absolute()
+                    .right_0()
+                    .bottom_0()
                     .child(f(&table.cached_table_data(), window, cx))
             }))
-            .child(body)
             .into_any_element()
     }
 
@@ -4674,7 +4678,7 @@ impl BlockNode {
                             // is in the middle, as browsers draw `td`.
                             .flex()
                             .flex_col()
-                            .map(|this| if row_ix == 0 { this.justify_end() } else { this.justify_start() })
+                            .justify_start()
                             // Align the content box, not its text: GPUI
                             // paints `text_align` with an offset that
                             // `TextLayout` hit-testing leaves out, so
@@ -4683,10 +4687,10 @@ impl BlockNode {
                             .when(align == ColumnumnAlign::Center, |this| this.items_center())
                             .when(align == ColumnumnAlign::Right, |this| this.items_end())
                             .pl(u(if ix == 0 { 0. } else { CELL_LEAD_PX }))
-                            .pt(u(if row_ix == 0 { 0. } else { 7.2 }))
-                            .pb(u(7.2))
+                            .pr(u(if is_last_col { CELL_LEAD_PX } else { 0. }))
+                            .pt(u(if row_ix == 0 { 8. } else { 10. }))
+                            .pb(u(if row_ix == 0 { 8. } else if row_ix + 1 == row_count { TABLE_FOOT } else { 10. }))
                             .when(table.column_kinds.get(ix) == Some(&ColumnKind::Numeric), |this| this.font_features(tabular()))
-                            .when(row_ix > 0 && row.children.get(ix).is_some_and(|cell| cell.children.text_len() <= 4 && classify_cell(&cell.children.text()) == CellKind::Empty), |this| this.text_color(style.muted_foreground()))
                             .refine_style(&style.table_cell())
                             .children(content)
                             .into_any_element(),
@@ -4708,14 +4712,14 @@ impl BlockNode {
                     .id(("row", row_ix))
                     .w_full()
                     .when(row_ix < row_count - 1, |this| this.border_b_1())
-                    .border_color(style.foreground().opacity(if row_ix == 0 { 0.36 } else { 0.1719 }))
+                    .border_color(if row_ix == 0 { style.border() } else { faint(style) })
                     .flex()
                     .flex_row()
                     // The first row is the header, as everywhere else that
                     // reads a table (`table_data`, `to_markdown`). The
                     // refinement comes last so it can override the defaults.
                     .when(row_ix == 0, |this| {
-                        this.text_color(style.muted_foreground())
+                        this.line_height(u(16.))
                             .when_some(top_left, |this, radius| this.rounded_tl(radius))
                             .when_some(top_right, |this, radius| this.rounded_tr(radius))
                             .refine_style(&style.table_head())
@@ -4808,7 +4812,7 @@ impl BlockNode {
                 children,
                 span,
             } => {
-                let (_, line_height, _) = heading_metrics(*level);
+                let (_, line_height) = heading_metrics(*level);
                 let refinement = node_cx.render.style.heading(*level);
                 let text_size = heading_size(*level, node_cx, window);
 
@@ -4829,10 +4833,9 @@ impl BlockNode {
             BlockNode::Blockquote { children, .. } => gapped(
                 div()
                     .w_full()
-                    .text_color(node_cx.render.style.muted_foreground())
-                    .border_l_2()
-                    .border_color(node_cx.render.style.border())
-                    .pl(body_font_size(node_cx, window) * 0.9)
+                    .relative()
+                    .py(u(8.))
+                    .pl(u(24.))
                     .refine_style(node_cx.render.style.blockquote_style())
                     // Nested tables measure while rendering, before this div applies its text style.
                     .children({
@@ -4847,6 +4850,7 @@ impl BlockNode {
                                         NodeRenderOptions {
                                             is_first,
                                             prev,
+                                            within: Within::Quote,
                                             ..options.is_last(is_last)
                                         },
                                         node_cx,
@@ -4857,6 +4861,7 @@ impl BlockNode {
                             )
                         })
                     })
+                    .child(div().absolute().left_0().top(u(8.)).bottom(u(8.)).w(u(4.)).rounded(u(2.)).bg(node_cx.render.style.border()))
                     .into_any_element(),
                 mb,
             ),
@@ -4910,32 +4915,25 @@ impl BlockNode {
                 start,
                 ..
             } => {
-                let rem = window.rem_size() / 16.;
-                let paragraph = node_cx.render.style.paragraph_gap().to_pixels(window.rem_size());
-                let mut items = Vec::with_capacity(children.len());
+                let items = children.iter().filter(|item| item.is_list_item()).count();
+                let indent = list_indent(*ordered, start.unwrap_or(1) as usize + items.saturating_sub(1));
                 let mut item_index = 0;
-                for (ix, item) in children.iter().enumerate() {
-                    let gap = if ix == 0 {
-                        px(0.)
-                    } else if children[ix - 1].item_edge_has_margin(true) || item.item_edge_has_margin(false) {
-                        paragraph.max(rem * ITEM_GAP)
-                    } else {
-                        rem * ITEM_GAP
-                    };
+                let rows = children.iter().enumerate().map(|(ix, item)| {
                     let row = Self::render_list_item(
                         item,
                         item_index,
+                        indent,
                         NodeRenderOptions { ix, ordered: *ordered, list_start: *start, ..options },
                         node_cx,
                         window,
                         cx,
                     );
-                    items.push(div().w_full().min_w_0().pt(gap).child(row));
                     if item.is_list_item() {
                         item_index += 1;
                     }
-                }
-                div().w_full().min_w_0().pr(u(LIST_INDENT)).children(items).into_any_element()
+                    row
+                }).collect::<Vec<_>>();
+                div().w_full().min_w_0().children(rows).into_any_element()
             }
             BlockNode::CodeBlock(code_block) => code_block.render(&options, node_cx, window, cx),
             BlockNode::Custom { node, state } => {
@@ -4968,7 +4966,7 @@ impl BlockNode {
                 // columns are measured while rendering, so they are measured
                 // at the same size the cells are laid out with; the actions
                 // row below keeps the body size.
-                let text_size = body_font_size(node_cx, window);
+                let text_size = body_font_size(node_cx, window) * 0.875;
                 window.with_text_style(
                     Some(TextStyleRefinement {
                         font_size: Some(text_size.into()),

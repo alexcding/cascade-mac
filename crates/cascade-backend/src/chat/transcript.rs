@@ -1,5 +1,5 @@
 //! A terminal session's conversation as a read-only chat thread (`GET /api/agent/transcript
-//! ?format=thread`), so the chat page shows it as it shows its own chats. The turns are the
+//! ?format=thread`), so a chat view shows it as it shows its own chats. The turns are the
 //! transcript's (`agents::transcript`); each tool call and thinking block becomes the activity the
 //! chat engine would have made of it, by handing the engine's own projection
 //! (`project_provider_runtime_activities`) the runtime events a live session would have sent. A

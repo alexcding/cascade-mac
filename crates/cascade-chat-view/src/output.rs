@@ -5,7 +5,7 @@
 //! our own and the iPhone, with no page and no script.
 use crate::item::{Changed, Item, Kind, Part, State, clock};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 /// What the ids of this file's steps begin with: only these stand along a line.
 pub(crate) const OURS: &str = "~";
@@ -22,7 +22,7 @@ const STEP: f32 = 6.;
 const WORKED: f64 = 10_000.;
 
 #[derive(Clone, Debug, PartialEq)]
-struct Tool { name: String, input: Value, result: Option<String>, failed: bool, done: bool, stopped: bool }
+struct Tool { name: String, input: Value, result: Option<String>, failed: bool, done: bool, stopped: bool, /* A subagent's own chat. */ thread: Option<String> }
 #[derive(Clone, Debug, PartialEq)]
 enum What {
     /// `sending`: typed or on its way, and not in the thread yet. `joins`: it went into the turn at work.
@@ -232,7 +232,11 @@ impl Output {
         let turn = &thread["latestTurn"];
         let current = session["activeTurnId"].as_str().or(turn["turnId"].as_str()).filter(|_| runs);
         let mut events: Vec<(f64, u64, Event)> = vec![];
+        // The messages that have a turn of their own, and whether it is still to come.
+        let mut own: HashMap<String, bool> = HashMap::new();
         let mut last = 0.;
+        // Sent while the turn at work already was: it waits for that turn to end.
+        let asked = time(&turn["requestedAt"]).filter(|_| current.is_some() && turn["completedAt"].is_null());
         for m in list("messages") {
             let at = time(&m["createdAt"]).unwrap_or(last);
             last = at;
@@ -240,7 +244,9 @@ impl Output {
             let what = match text(m, "role") {
                 "user" => {
                     let files = m["attachments"].as_array().into_iter().flatten().filter_map(|f| f["name"].as_str().or(f["type"].as_str())).map(String::from).collect();
-                    What::User { text: said, files, sending: false, joins: m["startsNewTurn"] == false }
+                    let waits = m["startsNewTurn"] == true && asked.is_some_and(|asked| at > asked);
+                    if m["startsNewTurn"] == true { own.insert(text(m, "id").to_string(), waits); }
+                    What::User { text: said, files, sending: false, joins: waits || m["startsNewTurn"] == false }
                 }
                 "assistant" if !said.trim().is_empty() => What::Words { text: said, live: m["streaming"] == true },
                 _ => continue,
@@ -267,24 +273,28 @@ impl Output {
                     let ended = kind == "tool.completed" || matches!(text(p, "status"), "completed" | "failed" | "declined");
                     let result = [&data["result"], &data["rawOutput"], &data["output"], &data["item"]].into_iter().find_map(words).filter(|r| !r.is_empty());
                     let failed = text(p, "status") == "failed" || data["result"]["is_error"] == true;
+                    let child = data["receiverThreadId"].as_str().or(data["item"]["receiverThreadIds"][0].as_str()).filter(|c| !c.is_empty()).map(|c| format!("subagent:{}:{c}", self.id));
                     let input = [&data["input"], &data["item"]].into_iter().find(|v| v.as_object().is_some_and(|o| !o.is_empty())).cloned();
                     match calls.get(&call) {
                         Some(&ix) => if let What::Tool(t) = &mut events[ix].2.what {
                             if let Some(input) = input { t.input = input }
                             if result.is_some() { t.result = result }
+                            if child.is_some() { t.thread = child }
                             t.failed |= failed;
                             t.done |= ended;
                         },
                         None => {
                             calls.insert(call.clone(), events.len());
                             let name = [data["toolName"].as_str(), p["title"].as_str(), a["summary"].as_str()].into_iter().flatten().find(|n| !n.is_empty()).unwrap_or("Tool").to_string();
-                            events.push((at, order, Event { id: format!("{OURS}tool:{call}"), at, turn, what: What::Tool(Tool { name, input: input.unwrap_or(Value::Null), result, failed, done: ended, stopped: false }) }));
+                            events.push((at, order, Event { id: format!("{OURS}tool:{call}"), at, turn, what: What::Tool(Tool { name, input: input.unwrap_or(Value::Null), result, failed, done: ended, stopped: false, thread: child }) }));
                         }
                     }
                 }
                 "approval.requested" => waits.push((text(p, "requestId").into(), "Waiting for your approval")),
                 "user-input.requested" => waits.push((text(p, "requestId").into(), "Waiting for your answer")),
                 "approval.resolved" => waits.retain(|w| w.0 != text(p, "requestId")),
+                // An answer nobody was there to take; one that may be given again waits on.
+                "provider.approval.respond.failed" | "provider.user-input.respond.failed" if text(p, "settlementStatus") != "retryable" => waits.retain(|w| w.0 != text(p, "requestId")),
                 "user-input.resolved" => {
                     waits.retain(|w| w.0 != text(p, "requestId"));
                     let said: Vec<String> = p["answers"].as_object().into_iter().flatten().filter_map(|(_, v)| words(v)).filter(|s| !s.is_empty()).map(|s| s.replace('\n', ", ")).collect();
@@ -303,7 +313,7 @@ impl Output {
         // A call left open by a turn that is over runs no more.
         for (_, _, e) in &mut events { if let What::Tool(t) = &mut e.what { t.stopped = !t.done && (current.is_none() || e.turn.as_deref() != current) } }
         events.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        self.events = events.into_iter().map(|e| e.2).collect();
+        self.events = in_turns(events.into_iter().map(|e| e.2).collect(), &own, current);
         self.working = runs.then(|| time(&turn["startedAt"]).or(time(&turn["requestedAt"])).or(self.events.last().map(|e| e.at)).unwrap_or(0.));
         self.waits = waits.last().map(|w| w.1);
         self.folder = text(thread, "worktreePath").into();
@@ -341,7 +351,8 @@ impl Output {
                     if let Some(last) = out.last_mut() { last.gap = last.gap.min(6.) }
                     put(&mut out, format!("{id}:foot"), 12., Kind::Foot { copy: Some(said.join("\n\n")), time: end.map(&day), worked, changed });
                 }
-                (from, end, turn, first) = (events.get(i).map(|e| e.at), None, None, i);
+                // One that waited is worked on from where the turn before it ended.
+                (from, end, turn, first) = (events.get(i).map(|e| if e.at < f64::MAX { e.at.max(end.unwrap_or(0.)) } else { e.at }), None, None, i);
                 said.clear();
             }
             let Some(e) = events.get(i) else { break };
@@ -349,7 +360,7 @@ impl Output {
             if e.at < f64::MAX && !starts(e) { end = Some(e.at) }
             if e.runs() {
                 let to = i + events[i..].iter().take_while(|e| e.runs()).count();
-                self.run(&events[i..to], i.checked_sub(1).map(|p| events[p].at), events.get(to), held == Some(i), folder, &mut out);
+                self.run(&events[i..to], i.checked_sub(1).map(|p| events[p].at.max(from.unwrap_or(0.))), events.get(to), held == Some(i), folder, &mut out);
                 if let Some(last) = events[i..to].last() { end = Some(last.at) }
                 i = to;
                 continue;
@@ -437,12 +448,14 @@ impl Output {
         for (path, (lines, _, _)) in &edits { boxes.push((Some(path.clone()).filter(|p| !p.is_empty()), lines.clone(), None, false)) }
         // What an edit gives back only says it was made.
         if let Some(result) = t.result.as_ref().filter(|r| !r.trim().is_empty() && (edits.is_empty() || t.failed)) { boxes.push((None, result.clone(), None, t.failed)) }
-        let open = self.opened.contains(&e.id) && !boxes.is_empty();
+        // A subagent's row names its chat, which an app that shows chats opens in place of the boxes.
+        let key = t.thread.clone().unwrap_or_else(|| e.id.clone());
+        let open = self.opened.contains(&key) && !boxes.is_empty();
         let about = t.about(folder);
         let mut parts = vec![Part { strong: true, ..Part::of(t.title()) }];
         if !about.is_empty() { parts.push(Part::of(format!("  {about}"))) }
         out.push(Item { id: e.id.clone(), gap: STEP, kind: Kind::Line {
-            parts, icon: Some(t.icon().into()), inset: 1, toggle: (!boxes.is_empty()).then(|| e.id.clone()), open, chevron: false, shimmer: false, added: sum(|e| e.1), removed: sum(|e| e.2), state: t.state(),
+            parts, icon: Some(t.icon().into()), inset: 1, toggle: (t.thread.is_some() || !boxes.is_empty()).then_some(key), open, chevron: false, shimmer: false, added: sum(|e| e.1), removed: sum(|e| e.2), state: t.state(),
         } });
         if open {
             for (n, (title, text, note, failed)) in boxes.into_iter().enumerate() {
@@ -450,6 +463,38 @@ impl Output {
             }
         }
     }
+}
+
+/// In time's order, but for a message sent while a turn was at work and answered in one of its own (`own`: whether that is
+/// still to come): it stands after the turn it waited for, not in the middle of it. `current` is the turn at work.
+fn in_turns(events: Vec<Event>, own: &HashMap<String, bool>, current: Option<&str>) -> Vec<Event> {
+    if own.is_empty() { return events }
+    let mut ends: HashMap<&str, usize> = HashMap::new();
+    for (i, e) in events.iter().enumerate() { if let Some(t) = &e.turn { ends.insert(t, i); } }
+    // Two sent in a row are answered in a row; but if one is then left with no answer, the first had none.
+    let order = |in_a_row: bool| {
+        let (mut out, mut waiting, mut turn, mut owed) = (Vec::with_capacity(events.len()), VecDeque::new(), None::<&str>, false);
+        for (i, e) in events.iter().enumerate() {
+            let next = e.turn.as_deref().filter(|t| Some(*t) != turn);
+            if let Some(&to_come) = own.get(&e.id) {
+                if to_come || (owed && in_a_row) || turn.is_some_and(|t| ends[t] > i) || !waiting.is_empty() { waiting.push_back(i); continue }
+                owed = true;
+            } else if let Some(next) = next {
+                if !owed && turn.is_some() { out.extend(waiting.pop_front()) }
+                (turn, owed) = (Some(next), false);
+            } else if matches!(e.what, What::Failure(_)) {
+                owed = false;
+            }
+            out.push(i);
+        }
+        let left = waiting.iter().any(|&i| !own[&events[i].id]) && current.is_none_or(|c| ends.contains_key(c));
+        out.extend(waiting);
+        (out, left)
+    };
+    let (mut out, left) = order(true);
+    if left { out = order(false).0 }
+    let mut events: Vec<Option<Event>> = events.into_iter().map(Some).collect();
+    out.into_iter().filter_map(|i| events[i].take()).collect()
 }
 
 /// What a turn's edits changed, where no checkpoint of it says.
@@ -512,13 +557,69 @@ mod tests {
         assert_eq!(ids(&o).len(), 7);
     }
 
+    /// Chats of our own: `sent` are messages by when, `did` the turns' words by when and whose.
+    fn chat(sent: &[(&str, u32)], did: &[(&str, u32, &str)], now: Option<(&str, u32)>) -> Vec<String> {
+        let at = |s: u32| format!("2026-10-05T10:00:{s:02}.000Z");
+        let messages: Vec<Value> = sent.iter().map(|(id, s)| json!({"id": id, "role": "user", "text": id, "startsNewTurn": true, "createdAt": at(*s)}))
+            .chain(did.iter().map(|(id, s, turn)| json!({"id": id, "role": "assistant", "text": id, "turnId": turn, "createdAt": at(*s)}))).collect();
+        let mut o = Output::default();
+        o.read(&json!({"thread": {"id": "t", "messages": messages, "activities": [], "session": {"status": if now.is_some() { "running" } else { "ready" }, "activeTurnId": now.map(|n| n.0)},
+            "latestTurn": now.map(|n| json!({"turnId": n.0, "requestedAt": at(n.1), "startedAt": at(n.1), "completedAt": null}))}}).to_string());
+        ids(&o)
+    }
+
+    #[test]
+    fn a_message_sent_mid_turn_stands_after_that_turn() {
+        // Waiting, then at work, then answered.
+        assert_eq!(chat(&[("u", 1), ("v", 5)], &[("a", 3, "A"), ("b", 9, "A")], Some(("A", 1))), ["u", "a", "b", "v", "working"]);
+        assert_eq!(chat(&[("u", 1), ("v", 5)], &[("a", 3, "A"), ("b", 9, "A")], Some(("B", 10))), ["u", "a", "b", "b:foot", "v", "working"]);
+        let done = ["u", "a", "b", "b:foot", "v", "c", "c:foot"];
+        assert_eq!(chat(&[("u", 1), ("v", 5)], &[("a", 3, "A"), ("b", 9, "A"), ("c", 12, "B")], None), done);
+        // Two waited, and each has its own answer.
+        assert_eq!(chat(&[("u", 1), ("v", 5), ("w", 6)], &[("a", 3, "A"), ("b", 9, "A"), ("c", 12, "B"), ("d", 15, "C")], None), ["u", "a", "b", "b:foot", "v", "c", "c:foot", "w", "d", "d:foot"]);
+        // Sent before the first turn said anything.
+        assert_eq!(chat(&[("u", 1), ("v", 2)], &[("a", 3, "A")], Some(("A", 1))), ["u", "a", "v", "working"]);
+        assert_eq!(chat(&[("u", 1), ("v", 2)], &[("a", 3, "A"), ("b", 9, "B")], None), ["u", "a", "a:foot", "v", "b", "b:foot"]);
+        // The first was stopped before it said anything: the answer is the second's.
+        assert_eq!(chat(&[("u", 1), ("v", 5)], &[("a", 8, "B")], None), ["u", "v", "a", "a:foot"]);
+        assert_eq!(chat(&[("u", 1), ("v", 5)], &[("a", 8, "B")], Some(("B", 6))), ["u", "v", "a", "working"]);
+    }
+
+    #[test]
+    fn a_request_nobody_can_answer_is_waited_for_no_more() {
+        let waits = |more: Value| {
+            let mut o = Output::default();
+            let asked = json!({"id": "q", "kind": "approval.requested", "createdAt": "2026-10-05T10:00:01.000Z", "payload": {"requestId": "r"}});
+            o.read(&json!({"thread": {"id": "t", "messages": [], "activities": [asked, more], "session": {"status": "running", "activeTurnId": "A"}}}).to_string());
+            o.items(|_| String::new()).iter().any(|i| matches!(&i.kind, Kind::Working { text, .. } if text.starts_with("Waiting")))
+        };
+        let failed = |status: Value| json!({"id": "f", "kind": "provider.approval.respond.failed", "createdAt": "2026-10-05T10:00:02.000Z", "payload": {"requestId": "r", "settlementStatus": status}});
+        assert!(waits(Value::Null) && waits(failed(json!("retryable"))));
+        assert!(!waits(failed(json!("uncertain"))) && !waits(failed(Value::Null)));
+    }
+
+    #[test]
+    fn a_subagents_row_names_its_chat() {
+        let mut o = Output::default();
+        let call = |kind: &str, input: Value| json!({"id": kind, "kind": kind, "turnId": "A", "createdAt": "2026-10-05T10:00:01.000Z",
+            "payload": {"data": {"toolCallId": "c", "toolName": "Agent", "receiverThreadId": "c", "input": input}}});
+        o.read(&json!({"thread": {"id": "t", "messages": [], "session": {"status": "running", "activeTurnId": "A"}, "activities": [call("tool.started", json!({}))]}}).to_string());
+        let key = |o: &Output| o.items(|_| String::new()).iter().find_map(|i| match &i.kind { Kind::Line { toggle: Some(k), .. } if k.starts_with("subagent:") => Some(k.clone()), _ => None });
+        assert_eq!(key(&o).as_deref(), Some("subagent:t:c"));
+        // Where no chat is opened by it, it opens its boxes as any other call does.
+        o.read(&json!({"thread": {"id": "t", "messages": [], "session": {"status": "running", "activeTurnId": "A"}, "activities": [call("tool.updated", json!({"prompt": "Look"}))]}}).to_string());
+        let before = o.items(|_| String::new()).len();
+        o.toggle("subagent:t:c");
+        assert_eq!(o.items(|_| String::new()).len(), before + 1);
+    }
+
     #[test]
     fn a_turn_at_work_shows_its_steps_and_ends_in_a_moving_line() {
         let mut o = Output::default();
         o.read(&thread(true, &["Run it"]));
         let items = o.items(|_| String::new());
         assert_eq!(ids(&o), ["u0", "run:~tool:c", "~tool:c", "~tool:e", "a", "working"]);
-        assert!(items[4].live() && items[5].ticks() == Some(crate::item::Tick::Sheen));
+        assert!(items[4].live() && items[5].moves());
         assert!(matches!(items[3].kind, Kind::Line { state: State::Runs, .. }));
     }
 

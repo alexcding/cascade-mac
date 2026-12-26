@@ -68,7 +68,7 @@ struct TranscriptThreadQuery: Equatable, Sendable {
     func agentStatus(cli: String, worktree: String, task: String) async -> AgentStatus?
     /// `conversation` is the one the agent is in, when known: its transcript alone is read.
     func agentTranscript(cli: String, worktree: String, since: String?, conversation: String?) async throws -> AgentTranscript
-    /// The same conversation as a read-only chat thread, `{revision, snapshot}`, for the chat page:
+    /// The same conversation as a read-only chat thread, `{revision, snapshot}`:
     /// under `threadID` and `projectID`, with the approvals the terminal `runID` waits on.
     func agentTranscriptThread(_ query: TranscriptThreadQuery, since: String?) async throws -> JSONValue
     /// The CLI's slash commands in this worktree, for the chat's `/` suggestions.
@@ -82,7 +82,7 @@ struct TranscriptThreadQuery: Equatable, Sendable {
     /// Starts a pane Terminal tab's shell in the session's worktree, if it has none.
     func prepareWorkspaceShell(_ tab: WorkspaceToolTab, in context: WorkspaceContext) async
 
-    /// One of the chat page's reads of a folder (`ChatFileAccess.folderMethods`), through the chat
+    /// One of a chat's reads of a folder (`ChatFileAccess.folderMethods`), through the chat
     /// backend, for a terminal session's read-only chat.
     func chatFolderRead(_ method: String, params: JSONValue) async throws -> JSONValue
 
@@ -113,7 +113,7 @@ extension WorkspaceServing {
     func unwatchPermissions(runID: String, watcher: UUID) {}
     func answerPermission(_ id: String, decision: String) async throws {}
     func answerPermission(_ id: String, reply: AgentPromptReply) async throws {}
-    func chatFolderRead(_ method: String, params: JSONValue) async throws -> JSONValue { throw TranscriptPageBackend.unavailable }
+    func chatFolderRead(_ method: String, params: JSONValue) async throws -> JSONValue { throw TranscriptChatModel.unavailable }
     func agentCatalog(cli: String) async -> AgentCatalog? { nil }
     func agentStatus(cli: String, worktree: String, task: String) async -> AgentStatus? { nil }
     func agentTranscript(cli: String, worktree: String, since: String?, conversation: String?) async throws -> AgentTranscript {
@@ -728,7 +728,7 @@ extension WorkspaceServing {
                         return try await service.agentTranscriptThread(query, since: since)
                     },
                     files: { @MainActor [weak self] method, params in
-                        guard let service = self?.service else { throw TranscriptPageBackend.unavailable }
+                        guard let service = self?.service else { throw TranscriptChatModel.unavailable }
                         return try await service.chatFolderRead(method, params: params)
                     }),
                 showTerminal: { [weak self] in self?.setChatShown(false) },
@@ -893,10 +893,10 @@ extension WorkspaceServing {
     }
     /// Chat events were missed: every tab's page reads its thread again, and its providers.
     func resyncPaneChats() {
-        for model in paneChats.values { model.chat?.page.resync() }
+        for model in paneChats.values { model.chat?.live.changed() }
     }
     func refreshPaneChatProviders() {
-        for model in paneChats.values { model.chat?.page.refreshProviders() }
+        for model in paneChats.values { model.chat?.live.refreshProviders() }
     }
     func setContextPresented(_ presented: Bool) {
         guard canToggleContext, let context else { return }

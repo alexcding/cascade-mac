@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// A terminal session's conversation with no page: the shared chat view fills the pane (`ChatTranscript`), its rows made of the
+/// A conversation on the Mac, a terminal session's or a chat's of our own: the shared chat view fills the pane (`ChatTranscript`), its rows made of the
 /// session's thread by that view's own code, as on the iPhone (`ChatRows`), and the message box is the app's alone
 /// (`TerminalComposer`). The session's chat owns it and says what the session does (`TranscriptChatModel`); a view only attaches it.
 @MainActor @Observable final class TerminalChat {
@@ -12,13 +12,18 @@ import SwiftUI
     private(set) var atEnd = true
     /// The thread as last read says the agent works, for a CLI whose hooks say nothing of it.
     @ObservationIgnored private(set) var threadRuns = false
+    /// A turn's changed files are asked for, by the turn's id.
+    @ObservationIgnored var onReview: (String) -> Void = { _ in }
+    /// A subagent's own chat; where none can be shown its row opens in place.
+    @ObservationIgnored var onThread: ((String) -> Void)?
     /// The conversation could not be read.
     @ObservationIgnored var onFail: () -> Void = {}
     /// Its name among the rows kept: this chat's alone, though the session has another after it.
     @ObservationIgnored private let id = UUID().uuidString
     @ObservationIgnored private let context: ChatPageContext
-    @ObservationIgnored private var snapshot: (json: String, revision: String)
-    @ObservationIgnored private var read = 0
+    /// The conversation as last read, and how often it was.
+    @ObservationIgnored private(set) var snapshot: (json: String, revision: String)
+    @ObservationIgnored private(set) var read = 0
     @ObservationIgnored private var sending: [SentMessage] = []
     /// The conversation is there: until then what is shown is what was sent into an empty one.
     @ObservationIgnored private var opened = false
@@ -37,7 +42,9 @@ import SwiftUI
         transcript.tell = { [weak self] note in
             guard let self, !closed else { return }
             switch note["kind"]?.string {
-            case "toggle": if let key = note["key"]?.string { toggle(key) }
+            case "toggle":
+                guard let key = note["key"]?.string else { return }
+                if key.hasPrefix("review:") { onReview(String(key.dropFirst(7))) } else if let onThread, key.hasPrefix("subagent:") { onThread(key) } else { toggle(key) }
             case "atEnd": atEnd = note["atEnd"]?.bool ?? true
             case "link":
                 guard let link = note["url"]?.string else { return }
@@ -134,27 +141,32 @@ import SwiftUI
 /// It on screen: the conversation, the message box over its foot, and in the box's place what the agent asks.
 struct TerminalChatView: View {
     let chat: TerminalChat
-    let session: TranscriptChatModel
-    let terminal: ChatPageComposerView.Terminal
+    let session: any ChatAsking
+    /// A terminal session's own controls; a chat's are its box's.
+    var terminal: ChatPageComposerView.Terminal? = nil
     /// The list its CLI has up in the terminal.
-    let menu: AgentMenuPanel?
+    var menu: AgentMenuPanel? = nil
+    /// Nothing can be written to it: a subagent's thread, another Mac's chat. What its agent asks is asked all the same.
+    var readOnly = false
     @State private var boxHeight: CGFloat = 0
     @State private var panelHeight: CGFloat = 0
 
     var body: some View {
         let zoom = ChatPageZoom.current, asks = session.permission != nil || menu != nil
-        let foot = asks && panelHeight > 0 ? panelHeight : boxHeight
+        let foot = asks && panelHeight > 0 ? panelHeight : readOnly ? 0 : boxHeight
         ZStack(alignment: .bottom) {
-            ChatPageSurface(transcript: chat.transcript, zoom: zoom)
-            fade.frame(height: foot).allowsHitTesting(false)
+            ChatSurface(transcript: chat.transcript, zoom: zoom)
+            if foot > 0 { fade.frame(height: ComposerMetrics.foot).allowsHitTesting(false) }
             VStack(spacing: 8) {
                 ToEndButton(shown: !chat.atEnd) { chat.toEnd() }
                 if let error = session.error { failure(error).composerColumn(zoom: zoom, foot: 0) }
                 ZStack(alignment: .bottom) {
-                    ChatPageComposerView(composer: chat.box, terminal: terminal, find: {})
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { boxHeight = $0 }
-                        // Kept under what is asked, with what is written in it.
-                        .opacity(asks ? 0 : 1).disabled(asks).accessibilityHidden(asks)
+                    if !readOnly {
+                        ChatPageComposerView(composer: chat.box, terminal: terminal)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { boxHeight = $0 }
+                            // Kept under what is asked, with what is written in it.
+                            .opacity(asks ? 0 : 1).disabled(asks).accessibilityHidden(asks)
+                    }
                     Group {
                         if let prompt = session.permission { AgentPromptPanel(prompt: prompt, session: session).id(prompt.id) } else if let menu { menu }
                     }
@@ -181,14 +193,10 @@ struct TerminalChatView: View {
         }
     }
 
-    /// The conversation goes faint behind the glass, and is gone at the foot of the margin under it (`styles.css`, as the page has it).
+    /// The conversation is gone at the foot of the margin under the box. Behind the box it is faint in the box's own shape
+    /// (`ComposerGlass`).
     private var fade: some View {
-        GeometryReader { room in
-            let height = max(room.size.height, 81), ground = Theme.paneBackground
-            LinearGradient(stops: [.init(color: ground.opacity(0), location: 0), .init(color: ground.opacity(0.65), location: 28 / height),
-                                   .init(color: ground.opacity(0.7), location: 1 - 52 / height), .init(color: ground, location: 1 - 4 / height)],
-                           startPoint: .top, endPoint: .bottom)
-        }
+        LinearGradient(colors: [Theme.paneBackground.opacity(0), Theme.paneBackground], startPoint: .top, endPoint: .bottom)
     }
 
     private func failure(_ message: String) -> some View {

@@ -1,99 +1,81 @@
 import SwiftUI
-import WebKit
 
-/// A chat session's screen: its page, edge to edge, with the message box under it (`ChatPageView`); the
+/// A chat session's screen: the conversation, edge to edge, with the message box over its foot; the
 /// toolbar above carries the title, the agent and the folder.
 struct ChatView: View {
     let model: ChatViewModel
 
     var body: some View {
-        ChatPageView(page: model.page)
+        LiveChatView(live: model.live)
             .accessibilityIdentifier("chat-screen")
     }
 }
 
-/// Puts the model's web view on screen, over the conversation where the app draws that (`ChatTranscript`), or that alone. It
-/// never makes either: the view model owns them, so the conversation survives the view being rebuilt.
-struct ChatPageSurface: NSViewRepresentable {
-    var webView: WKWebView? = nil
-    var transcript: ChatTranscript? = nil
-    /// With no page to say it (`ChatPageZoom`).
-    var zoom: CGFloat = 1
-
-    func makeNSView(context: Context) -> ChatPageSurfaceHost { ChatPageSurfaceHost() }
-    func updateNSView(_ host: ChatPageSurfaceHost, context: Context) {
-        host.show(webView, transcript: transcript)
-        if webView == nil { transcript?.setZoom(zoom) }
+/// A chat of our own, wherever it is shown.
+struct LiveChatView: View {
+    let live: LiveChat
+    var body: some View {
+        TerminalChatView(chat: live.chat, session: live, readOnly: live.context.readOnly)
+            .background(Theme.paneBackground, ignoresSafeAreaEdges: [])
+            .sheet(isPresented: Binding(get: { live.review != nil }, set: { if !$0 { live.closeReview() } })) {
+                if let review = live.review {
+                    VStack(spacing: 0) {
+                        DiffView(model: review, showsHeader: false)
+                        Divider()
+                        HStack { Spacer(); Button("Done") { live.closeReview() }.keyboardShortcut(.cancelAction) }.padding(12)
+                    }
+                    .frame(minWidth: 760, idealWidth: 960, minHeight: 480, idealHeight: 680)
+                }
+            }
     }
-    static func dismantleNSView(_ host: ChatPageSurfaceHost, coordinator: ()) { host.show(nil) }
 }
 
-final class ChatPageSurfaceHost: NSView, NSMenuItemValidation {
+/// Puts the conversation on screen. It never makes it: the model owns it, so it survives the view being rebuilt.
+struct ChatSurface: NSViewRepresentable {
+    let transcript: ChatTranscript
+    var zoom: CGFloat = 1
+
+    func makeNSView(context: Context) -> ChatSurfaceHost { ChatSurfaceHost() }
+    func updateNSView(_ host: ChatSurfaceHost, context: Context) {
+        host.show(transcript)
+        transcript.setZoom(zoom)
+    }
+    static func dismantleNSView(_ host: ChatSurfaceHost, coordinator: ()) { host.show(nil) }
+}
+
+final class ChatSurfaceHost: NSView, NSMenuItemValidation {
     private(set) weak var transcript: ChatTranscript?
-    private weak var webView: WKWebView?
     private var watched: [any NSObjectProtocol] = []
 
-    /// The page says where the conversation is from its top left.
     override var isFlipped: Bool { true }
 
-    func show(_ webView: WKWebView?, transcript: ChatTranscript? = nil) {
-        self.webView = webView
-        if self.transcript !== transcript {
-            // A page kept across chats goes to the next chat's host before this one lets go of it: what that one set stands.
-            self.transcript = transcript
-            if let webView { transcript?.setZoom(webView.pageZoom) }
-        }
-        for view in subviews where view !== webView && view !== transcript?.view { view.removeFromSuperview() }
-        if let webView, webView.superview !== self {
-            webView.frame = bounds
-            webView.autoresizingMask = [.width, .height]
-            addSubview(webView)
-        }
+    func show(_ transcript: ChatTranscript?) {
+        self.transcript = transcript
+        for view in subviews where view !== transcript?.view { view.removeFromSuperview() }
         transcript?.onPlace = { [weak self] in self?.place() }
         place()
     }
 
-    /// The conversation goes where the page has it, and is hidden while the page draws it itself.
+    /// The conversation fills this view, in its colours, once there is one.
     private func place() {
         guard let transcript, let view = transcript.view else { return }
-        guard let frame = conversation else { view.isHidden = true; return }
+        guard transcript.ready else { view.isHidden = true; return }
         let arrived = view.superview !== self
-        if arrived { addSubview(view, positioned: .below, relativeTo: webView) }
-        if arrived, webView == nil { followAppearance() }
-        if view.frame != frame { view.frame = frame }
+        if arrived { addSubview(view); followAppearance() }
+        if view.frame != bounds { view.frame = bounds }
         if arrived || view.isHidden { view.isHidden = false; transcript.hostChanged() }
     }
 
-    private var conversation: CGRect? {
-        guard let transcript, transcript.ready else { return nil }
-        guard let webView else { return bounds }
-        guard let place = transcript.place else { return nil }
-        return place.frame.applying(.init(scaleX: webView.pageZoom, y: webView.pageZoom)).integral
-    }
-
-    /// With no page the conversation fills this view, in its colours.
     override func layout() {
         super.layout()
-        if webView == nil { place() }
+        place()
     }
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         followAppearance()
     }
     private func followAppearance() {
-        guard webView == nil, let transcript else { return }
-        transcript.setLook(dark: effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua, surface: ChatPageContext.surface(in: effectiveAppearance))
-    }
-
-    /// Over the conversation the pointer is the conversation's, but where something of the page's stands on it.
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        let here = convert(point, from: superview)
-        if let transcript, let place = transcript.place, !place.covered, let view = transcript.view, !view.isHidden, view.superview === self,
-           view.frame.contains(here), let zoom = webView?.pageZoom,
-           !place.over.contains(where: { $0.contains(CGPoint(x: here.x / zoom, y: here.y / zoom)) }) {
-            return view.hitTest(here)
-        }
-        return super.hitTest(point)
+        transcript?.setLook(dark: effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua, surface: PageAssets.surface(in: effectiveAppearance))
     }
 
     /// The conversation's view answers no menu of the app's: what is asked of it comes here next.
@@ -113,20 +95,6 @@ final class ChatPageSurfaceHost: NSView, NSMenuItemValidation {
                 MainActor.assumeIsolated { self?.transcript?.hostChanged() }
             }
         }
-    }
-}
-
-/// What went wrong in a chat page, over it.
-struct ChatPageFailure: View {
-    let message: String
-
-    var body: some View {
-        Label(message, systemImage: "exclamationmark.triangle")
-            .font(.system(size: 12)).foregroundStyle(Theme.warn)
-            .lineLimit(2).textSelection(.enabled)
-            .padding(.horizontal, 12).padding(.vertical, 8)
-            .background(Theme.warnBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .padding(12)
     }
 }
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The shared chat view (crates/cascade-chat-view) as a library in the app, which loads it only with Settings → General →
-# New chat view on. It needs a newer Rust than the rest, named by its rust-toolchain.toml; rustup keeps that beside the others.
+# The shared chat view (crates/cascade-chat-view) as a library in the app, which draws every chat with it.
+# It needs a newer Rust than the rest, named by its rust-toolchain.toml; rustup keeps that beside the others.
 # Usage: build-chat-view.sh <Cascade.app> <Debug|Release>. A Release build takes the small one, which takes minutes to link.
 set -euo pipefail
 APP="${1:?usage: build-chat-view.sh /path/Cascade.app Debug|Release}"

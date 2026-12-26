@@ -5,7 +5,7 @@
 
 (number) @number
 
-(pair key: (string) @property)
+(pair key: (string) @attribute)
 
 [
   (true)

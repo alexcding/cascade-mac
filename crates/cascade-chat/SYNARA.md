@@ -383,11 +383,8 @@ that applies is ported):
   for the turn, and `ChatEngine::append_turn_activity` checks that turn still runs and appends on the
   engine's task in one step (refused as `ChatError::Invalid` otherwise); an activity whose id the
   thread already has is that retry and appends nothing. The inline visual tool
-  (`S/agentGateway/inlineVisualTools.ts`, `S/inlineVisualStore.ts`, `C/inlineVisual.ts`,
-  `C/inlineVisualSpec.ts`, `packages/shared/src/inlineVisualFormula.ts`) is ported in
-  `cascade-backend/src/gateway/visuals.rs` and `visuals/{store,spec,formula}.rs`, its store under this
-  engine's `attachments/visuals/`, removed with a deleted thread by the backend on the engine's
-  `Removed` event, and its `orchestration.getInlineVisual` read in `cascade-backend/src/chat.rs`.
+  (`S/agentGateway/inlineVisualTools.ts`) is not offered: the chat view draws no visuals. Those shown while a chat was a
+  web page are read (`orchestration.getInlineVisual`) and removed with their thread by `cascade-backend/src/gateway/visuals.rs`.
 - **Providers.** Claude and Codex. The ACP family (Cursor, Droid, Grok, Devin, OMP), OpenCode,
   Pi and Antigravity are not ported yet.
 

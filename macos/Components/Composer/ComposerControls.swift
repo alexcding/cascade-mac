@@ -33,10 +33,20 @@ struct ComposerSheet<Field: View, Below: View, Leading: View, Chips: View, Agent
             }
         }
         .padding(.top, 18).padding([.horizontal, .bottom], ComposerMetrics.inset)
-        // Behind the content, not around it, so the text and marks on it keep their own colours. The system's
-        // glass with nothing over it: a wash hides its rim and what shows through, and it reads as a blur.
-        // How frosted it is, is the person's own (System Settings, Appearance, Liquid Glass).
-        .background { Color.clear.glassEffect(.regular, in: ComposerMetrics.shape) }
+        .background { ComposerGlass() }
+    }
+}
+
+/// What a message box, or what stands in its place, is made of. Behind the content, not around it, so the text and marks on
+/// it keep their own colours. The system's glass with nothing over it: a wash hides its rim and what shows through, and it
+/// reads as a blur. How frosted it is, is the person's own (System Settings, Appearance, Liquid Glass). What is behind it is
+/// faint in the glass's own shape, so nothing of that shows past its corners.
+struct ComposerGlass: View {
+    var body: some View {
+        ZStack {
+            ComposerMetrics.shape.fill(Theme.paneBackground.opacity(0.7))
+            Color.clear.glassEffect(.regular, in: ComposerMetrics.shape)
+        }
     }
 }
 

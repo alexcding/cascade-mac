@@ -71,31 +71,17 @@ extension AppViewModel: ChatCoordinating {
 
     func makeChatModel(threadID: String) -> ChatViewModel? {
         guard chatService != nil, let shell = chats.shell(threadID) else { return nil }
-        return chatModel(for: shell, page: chatScreenPage())
+        return chatModel(for: shell)
     }
 
-    /// The chat's model, in `page` (the chat screen's) or in a page of its own.
-    private func chatModel(for shell: ChatThreadShell, page: ChatPageHost?) -> ChatViewModel {
+    private func chatModel(for shell: ChatThreadShell) -> ChatViewModel {
         let threadID = shell.id
-        let dark = NSApp?.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        // A subagent's thread follows its parent's agent: the page shows it without a composer.
+        // A subagent's thread follows its parent's agent: it is shown without a message box.
         let context = ChatPageContext(threadId: threadID, projectId: shell.projectId, cwd: chatFolder(shell),
-                                      projectName: chatPlaceName(shell), appearance: dark ? .dark : .light,
-                                      readOnly: shell.subagent)
+                                      projectName: chatPlaceName(shell), readOnly: shell.subagent)
         return chatFactory.chat(threadID: threadID, shell: shell, context: context,
-                                backend: ChatServiceBackend(service: { [weak self] in self?.chatService }),
-                                page: page)
+                                backend: ChatServiceBackend(service: { [weak self] in self?.chatService }))
     }
-
-    /// The chat screen's page (`chatPage`), made when first wanted.
-    func chatScreenPage() -> ChatPageHost? {
-        if chatPage == nil { chatPage = chatFactory.chatPage() }
-        return chatPage
-    }
-
-    /// Loads the chat screen's page before a chat is opened in it, so the first chat shows as fast
-    /// as the next. The app calls it once it is up; tests, which do not, load it with their first chat.
-    func loadChatPage() { chatScreenPage()?.load() }
 
     /// The folder a chat works in: its own, or its project's when it names none.
     func chatFolder(_ shell: ChatThreadShell) -> String {
@@ -103,7 +89,7 @@ extension AppViewModel: ChatCoordinating {
     }
 
     func performChatAction(_ action: ChatViewModel.Action, threadID: String) {
-        // A file the page names is the agent's word: only one inside the chat's folder is followed.
+        // A file the chat names is the agent's word: only one inside the chat's folder is followed.
         func confined(_ path: String) -> URL? {
             guard let shell = chats.shell(threadID), let file = ChatFileAccess.confined(path, to: chatFolder(shell)) else { return nil }
             return URL(fileURLWithPath: file)
@@ -115,31 +101,10 @@ extension AppViewModel: ChatCoordinating {
             // A chat has no workspace pane of its own: the file opens in its default app, unless
             // opening it would run something (an app, a script Terminal runs), which Finder shows.
             if ChatFileAccess.runsWhenOpened(url.path) { desktop.reveal(url) } else { desktop.openBrowser(url) }
-        case .revealFile(let path):
-            guard let url = confined(path) else { return }
-            desktop.reveal(url)
-        case .openTurnDiff(_, _, let filePath):
-            // The page draws a turn's diff itself. A chat working in a session's worktree can also
-            // show that worktree's changes in the session's Diff, scrolled to the file asked for;
-            // any other folder has none.
-            guard let shell = chats.shell(threadID), let session = sessionWorking(in: chatFolder(shell)) else {
-                Logger(subsystem: "com.cascade.app", category: "chat").notice("chat \(threadID, privacy: .public): turn diff asked for, no session's Diff for its folder")
-                return
-            }
-            select(.session(session.id))
-            guard let context = viewer.active, context.id == "task:\(session.id)" else { return }
-            if context.pane != .diff {
-                prepareChanges(for: session, context: context)
-                guard diffModels[context.id] != nil else { return }
-                context.setPane(.diff)
-            }
-            if let filePath { diffModels[context.id]?.reveal(path: filePath) }
         case .openThread(let id):
             // The coordinator goes to it; a chat the list has not heard of yet (a fork just made)
             // is read again, and its screen comes when the list has it.
             if chats.shell(id) == nil { chats.reload() }
-        case .openSettings:
-            coordinator.presentSettingsWindow()
         }
     }
 
@@ -151,8 +116,7 @@ extension AppViewModel: ChatCoordinating {
 
     func makePaneChat(threadID: String, in context: WorkspaceContext) -> ChatViewModel? {
         guard viewer.contexts[context.id] === context, chatService != nil, let shell = chats.shell(threadID) else { return nil }
-        // A tab's page is its own: its chat stays while the chat screen shows others.
-        return chatModel(for: shell, page: nil)
+        return chatModel(for: shell)
     }
 
     func makePaneNewChat(in context: WorkspaceContext) -> NewChatViewModel? {

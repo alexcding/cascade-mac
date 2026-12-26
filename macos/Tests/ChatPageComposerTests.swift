@@ -3,7 +3,7 @@ import SwiftUI
 import Testing
 import UniformTypeIdentifiers
 
-/// The message box as its page would drive it: what it is told, and what it says back.
+/// The message box as its other half would drive it: what it is told, and what it says back.
 @MainActor private final class Box {
     let composer: ChatPageComposer
     var said: [[String: JSONValue]] = []
@@ -14,11 +14,11 @@ import UniformTypeIdentifiers
         composer.tell = { [unowned self] in said.append($0) }
         composer.add = { [unowned self] in added.append($0) }
     }
-    /// The page's text, answering the edit numbered `seq`.
-    func text(_ value: String, seq: Int, cursor: Int? = nil) {
-        composer.receive(["text": ["value": .string(value), "cursor": .number(Double(cursor ?? (value as NSString).length)), "seq": .number(Double(seq))]])
+    /// Text that is not the person's typing.
+    func text(_ value: String, cursor: Int? = nil) {
+        composer.begin(placeholder: "Ask anything", takesFiles: true, filesLabel: "Add files")
+        composer.replace(value, caret: cursor ?? (value as NSString).length)
     }
-    var seq: Int { said.last { $0["type"] == "edit" }?["seq"]?.number.map { Int($0) } ?? 0 }
     var types: [String] { said.compactMap { $0["type"]?.string } }
 }
 
@@ -39,7 +39,7 @@ import UniformTypeIdentifiers
         box.composer.field = view.textView
         window.isReleasedWhenClosed = false
         window.contentView = view
-        box.text(value, seq: 0)
+        box.text(value)
         sync()
         box.said = []
     }
@@ -47,53 +47,38 @@ import UniformTypeIdentifiers
     func press(_ selector: Selector) { text.doCommand(by: selector) }
 }
 
-@MainActor @Test func theBoxDrawsWhatThePageSaysOfItPartByPart() throws {
+@MainActor @Test func theBoxShowsWhatItIsToldAndIsEmptyOnceItsChatIsGone() throws {
     let box = Box(), composer = box.composer
-    #expect(!composer.told && !composer.editable)
-    box.text("half a thought", seq: 0)
-    composer.receive(["placeholder": "Ask anything", "disabled": false, "takesFiles": true,
-                      "action": ["kind": "stop", "enabled": true, "busy": false, "label": "Stop"],
-                      "permission": ["label": "Full access", "help": "h", "fullAccess": true,
-                                     "rows": [["id": "full-access", "label": "Full access", "detail": "d", "selected": true]]],
-                      "context": ["percent": 40, "label": "Context window 40%", "title": "Context", "lines": ["40%"]]])
+    #expect(!composer.editable)
+    composer.edit("too soon", cursor: 8, collapsed: true)
+    #expect(composer.text.isEmpty && box.said.isEmpty)
+    box.text("half a thought")
+    composer.show(action: .init(kind: .stop, enabled: true, busy: false, label: "Stop"))
+    composer.show(permission: .init(label: "Full access", help: "h", fullAccess: true, rows: [.init(id: "full-access", label: "Full access", detail: "d", selected: true)]))
     #expect(composer.editable && composer.text == "half a thought" && composer.placeholder == "Ask anything")
-    #expect(composer.action?.kind == .stop && composer.permission?.rows.count == 1 && composer.meter?.percent == 40)
-    composer.receive(["action": nil, "disabled": true])
-    #expect(composer.action == nil && !composer.editable && composer.permission != nil, "Parts left out stay")
     composer.act()
-    #expect(box.said.isEmpty, "No button, nothing pressed")
-    composer.receive(.null)
-    #expect(!composer.told && composer.text.isEmpty && composer.permission == nil)
+    #expect(box.types == ["stop"])
+    composer.show(action: nil)
+    composer.act()
+    #expect(box.types == ["stop"], "No button, nothing pressed")
+    composer.reset()
+    #expect(!composer.editable && composer.text.isEmpty && composer.permission == nil)
 }
 
-@MainActor @Test func whatIsWrittenIsKeptAndThePagesOwnTextIsTakenInAnswerToIt() {
+@MainActor @Test func whatIsWrittenIsToldOnce() {
     let box = Box(), composer = box.composer
-    box.text("", seq: 0)
+    box.text("")
     composer.edit("/re", cursor: 3, collapsed: true)
     composer.edit("/re", cursor: 3, collapsed: true)
-    #expect(box.types == ["edit"], "Said once")
-    composer.edit("/rev", cursor: 4, collapsed: true)
-    box.text("/re", seq: 1)
-    #expect(composer.text == "/rev", "The page's echo of an older edit is not news")
-    box.text("/review ", seq: 2)
-    #expect(composer.text == "/review " && composer.caret == 8, "A command it put in is")
+    #expect(box.types == ["edit"] && composer.text == "/re")
+    composer.edit("/re", cursor: 1, collapsed: true)
+    #expect(box.said.last?["cursor"] == 1)
 }
 
-/// Return sends, and the next message is begun before the page has said the first one went.
-@MainActor @Test func aMessageBegunAsTheLastOneGoesKeepsOnlyItsOwnText() {
-    let box = Box(), composer = box.composer
-    box.text("", seq: 0)
-    composer.edit("first", cursor: 5, collapsed: true)
-    composer.edit("firstn", cursor: 6, collapsed: true)
-    box.text("", seq: 1)
-    #expect(composer.text == "n")
-    #expect(box.said.last?["text"] == "n" && box.seq == 3, "And the page is told")
-}
-
-@MainActor @Test func aFieldsKeysGoToThePageWhereItHasAMeaningForThem() {
+@MainActor @Test func aFieldsKeysAreToldWhereTheyMayHaveAMeaning() {
     let field = Field("one\ntwo")
     let box = field.box
-    // On the last of two lines Up is the text's own; on the first it is the page's.
+    // On the last of two lines Up is the text's own; on the first it is told.
     field.press(#selector(NSResponder.moveUp(_:)))
     #expect(!box.types.contains("key"))
     field.press(#selector(NSResponder.moveUp(_:)))
@@ -108,10 +93,9 @@ import UniformTypeIdentifiers
     #expect(box.said.last?["text"] == "\none\ntwo")
 }
 
-@MainActor @Test func theMenusKeysAreThePages() {
+@MainActor @Test func theMenusKeysAreTold() {
     let field = Field("/")
-    field.box.composer.receive(["menu": ["groups": [["id": "g", "label": nil, "rows": [["id": "a", "kind": "slash-command", "title": "Compact"]]]],
-                                         "activeId": "a", "status": nil, "footer": nil]])
+    field.box.composer.show(menu: .init(groups: [.init(id: "g", rows: [.init(id: "a", kind: "slash-command", title: "Compact")])], activeId: "a"))
     let keys: [(Selector, String)] = [(#selector(NSResponder.moveDown(_:)), "ArrowDown"), (#selector(NSResponder.insertTab(_:)), "Tab"),
                                       (#selector(NSResponder.insertNewline(_:)), "Enter")]
     for (selector, key) in keys {
@@ -123,21 +107,19 @@ import UniformTypeIdentifiers
     #expect(field.text.string == "/")
 }
 
-@MainActor @Test func thePagesTextGoesInTheFieldAndIsNoEditOfThePersons() {
+@MainActor @Test func textPutInTheFieldIsNoEditOfThePersons() {
     let field = Field("@re")
     field.text.insertText("a", replacementRange: field.text.selectedRange())
     #expect(field.box.said.last?["text"] == "@rea" && field.box.said.last?["cursor"] == 4)
     let edits = field.box.said.count
-    field.box.text("@README.md then", seq: field.box.seq, cursor: 11)
-    field.sync()
+    field.box.text("@README.md then", cursor: 11)
     #expect(field.text.string == "@README.md then" && field.text.selectedRange().location == 11)
     #expect(field.box.said.count == edits)
 }
 
-@MainActor @Test func aPictureOrALongTextPastedGoesBesideTheMessage() throws {
+@MainActor @Test func aPicturePastedGoesBesideTheMessage() throws {
     let box = Box(), composer = box.composer
-    box.text("", seq: 0)
-    composer.receive(["takesFiles": true, "collapsesPaste": ["lines": 3, "characters": 100]])
+    box.text("")
     let board = NSPasteboard(name: .init("composer-test-\(UUID().uuidString)"))
     defer { board.releaseGlobally() }
     let rep = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2, bitsPerSample: 8, samplesPerPixel: 4,
@@ -149,47 +131,11 @@ import UniformTypeIdentifiers
 
     board.clearContents()
     board.setString("a\nb\nc\nd", forType: .string)
-    #expect(!composer.addFiles(from: board) && composer.addLongText(from: board))
-    #expect(box.said.last?["type"] == "paste")
-    board.clearContents()
-    board.setString("short", forType: .string)
-    #expect(!composer.addLongText(from: board))
-    composer.receive(["takesFiles": false])
+    #expect(!composer.addFiles(from: board), "Text is the field's")
+    composer.begin(placeholder: "", takesFiles: false, filesLabel: "")
     board.clearContents()
     board.setData(try #require(rep.tiffRepresentation), forType: .tiff)
     #expect(!composer.addFiles(from: board), "Not while the agent waits for an answer")
-}
-
-/// Through the page's model: only its own chat's box, and nothing once the chat has left the page.
-@MainActor @Test func aPagesBoxIsItsOwnChats() async throws {
-    var pushed: [JSONValue] = []
-    let page = ChatPageModel(context: ChatPageContext(threadId: "t1", projectId: "p", cwd: "/tmp", projectName: "P"),
-                             backend: TranscriptPageBackend(read: { .null }, respond: { _, _ in .null }), output: {
-        if case .push("composer", let note) = $0 { pushed.append(note) }
-    })
-    func say(_ name: String, _ payload: JSONValue) { page.receive(message: ["kind": "event", "name": .string(name), "payload": payload]) }
-    say("ready", [:])
-    say("composer", ["threadId": "other", "state": ["placeholder": "no"]])
-    #expect(page.composer.placeholder.isEmpty)
-    say("composer", ["threadId": "t1", "state": ["placeholder": "yes", "text": ["value": "", "cursor": 0, "seq": 0]]])
-    #expect(page.composer.placeholder == "yes")
-    page.composer.edit("hi", cursor: 2, collapsed: true)
-    #expect(pushed.last?["threadId"] == "t1" && pushed.last?["text"] == "hi")
-    say("composerModelPanel", ["threadId": "t1"])
-    #expect(page.composer.choosingModel)
-    page.retire()
-    #expect(!page.composer.told)
-    page.composer.closeMenu()
-    #expect(pushed.count == 1)
-}
-
-@Test func aSubagentsThreadHasNoBox() {
-    var context = ChatPageContext(threadId: "t", projectId: "p", cwd: "/", projectName: "P")
-    #expect(context.hasComposer)
-    context.readOnly = true
-    #expect(!context.hasComposer)
-    context.terminal = .init()
-    #expect(context.hasComposer)
 }
 
 /// A dictation whose sound and words a test gives it. Each piece of sound is answered with `heard`, and the
@@ -240,7 +186,7 @@ import UniformTypeIdentifiers
 @MainActor @Suite(.serialized) struct DictationInTheMessageTests {
     @Test func dictationIsWrittenInTheMessageAsItIsSaid() async throws {
         let mic = Dictated(), box = Box(dictation: mic.dictation), composer = box.composer
-        box.text("Check tests", seq: 0, cursor: 6)
+        box.text("Check tests", cursor: 6)
         try await mic.begin(in: composer)
         try await mic.say("the")
         #expect(composer.text == "Check the tests" && composer.caret == 9)
@@ -257,7 +203,7 @@ import UniformTypeIdentifiers
 
     @Test func cancellingADictationTakesItsWordsBack() async throws {
         let mic = Dictated(), box = Box(dictation: mic.dictation), composer = box.composer
-        box.text("Check tests", seq: 0, cursor: 6)
+        box.text("Check tests", cursor: 6)
         try await mic.begin(in: composer)
         try await mic.say("the new")
         mic.dictation.cancel()
@@ -266,7 +212,7 @@ import UniformTypeIdentifiers
 
     @Test func correctionsAndWordsWrittenAroundADictationStay() async throws {
         let mic = Dictated(), box = Box(dictation: mic.dictation), composer = box.composer
-        box.text("Please", seq: 0)
+        box.text("Please")
         try await mic.begin(in: composer)
         try await mic.say("check the text")
         composer.edit("Please check the tests", cursor: 22, collapsed: true)
@@ -285,7 +231,7 @@ import UniformTypeIdentifiers
     @Test(arguments: [("hello", " and a paragraph\nof my own"), ("hello", "\nnext line"), ("你好", "这是我自己写的"), ("hello", " @a.md ")])
     func cancellingLeavesWhatWasWrittenBesideTheWords(words: String, own: String) async throws {
         let mic = Dictated(), box = Box(dictation: mic.dictation), composer = box.composer
-        box.text("", seq: 0)
+        box.text("")
         try await mic.begin(in: composer)
         try await mic.say(words)
         composer.edit(words + own, cursor: (words + own).utf16.count, collapsed: true)
@@ -293,7 +239,7 @@ import UniformTypeIdentifiers
         #expect(composer.text == own)
 
         // Before them, and on both sides at once.
-        box.text("", seq: box.seq)
+        box.text("")
         try await mic.begin(in: composer)
         try await mic.say(words)
         composer.edit(own + words, cursor: own.utf16.count, collapsed: true)
@@ -306,7 +252,7 @@ import UniformTypeIdentifiers
 
     @Test func aLetterTypedOntoTheLastWordCorrectsItAndTheRestIsThePersons() async throws {
         let mic = Dictated(), box = Box(dictation: mic.dictation), composer = box.composer
-        box.text("", seq: 0)
+        box.text("")
         try await mic.begin(in: composer)
         try await mic.say("run the test")
         composer.edit("run the tests", cursor: 13, collapsed: true)
@@ -347,13 +293,12 @@ import UniformTypeIdentifiers
         #expect(box.types.last == "send" && box.composer.text == "typed" && mic.dictation.failure == nil)
 
         // Kept rather than sent, or with nothing typed, it says that nothing was heard.
-        let seq = box.seq
         box.said = []
         try await mic.begin(in: box.composer)
         mic.dictation.finish()
         try await mic.wait { !mic.dictation.active }
         #expect(!box.types.contains("send") && mic.dictation.failure != nil)
-        box.text("", seq: seq)
+        box.text("")
         #expect(box.composer.text.isEmpty)
         try await mic.begin(in: box.composer)
         mic.dictation.finish(send: true)
@@ -381,21 +326,14 @@ import UniformTypeIdentifiers
         #expect(kept == ["live words"] && capture.failure == "offline")
     }
 
-    /// The draft a dictation was begun in is gone: a question the agent asks takes the box, or another chat does.
+    /// The draft a dictation was begun in is gone: its chat went.
     @Test func aDictationEndsWithItsDraft() async throws {
         let mic = Dictated(), box = Box(dictation: mic.dictation), composer = box.composer
-        box.text("ordinary draft", seq: 0)
+        box.text("ordinary draft")
         try await mic.begin(in: composer)
         try await mic.say("more")
-        composer.receive(["inputContext": "request-1/question-1", "disabled": false])
-        box.text("", seq: 0)
-        #expect(composer.editable && !composer.sharingDraft)
-        #expect(!mic.dictation.active && composer.text.isEmpty)
-        try await mic.begin(in: composer)
-        try await mic.say("answer")
-        #expect(composer.text == "answer")
         composer.reset()
-        box.text("different chat", seq: 0)
+        box.text("different chat")
         try await Task.sleep(for: .milliseconds(50))
         #expect(!mic.dictation.active && composer.text == "different chat")
         #expect(!box.types.contains("send"))
@@ -404,7 +342,7 @@ import UniformTypeIdentifiers
     /// Return stops the microphone and sends once the last words are in; Escape takes them back.
     @Test func returnSendsADictationAndEscapeCancelsIt() async throws {
         let mic = Dictated(), field = Field(dictation: mic.dictation), box = field.box
-        box.composer.receive(["action": ["kind": "stop", "enabled": true, "busy": false, "label": "Stop"]])
+        box.composer.show(action: .init(kind: .stop, enabled: true, busy: false, label: "Stop"))
         try await mic.begin(in: box.composer)
         try await mic.say("run test")
         field.sync()
@@ -416,7 +354,7 @@ import UniformTypeIdentifiers
         #expect(box.types.suffix(2) == ["edit", "send"], "Never the Stop the button stood for")
         #expect(box.composer.text == "run tests")
 
-        box.text("", seq: box.seq)
+        box.text("")
         try await mic.begin(in: box.composer)
         try await mic.say("never mind")
         field.sync()
@@ -424,8 +362,8 @@ import UniformTypeIdentifiers
         #expect(!mic.dictation.active && box.composer.text.isEmpty)
     }
 
-    /// ⌘Return sends the page's other way, dictating or not; the arrow and plain Return never do.
-    @Test func returnKeepsItsCommandKeyThroughADictation() async throws {
+    /// ⌘Return sends a dictation as Return does.
+    @Test func commandReturnSendsADictation() async throws {
         let mic = Dictated(), field = Field(dictation: mic.dictation), box = field.box
         mic.transcript = "and the docs"
         try await mic.begin(in: box.composer)
@@ -435,35 +373,26 @@ import UniformTypeIdentifiers
         field.sync()
         #expect(field.coordinator.handles(key) && !box.types.contains("key"))
         try await mic.wait { !mic.dictation.active }
-        #expect(box.said.last?["type"] == "key" && box.said.last?["key"] == "Enter" && box.said.last?["meta"] == true)
-        #expect(!box.types.contains("send"))
-
-        box.said = []
-        try await mic.begin(in: box.composer)
-        try await mic.say("more")
-        mic.dictation.finish(send: true)
-        try await mic.wait { !mic.dictation.active }
         #expect(box.types.last == "send" && !box.types.contains("key"))
     }
 
-    /// The box is one across chats: why a dictation failed is told in its own chat alone.
+    /// Why a dictation failed goes with its chat.
     @Test func aFailureStaysWithItsChat() async throws {
         let mic = Dictated(), box = Box(dictation: mic.dictation)
         mic.failure = .silence
-        box.composer.receive(["inputContext": "one"])
-        box.text("", seq: 0)
+        box.text("")
         try await mic.begin(in: box.composer)
         mic.dictation.finish()
         try await mic.wait { !mic.dictation.active }
         #expect(mic.dictation.failure != nil)
-        box.composer.receive(["inputContext": "two"])
+        box.composer.reset()
         #expect(mic.dictation.failure == nil)
     }
 
     /// A list of the agent's hides the box: the microphone goes with it, and what was said stays.
     @Test func aListInTheBoxesPlaceEndsTheDictation() async throws {
         let mic = Dictated(), box = Box(dictation: mic.dictation), covered = Covered()
-        box.text("", seq: 0)
+        box.text("")
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: CoveredBox(composer: box.composer, covered: covered))
@@ -484,7 +413,7 @@ import UniformTypeIdentifiers
 private struct CoveredBox: View {
     let composer: ChatPageComposer
     let covered: Covered
-    var body: some View { ChatPageComposerView(composer: composer, terminal: nil, find: {}).disabled(covered.on) }
+    var body: some View { ChatPageComposerView(composer: composer, terminal: nil).disabled(covered.on) }
 }
 
 @MainActor @Test func dictationPreservesAttachmentsAndRemovesControlKeys() {
@@ -537,7 +466,7 @@ private struct CoveredBox: View {
     #expect(input.recording == nil)
 }
 
-@MainActor @Test func earlyMobileEditPreservesTheRestoredPageDraft() throws {
+@MainActor @Test func earlyMobileEditPreservesTheRestoredDraft() throws {
     let input = SessionInput()
     let target = InputTarget(task: "task", run: "run", mode: .chat)
     _ = try input.exchange(.init(target: target, previous: "", replacement: "phone"))

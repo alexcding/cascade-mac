@@ -45,7 +45,7 @@ struct AgentMenuPanel: View {
             }
         }
         .padding(.top, 12).padding([.horizontal, .bottom], ComposerMetrics.inset)
-        .background { Color.clear.glassEffect(.regular, in: ComposerMetrics.shape) }
+        .background { ComposerGlass() }
         .disabled(menus.acting)
         .focusable(!hasField).focusEffectDisabled()
         .focused($listFocused)

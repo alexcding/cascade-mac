@@ -18,7 +18,7 @@ struct ChatRowsView: UIViewControllerRepresentable {
     @Binding var away: Bool
     let jumps: Int
     @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
-    @AppStorage("chat.fontSize") private var fontSize = 20
+    @AppStorage("chat.fontSize") private var fontSize = 17
     @Environment(\.openURL) private var openURL
 
     init(thread: String, snapshot: String?, revision: String, sending: [SentMessage], sends: Int, insets: EdgeInsets, renderedRevision: Binding<String?>, away: Binding<Bool>,
@@ -75,7 +75,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
     var onFailed: (() -> Void)?
     var onLink: ((URL) -> Void)?
     var fontSize: Binding<Int>?
-    var textSize: CGFloat = 20 { didSet { if textSize != oldValue { gpui.size(Float(textSize)); wake() } } }
+    var textSize: CGFloat = 17 { didSet { if textSize != oldValue { gpui.size(Float(textSize)); wake() } } }
 
     private final class Scroller: UIScrollView {
         var laidOut: (() -> Void)?

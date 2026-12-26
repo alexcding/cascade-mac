@@ -61,12 +61,9 @@ public final class AppViewModel {
     @ObservationIgnored var allowingTunnels: Task<Void, Never>?
     /// The invitations whose device the person is being asked about.
     @ObservationIgnored var askingGuests: Set<String> = []
-    /// The chat backend while connected; a chat page looks it up for each request.
+    /// The chat backend while connected; a chat looks it up for each request.
     @ObservationIgnored private(set) var chatService: (any ChatServing)?
     @ObservationIgnored let chatFactory: any ChatFeatureFactory
-    /// The chat screen's page, kept across the chats it shows (`ChatFeatureFactory.chatPage`):
-    /// made for the first chat, or ahead of it (`loadChatPage`).
-    @ObservationIgnored var chatPage: ChatPageHost?
     /// What shows each terminal's prompts, by the terminal: the chat view over it. Over the
     /// terminal itself nothing watches, and the CLI asks in its own prompt there.
     @ObservationIgnored private var permissionWatchers: [String: PermissionWatcher] = [:]
@@ -550,7 +547,7 @@ public final class AppViewModel {
     private func pass(_ id: String) { Task { try? await answerPermission(id, decision: "pass") } }
 
     func chatFolderRead(_ method: String, params: JSONValue) async throws -> JSONValue {
-        guard ChatFileAccess.folderMethods.contains(method) else { throw TranscriptPageBackend.unavailable }
+        guard ChatFileAccess.folderMethods.contains(method) else { throw TranscriptChatModel.unavailable }
         guard let chatService else { throw ChatRPCError(message: String(localized: "Not connected to the backend.")) }
         return try await chatService.rpc(method, params: params)
     }
@@ -823,7 +820,7 @@ public final class AppViewModel {
         case .findPage: activeHistory != nil || hasActivePage
         case .zoomIn, .zoomOut, .resetZoom: coordinator.canPresent && viewer.active?.activePage?.controls.active == true
         case .nextPage, .previousPage: (viewer.active?.tabs.count ?? 0) > 1
-        case .biggerFont, .smallerFont, .resetFont: fontTarget != nil || canPerform(.zoomIn) || chatToZoom != nil
+        case .biggerFont, .smallerFont, .resetFont: fontTarget != nil || canPerform(.zoomIn) || zoomsChat
         case .reloadPage: canPerform(.zoomIn)
         case .voiceControl: true
         case .nextModel, .previousModel: coordinator.canPresent && coordinator.activeWorkspaceModel?.canCycleAgentPreset == true
@@ -986,7 +983,7 @@ public final class AppViewModel {
         case .resetFont: delta = nil
         default: return false
         }
-        if chatToZoom != nil {
+        if zoomsChat {
             ChatPageZoom.step(delta)
             return true
         }
@@ -996,12 +993,11 @@ public final class AppViewModel {
         return true
     }
 
-    /// The chat page ⌘+ / ⌘− / ⌘0 size: the one with the keyboard, or the chat screen on show while
-    /// nothing else that zooms has it.
-    private var chatToZoom: WKWebView? {
-        if let page = ChatPageZoom.focused { return page }
-        guard case .chat = selection, !coordinator.settingsFocused, !webPageFocused else { return nil }
-        return coordinator.chatCoordinator?.model.page.webView
+    /// ⌘+ / ⌘− / ⌘0 size the chats: one has the keyboard, or the chat screen is on show and nothing else that zooms has it.
+    private var zoomsChat: Bool {
+        if ChatPageZoom.focused { return true }
+        guard case .chat = selection, !coordinator.settingsFocused else { return false }
+        return !webPageFocused
     }
 
     private var webPageFocused: Bool {
@@ -2433,7 +2429,7 @@ public final class AppViewModel {
             pullRequests?.attend()
         case .chat:
             // A CLI may have been installed or signed in to while the app was away.
-            coordinator.chatCoordinator?.model.page.refreshProviders()
+            coordinator.chatCoordinator?.model.live.refreshProviders()
         case .session:
             viewer.active?.workspaceViewModel?.refreshPaneChatProviders()
         default: break
@@ -2610,7 +2606,7 @@ public final class AppViewModel {
         chats.reload()
         // A paired Mac's events came the same way: its lists and whether it answers are read again.
         remotePeers.reload()
-        coordinator.chatCoordinator?.model.page.resync()
+        coordinator.chatCoordinator?.model.live.changed()
         for context in viewer.contexts.values { context.workspaceViewModel?.resyncPaneChats() }
     }
 

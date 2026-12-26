@@ -1,7 +1,7 @@
 import Foundation
 import JavaScriptCore
 
-/// A model's traits as the chat page's picker footer draws them: the effort ladder and where it
+/// A model's traits as Synara's picker footer draws them: the effort ladder and where it
 /// stands, speed, thinking, and the context window (Synara's `getComposerTraitSelection`).
 struct ChatModelTraits: Decodable, Equatable, Sendable {
     struct Level: Decodable, Equatable, Sendable, Identifiable {
@@ -32,7 +32,7 @@ struct ChatModelLadder: Decodable, Equatable, Sendable {
     var defaultEffort: String?
 }
 
-/// What the chat page's picker shows for a provider's models, for the app's own pickers to show
+/// What Synara's picker shows for a provider's models, for the app's own pickers to show
 /// the same: Synara's catalogue merged with what the CLI reported, and each model's traits with
 /// the option changes its controls commit, in Synara's own code. The page's build writes that
 /// code beside the page as `ChatModelCatalog.js` (`macos/web/chat/src/modelCatalog.ts`), and this
@@ -49,7 +49,7 @@ actor ChatModelCatalog {
     init(script: URL?) { self.script = script }
 
     nonisolated static var bundledScript: URL? {
-        let bundle = Bundle(for: ChatPageAssets.self)
+        let bundle = PageAssets.bundle
         // A synchronized resource folder may or may not keep its directory in the bundle.
         return bundle.url(forResource: "ChatModelCatalog", withExtension: "js", subdirectory: "ChatPage")
             ?? bundle.url(forResource: "ChatModelCatalog", withExtension: "js")

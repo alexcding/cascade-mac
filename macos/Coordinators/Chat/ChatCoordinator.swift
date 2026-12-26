@@ -3,13 +3,8 @@ import Observation
 
 /// Builds a chat screen's model, so tests can stand in a page that makes no web view.
 @MainActor protocol ChatFeatureFactory {
-    /// The page the chat screen shows its chats in, kept across them: a chat is switched in the
-    /// page, as Synara's own client switches threads, far quicker than booting a page for each.
-    /// Nil from a factory whose chats make no web view.
-    func chatPage() -> ChatPageHost?
-    /// A chat's model, in `page` when one is given (the chat screen's), in a page of its own otherwise.
-    func chat(threadID: String, shell: ChatThreadShell?, context: ChatPageContext, backend: any ChatPageBackend,
-              page: ChatPageHost?) -> ChatViewModel
+    /// A chat's model.
+    func chat(threadID: String, shell: ChatThreadShell?, context: ChatPageContext, backend: any ChatPageBackend) -> ChatViewModel
     /// New Task's Chat side, on `agent` when it is usable: made in no project, in a scratch folder the
     /// backend makes, and placed by the page in a project.
     func newChat(agent: String?, service: any ChatServing) -> NewChatViewModel
@@ -21,7 +16,6 @@ import Observation
 }
 
 extension ChatFeatureFactory {
-    func chatPage() -> ChatPageHost? { nil }
     func paneChat(projectID: String, projectName: String, worktree: String, agent: String?, conversation: String?,
                   service: any ChatServing) -> NewChatViewModel {
         NewChatViewModel(projectID: projectID, projectName: projectName, folder: worktree, service: service,
@@ -31,11 +25,9 @@ extension ChatFeatureFactory {
 }
 
 @MainActor struct NativeChatFeatureFactory: ChatFeatureFactory {
-    func chatPage() -> ChatPageHost? { ChatPageHost() }
-    func chat(threadID: String, shell: ChatThreadShell?, context: ChatPageContext, backend: any ChatPageBackend,
-              page: ChatPageHost?) -> ChatViewModel {
+    func chat(threadID: String, shell: ChatThreadShell?, context: ChatPageContext, backend: any ChatPageBackend) -> ChatViewModel {
         ChatViewModel(threadID: threadID, shell: shell, projectName: context.projectName,
-                      page: ChatPageModel(context: context, backend: backend, page: page))
+                      live: LiveChat(context: context, backend: backend))
     }
     func newChat(agent: String?, service: any ChatServing) -> NewChatViewModel {
         NewChatViewModel(projectID: nil, projectName: nil, folder: "", service: service, agent: agent)
@@ -50,7 +42,7 @@ extension ChatFeatureFactory {
     func performChatAction(_ action: ChatViewModel.Action, threadID: String)
     /// The model for a paired Mac's chat, shown read-only, or nil while the app cannot show it.
     func makeRemoteChatModel(peer: String, threadID: String) -> ChatViewModel?
-    /// What a paired Mac's chat page asked for: nothing of it is this Mac's but a link.
+    /// What a paired Mac's chat asked for: nothing of it is this Mac's but a link.
     func performRemoteChatAction(_ action: ChatViewModel.Action, peer: String)
 }
 
@@ -71,7 +63,7 @@ extension ChatCoordinating {
     private(set) var retired = false
     @ObservationIgnored var isOwned: () -> Bool = { true }
     @ObservationIgnored var canPresent: () -> Bool = { true }
-    /// What the page asked for, handed to the app.
+    /// What the chat asked for, handed to the app.
     @ObservationIgnored var perform: (ChatViewModel.Action) -> Void = { _ in }
 
     init(model: ChatViewModel, destination: SidebarDestination? = nil) {

@@ -1,5 +1,5 @@
 //! The chat engine (`cascade-chat`) inside the backend: the one `ChatEngine` the app's chats run
-//! on, and `POST /api/chat/rpc`, which serves the chat page's calls by the names and shapes of
+//! on, and `POST /api/chat/rpc`, which serves the chat's calls by the names and shapes of
 //! Synara's WebSocket methods (`macos/web/chat/SYNARA.md`). The engine is one task; `Chat` on
 //! `AppState` holds its handle, set once the backend has started it.
 //!
@@ -144,7 +144,7 @@ fn removing_visuals(attachments: PathBuf, publish: Arc<dyn Fn(ChatEngineEvent) +
         if let ChatEngineEvent::Removed { thread_id } = &event {
             let (attachments, thread_id) = (attachments.clone(), thread_id.as_str().to_owned());
             tokio::task::spawn_blocking(move || {
-                if let Err(error) = crate::gateway::visuals::store::remove_thread(&attachments, &thread_id) {
+                if let Err(error) = crate::gateway::visuals::remove_thread(&attachments, &thread_id) {
                     tracing::warn!(thread = %thread_id, "chat: a deleted thread's visuals were not removed: {error}");
                 }
             });
@@ -428,7 +428,7 @@ async fn inline_visual(app: &AppState, raw: Value) -> RpcResult {
     engine(app)?;
     let attachments = app.chat.attachments_dir().ok_or_else(|| RpcError::unavailable("chats are not available"))?;
     let id = visual_id.clone();
-    let html = tokio::task::spawn_blocking(move || crate::gateway::visuals::store::read(&attachments, &thread_id, &id))
+    let html = tokio::task::spawn_blocking(move || crate::gateway::visuals::read(&attachments, &thread_id, &id))
         .await
         .map_err(RpcError::internal)?
         .map_err(|error| RpcError::internal(format!("Failed to load visual: {error}")))?;

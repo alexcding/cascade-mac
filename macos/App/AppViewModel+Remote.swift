@@ -528,7 +528,7 @@ extension AppViewModel {
         // screen reads its thread again, as this Mac's does after a `reload`.
         if (event.type == "remote-peer" && event.reach == "online") || (event.type == "remote" && event.relayed?["type"]?.string == "reload"),
            case .remoteChat(let shown, _)? = coordinator.chatCoordinator?.destination, shown == peer {
-            coordinator.chatCoordinator?.model.page.resync()
+            coordinator.chatCoordinator?.model.live.changed()
         }
         guard event.type == "remote", let relayed = event.relayed,
               let thread = relayed["threadId"]?.string ?? relayed["shell"]?["id"]?.string
@@ -585,14 +585,12 @@ extension AppViewModel {
     func makeRemoteChatModel(peer: String, threadID: String) -> ChatViewModel? {
         guard let service = remotePeers.service, let mac = remotePeers.peer(peer),
               let shell = remotePeers.chat(peer: peer, thread: threadID) else { return nil }
-        let dark = NSApp?.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        // The other Mac's folders and home are not this Mac's: the page names the Mac instead.
+        // The other Mac's folders and home are not this Mac's: it is named by the Mac instead.
         let context = ChatPageContext(threadId: threadID, projectId: shell.projectId, cwd: shell.cwd,
-                                      projectName: mac.name, appearance: dark ? .dark : .light,
-                                      readOnly: true, homeDir: nil)
+                                      projectName: mac.name, readOnly: true, remote: true)
         let chat = service.chat(peer: peer)
         return chatFactory.chat(threadID: threadID, shell: shell, context: context,
-                                backend: ChatServiceBackend(service: { chat }), page: chatScreenPage())
+                                backend: ChatServiceBackend(service: { chat }))
     }
 
     /// Only a link is followed: a file or a diff the page names is on the other Mac.

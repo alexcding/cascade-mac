@@ -35,7 +35,7 @@ private func project(_ id: String, repo: String = "o/r") -> Project {
 }
 
 @MainActor @Test func thePullRequestsPageReadsOnlyWhileSomeoneLooksAtIt() {
-    var sent: [ChatPageOutput] = []
+    var sent: [PageOutput] = []
     let model = PullRequestsViewModel(output: { sent.append($0) })
     model.updateProjects([project("p"), project("folder", repo: "")])
     #expect(sent.isEmpty, "nothing goes before the page is up")
@@ -54,7 +54,7 @@ private func project(_ id: String, repo: String = "o/r") -> Project {
 }
 
 @MainActor @Test func aFilterAskedForBeforeThePageIsUpWaitsForIt() {
-    var sent: [ChatPageOutput] = []
+    var sent: [PageOutput] = []
     let model = PullRequestsViewModel(output: { sent.append($0) })
     model.show(.assigned, project: "p")
     #expect(sent.isEmpty)
@@ -63,7 +63,7 @@ private func project(_ id: String, repo: String = "o/r") -> Project {
 }
 
 @MainActor @Test func aTabPickedWhileAnOverviewTotalWaitsKeepsItsProject() {
-    var sent: [ChatPageOutput] = []
+    var sent: [PageOutput] = []
     let model = PullRequestsViewModel(output: { sent.append($0) })
     model.show(.authored, project: "p")
     model.select(.assigned)
@@ -73,7 +73,7 @@ private func project(_ id: String, repo: String = "o/r") -> Project {
 }
 
 @MainActor @Test func aTabChosenIsAskedOfThePageAndKeptUntilItSaysSo() {
-    var sent: [ChatPageOutput] = []
+    var sent: [PageOutput] = []
     let model = PullRequestsViewModel(output: { sent.append($0) })
     func said(_ name: String, _ payload: JSONValue) { model.receive(message: ["kind": "event", "name": .string(name), "payload": payload]) }
     ready(model)
@@ -97,7 +97,7 @@ private func project(_ id: String, repo: String = "o/r") -> Project {
 }
 
 @MainActor @Test(.timeLimit(.minutes(1))) func thePagesRequestsGoToTheBackendAndItsFailuresComeBackWithTheirReason() async {
-    var sent: [ChatPageOutput] = []
+    var sent: [PageOutput] = []
     let model = PullRequestsViewModel(output: { sent.append($0) })
     let backend = PullRequestsBackendFixture()
     backend.answers["pullRequests.detail"] = ["number": 7]
@@ -132,7 +132,7 @@ private func project(_ id: String, repo: String = "o/r") -> Project {
 }
 
 @MainActor @Test func aRetiredPullRequestsPageSaysAndDoesNothing() {
-    var sent: [ChatPageOutput] = []
+    var sent: [PageOutput] = []
     let model = PullRequestsViewModel(output: { sent.append($0) })
     ready(model)
     model.retire(); sent = []
@@ -555,7 +555,7 @@ private func project(_ id: String, repo: String = "o/r") -> Project {
 
 /// The built page in a real web view: it comes up, reads its list through the app and draws it.
 @MainActor @Test(.timeLimit(.minutes(1))) func theBuiltPageListsAProjectsPullRequests() async throws {
-    ChatPageAssets.useBuiltPage()
+    PageAssets.useBuiltPage()
     let backend = PullRequestsBackendFixture()
     backend.answers["githubInbox.list"] = [
         "viewer": "me", "errors": [], "rateLimit": .null, "reviewRequestedCount": 0, "reviewRequestedCountIncomplete": false,

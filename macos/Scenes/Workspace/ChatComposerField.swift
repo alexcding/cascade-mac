@@ -251,7 +251,7 @@ extension ChatComposerField {
     }
 }
 
-/// A chat composer's "+", as the chat page's: picks files and folders,
+/// A chat composer's "+", as Synara's: picks files and folders,
 /// placed as chips at the caret, then gives the field the keyboard back.
 struct ChatAttachButton: View {
     let chat: any ChatComposing
@@ -586,6 +586,6 @@ extension ChatComposing {
         if canEdit { edit(text, files: attachments, caret: caret) }
     }
     /// In a task of its own: a submission takes no more text, which ends the dictation that asked for it.
-    func sendDictation(_ keys: NSEvent.ModifierFlags) { if canEdit { Task { await submit() } } }
+    func sendDictation() { if canEdit { Task { await submit() } } }
     func focusForDictation() { requestFocus() }
 }

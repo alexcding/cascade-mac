@@ -105,9 +105,9 @@ struct AgentPresetStore {
     }
 }
 
-/// The current model's traits the panel's footer draws, as the chat page's does
+/// The current model's traits the panel's footer draws, as Synara's does
 /// (`ComposerModelPickerTraitRows`): the effort ladder and where it stands, speed, thinking, and
-/// the context window. A chat's come from the page's own resolution (`ChatModelTraits`); a
+/// the context window. A chat's come from Synara's own resolution (`ChatModelTraits`); a
 /// terminal agent's from its CLI's catalog, which reports a ladder and nothing else.
 struct AgentModelTraits: Equatable {
     struct Level: Equatable, Identifiable {
@@ -165,8 +165,8 @@ struct AgentModelTraits: Equatable {
 
 /// The model panel: Synara's composer picker, native, wherever a model is picked. Tabs, ★ for the
 /// presets then one per agent, a search field, rows a click picks, and under them the current
-/// model's traits as the page's footer draws them: the effort slider with speed and reset, then
-/// thinking and the context window. A star pins a model at the effort it is at. As on the page,
+/// model's traits as Synara's footer draws them: the effort slider with speed and reset, then
+/// thinking and the context window. A star pins a model at the effort it is at. As in Synara,
 /// a model picked stays open for its effort; a preset carries its own, and picking the current
 /// model again closes. Opens on the presets when there are any. In a session's toolbar the one
 /// agent's running model is marked and the presets' shortcuts are edited from the ★ tab; starting
@@ -304,7 +304,7 @@ struct AgentModelPanel: View {
 
     private func pick(_ row: AgentModelRow) {
         guard canChoose, row.model != nil || row.isDefault else { return }
-        // A model picked stays open for its effort, as the page's slider mode does: a preset
+        // A model picked stays open for its effort, as Synara's slider mode does: a preset
         // carries its own, picking the current model again is the "done" gesture, and a model
         // with no ladder to tune closes too.
         let keepOpen = row.preset == nil && !row.selected && !row.isDefault && !(row.model?.efforts.isEmpty ?? true)
@@ -326,7 +326,7 @@ struct AgentModelPanel: View {
         }
     }
 
-    /// Tab walks the tabs, as on the page, instead of leaving the search field.
+    /// Tab walks the tabs, as in Synara, instead of leaving the search field.
     private func cycleTab(_ delta: Int) {
         let tabs: [Tab] = [.starred] + agents.filter { $0.unavailable == nil }.map { .agent($0.agent) }
         guard let index = tabs.firstIndex(of: tab) else { return }
@@ -433,7 +433,7 @@ struct AgentModelPanel: View {
 
     private var hasFooter: Bool { !(traits?.isEmpty ?? true) || (editsShortcuts && tab == .starred) }
 
-    /// The current model's traits, as the page's footer: the effort slider card, then a row each
+    /// The current model's traits, as Synara's footer: the effort slider card, then a row each
     /// for thinking and the context window, with a menu; and the way to the presets' shortcuts.
     private var footer: some View {
         VStack(spacing: 1) {
@@ -550,7 +550,7 @@ private struct AgentModelRowView: View {
     }
 }
 
-/// A tab of the panel's strip, as the page draws it: muted until it is the open one, which
+/// A tab of the panel's strip, as Synara draws it: muted until it is the open one, which
 /// reads in plain text over a line in the accent; filled under the pointer.
 private struct AgentPanelTab<Label: View>: View {
     let selected: Bool
@@ -605,7 +605,7 @@ private struct AgentPanelFooterRow: View {
     }
 }
 
-/// The effort as the page's slider card (`ComposerEffortSliderCard`): speed on the left where the
+/// The effort as Synara's slider card (`ComposerEffortSliderCard`): speed on the left where the
 /// model has it, the level's name in the accent, reset to defaults on the right, and the ladder as
 /// a stepped slider, every level one stop.
 private struct AgentEffortSliderCard: View {

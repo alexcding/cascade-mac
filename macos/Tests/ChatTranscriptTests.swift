@@ -3,34 +3,62 @@ import SwiftUI
 import XCTest
 @testable import Cascade
 
-/// A chat on its page with the conversation drawn by the shared chat view under it (`ChatTranscript`), in a window of its own.
+/// A chat of our own in a window: its conversation drawn by the shared chat view (`ChatTranscript`), and its message box.
 /// Skipped where the app beside the tests has no library. `CASCADE_CHAT_SHOTS=<folder>` keeps pictures of it, and
-/// `CASCADE_CHAT_SNAPSHOT=<file>` shows that thread snapshot in place of the page's fixture.
+/// `CASCADE_CHAT_SNAPSHOT=<file>` shows that thread snapshot in place of the fixture.
 final class ChatTranscriptTests: XCTestCase {
     private typealias Capture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
 
-    /// A thread's page in a window of its own, with the library beside the tests, once its conversation is in place.
-    @MainActor private func open(_ thread: JSONValue) async throws -> (page: ChatPageModel, window: NSWindow, transcript: ChatTranscript, view: NSView, place: ChatTranscript.Place) {
-        let library = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("Cascade.app/Contents/Frameworks/libCascadeChatView.dylib")
-        guard FileManager.default.fileExists(atPath: library.path) else { throw XCTSkip("The chat view was not built.") }
-        ChatTranscript.library = library.path
-        UserDefaults.standard.set(true, forKey: ChatTranscript.settingKey)
-        addTeardownBlock { UserDefaults.standard.removeObject(forKey: ChatTranscript.settingKey) }
-        ChatPageAssets.useBuiltPage()
+    /// Before the first chat of the run, which loads the library.
+    @MainActor override func setUp() async throws {
+        ChatTranscript.library = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("Cascade.app/Contents/Frameworks/libCascadeChatView.dylib").path
+    }
+
+    @MainActor private final class Thread: ChatPageBackend {
+        var thread: JSONValue
+        init(_ thread: JSONValue) { self.thread = thread }
+        var answers = 0
+        func call(_ method: String, params: JSONValue) async throws -> JSONValue {
+            if params["command"]?["type"] == "thread.approval.respond" { answers += 1 }
+            return ["sequence": 1]
+        }
+        func providers() async throws -> JSONValue { [] }
+        func snapshot(threadID: String) async throws -> JSONValue { ["snapshotSequence": 1, "thread": thread] }
+    }
+
+    /// A thread in a window of its own, with the library beside the tests, once its conversation is in place.
+    @MainActor private func open(_ thread: JSONValue) async throws -> (chat: LiveChat, thread: Thread, window: NSWindow, transcript: ChatTranscript, view: NSView) {
+        guard ChatTranscript.available else { throw XCTSkip("The chat view was not built.") }
         _ = NSApplication.shared
-        let snapshot: JSONValue = ["snapshotSequence": 1, "thread": thread]
-        let page = ChatPageModel(context: ChatPageContext(threadId: try XCTUnwrap(thread["id"]?.string), projectId: thread["projectId"]?.string ?? "p", cwd: "/tmp", projectName: "P"),
-                                 backend: TranscriptPageBackend(read: { snapshot }, respond: { _, _ in .null }))
-        let transcript = try XCTUnwrap(page.transcript, "the library is there and the setting is on")
+        let backend = Thread(thread)
+        let chat = LiveChat(context: ChatPageContext(threadId: try XCTUnwrap(thread["id"]?.string), projectId: thread["projectId"]?.string ?? "p", cwd: "/tmp", projectName: "P"), backend: backend)
+        let transcript = chat.chat.transcript
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 760), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: ChatPageView(page: page).background(Theme.paneBackground))
+        let content = NSHostingView(rootView: LiveChatView(live: chat))
+        content.sizingOptions = []
+        window.contentView = content
         window.showAside()
-        addTeardownBlock { @MainActor in page.retire(); window.close() }
-        try await Self.until { transcript.view?.window === window && transcript.view?.isHidden == false }
-        let view = try XCTUnwrap(transcript.view), place = try XCTUnwrap(transcript.place)
-        XCTAssertTrue(view.window === window)
-        return (page, window, transcript, view, place)
+        addTeardownBlock { @MainActor in chat.retire(); window.close() }
+        try await Self.until { transcript.view?.window === window && transcript.view?.isHidden == false && transcript.foot > 40 }
+        return (chat, backend, window, transcript, try XCTUnwrap(transcript.view))
+    }
+
+    /// Never by voice control or a program while nobody is there.
+    @MainActor func testAnApprovalIsThePersonsToAnswer() async throws {
+        let backend = Thread(["id": "t", "projectId": "p", "modelSelection": ["provider": "claudeAgent", "model": "opus"], "messages": [],
+                              "activities": [["id": "a", "kind": "approval.requested", "payload": ["requestId": "r1", "requestKind": "command", "detail": "ls"]]]])
+        let chat = LiveChat(context: ChatPageContext(threadId: "t", projectId: "p", cwd: "/tmp", projectName: "P"), backend: backend)
+        addTeardownBlock { @MainActor in chat.retire() }
+        for _ in 0..<200 where chat.permission == nil { try await Task.sleep(for: .milliseconds(10)) }
+        let asked = try XCTUnwrap(chat.permission)
+        await VoiceGuard.unattended { do { try await chat.decide(asked, "accept"); XCTFail("answered") } catch {} }
+        XCTAssertEqual(backend.answers, 0)
+        XCTAssertNotNil(chat.permission)
+        VoiceGuard.personActed()
+        try await chat.decide(asked, "accept")
+        XCTAssertEqual(backend.answers, 1)
+        XCTAssertNil(chat.permission)
     }
 
     private static func fixture() throws -> JSONValue {
@@ -39,19 +67,12 @@ final class ChatTranscriptTests: XCTestCase {
         return try XCTUnwrap(read["done"]?["thread"] ?? read["thread"] ?? read["snapshot"]?["thread"])
     }
 
-    @MainActor func testTheConversationIsDrawnUnderThePage() async throws {
+    @MainActor func testTheConversationIsDrawnBehindTheBox() async throws {
         let environment = ProcessInfo.processInfo.environment
-        let (page, window, transcript, view, place) = try await open(try Self.fixture())
-        XCTAssertGreaterThan(place.frame.height, 300)
-        XCTAssertGreaterThan(place.foot, 40, "the message box stands over its foot")
+        let (chat, _, window, transcript, view) = try await open(try Self.fixture())
+        XCTAssertEqual(view.frame.size, CGSize(width: 900, height: 760))
+        XCTAssertGreaterThan(transcript.foot, 40, "the message box stands over its foot")
 
-        // The pointer is the conversation's over it, and the page's over the message box's room.
-        let host = try XCTUnwrap(view.superview as? ChatPageSurfaceHost)
-        let hit = { (x: CGFloat, y: CGFloat) in host.hitTest(host.convert(CGPoint(x: x, y: y), to: host.superview)) }
-        XCTAssertTrue(hit(place.frame.midX, place.frame.minY + 80)?.isDescendant(of: view) == true)
-        XCTAssertFalse(hit(place.frame.midX, place.frame.maxY - 10)?.isDescendant(of: view) == true)
-
-        // Something is drawn where the page left the gap: the page itself draws nothing there.
         let capture = unsafeBitCast(try XCTUnwrap(dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage")), to: Capture.self)
         var drawn = 0
         for dark in [false, true] {
@@ -69,8 +90,8 @@ final class ChatTranscriptTests: XCTestCase {
                 try image.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: folder).appendingPathComponent(dark ? "dark.png" : "light.png"))
             }
         }
-        page.retire()
-        XCTAssertNil(transcript.view, "it goes with its page")
+        chat.retire()
+        XCTAssertNil(transcript.view, "it goes with its chat")
     }
 
     /// The reader scrolls, goes back to the end, selects and copies, and opens a link; a reply that grows is followed.
@@ -80,69 +101,59 @@ final class ChatTranscriptTests: XCTestCase {
         copied.clearContents()
         ChatTranscript.pasteboard = copied
         addTeardownBlock { @MainActor in ChatTranscript.pasteboard = .general }
-        let (page, window, transcript, view, place) = try await open(try Self.long(reply: "[A link that is all of this line](https://example.com/a)"))
+        let (chat, thread, window, transcript, view) = try await open(try Self.long(reply: "[A link that is all of this line](https://example.com/a)"))
         var said: [JSONValue] = [], opened: [URL] = []
         let tell = transcript.tell
         transcript.tell = { said.append($0); tell($0) }
-        page.onEvent = { if case .openLink(let url) = $0 { opened.append(url) } }
+        chat.onEvent = { if case .openLink(let url) = $0 { opened.append(url) } }
         let atEnd = { said.last { $0["kind"] == "atEnd" }?["atEnd"]?.bool }
         try await Self.events(for: .milliseconds(500))
-        // Where the conversation ends: over the message box, with the room Synara keeps there.
-        let foot = view.convert(NSPoint(x: view.bounds.minX + 120, y: view.isFlipped ? view.bounds.maxY - place.foot - 64 : view.bounds.minY + place.foot + 64), to: nil)
+        // Where the conversation ends: over the message box.
+        let foot = view.convert(NSPoint(x: view.bounds.minX + 120, y: view.isFlipped ? view.bounds.maxY - transcript.foot - 8 : view.bounds.minY + transcript.foot + 8), to: nil)
 
-        for up in stride(from: CGFloat(0), to: 60, by: 6) where opened.isEmpty {
+        for up in stride(from: CGFloat(0), to: 120, by: 6) where opened.isEmpty {
             try await Self.click(window, view, [NSPoint(x: foot.x, y: foot.y + up)])
         }
         XCTAssertEqual(opened.first?.absoluteString, "https://example.com/a")
 
         try Self.wheel(view, at: NSPoint(x: foot.x, y: foot.y + 200), by: 900)
-        try await Self.until { atEnd() == false && transcript.place?.over.count == 2 }
+        try await Self.until { atEnd() == false }
         XCTAssertEqual(atEnd(), false)
-        XCTAssertEqual(transcript.place?.over.count, 2, "the page shows its button, which keeps the pointer")
+        XCTAssertFalse(chat.chat.atEnd, "the button to the end shows")
 
-        // A search is the page's to show; after it the conversation is where it was, and the button is there again.
-        page.find()
-        try await Self.until { transcript.place == nil }
-        XCTAssertTrue(view.isHidden)
-        _ = try await page.webView?.evaluateJavaScript("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); 1")
-        try await Self.until { transcript.place?.over.count == 2 }
-        XCTAssertEqual(transcript.place?.over.count, 2)
-        XCTAssertFalse(view.isHidden)
-
-        try await Self.click(window, view, stride(from: CGFloat(150), to: 330, by: 9).map { NSPoint(x: foot.x + $0 / 2, y: foot.y + $0) })
-        XCTAssertTrue(window.firstResponder === view, "a press in the conversation gives it the keyboard")
+        try await Self.click(window, view, stride(from: CGFloat(206), to: 386, by: 9).map { NSPoint(x: foot.x + $0 / 2, y: foot.y + $0) })
+        XCTAssertTrue(window.firstResponder === view, "a press in the conversation gives it the keyboard, not \(String(describing: window.firstResponder))")
         if let folder = ProcessInfo.processInfo.environment["CASCADE_CHAT_SHOTS"] { try Self.picture(of: window, to: folder, "selected.png") }
         // As Edit → Copy asks for it: the first of the view and what is behind it that can.
         XCTAssertTrue(window.firstResponder?.tryToPerform(#selector(NSText.copy(_:)), with: nil) == true)
         try await Self.events(for: .milliseconds(200))
         XCTAssertTrue(copied.string(forType: .string)?.contains("It has a second paragraph too.") == true)
 
-        page.transcript?.toEnd()
-        try await Self.until { atEnd() == true && transcript.place?.over.count == 1 }
+        transcript.toEnd()
+        try await Self.until { atEnd() == true }
         XCTAssertEqual(atEnd(), true)
 
         // A message sent is gone to from anywhere.
         try Self.wheel(view, at: NSPoint(x: foot.x, y: foot.y + 200), by: 900)
         try await Self.until { atEnd() == false }
-        page.receiveSnapshot(["snapshotSequence": 3, "thread": try Self.long(reply: "Short.", asked: "And one more?")])
+        thread.thread = try Self.long(reply: "Short.", asked: "And one more?"); chat.changed()
         try await Self.until { atEnd() == true }
         XCTAssertEqual(atEnd(), true)
-        page.receiveSnapshot(["snapshotSequence": 4, "thread": try Self.long(reply: "Short.")])
+        thread.thread = try Self.long(reply: "Short."); chat.changed()
         try await Self.events(for: .milliseconds(500))
 
         // It grows by several windows, a piece at a time, and its end stays in view.
         said = []
         for length in stride(from: 5, through: 60, by: 5) {
             let reply = (1...length).map { "Line \($0) of a reply that is still being written." }.joined(separator: "\n\n")
-            page.receiveSnapshot(["snapshotSequence": .number(Double(length + 1)), "thread": try Self.long(reply: reply, writing: length < 60)])
+            thread.thread = try Self.long(reply: reply, writing: length < 60); chat.changed()
             try await Self.events(for: .milliseconds(150))
         }
         try await Self.events(for: .milliseconds(1500))
         XCTAssertFalse(said.contains { $0["atEnd"] == false }, "it was followed all the way")
         if let folder = ProcessInfo.processInfo.environment["CASCADE_CHAT_SHOTS"] { try Self.picture(of: window, to: folder, "grown.png") }
 
-        // Another zoom of the page is another size of the text, and the end is still the end.
-        page.webView?.pageZoom = 1.25
+        // Another zoom is another size of the text, and the end is still the end.
         transcript.setZoom(1.25)
         try await Self.events(for: .milliseconds(1200))
         XCTAssertFalse(said.contains { $0["atEnd"] == false })
@@ -151,7 +162,7 @@ final class ChatTranscriptTests: XCTestCase {
 
     /// A long conversation opens with its end alone, and what is read stays where it is when the rest has come over it.
     @MainActor func testEarlierMessagesComeOverWhatIsRead() async throws {
-        let (page, window, transcript, view, place) = try await open(try Self.long(reply: "Short.", from: 8))
+        let (chat, thread, window, transcript, view) = try await open(try Self.long(reply: "Short.", from: 8))
         var away = false
         let tell = transcript.tell
         transcript.tell = { if $0["kind"] == "atEnd" { away = $0["atEnd"] == false }; tell($0) }
@@ -164,53 +175,20 @@ final class ChatTranscriptTests: XCTestCase {
         let words = { () throws -> Data in
             let image = try XCTUnwrap(capture(.null, 1 << 3, UInt32(window.windowNumber), 1)?.takeRetainedValue())
             let scale = CGFloat(image.width) / window.frame.width
-            let part = CGRect(x: place.frame.minX + 100, y: place.frame.minY + 60, width: place.frame.width - 200, height: place.frame.height - place.foot - 160)
+            let part = CGRect(x: view.frame.minX + 100, y: view.frame.minY + 60, width: view.frame.width - 200, height: view.frame.height - transcript.foot - 160)
             let cut = try XCTUnwrap(image.cropping(to: part.applying(.init(scaleX: scale, y: scale))))
             return try XCTUnwrap(NSBitmapImageRep(cgImage: cut).tiffRepresentation)
         }
         try await Self.events(for: .milliseconds(2500))
         let before = try words()
         XCTAssertEqual(before, try words())
-        page.receiveSnapshot(["snapshotSequence": 2, "thread": try Self.long(reply: "Short.")])
+        thread.thread = try Self.long(reply: "Short."); chat.changed()
         try await Self.events(for: .milliseconds(1500))
         XCTAssertEqual(before, try words(), "nothing moved")
         // They are there, over it.
         try Self.wheel(view, at: view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil), by: 500)
         try await Self.events(for: .milliseconds(1500))
         XCTAssertNotEqual(before, try words())
-    }
-
-    /// A page kept across chats goes by the setting as each opens, and a view closed before it was made leaves nothing.
-    @MainActor func testAKeptPageFollowsTheSetting() async throws {
-        let (first, _, transcript, _, _) = try await open(try Self.fixture())
-        first.retire()
-        XCTAssertNil(transcript.view)
-        let host = ChatPageHost()
-        addTeardownBlock { @MainActor in host.close() }
-        let chat = { (id: String) in
-            ChatPageModel(context: ChatPageContext(threadId: id, projectId: "p", cwd: "/tmp", projectName: "P"), backend: TranscriptPageBackend(read: { .null }, respond: { _, _ in .null }), page: host)
-        }
-        let on = chat("a")
-        XCTAssertNotNil(on.transcript)
-        UserDefaults.standard.set(false, forKey: ChatTranscript.settingKey)
-        on.retire()
-        let off = chat("b")
-        XCTAssertNil(off.transcript)
-        UserDefaults.standard.set(true, forKey: ChatTranscript.settingKey)
-        off.retire()
-        let again = chat("c")
-        try await Self.until { again.transcript?.view != nil }
-        // The next chat's host has the page before the last one's lets go of it, as SwiftUI does it.
-        let transcript2 = try XCTUnwrap(again.transcript), view = try XCTUnwrap(transcript2.view)
-        let last = ChatPageSurfaceHost(frame: NSRect(x: 0, y: 0, width: 600, height: 400)), next = ChatPageSurfaceHost(frame: last.frame)
-        last.show(host.webView, transcript: transcript2)
-        next.show(host.webView, transcript: transcript2)
-        last.show(nil)
-        transcript2.setPlace(ChatTranscript.Place(["x": 0, "y": 0, "width": 600, "height": 400]))
-        XCTAssertFalse(view.superview === next && !view.isHidden, "nothing shows before the chat's own conversation is there")
-        transcript2.show("[]", keep: 0, thread: "c", folder: "/tmp")
-        XCTAssertTrue(view.superview === next && !view.isHidden)
-        again.retire()
     }
 
     /// Twenty messages with their answers, or those from `first`, the last one's being `reply`.

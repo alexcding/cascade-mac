@@ -1,6 +1,7 @@
-// Builds the chat page into macos/Resources/ChatPage.
+// Builds the app's three pages (Simulator, Pull Requests, Changes) and the chat's model catalogue into
+// macos/Resources/ChatPage.
 //
-// The page is Synara's web client (vendor/synara, copied verbatim by
+// The pages are parts of Synara's web client (vendor/synara, copied verbatim by
 // scripts/vendor-synara.mjs) behind Cascade's native bridge (src/). The build resolves imports
 // exactly as the vendor script does (scripts/synara-paths.mjs): Synara's `~/` and
 // `@synara/*` aliases, and a module that src/shims replaces is swapped for its shim wherever
@@ -184,7 +185,7 @@ const common = {
 
 const result = await build({
   ...common,
-  entryPoints: { ChatPage: join(here, "src/main.tsx"), DevicePage: join(here, "src/device/main.tsx"), PullRequestsPage: join(here, "src/pullRequests/main.tsx"), DiffPage: join(here, "src/diff/main.tsx") },
+  entryPoints: { DevicePage: join(here, "src/device/main.tsx"), PullRequestsPage: join(here, "src/pullRequests/main.tsx"), DiffPage: join(here, "src/diff/main.tsx") },
   outdir: out,
   splitting: true,
   format: "esm",
@@ -204,7 +205,7 @@ for (const [source, name] of workers) {
   await build({ ...common, entryPoints: [source], outfile: join(out, name), format: "esm" });
 }
 
-// The page's model catalogue and merge as one script the app runs in JavaScriptCore
+// Synara's model catalogue and merge as one script the app runs in JavaScriptCore
 // (ChatModelCatalog in the app; src/modelCatalog.ts): no page loads it.
 await build({ ...common, entryPoints: [join(here, "src/modelCatalog.ts")], outfile: join(out, "ChatModelCatalog.js"), format: "iife" });
 
@@ -215,22 +216,20 @@ execFileSync(join(here, "node_modules/.bin/tailwindcss"), ["-i", join(here, "src
   stdio: ["ignore", "ignore", "inherit"],
 });
 const tailwindCss = readFileSync(tailwindOut, "utf8");
-for (const page of ["ChatPage", "DevicePage", "PullRequestsPage", "DiffPage"]) {
+for (const page of ["DevicePage", "PullRequestsPage", "DiffPage"]) {
   const bundledCss = existsSync(join(out, `${page}.css`)) ? readFileSync(join(out, `${page}.css`), "utf8") : "";
   writeFileSync(join(out, `${page}.css`), `${tailwindCss}\n${bundledCss}`);
 }
 
-// No network (connect-src 'none'). The one frame the page may load is an inline visual's document,
-// which the app serves at cascade-chat://visual/<id>.html (shims/web/components/chat/InlineVisualFrame).
-// The device page differs: it may open Synara's frame socket on the backend's loopback port
-// (ws://127.0.0.1:<port>/ws/device-frames, admitted by a token for the launch), and loads no frame.
+// No network (connect-src 'none') and no frames. The device page differs: it may open Synara's frame socket on the backend's loopback port
+// (ws://127.0.0.1:<port>/ws/device-frames, admitted by a token for the launch).
 // The Pull Requests page may load one thing more: people's pictures, from GitHub's avatar host.
-const pageHtml = ({ title, script, css, connect, frame, images = "" }) => `<!doctype html>
+const pageHtml = ({ title, script, css, connect, images = "" }) => `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:${images}; font-src data:; media-src 'self' data: blob:; frame-src ${frame}; connect-src ${connect}; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:${images}; font-src data:; media-src 'self' data: blob:; frame-src 'none'; connect-src ${connect}; base-uri 'none'; form-action 'none'">
   <title>${title}</title>
   <link rel="stylesheet" href="${css}">
   <script type="module" src="${script}"></script>
@@ -238,10 +237,9 @@ const pageHtml = ({ title, script, css, connect, frame, images = "" }) => `<!doc
 <body><div id="chat"></div></body>
 </html>
 `;
-writeFileSync(join(out, "ChatPage.html"), pageHtml({ title: "Conversation", script: "ChatPage.js", css: "ChatPage.css", connect: "'none'", frame: "cascade-chat://visual" }));
-writeFileSync(join(out, "DevicePage.html"), pageHtml({ title: "Simulator", script: "DevicePage.js", css: "DevicePage.css", connect: "ws://127.0.0.1:*", frame: "'none'" }));
-writeFileSync(join(out, "PullRequestsPage.html"), pageHtml({ title: "Pull Requests", script: "PullRequestsPage.js", css: "PullRequestsPage.css", connect: "'none'", frame: "'none'", images: " https://avatars.githubusercontent.com" }));
-writeFileSync(join(out, "DiffPage.html"), pageHtml({ title: "Changes", script: "DiffPage.js", css: "DiffPage.css", connect: "'none'", frame: "'none'" }));
+writeFileSync(join(out, "DevicePage.html"), pageHtml({ title: "Simulator", script: "DevicePage.js", css: "DevicePage.css", connect: "ws://127.0.0.1:*" }));
+writeFileSync(join(out, "PullRequestsPage.html"), pageHtml({ title: "Pull Requests", script: "PullRequestsPage.js", css: "PullRequestsPage.css", connect: "'none'", images: " https://avatars.githubusercontent.com" }));
+writeFileSync(join(out, "DiffPage.html"), pageHtml({ title: "Changes", script: "DiffPage.js", css: "DiffPage.css", connect: "'none'" }));
 rmSync(temp, { recursive: true, force: true });
 
 const files = readdirSync(out).sort();
@@ -249,7 +247,7 @@ const size = (name) => statSync(join(out, name)).size;
 const total = files.reduce((sum, name) => sum + size(name), 0);
 const kb = (bytes) => `${(bytes / 1024).toFixed(0)} KB`;
 console.log(`${files.length} files, ${kb(total)} in ${relative(process.cwd(), out) || out}`);
-for (const name of ["ChatPage.js", "ChatPage.css", "DevicePage.js", "DevicePage.css", "PullRequestsPage.js", "PullRequestsPage.css", "DiffPage.js", "DiffPage.css", ...files.filter((f) => f.endsWith(".worker.js"))]) {
+for (const name of ["DevicePage.js", "DevicePage.css", "PullRequestsPage.js", "PullRequestsPage.css", "DiffPage.js", "DiffPage.css", ...files.filter((f) => f.endsWith(".worker.js"))]) {
   if (files.includes(name)) console.log(`  ${name} ${kb(size(name))}`);
 }
 const chunks = files.filter((name) => name.startsWith("chunk-"));

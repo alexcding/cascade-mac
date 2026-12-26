@@ -1,10 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// The text of a chat's message box: New Task's field (`ComposerScrollView`), whose keys go to the page
-/// first where Synara gives them a meaning — Return, the arrows and Tab in a menu, Up and Down through
-/// the prompts sent before. A key the page has no use for comes back, and does here what it does in any
-/// text.
+/// The text of a chat's message box: New Task's field (`ComposerScrollView`), whose keys go to the box's other half first where they
+/// may have a meaning: Return, the arrows and Tab in a menu, Up and Down through the prompts sent before. A key it has no use for
+/// comes back, and does here what it does in any text.
 struct ChatPageComposerField: NSViewRepresentable {
     let composer: ChatPageComposer
     // Passed in, not read off `composer` here, so the view that owns this one updates it when they change.
@@ -14,8 +13,6 @@ struct ChatPageComposerField: NSViewRepresentable {
     let editable: Bool
     let fontSize: CGFloat
     @Binding var dropTargeted: Bool
-    /// ⌘F: the keyboard goes to the page, which opens its find bar.
-    let find: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(composer) }
 
@@ -31,7 +28,6 @@ struct ChatPageComposerField: NSViewRepresentable {
     func updateNSView(_ view: ComposerScrollView, context: Context) {
         let coordinator = context.coordinator, field = view.textView
         coordinator.composer = composer
-        coordinator.find = find
         coordinator.targeted = { if dropTargeted != $0 { dropTargeted = $0 } }
         composer.field = field
         field.placeholder = placeholder
@@ -47,9 +43,8 @@ struct ChatPageComposerField: NSViewRepresentable {
     @MainActor final class Coordinator: NSObject, NSTextViewDelegate, ComposerTextHandling {
         var composer: ChatPageComposer
         weak var textView: ComposerTextView?
-        var find: () -> Void = {}
         var targeted: (Bool) -> Void = { _ in }
-        /// Set while the page's text is being put in the field, which is not an edit to report.
+        /// Set while text that is no typing is being put in the field, which is not an edit to report.
         private var applying = false
 
         init(_ composer: ChatPageComposer) { self.composer = composer }
@@ -58,7 +53,7 @@ struct ChatPageComposerField: NSViewRepresentable {
             guard let textView, textView.string != text, !textView.hasMarkedText() else { return }
             applying = true
             let whole = NSRange(location: 0, length: (textView.string as NSString).length)
-            // Past `isEditable`: the page's own text goes in whether or not the person may type.
+            // Past `isEditable`: such text goes in whether or not the person may type.
             if textView.shouldChangeText(in: whole, replacementString: text) || !textView.isEditable {
                 textView.textStorage?.replaceCharacters(in: whole, with: NSAttributedString(string: text, attributes: textView.textAttributes))
                 textView.didChangeText()
@@ -115,7 +110,7 @@ struct ChatPageComposerField: NSViewRepresentable {
             return true
         }
 
-        /// A key the page left alone.
+        /// A key the box's other half left alone.
         func perform(_ key: String) {
             guard let textView else { return }
             switch key {
@@ -150,23 +145,22 @@ struct ChatPageComposerField: NSViewRepresentable {
 
         // MARK: ComposerTextHandling
 
-        /// The keys with ⌘ or ⌃ the page has a meaning for, and the second of two slashes.
+        /// Return with ⌘ or ⌃, which sends as it does alone, and the second of two slashes.
         func handles(_ event: NSEvent) -> Bool {
             guard let textView, !textView.hasMarkedText() else { return false }
             let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
             if [36, 76].contains(event.keyCode), !modifiers.isDisjoint(with: [.command, .control]) {
                 report()
-                if composer.menu != nil || !composer.dictation.takesSend(modifiers) { composer.press("Enter", modifiers) }
+                if composer.menu != nil || !composer.dictation.takesSend() { composer.press("Enter") }
                 return true
             }
-            if modifiers == .command, event.charactersIgnoringModifiers == "f" { find(); return true }
             if modifiers.isEmpty, event.characters == "/", textView.string == "/", composer.menu != nil { composer.press("Slash"); return true }
             return false
         }
 
         func pasteFiles(from pasteboard: NSPasteboard) -> Bool {
             guard composer.editable else { return false }
-            return composer.addFiles(from: pasteboard) || composer.addLongText(from: pasteboard)
+            return composer.addFiles(from: pasteboard)
         }
         func carriesFiles(_ pasteboard: NSPasteboard) -> Bool { composer.carriesFiles(pasteboard) }
         func setDropTargeted(_ targeted: Bool) { self.targeted(targeted) }

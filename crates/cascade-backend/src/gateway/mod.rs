@@ -1,6 +1,5 @@
 //! The agent gateway: the MCP server Cascade gives the agents it runs, so a chat's or a terminal
-//! session's CLI can show an inline visual or drive an iOS Simulator, and a Claude chat can report
-//! its turn's plan. A port of Synara's agent
+//! session's CLI can drive an iOS Simulator, and a Claude chat can report its turn's plan. A port of Synara's agent
 //! gateway transport (`apps/server/src/agentGateway/{httpRoute,mcpTransport,mcpInjection}.ts`),
 //! reduced to what a single-user app needs.
 //!
@@ -138,7 +137,7 @@ impl Gateway {
     /// Every tool the backend serves, registered once at startup. A module that serves tools
     /// adds its line here.
     pub fn register_all(&self) {
-        let mut tools: Vec<Arc<dyn Tool>> = vec![Arc::new(visuals::ShowVisual::default()), Arc::new(turn_plan::UpdatePlan)];
+        let mut tools: Vec<Arc<dyn Tool>> = vec![Arc::new(turn_plan::UpdatePlan)];
         tools.extend(crate::device::tools::all());
         self.register(tools);
     }

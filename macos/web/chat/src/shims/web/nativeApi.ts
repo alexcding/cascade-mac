@@ -4,51 +4,25 @@
 // Electron's preload). Here that object is built over Cascade's native bridge: every call
 // Synara's code makes lands in one of three places.
 //
-//  - Forwarded: the methods in FORWARDED become an RPC `{ method: "<group>.<name>", params }`
-//    that the app answers from its backend (POST /api/chat/rpc). The names are Synara's own
-//    WebSocket method names, so the backend serves the same contract Synara's server does.
-//  - Answered here: what the page knows without asking (server.getConfig from the pushed
-//    providers and context), and what is a native action rather than data (links, files,
-//    the context menu).
+//  - Forwarded: the methods in DEVICE_FORWARDED and PULL_REQUESTS_FORWARDED become an RPC
+//    `{ method: "<group>.<name>", params }` that the app answers from its backend. The names are
+//    Synara's own WebSocket method names, so the backend serves the same contract Synara's server does.
+//  - Answered here: what the page knows without asking, and what is a native action rather than
+//    data (links, the context menu).
 //  - Unavailable: anything else rejects with a BridgeError coded "unavailable", logged once
 //    to the app. Synara's code treats it as a failed request (a query in error, no data).
 import {
   ServerConfig,
   type ContextMenuItem,
   type NativeApi,
-  type ServerProviderStatus,
 } from "@synara/contracts";
 import { Schema } from "effect";
 
 import { showConfirmDialogFallback } from "~/confirmDialogFallback";
 import { showContextMenuFallback } from "~/contextMenuFallback";
 
-import { BridgeError, emit, latestPush, logOnce, onPush, request, type ChatContext } from "../../bridge";
-import { adoptClaudeAliases } from "../../claudeAliases";
-import { decodeProviderStatuses } from "../../decode";
-import { containedPath } from "../../filePaths";
+import { BridgeError, emit, logOnce, onPush, request } from "../../bridge";
 import { isLook } from "../../pullRequests/reading";
-import { refreshSnapshot, streamThreadId } from "../../threadStream";
-
-/** The Synara RPC methods the app serves. SYNARA.md lists their params and results. */
-export const FORWARDED = new Set([
-  "orchestration.getThreadDetailSnapshot",
-  "orchestration.dispatchCommand",
-  "orchestration.getTurnDiff",
-  "orchestration.getFullThreadDiff",
-  "orchestration.getShellSnapshot",
-  "orchestration.getInlineVisual",
-  "provider.getComposerCapabilities",
-  "provider.listCommands",
-  "provider.listSkills",
-  "provider.listPlugins",
-  "provider.listModels",
-  "provider.listAgents",
-  "provider.compactThread",
-  "projects.searchEntries",
-  "projects.readFile",
-  "projects.resolveWorkspaceFileReferences",
-]);
 
 /** The device page's requests: Synara's DEVICE_WS_METHODS, answered by the backend's device layer. */
 const DEVICE_FORWARDED = new Set([
@@ -110,34 +84,18 @@ const ABSENT_OPTIONAL = new Set([
 ]);
 
 function unavailable(method: string): Promise<never> {
-  logOnce(`unavailable:${method}`, `The chat page called ${method}, which Cascade does not serve.`);
+  logOnce(`unavailable:${method}`, `The page called ${method}, which Cascade does not serve.`);
   return Promise.reject(new BridgeError(`${method} is not available in Cascade.`, "unavailable"));
 }
 
-function omitNullUserInputAnswers(command: Parameters<NativeApi["orchestration"]["dispatchCommand"]>[0]) {
-  if (command.type !== "thread.user-input.respond") return command;
-  return {
-    ...command,
-    answers: Object.fromEntries(
-      Object.entries(command.answers).filter(([, answer]) => answer !== null && answer !== undefined),
-    ),
-  };
-}
-
-export function currentServerConfig(): ServerConfig {
-  const context = latestPush<ChatContext>("context");
-  const providers: ReadonlyArray<ServerProviderStatus> = decodeProviderStatuses(
-    latestPush<unknown>("providers") ?? [],
-  );
-  const cwd = context?.cwd || "/";
+function serverConfig(): ServerConfig {
   const config = {
-    cwd,
-    ...(context?.homeDir ? { homeDir: context.homeDir } : {}),
-    worktreesDir: cwd,
-    keybindingsConfigPath: `${cwd}/.keybindings.json`,
+    cwd: "/",
+    worktreesDir: "/",
+    keybindingsConfigPath: "/.keybindings.json",
     keybindings: [],
     issues: [],
-    providers,
+    providers: [],
     availableEditors: [],
   };
   try {
@@ -149,38 +107,12 @@ export function currentServerConfig(): ServerConfig {
 
 type Handler = (...args: never[]) => unknown;
 
-function allowedPath(path: string): string {
-  const contained = containedPath(path, latestPush<ChatContext>("context"));
-  if (!contained) throw new Error("Only files inside the workspace or the home folder can be opened.");
-  return contained;
-}
-
 const LOCAL: Record<string, Handler> = {
-  "server.getConfig": async () => currentServerConfig(),
-  "orchestration.dispatchCommand": (command: Parameters<NativeApi["orchestration"]["dispatchCommand"]>[0]) =>
-    request("orchestration.dispatchCommand", { command: omitNullUserInputAnswers(command) }),
-  // The CLI's list says what its aliases stand for here. The store resolved the thread's own alias
-  // as the thread came in, so where the list changes what one names, the thread is read again.
-  "provider.listModels": async (params: { provider?: string } = {}) => {
-    const result = await request<{ models?: unknown } | null>("provider.listModels", params);
-    if (params.provider === "claudeAgent" && adoptClaudeAliases(result?.models)) await refreshSnapshot({ fresh: true });
-    return result;
-  },
+  "server.getConfig": async () => serverConfig(),
   "shell.openExternal": async (url: string) => {
     if (!/^(https?:\/\/|mailto:)/i.test(url)) throw new Error("Only web and mail links can be opened.");
     emit("openLink", { url });
   },
-  // openInPreferredEditor hands the file as `cwd`; the app opens it in its own editor. Only a
-  // file inside the workspace or the home folder is handed over (the app checks too).
-  "shell.openInEditor": async (path: string) => emit("openFile", { path: allowedPath(path) }),
-  "shell.showInFolder": async (path: string) => emit("revealFile", { path: allowedPath(path) }),
-  // Synara (re)subscribes to a thread to have its server send a full snapshot, after a
-  // question is answered and when an approval was already answered elsewhere. Here the app
-  // pushes the thread's stream unasked; a subscription is a fresh read of the thread on screen.
-  "orchestration.subscribeThread": async (input?: { threadId?: string }) => {
-    if (input?.threadId && String(input.threadId) === streamThreadId()) await refreshSnapshot({ fresh: true });
-  },
-  "orchestration.unsubscribeThread": async () => undefined,
   "contextMenu.show": <T extends string>(items: readonly ContextMenuItem<T>[], position?: { x: number; y: number }) =>
     showContextMenuFallback(items, position),
   // The app keeps no Synara server settings: the page runs on Synara's defaults and the
@@ -199,11 +131,10 @@ const LOCAL: Record<string, Handler> = {
 function methodOf(group: string, name: string): Handler | undefined {
   const method = `${group}.${name}`;
   if (LOCAL[method]) return LOCAL[method];
-  // Subscriptions: `onX(callback)` hands back an unsubscribe; none of them fires. The thread
-  // reaches Synara's store through threadStream.ts, not through a subscription.
+  // Subscriptions: `onX(callback)` hands back an unsubscribe; none of them fires.
   if (/^on[A-Z]/.test(name)) return () => () => undefined;
   if (PULL_REQUESTS_FORWARDED.has(method)) return (params: unknown = {}) => requestPullRequests(method, params ?? {});
-  if (FORWARDED.has(method) || DEVICE_FORWARDED.has(method)) return (params: unknown = {}) => request(method, params ?? {});
+  if (DEVICE_FORWARDED.has(method)) return (params: unknown = {}) => request(method, params ?? {});
   return () => unavailable(method);
 }
 

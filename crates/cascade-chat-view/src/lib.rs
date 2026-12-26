@@ -16,7 +16,7 @@ pub mod thread;
 #[doc(hidden)]
 pub use serde_json;
 pub use chat::*;
-pub use item::{Act, Acts, Changed, File, Item, Kind, Part, State, clock};
+pub use item::{Act, Acts, Changed, Item, Kind, Part, State, clock};
 pub use markdown::*;
 
 /// What differs between the platforms' type.
@@ -24,7 +24,7 @@ pub use markdown::*;
 pub struct Metrics {
     /// The text's size.
     pub body: f32,
-    /// Code's size, inline and in blocks.
+    /// A code block's size. Code among words is a little smaller than they are (the kit's `CODE_SCALE`).
     pub code: f32,
     /// One rem over 16: what paddings, gaps and icons scale by.
     pub unit: f32,
@@ -32,11 +32,13 @@ pub struct Metrics {
     pub touch: bool,
 }
 impl Metrics {
-    pub const MAC: Self = Self { body: 13., code: 12., unit: 1., touch: false };
-    /// The page's 18 and 17 points at its 402-wide layout, drawn at 1.111.
-    pub const PHONE: Self = Self { body: 20., code: 18.89, unit: 1.111, touch: true };
+    /// ChatGPT's page has text of 16 pixels on lines of 26, code of 12, and everything else in proportion.
+    pub const MAC: Self = Self::of(16., false);
+    /// An iPhone's own text size.
+    pub const PHONE: Self = Self::of(17., true);
+    const fn of(body: f32, touch: bool) -> Self { Self { body, code: body * 0.75, unit: body / 16., touch } }
     /// The same with text of `body` points.
-    pub fn at(&self, body: f32) -> Self { let by = body / self.body; Self { body, code: self.code * by, unit: self.unit * (1. + (by - 1.) * 0.6), touch: self.touch } }
+    pub fn at(&self, body: f32) -> Self { Self::of(body, self.touch) }
     pub fn line(&self) -> f32 { self.body * 1.625 }
     pub fn rem(&self) -> gpui_kit::Pixels { gpui_kit::px(16. * self.unit) }
 }

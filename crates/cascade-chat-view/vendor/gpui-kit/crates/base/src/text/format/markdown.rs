@@ -1239,8 +1239,8 @@ fn parse_paragraph(
                 title: val.title.clone().map(|s| s.into()),
                 ..Default::default()
             });
-            // Synara puts the site's or the file's icon before a link's words.
-            let worded = !val.url.starts_with("mailto:") && val.children.iter().any(|child| !matches!(child, Node::Image(_)));
+            // A link to a file has the file's icon before its words.
+            let worded = super::super::is_file_link(&val.url) && val.children.iter().any(|child| !matches!(child, Node::Image(_)));
             let mark = TextMark { link: link_mark.clone(), ..Default::default() };
             if worded {
                 let icon = super::super::MarkdownNode::new("link-icon", val.url.clone()).text("");
@@ -1257,7 +1257,7 @@ fn parse_paragraph(
                 },
                 cx,
             );
-            if worded && super::super::is_file_link(&val.url) {
+            if worded {
                 paragraph.push(InlineNode::custom(super::super::MarkdownNode::new("link-tail", ()).text("")));
             }
         }
@@ -1923,16 +1923,8 @@ fn ast_to_node(source: &str, value: mdast::Node, cx: &mut NodeContext) -> BlockN
             let loose = list.spread
                 || children.iter().any(|item| matches!(item, BlockNode::ListItem { spread: true, .. }));
             for item in &mut children {
-                if let BlockNode::ListItem { spread, checked, children, .. } = item {
+                if let BlockNode::ListItem { spread, .. } = item {
                     *spread = loose;
-                    if checked.is_some()
-                        && let Some(BlockNode::Paragraph(paragraph)) = children.first_mut()
-                    {
-                        let words = std::mem::take(paragraph);
-                        paragraph.span = words.span;
-                        paragraph.push(InlineNode::custom(super::super::MarkdownNode::new("task-gap", ()).text("")));
-                        paragraph.merge(words);
-                    }
                 }
             }
             BlockNode::List {

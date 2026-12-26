@@ -1,6 +1,5 @@
 import Foundation
 import Testing
-import WebKit
 @testable import Cascade
 
 private let mac = PairedMac(id: "host", name: "Studio", address: "studio.local:8010", token: "new")
@@ -236,11 +235,6 @@ actor Remote: RemoteServing {
         gate = stream
         return continuation
     }
-}
-
-/// The page's messages, in a test that asks the page itself.
-private final class Unheard: NSObject, WKScriptMessageHandler {
-    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {}
 }
 
 @MainActor struct CascadeTests {
@@ -790,95 +784,10 @@ private final class Unheard: NSObject, WKScriptMessageHandler {
         #expect(ChatReadState(mac: mac.id, defaults: defaults).unread("chat:c") == nil)
     }
 
-    @Test func transcriptZoomReflowsWithinTheDeviceViewport() async throws {
+    @Test func aPinchChangesTheTextsSizeWithinItsRange() {
         #expect(ChatTextSize.pinched(20, scale: 0.9) == 18)
         #expect(ChatTextSize.pinched(20, scale: 0.1) == 14)
         #expect(ChatTextSize.pinched(20, scale: 3) == 24)
-        let config = WKWebViewConfiguration()
-        config.setURLSchemeHandler(ChatAssets(), forURLScheme: "cascade-chat")
-        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 620), configuration: config)
-        web.load(URLRequest(url: ChatAssets.index))
-        for _ in 0..<300 where web.isLoading { try await Task.sleep(for: .milliseconds(20)) }
-        try #require(web.url == ChatAssets.index && !web.isLoading)
-        for width in [390, 700] {
-            web.frame.size = CGSize(width: width, height: 390)
-            web.layoutIfNeeded()
-            let fits = try await web.callAsyncJavaScript("""
-                \(ChatTextSize.zoomScript)
-                // Changing the native frame reaches the web process asynchronously.
-                for (let i = 0; i < 40 && (innerWidth !== \(width) || innerHeight !== 390); i++) {
-                    await new Promise(resolve => setTimeout(resolve, 25));
-                }
-                const chat = document.getElementById('chat');
-                const rect = chat.getBoundingClientRect();
-                const fits = document.documentElement.scrollWidth <= window.innerWidth + 1 &&
-                    Math.abs(rect.width - \(width)) < 2 && Math.abs(rect.height - 390) < 2 &&
-                    Math.abs(chat.offsetWidth * (24 / 18) - \(width)) < 2;
-                return fits ? "fit" : JSON.stringify({innerWidth, innerHeight, rect, layout: chat.offsetWidth});
-                """, arguments: ["zoom": ChatTextSize.zoom(for: 24)], contentWorld: .page)
-            #expect(fits as? String == "fit")
-        }
-    }
-
-    /// A long conversation comes in two: its end, then all of it. The reader stays at the latest message, and has the rest above.
-    @Test func earlierMessagesComeInAboveTheLatest() async throws {
-        let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
-        config.setURLSchemeHandler(ChatAssets(), forURLScheme: "cascade-chat")
-        config.userContentController.add(Unheard(), name: "chat")
-        let window = UIWindow(windowScene: scene)
-        let web = WKWebView(frame: CGRect(x: 0, y: 60, width: 390, height: 620), configuration: config)
-        window.rootViewController = UIViewController()
-        window.rootViewController?.view.addSubview(web)
-        window.isHidden = false
-        defer { window.isHidden = true }
-        web.load(URLRequest(url: ChatAssets.index))
-        for _ in 0..<300 where web.isLoading { try await Task.sleep(for: .milliseconds(20)) }
-        let result = try await web.callAsyncJavaScript("""
-            const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
-            const until = async test => { for (let i = 0; i < 100 && !test(); i++) await pause(50); return test(); };
-            await until(() => window.nativeChat);
-            const at = i => new Date(1.7e12 + i * 1000).toISOString();
-            const all = [];
-            for (let i = 0; i < 300; i++) {
-                const base = {turnId: 'turn:' + i, streaming: false, createdAt: at(2 * i), updatedAt: at(2 * i)};
-                all.push({...base, id: 'user:' + i, role: 'user', text: 'question ' + i + '.'});
-                all.push({...base, id: 'assistant:' + i + ':0', role: 'assistant', text: 'answer ' + i + '.\\n\\n' + 'words '.repeat(80)});
-            }
-            const push = (messages, snapshotSequence) => window.nativeChat.push('thread', {kind: 'snapshot', revision: 'r' + snapshotSequence, snapshot: {snapshotSequence, thread: {
-                id: 'transcript-s', projectId: 'p', title: 'Long', modelSelection: {provider: 'claudeAgent', model: ''}, runtimeMode: 'approval-required',
-                interactionMode: 'default', branch: null, worktreePath: '/w', workingDirectory: '/w', createdAt: at(0), updatedAt: at(600), deletedAt: null,
-                latestTurn: {turnId: 'turn:299', state: 'completed', requestedAt: at(598), startedAt: at(598), completedAt: at(599), assistantMessageId: 'assistant:299:0'},
-                messages, activities: [], checkpoints: [], session: null}}});
-            window.nativeChat.push('context', {threadId: 'transcript-s', projectId: 'p', cwd: '/w', projectName: 'Long', readOnly: true, nativeScrollButton: true,
-                appearance: 'light', locale: 'en', chatFontSizePx: 16, surface: '#ffffff'});
-            window.nativeChat.push('providers', []);
-            // On screen, not only in the page: the list keeps rows past its edges.
-            const shows = text => {
-                const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-                while (walker.nextNode()) {
-                    if (!walker.currentNode.data.includes(text)) continue;
-                    const range = document.createRange();
-                    range.selectNodeContents(walker.currentNode);
-                    const box = range.getBoundingClientRect();
-                    if (box.height > 0 && box.bottom > 0 && box.top < innerHeight) return true;
-                }
-                return false;
-            };
-            const list = () => [...document.querySelectorAll('*')].find(e => e.scrollHeight > e.clientHeight + 50 && ['auto', 'scroll'].includes(getComputedStyle(e).overflowY));
-            const left = () => { const l = list(); return l ? Math.round(l.scrollHeight - l.clientHeight - l.scrollTop) : -1; };
-            push(all.slice(-40), 1);
-            const opened = await until(() => shows('answer 299.'));
-            const before = list()?.scrollHeight ?? 0;
-            push(all, 2);
-            const grown = await until(() => (list()?.scrollHeight ?? 0) > before * 5);
-            await pause(500);
-            const stayed = shows('answer 299.'), gap = left();
-            for (let i = 0; i < 40 && !shows('question 0.'); i++) { list().scrollTop = 0; await pause(100); }
-            return JSON.stringify({opened, grown, stayed, gap, first: shows('question 0.')});
-            """, arguments: [:], contentWorld: .page)
-        #expect(result as? String == #"{"opened":true,"grown":true,"stayed":true,"gap":0,"first":true}"#)
     }
 
     @Test func removedSessionGivesWayToItsNeighborInTheProject() async {
@@ -1323,13 +1232,6 @@ private final class Unheard: NSObject, WKScriptMessageHandler {
         #expect(chat.draft.isEmpty)
     }
 
-    @Test func cachedSnapshotOnlyAnswersForItsOwnThread() {
-        let request: [String: Any] = ["method": "orchestration.getThreadDetailSnapshot", "params": ["threadId": "parent"]]
-        #expect(ChatTranscriptView.readsSnapshot(request, displayed: "parent"))
-        #expect(!ChatTranscriptView.readsSnapshot(request, displayed: "child"))
-        #expect(!ChatTranscriptView.readsSnapshot(["method": "orchestration.getThreadDetailSnapshot"], displayed: "parent"))
-    }
-
     @Test func addingAnExistingFolderRequiresGit() {
         let form = SessionActionModel(action: .project, sessions: container.sessions(mac))
         form.folders = CommandReply(path: "/work")
@@ -1368,13 +1270,6 @@ private final class Unheard: NSObject, WKScriptMessageHandler {
         #expect(model.sendError == nil)
         #expect(model.draft.isEmpty)
         #expect(await remote.messages == ["one\ntwo"])
-    }
-
-    @Test func chatAssetsStayInTheBundle() throws {
-        #expect(ChatAssets.asset(ChatAssets.index) != nil)
-        #expect(ChatAssets.asset(try #require(URL(string: "cascade-chat://page/ChatPage.js"))) != nil)
-        #expect(ChatAssets.asset(try #require(URL(string: "https://page/ChatPage.js"))) == nil)
-        #expect(ChatAssets.asset(try #require(URL(string: "cascade-chat://page/sub/ChatPage.js"))) == nil)
     }
 }
 

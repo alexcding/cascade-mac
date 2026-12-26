@@ -37,7 +37,7 @@ struct APIDiffService: DiffService {
 /// `window.nativeDiff.render`; the page has no network access and reports back `ready`,
 /// `files`, `open` and `discard` through a single message handler.
 @MainActor @Observable final class DiffViewModel: NSObject, WKNavigationDelegate {
-    nonisolated static let pageURL = URL(string: "\(ChatPageAssets.scheme)://page/DiffPage.html")!
+    nonisolated static let pageURL = URL(string: "\(PageAssets.scheme)://page/DiffPage.html")!
     enum Action { case showActions, openFile(DocumentLocation), hide }
     let coordinator: DiffCoordinator
     @ObservationIgnored var onAction: (Action) -> Void = { _ in }
@@ -124,7 +124,7 @@ struct APIDiffService: DiffService {
         if webView == nil {
             let config = WKWebViewConfiguration()
             config.websiteDataStore = .nonPersistent()
-            config.setURLSchemeHandler(DevicePageAssets(), forURLScheme: ChatPageAssets.scheme)
+            config.setURLSchemeHandler(DevicePageAssets(), forURLScheme: PageAssets.scheme)
             config.userContentController.add(DiffMessageReceiver(owner: self), name: "diff")
             // Not WebKit's notice that a size it watches changed while it was telling of one: nothing
             // went wrong, and the chat page leaves it out too (bridge.ts).

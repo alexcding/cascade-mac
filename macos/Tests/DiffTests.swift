@@ -97,7 +97,7 @@ private struct PatchFixture: DiffService {
 // Loads the real page in a real web view: the scheme handler, the CSP, the module imports, the
 // highlighter's worker and the renderer all have to work for a highlighted, discardable row to appear.
 @MainActor @Test func diffPageRendersTheSnapshotItIsHanded() async throws {
-    ChatPageAssets.useBuiltPage()
+    PageAssets.useBuiltPage()
     let model = DiffViewModel(worktree: "/tmp/diff-test", baseURL: URL(string: "http://127.0.0.1:3000")!, service: PatchFixture())
     model.show(appearance: .dark)
     let view = try #require(model.webView)
@@ -130,7 +130,7 @@ private struct PatchFixture: DiffService {
 /// asked for before the page has drawn anything, the file is revealed once the page lists it; a
 /// path outside the worktree is not asked for at all.
 @MainActor @Test func aFileAskedForBeforeTheDiffIsDrawnIsRevealedWhenThePageListsIt() async throws {
-    ChatPageAssets.useBuiltPage()
+    PageAssets.useBuiltPage()
     let model = DiffViewModel(worktree: "/tmp/diff-test", baseURL: URL(string: "http://127.0.0.1:3000")!, service: PatchFixture())
     model.reveal(path: "/elsewhere/fä.png")
     #expect(model.pendingReveal == nil)
@@ -156,7 +156,7 @@ private struct PatchFixture: DiffService {
 }
 
 @MainActor @Test func diffContentProcessTerminationWhileHiddenReloadsSilentlyOnNextShow() async throws {
-    ChatPageAssets.useBuiltPage()
+    PageAssets.useBuiltPage()
     let model = DiffViewModel(worktree: "/tmp/diff-terminate", baseURL: URL(string: "http://127.0.0.1:3000")!, service: PatchFixture())
     model.show(appearance: .dark)
     await model.waitForRefresh()
@@ -174,7 +174,7 @@ private struct PatchFixture: DiffService {
 }
 
 @MainActor @Test func diffContentProcessTerminationWhileShownReportsAnError() async throws {
-    ChatPageAssets.useBuiltPage()
+    PageAssets.useBuiltPage()
     let model = DiffViewModel(worktree: "/tmp/diff-terminate-shown", baseURL: URL(string: "http://127.0.0.1:3000")!, service: PatchFixture())
     model.show(appearance: .dark)
     await model.waitForRefresh()

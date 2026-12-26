@@ -9,8 +9,8 @@ struct PaneChatView: View {
     var body: some View {
         let chat = workspace.paneChat(for: tab)
         Group {
-            if let page = chat?.chat?.page {
-                ChatPageView(page: page)
+            if let live = chat?.chat?.live {
+                LiveChatView(live: live)
             } else if let form = chat?.form {
                 PaneChatComposer(model: form, existing: workspace.paneExistingChats(tab),
                                 open: { workspace.openExistingPaneChat($0, in: tab) })
@@ -206,7 +206,7 @@ struct StartChatSheet<Chips: View, Agent: View>: View {
 }
 
 /// A chat composer's agent menu, a pane's and New Task's: the model panel (`AgentModelPanel`) with
-/// a tab per chat agent and the chosen one's models under its tab, the ones the chat page would
+/// a tab per chat agent and the chosen one's models under its tab, the ones Synara's page would
 /// list (`NewChatViewModel.loadModels`). A tab click picks that agent; a pick closes it.
 struct PaneChatAgentChooser: View {
     let model: NewChatViewModel

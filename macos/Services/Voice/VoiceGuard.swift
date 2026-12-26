@@ -3,8 +3,7 @@ import AppKit
 /// What voice control does on its own — a task woken by what it watches, a program through
 /// `cascade-control` — never answers a permission prompt. The words on a button say too little
 /// (a "Yes" may approve, and the app speaks other languages), so the prompts are known by what
-/// they are: an agent's tool approval in a chat page is refused where the page sends it to the
-/// app, and anything in a dialog or a sheet is not pressed (`AppControl.inDialog`). Nor does it
+/// they are: an agent's tool approval in a chat is refused where the chat sends it on, and anything in a dialog or a sheet is not pressed (`AppControl.inDialog`). Nor does it
 /// change a pull request: that page's merge, approval, comment or rename goes out under your name.
 @MainActor enum VoiceGuard {
     /// Until when an unattended action counts as being done: for as long as it runs, and a moment
@@ -49,7 +48,7 @@ import AppKit
         }
     }
 
-    /// A chat page's request, refused when it answers a tool approval or the agent's questions
+    /// A chat's request, refused when it answers a tool approval or the agent's questions
     /// while voice control acts on its own: a terminal agent's questions are answered through its
     /// permission hook, and both are the person's to answer.
     static func check(_ method: String, _ params: JSONValue) throws {

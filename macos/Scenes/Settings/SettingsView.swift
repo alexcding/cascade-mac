@@ -84,7 +84,6 @@ struct SettingsView: View {
                     }.labelsHidden().accessibilityIdentifier("settings-default-agent")
                 }
             }
-            ChatViewSettingsView()
             NotificationPreferencesView(shell: shell, sounds: model.sounds)
             Section("Git client") {
                 SettingsRow(title: String(localized: "Open in Git client")) {

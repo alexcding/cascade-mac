@@ -173,30 +173,29 @@ struct UIElement: Equatable, Sendable, Encodable {
         return elements
     }
 
-    /// The terminals and chats of the last look, which the model may be sent pictures of.
+    /// The terminals of the last look, which the model may be sent pictures of.
     var views: [VoiceTargets.Named] {
-        terminals.views.map { .init(id: $0.id, name: "a terminal") } + web.chats.map { .init(id: $0.id, name: "a chat") }
+        terminals.views.map { .init(id: $0.id, name: "a terminal") }
     }
 
     func takePictures() async -> [VoicePicture] {
-        pictures = await VoicePictures.take(terminals.views.map { ($0.id, $0.view) } + web.chats.map { ($0.id, $0.view) })
+        pictures = await VoicePictures.take(terminals.views.map { ($0.id, $0.view) })
         return pictures
     }
 
-    /// The terminal or chat a place in a picture is in, and where, from 0 to 1 from its left and top.
+    /// The terminal a place in a picture is in, and where, from 0 to 1 from its left and top.
     private func place(_ target: String) -> (view: NSView, id: String, x: Double, y: Double)? {
         let parts = target.split(separator: " ")
         guard parts.count == 3, let x = Double(parts[1]), let y = Double(parts[2]),
               let picture = pictures.first(where: { $0.id == parts[0] }), picture.width > 0, picture.height > 0,
-              let view = terminals.views.first(where: { $0.id == picture.id })?.view ?? web.chats.first(where: { $0.id == picture.id })?.view else { return nil }
+              let view = terminals.views.first(where: { $0.id == picture.id })?.view else { return nil }
         return (view, picture.id, min(1, max(0, x / Double(picture.width))), min(1, max(0, y / Double(picture.height))))
     }
 
     /// Clicks a place in a picture, at `words` when they are written near it.
     func click(_ target: String, words: String) async throws {
         guard let place = place(target) else { throw Failure.unknown(target) }
-        if place.view is WKWebView { try await web.click(place.id, x: place.x, y: place.y, words: words) }
-        else { try await terminals.click(place.id, x: place.x, y: place.y, words: words) }
+        try await terminals.click(place.id, x: place.x, y: place.y, words: words)
     }
 
     /// Where a place in a picture is on screen, and its window.
@@ -211,7 +210,7 @@ struct UIElement: Equatable, Sendable, Encodable {
     func inTerminal(_ command: VoiceCommand) -> Bool {
         switch command {
         case .press(let id): terminals.found[id] != nil
-        case .click(let target, _): place(target).map { !($0.view is WKWebView) } ?? false
+        case .click(let target, _): place(target) != nil
         default: false
         }
     }
@@ -220,7 +219,7 @@ struct UIElement: Equatable, Sendable, Encodable {
     func mayAnswer(_ command: VoiceCommand) -> Bool {
         switch command {
         case .press(let id): terminals.found[id] != nil && terminals.mayAnswer(id)
-        case .click(let target, _): place(target).map { !($0.view is WKWebView) && terminals.mayAnswer($0.id) } ?? false
+        case .click(let target, _): place(target).map { terminals.mayAnswer($0.id) } ?? false
         default: false
         }
     }

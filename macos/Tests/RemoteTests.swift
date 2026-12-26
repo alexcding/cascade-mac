@@ -668,9 +668,9 @@ private func event(_ json: String) throws -> ServerEvent {
     func performChatAction(_ action: ChatViewModel.Action, threadID: String) {}
     func makeRemoteChatModel(peer: String, threadID: String) -> ChatViewModel? {
         made.append("\(peer)/\(threadID)")
-        let context = ChatPageContext(threadId: threadID, projectId: "p", cwd: "", projectName: "Mac mini", readOnly: true, homeDir: nil)
+        let context = ChatPageContext(threadId: threadID, projectId: "p", cwd: "", projectName: "Mac mini", readOnly: true)
         return ChatViewModel(threadID: threadID, shell: nil, projectName: "Mac mini",
-                             page: ChatPageModel(context: context, backend: ChatServiceBackend(service: { nil }), output: { _ in }))
+                             live: LiveChat(context: context, backend: ChatServiceBackend(service: { nil })))
     }
     func performRemoteChatAction(_ action: ChatViewModel.Action, peer: String) { performed.append(action) }
 }
@@ -689,9 +689,10 @@ private func event(_ json: String) throws -> ServerEvent {
     coordinator.refreshRoot()
     #expect(coordinator.chatCoordinator === screen)
 
-    // What its page asks for goes to the remote handler, not this Mac's.
-    screen.model.page.receive(message: ["kind": "event", "name": "openSettings", "payload": [:]])
-    #expect(runtime.performed == [.openSettings])
+    // What it asks for goes to the remote handler, not this Mac's.
+    let link = URL(string: "https://example.com")!
+    screen.model.live.onEvent(.openLink(link))
+    #expect(runtime.performed == [.openLink(link)])
 
     // Its Mac forgotten: the screen goes, and the window with it.
     coordinator.remoteChatRemoved(peer: "ab", thread: nil)

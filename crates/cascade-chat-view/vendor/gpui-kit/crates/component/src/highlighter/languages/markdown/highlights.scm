@@ -11,7 +11,7 @@
   (atx_h6_marker)
   (setext_h1_underline)
   (setext_h2_underline)
-] @punctuation.special
+] @title
 
 [
   (link_title)

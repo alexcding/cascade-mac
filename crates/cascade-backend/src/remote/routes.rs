@@ -231,7 +231,7 @@ pub(super) struct SidebarGroup {
     items: Vec<String>,
 }
 
-/// The chat page's calls for a remote session, which the peer answers or refuses by its own
+/// A chat's calls for a remote session, which the peer answers or refuses by its own
 /// list (`listener::CHAT_METHODS`).
 pub async fn peer_chat_rpc(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>, Json(body): Json<Value>) -> Response {
     if let Err(error) = local_only(&headers) {

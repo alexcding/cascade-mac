@@ -43,10 +43,21 @@ pub(crate) struct NodeRenderOptions {
     /// The previous sibling block, whose own bottom gap counts toward the
     /// gap above a heading or a rule.
     pub(crate) prev: PrevBlock,
+    /// What the block stands in: margins differ in a quote and a list item.
+    pub(crate) within: Within,
 }
 
-/// The kind of block before the one being rendered, as far as the gaps of
-/// headings and rules care.
+/// What holds a flow of blocks.
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Within {
+    #[default]
+    Document,
+    Quote,
+    Item,
+}
+
+/// The kind of block before the one being rendered, as far as the gaps between
+/// blocks care.
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum PrevBlock {
     #[default]
@@ -54,6 +65,10 @@ pub(crate) enum PrevBlock {
     /// A heading of the given level.
     Heading(u8),
     Rule,
+    /// A paragraph, and whether it follows another.
+    Paragraph(bool),
+    Quote,
+    Code,
 }
 
 /// Where the block at `ix` stands in its flow: whether it is the first block
@@ -64,16 +79,19 @@ pub(crate) fn flow_position<B: std::borrow::Borrow<BlockNode>>(
     blocks: &[B],
     ix: usize,
 ) -> (bool, PrevBlock) {
-    let prev = blocks[..ix].iter().rev().map(B::borrow).find(|block| {
+    let mut shown = blocks[..ix].iter().rev().map(B::borrow).filter(|block| {
         !matches!(
             block,
             BlockNode::Definition { .. } | BlockNode::Break { .. } | BlockNode::Unknown
         )
     });
-    match prev {
+    match shown.next() {
         None => (true, PrevBlock::Other),
         Some(BlockNode::Heading { level, .. }) => (false, PrevBlock::Heading(*level)),
         Some(BlockNode::HorizontalRule { .. }) => (false, PrevBlock::Rule),
+        Some(BlockNode::Paragraph(_)) => (false, PrevBlock::Paragraph(matches!(shown.next(), Some(BlockNode::Paragraph(_))))),
+        Some(BlockNode::Blockquote { .. } | BlockNode::Surface { .. }) => (false, PrevBlock::Quote),
+        Some(BlockNode::CodeBlock(_)) => (false, PrevBlock::Code),
         Some(_) => (false, PrevBlock::Other),
     }
 }
@@ -357,7 +375,7 @@ mod tests {
             flow,
             [
                 (true, PrevBlock::Other),
-                (false, PrevBlock::Other),
+                (false, PrevBlock::Paragraph(false)),
                 (false, PrevBlock::Heading(2)),
                 (false, PrevBlock::Rule),
             ]

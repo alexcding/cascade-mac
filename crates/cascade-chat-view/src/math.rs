@@ -17,6 +17,9 @@ struct Formula { path: SharedString, width: f32, height: f32, depth: f32 }
 struct Store { formulas: HashMap<(String, bool), Option<Formula>>, images: HashMap<String, Arc<[u8]>> }
 static STORE: LazyLock<Mutex<Store>> = LazyLock::new(Default::default);
 
+/// KaTeX sets maths this much larger than the text around it.
+const SCALE: f32 = 1.21;
+
 /// The image the asset source is asked for (`math/<hash>.svg`).
 pub(crate) fn image(path: &str) -> Option<Vec<u8>> { STORE.lock().ok()?.images.get(path).map(|b| b.to_vec()) }
 
@@ -58,7 +61,7 @@ impl MarkdownPlugin for InlineMath {
     }
     fn render_inline(&self, node: &MarkdownNode, cx: &InlineRenderContext, _: &mut Window, _: &mut App) -> Option<InlineElement> {
         let f = node.data::<Formula>()?;
-        let em = f32::from(cx.font_size());
+        let em = f32::from(cx.font_size()) * SCALE;
         Some(InlineElement::new(draw(f, em, cx.text_style().color)).with_baseline(px(f.height * em)))
     }
 }
@@ -76,7 +79,7 @@ impl MarkdownPlugin for BlockMath {
     fn render(&self, node: &MarkdownNode, _: &mut Window, _: &mut App) -> impl IntoElement {
         let f = node.data::<Formula>().cloned();
         let id = node.source_range().map_or(0, |r| r.start);
-        div().id(("math", id)).w_full().overflow_x_scroll().pt(px((13.6 - 10.39 + 0.1) * self.unit)).pb(px((13.6 - 10.39 + 4.1 - 1.) * self.unit))
-            .children(f.map(|f| div().flex().min_w_full().child(div().mx_auto().child(draw(&f, self.body, self.color)))))
+        div().id(("math", id)).w_full().overflow_x_scroll().py(px(16. * self.unit))
+            .children(f.map(|f| div().flex().min_w_full().child(div().mx_auto().child(draw(&f, self.body * SCALE, self.color)))))
     }
 }

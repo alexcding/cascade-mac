@@ -25,55 +25,54 @@ impl AssetSource for Assets {
 
 #[derive(Clone, Copy)]
 pub struct Palette {
-    pub dark: bool, pub surface: Hsla, pub fg: Hsla, pub muted: Hsla, pub border: Hsla, pub link: Hsla, pub info: Hsla,
-    pub success: Hsla, pub warning: Hsla, pub destructive: Hsla, pub merged: Hsla, pub code: Hsla, pub bubble: Hsla, pub hover: Hsla,
+    pub dark: bool, pub surface: Hsla, pub fg: Hsla, pub muted: Hsla, pub border: Hsla, pub line: Hsla, pub info: Hsla,
+    pub success: Hsla, pub warning: Hsla, pub destructive: Hsla, pub merged: Hsla, pub code: Hsla, pub chip: Hsla, pub block: Hsla, pub bubble: Hsla, pub hover: Hsla,
 }
 fn c(r: u8, g: u8, b: u8, a: f32) -> Hsla { Rgba { r: r as f32 / 255., g: g as f32 / 255., b: b as f32 / 255., a }.into() }
 impl Palette {
     pub fn new(dark: bool) -> Self {
         if dark {
-            Self { dark, surface: c(30, 30, 30, 1.), fg: c(252, 252, 252, 1.), muted: c(237, 244, 255, 0.65), border: c(252, 252, 252, 0.072), link: c(245, 128, 86, 1.),
+            Self { dark, surface: c(30, 30, 30, 1.), fg: c(237, 237, 237, 1.), muted: c(237, 244, 255, 0.65), border: c(252, 252, 252, 0.072), line: c(255, 255, 255, 0.2),
                 info: c(242, 97, 45, 1.), success: c(0, 162, 64, 1.), warning: c(245, 180, 74, 1.), destructive: c(224, 46, 42, 1.), merged: c(145, 141, 255, 1.),
-                code: c(252, 252, 252, 0.026), bubble: c(120, 118, 128, 0.16), hover: c(252, 252, 252, 0.06) }
+                code: c(252, 252, 252, 0.026), chip: c(247, 247, 247, 0.122), block: c(255, 255, 255, 0.1), bubble: c(51, 51, 51, 0.85), hover: c(252, 252, 252, 0.06) }
         } else {
-            Self { dark, surface: c(255, 255, 255, 1.), fg: c(13, 13, 13, 1.), muted: c(9, 13, 20, 0.65), border: c(13, 13, 13, 0.069), link: c(199, 70, 20, 1.),
+            Self { dark, surface: c(255, 255, 255, 1.), fg: c(13, 13, 13, 1.), muted: c(9, 13, 20, 0.65), border: c(13, 13, 13, 0.069), line: c(0, 0, 0, 0.15),
                 info: c(199, 70, 20, 1.), success: c(0, 162, 64, 1.), warning: c(217, 119, 6, 1.), destructive: c(224, 46, 42, 1.), merged: c(97, 95, 255, 1.),
-                code: c(13, 13, 13, 0.03), bubble: c(115, 115, 125, 0.08), hover: c(13, 13, 13, 0.05) }
+                code: c(13, 13, 13, 0.03), chip: c(11, 11, 11, 0.09), block: c(0, 0, 0, 0.05), bubble: c(233, 233, 233, 0.5), hover: c(13, 13, 13, 0.05) }
         }
     }
 }
 
-/// CSS letter-spacing in ems, through the text system's `TRAK`.
-fn tracking(em: f32) -> FontFeatures { FontFeatures(Arc::new(vec![("TRAK".into(), (10000. + em * 10000.).round() as u32)])) }
-
-fn github_theme(dark: bool) -> Arc<HighlightTheme> {
-    // Shiki's github-light / github-dark, by tree-sitter's names.
-    let [kw, func, plain, num, string, comment, tag, param] = if dark {
-        ["#f97583", "#b392f0", "#e1e4e8", "#79b8ff", "#9ecbff", "#6a737d", "#85e89d", "#ffab70"]
+fn code_theme(dark: bool) -> Arc<HighlightTheme> {
+    // ChatGPT's code colours (`--color-codex-syntax-*`), by tree-sitter's names.
+    let [plain, kw, name, literal, string, comment, tag, key, gone] = if dark {
+        ["#ededed", "#f8a6c8", "#b897f4", "#f1a275", "#83d197", "#b9b9b9", "#63a8f8", "#f9dc78", "#ff8583"]
     } else {
-        ["#d73a49", "#6f42c1", "#24292e", "#005cc5", "#032f62", "#6a737d", "#22863a", "#e36209"]
+        ["#0d0d0d", "#ab4f7a", "#643cae", "#ac4f23", "#3a843f", "#4f4f4f", "#1f4e94", "#b8802b", "#ba2623"]
     };
     let mut syntax = serde_json::Map::new();
     for (color, names) in [
-        (kw, &["keyword", "operator", "preproc", "label"][..]),
-        (func, &["function", "type", "constructor", "enum", "attribute", "title"][..]),
-        (plain, &["variable", "property", "punctuation", "punctuation.bracket", "punctuation.delimiter", "embedded", "primary", "text.literal"][..]),
-        (num, &["number", "boolean", "constant", "variable.special", "variant", "string.escape", "punctuation.special"][..]),
-        (string, &["string", "string.regex", "string.special", "string.special.symbol", "link_uri"][..]),
+        (plain, &["property", "punctuation", "punctuation.bracket", "punctuation.delimiter", "punctuation.special", "embedded", "primary", "text.literal"][..]),
+        (kw, &["keyword", "operator", "preproc"][..]),
+        (name, &["variable", "function", "type", "constructor", "enum", "hint"][..]),
+        (literal, &["number", "boolean", "constant", "variable.special", "variant"][..]),
+        (string, &["string", "string.escape", "string.regex", "string.special"][..]),
         (comment, &["comment", "comment_doc"][..]),
-        (tag, &["tag"][..]),
-        (param, &["hint"][..]),
+        (tag, &["tag", "label", "string.special.symbol", "link_uri", "link_text"][..]),
+        (key, &["attribute", "title"][..]),
+        // What a diff takes out: no language uses this name.
+        (gone, &["predictive"][..]),
     ] {
         for name in names { syntax.insert((*name).into(), serde_json::json!({ "color": color })); }
     }
-    Arc::new(serde_json::from_value(serde_json::json!({ "name": "github", "appearance": if dark { "dark" } else { "light" }, "style": { "syntax": syntax } })).unwrap())
+    Arc::new(serde_json::from_value(serde_json::json!({ "name": "chatgpt", "appearance": if dark { "dark" } else { "light" }, "style": { "syntax": syntax } })).unwrap())
 }
 
 pub fn install(p: &Palette, m: &Metrics, cx: &mut App) {
     let m = *m;
     let p = *p;
     Theme::update(cx, |t| {
-        t.highlight_theme = github_theme(p.dark);
+        t.highlight_theme = code_theme(p.dark);
         t.mono_font_family = MONO.into();
         t.mono_font_size = px(m.code);
         t.font_size = m.rem();
@@ -83,23 +82,23 @@ pub fn install(p: &Palette, m: &Metrics, cx: &mut App) {
     if !cx.has_global::<CodeWrap>() { cx.set_global(CodeWrap::default()); }
 }
 
-pub fn style(p: &Palette, m: &Metrics) -> TextViewStyle {
-    let code = StyleRefinement::default().font_family(MONO).text_size(px(m.code)).text_color(p.fg).bg(p.code).rounded(u(6.4)).px(u(5.6)).py(u(1.6));
-    let mut block = StyleRefinement::default().line_height(px(m.line())).text_color(if p.dark { rgb(0xe1e4e8) } else { rgb(0x24292e) });
+/// ChatGPT's look for Markdown (`SOURCES.md`). Its margins, and how its lists, quotes and tables stand, are the kit's
+/// (`text/node.rs`); sizes follow the text's, which is what a rem is here.
+pub fn style(p: &Palette) -> TextViewStyle {
+    let mut block = StyleRefinement::default().line_height(u(20.)).text_color(p.fg);
     block.overflow.x = Some(Overflow::Scroll);
     let mut table = StyleRefinement::default();
     table.overflow.x = Some(Overflow::Scroll);
     TextViewStyle::default()
-        .with_foreground(p.fg).with_muted_foreground(p.muted).with_link(p.link).with_link_hover(p.link).with_border(p.border)
-        .with_selection(c(0, 122, 255, 0.25)).with_code_background(p.code).with_dark(p.dark)
-        .with_paragraph_gap(u(10.390625))
-        .with_strong(HighlightStyle { font_weight: Some(FontWeight::MEDIUM), ..Default::default() })
-        .with_heading(|_| StyleRefinement::default().font_weight(FontWeight::SEMIBOLD).font_features(tracking(-0.01)))
-        .with_inline_code(HighlightStyle { background_color: Some(p.code), ..Default::default() })
-        .with_inline_code_style(code).with_code_block(block).with_table(table)
-        .with_table_head(StyleRefinement::default().text_size(px(m.body * 0.86)).font_weight(FontWeight::MEDIUM).text_color(p.muted))
+        .with_foreground(p.fg).with_muted_foreground(p.muted).with_link(p.fg).with_link_hover(p.fg).with_border(p.line)
+        .with_selection(c(0, 122, 255, 0.25)).with_code_background(p.block).with_dark(p.dark)
+        .with_paragraph_gap(u(16.))
+        .with_strong(HighlightStyle { font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() })
+        .with_inline_code(HighlightStyle { background_color: Some(p.chip), ..Default::default() })
+        .with_inline_code_style(StyleRefinement::default().font_family(MONO).text_color(p.fg).bg(p.chip).rounded(u(6.)).px(u(6.)).py(u(1.)))
+        .with_code_block(block).with_table(table)
+        .with_table_head(StyleRefinement::default().font_weight(FontWeight::SEMIBOLD))
         .with_table_row_hover(transparent_black())
-        .with_blockquote_style(StyleRefinement::default().border_l(px(2.)).border_color(p.border).pl(u(12.8)).py(u(0.)).text_color(p.muted))
 }
 
 pub fn file_icon(path: &str) -> &'static str {
@@ -114,7 +113,7 @@ pub fn file_icon(path: &str) -> &'static str {
 }
 pub(crate) fn icon(name: &str, size: impl Into<Length> + Clone, color: Hsla) -> Svg { svg().path(format!("synara/{name}.svg")).size(size).flex_shrink_0().text_color(color) }
 
-/// The icon before a link's words, the space after a file link, and the one before a task's words.
+/// The icon before a file link's words, and the space after them.
 struct Marks(&'static str);
 impl MarkdownPlugin for Marks {
     fn name(&self) -> &str { self.0 }
@@ -124,23 +123,21 @@ impl MarkdownPlugin for Marks {
         Some(match self.0 {
             "link-icon" => {
                 let url = node.data::<String>()?;
-                let file = gpui_kit::base::text::is_file_link(url);
                 let path = url.split('#').next().unwrap_or(url);
                 let path = path.trim_end_matches(|c: char| c.is_ascii_digit() || c == ':');
-                let name = if file { file_icon(path) } else if url.contains("github.com") { "md-github" } else { "md-globe" };
-                let glyph = icon(name, px(em), cx.text_style().color);
-                InlineElement::new(div().h(px(em)).pl(px(if file { 2. } else { 0. })).pr(u(4.)).child(glyph)).with_baseline(px(em * 0.846))
+                let glyph = icon(file_icon(path), px(em), cx.text_style().color);
+                InlineElement::new(div().h(px(em)).pl(px(2.)).pr(u(4.)).child(glyph)).with_baseline(px(em * 0.846))
             }
-            "link-tail" => InlineElement::new(div().w(u(2.)).h(px(1.))).with_baseline(px(1.)),
-            _ => InlineElement::new(div().w(u(3.05)).h(px(1.))).with_baseline(px(1.)),
+            _ => InlineElement::new(div().w(u(2.)).h(px(1.))).with_baseline(px(1.)),
         })
     }
 }
 
 fn alert(ext: MarkdownExtensions, name: &'static str, title: &'static str, color: Hsla, fg: Hsla, body: f32) -> MarkdownExtensions {
     ext.block_surface(name, move |_, _| {
-        div().border_l(px(3.)).border_color(color).pl(u(12.8)).text_color(fg).child(
-            div().flex().items_center().gap(px(body * 0.5)).h(px(body * 1.625)).mb(u(10.390625)).font_weight(FontWeight::MEDIUM).text_color(color)
+        // As a quote stands, in its own colour.
+        div().relative().py(u(8.)).pl(u(24.)).text_color(fg).child(div().absolute().left_0().top(u(8.)).bottom(u(8.)).w(u(4.)).rounded(u(2.)).bg(color)).child(
+            div().flex().items_center().gap(px(body * 0.5)).h(px(body * 1.625)).font_weight(FontWeight::SEMIBOLD).text_color(color)
                 .child(icon(&format!("md-alert-{name}"), px(body * 1.1), color)).child(title))
     })
 }
@@ -150,15 +147,15 @@ fn alert(ext: MarkdownExtensions, name: &'static str, title: &'static str, color
 struct Copied(Option<SharedString>);
 impl Global for Copied {}
 
-fn button(id: impl Into<ElementId>, name: &str, p: &Palette, active: bool, on: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
+fn button(id: impl Into<ElementId>, name: &str, size: f32, p: &Palette, active: bool, on: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
     let (fg, hover) = (p.fg, p.hover);
-    div().id(id).group("b").size(u(28.)).flex_shrink_0().rounded(u(8.)).flex().items_center().justify_center().hover(move |s| s.bg(hover))
-        .child(icon(name, u(12.), if active { fg } else { p.muted }).group_hover("b", move |s| s.text_color(fg)))
+    div().id(id).group("b").size(u(size)).flex_shrink_0().rounded_full().flex().items_center().justify_center().hover(move |s| s.bg(hover))
+        .child(icon(name, u(size / 2.), if active { fg } else { p.muted }).group_hover("b", move |s| s.text_color(fg)))
         .on_click(move |_, w, cx| on(w, cx))
 }
-pub(crate) fn copy_button(id: &'static str, text: SharedString, p: &Palette, cx: &App) -> impl IntoElement {
+pub(crate) fn copy_button(id: &'static str, text: SharedString, size: f32, p: &Palette, cx: &App) -> impl IntoElement {
     let done = cx.try_global::<Copied>().is_some_and(|c| c.0.as_ref() == Some(&text));
-    button(id, if done { "check" } else { "md-copy" }, p, false, move |_, cx| {
+    button(id, if done { "check" } else { "md-copy" }, size, p, false, move |_, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
         crate::item::act(crate::Act::Copied, cx);
         cx.set_global(Copied(Some(text.clone())));
@@ -186,39 +183,50 @@ fn fence(info: &str) -> Fence {
     Fence { file: None, language: if info.is_empty() { "text".into() } else if info == "gitignore" { "ini".into() } else { info.into() } }
 }
 
+/// A fence's language as people write it.
+fn language_name(name: &str) -> String {
+    let known = [("js", "JavaScript"), ("javascript", "JavaScript"), ("ts", "TypeScript"), ("typescript", "TypeScript"), ("tsx", "TSX"), ("jsx", "JSX"), ("json", "JSON"), ("jsonc", "JSON"),
+        ("html", "HTML"), ("css", "CSS"), ("scss", "SCSS"), ("sql", "SQL"), ("xml", "XML"), ("yaml", "YAML"), ("yml", "YAML"), ("toml", "TOML"), ("ini", "INI"), ("csv", "CSV"), ("php", "PHP"),
+        ("md", "Markdown"), ("py", "Python"), ("rb", "Ruby"), ("rs", "Rust"), ("kt", "Kotlin"), ("sh", "Shell"), ("zsh", "Shell"), ("shell", "Shell"), ("bash", "Bash"), ("cpp", "C++"), ("c++", "C++"),
+        ("cs", "C#"), ("csharp", "C#"), ("objc", "Objective-C"), ("latex", "LaTeX"), ("tex", "LaTeX"), ("graphql", "GraphQL")];
+    let lower = name.to_lowercase();
+    if let Some((_, shown)) = known.iter().find(|(key, _)| *key == lower) { return (*shown).into(); }
+    let mut letters = name.chars();
+    letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
+}
+
 fn code_header(block: &CodeBlock, diagrams: bool, p: &Palette, cx: &mut App) -> AnyElement {
     let info = fence(&block.lang().unwrap_or_default());
-    let text = |s: String, color: Hsla| div().font_family(MONO).text_size(u(11.52)).line_height(u(16.128)).text_color(color).whitespace_nowrap().child(s);
+    let text = |s: String, color: Hsla| div().text_size(u(14.)).line_height(u(20.)).text_color(color).whitespace_nowrap().child(s);
     let title = match info.file {
-        Some((name, dir, lines)) => div().flex().min_w_0().items_center().gap(u(6.)).child(icon(file_icon(&name), u(13.6), p.muted))
+        Some((name, dir, lines)) => div().flex().min_w_0().items_center().gap(u(8.)).child(icon(file_icon(&name), u(18.), p.fg))
             .child(text(name, p.fg).font_weight(FontWeight::MEDIUM).flex_shrink_0())
             .when(!dir.is_empty(), |d| d.child(text(dir, p.muted).min_w_0().text_ellipsis().overflow_hidden()))
             .children(lines.map(|l| text(l, p.muted.opacity(0.8)).pl(u(2.)).flex_shrink_0())),
-        None => div().min_w_0().overflow_hidden().font_features(tracking(0.01)).child(text(info.language, p.muted)),
+        None => div().flex().min_w_0().items_center().gap(u(8.)).child(icon("code-brackets", u(18.), p.fg))
+            .child(text(language_name(&info.language), p.fg).font_weight(FontWeight::MEDIUM).min_w_0().overflow_hidden()),
     };
     let key = block.wrap_key();
     let wrapped = cx.global::<CodeWrap>().0.contains(&key);
-    div().size_full().flex().items_center().justify_between().gap(u(8.)).pl(u(9.6)).pr(u(6.4)).child(title)
+    div().size_full().flex().items_center().justify_between().gap(u(8.)).pl(u(20.)).pr(u(6.)).child(title)
         .child(div().flex().flex_shrink_0().items_center().gap(u(2.))
-            .when(!(diagrams && diagram::is_diagram(block.lang().as_deref())), |d| d.child(button("wrap", "md-wrap", p, wrapped, move |_, cx| {
+            .when(!(diagrams && diagram::is_diagram(block.lang().as_deref())), |d| d.child(button("wrap", "md-wrap", 36., p, wrapped, move |_, cx| {
                 let wrap = &mut cx.global_mut::<CodeWrap>().0;
                 if !wrap.remove(&key) { wrap.insert(key); }
                 cx.refresh_windows();
             })))
-            .child(copy_button("copy", block.code(), p, cx)))
+            .child(copy_button("copy", block.code(), 36., p, cx)))
         .into_any_element()
 }
 
-/// The person's own message: Synara's `.chat-markdown--user`, with closer paragraphs, darker code and no maths
+/// The person's own message, in the same look with no maths
 /// (with no plugin to claim them, dollars stay as typed).
-pub fn view_user(state: &Entity<TextViewState>, p: &Palette, m: &Metrics) -> TextView {
-    let code = p.fg.opacity(0.09);
-    let look = style(p, m).with_paragraph_gap(u(7.2)).with_code_background(p.fg.opacity(0.07))
-        .with_inline_code(HighlightStyle { background_color: Some(code), ..Default::default() })
-        .with_inline_code_style(StyleRefinement::default().font_family(MONO).text_size(px(m.code)).text_color(p.fg).bg(code).rounded(u(6.4)).px(u(5.6)).py(u(1.6)));
-    let own = *p;
+pub fn view_user(state: &Entity<TextViewState>, p: &Palette) -> TextView {
+    let own = if p.dark { Palette { fg: white(), ..*p } } else { *p };
+    // An empty line between its paragraphs, as it was typed.
+    let look = style(&own).with_paragraph_gap(u(26.));
     TextView::new(state).selectable(true).style(look)
-        .markdown_extensions(MarkdownExtensions::default().raw_html(false).rules(Rules::User).plugin(Marks("link-icon")).plugin(Marks("link-tail")).plugin(Marks("task-gap")))
+        .markdown_extensions(MarkdownExtensions::default().raw_html(false).rules(Rules::User).plugin(Marks("link-icon")).plugin(Marks("link-tail")))
         .code_block_actions(move |block, _, cx| code_header(block, false, &own, cx))
 }
 
@@ -242,13 +250,13 @@ fn picture(url: &str, folder: Option<&str>) -> Option<std::path::PathBuf> {
 /// a diagram is still its code.
 pub fn view(state: &Entity<TextViewState>, folder: Option<SharedString>, live: bool, p: &Palette, m: &Metrics) -> TextView {
     let near = folder.clone();
-    let mut ext = MarkdownExtensions::default().raw_html(false).rules(Rules::Agent { root: folder }).plugin(Marks("link-icon")).plugin(Marks("link-tail")).plugin(Marks("task-gap"))
+    let mut ext = MarkdownExtensions::default().raw_html(false).rules(Rules::Agent { root: folder }).plugin(Marks("link-icon")).plugin(Marks("link-tail"))
         .plugin(crate::math::InlineMath).plugin(crate::math::BlockMath { body: m.body, unit: m.unit, color: p.fg });
     for (name, title, color) in [("note", "Note", p.info), ("tip", "Tip", p.success), ("important", "Important", p.merged), ("warning", "Warning", p.warning), ("caution", "Caution", p.destructive)] {
         ext = alert(ext, name, title, color, p.fg, m.body);
     }
     let (a, b, touch, look) = (*p, *p, m.touch, *m);
-    TextView::new(state).selectable(true).style(style(p, m)).markdown_extensions(ext)
+    TextView::new(state).selectable(true).style(style(p)).markdown_extensions(ext)
         .image_source(move |url| {
             if url.starts_with("data:") { return url.clone().into(); }
             match picture(url, near.as_deref()) {
@@ -259,7 +267,7 @@ pub fn view(state: &Entity<TextViewState>, folder: Option<SharedString>, live: b
         .code_block_actions(move |block, _, cx| code_header(block, !live, &a, cx))
         .code_block_body(move |block, _, cx| (!live && diagram::is_diagram(block.lang().as_deref())).then(|| diagram::view(block.code(), &a, &look, cx)).flatten())
         .table_actions(move |table: &TableData, _, cx| {
-            div().w_full().flex().justify_end().when(!touch, |d| d.invisible().group_hover("md-table", |s| s.visible())).child(copy_button("copy-table", table.markdown.clone().into(), &b, cx)).into_any_element()
+            div().when(!touch, |d| d.invisible().group_hover("md-table", |s| s.visible())).child(copy_button("copy-table", table.markdown.clone().into(), 24., &b, cx)).into_any_element()
         })
 }
 

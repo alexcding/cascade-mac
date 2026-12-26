@@ -9,7 +9,7 @@ import Observation
     var dictationSelects: Bool { get }
     func showDictation(_ text: String, caret: Int)
     /// `keys` are those held with the Return that asked for it, which may mean another way of sending.
-    func sendDictation(_ keys: NSEvent.ModifierFlags)
+    func sendDictation()
     func focusForDictation()
 }
 
@@ -24,7 +24,6 @@ import Observation
     @ObservationIgnored private var head = ""
     @ObservationIgnored private var tail = ""
     @ObservationIgnored private var spoken = ""
-    @ObservationIgnored private var sendKeys: NSEvent.ModifierFlags = []
 
     var active: Bool { capture.active }
     var failure: String? { capture.failure }
@@ -37,7 +36,6 @@ import Observation
     func start(in field: any DictationField) {
         guard !active else { return }
         self.field = field
-        sendKeys = []
         anchor(in: field)
         capture.onPreview = { [weak self] in self?.write($0) }
         capture.onSilence = { [weak self] in self?.sendTyped() ?? false }
@@ -50,7 +48,7 @@ import Observation
             return reply
         }) { [weak self] words in
             guard let self, write(words), let field = self.field else { return }
-            if capture.shouldSend { field.sendDictation(sendKeys) } else { field.focusForDictation() }
+            if capture.shouldSend { field.sendDictation() } else { field.focusForDictation() }
         }
         // Return, Escape and corrections are the field's while the microphone is on.
         field.focusForDictation()
@@ -77,10 +75,9 @@ import Observation
 
     /// Send was pressed, by Return or the arrow. True when dictation sends the message itself, once the
     /// last words are written.
-    func takesSend(_ keys: NSEvent.ModifierFlags = []) -> Bool {
+    func takesSend() -> Bool {
         switch capture.phase {
         case .listening, .finishing:
-            sendKeys = keys
             finish(send: true)
             return true
         case .preparing: drop()
@@ -92,7 +89,7 @@ import Observation
     /// Return was for what the person typed, when nothing was said.
     private func sendTyped() -> Bool {
         guard capture.shouldSend, spoken.isEmpty, let field, field.dictationText.contains(where: { !$0.isWhitespace }) else { return false }
-        field.sendDictation(sendKeys)
+        field.sendDictation()
         return true
     }
 

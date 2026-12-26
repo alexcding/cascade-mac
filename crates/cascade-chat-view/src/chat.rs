@@ -1,7 +1,7 @@
 //! The conversation: its messages in a list, laid out as Synara's timeline is and moving as Alma's
 //! iPhone app does (`motion.rs`). The Mac scrolls it itself (`Scroll::Own`); on the iPhone the app's
 //! scroll view does, for a finger's own physics, and tells it where it stands (`Scroll::Host`).
-use crate::{output::SENDING, Act, Acts, Item, bar::bar, Kind, Metrics, Palette, item::{Look, Tick, act, sheen}, motion::{self, Follow, Glide, Reveal, unfinished}, rail::{self, Jump, Mark, Rail, Touch}, view, view_user};
+use crate::{output::SENDING, Act, Acts, Item, bar::bar, Kind, Metrics, Palette, item::{Look, act, sheen}, motion::{self, Follow, Glide, Reveal, unfinished}, rail::{self, Jump, Mark, Rail, Touch}, view, view_user};
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::{prelude::FluentBuilder as _, *};
 use std::{cell::Cell, collections::{HashMap, HashSet}, rc::Rc, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
@@ -74,10 +74,8 @@ impl Chat {
     }
     /// The conversation as it now is: `fresh` opens it at its end, else only what changed is drawn again, and what a reply
     /// being written has more of comes out as it does when appended.
-    pub fn set(&mut self, items: Vec<Item>, fresh: bool, cx: &mut Context<Self>) { self.set_after(0, items, fresh, cx) }
-    /// The same, with the first `keep` items as they are.
-    pub fn set_after(&mut self, keep: usize, items: Vec<Item>, fresh: bool, cx: &mut Context<Self>) {
-        let mut items: Vec<Rc<Item>> = self.items.iter().take(keep).cloned().chain(items.into_iter().map(Rc::new)).collect();
+    pub fn set(&mut self, items: Vec<Item>, fresh: bool, cx: &mut Context<Self>) {
+        let mut items: Vec<Rc<Item>> = items.into_iter().map(Rc::new).collect();
         if self.scroll == Scroll::Host {
             // Laid out from the same one on as before.
             let at: HashMap<&str, usize> = items.iter().enumerate().map(|(ix, i)| (i.id.as_str(), ix)).collect();
@@ -573,7 +571,7 @@ impl Chat {
 
     /// Steps the clock of a turn at work and the sheen of what it is at, while there are any, and draws only when they show.
     fn tick(&mut self, cx: &mut Context<Self>) {
-        if self.ticking.is_some() || !self.items.iter().any(|i| i.ticks().is_some()) { return }
+        if self.ticking.is_some() || !self.items.iter().any(|i| i.moves()) { return }
         self.ticking = Some(cx.spawn(async move |this, cx| {
             loop {
                 let Ok(Some(wait)) = this.update(cx, |this, cx| this.ticked(cx)) else { break };
@@ -582,17 +580,16 @@ impl Chat {
         }));
     }
     fn ticked(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
-        let Some(most) = self.items.iter().filter_map(|i| i.ticks()).max() else { self.ticking = None; return None };
+        if !self.items.iter().any(|i| i.moves()) { self.ticking = None; return None }
         let view = self.list.viewport_bounds();
         let seen = |ix: usize| self.list.bounds_for_item(ix).is_some_and(|b| b.bottom() > view.top() && b.top() < view.bottom());
-        let sheen = most == Tick::Sheen && !cx.reduce_motion();
-        let on = self.items.iter().enumerate().filter(|(_, i)| i.ticks().is_some_and(|t| sheen || t == Tick::Clock)).any(|(ix, _)| seen(ix));
+        let on = self.items.iter().enumerate().any(|(ix, i)| i.moves() && seen(ix));
         if on {
             self.step = (self.step + 1) % sheen::STEPS;
             if let Some(told) = &self.on_tick { told() }
             cx.notify();
         }
-        Some(if sheen && on { sheen::STEP } else { Duration::from_secs(1) })
+        Some(if on && !cx.reduce_motion() { sheen::STEP } else { Duration::from_secs(1) })
     }
 
     /// Synara's rows (`MessagesTimeline.tsx`): a bubble at the right for the person, the page's width for the agent and its work.
@@ -610,7 +607,7 @@ impl Chat {
         let body = match &item.kind {
             Kind::User { files, extras, copy, time, .. } => {
                 let words = item.markdown().is_some_and(|t| !t.trim().is_empty());
-                let bubble = words.then(|| { let s = self.state(ix, cx); div().max_w(relative(0.8)).bg(p.bubble).rounded(u(21.5625)).px(u(15.)).py(u(11.)).child(said(view_user(&s, &p, &m), cx)) });
+                let bubble = words.then(|| { let s = self.state(ix, cx); div().max_w(relative(0.8)).bg(p.bubble).rounded(u(22.)).px(u(16.)).py(u(10.)).child(said(view_user(&s, &p), cx)) });
                 let foot = (copy.is_some() || time.is_some()).then(|| look.foot(&item.id, copy, time, true, cx));
                 div().w_full().children(look.files_sent(files, *extras)).child(div().flex().justify_end().children(bubble)).children(foot).into_any_element()
             }

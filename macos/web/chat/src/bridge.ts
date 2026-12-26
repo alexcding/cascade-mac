@@ -1,42 +1,15 @@
-// The page's only channel to the app. The page has no network (CSP connect-src 'none'); it
-// talks to native through one WebKit message handler and functions native calls on
+// A page's only channel to the app: the device page's and the Pull Requests page's (the Changes page has one of
+// its own, src/diff/main.tsx). A page has no network; it talks to native through one WebKit message handler and functions native calls on
 // window.nativeChat. SYNARA.md documents this protocol; native implements exactly it.
 //
 // page → native   webkit.messageHandlers.chat.postMessage(message)
 //   { kind: "request", id, method, params }   an RPC; native answers with nativeChat.reply
 //   { kind: "event", name, payload }          fire-and-forget:
-//       ready   {}                           the page is up; push "context", "providers", "thread"
+//       ready   {}                           the page is up; push "context"
 //       openLink { url }                     an http(s) or mailto link was clicked
-//       openFile { path, line? }             a file reference was clicked (absolute, inside
-//                                            the context's cwd or homeDir)
-//       revealFile { path }                  "Show in Finder" on a file reference (same rule)
-//       openTurnDiff { threadId, turnId, filePath? }   open Cascade's diff of a turn's file
-//                                            ("Edit file" in the page's turn diff)
-//       openThread { threadId }              show another chat thread (one a fork or a review
-//                                            made, a thread link); the page shows one thread
-//       openSettings { path }                Synara's "Manage providers" link
 //       copy    { text }                     copy to the pasteboard (Synara's copy buttons)
-//       visualDocument { id, html }          an inline visual's built document, which the app
-//                                            serves its frame at cascade-chat://visual/<id>.html
 //       error   { message, stack? }          an uncaught error, for the app's log
-//       composer { threadId, state }         what the app's message box shows, of this chat: the parts
-//                                            that changed (nativeComposer.tsx: `text` { value, cursor,
-//                                            seq } and NativeComposerState); a null state is no box
-//       composerThumbnail { threadId, id, dataUrl }  an attached image, small
-//       composerFocus { threadId, cursor? }  the box takes the keyboard, its caret at `cursor`
-//       composerKey { threadId, key, shift } a key the page had no use for: the box does its own with it
-//       composerModelPanel { threadId }      open the model panel ("Change model" on a failed turn)
-//       scrollToEnd { visible }              the reader is away from the latest message, or back at it: for
-//                                            the app's own button (the context's `nativeScrollButton`)
-//       transcript { threadId, items }       the conversation as the chat view's items, JSON in a string
-//                                            (transcriptItems.ts), where the app draws it (`nativeTranscript`)
-//       transcriptPlace { threadId, x, y, width, height, foot, over, covered }  where it is on the page: `foot`
-//                                            is what the message box covers of it, `over` the page's own things
-//                                            on it ([x, y, width, height] each), `covered` while a panel or a
-//                                            menu has the clicks. {} while the page draws the conversation
-//       transcriptEnd { threadId }           the button that goes back to the latest message was pressed
-//       log     { level, message }           diagnostics (an RPC the app does not serve, a
-//                                            push that does not decode with Synara's schema)
+//       log     { level, message }           diagnostics (an RPC the app does not serve)
 //
 // The device page (DevicePage.html, src/device/main.tsx) speaks the same protocol with:
 //   events  ready {} (native then pushes "context"; the panel reads the owner's state itself)
@@ -74,8 +47,8 @@
 //   requests  githubInbox.list and pullRequests.<name> (detail, diff, action, comment, editTitle,
 //                      setPinned): Synara's input as params, its result as the reply. The list's params also say whether the read is a look (`look`).
 //
-// RPC methods: Synara's WebSocket method names and contract shapes, plus attachments.save;
-// the list the app serves is FORWARDED in shims/web/nativeApi.ts, documented in SYNARA.md.
+// RPC methods: Synara's WebSocket method names and contract shapes; the lists the app serves are in
+// shims/web/nativeApi.ts, documented in SYNARA.md.
 //
 // Request ids are "<per-load token>-<n>", unique across reloads of the page. A request the app
 // leaves unanswered rejects on its own, coded "timeout" (requestTimeoutMs); a reply that comes
@@ -84,34 +57,6 @@
 // native → page
 //   nativeChat.reply(id, { ok: true, result } | { ok: false, error: { message, code? } })
 //   nativeChat.push(channel, payload)
-//   nativeChat.flush()                         the page is about to close: write what Synara
-//                                              holds back for storage (drafts, queued follow-ups)
-//       "context"    ChatContext (below); null takes the chat off the page, which shows
-//                    nothing until the next context (the app keeps a page across chats)
-//       "providers"  ServerProviderStatus[] (Synara's, as server.getConfig carries them)
-//       "thread"     OrchestrationThreadStreamItem: { kind: "snapshot", snapshot: {
-//                    snapshotSequence, thread } } | { kind: "event", event }
-//       "files"      { paths: string[], images: [{ name, mimeType, dataBase64 }] }  for the
-//                                         message box: paths of files and folders, mentioned as
-//                                         @path, and images the agents take, attached as a pasted
-//                                         image is. From the app's open panel, a drop or a paste,
-//                                         which the app takes whole (nativeFiles.ts)
-//       "composer"   NativeComposerNote (nativeComposer.tsx): what the person did in the app's
-//                                         message box: `edit` with the whole text, `key`, `send`, …
-//       "composerHeight"  number: how much of the page's foot that box covers, in CSS pixels
-//       "scrollToEnd" {}                  the app's own button was pressed: go to the latest message
-//       "transcript" TranscriptNote (nativeTranscript.tsx): what the reader did in the app's drawing of it
-//       "terminal"   TerminalComposerState (terminalComposer.tsx): what the composer of a terminal
-//                    session's transcript shows, whole each time
-//
-// A terminal session's transcript is `readOnly` with a `terminal` in its context: its composer sends
-// `thread.turn.start` (the message's text and saved attachments; nothing else is read) and
-// `thread.turn.interrupt` through orchestration.dispatchCommand, `attachments.save`,
-// provider.getComposerCapabilities and provider.listCommands as a chat does, and
-//       terminal.returnedTaken { id }  the composer has it
-//       terminal.dismissError {}
-
-import type { TerminalComposerContext } from "./terminalComposer";
 
 /** The device page's context push (see src/device/main.tsx). */
 export interface DeviceContext {
@@ -155,37 +100,8 @@ export type PullRequestsNote =
   | { kind: "involve"; involvement: "everything" | "authored" | "assigned" }
   | { kind: "show"; involvement: "authored" | "assigned"; projectId?: string };
 
-export interface ChatContext {
-  /** The thread this page shows. A change replaces the conversation. */
-  threadId: string;
-  /** The project the thread belongs to (the backend's projectId for it). */
-  projectId: string;
-  /** Workspace root the agent runs in; file references resolve against it. */
-  cwd: string;
-  projectName: string;
-  appearance: "light" | "dark";
-  /** The app's pane colour in this appearance, `#rrggbb`: the theme's surface, so the page reads
-   *  as the native surface it stands on. */
-  surface?: string;
-  /** BCP 47, for dates and numbers. */
-  locale: string;
-  /** Nothing in the conversation can be edited, undone or forked from, and there is no composer but
-   *  `terminal`'s: a terminal session's transcript, a subagent's thread. */
-  readOnly: boolean;
-  /** A terminal session's: its composer's messages are typed into the terminal. */
-  terminal?: TerminalComposerContext;
-  /** Body text size of the transcript, in CSS px (Synara's chatFontSizePx). */
-  chatFontSizePx?: number;
-  homeDir?: string;
-  /** The app draws the button that goes back to the latest message (the iPhone's), in place of Synara's:
-   *  told on the `scrollToEnd` event, pressed on the `scrollToEnd` channel. */
-  nativeScrollButton?: boolean;
-  /** The app draws the conversation, under this page (nativeTranscript.tsx). */
-  nativeTranscript?: boolean;
-}
-
 type Reply = { ok: true; result: unknown } | { ok: false; error: { message: string; code?: string } };
-type PushChannel = "context" | "providers" | "thread" | "files" | "device" | "pullRequests" | "terminal" | "composer" | "composerHeight" | "scrollToEnd" | "transcript";
+type PushChannel = "context" | "device" | "pullRequests";
 
 declare global {
   interface Window {
@@ -193,7 +109,6 @@ declare global {
     nativeChat?: {
       reply: (id: string, reply: Reply) => void;
       push: (channel: PushChannel, payload: unknown) => void;
-      flush: () => void;
     };
   }
 }
@@ -227,29 +142,20 @@ const loadToken = (() => {
 })();
 
 /** How long the app has to answer a request before it rejects with code "timeout". */
-const SNAPSHOT_READ_TIMEOUT_MS = 15_000;
 const DEFAULT_TIMEOUT_MS = 60_000;
 /** GitHub may take five minutes over a merge, which the backend waits out. */
 const PULL_REQUEST_ACTION_TIMEOUT_MS = 6 * 60_000;
 export function requestTimeoutMs(method: string): number {
-  // The smoke test shortens every timeout to see one fire.
+  // A test shortens every timeout to see one fire.
   const override = (globalThis as { __cascadeChatTest?: { requestTimeoutMs?: number } }).__cascadeChatTest
     ?.requestTimeoutMs;
   if (typeof override === "number" && override > 0) return override;
-  if (method === "pullRequests.action") return PULL_REQUEST_ACTION_TIMEOUT_MS;
-  return method === "orchestration.getThreadDetailSnapshot" ? SNAPSHOT_READ_TIMEOUT_MS : DEFAULT_TIMEOUT_MS;
+  return method === "pullRequests.action" ? PULL_REQUEST_ACTION_TIMEOUT_MS : DEFAULT_TIMEOUT_MS;
 }
 
 function post(message: unknown): void {
   const handler = window.webkit?.messageHandlers?.chat;
-  if (handler) handler.postMessage(message);
-  else testSink?.(message);
-}
-
-/** Tests and the fixture harness receive what the page posts here instead of WebKit. */
-let testSink: ((message: unknown) => void) | undefined;
-export function setTestSink(sink: ((message: unknown) => void) | undefined): void {
-  testSink = sink;
+  handler?.postMessage(message);
 }
 
 export function request<T = unknown>(method: string, params: unknown = {}): Promise<T> {
@@ -282,35 +188,8 @@ export function request<T = unknown>(method: string, params: unknown = {}): Prom
   });
 }
 
-/**
- * Rejects the requests of `method` still waiting for the app, coded "cancelled" (their replies
- * are then ignored): a read made for a thread the page no longer shows. Anything else a chat
- * that left the page asked for is still answered (ChatPageModel.request), so what it sent
- * settles as sent.
- */
-export function cancelPending(method: string): void {
-  for (const [id, entry] of pending) {
-    if (entry.method !== method) continue;
-    pending.delete(id);
-    entry.reject(new BridgeError(`${method} was cancelled.`, "cancelled"));
-  }
-}
-
 export function emit(name: string, payload: Record<string, unknown> = {}): void {
   post({ kind: "event", name, payload });
-}
-
-/**
- * Where an inline visual's frame loads its document: a URL of the app's scheme, which serves the
- * document this hands it. Synara writes the document into the frame as `srcdoc`, but WebKit gives
- * a srcdoc (or data:, or blob:) frame this page's content security policy, which allows no inline
- * script; a document the app serves keeps only its own policy (SYNARA.md, shims).
- */
-let nextVisualDocument = 1;
-export function visualDocumentURL(html: string): string {
-  const id = `${loadToken}-${nextVisualDocument++}`;
-  emit("visualDocument", { id, html });
-  return `cascade-chat://visual/${id}.html`;
 }
 
 export function onPush<T>(channel: PushChannel, listener: (payload: T) => void): () => void {
@@ -349,11 +228,6 @@ window.nativeChat = {
       }
     }
   },
-  flush() {
-    // Synara's stores write what they debounce on pagehide (lib/storage.ts
-    // flushStorageBeforePageHide); a web view the app takes down never sees one of its own.
-    window.dispatchEvent(new Event("pagehide"));
-  },
 };
 
 export function reportError(error: unknown): void {
@@ -364,14 +238,13 @@ export function reportError(error: unknown): void {
 
 window.addEventListener("error", (event) => {
   // WebKit's notice that a size it watches changed while it was telling of one; it tells the rest
-  // in the next frame. A diagram drawn into a transcript row sets it off. The app shows what is
-  // reported here over the chat, and nothing went wrong.
+  // in the next frame. Nothing went wrong.
   if (!event.error && /^ResizeObserver loop/.test(event.message)) return;
   reportError(event.error ?? event.message);
 });
 window.addEventListener("unhandledrejection", (event) => {
   // A request the app does not serve is expected; it is logged once where it is made.
-  if (event.reason instanceof BridgeError && (event.reason.code === "unavailable" || event.reason.code === "cancelled")) return;
+  if (event.reason instanceof BridgeError && event.reason.code === "unavailable") return;
   reportError(event.reason);
 });
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Copies the part of Synara's web client the chat page runs, verbatim, into vendor/synara.
+// Copies the part of Synara's web client the app's pages run, verbatim, into vendor/synara.
 //
 //   node scripts/vendor-synara.mjs --from <synara checkout> [--commit <sha>] [--check]
 //
