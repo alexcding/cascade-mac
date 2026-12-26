@@ -19,7 +19,7 @@ use tokio::{
 };
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
-use crate::provider::process::{group_leaders_under, SpawnSpec, Spawner};
+use crate::provider::process::{group_leaders_under, terminate_group, SpawnSpec, Spawner};
 
 /// How long an answer to anything but a prompt may take.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
@@ -166,8 +166,14 @@ impl AcpConnection {
         timeout(LAST_WORDS, closed).await.unwrap_or_else(|_| "it closed the connection".into())
     }
 
-    /// Ends the agent and everything it started, and returns once it is gone: its conversation may
-    /// be opened by another process then.
+    /// Ends the commands the agent started since `began`: each leads a group of its own, which the agent's end does
+    /// not reach. For a turn the agent did not stop when told; what it left running before is not that turn's.
+    pub fn end_commands(&self, began: SystemTime) {
+        let found = self.pid.and_then(group_leaders_under).unwrap_or_default();
+        found.iter().filter(|leader| leader.started >= began).for_each(|leader| terminate_group(leader.pid));
+    }
+
+    /// Ends the agent, and returns once it is gone: its conversation may be opened by another process then.
     pub async fn stop(&mut self) {
         if let Some(close) = self.close.take() {
             let _ = close.send(());
@@ -190,4 +196,44 @@ pub fn describe(error: &Error) -> String {
         .or_else(|| data?.as_str())
         .unwrap_or(&error.message)
         .to_owned()
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use crate::provider::process::ProcessSpawner;
+
+    /// The end of the agent does not reach its commands: those of a turn it did not stop are ended before it, and
+    /// one it left running earlier, as a server is, stays.
+    #[tokio::test]
+    async fn the_commands_of_a_turn_not_stopped_are_ended_and_older_ones_stay() {
+        let folder = tempfile::tempdir().unwrap();
+        let script = "set -m; sleep 60 & echo $! > older; until [ -e go ]; do sleep 0.02; done; sleep 60 & echo $! > newer; cat > /dev/null".into();
+        let spec = SpawnSpec { program: "/bin/bash".into(), args: vec!["-c".into(), script], cwd: Some(folder.path().into()), ..SpawnSpec::default() };
+        let mut agent = AcpConnection::open(Arc::new(ProcessSpawner), &spec).await.unwrap();
+        let told = async |name: &str| loop {
+            if let Ok(pid) = std::fs::read_to_string(folder.path().join(name)).unwrap_or_default().trim().parse::<libc::pid_t>() {
+                break pid;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        let older = told("older").await;
+        let began = SystemTime::now();
+        std::fs::write(folder.path().join("go"), "").unwrap();
+        let newer = told("newer").await;
+        // SAFETY: signal 0 only asks whether the process exists.
+        let alive = |pid| unsafe { libc::kill(pid, 0) == 0 };
+        let both = (alive(older), alive(newer));
+        agent.end_commands(began);
+        agent.stop().await;
+        for _ in 0..200 {
+            if !alive(newer) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let after = (alive(older), alive(newer));
+        terminate_group(older);
+        assert_eq!((both, after), ((true, true), (true, false)));
+    }
 }

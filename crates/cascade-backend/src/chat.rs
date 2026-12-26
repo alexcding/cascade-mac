@@ -221,6 +221,12 @@ fn launch_spec(spec: &SpawnSpec) -> SpawnSpec {
     let (program, mut env) = cli::launch(&spec.program);
     // The adapter's own variables come after, so one it sets wins.
     env.extend(spec.env.iter().cloned());
+    // An ACP adapter looks its CLI up from the project's folder, where a search path with a relative entry finds the project's.
+    for (_, value) in env.iter_mut().filter(|(name, value)| ["CODEX_PATH", "CLAUDE_CODE_EXECUTABLE"].contains(&name.as_str()) && !value.contains('/')) {
+        if let Some(path) = cli::find(value) {
+            *value = path.to_string_lossy().into_owned();
+        }
+    }
     let mut env_remove = spec.env_remove.clone();
     env_remove.extend(HOOK_VARIABLES.iter().map(|name| name.to_string()));
     SpawnSpec { program, args: spec.args.clone(), cwd: spec.cwd.clone(), env, env_remove }

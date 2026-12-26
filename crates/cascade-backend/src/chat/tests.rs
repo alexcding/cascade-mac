@@ -406,6 +406,19 @@ fn a_chat_cli_starts_by_its_path_and_out_of_the_agent_hooks() {
     }
 }
 
+#[test]
+fn an_adapter_is_told_where_its_cli_is() {
+    let told = |value: &str| {
+        let env = vec![("CODEX_PATH".to_owned(), value.to_owned())];
+        let launched = launch_spec(&SpawnSpec { program: "codex-acp".into(), env, ..SpawnSpec::default() });
+        launched.env.into_iter().find(|(key, _)| key == "CODEX_PATH").unwrap().1
+    };
+    let found = told("sh");
+    assert!(found.starts_with('/') && found.ends_with("/sh"), "a bare name is found in the project's folder too: {found}");
+    assert_eq!(told("/opt/codex"), "/opt/codex");
+    assert_eq!(told("no-such-cli"), "no-such-cli", "the adapter says that it is missing");
+}
+
 #[tokio::test]
 async fn read_file_stays_inside_the_folder() {
     let outside = tempfile::tempdir().unwrap();

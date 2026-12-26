@@ -192,9 +192,9 @@ fn end_group_once(pid: libc::pid_t, ended: &AtomicBool) {
 }
 
 /// Asks the group to stop, and kills what is still there a moment later.
-fn terminate_group(pid: libc::pid_t) {
-    // SAFETY: signalling the process group we created, at most once and no later than its
-    // leader's exit; a group already gone only fails with ESRCH.
+pub(crate) fn terminate_group(pid: libc::pid_t) {
+    // SAFETY: signalling a process group we created, or one just found under an agent of ours, at most once and no
+    // later than its leader's exit; a group already gone only fails with ESRCH.
     unsafe { libc::killpg(pid, libc::SIGTERM) };
     schedule(PendingKill { pid, armed: true });
 }

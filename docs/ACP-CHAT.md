@@ -33,10 +33,12 @@ done
 ```
 
 **To move `codex-acp`:** build it with the new `CODEX_ACP` and checksum in `macos/scripts/build-codex-acp.sh`, run the live tests, then change the version
-in `AcpAgent::install`, `ManagedCLI.installCommand` and `docs/ACP-WORKERS.md`. Claude's is only in the last three.
+in `AcpAgent::install`, `ManagedCLI.installCommand` and `docs/ACP-WORKERS.md`, and the packages in `macos/licenses/codex-acp-NOTICES`. Claude's is only in
+the first three of those.
 
 **Known, and not ours:** Codex 0.180 loses a command when it is stopped within a tenth of a second of the command's start: it says the turn is stopped,
-and the command runs on. Seen once, with a subagent's command.
+and the command runs on. Seen once, with a subagent's command. When an agent does not obey a Stop within 20 seconds it is
+ended, and the commands of that turn with it (`end_commands`). One left running by an earlier turn, as a server is, stays.
 
 ## What changes, and what does not
 

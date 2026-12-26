@@ -120,7 +120,9 @@ fi
 # 4a. The program Codex's chats go through, beside the PTY helper. Without the network a build goes on:
 #     those chats then take the driver they had before (crates/cascade-backend/src/chat.rs `over_acp_unasked`).
 if [[ -n "${TARGET_BUILD_DIR:-}" && -n "${CONTENTS_FOLDER_PATH:-}" ]]; then
-  "$MACOS/scripts/build-codex-acp.sh" "$TARGET_BUILD_DIR/$WRAPPER_NAME" || log "warning: codex-acp was not bundled"
+  # One left by an earlier build may be another version than the app was written for.
+  "$MACOS/scripts/build-codex-acp.sh" "$TARGET_BUILD_DIR/$WRAPPER_NAME" \
+    || { rm -f "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers/codex-acp"; log "warning: codex-acp was not bundled"; }
 fi
 
 # 4b. The shared chat view, which draws every chat: a build without it would show each one blank.

@@ -123,6 +123,8 @@ struct EnsureOptions {
     model_selection: Option<ModelSelection>,
     provider_options: Option<ProviderStartOptions>,
     runtime_mode: Option<RuntimeMode>,
+    /// No message comes with it.
+    at_rest: bool,
 }
 
 /// Why a session could not be had. `reconfigure` is Synara's `session/reconfigure` validation
@@ -552,9 +554,11 @@ impl Actor {
                 heard: Instant::now(),
             },
         );
-        // Synara `bindSessionToThread`: a session that is connecting shows as starting.
+        // Synara `bindSessionToThread`: a session that is connecting shows as starting. One over ACP connects with
+        // its first message.
         let current = thread.session.as_ref().map(|s| s.status);
-        if current != Some(OrchestrationSessionStatus::Starting) {
+        let connects = !(options.at_rest && handle.is_over_acp());
+        if connects && current != Some(OrchestrationSessionStatus::Starting) {
             let now = now_iso();
             if let Some(session) = self.session_with(&thread_id, |session| {
                 session.status = OrchestrationSessionStatus::Starting;
@@ -668,11 +672,14 @@ impl Actor {
                 !matches!(s.status, OrchestrationSessionStatus::Stopped | OrchestrationSessionStatus::Starting)
                     && s.active_turn_id.is_none()
             });
-        if !idle || self.live_session(&ctx.thread_id).is_none() {
-            return;
-        }
-        if let Err(error) = self.ensure_session(ctx, options) {
-            tracing::warn!(thread = %ctx.thread_id, "chat: could not reconcile the session: {}", error.detail);
+        let Some(before) = self.live_session(&ctx.thread_id).filter(|_| idle).map(|live| live.generation.clone()) else { return };
+        match self.ensure_session(ctx, EnsureOptions { at_rest: true, ..options }) {
+            Ok(ensured) if ensured.generation != before && ensured.handle.is_over_acp() => {
+                // Nothing runs yet, and the next message starts one with the settings of then.
+                self.sessions.remove(&ctx.thread_id);
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(thread = %ctx.thread_id, "chat: could not reconcile the session: {}", error.detail),
         }
     }
 
@@ -827,6 +834,7 @@ impl Actor {
             return;
         }
         let options = EnsureOptions {
+            at_rest: false,
             model_selection: payload.model_selection.clone(),
             provider_options: payload.provider_options.clone(),
             runtime_mode: Some(payload.runtime_mode),

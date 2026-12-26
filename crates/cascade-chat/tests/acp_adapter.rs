@@ -487,8 +487,12 @@ async fn always_allow_lifts_the_questions_for_this_chat_alone() {
     let asked = chat.until("request.opened").await;
     chat.handle.respond_to_request(request_id(asked.last().unwrap()), ProviderApprovalDecision::AcceptForSession).await.unwrap();
     assert_eq!(agent.read().await.unwrap()["result"]["outcome"]["optionId"], "allow_once");
+    // The turn at work still asks, as its mode is not changed: it is answered for the person.
+    agent.ask(2, "two").await;
+    let answer = agent.read().await.unwrap();
+    assert_eq!((&answer["id"], &answer["result"]["outcome"]["optionId"]), (&json!(2), &json!("allow_once")));
     agent.end_turn(&prompt, "end_turn").await;
-    chat.until("turn.completed").await;
+    assert!(chat.until("turn.completed").await.iter().all(|event| kind(event) != "request.opened"));
     let sent = chat.send(message("next"));
     let mode = agent.expect("session/set_mode").await;
     assert_eq!(mode["params"]["modeId"], "agent-full-access");
@@ -524,6 +528,67 @@ async fn a_message_mid_turn_joins_it_or_is_the_next() {
     assert_ne!(late.await.unwrap().unwrap().turn_id, first);
     agent.end_turn(&next, "end_turn").await;
     chat.stop(agent).await;
+}
+
+/// A message sent while a stopped turn is on its way out is the next turn's, not that one's to lose.
+#[tokio::test]
+async fn a_message_after_stop_is_a_turn_of_its_own() {
+    let (mut chat, mut agent, prompt) = Chat::working(start_input(RuntimeMode::FullAccess)).await;
+    chat.handle.interrupt_turn(None).await.unwrap();
+    agent.expect("session/cancel").await;
+    let handle = chat.handle.clone();
+    let sent = tokio::spawn(async move { handle.steer_turn(message("rather this")).await });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    agent.end_turn(&prompt, "cancelled").await;
+    let next = agent.expect("session/prompt").await;
+    assert_eq!(next["params"]["prompt"][0]["text"], "rather this");
+    sent.await.unwrap().unwrap();
+    assert_eq!(payload(chat.until("turn.completed").await.last().unwrap())["state"], "interrupted");
+    agent.end_turn(&next, "end_turn").await;
+    chat.stop(agent).await;
+}
+
+/// Nothing is started only to be ended.
+#[tokio::test]
+async fn a_session_stopped_before_its_first_message_starts_no_agent() {
+    let mut chat = Chat::start(start_input(RuntimeMode::FullAccess));
+    chat.handle.stop().await.unwrap();
+    chat.until("session.exited").await;
+    assert!(timeout(Duration::from_millis(100), chat.spawner.next()).await.is_err());
+}
+
+/// Settings that need another session are taken by the next message's: until then the chat is not starting.
+#[tokio::test]
+async fn a_model_picked_at_rest_does_not_leave_the_chat_starting() {
+    let (data, workspace) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (engine, spawner) = over_acp_engine(data.path()).await;
+    engine.dispatch(create(workspace.path())).await.unwrap();
+    engine.dispatch(turn_start(1)).await.unwrap();
+    let mut agent = Agent::spawned(&spawner).await;
+    agent.open().await;
+    let prompt = agent.expect_past("session/prompt").await;
+    agent.say("m1", "reply 1").await;
+    agent.end_turn(&prompt, "end_turn").await;
+    at_rest(&engine, THREAD, 1).await;
+    let at = "2026-12-26T10:05:00.000Z";
+    engine.dispatch(command(json!({ "type": "thread.runtime-mode.set", "commandId": "mode", "threadId": THREAD, "runtimeMode": "full-access", "createdAt": at }))).await.unwrap();
+    engine.dispatch(command(json!({ "type": "thread.meta.update", "commandId": "model", "threadId": THREAD, "modelSelection": { "provider": "codex", "model": "gpt-6.3-astra" } }))).await.unwrap();
+    assert!(agent.read().await.is_none(), "the session had the settings of before");
+    let _ = agent.exit.send(Some(0));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    at_rest(&engine, THREAD, 1).await;
+
+    let mut second = serde_json::to_value(turn_start(2)).unwrap();
+    second["runtimeMode"] = json!("full-access");
+    engine.dispatch(command(second)).await.unwrap();
+    let mut agent = Agent::spawned(&spawner).await;
+    let (open, mode) = agent.open().await;
+    assert_eq!((&open["method"], mode.as_str()), (&json!("session/resume"), "agent-full-access"));
+    let prompt = agent.expect_past("session/prompt").await;
+    agent.say("m2", "reply 2").await;
+    agent.end_turn(&prompt, "end_turn").await;
+    at_rest(&engine, THREAD, 2).await;
+    agent.leaves(&engine).await;
 }
 
 #[tokio::test]

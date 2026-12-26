@@ -6,7 +6,8 @@
 #   build-codex-acp.sh <Cascade.app> [signing identity]     puts it into the app's Contents/Helpers
 #
 # CODEX_ACP must agree with `AcpAgent::install` (crates/cascade-chat/src/provider/acp/mod.rs) and
-# `ManagedCLI.installCommand`. Before moving it, run the live tests (docs/ACP-CHAT.md).
+# `ManagedCLI.installCommand`, and macos/licenses/codex-acp-NOTICES with the packages it is built from. Before moving it,
+# run the live tests (docs/ACP-CHAT.md).
 set -euo pipefail
 
 CODEX_ACP="2.18.0"
@@ -58,6 +59,7 @@ LICENSES="$APP/Contents/Resources/Licenses"
 mkdir -p "$HELPERS" "$LICENSES"
 cp "$BUILD/LICENSE" "$LICENSES/codex-acp-LICENSE"
 cp "$MACOS/licenses/Bun-LICENSE" "$LICENSES/Bun-LICENSE"
+cp "$MACOS/licenses/codex-acp-NOTICES" "$LICENSES/codex-acp-NOTICES"
 # Signing changes the file, so what went in is known by its stamp.
 MARK="$BUILD/bundled-$(printf '%s' "$HELPERS" | shasum | cut -c1-12)"
 WANTED="$STAMP $IDENTITY $(shasum "$ENTITLEMENTS" | cut -c1-12)"

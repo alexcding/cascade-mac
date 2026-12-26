@@ -172,6 +172,7 @@ struct Turn {
     /// command it left running came back), which ends when the agent says it is idle.
     prompt: Option<Answer>,
     plan: bool,
+    began: SystemTime,
 }
 
 /// A subagent, which the engine keeps a thread of its own for.
@@ -281,6 +282,11 @@ impl AcpAdapter {
         };
         let agent = self.agent;
         let out = Out { agent, sink, input };
+        if let SessionCommand::Stop { reply } = first {
+            out.exited(RuntimeSessionExitKind::Graceful, "Session stopped".into()).await;
+            let _ = reply.send(Ok(()));
+            return;
+        }
         out.state(RuntimeSessionState::Starting, &format!("Starting {} over ACP", agent.name())).await;
         let (steers, mut steered) = mpsc::unbounded_channel();
         // A chat deleted or stopped while its agent starts does not wait for it.
@@ -777,6 +783,11 @@ impl Session {
             let warning = RuntimeWarningPayload { message, detail: None };
             return self.tell(who.as_deref(), None, ProviderRuntimeEventBody::RuntimeWarning(warning)).await;
         }
+        if self.lifted && approval.widens() {
+            // Allowed for the session in this very turn, whose mode only the next one changes.
+            let _ = approval.answer(ProviderApprovalDecision::AcceptForSession);
+            return;
+        }
         if let (Some(asker), Some(detail)) = (self.asker(who.as_deref()), &mut shown.detail) {
             detail.push_str(&format!("\nAsked by the subagent {asker}"));
         }
@@ -920,7 +931,7 @@ impl Session {
 
     async fn begin(&mut self, prompt: Option<Answer>, plan: bool) {
         let id = TurnId::new(uuid::Uuid::new_v4().to_string());
-        self.turn = Some(Turn { id: id.clone(), prompt, plan });
+        self.turn = Some(Turn { id: id.clone(), prompt, plan, began: SystemTime::now() });
         let started = match &mut self.claude {
             None => TurnStartedPayload { model: self.chosen("model"), effort: self.chosen("reasoning_effort") },
             Some(claude) => {
@@ -986,7 +997,7 @@ impl Session {
     /// it left running, no time it is to wake by itself, and nothing the person allowed for this session alone.
     fn is_idle(&self) -> bool {
         let works = self.turn.is_some() || self.stop_by.is_some() || self.events.has_calls() || self.children.values().any(|child| child.turn.is_some());
-        let waits = !(self.next.is_empty() && self.approvals.is_empty() && self.questions.is_empty() && self.held.is_empty());
+        let waits = !(self.next.is_empty() && self.approvals.is_empty() && self.questions.is_empty());
         let wakes = self.events.wakes || self.children.values().any(|child| child.events.wakes);
         let allowed = self.lifted || self.granted || self.claude.as_ref().is_some_and(|claude| claude.allows_all || !claude.allowed.is_empty());
         !works && !waits && !wakes && !allowed && self.connection.runs().is_some_and(|runs| runs.into_iter().all(|started| self.is_server(started)))
@@ -1450,6 +1461,11 @@ impl Session {
     /// A message for the turn at work; with none, a turn of its own.
     async fn steer(&mut self, input: ProviderSendTurnInput, reply: TurnReply) {
         let Some(turn) = self.turn.as_ref().map(|turn| turn.id.clone()) else { return self.send_turn(input, reply).await };
+        if self.stop_by.is_some() {
+            // The turn is on its way out: taken into it, the message would go with it.
+            self.next.push_back((input, reply));
+            return;
+        }
         let prompt = match self.prompt(&input) {
             Ok(prompt) => prompt,
             Err(error) => {
@@ -1520,6 +1536,10 @@ impl Session {
     /// more, before its turn is told to be over: a message waiting for that opens a session of its own.
     async fn end(mut self, why: Option<String>, commands: &mut Commands) {
         self.settle(Whose::All).await;
+        if let Some(turn) = self.turn.as_ref().filter(|_| why.is_some() || self.halted) {
+            // The agent did not stop its turn, so what that runs is ended here.
+            self.connection.end_commands(turn.began);
+        }
         self.connection.stop().await;
         commands.close();
         self.end_waiting("The session was stopped.");

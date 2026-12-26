@@ -19,6 +19,9 @@ live() { # codex|claude <test>
   node "$here/acp_mock.mjs" $1 "$dir/mock.json" > "$dir/mock.log" 2>&1 & mock=$!
   for i in {1..50}; do [[ -s "$dir/mock.json" ]] && break; sleep 0.1; done
   home="$(plutil -extract home raw "$dir/mock.json")"; base="$(plutil -extract base raw "$dir/mock.json")"
+  if [[ ! -d "$home" || "$base" != http://127.0.0.1:* ]]; then
+    kill $mock 2>/dev/null; echo "FAILED $1 $2: the fake model did not start"; cat "$dir/mock.log"; return 1
+  fi
   env -i PATH="$dir/bin:$(dirname "$(whence -p $1)"):$(dirname "$(whence -p node)"):/usr/bin:/bin:/usr/sbin:/sbin" HOME="$home" TMPDIR="${TMPDIR:-/tmp}" LANG=en_US.UTF-8 NO_BROWSER=1 \
     CODEX_HOME="$home/.codex" CLAUDE_CONFIG_DIR="$home/.claude" ANTHROPIC_BASE_URL="$base" ANTHROPIC_API_KEY=sk-mock DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
     CASCADE_ACP_LIVE="$dir" CASCADE_ACP_LIVE_TOOLS="$base/mcp" CASCADE_ACP_LIVE_AGENT=$1 "$bin" --ignored --nocapture "$2" > "$dir/out.log" 2>&1
@@ -30,6 +33,7 @@ live() { # codex|claude <test>
 
 failed=0
 for agent in ${=1:-codex claude}; do
+  for needed in node $agent; do whence -p $needed >/dev/null || { echo "No $needed on the PATH"; exit 1; }; done
   [[ -x "${program[$agent]}" ]] || { echo "No ACP adapter for $agent: see the head of this script"; failed=1; continue; }
   case $agent in
     codex) tests=(live_chat_through_both_drivers live_the_rest_of_codex_over_acp live_a_command_left_running_keeps_its_agent) ;;
