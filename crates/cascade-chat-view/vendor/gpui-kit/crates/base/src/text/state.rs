@@ -47,7 +47,7 @@ const CONTEXT: &'static str = "TextView";
 const MAX_COALESCED_UPDATES_PER_PARSE: usize = 64;
 // Preserve exact first-layout height for small documents while bounding the
 // amount of source parsed synchronously on the UI thread.
-const MAX_SYNC_FULL_REPLACE_BYTES: usize = 4 * 1024;
+const MAX_SYNC_FULL_REPLACE_BYTES: usize = 32 * 1024;
 // Repaint a streamed fade at about 30 fps, not at the display refresh rate.
 const STREAM_FADE_TICK: Duration = Duration::from_millis(33);
 

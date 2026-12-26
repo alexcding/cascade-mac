@@ -445,6 +445,8 @@ private struct SessionDetail: View {
             if workspace.conversation != nil {
                 // A chat runs under its header, blurred as it passes.
                 detail.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityHidden(workspace.showingTabs)
+                    .overlay { tab }
                     .safeAreaBar(edge: .top, spacing: 0) { VStack(spacing: 6) { top; prompt } }
             } else {
                 VStack(spacing: 0) { top; detail.frame(maxWidth: .infinity, maxHeight: .infinity) }
@@ -455,21 +457,6 @@ private struct SessionDetail: View {
         }
         .sheet(isPresented: $workspace.showingActions, onDismiss: workspace.finishActions) {
             SessionActionsSheet(model: model, workspace: workspace) { directory.completed($0, on: host) }
-        }
-        .fullScreenCover(isPresented: $workspace.showingTabs) {
-            if let session = workspace.selected {
-                NavigationStack {
-                    RemoteBrowserView(task: session.id, read: model.browserRead)
-                        .id(session.id)
-                        .navigationTitle(session.label)
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar {
-                            ToolbarItem(placement: .topBarTrailing) {
-                                Button("Close", systemImage: "xmark") { workspace.showingTabs = false }
-                            }
-                        }
-                }
-            }
         }
     }
 
@@ -508,27 +495,21 @@ private struct SessionDetail: View {
                     Capsule().fill(Color.primary).frame(width: 20, height: 2)
                     Capsule().fill(Color.primary).frame(width: 13, height: 2)
                 }.frame(width: 44, height: 44).glassEffect(.regular.interactive(), in: .circle)
-            }.accessibilityLabel("Show tasks")
-            VStack(spacing: 2) {
-                Text(workspace.selected?.label ?? "Tasks").font(.headline).lineLimit(1)
-                let state = workspace.selected.flatMap(model.state)
-                HStack(spacing: 5) {
-                    if let selected = workspace.selected, let indicator = model.indicator(for: selected) {
-                        StatusDot(indicator: indicator)
-                    }
-                    Text(model.mac.name)
-                    if workspace.selected?.chatID != nil { Text("· Read only") }
-                    else if let state { Text("· \(state.status)") }
-                }.font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
-            .padding(.horizontal, 18).frame(minHeight: 44).glassEffect(.regular, in: .capsule)
-            .frame(maxWidth: .infinity)
+            }.accessibilityLabel("Show tasks").accessibilityValue(workspace.selected?.label ?? "")
+            Spacer()
             HStack(spacing: 0) {
-                if let session = workspace.selected, session.chatID == nil, model.state(for: session)?.hasTabs == true {
-                    Button { workspace.showingTabs = true } label: {
+                if let tabs {
+                    Menu {
+                        Toggle("Chat", systemImage: "bubble.left.and.bubble.right", isOn: Binding { !workspace.showingTabs } set: { _ in workspace.showChat() })
+                        Divider()
+                        ForEach(tabs) { tab in
+                            Toggle(tab.title, isOn: Binding { workspace.browser?.tab == tab.id } set: { _ in show(tab.id) })
+                        }
+                        if tabs.isEmpty, !workspace.showingTabs { Button("Tabs", systemImage: "square.on.square") { show(nil) } }
+                    } label: {
                         Image(systemName: "square.on.square").font(.body.weight(.semibold))
                             .frame(width: 44, height: 44).contentShape(.rect)
-                    }.accessibilityLabel("Tabs")
+                    }.menuOrder(.fixed).accessibilityLabel("Tabs")
                 }
                 Button { workspace.showingActions = true } label: {
                     Image(systemName: "ellipsis").font(.title3.weight(.semibold))
@@ -538,12 +519,34 @@ private struct SessionDetail: View {
         }.buttonStyle(.plain).padding(.horizontal, 14).padding(.vertical, 6)
     }
 
+    /// The task's tabs, nil when it has none. Empty from a Mac that does not name them, or is too old to say whether
+    /// there are any: its tabs are then picked once they are shown.
+    private var tabs: [RemoteBrowserFrame.Tab]? {
+        let shown = workspace.tabs
+        guard let session = workspace.selected, session.chatID == nil, let state = model.state(for: session), state.hasTabs != false else { return workspace.browser?.tabs }
+        return state.tabs.flatMap { $0.isEmpty ? nil : $0 } ?? shown ?? []
+    }
+
+    private func show(_ tab: String?) {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        workspace.show(tab: tab, of: tabs ?? [])
+    }
+
+    /// Over the chat, which stays as it was under it.
+    @ViewBuilder private var tab: some View {
+        if let browser = workspace.browser, let session = workspace.selected {
+            RemoteBrowserView(task: session.id, model: browser, read: model.browserRead)
+                .id(ObjectIdentifier(browser))
+                .background(Color(uiColor: .systemBackground).ignoresSafeArea())
+        }
+    }
+
     @ViewBuilder private var detail: some View {
         if let chat = workspace.conversation {
             let session = chat.session
             if !session.cli.isEmpty || session.chatID != nil {
                 ConversationView(model: chat, composer: workspace.composer, sessions: model,
-                                 visible: directory.showsDetail(of: host)).id(ObjectIdentifier(chat))
+                                 visible: directory.showsDetail(of: host))
             } else {
                 ContentUnavailableView("Shell task", systemImage: "terminal",
                                        description: Text("It has no agent to talk to. Use its shell on your Mac."))

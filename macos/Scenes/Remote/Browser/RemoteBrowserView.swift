@@ -35,6 +35,12 @@ import Network
     var retry = 0
     private var generation = 0
 
+    /// `tabs`: as they are known before the first picture tells them.
+    init(tab: String? = nil, tabs: [RemoteBrowserFrame.Tab] = []) {
+        self.tab = tab
+        self.tabs = tabs
+    }
+
     func select(_ id: String) {
         guard id != tab else { return }
         if error != nil { retry += 1 }
@@ -238,9 +244,9 @@ import Network
                 }
                 ready = true
                 if pending == nil, scrolled == nil {
-                    // Up to 30 pictures a second while the page changes, or 6 to save data, the trip itself counted.
+                    // Up to 60 pictures a second while the page changes, or 6 to save data, the trip itself counted.
                     // One that stands still costs next to nothing to ask about, so a change is soon seen.
-                    let delay = .milliseconds(min(250, (lowData ? 165 : 33) << still)) - asking.duration(to: .now)
+                    let delay = .milliseconds(min(250, (lowData ? 165 : 16) << still)) - asking.duration(to: .now)
                     if delay > .zero { await rest(delay) }
                 }
             }
@@ -256,7 +262,9 @@ import Network
 struct RemoteBrowserView: View {
     let task: String
     let read: RemoteBrowserRead
-    @State private var model = RemoteBrowserModel()
+    /// Its own row of the tabs and of scrolling; none where what it is shown in has the tabs.
+    private let bar: Bool
+    @State private var model: RemoteBrowserModel
     @AppStorage("browser.lowData") private var preferLowData = false
     @State private var expensive = false
     @GestureState private var pressing = false
@@ -271,26 +279,17 @@ struct RemoteBrowserView: View {
     private let active = true
     #endif
 
+    /// `model`: kept by what it is shown in, which picks the tab.
+    init(task: String, model: RemoteBrowserModel? = nil, read: @escaping RemoteBrowserRead) {
+        self.task = task
+        self.read = read
+        bar = model == nil
+        _model = State(initialValue: model ?? RemoteBrowserModel())
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Menu {
-                    ForEach(model.tabs) { tab in
-                        Button { model.select(tab.id) } label: {
-                            if tab.id == model.tab { Label(tab.title, systemImage: "checkmark") }
-                            else { Text(tab.title) }
-                        }
-                    }
-                } label: {
-                    Label(model.tabs.first { $0.id == model.tab }?.title ?? String(localized: "Tabs"), systemImage: "square.on.square")
-                        .lineLimit(1).truncationMode(.middle)
-                }.disabled(model.tabs.isEmpty)
-                Spacer()
-                if model.viewOnly { Text("View only").font(.caption).foregroundStyle(.secondary) }
-                Button("Scroll up", systemImage: "chevron.up") { scroll(-0.75) }.labelStyle(.iconOnly).disabled(!model.scrolls)
-                Button("Scroll down", systemImage: "chevron.down") { scroll(0.75) }.labelStyle(.iconOnly).disabled(!model.scrolls)
-            }.padding(10)
-            Divider()
+            if bar { controls }
             ZStack {
                 BrowserVideoSurface(display: model.display.layer)
                     .opacity(active && model.ready ? 1 : 0)
@@ -352,6 +351,27 @@ struct RemoteBrowserView: View {
         .task(id: active ? model.retry : -1) {
             if active { await model.stream(task: task, read: read) }
         }
+    }
+
+    @ViewBuilder private var controls: some View {
+        HStack {
+            Menu {
+                ForEach(model.tabs) { tab in
+                    Button { model.select(tab.id) } label: {
+                        if tab.id == model.tab { Label(tab.title, systemImage: "checkmark") }
+                        else { Text(tab.title) }
+                    }
+                }
+            } label: {
+                Label(model.tabs.first { $0.id == model.tab }?.title ?? String(localized: "Tabs"), systemImage: "square.on.square")
+                    .lineLimit(1).truncationMode(.middle)
+            }.disabled(model.tabs.isEmpty)
+            Spacer()
+            if model.viewOnly { Text("View only").font(.caption).foregroundStyle(.secondary) }
+            Button("Scroll up", systemImage: "chevron.up") { scroll(-0.75) }.labelStyle(.iconOnly).disabled(!model.scrolls)
+            Button("Scroll down", systemImage: "chevron.down") { scroll(0.75) }.labelStyle(.iconOnly).disabled(!model.scrolls)
+        }.padding(10)
+        Divider()
     }
 
     private func scroll(_ pages: CGFloat) {

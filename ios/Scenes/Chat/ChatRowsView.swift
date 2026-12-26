@@ -5,8 +5,11 @@ import UIKit
 /// it passes behind them, blurred by the system's own soft edges.
 struct ChatRowsView: UIViewControllerRepresentable {
     let thread: String
-    let snapshot: String
+    /// Nil until it is known; the chat before stays for the moment that takes.
+    let snapshot: String?
     let revision: String
+    /// Sent and not in the snapshot yet, and how many were ever sent from here.
+    let sending: [SentMessage], sends: Int
     /// What the page's bars and the keyboard cover.
     let insets: EdgeInsets
     /// It cannot be drawn: the web page has it instead.
@@ -18,11 +21,13 @@ struct ChatRowsView: UIViewControllerRepresentable {
     @AppStorage("chat.fontSize") private var fontSize = 20
     @Environment(\.openURL) private var openURL
 
-    init(thread: String, snapshot: String, revision: String, insets: EdgeInsets, renderedRevision: Binding<String?>, away: Binding<Bool>,
+    init(thread: String, snapshot: String?, revision: String, sending: [SentMessage], sends: Int, insets: EdgeInsets, renderedRevision: Binding<String?>, away: Binding<Bool>,
          jumps: Int, failed: @escaping () -> Void) {
         self.thread = thread
         self.snapshot = snapshot
         self.revision = revision
+        self.sending = sending
+        self.sends = sends
         self.insets = insets
         self.failed = failed
         self.jumps = jumps
@@ -34,14 +39,14 @@ struct ChatRowsView: UIViewControllerRepresentable {
 
     func updateUIViewController(_ controller: ChatRowsController, context: Context) {
         controller.onAway = { if away != $0 { away = $0 } }
-        controller.onRendered = { renderedRevision = $0 }
+        controller.onRendered = { [thread] in if $0 == thread { renderedRevision = $1 } }
         controller.onFailed = failed
         controller.onLink = { openURL($0) }
         controller.fontSize = $fontSize
         controller.textSize = CGFloat(fontSize) * scale
         controller.take(insets)
-        controller.take(thread: thread, snapshot: snapshot, revision: revision)
-        controller.take(jumps: jumps)
+        controller.take(jumps: jumps, sends: sends, of: thread)
+        controller.take(thread: thread, snapshot: snapshot, revision: revision, sending: sending)
     }
 
     static func dismantleUIViewController(_ controller: ChatRowsController, coordinator: ()) { controller.rest() }
@@ -52,14 +57,21 @@ struct ChatRowsView: UIViewControllerRepresentable {
 /// the screen in one frame. When the page follows the reply and how it glides after it are Alma's
 /// (`Chat/ChatCollectionView.swift`, MIT; `crates/cascade-chat-view/SOURCES.md`).
 @MainActor
-final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestureRecognizerDelegate {
+final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestureRecognizerDelegate, @MainActor UIEditMenuInteractionDelegate {
     /// How near the end counts as being there, and as having come back to it.
     private static let near: CGFloat = 48, there: CGFloat = 4
     /// The furthest a page glides, in screens; from further it goes at once.
     private static let glides: CGFloat = 0.5
+    /// After a message was sent it glides from further: that many screens, and from beyond them over the last of the way
+    /// (Alma's `scrollToEnd`).
+    private static let sentGlides: CGFloat = 1.5, sentRest: CGFloat = 0.4
+    /// A chat that opened is put at its end, not glided there, for as long as its bars and its text take to settle.
+    private static let settles: CFTimeInterval = 0.6
+    /// How long a chat gives way to the next, and how long one that is not known yet is waited for before it goes.
+    private static let fade: TimeInterval = 0.18, patience: Duration = .milliseconds(200)
 
     var onAway: ((Bool) -> Void)?
-    var onRendered: ((String) -> Void)?
+    var onRendered: ((_ thread: String, _ revision: String) -> Void)?
     var onFailed: (() -> Void)?
     var onLink: ((URL) -> Void)?
     var fontSize: Binding<Int>?
@@ -72,13 +84,17 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
 
     private let gpui: GPUIChat
     private let scroller = Scroller()
-    private var thread: String?, revision: String?, snapshot = ""
+    private var thread: String?, revision: String?, snapshot: String?, sending: [SentMessage] = []
     private var reading: Task<Void, Never>?
     /// The rows given to the view, and those waiting for it to be this chat's.
     private var shownThread: String?
-    private var waiting: (rows: String, thread: String, revision: String?)?
+    private var waiting: (rows: ChatRows.Rows, thread: String, revision: String?)?
     private var toRender: String?
-    private var jumps: Int?
+    private var jumps: Int?, sends: (count: Int, thread: String)?
+    private var openedAt: CFTimeInterval = 0, sentAt: CFTimeInterval = 0
+    /// There may be more of the chat over what is laid out.
+    private var filling = false
+    private var emptying: Task<Void, Never>?
 
     private var link: CADisplayLink?
     private var beat: CFTimeInterval = 0
@@ -100,6 +116,14 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
     private let railTick = UISelectionFeedbackGenerator()
     private var pinchStart = 0
 
+    private lazy var menu = UIEditMenuInteraction(delegate: self)
+    private var grip: UILongPressGestureRecognizer?, holding: UILongPressGestureRecognizer?
+    /// Which end of the selected text a finger has: nil none, or it is still selecting; and where the finger is.
+    private var end: Bool?, finger: CGPoint?
+    private var selecting = false
+    private var loupe: UITextLoupeSession?
+    private let picked = UIImpactFeedbackGenerator(style: .light)
+
     init(gpui: GPUIChat) { self.gpui = gpui; super.init(nibName: nil, bundle: nil) }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -120,7 +144,8 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         scroller.keyboardDismissMode = .interactive
         scroller.panGestureRecognizer.allowedScrollTypesMask = .all
         scroller.topEdgeEffect.style = .soft
-        scroller.bottomEdgeEffect.style = .soft
+        // The chat is blurred under the top bar alone.
+        scroller.bottomEdgeEffect.isHidden = true
         scroller.delegate = self
         scroller.laidOut = { [weak self] in self?.layOut() }
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
@@ -130,8 +155,17 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         hold.delegate = self
         railHold = hold
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:)))
-        for gesture in [tap, hold, pinch] { scroller.addGestureRecognizer(gesture) }
+        let grip = UILongPressGestureRecognizer(target: self, action: #selector(gripped(_:)))
+        grip.minimumPressDuration = 0
+        grip.delegate = self
+        self.grip = grip
+        let holding = UILongPressGestureRecognizer(target: self, action: #selector(held(_:)))
+        holding.minimumPressDuration = 0.4
+        holding.delegate = self
+        self.holding = holding
+        for gesture in [tap, hold, pinch, grip, holding] { scroller.addGestureRecognizer(gesture) }
         view.addSubview(scroller)
+        view.addInteraction(menu)
         claim()
         NotificationCenter.default.addObserver(self, selector: #selector(opened), name: GPUIChat.ready, object: nil)
     }
@@ -171,21 +205,33 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
 
     // MARK: What it is given
 
-    func take(thread: String, snapshot: String, revision: String) {
-        guard self.thread != thread || self.revision != revision else { return }
+    func take(thread: String, snapshot: String?, revision: String, sending: [SentMessage]) {
+        guard self.thread != thread || self.revision != revision || self.sending != sending || (self.snapshot == nil) != (snapshot == nil) else { return }
+        if self.thread != thread { reading?.cancel(); waiting = nil }
         self.thread = thread
         self.snapshot = snapshot
         self.revision = revision
-        read()
+        self.sending = sending
+        if snapshot != nil { read() } else if shownThread != thread { empty() }
+    }
+
+    /// The chat before goes once the next one is waited for.
+    private func empty() {
+        emptying?.cancel()
+        emptying = Task { [weak self] in
+            try? await Task.sleep(for: Self.patience)
+            guard !Task.isCancelled, let self, shownThread != thread else { return }
+            UIView.animate(withDuration: Self.fade) { self.scroller.alpha = 0 }
+        }
     }
 
     /// Reads the snapshot into rows, off the main thread; only the newest one's are shown.
     private func read() {
-        guard let thread, let revision else { return }
-        let snapshot = snapshot
+        guard let thread, let revision, let snapshot else { return }
+        let sending = sending
         reading?.cancel()
         reading = Task { [weak self] in
-            let rows = await ChatRows.shared.load(snapshot)
+            let rows = await ChatRows.shared.load(snapshot, revision: revision, of: thread, sending: sending)
             guard !Task.isCancelled, let self else { return }
             guard let rows else { onFailed?(); return }
             waiting = (rows, thread, revision)
@@ -200,11 +246,48 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         waiting = nil
         let fresh = shownThread != next.thread
         shownThread = next.thread
-        if fresh { opening = true; gliding = false; follow = true; setAway(false) }
+        if fresh { open() }
         gpui.show(next.rows, fresh: fresh)
+        filling = true
         if let revision = next.revision { toRender = revision }
         if !fresh, !follow { hold() }
         wake()
+    }
+
+    /// Another chat takes the view: the one before fades over it.
+    private func open() {
+        emptying?.cancel()
+        deselect()
+        opening = true
+        gliding = false
+        follow = true
+        openedAt = CACurrentMediaTime()
+        setAway(false)
+        if scroller.isDecelerating || scroller.isDragging { scroller.panGestureRecognizer.isEnabled = false; scroller.panGestureRecognizer.isEnabled = true }
+        guard gpui.drawn, onScreen, view.window != nil else { scroller.alpha = 1; return }
+        if scroller.alpha > 0, let before = view.snapshotView(afterScreenUpdates: false) {
+            before.isUserInteractionEnabled = false
+            view.addSubview(before)
+            UIView.animate(withDuration: Self.fade, delay: 0, options: .curveEaseOut) { before.alpha = 0 } completion: { _ in before.removeFromSuperview() }
+        } else {
+            UIView.animate(withDuration: Self.fade) { self.scroller.alpha = 1 }
+        }
+    }
+
+    /// Lays out more of the chat over what it has; what is on screen stays there.
+    private func fill(all: Bool = false) {
+        guard filling, owns, shownThread != nil, !opening else { return }
+        let added = CGFloat(gpui.more(all))
+        guard added >= 0 else { filling = false; return }
+        programmatic = true
+        let y = scroller.contentOffset.y + added
+        scroller.contentSize.height += added
+        scroller.contentOffset.y = y
+        lastY = y
+        lastContent = scroller.contentSize.height
+        programmatic = false
+        sent.x = .nan
+        stale = true
     }
 
     /// The page stays on what is being read when rows over it came or went: the view knows where that is now.
@@ -230,7 +313,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
             gliding = false
             let thread = shownThread
             Task { [weak self] in
-                guard let rows = await ChatRows.shared.toggle(key), let self, let thread, shownThread == thread else { return }
+                guard let thread, let rows = await ChatRows.shared.toggle(key, of: thread), let self, shownThread == thread else { return }
                 waiting = (rows, thread, nil)
                 give()
             }
@@ -240,12 +323,25 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         }
     }
 
-    func take(jumps: Int) {
-        defer { self.jumps = jumps }
+    func take(jumps: Int, sends: Int, of thread: String) {
+        defer { self.jumps = jumps; self.sends = (sends, thread) }
+        if let was = self.sends, was.thread == thread, was.count != sends { sentNow() }
         guard let was = self.jumps, was != jumps else { return }
         gliding = false
         follow = true
         move(to: maxY, animated: !UIAccessibility.isReduceMotionEnabled)
+    }
+
+    /// To the end with what was sent, wherever the reader was.
+    private func sentNow() {
+        sentAt = CACurrentMediaTime()
+        deselect()
+        follow = true
+        setAway(false)
+        if scroller.isDecelerating { scroller.setContentOffset(scroller.contentOffset, animated: false) }
+        let height = scroller.bounds.height
+        if maxY - scroller.contentOffset.y > height * Self.sentGlides { move(to: maxY - height * Self.sentRest) }
+        glide()
     }
 
     func take(_ insets: EdgeInsets) {
@@ -256,7 +352,8 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         programmatic = true
         scroller.contentInset = next
         scroller.verticalScrollIndicatorInsets = next
-        if !opening, scroller.contentOffset.y != y, y >= minY, y <= maxY { scroller.contentOffset.y = y }
+        // From where it was it glides to where its end now is.
+        if !opening, scroller.contentOffset.y != y, follow || (y >= minY && y <= maxY) { scroller.contentOffset.y = y }
         programmatic = false
         if owns { gpui.cover(Float(next.top), Float(next.bottom)) }
         wake()
@@ -291,7 +388,11 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         owed += max(0, min(0.1, link.targetTimestamp - beat))
         beat = link.targetTimestamp
         if gliding { glide(link.targetTimestamp) }
-        guard stale || gliding || moving else { link.isPaused = true; return }
+        // More of the chat while nothing else goes on, or before the reader is at the first of it.
+        let near = scroller.contentOffset.y < scroller.bounds.height
+        if filling, near || !moving && !gliding && link.targetTimestamp - openedAt > Self.settles { fill() }
+        drift()
+        guard stale || gliding || moving || filling || finger != nil else { link.isPaused = true; return }
         stale = true
         scroller.setNeedsLayout()
     }
@@ -330,7 +431,8 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         if scroller.contentOffset.y != y || sent.x.isNaN { pin(); draw(); stale = true }
         if let revision = toRender {
             toRender = nil
-            DispatchQueue.main.async { [weak self] in self?.onRendered?(revision) }
+            gpui.drawn = true
+            DispatchQueue.main.async { [weak self, shownThread] in if let shownThread { self?.onRendered?(shownThread, revision) } }
         }
     }
 
@@ -350,13 +452,10 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         guard changed, !moving else { return }
         if follow {
             let to = maxY, far = to - scroller.contentOffset.y
-            if grew, !refitted, far > 0, far <= height * Self.glides, !UIAccessibility.isReduceMotionEnabled {
-                guard !gliding else { return }
-                gliding = true
-                glideLast = CACurrentMediaTime()
-                velocity = 0
-                wake()
-            } else {
+            let now = CACurrentMediaTime()
+            // With what it grew by, or with the bars and the keyboard as they come and go.
+            let furthest = height * (now - sentAt < 1 ? Self.sentGlides : refitted ? 1 : Self.glides)
+            if grew || refitted, abs(far) > 0.5, abs(far) <= furthest, now - openedAt > Self.settles { glide() } else if !gliding || abs(far) > furthest {
                 gliding = false
                 move(to: to)
             }
@@ -364,16 +463,31 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         setAway(!follow && maxY - scroller.contentOffset.y > Self.near)
     }
 
+    private func glide() {
+        guard !UIAccessibility.isReduceMotionEnabled else { move(to: maxY); return }
+        guard !gliding else { return }
+        gliding = true
+        glideLast = CACurrentMediaTime()
+        velocity = 0
+        wake()
+    }
+
     private func glide(_ now: CFTimeInterval) {
         let to = maxY, y = scroller.contentOffset.y
-        guard follow, !moving, to > y else { gliding = false; return }
-        let next = min(maxY, max(minY, gpui.spring(y, &velocity, to, false, min(0.05, now - glideLast))))
+        guard follow, !moving, abs(to - y) > 0.01 else {
+            // What was sent is still on its way in.
+            gliding = follow && !moving && now - sentAt < 0.25
+            glideLast = now
+            return
+        }
+        var next = gpui.spring(y, &velocity, to, false, min(0.05, now - glideLast))
+        if (next - to) * (y - to) <= 0 || abs(next - to) < 0.25 { next = to }
         glideLast = now
         programmatic = true
         scroller.contentOffset.y = next
         lastY = next
         programmatic = false
-        if next >= to { gliding = false }
+        if next == to { gliding = false }
     }
 
     private func move(to y: CGFloat, animated: Bool = false) {
@@ -417,11 +531,15 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         if follow, !moving { move(to: maxY) }
         setAway(!follow && maxY - scrollView.contentOffset.y > Self.near)
     }
-    private func cameToRest() { if maxY - scroller.contentOffset.y <= Self.there { follow = true; setAway(false) } }
+    private func cameToRest() {
+        offerMenu()
+        if maxY - scroller.contentOffset.y <= Self.there { follow = true; setAway(false) }
+    }
 
     // MARK: Fingers
 
     @objc private func tapped(_ gesture: UITapGestureRecognizer) {
+        if selecting { deselect(); return }
         view.window?.endEditing(true)
         guard owns, let drawn = gpui.controller?.view else { return }
         let at = gesture.location(in: drawn)
@@ -442,6 +560,13 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
     }
 
     func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if gesture === grip || gesture === holding {
+            guard owns, let drawn = gpui.controller?.view else { return false }
+            let at = touch.location(in: drawn)
+            let on = selecting ? gpui.selectHandle(Float(at.x), Float(at.y)) : -1
+            if gesture === grip { end = on >= 0 ? on == 1 : nil }
+            return gesture === grip ? on >= 0 : on < 0
+        }
         guard gesture === railHold else { return true }
         guard owns, let drawn = gpui.controller?.view else { return false }
         var at = [Float](repeating: 0, count: 4)
@@ -461,9 +586,10 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         case .began:
             phase = 0
             // The finger is the rail's from here, not the page's.
-            scroller.panGestureRecognizer.isEnabled = false
-            scroller.panGestureRecognizer.isEnabled = true
+            stopPan()
             railTick.prepare()
+            // Any message may be gone to.
+            fill(all: true)
         case .changed: phase = 1
         case .ended: phase = 2
         default: phase = 3
@@ -477,5 +603,123 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
             move(to: CGFloat(to), animated: !UIAccessibility.isReduceMotionEnabled)
         }
         wake()
+    }
+
+    private func stopPan() {
+        scroller.panGestureRecognizer.isEnabled = false
+        scroller.panGestureRecognizer.isEnabled = true
+    }
+
+    // MARK: Selecting text. The view selects and draws the ends; the magnifier and the menu are the system's.
+
+    /// A finger that rests on text selects the word, and more as it moves.
+    @objc private func held(_ gesture: UILongPressGestureRecognizer) {
+        guard owns, let drawn = gpui.controller?.view else { return }
+        let at = gesture.location(in: drawn)
+        switch gesture.state {
+        case .began:
+            menu.dismissMenu()
+            selecting = gpui.select(0, Float(at.x), Float(at.y))
+            guard selecting else { return }
+            begin(at, in: drawn)
+        case .changed where finger != nil:
+            finger = at
+            _ = gpui.select(1, Float(at.x), Float(at.y))
+            loupe?.move(to: at, withCaretRect: .null, trackingCaret: false)
+        case .ended, .cancelled, .failed:
+            guard finger != nil else { return }
+            selecting = gpui.select(2, Float(at.x), Float(at.y))
+            letGo()
+        default: break
+        }
+        wake()
+    }
+
+    /// One of its two ends is dragged.
+    @objc private func gripped(_ gesture: UILongPressGestureRecognizer) {
+        guard owns, let drawn = gpui.controller?.view, let end else { return }
+        let at = gesture.location(in: drawn)
+        switch gesture.state {
+        case .began:
+            menu.dismissMenu()
+            gpui.selectDrag(0, end, Float(at.x), Float(at.y))
+            begin(at, in: drawn)
+        case .changed:
+            finger = at
+            gpui.selectDrag(1, end, Float(at.x), Float(at.y))
+            loupe?.move(to: at, withCaretRect: .null, trackingCaret: false)
+        default:
+            gpui.selectDrag(2, end, Float(at.x), Float(at.y))
+            self.end = nil
+            letGo()
+        }
+        wake()
+    }
+
+    private func begin(_ at: CGPoint, in drawn: UIView) {
+        stopPan()
+        follow = false
+        gliding = false
+        finger = at
+        picked.impactOccurred()
+        loupe = UITextLoupeSession.begin(at: at, fromSelectionWidgetView: nil, in: drawn)
+    }
+
+    private func letGo() {
+        finger = nil
+        loupe?.invalidate()
+        loupe = nil
+        // Where it ended up is known once it is drawn.
+        DispatchQueue.main.async { [weak self] in self?.offerMenu() }
+    }
+
+    /// A finger that selects near an edge takes the page along.
+    private func drift() {
+        guard let finger, !moving else { return }
+        let top = inset.top + 44, bottom = scroller.bounds.height - inset.bottom - 44
+        let by = finger.y < top ? max(-12, (finger.y - top) / 4) : finger.y > bottom ? min(12, (finger.y - bottom) / 4) : 0
+        guard by != 0 else { return }
+        move(to: scroller.contentOffset.y + by)
+        if let end { gpui.selectDrag(1, end, Float(finger.x), Float(finger.y)) } else { _ = gpui.select(1, Float(finger.x), Float(finger.y)) }
+    }
+
+    private func deselect() {
+        guard selecting else { return }
+        selecting = false
+        menu.dismissMenu()
+        gpui.selectAll(false)
+        wake()
+    }
+
+    private func offerMenu() {
+        guard selecting, finger == nil, owns, let drawn = gpui.controller?.view else { return }
+        scroller.setNeedsLayout()
+        scroller.layoutIfNeeded()
+        guard let frame = gpui.selectionFrame else { return }
+        let at = view.convert(CGPoint(x: frame.midX, y: frame.minY), from: drawn)
+        menu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: at))
+    }
+
+    func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration, suggestedActions: [UIMenuElement]) -> UIMenu? {
+        UIMenu(children: [
+            UIAction(title: String(localized: "Copy")) { [weak self] _ in
+                guard let self else { return }
+                let words = gpui.selectedText
+                if !words.isEmpty { UIPasteboard.general.string = words }
+                deselect()
+            },
+            UIAction(title: String(localized: "Select All")) { [weak self] _ in
+                guard let self else { return }
+                gpui.selectAll(true)
+                wake()
+                DispatchQueue.main.async { self.offerMenu() }
+            },
+        ])
+    }
+
+    func editMenuInteraction(_ interaction: UIEditMenuInteraction, targetRectFor configuration: UIEditMenuConfiguration) -> CGRect {
+        guard let drawn = gpui.controller?.view, let frame = gpui.selectionFrame else { return .null }
+        // Clear of the ends' knobs.
+        return view.convert(frame.insetBy(dx: 0, dy: -14), from: drawn)
     }
 }

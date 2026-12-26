@@ -142,7 +142,8 @@ extension AppViewModel {
         var states = sidebarStates
         for id in states.keys {
             states[id]?.promptCheck = true
-            states[id]?.hasTabs = tabbedSessions.contains(id)
+            states[id]?.hasTabs = sharedTabs[id] != nil
+            states[id]?.tabs = sharedTabs[id]
             let terminal = terminals["task:\(id)"]
             let turns = terminal?.agentTurns, said = latestSaid["session:\(id)"]
             if let terminal, let launched = terminal.launchedAgent, launched == states[id]?.cli,

@@ -158,16 +158,22 @@ import WebKit
             context.workspaceViewModel?.documentStateChanged()
         }
         guard let viewport = context.remotePanel else { throw stale }
-        let tabs = available.map { tab -> RemoteBrowserFrame.Tab in
-            if case .page(let page) = tab, page.title.isEmpty {
-                return .init(id: page.id, title: URL(string: page.url)?.host ?? "Browser")
-            }
-            if case .tool(let tool) = tab, tool.number > 1 {
-                return .init(id: tab.id, title: "\(tab.title) \(tool.number)")
-            }
-            return .init(id: tab.id, title: String(tab.title.prefix(120)))
+        return try await viewport.capture(context, size: size, request: request, tabs: available.map(named))
+    }
+
+    /// `tab` as a paired device lists it.
+    static func named(_ tab: WorkspaceTab) -> RemoteBrowserFrame.Tab {
+        switch tab {
+        case .page(let page): named(.init(id: page.id, url: page.url, title: page.title))
+        case .tool(let tool): named(tool)
+        case .file: .init(id: tab.id, title: String(tab.title.prefix(120)))
         }
-        return try await viewport.capture(context, size: size, request: request, tabs: tabs)
+    }
+    static func named(_ page: WebPageRecord) -> RemoteBrowserFrame.Tab {
+        .init(id: page.id, title: page.title.isEmpty ? URL(string: page.url)?.host ?? "Browser" : String(page.title.prefix(120)))
+    }
+    static func named(_ tool: WorkspaceToolTab) -> RemoteBrowserFrame.Tab {
+        .init(id: tool.id, title: tool.number > 1 ? "\(tool.tool.title) \(tool.number)" : tool.tool.title)
     }
 
     private static var stale: BackendError {

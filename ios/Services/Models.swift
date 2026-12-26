@@ -70,6 +70,8 @@ struct SessionState: Decodable, Equatable, Sendable {
     var completionStartedAt: Double?
     /// Whether the Mac has a tab open for it. Nil from an older Mac, which does not say.
     var hasTabs: Bool?
+    /// Those tabs in the Mac's order; none when it does not name them.
+    var tabs: [RemoteBrowserFrame.Tab]?
 
     var status: String {
         if !live { return "Stopped" }

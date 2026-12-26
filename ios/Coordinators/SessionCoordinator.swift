@@ -9,18 +9,38 @@ final class SessionCoordinator {
     private(set) var composer: ComposerViewModel?
     var selected: Session? { conversation?.session }
     var showingActions = false
-    /// The task's tabs, over the whole screen: a sheet would take a scroll down the page for its own dismissal.
-    var showingTabs = false
-    /// Tabs picked in the options sheet, shown once that has gone.
-    var pendingTabs = false
+    /// The task's tab on the Mac shown in the chat's place, nil while the chat is.
+    private(set) var browser: RemoteBrowserModel? {
+        willSet {
+            guard newValue == nil, let browser, let selected, !browser.tabs.isEmpty else { return }
+            seen[selected.id] = browser.tabs
+        }
+    }
+    /// The tabs as they were when last shown, for a Mac that does not name them until then.
+    private var seen = [String: [RemoteBrowserFrame.Tab]]()
+    var tabs: [RemoteBrowserFrame.Tab]? { browser?.tabs ?? selected.flatMap { seen[$0.id] } }
+    var showingTabs: Bool { browser != nil }
     var action: SessionAction?
     var pendingTool: ComposerTool?
 
     private var drafts = [String: ChatDraft]()
+    /// The conversations looked at last, the latest at the end: going back to one shows it at once.
+    private var recent = [ConversationViewModel]()
+    private static let recents = 8
     /// The list when the selected session was last in it, to find its neighbour once it is removed.
     private var listed = [SessionsViewModel.Group]()
     private let container: AppContainer
     private let mac: PairedMac
+    /// The one shown last, which the app opens on again: one for all the Macs, as one is shown at a time. Nil when it is another Mac's.
+    private var last: String? {
+        get { Self.shown(container.defaults).flatMap { $0.first == mac.id ? $0.last : nil } }
+        set { container.defaults?.set(newValue.map { [mac.id, $0] }, forKey: Self.lastKey) }
+    }
+    private static let lastKey = "session.last"
+    private static func shown(_ defaults: UserDefaults?) -> [String]? { defaults?.stringArray(forKey: lastKey).flatMap { $0.count == 2 ? $0 : nil } }
+    static func forget(_ mac: String, defaults: UserDefaults?) {
+        if shown(defaults)?.first == mac { defaults?.removeObject(forKey: lastKey) }
+    }
 
     init(container: AppContainer, mac: PairedMac) {
         self.container = container
@@ -36,28 +56,36 @@ final class SessionCoordinator {
         if let session { select(session, run: nil) }
     }
 
+    /// `tab`, or the Mac's own choice.
+    func show(tab: String?, of tabs: [RemoteBrowserFrame.Tab] = []) {
+        if let browser, let tab { browser.select(tab) } else if browser == nil { browser = RemoteBrowserModel(tab: tab, tabs: tabs) }
+    }
+    func showChat() { browser = nil }
+
     // Wait for the sheet to close before the composer requests keyboard focus.
     func finishActions() {
-        if pendingTabs { showingTabs = true }
-        pendingTabs = false
         action = nil
         defer { pendingTool = nil }
         guard let tool = pendingTool else { return }
         conversation?.composerTool = tool
     }
 
-    func select(_ session: Session?, run: String?) {
+    /// `kept`: it is the one to open on next time.
+    func select(_ session: Session?, run: String?, kept: Bool = true) {
+        if kept, let session, selected?.id != session.id { last = session.id }
         // A handoff keeps its task and draft, but replaces the transcript and
         // completion provider even if status arrives separately.
         let sameTask = session != nil && selected?.id == session?.id
         let changed = !sameTask || selected?.cli != session?.cli
         let restarted = changed || self.run != run
         self.run = run
+        // Tabs are the task's, not the run's: they stay over a restart.
+        if !sameTask { browser = nil }
         if let old = conversation {
             drafts[old.session.id] = old.draft.isEmpty && !old.sending ? nil : old.delivery
         }
         if changed {
-            conversation = session.map { container.conversation(mac, session: $0) }
+            conversation = session.map(conversation(of:))
             if let session, let saved = drafts[session.id] { conversation?.delivery = saved }
         } else if let session {
             // A rename keeps the existing poller, snapshot and pending delivery.
@@ -67,14 +95,24 @@ final class SessionCoordinator {
             pendingTool = nil
             // Keep a pending handoff visible through the old run ending
             // so the Mac can still report a failure in its sheet.
-            // Tabs are the task's, not the run's: they stay too.
-            if !sameTask { showingTabs = false; pendingTabs = false }
             if !sameTask || action?.handoffID != session?.id { showingActions = false }
             composer = nil
             if let conversation, let run, let session, session.chatID == nil, !session.cli.isEmpty {
                 composer = container.composer(conversation, run: run)
             }
         }
+    }
+
+    private func conversation(of session: Session) -> ConversationViewModel {
+        let chat: ConversationViewModel
+        if let at = recent.firstIndex(where: { $0.session.id == session.id && $0.session.cli == session.cli }) {
+            chat = recent.remove(at: at)
+            chat.session = session
+        } else {
+            chat = container.conversation(mac, session: session)
+        }
+        recent = recent.suffix(Self.recents - 1) + [chat]
+        return chat
     }
 
     /// The next row of the removed session's folder, else the one before. Without folders, its project's come first.
@@ -89,11 +127,13 @@ final class SessionCoordinator {
         guard let snapshot = model.snapshot, selected != nil || !model.waitingForFirstChat else { return }
         let rows = snapshot.tasks + model.chats
         let kept = rows.first { $0.id == selected?.id }
-        let next = kept ?? neighbor(in: rows)
+        let before = selected == nil ? last : nil
+        let next = kept ?? neighbor(in: rows) ?? rows.first { $0.id == before }
             ?? model.groups().lazy.compactMap { $0.sessions.first }.first
         listed = model.groups()
         let run = next.flatMap { snapshot.states[$0.id]?.terminal }
-        if next != selected || run != self.run { select(next, run: run) }
+        // One missing from the list of last time may yet be in what the Mac says now.
+        if next != selected || run != self.run { select(next, run: run, kept: model.answered || next?.id == before) }
     }
 }
 

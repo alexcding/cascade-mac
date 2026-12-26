@@ -42,8 +42,8 @@ public final class AppViewModel {
     /// The sessions' agent states the sidebar last drew, and the ones last told to the backend for
     /// paired Macs (`reportSessionStates`); nil once the backend changed, so they are told again.
     @ObservationIgnored var sidebarStates: [String: RemoteSessionStatus] = [:]
-    /// The sessions with a tab to show a paired device, told with the states.
-    @ObservationIgnored var tabbedSessions: Set<String> = []
+    /// The tabs of the sessions that have one to show a paired device, told with the states.
+    @ObservationIgnored var sharedTabs: [String: [RemoteBrowserFrame.Tab]] = [:]
     @ObservationIgnored private(set) var sidebarLayout: [RemoteSessionReport.Group] = []
     @ObservationIgnored var reportedStates: RemoteSessionReport?
     @ObservationIgnored var reportingStates: Task<Void, Never>?

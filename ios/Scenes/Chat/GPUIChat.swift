@@ -10,6 +10,8 @@ final class GPUIChat {
 
     /// GPUI's view, once it has opened (`ready`).
     private(set) var controller: UIViewController?
+    /// A chat was drawn in it.
+    var drawn = false
     /// What the reader did in it.
     enum Act { case toggle(String), link(String), copied }
     var acted: ((Act) -> Void)?
@@ -18,7 +20,7 @@ final class GPUIChat {
     private var stirring = false
 
     typealias Bytes = UnsafePointer<UInt8>
-    private let setItems: @convention(c) (Bytes?, Int, Bool) -> Void
+    private let setItems: @convention(c) (UnsafeMutableRawPointer, Bool) -> Void
     let scroll: @convention(c) (Float, Float) -> Void
     /// How tall the chat is, and where in it the view stands.
     let content: @convention(c) () -> Float
@@ -31,18 +33,30 @@ final class GPUIChat {
     let rail: @convention(c) (UnsafeMutablePointer<Float>) -> Bool
     let railTouch: @convention(c) (UInt8, Float, Float, UnsafeMutablePointer<Int32>) -> Float
     let size: @convention(c) (Float) -> Void
+    /// Lays out some more over what the chat opened with, or all: how much taller that made it, -1 when there is no more.
+    let more: @convention(c) (Bool) -> Float
+    /// Selecting text: a finger that rested on it (0), moves (1) and lets go (2); which handle is under one, and dragging it.
+    let select: @convention(c) (UInt8, Float, Float) -> Bool
+    let selectHandle: @convention(c) (Float, Float) -> Int32
+    let selectDrag: @convention(c) (UInt8, Bool, Float, Float) -> Void
+    let selectAll: @convention(c) (Bool) -> Void
+    private let selection: @convention(c) (UnsafeMutablePointer<Float>) -> Bool
+    private let selected: @convention(c) (@convention(c) (Bytes?, Int) -> Void) -> Void
+    private var words = ""
 
     private init?() {
-        guard let frameworks = Bundle.main.privateFrameworksPath,
-              let library = dlopen(frameworks + "/CascadeChatView.framework/CascadeChatView", RTLD_NOW) else { return nil }
-        let names = ["start", "items", "on_act", "scroll", "content", "offset", "frame", "tap", "spring", "cover", "rail", "rail_touch", "size", "page", "on_wake"]
-        let found = names.compactMap { name in dlsym(library, "gpui_chat_" + name).map { (name, $0) } }
+        guard let library = ChatLibrary.shared else { return nil }
+        let names = ["start", "items", "on_act", "scroll", "content", "offset", "frame", "tap", "spring", "cover", "rail", "rail_touch", "size", "page", "on_wake",
+                     "more", "select", "select_handle", "select_drag", "select_all", "selection", "selected"]
+        let found = names.compactMap { name in library.symbol(name).map { (name, $0) } }
         guard found.count == names.count else { return nil }
         let functions = Dictionary(uniqueKeysWithValues: found)
         func function<T>(_ name: String, _: T.Type = T.self) -> T { unsafeBitCast(functions[name]!, to: T.self) }
         setItems = function("items"); scroll = function("scroll"); content = function("content"); offset = function("offset")
         frame = function("frame"); tap = function("tap"); spring = function("spring"); cover = function("cover")
         rail = function("rail"); railTouch = function("rail_touch"); size = function("size")
+        more = function("more"); select = function("select"); selectHandle = function("select_handle"); selectDrag = function("select_drag")
+        selectAll = function("select_all"); selection = function("selection"); selected = function("selected")
         let page: @convention(c) (UInt32, UInt32) -> Void = function("page")
         page(0xffffff, 0x000000)
         let start: @convention(c) (@convention(c) (UnsafeMutableRawPointer?) -> Void) -> Void = function("start")
@@ -74,8 +88,18 @@ final class GPUIChat {
     }
 
     /// The chat's rows; `fresh` opens it at its end, else what changed is drawn again.
-    func show(_ rows: String, fresh: Bool) {
-        var rows = rows
-        rows.withUTF8 { setItems($0.baseAddress, $0.count, fresh) }
+    func show(_ rows: ChatRows.Rows, fresh: Bool) { if let items = rows.take() { setItems(items, fresh) } }
+
+    /// Where the selected text is in the view, while some of it is in sight.
+    var selectionFrame: CGRect? {
+        var at = [Float](repeating: 0, count: 4)
+        return selection(&at) ? CGRect(x: CGFloat(at[0]), y: CGFloat(at[1]), width: CGFloat(at[2]), height: CGFloat(at[3])) : nil
+    }
+    var selectedText: String {
+        selected { bytes, count in
+            let said = String(decoding: UnsafeBufferPointer(start: bytes, count: count), as: UTF8.self)
+            MainActor.assumeIsolated { GPUIChat.shared?.words = said }
+        }
+        return words
     }
 }

@@ -1,10 +1,10 @@
 //! The shared chat view (`chat-view`) for an iPhone app: what its Swift calls, over a C ABI. The app's
 //! scroll view has the fingers and runs the frames; this draws where it is told.
 extern crate gpui_kit as gpui;
-use cascade_chat_view::{Act, Acts, Assets, Chat, Item, Metrics, Palette, Scroll, install, motion, rail::Touch};
-use gpui_kit::component::Root;
+use cascade_chat_view::{Act, Acts, Assets, Chat, Item, Metrics, Output, Palette, Sent, Scroll, install, motion, rail::Touch};
+use gpui_kit::{base::{SelectionEdge, TextSelection, TouchHandle}, component::Root};
 use gpui_kit::*;
-use std::{cell::{Cell, RefCell}, ffi::c_void};
+use std::{cell::{Cell, RefCell}, ffi::c_void, sync::atomic::{AtomicU32, Ordering::Relaxed}, time::Instant};
 
 const M: Metrics = Metrics::PHONE;
 struct Host { app: ApplicationHandle, view: Option<(Entity<Chat>, AnyWindowHandle)> }
@@ -65,12 +65,95 @@ pub extern "C" fn gpui_chat_start(ready: extern "C" fn(*mut c_void)) {
     });
     HOST.set(Some(Host { app, view: None }));
 }
-/// Everything of a chat, as `macos/web/chat/src/transcriptRows.ts` writes it; `fresh` opens it at its end, else what changed is drawn again.
+/// A conversation to read threads into. It and its functions may be used on any thread, by one at a time.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn gpui_chat_items(p: *const u8, n: usize, fresh: bool) {
-    let items = Item::list(unsafe { text(p, n) });
+pub extern "C" fn gpui_chat_thread_new() -> *mut Output { Box::into_raw(Box::default()) }
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gpui_chat_thread_free(thread: *mut Output) { drop(unsafe { Box::from_raw(thread) }) }
+/// Reads a thread snapshot; false for what is none.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gpui_chat_thread_read(thread: *mut Output, p: *const u8, n: usize) -> bool { unsafe { (*thread).read(text(p, n)) } }
+/// The messages on their way, as JSON: `[{"id":…,"text":…}]`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gpui_chat_thread_sending(thread: *mut Output, p: *const u8, n: usize) {
+    unsafe { (*thread).sending(serde_json::from_str::<Vec<Sent>>(text(p, n)).unwrap_or_default()) }
+}
+/// Opens the row of that key, or closes it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gpui_chat_thread_toggle(thread: *mut Output, p: *const u8, n: usize) { unsafe { (*thread).toggle(text(p, n)) } }
+/// What it shows, for `gpui_chat_items` or `gpui_chat_items_free`. `day` writes the time of day of milliseconds since 1970
+/// into the room it is given, and says how much it wrote.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gpui_chat_thread_items(thread: *const Output, day: extern "C" fn(f64, *mut u8, usize) -> usize) -> *mut Vec<Item> {
+    let day = |at: f64| { let mut room = [0u8; 64]; let n = day(at, room.as_mut_ptr(), room.len()).min(room.len()); String::from_utf8_lossy(&room[..n]).into_owned() };
+    Box::into_raw(Box::new(unsafe { (*thread).items(day) }))
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gpui_chat_items_free(items: *mut Vec<Item>) { drop(unsafe { Box::from_raw(items) }) }
+/// Shows them, and takes them; `fresh` opens the chat at its end, else what changed is drawn again.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gpui_chat_items(items: *mut Vec<Item>, fresh: bool) {
+    let items = *unsafe { Box::from_raw(items) };
     wake();
+    if fresh { in_window(TextSelection::clear) }
     chat(|c, cx| c.set(items, fresh, cx))
+}
+
+// MARK: Selecting text. The kit selects and draws the handles; the host has the fingers and the system's own menu.
+
+fn in_window<R: Default>(f: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+    HOST.with_borrow(|h| h.as_ref().and_then(|h| h.view.as_ref().and_then(|v| h.app.update(|cx| v.1.update(cx, |_, window, cx| f(window, cx)).ok()))).unwrap_or_default())
+}
+/// A finger that rested on the text and then moves: `phase` 0 rested, 1 moved, 2 let go. False when no text is under it.
+#[unsafe(no_mangle)]
+pub extern "C" fn gpui_chat_select(phase: u8, x: f32, y: f32) -> bool {
+    wake();
+    let position = point(px(x), px(y));
+    let phase = match phase { 0 => TouchPhase::Started, 1 => TouchPhase::Moved, _ => TouchPhase::Ended };
+    in_window(|window, cx| {
+        window.dispatch_event(PlatformInput::LongPress(LongPressEvent { phase, start_position: position, position }), cx);
+        TextSelection::close_edit_menu(window, cx);
+        TextSelection::has_selection(window, cx)
+    })
+}
+/// The handle under a finger: 0 the start's, 1 the end's, -1 none.
+#[unsafe(no_mangle)]
+pub extern "C" fn gpui_chat_select_handle(x: f32, y: f32) -> i32 {
+    let at = point(px(x), px(y));
+    in_window(|window, cx| TextSelection::touch_selection(window, cx).and_then(|s| {
+        [SelectionEdge::Start, SelectionEdge::End].into_iter().filter(|e| s.is_edge_visible(*e) && TouchHandle::hit_bounds(*e, s.edge(*e)).contains(&at))
+            .min_by(|a, b| { let far = |e: &SelectionEdge| f32::from((s.edge(*e).left() - at.x).abs()); far(a).total_cmp(&far(b)) })
+    })).map_or(-1, |e| (e == SelectionEdge::End) as i32)
+}
+/// Drags that handle: `phase` 0 took it, 1 moved, 2 let go.
+#[unsafe(no_mangle)]
+pub extern "C" fn gpui_chat_select_drag(phase: u8, end: bool, x: f32, y: f32) {
+    wake();
+    let at = point(px(x), px(y));
+    in_window(|window, cx| match phase {
+        0 => TextSelection::begin_edge_drag(if end { SelectionEdge::End } else { SelectionEdge::Start }, at, window, cx),
+        1 => TextSelection::update_edge_drag(at, window, cx),
+        _ => { TextSelection::end_edge_drag(window, cx); TextSelection::close_edit_menu(window, cx) }
+    })
+}
+/// Where the selection is in the view, as x, y, width and height, once drawn; false when there is none in sight.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gpui_chat_selection(at: *mut f32) -> bool {
+    let Some(b) = in_window(|window, cx| TextSelection::touch_selection(window, cx).and_then(|s| s.bounds())) else { return false };
+    for (i, v) in [b.origin.x, b.origin.y, b.size.width, b.size.height].into_iter().enumerate() { unsafe { *at.add(i) = f32::from(v) } }
+    true
+}
+/// Tells the words selected, at once.
+#[unsafe(no_mangle)]
+pub extern "C" fn gpui_chat_selected(told: extern "C" fn(*const u8, usize)) {
+    let words = in_window(TextSelection::selected_text);
+    told(words.as_ptr(), words.len())
+}
+/// Selects all of the message the selection is in, or nothing.
+#[unsafe(no_mangle)]
+pub extern "C" fn gpui_chat_select_all(all: bool) {
+    wake();
+    in_window(|window, cx| if all { TextSelection::select_all(window, cx); TextSelection::close_edit_menu(window, cx) } else { TextSelection::clear(window, cx) })
 }
 /// Who hears what the reader did in the view: `what` 0 opened or closed the row of that key, 1 tapped a link, 2 copied something.
 /// Until this is called links open by themselves. It is called back while the view is at work, so it answers later.
@@ -123,13 +206,27 @@ pub unsafe extern "C" fn gpui_chat_spring(y: f64, v: *mut f64, to: f64, release:
 pub extern "C" fn gpui_chat_content() -> f32 { chat(|c, _| c.content()) }
 #[unsafe(no_mangle)]
 pub extern "C" fn gpui_chat_offset() -> f32 { chat(|c, _| c.offset()) }
+/// Lays out more of the chat over what it has, since it opens with its last screens alone: some of it, or `all`. What is on
+/// screen stays there. Gives how much taller the content is for it, all of that at its top; -1 when there is no more.
+#[unsafe(no_mangle)]
+pub extern "C" fn gpui_chat_more(all: bool) -> f32 {
+    /// As much at a time as a beat has room for.
+    static SCREENS: AtomicU32 = AtomicU32::new(1);
+    let screens = SCREENS.load(Relaxed);
+    let (began, was) = (Instant::now(), gpui_chat_content());
+    if !chat(|c, cx| c.more((!all).then_some(screens as f32), cx)) { return -1. }
+    gpui_platform_ios::ios::embed::frame();
+    let took = began.elapsed().as_millis();
+    if !all { SCREENS.store(if took < 3 { (screens * 2).min(16) } else if took > 6 { (screens / 2).max(1) } else { screens }, Relaxed) }
+    gpui_chat_content() - was
+}
 /// One beat of the host's display link, `dt` seconds after the last; 0 draws
 /// again within a beat. True while there is more to come.
 #[unsafe(no_mangle)]
 pub extern "C" fn gpui_chat_frame(dt: f32) -> bool {
     if dt > 0. {
         AWAKE.set(AWAKE.get().saturating_sub(1));
-        chat(|c, cx| { c.slide(dt as f64, cx); c.flow(dt as f64, cx); });
+        chat(|c, cx| { c.slide(dt as f64, cx); c.flow(dt as f64, cx); c.enter(dt as f64, cx); });
     }
     gpui_platform_ios::ios::embed::frame();
     if chat(|c, cx| c.grew(cx)) { gpui_platform_ios::ios::embed::frame() }

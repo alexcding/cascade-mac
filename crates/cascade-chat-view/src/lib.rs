@@ -9,9 +9,11 @@ mod item;
 mod markdown;
 mod math;
 pub mod motion;
+pub mod output;
+pub use output::{Output, Sent};
 pub mod rail;
 pub use chat::*;
-pub use item::{Act, Acts, File, Item, Kind, Part, clock};
+pub use item::{Act, Acts, Changed, File, Item, Kind, Part, State, clock};
 pub use markdown::*;
 
 /// What differs between the platforms' type.

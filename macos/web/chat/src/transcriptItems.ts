@@ -1,6 +1,6 @@
 // A chat as the chat view's items (crates/cascade-chat-view, `item.rs`): what Synara's page would draw for it, in order,
 // each a thing to draw and the room under it. Used by the page itself where the app draws the conversation under it
-// (nativeTranscript.tsx), and by TranscriptRows.js (transcriptRows.ts), which has no page.
+// (nativeTranscript.tsx).
 //
 // Every decision is Synara's own code: the store, the work log, the timeline's rows, which lines a row folds into, each
 // line's words and icon. What is written here is MessagesTimeline.tsx's and TimelineWorkEntryRow.tsx's drawing, said as

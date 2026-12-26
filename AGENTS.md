@@ -131,7 +131,7 @@ unexpected app exit; explicit Quit and update restart stop them.
 
 **Chat view** (`crates/cascade-chat-view`): a chat's conversation drawn with GPUI, one view for the Mac and the iPhone,
 with Synara's look and Alma's motion. The iPhone app draws its chats with it (`ios/Scenes/Chat`), and shows the web page where it cannot;
-the Mac app draws them with it only with Settings → General → New chat view on (off by default), under the chat's page, which keeps the rest (`ChatTranscript`, `nativeTranscript.tsx`). What it draws is made by Synara's code in `TranscriptRows.js` (`macos/web/chat/src/transcriptItems.ts`). `SOURCES.md` there says what is from where, how the vendored
+the Mac app draws them with it only with Settings → General → New chat view on (off by default), under the chat's page, which keeps the rest (`ChatTranscript`, `nativeTranscript.tsx`). It reads a thread itself and lays its work out as Alma does (`src/output.rs`), which the iPhone shows; on the Mac the page still says what to draw (`macos/web/chat/src/transcriptItems.ts`). `SOURCES.md` there says what is from where, how the vendored
 GPUI Kit is patched and how to check it against Synara's page.
 
 **App** (`macos/`): see the native architecture sections below. In short — `App/`

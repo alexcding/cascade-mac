@@ -21,9 +21,11 @@ iPhone app loads (`ios/build.sh` by itself, `ios/scripts/build-chat-view.sh` in 
 uses it; the Mac app does with Settings → General → New chat view on, which it is not at first.** It needs the Rust that `rust-toolchain.toml` names, newer than the rest of Cascade does;
 rustup installs that one beside the others and leaves the default as it is.
 
-What to draw is a list of items (`item.rs`): each a kind, its words and the room under it. For a chat of Cascade's it is
-made by Synara's own code, so what a chat shows and how its work folds is decided in one place: `macos/web/chat/src/transcriptItems.ts`.
-On the Mac the chat page runs it; for the iPhone it is built beside that page as `TranscriptRows.js` (`transcriptRows.ts`) and run by the app in JavaScriptCore.
+What to draw is a list of items (`item.rs`): each a kind, its words and the room under it. `output.rs` makes it from a
+thread as Cascade's backend gives it, laid out as Alma lays out an agent's work (`Agents/AgentChatItems.swift`): a run of tool
+calls and thinking is a line that says what it did, the one at work keeps its last steps in view, and a turn ends in how long it
+took and what it changed. The iPhone app shows that. **On the Mac the chat page still makes the list**, with Synara's own code
+(`macos/web/chat/src/transcriptItems.ts`), until the Mac's chat has no page.
 
 ## File by file
 
@@ -67,6 +69,7 @@ GPUI Kit draws Markdown, but not as Synara does, so the copy in `vendor/gpui-kit
 tests and examples; the others come from crates.io. What was changed in it, and in GPUI's Apple and
 iPhone platform crates (0.3.0), is in `vendor/patches`; run `vendor/patches.sh` after another change to write them again.
 
+- `text/state.rs`: text up to 32 KB is read as it is set, not 4 KB, so a chat that opens has its height from the first frame.
 - `text/node.rs`: margins that collapse as CSS's do, heading sizes, list markers, check boxes, links, code headers.
 - `text/utils.rs`, `node.rs`: table columns, from Synara's `lib/markdownTableLayout.ts`.
 - `text/format/dollars.rs`: which dollars are maths, from `protectLiteralMarkdownDollars` in `ChatMarkdown.tsx`.

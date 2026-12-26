@@ -450,6 +450,40 @@ private final class Unheard: NSObject, WKScriptMessageHandler {
         #expect(manual.selected == session)
     }
 
+    /// The app opens on the one task that was shown last, whichever Mac's it is, and on the first once that one is gone.
+    @Test func aRelaunchOpensOnTheTaskShownLast() async throws {
+        let suite = "chat-test-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var app = container
+        app.defaults = defaults
+        let second = Session(id: "s2", projectId: "p", name: "Second", title: "", branch: "two", worktree: "/two", cli: "claude")
+        await remote.arrange([.init(folder: "p", items: ["s", "s2"])], tasks: [session, second], threads: [])
+        let other = PairedMac(id: "other", name: "Mini", address: "mini.local:8000", token: "other")
+        func launch(on mac: PairedMac) async -> SessionCoordinator {
+            let model = app.sessions(mac), workspace = SessionCoordinator(container: app, mac: mac)
+            await model.refresh()
+            workspace.reconcile(model)
+            return workspace
+        }
+        let first = await launch(on: mac)
+        #expect(first.selected?.id == "s")
+        first.select(second, run: nil)
+        first.select(nil, run: nil)
+        #expect(await launch(on: mac).selected?.id == "s2")
+        // Shown on another Mac: that one is the last now, and this Mac's is not kept beside it.
+        await launch(on: other).select(second, run: nil)
+        #expect(await launch(on: other).selected?.id == "s2")
+        #expect(await launch(on: mac).selected?.id == "s")
+        await launch(on: mac).select(second, run: nil)
+        await remote.arrange([.init(folder: "p", items: ["s"])], tasks: [session], threads: [])
+        #expect(await launch(on: mac).selected?.id == "s")
+        SessionCoordinator.forget(other.id, defaults: defaults)
+        #expect(defaults.stringArray(forKey: "session.last") == [mac.id, "s"])
+        SessionCoordinator.forget(mac.id, defaults: defaults)
+        #expect(defaults.stringArray(forKey: "session.last") == nil)
+    }
+
     @Test func eventStreamRefreshesOnlyChangedListsAndRecoversOnDisconnect() async throws {
         let sessions = container.sessions(mac)
         let events = remote.events.continuation
@@ -1018,13 +1052,19 @@ private final class Unheard: NSObject, WKScriptMessageHandler {
     @Test func viewingTabsSurvivesANewRunUntilLeavingTheTask() {
         let workspace = SessionCoordinator(container: container, mac: mac)
         workspace.select(session, run: "old")
-        // An older Mac's are picked in the options sheet, which goes first.
-        workspace.showingActions = true
-        workspace.pendingTabs = true
-        #expect(!workspace.showingTabs)
-        workspace.showingActions = false
-        workspace.finishActions()
-        #expect(workspace.showingTabs && !workspace.pendingTabs)
+        workspace.show(tab: "diff")
+        let browser = workspace.browser
+        #expect(workspace.showingTabs && browser?.tab == "diff")
+        workspace.show(tab: "files")
+        #expect(workspace.browser === browser && browser?.tab == "files", "another tab is switched to, not opened over it")
+        workspace.showChat()
+        #expect(!workspace.showingTabs && workspace.tabs == nil)
+        // A Mac that names its tabs only once one is shown: the names stay in the menu over the chat.
+        let named = [RemoteBrowserFrame.Tab(id: "diff", title: "Diff")]
+        workspace.show(tab: "diff", of: named)
+        workspace.showChat()
+        #expect(workspace.tabs == named)
+        workspace.show(tab: "diff")
         workspace.select(session, run: nil)
         #expect(workspace.showingTabs)
         workspace.select(session, run: "new")
@@ -1040,6 +1080,7 @@ private final class Unheard: NSObject, WKScriptMessageHandler {
         #expect(try state(#","hasTabs":true"#).hasTabs == true)
         #expect(try state(#","hasTabs":false"#).hasTabs == false)
         #expect(try state("").hasTabs == nil, "an older Mac")
+        #expect(try state(#","hasTabs":true,"tabs":[{"id":"a","title":"Diff"}]"#).tabs == [.init(id: "a", title: "Diff")])
     }
 
     @Test func handoffMenuTargetsTheOtherAgentAndReplacesTheConversation() async throws {
@@ -1172,7 +1213,7 @@ private final class Unheard: NSObject, WKScriptMessageHandler {
         workspace.select(nil, run: nil)
         workspace.select(session, run: "live")
         #expect(workspace.conversation?.sending == true)
-        #expect(workspace.conversation?.draft == "once")
+        #expect(workspace.conversation?.draft == "" && workspace.conversation?.sent.map(\.text) == ["once"])
         workspace.select(nil, run: nil)
         gate.finish()
         await sending.value
@@ -1189,7 +1230,7 @@ private final class Unheard: NSObject, WKScriptMessageHandler {
         await remote.setDraft("new Mac draft")
         await chat.send(run: "live")
         #expect(await remote.sharedDraft == "new Mac draft")
-        #expect(chat.draft == "submitted" && chat.sendError != nil)
+        #expect(chat.draft == "submitted" && chat.sendError != nil && chat.sent.isEmpty)
         #expect(await remote.messages.isEmpty)
     }
 

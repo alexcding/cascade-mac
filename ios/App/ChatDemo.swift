@@ -2,7 +2,8 @@
 import SwiftUI
 
 /// The app with a Mac that is not there, for looking at a chat in the simulator: `CASCADE_CHAT_DEMO` names a file with a
-/// thread snapshot, read again when it changes, so that a script can write a reply into it.
+/// thread snapshot, read again when it changes, so that a script can write a reply into it. Each task but the first has a part
+/// of it, and what is sent comes back after as long as a Mac takes, with a turn at work.
 enum ChatDemo {
     static var file: String? { ProcessInfo.processInfo.environment["CASCADE_CHAT_DEMO"] }
 
@@ -25,6 +26,7 @@ enum ChatDemo {
     private actor Studio: RemoteServing {
         let file: String
         private var draft = "", heard = 0
+        private var said = [String: [String]](), began = Date.now
         private static let words = "Run the login tests again and tell me what still fails".split(separator: " ")
         init(file: String) { self.file = file }
 
@@ -62,7 +64,9 @@ enum ChatDemo {
         /// One at work, one that asks and two at rest.
         private var states: [String: SessionState] {
             func state(_ id: String, busy: Bool = false, asks: Bool = false, ago: Double) -> SessionState {
-                SessionState(live: true, busy: busy, needsInput: asks, runId: id, said: "All 48 tests pass", active: Date().timeIntervalSince1970 - ago)
+                SessionState(live: true, busy: busy, needsInput: asks, runId: id, said: "All 48 tests pass", active: Date().timeIntervalSince1970 - ago,
+                             hasTabs: id == "demo",
+                             tabs: id == "demo" ? [.init(id: "a", title: "Pull request 214"), .init(id: "b", title: "Diff"), .init(id: "c", title: "session.rs")] : nil)
             }
             return ["demo": state("demo", busy: true, ago: 5), "asks": state("asks", asks: true, ago: 90),
                     "idle": state("idle", ago: 1_300), "old": state("old", ago: 200_000)]
@@ -87,20 +91,38 @@ enum ChatDemo {
         func browserFrame(on mac: PairedMac, _ request: RemoteBrowserRequest) throws -> RemoteBrowserFrame { throw absent }
         func compose(on mac: PairedMac, request: ComposerRequest) throws -> ComposerReply { throw absent }
         func chats(on mac: PairedMac) -> [ChatSummary] { [] }
-        func chat(on mac: PairedMac, thread: String, since: String?) throws -> Transcript { try read(since: since) }
-        func sendChat(on mac: PairedMac, target: InputTarget, text: String) { draft = "" }
+        func chat(on mac: PairedMac, thread: String, since: String?) throws -> Transcript { try read("demo", since: since) }
+        func sendChat(on mac: PairedMac, target: InputTarget, text: String) async throws {
+            try await Task.sleep(for: .milliseconds(700))
+            draft = ""
+            Task { try await Task.sleep(for: .milliseconds(600)); began = .now; said[target.task, default: []].append(text) }
+        }
         /// Held until there is something new, as a Mac holds it.
         func transcript(on mac: PairedMac, task: String, since: String?, wait: Int?) async throws -> Transcript {
             let end = ContinuousClock.now + .seconds(wait ?? 0)
             while true {
-                let page = try read(since: since)
+                let page = try read(task, since: since)
                 if page.snapshot != nil || .now >= end { return page }
                 try await Task.sleep(for: .milliseconds(200))
             }
         }
-        private func read(since: String?) throws -> Transcript {
-            let raw = try String(contentsOfFile: file, encoding: .utf8), revision = "\(raw.count)-\(raw.hashValue)"
-            return Transcript(revision: revision, snapshot: revision == since ? nil : raw)
+        private func read(_ task: String, since: String?) throws -> Transcript {
+            var raw = try Data(contentsOf: URL(filePath: file))
+            if var all = try JSONSerialization.jsonObject(with: raw) as? [String: Any], var thread = all["thread"] as? [String: Any],
+               var messages = thread["messages"] as? [[String: Any]] {
+                if let less = ["asks": 4, "idle": 9, "old": 14][task] { messages.removeLast(min(less, messages.count - 2)) }
+                for (n, text) in said[task, default: []].enumerated() {
+                    messages.append(["id": "said-\(n)", "role": "user", "text": text, "createdAt": "2030-01-01T00:00:0\(n).000Z"])
+                    thread["session"] = ["status": "running", "activeTurnId": "said"]
+                    thread["latestTurn"] = ["turnId": "said", "state": "running", "startedAt": began.ISO8601Format()]
+                }
+                thread["id"] = task
+                thread["messages"] = messages
+                all["thread"] = thread
+                raw = try JSONSerialization.data(withJSONObject: all, options: .sortedKeys)
+            }
+            let text = String(decoding: raw, as: UTF8.self), revision = "\(text.count)-\(text.hashValue)"
+            return Transcript(revision: revision, snapshot: revision == since ? nil : text)
         }
     }
 }

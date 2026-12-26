@@ -68,12 +68,6 @@ struct SessionActionsSheet: View {
                         }
                     }.disabled(chat.sending)
                 }
-                // Otherwise the button beside the one that opened this sheet, or there are none.
-                if let session = workspace.selected, session.chatID == nil, model.state(for: session)?.hasTabs == nil {
-                    Section {
-                        Button("Tabs", systemImage: "square.on.square") { workspace.pendingTabs = true; dismiss() }
-                    }
-                }
                 NewSessionMenu { workspace.action = $0 }
                 if let session = workspace.selected, session.chatID == nil {
                     SessionMenu(session: session, state: model.snapshot?.states[session.id],

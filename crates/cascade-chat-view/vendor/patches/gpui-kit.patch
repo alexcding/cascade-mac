@@ -2005,7 +2005,7 @@
              }
              BlockNode::Break { .. } => div().into_any_element(),
 --- crates/base/src.orig/text/state.rs	2026-12-25 20:26:24
-+++ crates/base/src/text/state.rs	2026-12-25 23:10:27
++++ crates/base/src/text/state.rs	2026-12-26 07:05:22
 @@ -35,7 +35,7 @@
              LeafRemap, PendingReveal, RangeHighlightFrame, RenderedIndex, RevealRequest,
          },
@@ -2015,6 +2015,15 @@
          text_view::ImageSourceFn,
      },
      touch_selection::caret_line_box,
+@@ -47,7 +47,7 @@
+ const MAX_COALESCED_UPDATES_PER_PARSE: usize = 64;
+ // Preserve exact first-layout height for small documents while bounding the
+ // amount of source parsed synchronously on the UI thread.
+-const MAX_SYNC_FULL_REPLACE_BYTES: usize = 4 * 1024;
++const MAX_SYNC_FULL_REPLACE_BYTES: usize = 32 * 1024;
+ // Repaint a streamed fade at about 30 fps, not at the display refresh rate.
+ const STREAM_FADE_TICK: Duration = Duration::from_millis(33);
+ 
 @@ -137,6 +137,7 @@
      pub(super) clamped: bool,
      pub(super) text_view_style: Arc<TextViewStyle>,

@@ -296,11 +296,31 @@ private func decodeBrowserFrames(_ frames: [RemoteBrowserFrame]) throws {
 
 @MainActor @Test func aTaskSaysWhetherAPairedDeviceWouldFindATab() throws {
     let store = ViewerStore()
-    #expect(store.hasSharedTabs(id: "task:new", url: "https://example.test/"))
-    #expect(!store.hasSharedTabs(id: "task:none", url: ""))
+    #expect(store.sharedTabs(id: "task:new", url: "https://example.test/") == [])
+    #expect(store.sharedTabs(id: "task:none", url: "") == nil)
     let context = store.restore(id: "task:one", url: "https://example.test/", title: "Example")
-    #expect(store.hasSharedTabs(id: "task:one", url: ""))
     let page = try #require(context.activePage)
+    #expect(store.sharedTabs(id: "task:one", url: "") == [.init(id: page.id, title: "Example")])
     context.close(page)
-    #expect(!store.hasSharedTabs(id: "task:one", url: "https://example.test/"), "a New Tab is nothing to show")
+    #expect(store.sharedTabs(id: "task:one", url: "https://example.test/") == nil, "a New Tab is nothing to show")
+}
+
+/// A task's tabs are told before it is opened as they are once it is: the same ones, by the same ids and in the same order.
+@MainActor @Test func aTasksTabsAreToldFromWhatWasSaved() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let file = folder.appending(path: "page-tabs.json")
+    let snapshot = ContextSnapshot(pages: [.init(id: "a", url: "https://example.test/", title: "Example"), .init(id: "b", url: "https://other.test/x", title: "")],
+                                   documents: [.init(id: "c", path: "/work/main.rs")], tabOrder: ["b", "tool:files:2", "c", "a"], tools: ["files:2", "terminal"])
+    let saved = try JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot))
+    try JSONSerialization.data(withJSONObject: ["snapshots": ["task:one": saved], "pending": []]).write(to: file)
+    let store = ViewerStore(cacheURL: file)
+    let tool = WorkspaceToolTab(.files, number: 2)
+    let told = try #require(store.sharedTabs(id: "task:one", url: ""))
+    #expect(Set(told.map(\.id)) == ["a", "b", "c", tool.id])
+    #expect(told.first { $0.id == "b" }?.title == "other.test")
+    #expect(told.first { $0.id == "c" }?.title == "main.rs")
+    let context = store.restore(id: "task:one", url: "", title: "")
+    #expect(told.map(\.id) == context.tabs.map(\.id).filter { $0 != WorkspaceTool.terminal.id })
 }

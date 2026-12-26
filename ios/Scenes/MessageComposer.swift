@@ -49,7 +49,10 @@ struct MessageComposer: View {
     @Bindable var model: ComposerViewModel
     let placeholder: String
     @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focused: Bool
+    /// One row of words.
+    @ScaledMetric(relativeTo: .body) private var row: CGFloat = 22
 
     private func matches(_ suggestions: ComposerSuggestions, word: ComposerSuggestions.Word) -> some View {
         HStack(alignment: .top) {
@@ -108,11 +111,10 @@ struct MessageComposer: View {
                         Button("Dismiss") { model.voice.failure = nil }.font(.footnote)
                     }
                 }
-                if model.voice.active {
-                    recording
-                } else {
-                    writing
+                if !model.voice.active, let word = model.word, word != model.dismissed, model.suggestions.current == word {
+                    matches(model.suggestions, word: word)
                 }
+                card
             }
         }
         .task(id: phase == .active && model.syncs) {
@@ -122,64 +124,62 @@ struct MessageComposer: View {
         .onChange(of: phase) { _, phase in model.moved(to: phase) }
         .onChange(of: model.sending) { _, sending in if sending { model.voice.cancel() } }
         .onChange(of: model.requestedTool, initial: true) { model.takeRequestedTool() }
-        .onChange(of: focused) { model.focused = focused }
+        .onChange(of: focused) {
+            model.focused = focused
+            if model.voice.active { model.dictatesInline = focused }
+        }
         .onChange(of: model.focused) { focused = model.focused }
         .task(id: model.pendingTool) { await model.applyPendingTool() }
         .task(id: model.word) { await model.suggest() }
         .frame(maxWidth: 760)
         .padding(.horizontal, 16).padding(.top, 6)
-        // Over the home indicator there is room enough.
-        .padding(.bottom, focused ? 8 : 0)
+        .padding(.bottom, foot)
     }
 
-    private var recording: some View {
-        @Bindable var capture = model.voice
-        return VStack(alignment: .leading, spacing: 4) {
-            TextField("Listening…", text: $capture.preview, axis: .vertical)
-                .lineLimit(1...6).disabled(model.voice.phase != .listening)
-                .padding(.horizontal, 10).padding(.top, 8)
-            HStack {
-                Button("Cancel", systemImage: "xmark") { model.voice.cancel() }
-                    .labelStyle(.iconOnly).frame(width: 40, height: 44)
-                Image(systemName: "waveform").symbolEffect(.variableColor, isActive: model.voice.phase == .listening)
-                Text(model.voice.phase == .finishing ? "Transcribing…" : "GPT-6.3 Astra")
-                    .font(.footnote).foregroundStyle(.secondary)
-                Spacer()
-                if model.voice.phase == .listening {
-                    Button("Stop and edit", systemImage: "stop.circle") { model.voice.finish() }
-                        .labelStyle(.iconOnly).font(.title2).frame(width: 40, height: 44)
-                    Button("Stop and send", systemImage: "arrow.up.circle.fill") { model.voice.finish(send: true) }
-                        .labelStyle(.iconOnly).font(.largeTitle).frame(width: 44, height: 44)
-                } else { ProgressView().frame(width: 44) }
-            }
-        }
-        .padding(8).glassEffect(.regular, in: .rect(cornerRadius: 22))
-    }
+    /// What is left under the box: some over the keyboard, and about a row over the screen's edge. An iPhone's home indicator
+    /// has most of that already.
+    private var foot: CGFloat { focused ? 16 : UIDevice.current.userInterfaceIdiom == .pad ? row : 8 }
 
-    @ViewBuilder private var writing: some View {
-        if let word = model.word, word != model.dismissed, model.suggestions.current == word {
-            matches(model.suggestions, word: word)
-        }
-        card
-    }
+    /// The words are over the buttons, and grow, while the cursor is in them.
+    private var open: Bool { model.voice.active ? model.dictatesInline : focused }
 
-    /// As Alma's iPhone app has it: one card of glass, the words over a row of buttons.
+    /// One row at rest, and while it listens unless the cursor was in it. With the cursor in it, as Alma's iPhone app has it: the words over a row of buttons.
     private var card: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            TextField(placeholder, text: $model.draft, selection: $model.selection, axis: .vertical)
-                .lineLimit(1...6).textFieldStyle(.plain).font(.body).focused($focused)
-                .padding(.vertical, 7).padding(.leading, 12).padding(.trailing, 8).frame(minHeight: 36)
-            HStack(spacing: 4) {
-                Menu {
-                    ComposerTools(draft: model.draft, select: model.apply)
-                } label: {
-                    Image(systemName: "plus").font(.system(size: 19)).frame(width: 38, height: 38).contentShape(.rect)
+        let listens = model.voice.active, row = listens && !open
+        return MessageBoxLayout(open: open) {
+            ZStack(alignment: .leading) {
+                // The same field while it listens, so the cursor stays where it was and the words come in there.
+                TextField(listens ? "Listening…" : placeholder, text: $model.text, selection: $model.cursor, axis: .vertical)
+                    .lineLimit(open ? 1...6 : 1...1).textFieldStyle(.plain).font(.body).focused($focused)
+                    .opacity(row ? 0 : 1).accessibilityHidden(row)
+                if row { heard.transition(.opacity) }
+            }
+            .padding(.vertical, 7).padding(.leading, open ? 12 : listens ? 10 : 4).padding(.trailing, 8).frame(minHeight: 36)
+            ZStack {
+                if listens {
+                    Button { model.voice.cancel() } label: { round("xmark") }
+                        .glassEffect(.regular.interactive(), in: .circle).accessibilityLabel("Cancel").transition(Self.swap)
+                } else {
+                    Menu {
+                        ComposerTools(draft: model.draft, select: model.apply)
+                    } label: {
+                        Image(systemName: "plus").font(.system(size: 19)).frame(width: 38, height: 38).contentShape(.rect)
+                    }
+                    .accessibilityLabel("Message options").disabled(model.sending || model.pendingTool != nil).transition(Self.swap)
                 }
-                .accessibilityLabel("Message options").disabled(model.sending || model.pendingTool != nil)
-                Spacer(minLength: 0)
-                Button { model.dictate() } label: { Image(systemName: "mic").frame(width: 38, height: 38).contentShape(.rect) }
-                    .accessibilityLabel("Dictate with paired Mac").disabled(!model.canDictate)
-                if focused && model.draft.isEmpty {
+            }
+            HStack(spacing: listens ? 8 : 4) {
+                ZStack {
+                    if listens {
+                        Button { model.voice.finish() } label: { round("stop.fill") }
+                            .glassEffect(.regular.interactive(), in: .circle).accessibilityLabel("Stop and edit")
+                            .disabled(model.voice.phase != .listening).transition(Self.swap)
+                    } else {
+                        Button { model.dictate() } label: { Image(systemName: "mic").frame(width: 38, height: 38).contentShape(.rect) }
+                            .accessibilityLabel("Dictate with paired Mac").disabled(!model.canDictate).transition(Self.swap)
+                    }
+                }
+                if focused && !listens && model.draft.isEmpty {
                     Button { focused = false } label: {
                         Image(systemName: "keyboard.chevron.compact.down").frame(width: 38, height: 38)
                     }
@@ -188,21 +188,73 @@ struct MessageComposer: View {
             }
         }
         .buttonStyle(.plain).padding(8)
-        .glassEffect(.regular, in: .rect(cornerRadius: 22))
+        .glassEffect(.regular, in: .rect(cornerRadius: open ? 22 : 27))
+        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: open)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: listens)
     }
 
+    private static let swap = AnyTransition.opacity.combined(with: .scale(scale: 0.7))
+
+    private func round(_ symbol: String) -> some View {
+        Image(systemName: symbol).font(.system(size: 14, weight: .semibold)).frame(width: 38, height: 38).contentShape(.circle)
+    }
+
+    /// In one row, the end of what was heard, which is what was just said. Tapped, the cursor is put in it to correct it.
+    private var heard: some View {
+        let voice = model.voice
+        return Group {
+            if voice.phase == .finishing { Text("Transcribing…").foregroundStyle(.secondary) }
+            else if voice.preview.isEmpty { Text("Listening…").foregroundStyle(.secondary) }
+            else { Text(voice.preview) }
+        }
+        .font(.body).lineLimit(1).truncationMode(.head).frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
+        .onTapGesture { if voice.phase == .listening { focused = true } }
+    }
+
+    /// While it listens, it stops and sends what was said.
     private var submit: some View {
-        Button(action: model.send) {
+        let listens = model.voice.active, works = model.sending || model.voice.phase == .finishing
+        let ready = listens ? model.voice.phase == .listening : model.canSend
+        return Button { if listens { model.voice.finish(send: true) } else { model.send() } } label: {
             ZStack {
-                Circle().fill(Color.composerButton.opacity(model.canSend || model.sending ? 1 : 0.35))
-                if model.sending {
+                Circle().fill(Color.composerButton.opacity(ready || works ? 1 : 0.35))
+                if works {
                     ProgressView().controlSize(.small).tint(Color.composerButtonInk)
                 } else {
                     Image(systemName: "arrow.up").font(.system(size: 15, weight: .bold)).foregroundStyle(Color.composerButtonInk)
                 }
             }.frame(width: 38, height: 38)
         }
-        .accessibilityLabel("Send message").disabled(!model.canSend)
+        .accessibilityLabel(listens ? "Stop and send" : "Send message").disabled(!ready)
+    }
+}
+
+/// The field, the button before it and the ones after it: in one row, or the field over the others when `open`. One layout
+/// for both, so the field stays the same view and keeps its cursor.
+struct MessageBoxLayout: Layout {
+    let open: Bool
+    /// Between the words and the buttons under them.
+    private static let gap: CGFloat = 2
+
+    private func measure(_ width: CGFloat, _ parts: Subviews) -> (field: CGSize, lead: CGSize, tail: CGSize) {
+        let lead = parts[1].sizeThatFits(.unspecified), tail = parts[2].sizeThatFits(.unspecified)
+        let room = max(0, open ? width : width - lead.width - tail.width)
+        return (CGSize(width: room, height: parts[0].sizeThatFits(.init(width: room, height: nil)).height), lead, tail)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.replacingUnspecifiedDimensions(by: CGSize(width: 320, height: 0)).width
+        let (field, lead, tail) = measure(width, subviews)
+        let buttons = max(lead.height, tail.height)
+        return CGSize(width: width, height: open ? field.height + Self.gap + buttons : max(field.height, buttons))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let (field, lead, tail) = measure(bounds.width, subviews)
+        let row = open ? bounds.maxY - max(lead.height, tail.height) / 2 : bounds.midY
+        subviews[0].place(at: open ? bounds.origin : CGPoint(x: bounds.minX + lead.width, y: row), anchor: open ? .topLeading : .leading, proposal: .init(field))
+        subviews[1].place(at: CGPoint(x: bounds.minX, y: row), anchor: .leading, proposal: .init(lead))
+        subviews[2].place(at: CGPoint(x: bounds.maxX, y: row), anchor: .trailing, proposal: .init(tail))
     }
 }
 

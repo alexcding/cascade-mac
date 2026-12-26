@@ -17,7 +17,7 @@ fn main() {
     let drag = env("DRAG").and_then(|v| v.parse::<f32>().ok());
     // TURNS=n asks n times, PICK=y holds the rail there, JUMP=row goes to a message.
     let (turns, pick, jump) = (num("TURNS", 1.) as usize, env("PICK").and_then(|v| v.parse::<f32>().ok()), env("JUMP").and_then(|v| v.parse::<usize>().ok()));
-    // ITEMS=a.json,b.json shows what `transcriptRows.ts` wrote, each a moment after the last, in place of MD.
+    // ITEMS=a.json,b.json shows items written as JSON, each a moment after the last, in place of MD.
     let items: Vec<String> = env("ITEMS").into_iter().flat_map(|v| v.split(',').map(|f| std::fs::read_to_string(f).unwrap()).collect::<Vec<_>>()).collect();
     let text = env("MD").map(|f| std::fs::read_to_string(f).unwrap()).unwrap_or_default();
     gpui_kit::application().with_assets(Assets).run(move |cx| {

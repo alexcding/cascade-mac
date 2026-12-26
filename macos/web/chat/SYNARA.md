@@ -80,10 +80,9 @@ models as the chat's composer does; no page loads it, and it reaches nothing.
 
 `src/transcriptItems.ts` says a chat as the rows Synara's page would draw for it, as JSON, for the native chat view
 (`crates/cascade-chat-view`). The page runs it where the app draws the conversation (the context's `nativeTranscript`,
-`src/nativeTranscript.tsx`); `src/transcriptRows.ts` is built beside the page too, as `TranscriptRows.js`: a thread snapshot in, those rows out. The store, the work log, the
-timeline's rows and their words are Synara's; the drawing files are left out of the build (`undrawn` in `build.mjs`), and
-what those drew is said as items here. Check it against `MessagesTimeline.tsx` and `TimelineWorkEntryRow.tsx` after taking
-newer code. The iPhone app runs it in JavaScriptCore (`ios/Services/ChatRows.swift`).
+`src/nativeTranscript.tsx`). The store, the work log, the timeline's rows and their words are Synara's, and what its files
+draw is said as items here. Check it against `MessagesTimeline.tsx` and `TimelineWorkEntryRow.tsx` after taking
+newer code. The iPhone app has no part of it: the view reads its threads itself (`crates/cascade-chat-view/src/output.rs`).
 
 ## Shims
 

@@ -1,48 +1,117 @@
 import Foundation
-import JavaScriptCore
 
-/// A chat as the rows the chat view draws: Synara's own code, which the Mac's page runs too, built beside that page as
-/// `TranscriptRows.js` (`macos/web/chat/src/transcriptRows.ts`) and run here in JavaScriptCore, off the main thread, with
-/// no page, network or Mac in its reach. It keeps one chat at a time, with what the reader opened in it.
+/// A message on its way, which the Mac's transcript does not have yet.
+struct SentMessage: Codable, Equatable, Identifiable {
+    var id = UUID()
+    let text: String
+}
+
+/// Chats as the rows the chat view draws, made by that view's own code (`crates/cascade-chat-view/src/output.rs`) off the
+/// main thread. It keeps the last few, with what the reader opened in each, so going back to one shows it at once.
 actor ChatRows {
-    static let shared = ChatRows(script: bundled)
+    static let shared = ChatRows()
 
-    static var bundled: URL? { Bundle.main.url(forResource: "TranscriptRows", withExtension: "js", subdirectory: "ChatPage") }
+    /// Rows for the view, which takes them once.
+    final class Rows: @unchecked Sendable {
+        private var items: UnsafeMutableRawPointer?
+        private let free: ChatLibrary.Free
+        fileprivate init(_ items: UnsafeMutableRawPointer, free: @escaping ChatLibrary.Free) { self.items = items; self.free = free }
+        func take() -> UnsafeMutableRawPointer? { defer { items = nil }; return items }
+        deinit { if let items { free(items) } }
+    }
 
-    private let script: URL?
-    private var page: JSValue?
-    private var failed = false
+    private final class Thread {
+        let pointer: UnsafeMutableRawPointer
+        let library: ChatLibrary
+        var revision: String?
+        init(_ library: ChatLibrary) { self.library = library; pointer = library.new() }
+        deinit { library.free(pointer) }
+    }
 
-    init(script: URL?) { self.script = script }
+    private static let kept = 8
+    private var threads: [(id: String, thread: Thread)] = []
 
-    /// The rows of the thread snapshot `json`, as JSON; nil when it cannot be read.
-    func load(_ json: String) -> String? { call("load", json, Locale.current.identifier(.bcp47)) }
+    /// The rows of the thread snapshot `json`; nil when it cannot be read.
+    func load(_ json: String, revision: String, of id: String, sending: [SentMessage] = []) -> Rows? {
+        guard let library = ChatLibrary.shared else { return nil }
+        let thread: Thread
+        if let at = threads.firstIndex(where: { $0.id == id }) {
+            threads.append(threads.remove(at: at))
+            thread = threads[threads.count - 1].thread
+        } else {
+            thread = Thread(library)
+            threads.append((id, thread))
+            if threads.count > Self.kept { threads.removeFirst() }
+        }
+        // Told before what is new is read: a message is there once the thread has it once more than it had.
+        let first = thread.revision == nil
+        if !first { tell(sending, to: thread) }
+        if thread.revision != revision {
+            var json = json
+            guard json.withUTF8({ library.read(thread.pointer, $0.baseAddress, $0.count) }) else {
+                threads.removeAll { $0.id == id }
+                return nil
+            }
+            thread.revision = revision
+        }
+        if first { tell(sending, to: thread) }
+        return rows(of: thread)
+    }
+
     /// The rows once the one of `key` is opened, or closed.
-    func toggle(_ key: String) -> String? { call("toggle", key) }
-
-    private func call(_ name: String, _ arguments: Any...) -> String? {
-        guard let page = open(), let context = page.context else { return nil }
-        context.exception = nil
-        let rows = page.invokeMethod(name, withArguments: arguments)
-        guard context.exception == nil, let rows, rows.isString else {
-            #if DEBUG
-            print("Chat rows:", context.exception?.toString() ?? "no rows")
-            #endif
-            return nil
-        }
-        return rows.toString()
+    func toggle(_ key: String, of id: String) -> Rows? {
+        guard let thread = threads.last(where: { $0.id == id })?.thread else { return nil }
+        var key = key
+        key.withUTF8 { thread.library.toggle(thread.pointer, $0.baseAddress, $0.count) }
+        return rows(of: thread)
     }
 
-    private func open() -> JSValue? {
-        if let page { return page }
-        guard !failed, let script, let source = try? String(contentsOf: script, encoding: .utf8), let context = JSContext() else { return nil }
-        context.evaluateScript(source, withSourceURL: script)
-        let page = context.objectForKeyedSubscript("cascadeTranscript")
-        guard context.exception == nil, let page, page.isObject else {
-            failed = true
-            return nil
-        }
-        self.page = page
-        return page
+    private func tell(_ sending: [SentMessage], to thread: Thread) {
+        guard let json = try? JSONEncoder().encode(sending) else { return }
+        json.withUnsafeBytes { thread.library.sending(thread.pointer, $0.bindMemory(to: UInt8.self).baseAddress, $0.count) }
     }
+
+    private func rows(of thread: Thread) -> Rows? {
+        let items = thread.library.items(thread.pointer) { at, room, size in
+            let time = Date(timeIntervalSince1970: at / 1000).formatted(date: .omitted, time: .shortened)
+            guard let room, time.utf8.count <= size else { return 0 }
+            for (i, byte) in time.utf8.enumerated() { room[i] = byte }
+            return time.utf8.count
+        }
+        return items.map { Rows($0, free: thread.library.freeItems) }
+    }
+}
+
+/// The chat view's framework, loaded when a chat is first shown, and those of its functions that any thread may call.
+final class ChatLibrary: @unchecked Sendable {
+    static let shared = ChatLibrary()
+
+    typealias Pointer = UnsafeMutableRawPointer
+    typealias Bytes = UnsafePointer<UInt8>
+    typealias Free = @convention(c) (Pointer) -> Void
+    private let handle: Pointer
+    let new: @convention(c) () -> Pointer
+    let free: Free
+    let read: @convention(c) (Pointer, Bytes?, Int) -> Bool
+    let sending: @convention(c) (Pointer, Bytes?, Int) -> Void
+    let toggle: @convention(c) (Pointer, Bytes?, Int) -> Void
+    let items: @convention(c) (Pointer, @convention(c) (Double, UnsafeMutablePointer<UInt8>?, Int) -> Int) -> Pointer?
+    let freeItems: Free
+
+    private init?() {
+        guard let frameworks = Bundle.main.privateFrameworksPath,
+              let handle = dlopen(frameworks + "/CascadeChatView.framework/CascadeChatView", RTLD_NOW) else { return nil }
+        func function<T>(_ name: String, _: T.Type = T.self) -> T? { dlsym(handle, "gpui_chat_" + name).map { unsafeBitCast($0, to: T.self) } }
+        guard let new: @convention(c) () -> Pointer = function("thread_new"), let free: Free = function("thread_free"),
+              let read: @convention(c) (Pointer, Bytes?, Int) -> Bool = function("thread_read"),
+              let sending: @convention(c) (Pointer, Bytes?, Int) -> Void = function("thread_sending"),
+              let toggle: @convention(c) (Pointer, Bytes?, Int) -> Void = function("thread_toggle"),
+              let items: @convention(c) (Pointer, @convention(c) (Double, UnsafeMutablePointer<UInt8>?, Int) -> Int) -> Pointer? = function("thread_items"),
+              let freeItems: Free = function("items_free") else { return nil }
+        self.handle = handle
+        self.new = new; self.free = free; self.read = read; self.sending = sending; self.toggle = toggle
+        self.items = items; self.freeItems = freeItems
+    }
+
+    func symbol(_ name: String) -> Pointer? { dlsym(handle, "gpui_chat_" + name) }
 }

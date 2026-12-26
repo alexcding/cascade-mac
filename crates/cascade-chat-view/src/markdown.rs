@@ -217,7 +217,7 @@ pub fn view_user(state: &Entity<TextViewState>, p: &Palette, m: &Metrics) -> Tex
         .with_inline_code(HighlightStyle { background_color: Some(code), ..Default::default() })
         .with_inline_code_style(StyleRefinement::default().font_family(MONO).text_size(px(m.code)).text_color(p.fg).bg(code).rounded(u(6.4)).px(u(5.6)).py(u(1.6)));
     let own = *p;
-    TextView::new(state).selectable(!m.touch).style(look)
+    TextView::new(state).selectable(true).style(look)
         .markdown_extensions(MarkdownExtensions::default().raw_html(false).rules(Rules::User).plugin(Marks("link-icon")).plugin(Marks("link-tail")).plugin(Marks("task-gap")))
         .code_block_actions(move |block, _, cx| code_header(block, false, &own, cx))
 }
@@ -248,7 +248,7 @@ pub fn view(state: &Entity<TextViewState>, folder: Option<SharedString>, live: b
         ext = alert(ext, name, title, color, p.fg, m.body);
     }
     let (a, b, touch, look) = (*p, *p, m.touch, *m);
-    TextView::new(state).selectable(!m.touch).style(style(p, m)).markdown_extensions(ext)
+    TextView::new(state).selectable(true).style(style(p, m)).markdown_extensions(ext)
         .image_source(move |url| {
             if url.starts_with("data:") { return url.clone().into(); }
             match picture(url, near.as_deref()) {

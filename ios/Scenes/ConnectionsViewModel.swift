@@ -138,6 +138,7 @@ final class ConnectionsViewModel {
         // Before it is listed: its first request may need another way than its address.
         await roads.keep(reach, for: mac.id)
         ChatReadState.forget(mac.id, defaults: defaults)
+        SessionCoordinator.forget(mac.id, defaults: defaults)
         macs = updated
         error = nil
     }
@@ -158,6 +159,7 @@ final class ConnectionsViewModel {
         guard mac(id) == nil else { return }
         await roads.keep(nil, for: id)
         ChatReadState.forget(id, defaults: defaults)
+        SessionCoordinator.forget(id, defaults: defaults)
     }
 
     private func save(_ updated: [PairedMac]) async {

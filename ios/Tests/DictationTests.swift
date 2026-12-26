@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import Cascade
 
@@ -124,6 +125,51 @@ import Testing
         for _ in 0..<200 where await remote.dictationFrames.last?.action != .cancel { try await Task.sleep(for: .milliseconds(10)) }
         let last = await remote.dictationFrames.last
         #expect(last?.action == .cancel && last?.target == target)
+    }
+
+    /// Begun with the cursor in the box it goes on there; begun at rest and sent, it brings up no keyboard.
+    @Test(arguments: [true, false]) func dictationGoesOnWhereTheCursorWas(typing: Bool) async throws {
+        let remote = Remote(), session = try #require(await remote.tasks.first)
+        let mac = PairedMac(id: "host", name: "Studio", address: "studio.local:8010", token: "token")
+        let conversation = ConversationViewModel(mac: mac, session: session, remote: remote)
+        let composer = ComposerViewModel(mac: mac, target: InputTarget(task: session.id, run: "live", mode: .chat), remote: remote,
+                                         suggestions: ComposerSuggestions(mac: mac, task: session.id, remote: remote),
+                                         conversation: conversation, voice: DictationCapture(microphone: Microphone()))
+        composer.focused = typing
+        composer.dictate()
+        #expect(composer.dictatesInline == typing && composer.focused == typing)
+        try await waitFor { composer.voice.phase == .listening }
+        composer.voice.cancel()
+        #expect(!composer.voice.active && composer.focused == typing)
+    }
+
+    /// The words come in where the cursor was, with the rest of the draft around them, and cancelled nothing has moved.
+    @Test func wordsHeardGoWhereTheCursorWas() async throws {
+        let remote = Remote(), session = try #require(await remote.tasks.first)
+        let mac = PairedMac(id: "host", name: "Studio", address: "studio.local:8010", token: "token")
+        let conversation = ConversationViewModel(mac: mac, session: session, remote: remote)
+        let composer = ComposerViewModel(mac: mac, target: InputTarget(task: session.id, run: "live", mode: .chat), remote: remote,
+                                         suggestions: ComposerSuggestions(mac: mac, task: session.id, remote: remote),
+                                         conversation: conversation, voice: DictationCapture(microphone: Microphone()))
+        func caret() -> Int? {
+            guard case .selection(let range)? = composer.cursor?.indices, range.isEmpty else { return nil }
+            return range.lowerBound.utf16Offset(in: composer.text)
+        }
+        composer.draft = "Fix the test"
+        composer.selection = TextSelection(insertionPoint: String.Index(utf16Offset: 7, in: composer.draft))
+        composer.focused = true
+        composer.dictate()
+        #expect(composer.text == "Fix the test" && caret() == 7, "Nothing moves before a word is heard")
+        try await waitFor { composer.voice.phase == .listening }
+        composer.voice.receivePreview("login")
+        #expect(composer.text == "Fix the login test" && caret() == 13)
+        composer.text = "Fix the sign-in test"
+        #expect(composer.voice.preview == "sign-in" && composer.text == "Fix the sign-in test")
+        composer.text = "Break the sign-in test"
+        #expect(composer.text == "Fix the sign-in test", "Only what was heard is edited")
+        #expect(composer.draft == "Fix the test")
+        composer.voice.cancel()
+        #expect(composer.text == "Fix the test" && caret() == 7)
     }
 
     @Test func cancellationDiscardsALateResponse() async throws {

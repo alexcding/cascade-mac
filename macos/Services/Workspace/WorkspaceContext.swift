@@ -288,7 +288,7 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
         if let tool = WorkspaceToolTab(id: id), tools.contains(tool) { return .tool(tool) }
         return documents.first(where: { $0.id == id }).map(WorkspaceTab.file)
     }
-    private static func order(_ preferred: [String]?, ids: [String]) -> [String] {
+    fileprivate static func order(_ preferred: [String]?, ids: [String]) -> [String] {
         var seen: Set<String> = []
         return ((preferred ?? []) + ids).filter { ids.contains($0) && seen.insert($0).inserted }
     }
@@ -787,12 +787,22 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
         context.documents.forEach(configure)
         return context
     }
-    /// Whether a paired device would find a tab in the panel, without opening one that was not opened yet.
-    func hasSharedTabs(id: String, url: String) -> Bool {
-        if let context = contexts[id] { return !BrowserViewport.shared(context).isEmpty }
-        guard let saved = saved[id] else { return safeWebURL(url) != nil }
-        return saved.pages.contains { safeWebURL($0.url) != nil } || saved.documents?.isEmpty == false
-            || saved.tools?.compactMap(WorkspaceToolTab.init(rawValue:)).contains { $0.tool != .terminal } == true
+    /// The tabs a paired device would find in the panel, in its order, without opening one that was not opened yet.
+    /// Nil when there are none, and empty for the page a task was started from, which has no name until it is opened.
+    func sharedTabs(id: String, url: String) -> [RemoteBrowserFrame.Tab]? {
+        let tabs: [RemoteBrowserFrame.Tab]
+        if let context = contexts[id] {
+            tabs = BrowserViewport.shared(context).map(BrowserViewport.named)
+        } else if let saved = saved[id] {
+            let all = saved.pages.filter { safeWebURL($0.url) != nil }.map(BrowserViewport.named)
+                + (saved.documents ?? []).map { .init(id: $0.id, title: String($0.title.prefix(120))) }
+                + (saved.tools ?? []).compactMap(WorkspaceToolTab.init(rawValue:)).filter { $0.tool != .terminal }.map(BrowserViewport.named)
+            let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            tabs = WorkspaceContext.order(saved.tabOrder, ids: all.map(\.id)).compactMap { byID[$0] }
+        } else {
+            return safeWebURL(url) == nil ? nil : []
+        }
+        return tabs.isEmpty ? nil : tabs
     }
     @discardableResult func restore(id: String, url: String, title: String) -> WorkspaceContext {
         workspace(id: id, url: url, title: title)

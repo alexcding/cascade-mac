@@ -12,6 +12,12 @@ final class ComposerViewModel {
     var selection: TextSelection?
     var dismissed: ComposerSuggestions.Word?
     var focused = false
+    /// Dictation was begun with the cursor in the box: it goes on there, in the words as they are heard.
+    var dictatesInline = false
+    /// The draft as dictation found it, and where in it the words go, in UTF-16 units; nil is its end.
+    private var spokenInto: (draft: String, place: Int?) = ("", nil)
+    /// Where the cursor was put while it listens; nil while it stands after the words heard.
+    private var correction: TextSelection?
 
     private let mac: PairedMac
     private let remote: any RemoteServing
@@ -51,7 +57,7 @@ final class ComposerViewModel {
 
     /// What is being typed that can be completed.
     var word: ComposerSuggestions.Word? {
-        guard !sync.reviewing, focused, !sending else { return nil }
+        guard !sync.reviewing, focused, !sending, !voice.active else { return nil }
         var caret = draft.endIndex
         if let selection {
             guard case .selection(let range) = selection.indices, range.isEmpty,
@@ -74,7 +80,10 @@ final class ComposerViewModel {
         selection = TextSelection(insertionPoint: draft.index(draft.startIndex, offsetBy: head.count))
     }
 
-    func send() { Task { await conversation.send(run: target.run) } }
+    func send() {
+        selection = nil
+        Task { await conversation.send(run: target.run) }
+    }
 
     // MARK: Tools
 
@@ -186,6 +195,44 @@ final class ComposerViewModel {
 
     // MARK: Dictation
 
+    /// The draft with what was heard so far where the cursor was.
+    private var spoken: (text: String, caret: Int) {
+        let (draft, place) = spokenInto
+        return voice.preview.isEmpty ? (draft, place ?? draft.utf16.count) : DictationCapture.inserting(voice.preview, into: draft, at: place)
+    }
+
+    /// What the box shows. While it listens only the words heard can be edited.
+    var text: String {
+        get { voice.active ? spoken.text : draft }
+        set {
+            guard voice.active else { draft = newValue; return }
+            let whole = spokenInto.draft
+            let point = spokenInto.place.flatMap { Range(NSRange(location: $0, length: 0), in: whole)?.lowerBound } ?? whole.endIndex
+            let before = whole[..<point], after = whole[point...]
+            guard voice.phase == .listening, newValue.count >= whole.count, newValue.hasPrefix(before), newValue.hasSuffix(after) else { return }
+            var words = newValue.dropFirst(before.count).dropLast(after.count)
+            // The spaces that set the words apart are not theirs.
+            if before.last?.isWhitespace == false, words.first == " " { words.removeFirst() }
+            if after.first?.isWhitespace == false, words.last == " " { words.removeLast() }
+            voice.preview = String(words)
+        }
+    }
+
+    var cursor: TextSelection? {
+        get {
+            guard voice.active else { return selection }
+            let (text, caret) = spoken
+            if let correction, case .selection(let range) = correction.indices, range.upperBound <= text.endIndex { return correction }
+            return TextSelection(insertionPoint: String.Index(utf16Offset: caret, in: text))
+        }
+        set {
+            guard voice.active else { selection = newValue; return }
+            let (text, caret) = spoken
+            guard let newValue, case .selection(let range) = newValue.indices else { correction = nil; return }
+            correction = range.isEmpty && range.lowerBound == String.Index(utf16Offset: caret, in: text) ? nil : newValue
+        }
+    }
+
     private func readPreview(of recording: UUID) async throws {
         let previous = voice.editBase
         let replacement = previous == nil ? nil : voice.preview
@@ -196,8 +243,14 @@ final class ComposerViewModel {
 
     func dictate() {
         guard canDictate else { return }
-        focused = false
+        dictatesInline = focused
         let original = draft
+        var place: Int?
+        if focused, let selection, case .selection(let range) = selection.indices, range.upperBound <= draft.endIndex {
+            place = range.upperBound.utf16Offset(in: draft)
+        }
+        spokenInto = (draft, place)
+        correction = nil
         voice.start { [weak self, remote, mac, target] frame in
             guard let self else {
                 // Left with its task: the Mac is still told, or it holds the microphone for this device.
@@ -241,9 +294,11 @@ final class ComposerViewModel {
         }
         try Task.checkCancellation()
         if draft != original { submit = false }
-        draft += (draft.isEmpty || draft.last?.isWhitespace == true ? "" : " ") + text
-        selection = TextSelection(insertionPoint: draft.endIndex)
-        focused = true
+        let next = DictationCapture.inserting(text, into: draft, at: draft == original ? spokenInto.place : nil)
+        draft = next.text
+        selection = TextSelection(insertionPoint: String.Index(utf16Offset: next.caret, in: draft))
+        // A message sent by voice alone brings up no keyboard.
+        if dictatesInline || !submit { focused = true }
         if submit { send() }
     }
 }

@@ -2,12 +2,8 @@ import Foundation
 import Testing
 @testable import Cascade
 
-/// The rows the shared chat view draws, made of a snapshot by the script the Mac's page is built with.
+/// The rows the shared chat view draws; what they are is tested with the view (`crates/cascade-chat-view/src/output.rs`).
 struct ChatRowsTests {
-    private struct Row: Decodable, Equatable { let id: String, kind: String; var text: String?, toggle: String?, live: Bool? }
-
-    private func rows(_ json: String?) throws -> [Row] { try JSONDecoder().decode([Row].self, from: Data(#require(json).utf8)) }
-
     private static func snapshot(streaming: Bool = false) -> String {
         let end = streaming ? "null" : #""2026-10-05T10:01:00.000Z""#
         return """
@@ -23,25 +19,15 @@ struct ChatRowsTests {
         """
     }
 
-    @Test func readsAChatAndOpensItsWork() async throws {
-        let script = ChatRows(script: ChatRows.bundled)
-        let shut = try rows(await script.load(Self.snapshot()))
-        #expect(shut.first { $0.kind == "user" }?.text == "Run it")
-        #expect(shut.first { $0.kind == "text" }?.text == "It **passes**.")
-        let key = try #require(shut.compactMap(\.toggle).first)
-        let open = try rows(await script.toggle(key))
-        #expect(open.count > shut.count)
-        #expect(try rows(await script.toggle(key)) == shut)
-    }
-
-    @Test func aReplyBeingWrittenIsLive() async throws {
-        let rows = try rows(await ChatRows(script: ChatRows.bundled).load(Self.snapshot(streaming: true)))
-        #expect(rows.first { $0.kind == "text" }?.live == true)
+    @Test func readsAChat() async {
+        let rows = ChatRows()
+        #expect(await rows.load(Self.snapshot(), revision: "1", of: "t") != nil)
+        #expect(await rows.toggle("run:~tool:c", of: "t") != nil)
+        #expect(await rows.toggle("run:~tool:c", of: "another") == nil)
     }
 
     @Test func whatCannotBeReadIsTheWebPages() async {
-        #expect(await ChatRows(script: nil).load(Self.snapshot()) == nil)
-        #expect(await ChatRows(script: ChatRows.bundled).load("{}") == nil)
+        #expect(await ChatRows().load("{}", revision: "1", of: "t") == nil)
     }
 
     @Test func theAppHasTheChatView() throws {

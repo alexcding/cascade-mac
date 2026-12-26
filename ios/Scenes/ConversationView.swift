@@ -27,6 +27,10 @@ final class ConversationViewModel {
     }
     /// Picked outside the message box, for it to do.
     var composerTool: ComposerTool?
+    /// Sent from here and not in the Mac's transcript yet; the chat shows each until it is.
+    private(set) var sent: [SentMessage] = []
+    /// How many were sent from here: the chat goes to its end with each.
+    private(set) var sends = 0
 
     private let kept: KeptAnswers?
     private let pairing: Int
@@ -153,17 +157,31 @@ final class ConversationViewModel {
         delivery.sync.select(run)
         delivery.sending = true
         delivery.error = nil
+        // It is in the chat at once, and out of the box. A slash command is never in the transcript as it was typed.
+        let message = SentMessage(text: text)
+        if !text.hasPrefix("/") { sent.append(message) }
+        sends += 1
+        delivery.text = ""
         defer { delivery.sending = false }
         do {
             try await delivery.sync.flushChat(text, target: target, using: remote.draft(on: mac))
             try await remote.sendChat(on: mac, target: target, text: text)
             wake?.yield(())
-            if text == delivery.text { delivery.text = "" }
             if delivery.sync.run == run { delivery.sync.chatSent() }
+            Task { [weak self] in await self?.expire(message) }
         } catch {
             if delivery.sync.run == run { delivery.sync.chatSendFailed() }
             delivery.error = error.localizedDescription
+            sent.removeAll { $0.id == message.id }
+            // Back in the box, before what was typed since.
+            delivery.text = delivery.text.isEmpty ? text : text + "\n" + delivery.text
         }
+    }
+
+    /// One the transcript never shows as it was sent goes, once no turn is running that could still take it up.
+    private func expire(_ message: SentMessage) async {
+        repeat { try? await Task.sleep(for: .seconds(20)) } while loadedTurn?.state == "running"
+        sent.removeAll { $0.id == message.id }
     }
 }
 
@@ -194,7 +212,7 @@ struct ConversationView: View {
             if drawn {
                 // The chat has all of the screen, and passes behind the bars.
                 GeometryReader { space in transcript(space.safeAreaInsets).ignoresSafeArea() }
-                    .safeAreaBar(edge: .bottom, spacing: 0) { VStack(spacing: 0) { problem; messageBox } }
+                    .safeAreaInset(edge: .bottom, spacing: 0) { VStack(spacing: 0) { problem; messageBox } }
             } else {
                 VStack(spacing: 0) { problem; transcript(nil); messageBox }
             }
@@ -202,11 +220,22 @@ struct ConversationView: View {
         .onChange(of: displayedReceipt, initial: true) {
             if displayedReceipt != nil { sessions.markSeen(model.session) }
         }
-        .task(id: phase == .active ? retry : nil) {
+        .onChange(of: ObjectIdentifier(model)) {
+            renderedRevision = nil
+            away = false
+            undrawable = false
+        }
+        .task(id: phase == .active ? Watch(chat: ObjectIdentifier(model), retry: retry) : nil) {
             guard phase == .active else { return }
             await model.watch(sessions)
         }
     }
+
+    private struct Watch: Hashable { let chat: ObjectIdentifier, retry: Int }
+
+    /// The chat's name in the view.
+    private var thread: String { "\(model.mac.id)/\(model.session.chatID ?? "\(model.session.id)/\(model.session.cli)")" }
+    private var empty: Bool { model.snapshot?.isEmpty != false }
 
     @ViewBuilder private var problem: some View {
         if let error = model.error ?? model.renderError {
@@ -217,21 +246,24 @@ struct ConversationView: View {
 
     /// `insets`: what the bars cover of it, where it runs under them.
     @ViewBuilder private func transcript(_ insets: EdgeInsets?) -> some View {
-        if let raw = model.snapshot, !raw.isEmpty, let revision = model.revision {
-            if let insets {
-                ChatRowsView(thread: model.session.chatID ?? "transcript-\(model.session.id)", snapshot: raw, revision: revision, insets: insets,
-                             renderedRevision: $renderedRevision, away: $away, jumps: jumps) { undrawable = true }
-                    .id(retry)
-                    .overlay(alignment: .bottom) { LatestMessageButton(shown: away) { jumps += 1 }.padding(.bottom, insets.bottom) }
-            } else {
-                ChatTranscriptView(session: model.session, snapshot: raw, revision: revision,
-                                   failure: $model.renderError, renderedRevision: $renderedRevision, away: $away, jumps: jumps)
-                    .id(retry)
-                    .overlay(alignment: .bottom) { LatestMessageButton(shown: away) { jumps += 1 } }
-            }
-        } else if model.revision == nil && model.error == nil {
-            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
+        if let insets {
+            // One view for every chat: switching to another changes what it shows.
+            ChatRowsView(thread: thread, snapshot: empty ? nil : model.snapshot, revision: model.revision ?? "", sending: model.sent, sends: model.sends,
+                         insets: insets, renderedRevision: $renderedRevision, away: $away, jumps: jumps) { undrawable = true }
+                .overlay { if empty { nothing.padding(insets) } }
+                .overlay(alignment: .bottom) { LatestMessageButton(shown: away) { jumps += 1 }.padding(.bottom, insets.bottom) }
+        } else if let raw = model.snapshot, !raw.isEmpty, let revision = model.revision {
+            ChatTranscriptView(session: model.session, snapshot: raw, revision: revision,
+                               failure: $model.renderError, renderedRevision: $renderedRevision, away: $away, jumps: jumps)
+                .id(Watch(chat: ObjectIdentifier(model), retry: retry))
+                .overlay(alignment: .bottom) { LatestMessageButton(shown: away) { jumps += 1 } }
+        } else { nothing }
+    }
+
+    @ViewBuilder private var nothing: some View {
+        if model.revision == nil && model.error == nil {
+            Waiting().id(ObjectIdentifier(model))
+        } else if model.sent.isEmpty {
             ContentUnavailableView("No messages", systemImage: "bubble.left.and.bubble.right")
         }
     }
@@ -244,6 +276,18 @@ struct ConversationView: View {
             MessageComposer(model: composer, placeholder: "Message \(model.session.cli.capitalized)")
                 .id(composer.target.run)
         }
+    }
+}
+
+/// Turns only when a chat is waited for, not at every switch to one.
+private struct Waiting: View {
+    @State private var shown = false
+    var body: some View {
+        ProgressView().opacity(shown ? 1 : 0).frame(maxWidth: .infinity, maxHeight: .infinity)
+            .task {
+                guard (try? await Task.sleep(for: .milliseconds(350))) != nil else { return }
+                withAnimation { shown = true }
+            }
     }
 }
 
