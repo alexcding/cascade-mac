@@ -14,7 +14,8 @@ means ACP. **Codex and Claude are built; Codex is on by default, Claude is off**
 
 1. The [checklist](#checklist-for-phases-2-and-3), by hand, on real accounts, the iPhone and a paired Mac. Claude over ACP has not had one message on a real account.
 2. `codex-acp` 2.18.1 once it is no longer a preview, and `claude-agent-acp` 0.120.1, which was not tried.
-3. [Gemini](#gemini), asked for on 2026-12-26 and not begun.
+
+Gemini was looked into and skipped by choice on 2026-12-26; [what was found](#gemini) is kept. Do not begin it unasked.
 
 **After any change to a driver, and before moving a version:** `cargo test --manifest-path crates/cascade-chat/Cargo.toml`, then
 `crates/cascade-chat/tests/fixtures/acp_live.sh`, which runs the real programs on a fake model in a minute, with no account. Its head says how to try
@@ -289,11 +290,11 @@ Nothing is deleted yet. `provider/claude` is what Claude's chats run on. `provid
 has no equal over ACP, and is what a person who turns the setting off goes back to. After a release with it on, what
 can go is what only the other modes use; the rest waits until ACP can ask before everything.
 
-**6. Other agents.** Gemini first, then perhaps Cursor. Each is a launch command and its quirks.
+**6. Other agents.** None is planned; Gemini was skipped. Each is a launch command and its quirks.
 
 ### Gemini
 
-Asked for on 2026-12-26; read up on, nothing built. Gemini CLI was replaced by Google's **Antigravity CLI** (`agy`) for personal accounts on 2026-06-18, so
+Skipped by choice on 2026-12-26: read up on, nothing built. Gemini CLI was replaced by Google's **Antigravity CLI** (`agy`) for personal accounts on 2026-06-18, so
 that is the one to drive.
 
 - **It speaks ACP itself**, `agy acp` over stdio, protocol v1 ([docs](https://antigravity.google/docs/ide/extensions/acp)): no adapter to bring along.
