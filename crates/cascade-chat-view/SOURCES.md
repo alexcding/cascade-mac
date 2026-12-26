@@ -114,7 +114,8 @@ iPhone platform crates (0.3.0), is in `vendor/patches`; run `vendor/patches.sh` 
 
 Only `Metrics` (sizes, and `touch`) and `Scroll`. On the Mac the view scrolls itself. On the iPhone the app's own scroll
 view does, for a finger's fling and bounce, and tells the view where it stands; so its scroll bar is iOS's own, and the Mac's is
-`bar.rs`, which counts a row not laid out yet as an average one. Copying goes through GPUI's clipboard on
+`bar.rs`, which counts a row not laid out yet as an average one and moves its knob as far as the page moved (`Knob`), so it does not jump when
+such a row turns out taller. Copying goes through GPUI's clipboard on
 both; text is selected with the pointer on the Mac only.
 
 ## In the Mac app
@@ -150,7 +151,7 @@ the bars moving with a microphone's level, and working it from the keyboard.
 ## Checking it
 
 `MD=file.md OUT=out.png chat-page` (in `mac/`) draws a message by itself; `DARK=1`, `PHONE=1`, `W=` and `H=` say how.
-`STREAM=1` has `chat-page` write the message as an agent does. `chat-bench` measures streaming, scrolling, switching, memory and idling.
+`THREAD=thread.json UP=1` turns the wheel up through a whole chat and prints where the scroll bar goes. `STREAM=1` has `chat-page` write the message as an agent does. `chat-bench` measures streaming, scrolling, switching, memory and idling.
 
 Read its processor use beside a run of an older build made at the same time: on a busy Mac both come out at up to twice as much. The memory
 it prints holds about 225 MB of the graphics driver's own on an M4 Max: any program that draws with Metal has it while it draws, and it is

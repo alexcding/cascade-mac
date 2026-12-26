@@ -1,10 +1,10 @@
 //! The conversation: its messages in a list, laid out as Synara's timeline is and moving as Alma's
 //! iPhone app does (`motion.rs`). The Mac scrolls it itself (`Scroll::Own`); on the iPhone the app's
 //! scroll view does, for a finger's own physics, and tells it where it stands (`Scroll::Host`).
-use crate::{output::SENDING, Act, Acts, Item, bar::bar, Kind, Metrics, Palette, item::{Look, act, sheen}, motion::{self, Follow, Glide, Reveal, unfinished}, rail::{self, Jump, Mark, Rail, Touch}, view, view_user};
+use crate::{output::SENDING, Act, Acts, Item, bar::{Knob, bar}, Kind, Metrics, Palette, item::{Look, act, sheen}, motion::{self, Follow, Glide, Reveal, unfinished}, rail::{self, Jump, Mark, Rail, Touch}, view, view_user};
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::{prelude::FluentBuilder as _, *};
-use std::{cell::Cell, collections::{HashMap, HashSet}, rc::Rc, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
+use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, rc::Rc, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 
 /// A conversation of words alone: a bubble for the person, prose for the agent.
 #[derive(Clone, Debug, PartialEq)]
@@ -44,6 +44,10 @@ pub struct Chat {
     entering: HashMap<String, f64>,
     /// The scroll bar moved the page since the last frame.
     dragged: Rc<Cell<bool>>,
+    /// Its knob, the row that was at the top when it was last placed, and whether more was written since.
+    knob: Rc<RefCell<Knob>>,
+    knob_row: Option<(Rc<Item>, ListOffset)>,
+    knob_grew: bool,
     /// Past an end, as the host's scroll view has it.
     over: f32,
     /// What the host's own bars cover of the page, at its top and its foot.
@@ -61,7 +65,7 @@ pub struct Chat {
 impl Chat {
     pub fn new(palette: Palette, metrics: Metrics, scroll: Scroll) -> Self {
         Self { palette, metrics, folder: None, scroll, above: vec![], items: vec![], states: HashMap::new(), list: ListState::new(0, ListAlignment::Top, px(400.)), live: None,
-            follow: Follow::default(), glide: Glide::default(), rail: Rail::new(&metrics), rail_moves: false, jump: None, beat: None, woken: false, entering: HashMap::new(), dragged: Default::default(), over: 0., covered: (0., 0.), step: 0, ticking: None, paints: Default::default(), on_change: None, on_tick: None }
+            follow: Follow::default(), glide: Glide::default(), rail: Rail::new(&metrics), rail_moves: false, jump: None, beat: None, woken: false, entering: HashMap::new(), dragged: Default::default(), knob: Default::default(), knob_row: None, knob_grew: false, over: 0., covered: (0., 0.), step: 0, ticking: None, paints: Default::default(), on_change: None, on_tick: None }
     }
 
     /// A conversation of words alone, as `set` takes one of everything.
@@ -126,7 +130,9 @@ impl Chat {
         let top = self.list.logical_scroll_top();
         let stood = (!fresh).then(|| old.get(top.item_ix)).flatten().and_then(|i| new.iter().position(|n| n.id == i.id));
         let count = new.len();
+        self.knob_grew = true;
         if fresh {
+            self.knob.borrow_mut().forget();
             self.over = 0.;
             self.follow = Follow::default();
             self.glide.stop();
@@ -298,6 +304,7 @@ impl Chat {
         let live = self.live.as_mut().unwrap();
         if (h - live.height).abs() < 0.1 { return false }
         live.height = h;
+        self.knob_grew = true;
         self.list.remeasure_items(ix..ix + 1);
         cx.notify();
         true
@@ -333,6 +340,21 @@ impl Chat {
         let all: f32 = self.items.iter().map(|i| i.gap + i.markdown().map_or(line, |t| t.lines().map(|l| (l.chars().count() as f32 / 95.).ceil().max(0.5)).sum::<f32>() * line * 1.15)).sum();
         let _ = self.list.clone().with_uniform_item_height(px(all / self.items.len() as f32));
     }
+    /// The scroll bar's knob goes as far as the page has moved since, by where the row that was at the top is now.
+    fn knob(&mut self) {
+        let (y, end) = (-f32::from(self.list.scroll_px_offset_for_scrollbar().y), self.end());
+        let top = self.list.logical_scroll_top();
+        let was = self.knob_row.take().and_then(|(row, at)| {
+            let ix = if self.items.get(at.item_ix).is_some_and(|i| i.id == row.id) { at.item_ix } else { self.items.iter().position(|i| i.id == row.id)? };
+            Some(self.top(ix) + f32::from(at.offset_in_item))
+        });
+        let by = was.map_or(0., |was| y - was);
+        let view = f32::from(self.list.viewport_bounds().size.height);
+        self.knob.borrow_mut().step(y, end, if by.abs() < 0.05 { 0. } else { by }, view, std::mem::take(&mut self.knob_grew));
+        self.knob_row = self.items.get(top.item_ix).map(|i| (i.clone(), top));
+    }
+    /// Where the scroll bar's knob is, from 0 at the top to 1 at the end, and where the page's rows alone would have it; for a benchmark.
+    pub fn knob_at(&self) -> (f32, f32) { let (y, end) = self.place(); (self.knob.borrow().at(), if end > 0. { (y / end) as f32 } else { 0. }) }
     /// The person moved the page.
     fn by_hand(&mut self, cx: &mut Context<Self>) {
         let (y, end) = self.place();
@@ -558,6 +580,7 @@ impl Chat {
     pub fn resize(&mut self, metrics: Metrics, cx: &mut Context<Self>) {
         if std::mem::replace(&mut self.metrics, metrics) == metrics { return }
         crate::install(&self.palette, &metrics, cx);
+        self.knob.borrow_mut().forget();
         self.list.remeasure_items(0..self.items.len());
         self.stir(cx);
     }
@@ -662,7 +685,8 @@ impl Render for Chat {
         if self.dragged.take() { self.by_hand(cx) }
         self.read_rail(cx);
         self.run(window, cx);
-        let bar = (self.scroll == Scroll::Own).then(|| bar(&self.list, self.end(), &self.dragged, &self.palette, cx));
+        if self.scroll == Scroll::Own { self.knob() }
+        let bar = (self.scroll == Scroll::Own).then(|| bar(&self.list, self.end(), &self.knob, &self.dragged, &self.palette, cx));
         let (paints, this, rail) = (self.paints.clone(), cx.weak_entity(), self.rail(cx));
         div().relative().size_full().overflow_hidden().bg(self.palette.surface).text_color(self.palette.fg)
             .font_family(".SystemUIFont").text_size(px(self.metrics.body)).line_height(px(self.metrics.line()))
@@ -673,7 +697,7 @@ impl Render for Chat {
             // The rail stands by the page's size, known once it is laid out.
             .child(canvas(move |b, _, cx| {
                 let size = (f32::from(b.size.width), f32::from(b.size.height));
-                cx.defer(move |cx| _ = this.update(cx, |this, cx| if this.rail.resize(size.0, size.1) { this.reckon(); this.stir(cx) }));
+                cx.defer(move |cx| _ = this.update(cx, |this, cx| if this.rail.resize(size.0, size.1) { this.reckon(); this.knob.borrow_mut().forget(); this.stir(cx) }));
             }, move |_, _, _, _| paints.set(paints.get() + 1)).absolute().top_0().left_0().size_full())
     }
 }

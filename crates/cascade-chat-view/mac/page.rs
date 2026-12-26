@@ -14,11 +14,14 @@ fn main() {
     let stream = env("STREAM").is_some();
     let folder = env("FOLDER");
     let bar = num("BAR", 0.) as usize;
+    let grab = num("GRAB", 60.);
     let drag = env("DRAG").and_then(|v| v.parse::<f32>().ok());
     // TURNS=n asks n times, PICK=y holds the rail there, JUMP=row goes to a message.
     let (turns, pick, jump) = (num("TURNS", 1.) as usize, env("PICK").and_then(|v| v.parse::<f32>().ok()), env("JUMP").and_then(|v| v.parse::<usize>().ok()));
     // ITEMS=a.json,b.json shows items written as JSON, each a moment after the last, in place of MD.
     let items: Vec<String> = env("ITEMS").into_iter().flat_map(|v| v.split(',').map(|f| std::fs::read_to_string(f).unwrap()).collect::<Vec<_>>()).collect();
+    // THREAD=file shows a thread as the app does; UP=1 turns the wheel up to its top and prints where the scroll bar's knob goes, and where the rows alone would have it.
+    let (thread, up) = (env("THREAD").map(|f| std::fs::read_to_string(f).unwrap()), num("UP", 0.));
     let text = env("MD").map(|f| std::fs::read_to_string(f).unwrap()).unwrap_or_default();
     gpui_kit::application().with_assets(Assets).run(move |cx| {
         gpui_kit::component::init(cx);
@@ -29,6 +32,26 @@ fn main() {
             let handle = window.window_handle();
             let mut chat = Chat::new(p, m, scroll);
             chat.folder = folder.clone().map(Into::into);
+            if let Some(thread) = &thread {
+                let mut output = Output::default();
+                output.read(thread);
+                chat.set(output.items(|_| "10:00".into()), true, cx);
+                if up > 0. {
+                    cx.spawn(async move |chat, cx| {
+                        cx.background_executor().timer(Duration::from_millis(700)).await;
+                        for n in 0..4000 {
+                            let wheel = ScrollEvent { position: point(px(w / 2.), px(h / 2.)), delta: ScrollDelta::Pixels(point(px(0.), px(40. * up))), ..Default::default() };
+                            let _ = handle.update(cx, |_, window, cx| window.dispatch_event(PlatformInput::Scroll(wheel), cx));
+                            cx.background_executor().timer(Duration::from_millis(9)).await;
+                            let Ok((row, y, (knob, rows))) = chat.update(cx, |c: &mut Chat, _| (c.first_row(), c.offset(), c.knob_at())) else { return };
+                            println!("{n} row {row} y {y:.0} knob {knob:.4} rows {rows:.4}");
+                            if y <= 0. { break }
+                        }
+                        cx.update(|cx| cx.quit());
+                    }).detach();
+                }
+                return chat;
+            }
             if !items.is_empty() {
                 cx.spawn(async move |chat, cx| for (i, json) in items.into_iter().enumerate() {
                     let _ = chat.update(cx, |c: &mut Chat, cx| c.set(Item::list(&json), i == 0, cx));
@@ -56,9 +79,9 @@ fn main() {
             let more = (1..turns).flat_map(|i| [Message { user: true, text: format!("Question {}: how does the part about number {i} work, and what would you change in it if it had to last?", i + 1) }, Message { user: false, text: text.clone() }]);
             chat.load([ask, Message { user: false, text: text.clone() }].into_iter().chain(more).collect(), false, true, cx);
             if turns == 1 { chat.to_top(97. - top, cx) }
-            // BAR=1 turns the wheel, so the scroll bar shows; BAR=2 puts the pointer on it too; BAR=3 drags it to the page's middle.
+            // BAR=1 turns the wheel, so the scroll bar shows; BAR=2 puts the pointer on it too; BAR=3 drags it to the page's middle from GRAB points over the foot, and prints where it goes.
             if bar > 0 {
-                cx.spawn(async move |_, cx| {
+                cx.spawn(async move |chat, cx| {
                     let at = |x: f32, y: f32| point(px(x), px(y));
                     let send = |e: PlatformInput, cx: &mut AsyncApp| _ = handle.update(cx, |_, window, cx| window.dispatch_event(e, cx));
                     let mv = |x: f32, y: f32, held: bool| PlatformInput::MouseMove(MouseMoveEvent { position: at(x, y), pressed_button: held.then_some(MouseButton::Left), ..Default::default() });
@@ -68,8 +91,12 @@ fn main() {
                     for _ in 0..4 { send(PlatformInput::Scroll(ScrollEvent { position: at(w / 2., h / 2.), delta: ScrollDelta::Pixels(point(px(0.), px(20.))), ..Default::default() }), cx); pause(30, cx).await; }
                     if bar > 1 { for i in 0..4 { send(mv(w - 18. + i as f32 * 4., h - 60., false), cx); pause(30, cx).await; } }
                     if bar > 2 {
-                        send(PlatformInput::MouseDown(MouseDownEvent { position: at(w - 6., h - 60.), button: MouseButton::Left, click_count: 1, ..Default::default() }), cx);
-                        for i in 1..=10 { send(mv(w - 6., h - 60. - (h / 2. - 60.) * i as f32 / 10., true), cx); pause(20, cx).await; }
+                        send(PlatformInput::MouseDown(MouseDownEvent { position: at(w - 6., h - grab), button: MouseButton::Left, click_count: 1, ..Default::default() }), cx);
+                        for i in 1..=10 {
+                            let y = h - grab - (h / 2. - grab) * i as f32 / 10.;
+                            send(mv(w - 6., y, true), cx); pause(40, cx).await;
+                            let _ = chat.update(cx, |c: &mut Chat, _| println!("pointer {:.3} knob {:.3} rows {:.3}", y / h, c.knob_at().0, c.knob_at().1));
+                        }
                     }
                 }).detach();
             }
