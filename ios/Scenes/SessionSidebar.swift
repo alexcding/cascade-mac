@@ -189,7 +189,7 @@ private struct HostSection: View {
             else if open { collapsed.insert(id) } else { collapsed.remove(id) }
         } label: {
             HStack {
-                Image(systemName: id == "chats" ? "bubble.left.and.bubble.right" : "folder")
+                if id == "chats" { Image(systemName: "bubble.left.and.bubble.right") }
                 Text(title).lineLimit(1)
                 Spacer()
                 if items.isEmpty { Image(systemName: "plus") }
