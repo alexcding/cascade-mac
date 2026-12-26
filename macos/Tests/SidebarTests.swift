@@ -720,6 +720,14 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
     single.twoLines = false
     cell.configure(single, shortcut: "⌘1", preview: said)
     #expect(label("⌘1")?.frame.maxX == age.maxX && dot.isHidden && label("5m") == nil, "in a row of one line there is only the one place")
+    cell.configure(single, preview: said)
+    #expect(!dot.isHidden && label("5m") == nil, "its dot has it while there is one")
+    single.role = idle.role
+    cell.configure(single, preview: said)
+    #expect(dot.isHidden && label("5m")?.frame.maxX == age.maxX && label("All 48 tests pass") == nil, "and the time when there is none")
+    #expect(try #require(label(single.title)).frame.maxX < age.minX)
+    cell.configure(single, shortcut: "⌘1", keepsDot: true, preview: said)
+    #expect(label("⌘1") != nil && label("5m") == nil)
 
     cell.configure(working, shortcut: "⌘1", keepsDot: true, preview: said)
     let key = try #require(label("⌘1")).frame
@@ -733,7 +741,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
 }
 
 /// A folder's name is a size over its sessions', in its icon's grey, which a second line has too. A row of two lines is the row of one with its
-/// second line added under it: the same name, as far from the row's top. Only it tells the time.
+/// second line added under it: the same name, as far from the row's top. Both tell the time.
 @MainActor @Test func aSecondLineIsAddedUnderTheSameRow() throws {
     _ = NSApplication.shared
     let entries = SidebarEntry.make(projects: [sidebarProject], sessions: [workspaceSession("a", created: "2026-01")])
@@ -751,7 +759,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
     let folder = try name(project, height: SidebarMetrics.listHeight)
     #expect(folder.color == SidebarPalette.icon && cell.icon.contentTintColor == folder.color)
     let one = try name(session, height: SidebarMetrics.listHeight)
-    #expect(label("5m") == nil && label("Done") == nil)
+    #expect(label("5m") != nil && label("Done") == nil)
     #expect(folder.y == one.y, "a folder's name is as far from its first session as two sessions are")
     session.twoLines = true
     let two = try name(session, height: SidebarMetrics.twoLineHeight)

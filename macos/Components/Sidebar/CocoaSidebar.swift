@@ -1360,7 +1360,7 @@ final class SidebarRowIcon: NSImageView {
     var nested = false { didSet { if oldValue != nested { needsLayout = true } } }
     /// The key stands where the dot would, which hides.
     private var keyReplacesDot = false
-    /// The second line of a session's or chat's row, and how long ago that was, ending the first.
+    /// The second line of a session's or chat's row, and how long ago that was, ending the first; the time alone in a row of one.
     private let line = NSTextField(labelWithString: "")
     private let age = NSTextField(labelWithString: "")
     private var preview: SidebarPreview?
@@ -1597,8 +1597,9 @@ final class SidebarRowIcon: NSImageView {
         default: accessory.isHidden = true; dot.isHidden = true
         }
         if !folder && !entry.isHeading { settings.isHidden = true }
-        // The time is a row of two lines' only, and gives way to a key that leaves the dot its place.
-        age.isHidden = !entry.twoLines || !shortcut.isHidden && !keyReplacesDot
+        // The time gives way to a key that leaves the dot its place. In a row of one line, with the one place for
+        // all three, it is there when neither the dot nor a key is.
+        age.isHidden = entry.twoLines ? !shortcut.isHidden && !keyReplacesDot : !entry.isThread || showsDot || !shortcut.isHidden
         count.isHidden = entry.badge == 0
         count.stringValue = "\(entry.badge)"
         // Only VoiceOver is told how many sessions a closed folder holds: to the eye its icon says it is closed.
@@ -1780,7 +1781,7 @@ final class SidebarRowIcon: NSImageView {
     }
 
     /// A session's or chat's row: its name and how long ago, then what it is at and its status dot; or, in one
-    /// line, its name and its dot.
+    /// line, its name and its dot, or how long ago with no dot to show.
     /// `slotX` is where the dot's slot starts, the one a folder's New Task has.
     private func layoutThread(titleX: CGFloat, slotX: CGFloat, slot: CGFloat) {
         [title, line, age, shortcut].forEach { $0.sizeToFit() }

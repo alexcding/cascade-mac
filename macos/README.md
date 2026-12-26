@@ -133,9 +133,9 @@ while a project's Settings page is open.
 
 A session's or chat's row is its name, with its status dot at the end: an arc going
 round in the agent's colour while it works, yellow while it waits on you, green when it
-finished something you have not looked at, none otherwise. With Two Lines chosen it also
-says how long ago it was last active and, under the name, the last message of its conversation, or what
-its agent asks: never the commands it runs.
+finished something you have not looked at. With none of these, how long ago it was last active stands
+there. With Two Lines chosen the time is always beside the name and, under it with the dot, the last message
+of its conversation, or what its agent asks: never the commands it runs.
 
 Under the pointer, the Tasks heading shows New Project and a menu
 (`SidebarListOptions`, kept with `SidebarOrder`) of how it is listed: without the project
