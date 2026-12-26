@@ -10,6 +10,6 @@ export W_=620 H=1240 JS=mac.js; [ "$2" = phone ] && { export PHONE=1 W_=402 JS=p
 for m in light dark; do
   F=$O/$N-$m; [ $m = dark ] && export DARK=1 || unset DARK
   [ -n "$KEEP" ] || W=$W_ $O/shoot $P $W/test/fixtures/claude-turn-with-approval.json bench.js $MD $F-synara.png $JS > $F.txt
-  echo "== $N $m"; W=$W_ MD=$MD OUT=$F-ours.png $B/chat-page > /dev/null
+  echo "== $N $m"; FOLDER=$T W=$W_ MD=$MD OUT=$F-ours.png $B/chat-page > /dev/null
   $O/cmp $F-synara.png $F-ours.png $F-both.png
 done

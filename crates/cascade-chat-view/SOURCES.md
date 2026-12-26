@@ -55,6 +55,9 @@ iPhone platform crates (0.3.0), is in `vendor/patches`; run `vendor/patches.sh` 
 - `text/node.rs`: margins that collapse as CSS's do, heading sizes, list markers, check boxes, links, code headers.
 - `text/utils.rs`, `node.rs`: table columns, from Synara's `lib/markdownTableLayout.ts`.
 - `text/format/dollars.rs`: which dollars are maths, from `protectLiteralMarkdownDollars` in `ChatMarkdown.tsx`.
+- `text/format/synara.rs`: table repair, `[[notes]]`, `<br>` and pictures on lines of their own, from
+  `lib/markdownTableRepair.ts`, `remarkWikiLinks.ts`, `remarkHtmlBreaks.ts` and `remarkImageRows.ts`; and the person's
+  line breaks (`remark-breaks`). The repair keeps the text's length, so a selection still finds its place in the source.
 - `text/{state,inline,stream_fade}.rs`: a reveal the host drives (`set_reveal`), which `motion.rs` moves.
 - `component/input/search.rs`: one icon the released `gpui-kit-assets` does not have yet; nothing here shows it.
 - `gpui_platform_apple/text_system.rs`: letter spacing (a made-up font feature, `TRAK`), and the medium weight, which
@@ -71,7 +74,11 @@ both; text is selected with the pointer on the Mac only.
 
 - GPUI puts lines on whole pixels, so a line of 21.125 points is 21: about 4 points over a full window.
 - Tree-sitter reads code itself; some words take another of the palette's colours than Shiki gives them.
-- Not here yet: Mermaid diagrams, table repair, wiki links, skill and mention chips, image rows, right-to-left text.
+- A picture that cannot be read shows its description, not Synara's card with Retry and Download. One on the web is never
+  fetched, as in the app's own chat page.
+- The right edge always leaves the scroller its 10 points; Synara's page takes them back when it does not scroll.
+- A dashed table row is repaired only where the new one fits in as many characters: a head of up to twice its cells.
+- Not here yet: Mermaid diagrams, skill and mention chips, right-to-left text.
 
 ## Checking it
 

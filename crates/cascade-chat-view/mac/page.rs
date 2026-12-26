@@ -10,6 +10,7 @@ fn main() {
     let (w, h, dark, out) = (num("W", 620.), num("H", 1240.), env("DARK").is_some(), env("OUT"));
     let (x, y, top) = (num("X", 316.), num("Y", -770.), num("TOP", 97.));
     let (m, scroll) = if env("PHONE").is_some() { (Metrics::PHONE, Scroll::Host) } else { (Metrics::MAC, Scroll::Own) };
+    let folder = env("FOLDER");
     let text = std::fs::read_to_string(env("MD").expect("MD")).unwrap();
     gpui_kit::application().with_assets(Assets).run(move |cx| {
         gpui_kit::component::init(cx);
@@ -18,6 +19,7 @@ fn main() {
         let opts = WindowOptions { window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(x), px(y)), size(px(w), px(h))))), titlebar: None, focus: false, show: true, inactive_frame_interval: None, ..Default::default() };
         gpui_kit::open_window(opts, cx, move |_, cx| cx.new(|cx| {
             let mut chat = Chat::new(p, m, scroll);
+            chat.folder = folder.clone().map(Into::into);
             chat.load(vec![Message { user: true, text: "Show me **everything** with `code` please".into() }, Message { user: false, text }], false, true, cx);
             chat.to_top(97. - top, cx);
             chat

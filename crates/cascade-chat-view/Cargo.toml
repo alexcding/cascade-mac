@@ -17,6 +17,10 @@ ratex-layout = "=0.1.16"
 ratex-types = "=0.1.16"
 ratex-svg = { version = "=0.1.16", features = ["embed-fonts"] }
 
+# For the tests of the rules that live in the kit.
+[dev-dependencies]
+markdown = { version = "1.0.0", features = ["serde"] }
+
 [patch.crates-io]
 gpui-base = { path = "vendor/gpui-kit/crates/base" }
 gpui-component = { path = "vendor/gpui-kit/crates/component" }

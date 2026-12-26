@@ -1,6 +1,6 @@
 //! Synara's chat markdown (`.chat-markdown`), drawn by GPUI.
 use crate::{Metrics, icons::{BY_EXT, BY_NAME, ICONS}};
-use gpui_kit::base::text::{CodeBlock, CodeWrap, InlineElement, InlineRenderContext, MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, TableData, TextView, TextViewState, markdown_ast};
+use gpui_kit::base::text::{CodeBlock, CodeWrap, InlineElement, InlineRenderContext, MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, Rules, TableData, TextView, TextViewState, markdown_ast};
 use gpui_kit::base::TextViewStyle;
 use gpui_kit::component::highlighter::HighlightTheme;
 use gpui_kit::component::Theme;
@@ -217,20 +217,60 @@ pub fn view_user(state: &Entity<TextViewState>, p: &Palette, m: &Metrics) -> Tex
         .with_inline_code_style(StyleRefinement::default().font_family(MONO).text_size(px(m.code)).text_color(p.fg).bg(code).rounded(u(6.4)).px(u(5.6)).py(u(1.6)));
     let own = *p;
     TextView::new(state).selectable(!m.touch).style(look)
-        .markdown_extensions(MarkdownExtensions::default().raw_html(false).plugin(Marks("link-icon")).plugin(Marks("link-tail")).plugin(Marks("task-gap")))
+        .markdown_extensions(MarkdownExtensions::default().raw_html(false).rules(Rules::User).plugin(Marks("link-icon")).plugin(Marks("link-tail")).plugin(Marks("task-gap")))
         .code_block_actions(move |block, _, cx| code_header(block, &own, cx))
 }
 
-pub fn view(state: &Entity<TextViewState>, p: &Palette, m: &Metrics) -> TextView {
-    let mut ext = MarkdownExtensions::default().raw_html(false).plugin(Marks("link-icon")).plugin(Marks("link-tail")).plugin(Marks("task-gap"))
+/// Where a picture is read from: the message itself, or a file, by its full path or in the chat's folder. One on the web
+/// is never fetched, as in Synara's page here, which has no network: an address an agent writes can carry words out.
+fn picture(url: &str, folder: Option<&str>) -> Option<std::path::PathBuf> {
+    let path = url.strip_prefix("file://").unwrap_or(url);
+    if url.starts_with("//") || (path == url && url.split(['/', '?', '#']).next().is_some_and(|s| s.contains(':'))) { return None; }
+    let mut bytes = Vec::with_capacity(path.len());
+    let mut rest = path.as_bytes();
+    while let Some((&b, tail)) = rest.split_first() {
+        let hex = (b == b'%').then(|| tail.get(..2)).flatten().and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
+        bytes.push(hex.unwrap_or(b));
+        rest = if hex.is_some() { &tail[2..] } else { tail };
+    }
+    let path = String::from_utf8(bytes).ok()?;
+    if path.starts_with('/') { Some(path.into()) } else { Some(std::path::Path::new(folder?).join(path.trim_start_matches("./"))) }
+}
+
+/// An agent's message. `folder` is where the chat works: a `[[note]]` is a file in it.
+pub fn view(state: &Entity<TextViewState>, folder: Option<SharedString>, p: &Palette, m: &Metrics) -> TextView {
+    let near = folder.clone();
+    let mut ext = MarkdownExtensions::default().raw_html(false).rules(Rules::Agent { root: folder }).plugin(Marks("link-icon")).plugin(Marks("link-tail")).plugin(Marks("task-gap"))
         .plugin(crate::math::InlineMath).plugin(crate::math::BlockMath { body: m.body, unit: m.unit, color: p.fg });
     for (name, title, color) in [("note", "Note", p.info), ("tip", "Tip", p.success), ("important", "Important", p.merged), ("warning", "Warning", p.warning), ("caution", "Caution", p.destructive)] {
         ext = alert(ext, name, title, color, p.fg, m.body);
     }
     let (a, b, touch) = (*p, *p, m.touch);
     TextView::new(state).selectable(!m.touch).style(style(p, m)).markdown_extensions(ext)
+        .image_source(move |url| {
+            if url.starts_with("data:") { return url.clone().into(); }
+            match picture(url, near.as_deref()) {
+                Some(path) => path.into(),
+                None => ImageSource::Resource(Resource::Embedded("no-picture".into())),
+            }
+        })
         .code_block_actions(move |block, _, cx| code_header(block, &a, cx))
         .table_actions(move |table: &TableData, _, cx| {
             div().w_full().flex().justify_end().when(!touch, |d| d.invisible().group_hover("md-table", |s| s.visible())).child(copy_button("copy-table", table.markdown.clone().into(), &b, cx)).into_any_element()
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::picture;
+    #[test]
+    fn reads_pictures_from_files_alone() {
+        let at = |url| picture(url, Some("/work")).map(|p| p.display().to_string());
+        assert_eq!(at("a%20b.png").as_deref(), Some("/work/a b.png"));
+        assert_eq!(at("./out/a.png").as_deref(), Some("/work/out/a.png"));
+        assert_eq!(at("/tmp/a.png").as_deref(), Some("/tmp/a.png"));
+        assert_eq!(at("file:///tmp/a.png").as_deref(), Some("/tmp/a.png"));
+        for web in ["https://a.b/c.png", "HTTP://a.b/c.png", "//a.b/c.png", "ftp:a"] { assert_eq!(at(web), None, "{web}"); }
+        assert_eq!(picture("a.png", None), None);
+    }
 }

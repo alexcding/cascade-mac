@@ -18,6 +18,8 @@ struct Live { ix: usize, reveal: Reveal, held: String, height: f32 }
 pub struct Chat {
     pub palette: Palette,
     pub metrics: Metrics,
+    /// Where the chat works, for the files an agent names by `[[note]]`.
+    pub folder: Option<SharedString>,
     scroll: Scroll,
     msgs: Vec<Message>,
     states: HashMap<usize, Entity<TextViewState>>,
@@ -38,7 +40,7 @@ pub struct Chat {
 
 impl Chat {
     pub fn new(palette: Palette, metrics: Metrics, scroll: Scroll) -> Self {
-        Self { palette, metrics, scroll, msgs: vec![], states: HashMap::new(), list: ListState::new(0, ListAlignment::Top, px(400.)), live: None,
+        Self { palette, metrics, folder: None, scroll, msgs: vec![], states: HashMap::new(), list: ListState::new(0, ListAlignment::Top, px(400.)), live: None,
             follow: Follow::default(), glide: Glide::default(), beat: None, woken: false, over: 0., paints: Default::default(), on_change: None }
     }
 
@@ -244,7 +246,7 @@ impl Chat {
             return row.child(column.pb(u(if m.touch { 49.5 } else { 39.5 })).child(div().flex().justify_end().child(bubble))).into_any_element()
         }
         let s = self.state(ix, cx);
-        let text = view(&s, &p, &m);
+        let text = view(&s, self.folder.clone(), &p, &m);
         let body = match self.live.as_ref().filter(|l| l.ix == ix) {
             Some(live) => motion::cut(text, live.height),
             None => div().w_full().child(text),

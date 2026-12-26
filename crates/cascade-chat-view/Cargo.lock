@@ -865,6 +865,7 @@ version = "0.1.0"
 dependencies = [
  "gpui-component",
  "gpui-kit",
+ "markdown",
  "ratex-layout",
  "ratex-parser",
  "ratex-svg",

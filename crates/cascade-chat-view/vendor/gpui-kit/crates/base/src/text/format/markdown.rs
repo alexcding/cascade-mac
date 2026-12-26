@@ -82,8 +82,13 @@ fn plain_text_root(source: &str) -> Node {
 /// Parse Markdown into a tree of nodes.
 pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument, SharedString> {
     let options = cx.markdown_extensions.parse_options();
-    let protected = super::dollars::protect(source);
-    let mut root = match to_mdast(protected.as_deref().unwrap_or(source), &options) {
+    let rules = cx.markdown_extensions.rules.clone();
+    let repaired = matches!(rules, Some(super::synara::Rules::Agent { .. }))
+        .then(|| super::synara::repair_tables(source))
+        .flatten();
+    let repaired = repaired.as_deref().unwrap_or(source);
+    let protected = super::dollars::protect(repaired);
+    let mut root = match to_mdast(protected.as_deref().unwrap_or(repaired), &options) {
         Some(result) => result?,
         None => return Ok(ast_to_document(source, plain_text_root(source), cx)),
     };
@@ -94,6 +99,9 @@ pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument
     prose.constructs.math_text = false;
     prose.constructs.math_flow = false;
     flatten_unclaimed_math(&mut root, source, &prose, cx);
+    if let Some(rules) = &rules {
+        super::synara::rewrite(&mut root, source, rules);
+    }
     Ok(ast_to_document(source, root, cx))
 }
 

@@ -28,3 +28,13 @@ impl Metrics {
     pub fn line(&self) -> f32 { self.body * 1.625 }
     pub fn rem(&self) -> gpui_kit::Pixels { gpui_kit::px(16. * self.unit) }
 }
+
+/// Synara's rules live in the kit's parser; their tests run with this package's.
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../vendor/gpui-kit/crates/base/src/text/format/dollars.rs"]
+mod dollars;
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../vendor/gpui-kit/crates/base/src/text/format/synara.rs"]
+mod synara;

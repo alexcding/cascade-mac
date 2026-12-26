@@ -258,6 +258,7 @@ pub struct MarkdownExtensions {
     enable_mdx: bool,
     enable_frontmatter: bool,
     disable_raw_html: bool,
+    pub(crate) rules: Option<super::Rules>,
     block_parsers: Vec<Arc<MarkdownBlockParserFn>>,
     block_parser_types: Vec<TypeId>,
     block_renderers: HashMap<SharedString, Arc<MarkdownBlockRenderFn>>,
@@ -309,6 +310,13 @@ impl MarkdownExtensions {
     /// priority over MDX when both are enabled.
     pub fn mdx(mut self) -> Self {
         self.enable_mdx = true;
+        self.bump_revision();
+        self
+    }
+
+    /// Whose words these are, for what Synara does around the parser.
+    pub fn rules(mut self, rules: super::Rules) -> Self {
+        self.rules = Some(rules);
         self.bump_revision();
         self
     }
@@ -461,6 +469,7 @@ impl MarkdownExtensions {
             && self.enable_mdx == other.enable_mdx
             && self.enable_frontmatter == other.enable_frontmatter
             && self.disable_raw_html == other.disable_raw_html
+            && self.rules == other.rules
             && self.block_parsers.len() == other.block_parsers.len()
             && self.inline_parsers.len() == other.inline_parsers.len()
             && same_keys(&self.block_renderers, &other.block_renderers)
