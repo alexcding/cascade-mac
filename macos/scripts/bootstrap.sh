@@ -73,10 +73,31 @@ fi
 # Cargo goes through the shared normalized environment; see cargo-env.sh for why.
 . "$MACOS/scripts/cargo-env.sh"
 
+# The chat view (4b) shares nothing with the backend and each spends minutes on one core, so the two are built side by side.
+# Together they take 13 GB at the most, so a Mac with little memory builds them in turn. Outside a build, only a release Mac is
+# getting ready for one (CI).
+CHAT_VIEW=""
+if [[ -n "${CONFIGURATION:-}${CI:-}" && "$(sysctl -n hw.memsize)" -ge 24000000000 ]]; then
+  profile=ship
+  if [[ "${CONFIGURATION:-Release}" == Debug ]]; then profile=release; fi
+  log "Building the shared chat view ($profile) beside the backend"
+  # In a process group of its own (set -m), so that a build that fails beside it ends it whole, cargo included: left running it
+  # would hold this script's output, and Xcode would wait for it before showing the error.
+  set -m
+  "$ROOT/crates/cascade-chat-view/library.sh" mac "$profile" >/dev/null &
+  CHAT_VIEW=$!
+  set +m
+  trap '[[ -z "$CHAT_VIEW" ]] || kill -TERM -- "-$CHAT_VIEW" 2>/dev/null || true' EXIT
+fi
+
 log "Building the Rust backend library and PTY helper (release)"
 cargo_build build --manifest-path "$ROOT/crates/cascade-backend/Cargo.toml" --release --locked || fail "cascade-backend build failed"
 cargo_build build --manifest-path "$ROOT/crates/cascade-ptyd/Cargo.toml" --release --features terminal-snapshots --locked \
   || fail "cascade-ptyd build failed"
+if [[ -n "$CHAT_VIEW" ]]; then
+  wait "$CHAT_VIEW" || { CHAT_VIEW=""; fail "could not build the shared chat view"; }
+  CHAT_VIEW=""
+fi
 
 # 4. The PTY helper inside the app bundle, where PtydHost looks when no --ptyd-path is
 #    given. The scheme passes one, but a Dock or Finder relaunch of the same build does
@@ -104,7 +125,7 @@ fi
 
 # 4b. The shared chat view, which draws every chat: a build without it would show each one blank.
 if [[ -n "${TARGET_BUILD_DIR:-}" && -n "${CONTENTS_FOLDER_PATH:-}" ]]; then
-  log "Building the shared chat view"
+  log "Putting the shared chat view in the app"
   "$MACOS/scripts/build-chat-view.sh" "$TARGET_BUILD_DIR/$WRAPPER_NAME" "${CONFIGURATION:-Release}" \
     || fail "could not build the shared chat view"
 fi
