@@ -16,17 +16,18 @@ import AppKit
     let hold: @convention(c) (UInt32) -> Void
     let copy: @convention(c) (UInt32, Bool) -> Bool
     let show: @convention(c) (UInt32, UnsafeMutableRawPointer, Bool) -> Void
+    let speaking: @convention(c) (UInt32, Bytes?, Int, Bool) -> Void
 
     private init?() {
         guard let library = ChatLibrary.shared else { return nil }
-        let names = ["start", "open", "close", "moved", "folder", "look", "cover", "end", "hold", "copy", "show"]
+        let names = ["start", "open", "close", "moved", "folder", "look", "cover", "end", "hold", "copy", "show", "speaking"]
         let found = names.compactMap { name in library.symbol(name).map { (name, $0) } }
         guard found.count == names.count else { return nil }
         let functions = Dictionary(uniqueKeysWithValues: found)
         func function<T>(_ name: String, _: T.Type = T.self) -> T { unsafeBitCast(functions[name]!, to: T.self) }
         open = function("open"); close = function("close"); moved = function("moved");
         folder = function("folder"); look = function("look"); cover = function("cover"); end = function("end"); hold = function("hold"); copy = function("copy")
-        show = function("show")
+        show = function("show"); speaking = function("speaking")
         let start: @convention(c) (@convention(c) (UInt32, UInt8, Bytes?, Int) -> Void) -> Void = function("start")
         start { id, what, bytes, count in
             let said = String(decoding: UnsafeBufferPointer(start: bytes, count: count), as: UTF8.self)
@@ -55,7 +56,7 @@ import AppKit
     private(set) var ready = false
     /// The view is there now, or has something to show.
     var onPlace: () -> Void = {}
-    /// What the reader did: `toggle`, `link` or `atEnd`.
+    /// What the reader did: `toggle`, `link`, `atEnd` or `speak`.
     var tell: (JSONValue) -> Void = { _ in }
     private let library: ChatViewLibrary?
     private var id: UInt32 = 0
@@ -108,6 +109,9 @@ import AppKit
         case 4:
             pasteboard.clearContents()
             pasteboard.setString(said, forType: .string)
+        case 5:
+            guard let cut = said.firstIndex(of: "\n") else { return }
+            transcript.tell(["kind": "speak", "id": .string(String(said[..<cut])), "text": .string(String(said[said.index(after: cut)...]))])
         default: break
         }
     }
@@ -162,6 +166,12 @@ import AppKit
     private static let textSize: CGFloat = 16
 
     func toEnd() { library?.end(id) }
+    /// The reply of it read aloud, none when nil; `waits` until its voice is heard.
+    func setSpeaking(_ reply: String?, waits: Bool) {
+        guard id != 0 else { return }
+        var reply = reply ?? ""
+        reply.withUTF8 { library?.speaking(id, $0.baseAddress, $0.count, waits) }
+    }
     /// A row is about to open or close: the page stays with it.
     func hold() { library?.hold(id) }
 

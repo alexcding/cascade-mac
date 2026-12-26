@@ -68,11 +68,9 @@ final class AgentControls {
     }
 }
 
-/// The agent's model and how full its conversation is, beside the microphone. Its menu changes the model and tells the rest.
+/// The agent's model and how full its conversation is, after the message box's +. Its menu changes the model and tells the rest.
 struct AgentButton: View {
     let agent: AgentControls
-    /// Short of room: the model alone, without its effort.
-    let brief: Bool
     let choose: (AgentSelection) -> Void
 
     private var status: AgentStatus? { agent.readout?.status }
@@ -103,7 +101,7 @@ struct AgentButton: View {
             }
         } label: {
             HStack(spacing: 6) {
-                Text(brief ? agent.name ?? "" : title).font(.footnote.weight(.medium)).lineLimit(1).frame(maxWidth: brief ? 84 : 170)
+                Text("\(Text(agent.name ?? "").foregroundStyle(.primary)) \(agent.effort ?? "")").font(.footnote.weight(.medium)).lineLimit(1).frame(maxWidth: 170)
                 if let percent = status?.percent { ContextRing(percent: percent).frame(width: 16, height: 16) }
             }
             .foregroundStyle(.secondary).padding(.horizontal, 8).frame(minWidth: 34, minHeight: 38).contentShape(.rect)

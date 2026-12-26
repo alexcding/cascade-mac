@@ -2,26 +2,6 @@ import AppKit
 import AVFoundation
 import Observation
 import os
-@preconcurrency import WebRTC
-
-/// The same connection plays Codex's replies in two modes. A conversation is started by
-/// hand. The pointer speaker has a disabled outgoing track for the entire session.
-struct CallRequest: Encodable {
-    let id: UUID
-    var offer: String?
-    var speaker = false
-    var control = false
-    var text: String?
-}
-
-@MainActor protocol VoicePeer: AnyObject {
-    var receive: ((Data) -> Void)? { get set }
-    func setMicrophoneMuted(_ muted: Bool)
-    func send(_ data: Data) -> Bool
-    func offer() async throws -> String
-    func accept(_ sdp: String) async throws
-    func close()
-}
 
 /// Delegations can arrive before the user has finished speaking. Only the final
 /// transcript from that same turn can authorize an action. Never use generated
@@ -145,6 +125,12 @@ struct LiveControlTurns {
         return (id, text)
     }
 
+    /// WebRTC's own audio unit starts only where there is a microphone, muted or not.
+    static func peer(muted: Bool, changed: @escaping @MainActor (Bool) -> Void) throws -> any VoicePeer {
+        guard AVCaptureDevice.default(for: .audio) != nil else { throw VoiceUnavailable.noMicrophone }
+        return try CallPeer(muted: muted, changed: changed)
+    }
+
     typealias MakePeer = @MainActor (Bool, @escaping @MainActor (Bool) -> Void) throws -> any VoicePeer
     private let makePeer: MakePeer
     private let speaker: Bool
@@ -158,7 +144,7 @@ struct LiveControlTurns {
     @ObservationIgnored private var turns = LiveControlTurns()
     @ObservationIgnored private var ended: (() -> Void)?
 
-    init(speaker: Bool = false, makePeer: @escaping MakePeer = { try CallPeer(muted: $0, changed: $1) }) {
+    init(speaker: Bool = false, makePeer: @escaping MakePeer = CodexCall.peer) {
         self.speaker = speaker
         self.makePeer = makePeer
     }
@@ -223,7 +209,7 @@ struct LiveControlTurns {
                         connected?()
                         self.flush()
                     } else {
-                        self.end(failure: CallPeer.disconnected.reason)
+                        self.end(failure: CallPeer.Disconnected().localizedDescription)
                     }
                 }
                 self.peer = peer
@@ -259,7 +245,7 @@ struct LiveControlTurns {
                 }
                 try await peer.accept(answer)
                 try await Task.sleep(for: .seconds(15))
-                if self.id == id, state == .connecting { end(failure: CallPeer.disconnected.reason) }
+                if self.id == id, state == .connecting { end(failure: CallPeer.Disconnected().localizedDescription) }
             } catch {
                 if self.id == id { end(failure: error.localizedDescription) }
             }
@@ -268,7 +254,7 @@ struct LiveControlTurns {
 
     func report(_ message: String, item: String, screen: Bool = false) {
         guard state == .connected, let data = LiveControlTurns.result(message, item: item, screen: screen) else { return }
-        if peer?.send(data) != true { end(failure: CallPeer.disconnected.reason) }
+        if peer?.send(data) != true { end(failure: CallPeer.Disconnected().localizedDescription) }
     }
 
     func end(failure: String? = nil) {
@@ -295,87 +281,5 @@ struct LiveControlTurns {
         let finish = ended
         ended = nil
         finish?()
-    }
-}
-
-/// WebRTC owns audio capture, echo cancellation and playout. Codex asks for an events
-/// channel alongside the audio. Its open event confirms the negotiated call is usable.
-@MainActor private final class CallPeer: NSObject, VoicePeer, RTCDataChannelDelegate {
-    var receive: ((Data) -> Void)?
-
-    func send(_ data: Data) -> Bool {
-        events.sendData(RTCDataBuffer(data: data, isBinary: false))
-    }
-    static let disconnected = VoiceUnavailable(reason: String(localized: "Codex voice disconnected. Try again."))
-    private static let ssl = RTCInitializeSSL()
-    private let factory: RTCPeerConnectionFactory
-    private let connection: RTCPeerConnection
-    private let events: RTCDataChannel
-    private let microphone: RTCAudioTrack
-    private let changed: @MainActor (Bool) -> Void
-
-    func setMicrophoneMuted(_ muted: Bool) {
-        microphone.isEnabled = !muted
-    }
-
-    init(muted: Bool, changed: @escaping @MainActor (Bool) -> Void) throws {
-        guard AVCaptureDevice.default(for: .audio) != nil else { throw VoiceUnavailable.noMicrophone }
-        guard Self.ssl else { throw Self.disconnected }
-        let factory = RTCPeerConnectionFactory()
-        let config = RTCConfiguration()
-        config.sdpSemantics = .unifiedPlan
-        let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
-        let microphone = factory.audioTrack(withTrackId: "microphone")
-        // Codex v3 advances playback on incoming RTP. A disabled sender supplies silent
-        // frames. A receive-only transceiver connects but never plays the requested line.
-        microphone.isEnabled = !muted
-        guard let connection = factory.peerConnection(with: config, constraints: constraints, delegate: nil),
-              connection.add(microphone, streamIds: ["voice"]) != nil,
-              let events = connection.dataChannel(forLabel: "oai-events", configuration: RTCDataChannelConfiguration())
-        else { throw Self.disconnected }
-        self.changed = changed
-        self.factory = factory
-        self.connection = connection
-        self.events = events
-        self.microphone = microphone
-        super.init()
-        events.delegate = self
-    }
-
-    func offer() async throws -> String {
-        try await connection.setLocalDescription()
-        guard let sdp = connection.localDescription?.sdp else { throw Self.disconnected }
-        return sdp
-    }
-
-    func accept(_ sdp: String) async throws {
-        try await connection.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: sdp))
-    }
-
-    func close() {
-        microphone.isEnabled = false
-        events.delegate = nil
-        events.close()
-        connection.close()
-    }
-
-    nonisolated func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
-        let state = dataChannel.readyState
-        guard state == .open || state == .closed else { return }
-        Task { @MainActor [weak self] in self?.changed(state == .open) }
-    }
-
-    nonisolated func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
-        // Conversation content stays out of Cascade's voice journal.
-        guard let event = try? JSONSerialization.jsonObject(with: buffer.data) as? [String: Any],
-              let type = event["type"] as? String else { return }
-        switch type {
-        case "error":
-            Task { @MainActor [weak self] in self?.changed(false) }
-        case "turn.created", "turn.done", "delegation.created":
-            let data = buffer.data
-            DispatchQueue.main.async { [weak self] in self?.receive?(data) }
-        default: break
-        }
     }
 }

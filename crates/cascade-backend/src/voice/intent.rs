@@ -1226,6 +1226,14 @@ struct Live {
 }
 
 impl Live {
+    /// A Codex a test speaks for.
+    #[cfg(test)]
+    fn over(stdin: std::pin::Pin<Box<dyn tokio::io::AsyncWrite + Send>>, stdout: std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>>, purpose: Purpose) -> Self {
+        let child = ChildProcess { stdin, stdout: Box::pin(tokio::io::empty()), stderr: None, exited: Box::pin(std::future::pending()), terminate: Box::new(|| {}), pid: None };
+        Live { cli: "codex".into(), purpose, model: None, fast: false, child, lines: BufReader::new(stdout).lines(), thread: None,
+               next_id: 1, _folder: Scratch::new().unwrap(), turns: 0, usage: None, warm: false }
+    }
+
     async fn open(cli: &str, model: Option<String>, fast: bool) -> Result<Self, String> {
         let mut live = Self::spawn(cli, model, fast, Purpose::Planner)?;
         if live.cli == "codex" {

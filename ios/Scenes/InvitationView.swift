@@ -125,9 +125,9 @@ struct InvitationView: View {
                 Button {
                     asking = Task { if let mac = await model.connect(label: UIDevice.current.model), !Task.isCancelled { paired(mac) } }
                 } label: {
-                    Text(model.step == .failed ? "Try Again" : "Connect").font(.headline).frame(maxWidth: 380).frame(height: 36)
+                    Text(model.step == .failed ? "Try Again" : "Connect").font(.headline).foregroundStyle(Color.onComposerButton).frame(maxWidth: 380).frame(height: 36)
                 }
-                .buttonStyle(.glassProminent).controlSize(.large)
+                .buttonStyle(.glassProminent).tint(.composerButton).controlSize(.large)
                 .disabled(model.step == .asking || model.step == .opening)
             }
             .padding(28)

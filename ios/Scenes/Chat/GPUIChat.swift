@@ -13,7 +13,7 @@ final class GPUIChat {
     /// A chat was drawn in it.
     var drawn = false
     /// What the reader did in it.
-    enum Act { case toggle(String), link(String), copied }
+    enum Act { case toggle(String), link(String), copied, speak(id: String, markdown: String) }
     var acted: ((Act) -> Void)?
     /// It has something to draw though nobody asked: text that was read, a clock that went on.
     var stirred: (() -> Void)?
@@ -42,12 +42,13 @@ final class GPUIChat {
     let selectAll: @convention(c) (Bool) -> Void
     private let selection: @convention(c) (UnsafeMutablePointer<Float>) -> Bool
     private let selected: @convention(c) (@convention(c) (Bytes?, Int) -> Void) -> Void
+    private let speaking: @convention(c) (Bytes?, Int, Bool) -> Void
     private var words = ""
 
     private init?() {
         guard let library = ChatLibrary.shared else { return nil }
         let names = ["start", "items", "on_act", "scroll", "content", "offset", "frame", "tap", "spring", "cover", "rail", "rail_touch", "size", "page", "on_wake",
-                     "more", "select", "select_handle", "select_drag", "select_all", "selection", "selected"]
+                     "more", "select", "select_handle", "select_drag", "select_all", "selection", "selected", "speaking"]
         let found = names.compactMap { name in library.symbol(name).map { (name, $0) } }
         guard found.count == names.count else { return nil }
         let functions = Dictionary(uniqueKeysWithValues: found)
@@ -57,6 +58,7 @@ final class GPUIChat {
         rail = function("rail"); railTouch = function("rail_touch"); size = function("size")
         more = function("more"); select = function("select"); selectHandle = function("select_handle"); selectDrag = function("select_drag")
         selectAll = function("select_all"); selection = function("selection"); selected = function("selected")
+        speaking = function("speaking")
         let page: @convention(c) (UInt32, UInt32) -> Void = function("page")
         page(0xffffff, 0x000000)
         let start: @convention(c) (@convention(c) (UnsafeMutableRawPointer?) -> Void) -> Void = function("start")
@@ -75,7 +77,16 @@ final class GPUIChat {
             let said = String(decoding: UnsafeBufferPointer(start: bytes, count: count), as: UTF8.self)
             // The view is still at work: it is answered after.
             DispatchQueue.main.async {
-                GPUIChat.shared?.acted?(what == 0 ? .toggle(said) : what == 1 ? .link(said) : .copied)
+                let act: Act
+                switch what {
+                case 0: act = .toggle(said)
+                case 1: act = .link(said)
+                case 3:
+                    guard let cut = said.firstIndex(of: "\n") else { return }
+                    act = .speak(id: String(said[..<cut]), markdown: String(said[said.index(after: cut)...]))
+                default: act = .copied
+                }
+                GPUIChat.shared?.acted?(act)
             }
         }
     }
@@ -89,6 +100,12 @@ final class GPUIChat {
 
     /// The chat's rows; `fresh` opens it at its end, else what changed is drawn again.
     func show(_ rows: ChatRows.Rows, fresh: Bool) { if let items = rows.take() { setItems(items, fresh) } }
+
+    /// The reply read aloud, none when nil.
+    func speak(_ reply: ReplyReader.Reply?) {
+        var id = reply?.id ?? ""
+        id.withUTF8 { speaking($0.baseAddress, $0.count, reply?.waits == true) }
+    }
 
     /// Where the selected text is in the view, while some of it is in sight.
     var selectionFrame: CGRect? {

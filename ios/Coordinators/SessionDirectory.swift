@@ -36,6 +36,12 @@ final class SessionDirectory {
 
     var active: SessionHost? { hosts.first { $0.model.mac.id == app.macID } }
 
+    /// The Macs the sidebar lists: those connected, and the one in use while it is waited for with what was kept from before.
+    /// The others are in Settings → Devices.
+    var connected: [SessionHost] {
+        hosts.filter { $0.model.error == nil && ($0.model.answered || $0 === active && $0.model.snapshot != nil) }
+    }
+
     func openSettings() { app.settings = true }
 
     func showsDetail(of host: SessionHost) -> Bool {

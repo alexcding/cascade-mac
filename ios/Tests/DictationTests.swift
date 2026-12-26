@@ -172,6 +172,12 @@ import Testing
         #expect(composer.text == "Fix the test" && caret() == 7)
     }
 
+    @Test func theWaveCountsEveryBarItEverHad() {
+        var wave = DictationWave()
+        for _ in 0..<30 { wave.append(Data(count: 32_000)) }
+        #expect(wave.said == 600 && wave.bars.count == 400)
+    }
+
     @Test func cancellationDiscardsALateResponse() async throws {
         let source = Microphone(), capture = DictationCapture(microphone: source)
         var reply: CheckedContinuation<String, Never>?

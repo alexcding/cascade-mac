@@ -45,6 +45,10 @@ import SwiftUI
             case "toggle":
                 guard let key = note["key"]?.string else { return }
                 if key.hasPrefix("review:") { onReview(String(key.dropFirst(7))) } else if let onThread, key.hasPrefix("subagent:") { onThread(key) } else { toggle(key) }
+            case "speak":
+                guard let reply = note["id"]?.string, let text = note["text"]?.string else { return }
+                Self.reading[id] = Reading(chat: self)
+                Self.reader.toggle(reply, of: id, markdown: text)
             case "atEnd": atEnd = note["atEnd"]?.bool ?? true
             case "link":
                 guard let link = note["url"]?.string else { return }
@@ -54,6 +58,21 @@ import SwiftUI
             }
         }
     }
+
+    /// Reads a reply aloud, one in the whole app: `AppViewModel` gives it the backend.
+    static let reader: ReplyReader = {
+        let reader = ReplyReader(call: { _ in throw BackendError.configuration(String(localized: "Cascade's backend is not running.")) }) {
+            try CodexCall.peer(muted: true, changed: $0)
+        }
+        reader.changed = { was, now in
+            if let was, was.chat != now?.chat { reading[was.chat]?.chat?.transcript.setSpeaking(nil, waits: false) }
+            if let now { reading[now.chat]?.chat?.transcript.setSpeaking(now.id, waits: now.waits) }
+        }
+        reader.failed = { reply, why in reading[reply.chat]?.chat?.composer.failed(why) }
+        return reader
+    }()
+    private struct Reading { weak var chat: TerminalChat? }
+    private static var reading: [String: Reading] = [:]
 
     /// The thread moved on.
     func receive(_ thread: JSONValue) {
@@ -132,6 +151,8 @@ import SwiftUI
     func close() {
         guard !closed else { return }
         closed = true
+        if Self.reader.reply?.chat == id { Self.reader.stop() }
+        Self.reading[id] = nil
         composer.close()
         transcript.close()
         let id = id

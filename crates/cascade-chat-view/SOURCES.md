@@ -43,6 +43,7 @@ Synara paths are under `apps/web/src`, vendored in this repository at `macos/web
 | `diagram.rs` | `components/MermaidDiagram.tsx`, `MermaidDiagramViewer.tsx`; drawn by merman |
 | `icons.rs`, `icons/` | Synara's central icons (generated list) |
 | `icons/tool-*` | the icons of Synara's work rows, by the names `output.rs` gives |
+| `icons/reply-*` | our own drawings of the buttons under a reply, to the sizes of ChatGPT's iPhone app (`item.rs` `BUTTON`) |
 | `item.rs`, the rows in `chat.rs` | `components/chat/MessagesTimeline.tsx`, `TimelineWorkEntryRow.tsx`: work rows, details, changed files, dividers |
 | `bar.rs` | macOS's own overlay scroll bar: 7 points, 11 with a track under the pointer, gone at rest; or always there where System Settings says so |
 | `math.rs` | KaTeX's 1.21 times the text; laid out by RaTeX |

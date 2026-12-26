@@ -57,4 +57,6 @@ struct SessionAgentReadout: Decodable, Equatable, Sendable {
     let limits: Limits?
     /// What it can switch to, when asked for.
     let models: [AgentCatalog.Model]?
+    /// Its turn can be stopped from here; an older Mac says nothing of it.
+    var stops: Bool?
 }
