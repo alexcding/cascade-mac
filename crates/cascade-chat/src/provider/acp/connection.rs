@@ -4,7 +4,7 @@
 //! Messages stay JSON here, as the other adapters read them: an update of a kind this version does
 //! not know is then one more to pass over, never a connection that fails.
 
-use std::{collections::{HashMap, HashSet}, future::Future, io, pin::Pin, sync::Arc, time::Duration};
+use std::{future::Future, io, pin::Pin, sync::Arc, time::{Duration, SystemTime}};
 
 use agent_client_protocol::{
     v1::{ConnectionTo, Responder},
@@ -144,11 +144,11 @@ impl AcpConnection {
         self.cx.send_notification(UntypedMessage::new(method, params)?)
     }
 
-    /// The commands and servers that run under the agent. `None` when it cannot be told.
-    pub fn runs(&self) -> Option<HashSet<libc::pid_t>> {
-        let found = self.pid.map_or_else(|| Some(HashMap::new()), group_leaders_under)?;
+    /// When the commands and servers that run under the agent were started. `None` when it cannot be told.
+    pub fn runs(&self) -> Option<Vec<SystemTime>> {
+        let found = self.pid.map_or_else(|| Some(Vec::new()), group_leaders_under)?;
         // Codex's own, from its first command on.
-        Some(found.into_iter().filter(|(_, name)| !name.starts_with("codex-code-mode")).map(|(pid, _)| pid).collect())
+        Some(found.into_iter().filter(|leader| !leader.name.starts_with("codex-code-mode")).map(|leader| leader.started).collect())
     }
 
     /// Why the agent is gone, once a request has failed because it is: that failure says only that

@@ -14,7 +14,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex, OnceLock,
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use tokio::{
@@ -47,16 +47,24 @@ pub struct ChildProcess {
     pub pid: Option<libc::pid_t>,
 }
 
+/// A program that leads a process group of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupLeader {
+    pub pid: libc::pid_t,
+    pub name: String,
+    pub started: SystemTime,
+}
+
 /// What runs under `root` as the leader of a process group of its own, as every command an agent runs
-/// does, in front or left running, with its program's name. `None` when it cannot be told.
+/// does, in front or left running. `None` when it cannot be told.
 #[cfg(target_os = "macos")]
-pub fn group_leaders_under(root: libc::pid_t) -> Option<HashMap<libc::pid_t, String>> {
+pub fn group_leaders_under(root: libc::pid_t) -> Option<Vec<GroupLeader>> {
     // SAFETY: with no buffer it only counts; then it writes no more than the size it is given.
     let mut pids = vec![0; usize::try_from(unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) }).ok()? + 64];
     let size = libc::c_int::try_from(std::mem::size_of_val(&pids[..])).ok()?;
     let count = usize::try_from(unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), size) }).ok().filter(|count| *count > 0)?;
     pids.truncate(count);
-    let mut children: HashMap<libc::pid_t, Vec<(libc::pid_t, Option<String>)>> = HashMap::new();
+    let mut children: HashMap<libc::pid_t, Vec<(libc::pid_t, Option<GroupLeader>)>> = HashMap::new();
     for pid in pids {
         // SAFETY: plain numbers, for which zeroes are a value, written up to the size given. One that is
         // another person's or has just ended is not told, and is not the agent's.
@@ -64,25 +72,26 @@ pub fn group_leaders_under(root: libc::pid_t) -> Option<HashMap<libc::pid_t, Str
         let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
         let read = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
         if read == size {
-            let name = || info.pbi_name.iter().take_while(|byte| **byte != 0).map(|byte| *byte as u8 as char).collect();
-            let leads = (info.pbi_pgid as libc::pid_t == pid).then(name);
+            let leads = (info.pbi_pgid as libc::pid_t == pid).then(|| GroupLeader {
+                pid,
+                name: info.pbi_name.iter().take_while(|byte| **byte != 0).map(|byte| *byte as u8 as char).collect(),
+                started: UNIX_EPOCH + Duration::from_secs(info.pbi_start_tvsec) + Duration::from_micros(info.pbi_start_tvusec),
+            });
             children.entry(info.pbi_ppid as libc::pid_t).or_default().push((pid, leads));
         }
     }
-    let (mut leaders, mut next) = (HashMap::new(), vec![root]);
+    let (mut leaders, mut next) = (Vec::new(), vec![root]);
     while let Some(parent) = next.pop() {
         for (pid, leads) in children.remove(&parent).unwrap_or_default() {
             next.push(pid);
-            if let Some(name) = leads {
-                leaders.insert(pid, name);
-            }
+            leaders.extend(leads);
         }
     }
     Some(leaders)
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn group_leaders_under(_root: libc::pid_t) -> Option<HashMap<libc::pid_t, String>> {
+pub fn group_leaders_under(_root: libc::pid_t) -> Option<Vec<GroupLeader>> {
     None
 }
 
@@ -351,12 +360,14 @@ mod tests {
         let mut child = ProcessSpawner.spawn(&spec).unwrap();
         let mut lines = tokio::io::BufReader::new(child.stdout).lines();
         let left: libc::pid_t = lines.next_line().await.unwrap().unwrap().trim().parse().unwrap();
-        assert_eq!(group_leaders_under(child.pid.unwrap()), Some(HashMap::from([(left, "bash".into())])));
+        let found = group_leaders_under(child.pid.unwrap()).unwrap();
+        assert_eq!(found.iter().map(|leader| (leader.pid, leader.name.as_str())).collect::<Vec<_>>(), [(left, "bash")]);
+        assert!(found[0].started.elapsed().unwrap() < Duration::from_secs(60));
         // SAFETY: both groups are this test's own.
         unsafe { libc::killpg(left, libc::SIGKILL) };
         (child.terminate)();
         child.exited.await;
-        assert_eq!(group_leaders_under(child.pid.unwrap()), Some(HashMap::new()));
+        assert_eq!(group_leaders_under(child.pid.unwrap()), Some(Vec::new()));
     }
 
     #[tokio::test]

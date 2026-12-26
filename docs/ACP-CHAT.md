@@ -6,6 +6,37 @@ means ACP. **Codex and Claude are built; Codex is on by default, Claude is off**
 [Claude as built](#claude-as-built)); the rest is a plan.
 `docs/ACP-WORKERS.md` is a different feature that also uses ACP.
 
+## Next time, start here
+
+**Where it stands (2026-12-26).** Codex chats go over ACP by default, Claude's when a person turns it on. Terminal sessions are not touched.
+
+**Open, in this order:**
+
+1. The [checklist](#checklist-for-phases-2-and-3), by hand, on real accounts, the iPhone and a paired Mac. Claude over ACP has not had one message on a real account.
+2. `codex-acp` 2.18.1 once it is no longer a preview, and `claude-agent-acp` 0.120.1, which was not tried.
+3. [Gemini](#gemini), asked for on 2026-12-26 and not begun.
+
+**After any change to a driver, and before moving a version:** `cargo test --manifest-path crates/cascade-chat/Cargo.toml`, then
+`crates/cascade-chat/tests/fixtures/acp_live.sh`, which runs the real programs on a fake model in a minute, with no account. Its head says how to try
+another version without installing it. It found what the recorded sessions could not: Codex starts tool servers after the session is open.
+On a very busy Mac a run may time out; run it again before believing it.
+
+**To see what is new:**
+
+```bash
+npm view @agentclientprotocol/codex-acp dist-tags          # "latest" is the one to take; "beta" is years behind
+npm view @agentclientprotocol/claude-agent-acp dist-tags
+for p in server-go/ai/acp server-go/internal/acpsession; do  # Alma's fixes since the last look
+  gh api "repos/yetone/alma/commits?path=$p&since=2026-12-27T00:00:00Z" --jq '.[] | .sha[0:8] + " " + (.commit.message | split("\n")[0])'
+done
+```
+
+**To move `codex-acp`:** build it with the new `CODEX_ACP` and checksum in `macos/scripts/build-codex-acp.sh`, run the live tests, then change the version
+in `AcpAgent::install`, `ManagedCLI.installCommand` and `docs/ACP-WORKERS.md`. Claude's is only in the last three.
+
+**Known, and not ours:** Codex 0.180 loses a command when it is stopped within a tenth of a second of the command's start: it says the turn is stopped,
+and the command runs on. Seen once, with a subagent's command.
+
 ## What changes, and what does not
 
 ```
@@ -95,8 +126,8 @@ What the adapter (codex-acp 2.18.0, Codex 0.180.0) taught us:
 - **A client that does not declare `subagents` hears nothing of them**, and is still asked to approve their tools with neither name nor
   arguments. What cannot be shown is never allowed.
 
-Tests: `tests/acp_adapter.rs`, on recorded sessions. The two `live_` tests there run the real programs
-on a fake model. One short turn on a real account, from the built app, ran
+Tests: `tests/acp_adapter.rs`, on recorded sessions. The `live_` tests there run the real programs
+on a fake model (`fixtures/acp_live.sh`). One short turn on a real account, from the built app, ran
 a command and answered (2026-12-26, 7.5 s).
 
 ## Claude as built
@@ -136,7 +167,7 @@ Each chat over ACP is two or three processes. One that has done nothing for ten 
 goes after two (`engine.rs` `ask_idle_agents`; Alma's numbers). The chat shows nothing of it, and the next message resumes the
 conversation. The agent is asked first (`SessionCommand::IsIdle`) and stays while it has a turn, a subagent, a question, something the person
 allowed for this session alone, a wake-up of its own to come, or a command it left running. That last is read from the processes: every command either CLI runs
-leads a process group of its own. What did so before the first message is the person's tool servers, and `codex-code-mode-host` is
+leads a process group of its own. What was started before the agent first said anything is the person's tool servers (Codex starts them after the session is open), and `codex-code-mode-host` is
 Codex's own helper. `live_a_command_left_running_keeps_its_agent` holds the real programs to it. Today's drivers are not ended so.
 
 ## What comes from Alma
@@ -258,7 +289,25 @@ Nothing is deleted yet. `provider/claude` is what Claude's chats run on. `provid
 has no equal over ACP, and is what a person who turns the setting off goes back to. After a release with it on, what
 can go is what only the other modes use; the rest waits until ACP can ask before everything.
 
-**6. Later, other agents.** Cursor first. Each is a launch command and its quirks.
+**6. Other agents.** Gemini first, then perhaps Cursor. Each is a launch command and its quirks.
+
+### Gemini
+
+Asked for on 2026-12-26; read up on, nothing built. Gemini CLI was replaced by Google's **Antigravity CLI** (`agy`) for personal accounts on 2026-06-18, so
+that is the one to drive.
+
+- **It speaks ACP itself**, `agy acp` over stdio, protocol v1 ([docs](https://antigravity.google/docs/ide/extensions/acp)): no adapter to bring along.
+- **It is allowed.** Google's [terms](https://antigravity.google/terms) permit running the unmodified program "with a third-party user interface (e.g., via
+  agent client protocol)", on the person's own sign-in. Taking its sign-in tokens out of it is not. So Cascade starts the person's own `agy`, as it is.
+- **It has** models, a thinking level, the modes `default`, `accept-edits`, `auto` and `plan`, approvals, questions, slash commands, pictures and files, MCP
+  servers, and load, resume, list, fork and close. A conversation that is gone is -32002, and not being signed in is -32000.
+- **It differs:** a prompt during a turn steers that turn, so a follow-up has to wait here; and one process serves all sessions unless started with
+  `--process-per-session`.
+
+What it takes: `AcpAgent::Gemini` and a driver over it (`ProviderKind::Antigravity` is there already, from Synara); recordings of its real sessions first, as
+for the others; its models and modes in `ChatModelCatalog` and the composers; its row in Settings → CLIs. Chats alone come first. Terminal sessions with
+it are a second piece, with an `AgentProbe`, an `AgentDriver` and `SessionAgent`, as its hooks and transcripts are its own. `agy` has to be installed
+and signed in by the person before any of it can be tried.
 
 ### Checklist for phases 2 and 3
 

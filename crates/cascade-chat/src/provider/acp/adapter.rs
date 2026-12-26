@@ -7,12 +7,12 @@
 //! told by its state ([`Child`]). What only Claude does is in `claude.rs`.
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     future::{poll_fn, Future},
     path::PathBuf,
     sync::Arc,
     task::Poll,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use agent_client_protocol::{v1::Responder, Error, RequestCancellation};
@@ -220,8 +220,9 @@ struct Session {
     lifted: bool,
     /// The person allowed a tool for this session, which Codex keeps to itself.
     granted: bool,
-    /// What ran under the agent before it was asked anything: its own servers, no commands of the chat's.
-    ran: HashSet<libc::pid_t>,
+    /// When the agent first said or did something. What it had started by then are the person's tool servers, which it
+    /// may start only after the session is open, and no commands of the chat's.
+    began: Option<SystemTime>,
     /// What is only Claude's, in a session of its.
     claude: Option<Claude>,
     events: AcpEvents,
@@ -300,7 +301,7 @@ impl AcpAdapter {
         };
         let mut session = match opened {
             Some(Ok((connection, id, options, mode))) => Session {
-                ran: connection.runs().unwrap_or_default(),
+                began: None,
                 lifted: false,
                 granted: false,
                 connection,
@@ -658,6 +659,16 @@ impl Session {
 
     async fn hear(&mut self, incoming: AcpIncoming) {
         self.heard = Instant::now();
+        let acts = match &incoming {
+            AcpIncoming::Update(params) => {
+                matches!(params["update"]["sessionUpdate"].as_str(), Some("agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update"))
+            }
+            AcpIncoming::Permission { .. } | AcpIncoming::Question { .. } => true,
+            AcpIncoming::Closed(_) => false,
+        };
+        if acts {
+            self.began.get_or_insert_with(SystemTime::now);
+        }
         match incoming {
             AcpIncoming::Update(params) => {
                 let update = &params["update"];
@@ -966,6 +977,11 @@ impl Session {
         self.end_turn(RuntimeTurnState::Failed, reason, Some(message)).await;
     }
 
+    /// Whether what was started then is a tool server. A command may be told of a little after it started.
+    fn is_server(&self, started: SystemTime) -> bool {
+        self.began.is_none_or(|began| started + Duration::from_secs(1) < began)
+    }
+
     /// Whether the agent can be ended with nothing lost: no turn, no subagent, nothing asked, no command
     /// it left running, no time it is to wake by itself, and nothing the person allowed for this session alone.
     fn is_idle(&self) -> bool {
@@ -973,7 +989,7 @@ impl Session {
         let waits = !(self.next.is_empty() && self.approvals.is_empty() && self.questions.is_empty() && self.held.is_empty());
         let wakes = self.events.wakes || self.children.values().any(|child| child.events.wakes);
         let allowed = self.lifted || self.granted || self.claude.as_ref().is_some_and(|claude| claude.allows_all || !claude.allowed.is_empty());
-        !works && !waits && !wakes && !allowed && self.connection.runs().is_some_and(|runs| runs.is_subset(&self.ran))
+        !works && !waits && !wakes && !allowed && self.connection.runs().is_some_and(|runs| runs.into_iter().all(|started| self.is_server(started)))
     }
 
     async fn send_next(&mut self) {

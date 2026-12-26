@@ -1318,7 +1318,8 @@ async fn live_a_command_left_running_keeps_its_agent() {
     let (sink, events) = mpsc::channel(4096);
     let mut chat = Chat { handle: driver.start_session(input, sink, Arc::new(ProcessSpawner)), events, spawner: ScriptedSpawner::new() };
     let runs = |what: &str| std::process::Command::new("pgrep").args(["-qf", what]).status().unwrap().success();
-    chat.send(message("hello")).await.unwrap().unwrap();
+    // As a real model does, it takes a moment to answer; Codex starts the server meanwhile.
+    chat.send(message("hello, AFTERAWHILE")).await.unwrap().unwrap();
     assert!(!chat.handle.is_idle().await.unwrap(), "it is at work");
     chat.until("turn.completed").await;
     tokio::time::sleep(Duration::from_secs(3)).await;
@@ -1589,6 +1590,8 @@ async fn live_the_rest_of_codex_over_acp() {
         send(turn, if whole { "CUE_spawnnapwait" } else { "CUE_spawnnap" }, "default").await;
         nap(true).await;
         let child = children(&now(THREAD.into()).await).pop().unwrap();
+        // Codex 0.180 loses a command it is stopped within a tenth of a second of starting: both turns end and it runs on.
+        tokio::time::sleep(Duration::from_millis(500)).await;
         let stop = if whole { THREAD.to_owned() } else { child.clone() };
         tell(json!({ "type": "thread.turn.interrupt", "commandId": format!("stop-{turn}"), "threadId": stop, "createdAt": at })).await.unwrap();
         nap(false).await;
