@@ -32,6 +32,8 @@ import Testing
     /// What the transcript endpoint answers with `format=thread`, and the `since` of each read.
     var threadReply: JSONValue = ["revision": "t1", "snapshot": ["snapshotSequence": 5, "thread": ["id": "transcript-s1"]]]
     var threadSinces: [String?] = []
+    /// What a first read answers instead: the end of a long conversation.
+    var threadEnd: JSONValue?
     /// What the chat sent its page.
     var outputs: [ChatPageOutput] = []
     var threadPushes: [JSONValue] {
@@ -79,7 +81,10 @@ import Testing
                 answer: { id, decision in self.answers.append((id, decision)) },
                 reply: { id, reply in self.replies.append((id, reply)) }),
             thread: .init(context: ChatPageContext(threadId: "transcript-s1", projectId: "p1", cwd: cwd, projectName: "Work"),
-                          read: { since in self.threadSinces.append(since); return self.threadReply },
+                          read: { since in
+                              self.threadSinces.append(since)
+                              return since == nil ? self.threadEnd ?? self.threadReply : self.threadReply
+                          },
                           files: { @MainActor method, params in
                               self.folderReads.append((method, params))
                               return ["read": .string(method)]
@@ -743,6 +748,26 @@ private let pageReady: JSONValue = ["kind": "event", "name": "ready", "payload":
     await chat.refresh()
     #expect(fixture.threadPushes.count == 2, "Nothing unchanged or older goes to the page")
     #expect(fixture.threadSinces.last == "t2")
+    chat.retire()
+}
+
+/// A long conversation opens at its end, and what came before follows at once, with no poll to wait for.
+@MainActor @Test func aLongConversationOpensAtItsEndAndTheRestFollows() async throws {
+    let fixture = ChatFixture(), chat = fixture.model()
+    fixture.threadEnd = ["revision": "end-t1", "partial": true, "snapshot": ["snapshotSequence": 4, "thread": ["id": "transcript-s1"]]]
+    chat.appear()
+    chat.disappear()
+    let page = try #require(chat.page)
+    page.receive(message: pageReady)
+    try await eventually { fixture.threadPushes.count == 2 }
+    #expect(fixture.threadSinces == [nil, "end-t1"])
+    #expect(fixture.threadPushes.contains { $0["snapshot"]?["snapshotSequence"] == 5 })
+    await chat.refresh()
+    #expect(fixture.threadPushes.count == 2, "The whole of it is given once")
+    // A page that comes up again has nothing of it.
+    page.receive(message: pageReady)
+    try await eventually { fixture.threadPushes.count == 4 }
+    #expect(fixture.threadPushes.suffix(2).contains { $0["snapshot"]?["snapshotSequence"] == 5 })
     chat.retire()
 }
 

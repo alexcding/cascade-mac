@@ -142,6 +142,7 @@ extension AppViewModel {
         var states = sidebarStates
         for id in states.keys {
             states[id]?.promptCheck = true
+            states[id]?.hasTabs = tabbedSessions.contains(id)
             let terminal = terminals["task:\(id)"]
             let turns = terminal?.agentTurns, said = latestSaid["session:\(id)"]
             if let terminal, let launched = terminal.launchedAgent, launched == states[id]?.cli,
@@ -431,7 +432,8 @@ extension AppViewModel {
         let threadID = "transcript-\(session.id)"
         return TranscriptChatModel(
             agentName: SessionAgent(rawValue: cli)?.label ?? cli.capitalized,
-            load: { since in try await service.sessionTranscript(peer: peer, session: session.id, since: since) },
+            load: { since in try await service.sessionTranscript(peer: peer, session: session.id, since: since, wait: nil) },
+            loadNext: { since in try await service.sessionTranscript(peer: peer, session: session.id, since: since, wait: 10) },
             deliver: TranscriptChatModel.typing(into: { terminal }),
             interrupt: TranscriptChatModel.interrupting { terminal },
             menus: AgentMenuModel(cli: cli, terminal: { terminal }),
@@ -451,7 +453,7 @@ extension AppViewModel {
             fork: nil,
             takesFiles: false,
             placeholder: session.agent.chatPlaceholder,
-            interval: .seconds(2))
+            interval: .milliseconds(500))
     }
 
     /// A handoff keeps the session ID but replaces the terminal and chat driver.
@@ -480,6 +482,9 @@ extension AppViewModel {
         case "remote-invitations", "remote-clients":
             remoteMeeting?.changed()
             if event.type == "remote-invitations" { askAboutGuests() }
+            return
+        case "remote-listening":
+            remoteMeeting?.near(event.listening == true)
             return
         case "remote-news":
             guard let task = event.task, let places = event.places, let remoteMeeting else { return }

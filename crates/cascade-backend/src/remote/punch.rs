@@ -24,15 +24,25 @@ use super::identity;
 
 /// Asked only what address a packet came from. Two operators, so one being down is no outage.
 pub(crate) const STUN: &[&str] = &["stun.cloudflare.com:3478", "stun.l.google.com:19302"];
-const STUN_WAIT: Duration = Duration::from_millis(1500);
+const STUN_WAIT: Duration = Duration::from_secs(3);
 /// The most addresses one side offers or tries.
 pub(crate) const CANDIDATES: usize = 12;
 /// How long both sides try each other's addresses.
 pub(crate) const TRY: Duration = Duration::from_secs(12);
+/// And where the phone's network changes ports, which takes finding one that both let through.
+const SEARCH: Duration = Duration::from_secs(25);
+/// How long the Mac has to say it has a connection too, while others are tried.
+const CONFIRM: Duration = if cfg!(test) { Duration::from_millis(700) } else { Duration::from_secs(4) };
+/// Ports the phone opens at once then. With the Mac's packets to `PROBES` ports every tenth of a second, whose
+/// answers its router lets in for half a minute, a pair is as good as certain (one in a hundred misses).
+const DOORS: usize = 256;
+const PROBES: usize = 10;
 /// How long an offer stands: iCloud may take most of a minute to bring it and its answer back.
 pub(crate) const OFFER: Duration = Duration::from_secs(90);
-/// A tunnel that heard nothing for this long is gone: the phone changed network, or slept.
-const IDLE: Duration = Duration::from_secs(15);
+/// A tunnel that heard nothing for this long is gone. iOS stops the phone's app soon after the person leaves
+/// it, and one looked at again within this goes on at once, without iCloud. The phone finds a Mac that is
+/// gone much sooner by itself (`ios/Transport`, `tunnel::watch`).
+const IDLE: Duration = Duration::from_secs(300);
 const KEEP_ALIVE: Duration = Duration::from_secs(5);
 /// Streams a client may hold at once, each what a TLS connection is on the listener.
 const STREAMS: u32 = 16;
@@ -160,6 +170,20 @@ pub(crate) fn usable(candidates: Vec<SocketAddr>) -> Vec<SocketAddr> {
     kept
 }
 
+/// The public IPv4 addresses among `candidates`: where NAT is, and so where ports are changed.
+fn public(candidates: &[SocketAddr]) -> Vec<SocketAddr> {
+    let shared = |ip: Ipv4Addr| ip.octets()[0] == 100 && ip.octets()[1] & 0xc0 == 64 || ip.octets()[..3] == [192, 0, 0];
+    candidates.iter().filter(|one| matches!(one.ip(), IpAddr::V4(ip) if !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || shared(ip)))).copied().collect()
+}
+
+/// Whether the network behind `candidates` gives a socket another port for each address it sends to: the STUN
+/// servers saw one public IPv4 address at several. None of them is then the one the other end would be let in at,
+/// and both ends search for one (`search`, `probe`).
+pub(crate) fn port_varies(candidates: &[SocketAddr]) -> bool {
+    let public = public(candidates);
+    public.iter().enumerate().any(|(at, one)| public[..at].iter().any(|other| other.ip() == one.ip() && other.port() != one.port()))
+}
+
 /// The device's addresses, those reachable from anywhere (global IPv6) first.
 pub(crate) fn own_addresses() -> Vec<IpAddr> {
     let mut addresses: Vec<IpAddr> = if_addrs::get_if_addrs()
@@ -183,8 +207,13 @@ async fn resolve(servers: &[&str]) -> Vec<SocketAddr> {
     found.into_iter().flatten().collect()
 }
 
+/// How long the other servers have once two told the IPv4 port, which is what `port_varies` needs: from one alone a
+/// network that changes ports looks like one that does not, and nothing is searched for.
+const STUN_REST: Duration = Duration::from_millis(500);
+
 /// The addresses `servers` see `socket` at. Asked again while one is silent, since UDP loses
-/// packets; done as soon as every one answered.
+/// packets; done as soon as every one answered that this network has a way to. Just after it changed there may be
+/// a way to none yet, so with nothing told they are all asked again.
 async fn reflexive(socket: &UdpSocket, servers: &[SocketAddr]) -> Vec<SocketAddr> {
     let Ok(listening) = socket.try_clone().and_then(tokio::net::UdpSocket::from_std) else { return Vec::new() };
     let mut transaction = [0u8; 12];
@@ -192,17 +221,22 @@ async fn reflexive(socket: &UdpSocket, servers: &[SocketAddr]) -> Vec<SocketAddr
         return Vec::new();
     }
     let mut waiting: Vec<SocketAddr> = servers.to_vec();
-    let mut seen = Vec::new();
+    let mut refused: Vec<SocketAddr> = Vec::new();
+    let mut seen: Vec<SocketAddr> = Vec::new();
     let mut again = tokio::time::interval(Duration::from_millis(400));
     let deadline = tokio::time::sleep(STUN_WAIT);
     tokio::pin!(deadline);
     let mut buffer = [0u8; 576];
-    while !waiting.is_empty() {
+    while waiting.iter().any(|server| seen.is_empty() || !refused.contains(server)) {
         tokio::select! {
             _ = &mut deadline => break,
             _ = again.tick() => {
+                refused.clear();
                 for server in &waiting {
-                    let _ = listening.send_to(&stun_request(&transaction), through(socket, *server)).await;
+                    // Refused here is a server of an IP version this network has not.
+                    if listening.send_to(&stun_request(&transaction), through(socket, *server)).await.is_err() {
+                        refused.push(*server);
+                    }
                 }
             }
             received = listening.recv_from(&mut buffer) => {
@@ -212,6 +246,11 @@ async fn reflexive(socket: &UdpSocket, servers: &[SocketAddr]) -> Vec<SocketAddr
                 if let Some(address) = stun_answer(&buffer[..length], &transaction) {
                     waiting.swap_remove(at);
                     seen.push(address);
+                    let rest = tokio::time::Instant::now() + STUN_REST;
+                    let told = seen.iter().filter(|one| one.is_ipv4()).count() > 1 || !waiting.iter().any(|one| one.is_ipv4() && !refused.contains(one));
+                    if told && rest < deadline.deadline() {
+                        deadline.as_mut().reset(rest);
+                    }
                 }
             }
         }
@@ -269,6 +308,155 @@ pub(crate) async fn hold(socket: UdpSocket, to: Vec<SocketAddr>, every: Duration
     }
 }
 
+/// The Mac's part when the phone's network changes ports: a byte to one port after another of the phone's public
+/// address, until dropped by its caller. Each opens this side's router to that port, and one that meets a port the
+/// phone opened (`search`) arrives. Most of them anywhere, as the ports of a carrier measured were, and some near
+/// those the phone was seen at, since others give a phone its ports from one block. Never to an address that is
+/// not public.
+#[cfg_attr(not(feature = "host"), allow(dead_code))]
+pub(crate) async fn probe(socket: UdpSocket, seen: Vec<SocketAddr>) {
+    let seen = public(&seen);
+    let Some(address) = seen.first().map(SocketAddr::ip).filter(|_| port_varies(&seen)) else { return std::future::pending().await };
+    let ports: Vec<u16> = seen.iter().filter(|one| one.ip() == address).map(SocketAddr::port).collect();
+    let (mut near, mut far) = (nearby(&ports).into_iter().cycle(), anywhere().into_iter().cycle());
+    let mut every = tokio::time::interval(Duration::from_millis(100));
+    loop {
+        every.tick().await;
+        for port in near.by_ref().take(PROBES / 5).chain(far.by_ref().take(PROBES - PROBES / 5)) {
+            let _ = socket.send_to(&[0], through(&socket, SocketAddr::new(address, port)));
+        }
+    }
+}
+
+/// The ports beside those seen, the closest first.
+fn nearby(seen: &[u16]) -> Vec<u16> {
+    let mut ports = Vec::new();
+    let mut taken = std::collections::HashSet::new();
+    for distance in 0..=512i32 {
+        for port in seen {
+            for near in [i32::from(*port) + distance, i32::from(*port) - distance] {
+                if (1024..=65535).contains(&near) && taken.insert(near) {
+                    ports.push(near as u16);
+                }
+            }
+        }
+    }
+    ports
+}
+
+/// Every port a network gives out, in no order.
+fn anywhere() -> Vec<u16> {
+    let mut ports: Vec<u16> = (1024..=65535).collect();
+    let mut random = vec![0u8; ports.len() * 4];
+    if ring::rand::SystemRandom::new().fill(&mut random).is_ok() {
+        for (at, bytes) in random.chunks_exact(4).enumerate().skip(1) {
+            let other = u32::from_be_bytes(bytes.try_into().expect("four bytes")) as usize % (at + 1);
+            ports.swap(at, other);
+        }
+    }
+    ports
+}
+
+/// A packet the Mac's end answers by itself: QUIC of a version nobody has (RFC 9000, 6.3), full sized as it must
+/// be. An answer says this socket gets through both routers.
+fn knock() -> Vec<u8> {
+    let mut packet = vec![0u8; 1200];
+    packet[0] = 0xc0;
+    packet[1..5].copy_from_slice(&[0x1a, 0x2a, 0x3a, 0x4a]);
+    packet[5] = 8;
+    let _ = ring::rand::SystemRandom::new().fill(&mut packet[6..14]);
+    packet
+}
+
+/// One of the phone's ports: the socket and the Mac's address it heard from, once it did.
+async fn door(mac: Vec<SocketAddr>) -> Option<(UdpSocket, SocketAddr)> {
+    let socket = tokio::net::UdpSocket::from_std(bind().ok()?).ok()?;
+    let plain = socket.local_addr().ok()?.is_ipv4();
+    let to = |address: SocketAddr| match address.ip() {
+        IpAddr::V4(v4) if !plain => SocketAddr::new(v4.to_ipv6_mapped().into(), address.port()),
+        _ => address,
+    };
+    let knock = knock();
+    let mut every = tokio::time::interval(Duration::from_secs(1));
+    let (mut sent, mut buffer) = (0, [0u8; 1500]);
+    loop {
+        tokio::select! {
+            _ = every.tick() => {
+                // Two that ask for an answer, and then only what keeps the port open: a phone pays for its data.
+                let packet = if sent < 2 { &knock[..] } else { &[0] };
+                sent += 1;
+                for address in &mac {
+                    let _ = socket.send_to(packet, to(*address)).await;
+                }
+            }
+            received = socket.recv_from(&mut buffer) => {
+                let Ok((_, from)) = received else { continue };
+                let from = SocketAddr::new(from.ip().to_canonical(), from.port());
+                if mac.contains(&from) {
+                    return Some((socket.into_std().ok()?, from));
+                }
+            }
+        }
+    }
+}
+
+/// The connection once the Mac has it too. This end calls it made as soon as the Mac's part came, and where the way
+/// back is shut by then nothing more is ever heard on it: the Mac says when it has this end's part.
+async fn confirmed(attempt: quinn::Connecting) -> Option<quinn::Connection> {
+    let connection = attempt.await.ok()?;
+    let told = async {
+        while connection.stats().frame_rx.handshake_done == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(CONFIRM, told).await.ok()?;
+    Some(connection)
+}
+
+/// Lets this process hold the search's sockets beside its own files: an app may start with 256 in all.
+fn make_room() {
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    let wanted = 4 * DOORS as libc::rlim_t;
+    // SAFETY: both calls only read or write the struct they are given.
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 && limit.rlim_cur < wanted {
+            limit.rlim_cur = wanted.min(limit.rlim_max);
+            libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+        }
+    }
+}
+
+/// The phone's part when its network changes ports: many sockets to the Mac's public address, each with a port of
+/// its own out there, and a connection by the first the Mac is heard at.
+async fn search(fingerprint: &str, mac: Vec<SocketAddr>) -> Option<quinn::Connection> {
+    if mac.is_empty() {
+        return None;
+    }
+    make_room();
+    let mut doors = tokio::task::JoinSet::new();
+    for _ in 0..DOORS {
+        doors.spawn(door(mac.clone()));
+    }
+    let mut attempts = FuturesUnordered::new();
+    loop {
+        tokio::select! {
+            Some(open) = doors.join_next() => {
+                let Ok(Some((socket, address))) = open else { continue };
+                let Ok(endpoint) = client(socket, fingerprint) else { continue };
+                if let Ok(attempt) = endpoint.connect(address, "cascade") {
+                    attempts.push(confirmed(attempt));
+                }
+            }
+            Some(attempt) = attempts.next() => {
+                if attempt.is_some() {
+                    return attempt;
+                }
+            }
+            else => return None,
+        }
+    }
+}
+
 fn transport() -> Arc<quinn::TransportConfig> {
     let mut config = quinn::TransportConfig::default();
     config
@@ -289,24 +477,37 @@ pub(crate) fn serve(socket: UdpSocket, tls: rustls::ServerConfig) -> Result<quin
     Ok(quinn::Endpoint::new(quinn::EndpointConfig::default(), Some(config), socket, Arc::new(quinn::TokioRuntime))?)
 }
 
-/// The phone's end: tries every candidate at once and keeps the first that proves to be the Mac
-/// with `fingerprint`.
-#[cfg_attr(feature = "host", allow(dead_code))]
-pub(crate) async fn dial(socket: UdpSocket, fingerprint: &str, candidates: &[SocketAddr]) -> Result<quinn::Connection> {
+fn client(socket: UdpSocket, fingerprint: &str) -> Result<quinn::Endpoint> {
     let mut endpoint = quinn::Endpoint::new(quinn::EndpointConfig::default(), None, socket, Arc::new(quinn::TokioRuntime))?;
     let tls = quinn::crypto::rustls::QuicClientConfig::try_from(identity::pinned_client_config(fingerprint)?)?;
     let mut config = quinn::ClientConfig::new(Arc::new(tls));
     config.transport_config(transport());
     endpoint.set_default_client_config(config);
+    Ok(endpoint)
+}
+
+/// The phone's end: tries every candidate at once and keeps the first that proves to be the Mac
+/// with `fingerprint`. With `port_varies` (this network's), it searches for a port as well.
+#[cfg_attr(feature = "host", allow(dead_code))]
+pub(crate) async fn dial(socket: UdpSocket, fingerprint: &str, candidates: &[SocketAddr], port_varies: bool) -> Result<quinn::Connection> {
+    let endpoint = client(socket, fingerprint)?;
     let mut attempts: FuturesUnordered<_> =
-        candidates.iter().filter_map(|candidate| endpoint.connect(*candidate, "cascade").ok()).collect();
-    tokio::time::timeout(TRY, async {
+        candidates.iter().filter_map(|candidate| endpoint.connect(*candidate, "cascade").ok()).map(confirmed).collect();
+    let straight = async {
         while let Some(attempt) = attempts.next().await {
-            if let Ok(connection) = attempt {
-                return Some(connection);
+            if attempt.is_some() {
+                return attempt;
             }
         }
         None
+    };
+    let searched = async { if port_varies { search(fingerprint, public(candidates)).await } else { None } };
+    tokio::time::timeout(if port_varies { SEARCH } else { TRY }, async {
+        tokio::select! {
+            Some(connection) = straight => Some(connection),
+            Some(connection) = searched => Some(connection),
+            else => None,
+        }
     })
     .await
     .ok()
@@ -353,6 +554,112 @@ mod tests {
         assert!(!moved.made_with(&identity::digest("token")), "its addresses are part of the proof");
         assert!(!Offer { expires: offer.expires - 200, ..offer.clone() }.current());
         assert!(!Offer { expires: offer.expires + 600, ..offer }.current());
+    }
+
+    #[test]
+    fn a_carrier_that_changes_ports_is_told_from_one_that_does_not() {
+        let varies = |given: &[&str]| port_varies(&given.iter().map(|a| a.parse().unwrap()).collect::<Vec<_>>());
+        assert!(varies(&["203.0.113.9:1", "10.0.0.2:9", "203.0.113.9:2"]));
+        assert!(!varies(&["203.0.113.9:9", "10.0.0.2:9", "10.0.0.2:8", "[2001:db8::1]:9"]));
+    }
+
+    #[test]
+    fn every_port_is_tried_once_and_the_seen_ones_first() {
+        let near = nearby(&[2000, 65530]);
+        assert_eq!(near[..2], [2000, 65530]);
+        assert!(near.contains(&1488) && near.contains(&65535) && !near.contains(&3000));
+        let mut all = anywhere();
+        assert_ne!(all[..8], [1024, 1025, 1026, 1027, 1028, 1029, 1030, 1031]);
+        all.sort_unstable();
+        assert_eq!(all, (1024..=65535).collect::<Vec<u16>>());
+    }
+
+    #[tokio::test]
+    async fn a_searched_port_that_the_mac_answers_at_carries_the_connection() {
+        let host = identity::Identity::generate(None).unwrap();
+        let socket = bind().unwrap();
+        let mac = SocketAddr::from((Ipv4Addr::LOCALHOST, socket.local_addr().unwrap().port()));
+        let endpoint = serve(socket, host.server_config().unwrap()).unwrap();
+        let server = tokio::spawn(async move {
+            while let Some(incoming) = endpoint.accept().await {
+                tokio::spawn(async move { if let Ok(connection) = incoming.await { connection.closed().await; } });
+            }
+        });
+        let found = tokio::time::timeout(Duration::from_secs(10), search(&host.fingerprint(), vec![mac])).await.unwrap().unwrap();
+        assert!(found.close_reason().is_none());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_connection_only_this_end_has_is_not_taken() {
+        let host = identity::Identity::generate(None).unwrap();
+        let socket = bind().unwrap();
+        let mac = SocketAddr::from((Ipv4Addr::LOCALHOST, socket.local_addr().unwrap().port()));
+        let endpoint = serve(socket, host.server_config().unwrap()).unwrap();
+        tokio::spawn(async move {
+            while let Some(incoming) = endpoint.accept().await {
+                tokio::spawn(async move { if let Ok(connection) = incoming.await { connection.closed().await; } });
+            }
+        });
+        // A way whose first packet gets there and is answered, and that then shuts.
+        let way = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let shut = way.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut phones, mut buffer) = (Vec::new(), [0u8; 2000]);
+            while let Ok((length, from)) = way.recv_from(&mut buffer).await {
+                if from == mac {
+                    let _ = way.send_to(&buffer[..length], *phones.last().unwrap()).await;
+                } else if !phones.contains(&from) {
+                    phones.push(from);
+                    let _ = way.send_to(&buffer[..length], mac).await;
+                }
+            }
+        });
+        let phone = client(bind().unwrap(), &host.fingerprint()).unwrap();
+        assert!(phone.connect(shut, "cascade").unwrap().await.is_ok(), "this end takes it for made");
+        let phone = client(bind().unwrap(), &host.fingerprint()).unwrap();
+        assert!(confirmed(phone.connect(shut, "cascade").unwrap()).await.is_none());
+        assert!(confirmed(phone.connect(mac, "cascade").unwrap()).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_slow_servers_word_on_the_port_is_waited_for() {
+        let server = |port: u16, late: u64| {
+            let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+            let address = socket.local_addr().unwrap();
+            std::thread::spawn(move || {
+                let mut buffer = [0u8; 100];
+                let (_, from) = socket.recv_from(&mut buffer).unwrap();
+                std::thread::sleep(Duration::from_millis(late));
+                let mut answer = vec![0x01, 0x01, 0, 12];
+                answer.extend(&buffer[4..20]);
+                answer.extend([0, 0x20, 0, 8, 0, 1]);
+                answer.extend((port ^ 0x2112).to_be_bytes());
+                answer.extend([203 ^ 0x21, 0x12, 113 ^ 0xa4, 9 ^ 0x42]);
+                socket.send_to(&answer, from).unwrap();
+            });
+            address
+        };
+        let seen = reflexive(&bind().unwrap(), &[server(1111, 0), server(2222, 1200)]).await;
+        assert!(port_varies(&seen), "{seen:?}");
+    }
+
+    #[tokio::test]
+    async fn a_byte_from_the_mac_opens_a_door_and_a_strangers_does_not() {
+        let (mac, stranger) = (UdpSocket::bind("127.0.0.1:0").unwrap(), UdpSocket::bind("127.0.0.1:0").unwrap());
+        mac.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let address = mac.local_addr().unwrap();
+        let mut opening = tokio::spawn(door(vec![address]));
+        let (mac, at) = tokio::task::spawn_blocking(move || {
+            let mut buffer = [0u8; 1500];
+            let (length, at) = mac.recv_from(&mut buffer).unwrap();
+            assert_eq!(length, 1200);
+            (mac, at)
+        }).await.unwrap();
+        stranger.send_to(&[0], at).unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(200), &mut opening).await.is_err());
+        mac.send_to(&[0], at).unwrap();
+        assert_eq!(opening.await.unwrap().unwrap().1, address);
     }
 
     #[test]

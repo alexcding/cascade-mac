@@ -8,7 +8,7 @@
 use std::{
     collections::HashMap,
     future::IntoFuture,
-    net::SocketAddr,
+    net::{SocketAddr, UdpSocket},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -29,6 +29,10 @@ const TUNNELS: usize = 8;
 const CONNECTIONS: usize = punch::CANDIDATES;
 /// How long the device has to come after the answer went out: iCloud carries that back first.
 const COME: Duration = if cfg!(test) { Duration::from_secs(5) } else { punch::OFFER };
+
+/// How often something is sent to a device that is connected, so that this Mac's router lets it in for as long
+/// as the connection lasts: QUIC sends less and less to one that iOS stopped.
+const HOLD: Duration = Duration::from_secs(10);
 
 /// How long a connection has to show a token.
 const PROVE: Duration = if cfg!(test) { Duration::from_secs(3) } else { Duration::from_secs(10) };
@@ -119,9 +123,10 @@ pub(super) async fn answer_by(state: &AppState, offer: punch::Offer, servers: &[
     let candidates = punch::usable(candidates);
 
     let theirs = punch::usable(offer.candidates);
-    let punching = socket.try_clone().map_err(ApiError::internal)?;
+    let (punching, probing) = (socket.try_clone().map_err(ApiError::internal)?, socket.try_clone().map_err(ApiError::internal)?);
+    let holding = socket.try_clone().map_err(ApiError::internal)?;
     let endpoint = punch::serve(socket, host.identity.server_config().map_err(ApiError::internal)?).map_err(ApiError::internal)?;
-    log(state, "info", "tunnel_offered", json!({ "client": client, "invited": invited, "theirs": theirs.len(), "ours": candidates.len(), "forwarded": mapping.is_some() }));
+    log(state, "info", "tunnel_offered", json!({ "client": client, "invited": invited, "theirs": theirs.len(), "ours": candidates.len(), "forwarded": mapping.is_some(), "port_varies": punch::port_varies(&theirs) }));
 
     let state = state.clone();
     tokio::spawn(async move {
@@ -132,7 +137,7 @@ pub(super) async fn answer_by(state: &AppState, offer: punch::Offer, servers: &[
         };
         let ended = listener::revoked(state.db.clone(), client.clone(), revoked);
         tokio::select! {
-            _ = serve(&state, &client, invited, &endpoint, punch::hold(punching, theirs, Duration::from_millis(250))) => {}
+            _ = serve(&state, &client, invited, &endpoint, holding, async { tokio::join!(punch::probe(probing, theirs.clone()), punch::hold(punching, theirs, Duration::from_millis(250))); }) => {}
             _ = ended => {}
             _ = turned_off => {}
             _ = off => {}
@@ -148,12 +153,13 @@ pub(super) async fn answer_by(state: &AppState, offer: punch::Offer, servers: &[
 
 /// Serves the connections that come, sending to the device's addresses until one shows its token;
 /// done when none did in time, or the one that did is gone.
-async fn serve(state: &AppState, client: &str, invited: bool, endpoint: &quinn::Endpoint, punching: impl std::future::Future<Output = ()>) {
+async fn serve(state: &AppState, client: &str, invited: bool, endpoint: &quinn::Endpoint, socket: UdpSocket, punching: impl std::future::Future<Output = ()>) {
     let mut connections = JoinSet::new();
     let (proven, mut proofs) = mpsc::channel(1);
     let come = tokio::time::sleep(COME);
     tokio::pin!(come, punching);
     let mut came = false;
+    let mut holding = std::pin::pin!(futures_util::future::Either::Left(std::future::pending::<()>()));
     loop {
         tokio::select! {
             incoming = endpoint.accept() => {
@@ -166,7 +172,10 @@ async fn serve(state: &AppState, client: &str, invited: bool, endpoint: &quinn::
             }
             Some(from) = proofs.recv(), if !came => {
                 came = true;
-                log(state, "info", "tunnel_open", json!({ "client": client, "from": from }));
+                log(state, "info", "tunnel_open", json!({ "client": client, "from": from.ip().to_string() }));
+                if let Ok(socket) = socket.try_clone() {
+                    holding.set(futures_util::future::Either::Right(punch::hold(socket, vec![from], HOLD)));
+                }
             }
             Some(ended) = connections.join_next(), if !connections.is_empty() => {
                 // The tries the device did not pick, and any stranger's, end without a word.
@@ -176,6 +185,7 @@ async fn serve(state: &AppState, client: &str, invited: bool, endpoint: &quinn::
                 }
             }
             _ = &mut punching, if !came => {}
+            _ = &mut holding => {}
             _ = &mut come, if !came => {
                 log(state, "info", "tunnel_unreached", json!({ "client": client }));
                 return;
@@ -194,10 +204,26 @@ impl Proof {
     }
 }
 
+/// How long a tunnel is heard nothing on before its device counts as away: one whose app runs is heard every
+/// `punch::KEEP_ALIVE`. The tunnel itself stays, for when it is looked at again.
+const QUIET: Duration = if cfg!(test) { Duration::from_secs(1) } else { Duration::from_secs(20) };
+
+/// Whether a tunnel went quiet.
+#[derive(Clone)]
+pub(super) struct Quiet(watch::Receiver<bool>);
+
+impl Quiet {
+    /// Resolves once it has, or has ended.
+    pub(super) async fn came(mut self) {
+        let _ = self.0.wait_for(|quiet| *quiet).await;
+    }
+}
+
 /// One connection, each of its streams what a TLS connection is on the listener. Answers whether
 /// it was the device's: the port is open to anyone, and one that shows no token soon is ended.
-async fn connection(state: AppState, invited: bool, incoming: quinn::Incoming, came: mpsc::Sender<String>) -> bool {
-    let from = incoming.remote_address().ip().to_canonical().to_string();
+async fn connection(state: AppState, invited: bool, incoming: quinn::Incoming, came: mpsc::Sender<SocketAddr>) -> bool {
+    let from = incoming.remote_address();
+    let from = SocketAddr::new(from.ip().to_canonical(), from.port());
     let late = tokio::time::sleep(PROVE);
     tokio::pin!(late);
     let connection = tokio::select! {
@@ -211,6 +237,10 @@ async fn connection(state: AppState, invited: bool, incoming: quinn::Incoming, c
     let (given, mut proof) = mpsc::channel(1);
     let router = listener::router(state.clone(), if invited { listener::Pairing::Invited } else { listener::Pairing::Refused })
         .layer(axum::Extension(Proof(given)));
+    let (quiet, went) = watch::channel(false);
+    let router = router.layer(axum::Extension(Quiet(went)));
+    let mut look = tokio::time::interval(QUIET / 12);
+    let (mut heard, mut since) = (0, tokio::time::Instant::now());
     let mut streams = JoinSet::new();
     let mut proven = false;
     loop {
@@ -219,17 +249,26 @@ async fn connection(state: AppState, invited: bool, incoming: quinn::Incoming, c
             biased;
             Some(()) = proof.recv(), if !proven => {
                 proven = true;
-                let _ = came.try_send(from.clone());
+                let _ = came.try_send(from);
             }
             _ = &mut late, if !proven => {
-                log_seldom(&state, "info", "tunnel_unproven", json!({ "from": from }));
+                log_seldom(&state, "info", "tunnel_unproven", json!({ "from": from.ip().to_string() }));
                 return false;
             }
             stream = connection.accept_bi() => {
                 let Ok((send, receive)) = stream else { return proven || proof.try_recv().is_ok() };
+                since = tokio::time::Instant::now();
+                quiet.send_replace(false);
                 streams.spawn(listener::serve_connection(tokio::io::join(receive, send), packed, router.clone()));
             }
             Some(_) = streams.join_next(), if !streams.is_empty() => {}
+            _ = look.tick() => {
+                let now = connection.stats().udp_rx.datagrams;
+                if now != heard {
+                    (heard, since) = (now, tokio::time::Instant::now());
+                }
+                quiet.send_if_modified(|quiet| std::mem::replace(quiet, since.elapsed() >= QUIET) != *quiet);
+            }
         }
     }
 }

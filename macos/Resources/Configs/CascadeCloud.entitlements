@@ -18,6 +18,9 @@
     <array>
         <string>CloudKit</string>
     </array>
+    <!-- Production in every build, as the iPhone app's: one in Development never sees the other. -->
+    <key>com.apple.developer.icloud-container-environment</key>
+    <string>Production</string>
     <key>com.apple.developer.aps-environment</key>
     <string>development</string>
 </dict>

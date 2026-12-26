@@ -64,7 +64,8 @@ pub(crate) async fn transcript_thread_in(app: &AppState, query: TranscriptQuery,
 /// `{revision, snapshot:{snapshotSequence, thread}}` for `found`, what `agents::transcript` read
 /// with `format=thread`. The sequence is the later of the transcript's last write and the last
 /// change to the waiting approvals, in milliseconds: it only grows, so the page never takes an
-/// older read for a newer one.
+/// older read for a newer one. `partial` says the thread is only the conversation's end, and the
+/// next read, given this revision, has it whole.
 pub(crate) async fn thread_of_transcript(app: &AppState, agent: Agent, query: &TranscriptQuery, found: Value) -> Value {
     let run_id = query.run_id.as_deref().filter(|run| !run.is_empty());
     let (waiting, changed) = match run_id {
@@ -76,7 +77,9 @@ pub(crate) async fn thread_of_transcript(app: &AppState, agent: Agent, query: &T
         .rsplit_once('-')
         .and_then(|(_, millis)| millis.parse::<i64>().ok())
         .unwrap_or(0);
-    let sequence = written.max(changed.timestamp_millis()).max(0);
+    let partial = found["partial"] == true;
+    // The whole of it, read next, is the newer of the two.
+    let sequence = (written.max(changed.timestamp_millis()) - i64::from(partial)).max(0);
     let thread_id = query.thread_id.clone().filter(|id| !id.trim().is_empty()).unwrap_or_else(|| {
         let mut hasher = DefaultHasher::new();
         (agent.profile().id, query.worktree(), run_id).hash(&mut hasher);
@@ -102,6 +105,7 @@ pub(crate) async fn thread_of_transcript(app: &AppState, agent: Agent, query: &T
     };
     json!({
         "revision": format!("{revision}:{}", changed.timestamp_millis()),
+        "partial": partial,
         "snapshot": { "snapshotSequence": sequence, "thread": thread },
     })
 }

@@ -485,7 +485,8 @@ pub(crate) fn transcript_in(home: &Path, query: &TranscriptQuery, changed: Optio
     let conversation = query.session.as_deref().filter(|id| !id.is_empty() && is_name(id));
     let detailed = query.format.as_deref() == Some("thread");
     let since = match detailed {
-        true => changed.and_then(|changed| query.thread_since(changed)),
+        // One that has an older revision has the thread all the same, which a first read has not.
+        true => query.since.as_deref().filter(|since| !since.is_empty()).map(|_| changed.and_then(|changed| query.thread_since(changed)).unwrap_or_default()),
         false => query.since.as_deref(),
     };
     let mut found = transcript::read_with(home, agent, &query.worktree, since, conversation, detailed);
@@ -595,6 +596,15 @@ fn window_before(path: &Path, end: u64, window: u64) -> Option<String> {
     // With no `end` before it, to the file's own, what is written meanwhile included.
     file.take(end - start).read_to_end(&mut bytes).ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// At most `most` bytes of a file from `start` on.
+fn read_from(path: &Path, start: u64, most: u64) -> Option<Vec<u8>> {
+    let mut file = fs::File::open(path).ok()?;
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(most).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
 }
 
 fn newest_jsonl(directory: &Path) -> Option<PathBuf> {

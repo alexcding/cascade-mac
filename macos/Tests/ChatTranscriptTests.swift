@@ -149,6 +149,37 @@ final class ChatTranscriptTests: XCTestCase {
         if let folder = ProcessInfo.processInfo.environment["CASCADE_CHAT_SHOTS"] { try Self.picture(of: window, to: folder, "zoomed.png") }
     }
 
+    /// A long conversation opens with its end alone, and what is read stays where it is when the rest has come over it.
+    @MainActor func testEarlierMessagesComeOverWhatIsRead() async throws {
+        let (page, window, transcript, view, place) = try await open(try Self.long(reply: "Short.", from: 8))
+        var away = false
+        let tell = transcript.tell
+        transcript.tell = { if $0["kind"] == "atEnd" { away = $0["atEnd"] == false }; tell($0) }
+        try await Self.events(for: .milliseconds(500))
+        try Self.wheel(view, at: view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil), by: 250)
+        try await Self.until { away }
+        XCTAssertTrue(away)
+        let capture = unsafeBitCast(try XCTUnwrap(dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage")), to: Capture.self)
+        // The words alone: the bars beside them and the scroll bar tell of a longer conversation.
+        let words = { () throws -> Data in
+            let image = try XCTUnwrap(capture(.null, 1 << 3, UInt32(window.windowNumber), 1)?.takeRetainedValue())
+            let scale = CGFloat(image.width) / window.frame.width
+            let part = CGRect(x: place.frame.minX + 100, y: place.frame.minY + 60, width: place.frame.width - 200, height: place.frame.height - place.foot - 160)
+            let cut = try XCTUnwrap(image.cropping(to: part.applying(.init(scaleX: scale, y: scale))))
+            return try XCTUnwrap(NSBitmapImageRep(cgImage: cut).tiffRepresentation)
+        }
+        try await Self.events(for: .milliseconds(2500))
+        let before = try words()
+        XCTAssertEqual(before, try words())
+        page.receiveSnapshot(["snapshotSequence": 2, "thread": try Self.long(reply: "Short.")])
+        try await Self.events(for: .milliseconds(1500))
+        XCTAssertEqual(before, try words(), "nothing moved")
+        // They are there, over it.
+        try Self.wheel(view, at: view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil), by: 500)
+        try await Self.events(for: .milliseconds(1500))
+        XCTAssertNotEqual(before, try words())
+    }
+
     /// A page kept across chats goes by the setting as each opens, and a view closed before it was made leaves nothing.
     @MainActor func testAKeptPageFollowsTheSetting() async throws {
         let (first, _, transcript, _, _) = try await open(try Self.fixture())
@@ -182,12 +213,12 @@ final class ChatTranscriptTests: XCTestCase {
         again.retire()
     }
 
-    /// Twenty messages with their answers, the last one's being `reply`.
-    private static func long(reply: String, writing: Bool = false, asked: String? = nil) throws -> JSONValue {
+    /// Twenty messages with their answers, or those from `first`, the last one's being `reply`.
+    private static func long(reply: String, writing: Bool = false, asked: String? = nil, from first: Int = 0) throws -> JSONValue {
         guard case .object(var thread) = try fixture() else { throw CocoaError(.coderReadCorrupt) }
         let at = { (n: Int) in JSONValue.string(String(format: "2026-10-05T17:%02d:00.000Z", n)) }
         var messages: [JSONValue] = []
-        for n in 0..<20 {
+        for n in first..<20 {
             messages.append(["id": .string("q\(n)"), "role": "user", "text": .string("Question \(n)?"), "attachments": [], "turnId": .null, "streaming": false, "source": "native", "createdAt": at(2 * n), "updatedAt": at(2 * n)])
             let text = n == 19 ? reply : "This is answer \(n), with enough words in it to be selected from.\n\nIt has a second paragraph too."
             messages.append(["id": .string("a\(n)"), "role": "assistant", "text": .string(text), "attachments": [], "turnId": .string("t\(n)"), "streaming": .bool(writing && n == 19), "source": "native",

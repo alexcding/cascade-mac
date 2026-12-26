@@ -4,6 +4,8 @@ import Observation
 final class AppCoordinator {
     /// Settings is over the tasks, opened from the top of the sidebar.
     var settings = false
+    /// The list of paired Macs is on screen, which says how each stands.
+    var showingDevices = false
     private(set) var macID: String?
     private(set) var restored = false
     var pairing = false

@@ -6,6 +6,8 @@
 
 mod client;
 mod compression;
+mod delta;
+mod pool;
 mod dictation;
 mod handshake;
 mod identity;
@@ -22,6 +24,8 @@ pub(crate) mod commands;
 pub(crate) mod terminal;
 mod punch;
 mod tunnels;
+#[cfg(test)]
+mod bench;
 #[cfg(test)]
 mod tests;
 
@@ -44,6 +48,10 @@ pub struct Remote {
     browser: browser::Pending,
     /// Direct connections from paired devices on other networks (`tunnels`).
     tunnels: tunnels::Tunnels,
+    /// The answers last sent to paired devices, by their hash (`delta`).
+    sent: delta::Kept<String>,
+    /// How many phones look at this Mac now (`Near`).
+    near: std::sync::Mutex<usize>,
     /// How many event streams each paired device holds open: one that does is looking, and is sent no
     /// notification (`news`). Short lock.
     streams: std::sync::Mutex<std::collections::HashMap<String, usize>>,
@@ -100,7 +108,7 @@ impl Drop for Running {
 
 impl Default for Remote {
     fn default() -> Self {
-        Self { tunnels: Default::default(), streams: Default::default(), invitations: Default::default(), dictation: Default::default(), browser: Default::default(), running: Mutex::new(None), revoked: broadcast::channel(16).0, pairing: std::sync::Mutex::new(None), links: links::Links::default(), replacing: Default::default(), log: Default::default(), seldom: Default::default(), terminals: std::sync::Arc::new(tokio::sync::Semaphore::new(terminal::TERMINALS)), stopped: tokio::sync::watch::channel(0).0, daemon: Default::default(), statuses: Default::default(), settling: Default::default(), commands: Default::default() }
+        Self { tunnels: Default::default(), sent: delta::Kept::new(32 << 20), near: Default::default(), streams: Default::default(), invitations: Default::default(), dictation: Default::default(), browser: Default::default(), running: Mutex::new(None), revoked: broadcast::channel(16).0, pairing: std::sync::Mutex::new(None), links: links::Links::default(), replacing: Default::default(), log: Default::default(), seldom: Default::default(), terminals: std::sync::Arc::new(tokio::sync::Semaphore::new(terminal::TERMINALS)), stopped: tokio::sync::watch::channel(0).0, daemon: Default::default(), statuses: Default::default(), settling: Default::default(), commands: Default::default() }
     }
 }
 
@@ -131,6 +139,32 @@ impl Drop for Listening {
             if *count == 0 {
                 streams.remove(&self.1);
             }
+        }
+    }
+}
+
+/// A phone looks at this Mac, until dropped; the app is told of the first and of the last.
+pub(crate) struct Near(AppState);
+
+impl Near {
+    pub(crate) fn new(state: &AppState) -> Self {
+        // Told under the lock, so what is told last is how it is.
+        let mut near = state.remote.near.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *near += 1;
+        if *near == 1 {
+            state.publish(Event::RemoteListening { listening: true });
+        }
+        drop(near);
+        Self(state.clone())
+    }
+}
+
+impl Drop for Near {
+    fn drop(&mut self) {
+        let mut near = self.0.remote.near.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *near -= 1;
+        if *near == 0 {
+            self.0.publish(Event::RemoteListening { listening: false });
         }
     }
 }

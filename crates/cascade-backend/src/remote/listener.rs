@@ -29,7 +29,7 @@ use tokio_stream::wrappers::BroadcastStream;
 use tower::Service;
 use tower_http::set_header::SetResponseHeaderLayer;
 
-use super::{compression, invitations, pairing, store, terminal};
+use super::{compression, delta, invitations, pairing, store, terminal};
 
 #[derive(Clone, Copy)]
 struct Packed(bool);
@@ -55,21 +55,21 @@ pub(crate) const CHAT_METHODS: &[&str] = &[
 pub(crate) const EVENTS: &[&str] = &["tasks", "session-status", "session-command-done", "chat-thread", "chat-shell", "chat-removed", "reload"];
 
 /// How often an idle stream says it is alive; a paired Mac drops one silent for three times as
-/// long (`links::SILENT`).
+/// long (`client::SILENT`).
 const KEEP_ALIVE: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(15) };
 
 /// How long a connection may take to finish its TLS handshake, and then each request's headers,
-/// the first and every one after it on a kept-alive connection: a peer that opens connections and
-/// sends nothing has them closed rather than holding the app's descriptors.
+/// the first and every one after it on a kept-alive connection (`pool::OLD` is shorter): a peer that opens
+/// connections and sends nothing has them closed rather than holding the app's descriptors.
 const HANDSHAKE: Duration = Duration::from_secs(10);
-const HEADER_READ: Duration = if cfg!(test) { Duration::from_millis(500) } else { Duration::from_secs(10) };
+const HEADER_READ: Duration = if cfg!(test) { Duration::from_millis(500) } else { Duration::from_secs(60) };
 
 /// Connections served at once, handshakes included. Past it a new one is closed as it comes:
 /// a paired Mac holds a few (its stream and a request or two), and the app's descriptors are few.
-pub(crate) const CONNECTIONS: usize = if cfg!(test) { 4 } else { 32 };
+pub(crate) const CONNECTIONS: usize = if cfg!(test) { 9 } else { 48 };
 /// Of those, the most one address may hold: one device on the network, paired or not, cannot
 /// take every slot from the others.
-pub(crate) const PER_SOURCE: usize = if cfg!(test) { 3 } else { 8 };
+pub(crate) const PER_SOURCE: usize = if cfg!(test) { 8 } else { 12 };
 /// And the most one global IPv6 /64 may hold, since a device can take as many addresses in its
 /// network as it likes; the Macs sharing that network share this, so it is most of the whole.
 pub(crate) const PER_NETWORK: usize = CONNECTIONS * 3 / 4;
@@ -175,8 +175,10 @@ pub(crate) fn router(state: AppState, pairing: Pairing) -> Router {
         // Decode authenticated requests before JSON extraction. Pairing and streams stay separate.
         // A device packs any body worth it, so every route that takes one goes above this.
         .route_layer(middleware::from_fn(decode_request))
+        // Under the compression, which packs what is left.
+        .route_layer(middleware::from_fn_with_state(state.clone(), tell_changes))
         // Negotiated per JSON response. Never buffer events, PTY upgrades or pairing.
-        .route_layer(CompressionLayer::new().quality(CompressionLevel::Fastest).compress_when(SizeAbove::new(1024)))
+        .route_layer(CompressionLayer::new().quality(CompressionLevel::Precise(4)).compress_when(SizeAbove::new(1024)))
         .route("/api/stream", get(stream))
         .route("/api/terminal", get(open_terminal))
         // Every route above needs a token of this Mac's own; those below are how a device gets one.
@@ -234,6 +236,47 @@ async fn decode_request(request: Request, next: Next) -> Response {
     parts.headers.remove(header::CONTENT_ENCODING);
     parts.headers.remove(header::CONTENT_LENGTH);
     next.run(Request::from_parts(parts, axum::body::Body::from(decoded))).await
+}
+
+/// A read that names the answer it has is answered with what changed since (`delta`).
+async fn tell_changes(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    let Some(have) = request.headers().get(delta::HAVE).and_then(|have| have.to_str().ok()).map(str::to_owned) else {
+        return next.run(request).await;
+    };
+    let response = next.run(request).await;
+    if response.status() != StatusCode::OK {
+        return response;
+    }
+    let (mut parts, body) = response.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await else {
+        return ApiError::status(StatusCode::INTERNAL_SERVER_ERROR, "unreadable answer").into_response();
+    };
+    let kept = state.remote.sent.get(|hash| *hash == have);
+    let told = tokio::task::spawn_blocking(move || {
+        let whole = delta::hash(&bytes);
+        let worth = (delta::MINIMUM..=delta::MAXIMUM).contains(&bytes.len());
+        let changed = kept.filter(|_| worth).and_then(|kept| delta::encode(&kept, &bytes));
+        (whole, worth.then(|| Arc::new(bytes.to_vec())), changed, bytes)
+    })
+    .await;
+    let Ok((whole, keep, changed, bytes)) = told else {
+        return ApiError::status(StatusCode::INTERNAL_SERVER_ERROR, "unreadable answer").into_response();
+    };
+    if let Ok(value) = HeaderValue::from_str(&whole) {
+        parts.headers.insert(delta::WHOLE, value);
+    }
+    if let Some(keep) = keep {
+        state.remote.sent.put(whole, keep);
+    }
+    parts.headers.remove(header::CONTENT_LENGTH);
+    let body = match changed {
+        Some(changed) => {
+            parts.headers.insert(delta::DELTA, HeaderValue::from_static("1"));
+            axum::body::Body::from(changed)
+        }
+        None => axum::body::Body::from(bytes),
+    };
+    Response::from_parts(parts, body)
 }
 
 async fn authorize(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
@@ -414,16 +457,46 @@ struct SessionTranscript {
     format: Option<String>,
     #[serde(default, rename = "threadId")]
     thread_id: Option<String>,
+    /// Seconds to wait for something newer than `since`, for a reader that shows it as it is written.
+    #[serde(default)]
+    wait: Option<u64>,
 }
+
+/// The longest a read is held, well within what a reader waits for any answer (`client::EXCHANGE`).
+const HOLD: u64 = 10;
+/// How often the transcript is looked at meanwhile: its size and time alone.
+const GLANCE: Duration = Duration::from_millis(100);
 
 /// A session's conversation, as its Chat mode reads it here (`routes::agent_transcript`): the
 /// folder and the CLI are the session's record's, the conversation and the terminal (for the
 /// approval it waits on) the ones this Mac's app last reported for it (`Remote.statuses`).
 async fn session_transcript(State(state): State<AppState>, Query(asked): Query<SessionTranscript>) -> Response {
+    match held(asked.since.as_deref(), asked.wait, || transcript(&state, &asked)).await {
+        Ok(answer) => Json(answer).into_response(),
+        Err(refused) => refused.into_response(),
+    }
+}
+
+/// `read`'s answer once it is not the one the reader has (`since`), or as it is after `wait` seconds.
+pub(super) async fn held<Read: std::future::Future<Output = Result<Value, ApiError>>>(since: Option<&str>, wait: Option<u64>, read: impl Fn() -> Read) -> Result<Value, ApiError> {
+    let until = tokio::time::Instant::now() + Duration::from_secs(wait.unwrap_or(0).min(HOLD));
+    loop {
+        let answer = read().await?;
+        // A session with no conversation yet is told by an empty revision.
+        let told = answer.get("turns").is_some() || answer.get("snapshot").is_some();
+        let unchanged = since.is_some_and(|since| !told || answer["revision"] == since);
+        if !unchanged || tokio::time::Instant::now() + GLANCE > until {
+            return Ok(answer);
+        }
+        tokio::time::sleep(GLANCE).await;
+    }
+}
+
+async fn transcript(state: &AppState, asked: &SessionTranscript) -> Result<Value, ApiError> {
     let session = match state.db.task(&asked.task).await {
         Ok(Some(session)) if !session.cli.is_empty() && session.worktree.starts_with('/') => session,
-        Ok(_) => return ApiError::not_found("No such session").into_response(),
-        Err(error) => return ApiError::from(error).into_response(),
+        Ok(_) => return Err(ApiError::not_found("No such session")),
+        Err(error) => return Err(error.into()),
     };
     let reported = state.remote.statuses.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).sessions.get(&session.id).cloned();
     let reported = |key: &str| reported.as_ref().and_then(|state| state[key].as_str()).filter(|value| !value.is_empty()).map(str::to_string);
@@ -433,8 +506,8 @@ async fn session_transcript(State(state): State<AppState>, Query(asked): Query<S
         "format": asked.format, "runId": reported("runId"), "threadId": asked.thread_id, "projectId": session.project_id,
     }));
     match query {
-        Ok(query) => routes::agent_transcript(State(state), Query(query)).await.into_response(),
-        Err(error) => ApiError::bad_request(error.to_string()).into_response(),
+        Ok(query) => Ok(routes::agent_transcript(State(state.clone()), Query(query)).await.0),
+        Err(error) => Err(ApiError::bad_request(error.to_string())),
     }
 }
 
@@ -469,9 +542,10 @@ pub(super) async fn revoked(db: Arc<crate::Database>, client: String, mut revoke
 }
 
 /// The loopback stream's events, only those a paired Mac may hear (`EVENTS`), until this client is revoked.
-async fn stream(State(state): State<AppState>, Extension(Client(id)): Extension<Client>, Query(options): Query<StreamOptions>, Extension(Packed(packed)): Extension<Packed>) -> Response {
+async fn stream(State(state): State<AppState>, Extension(Client(id)): Extension<Client>, Query(options): Query<StreamOptions>, Extension(Packed(packed)): Extension<Packed>, quiet: Option<Extension<super::tunnels::Quiet>>) -> Response {
     let listener = id.clone();
-    let listening = super::Listening::new(&state, &id);
+    // A phone asks for changes alone; a paired Mac listens for as long as it is on.
+    let listening = (super::Listening::new(&state, &id), (options.changes == Some(true)).then(|| super::Near::new(&state)));
     // Listening before looking again: a revoke between `authorize` and here is seen either way.
     let revocations = state.remote.revocations();
     match store::client_exists(&state.db, &id).await {
@@ -479,7 +553,15 @@ async fn stream(State(state): State<AppState>, Extension(Client(id)): Extension<
         Ok(false) => return ApiError::status(StatusCode::UNAUTHORIZED, "unauthorized").into_response(),
         Err(error) => return ApiError::from(error).into_response(),
     }
-    let ended = revoked(state.db.clone(), id, revocations);
+    let revoked = revoked(state.db.clone(), id, revocations);
+    // A phone gone without a word is not looking, and is sent its notifications. One back begins another stream.
+    let away = async move {
+        match quiet {
+            Some(Extension(quiet)) => quiet.came().await,
+            None => std::future::pending().await,
+        }
+    };
+    let ended = async move { tokio::select! { _ = revoked => {}, _ = away => {} } };
     let initial = futures_util::stream::once(async {
         Ok::<_, Infallible>(Event::default().comment("connected").retry(Duration::from_secs(1)))
     });

@@ -13,7 +13,6 @@ final class ConversationViewModel {
     let mac: PairedMac
     var session: Session
     private let remote: any RemoteServing
-    let suggestions: ComposerSuggestions
     private(set) var snapshot: String?
     private(set) var revision: String?
     private var loadedTurn: ChatSummary.Turn?
@@ -26,28 +25,24 @@ final class ConversationViewModel {
         get { delivery.text }
         set { delivery.text = newValue }
     }
+    /// Picked outside the message box, for it to do.
     var composerTool: ComposerTool?
 
-    init(mac: PairedMac, session: Session, remote: any RemoteServing) {
+    private let kept: KeptAnswers?
+    private let pairing: Int
+    /// The revision `kept` has.
+    private var keptRevision: String?
+
+    init(mac: PairedMac, session: Session, remote: any RemoteServing, kept: KeptAnswers? = nil) {
+        self.kept = kept
+        pairing = kept?.pairing(mac.id) ?? 0
         self.mac = mac
         self.session = session
         self.remote = remote
-        suggestions = ComposerSuggestions(mac: mac, task: session.id, remote: remote)
     }
 
     @ObservationIgnored private var wake: AsyncStream<Void>.Continuation?
     @ObservationIgnored private var lastState: SessionState?
-    @ObservationIgnored private var sentAt: ContinuousClock.Instant?
-
-    func dictate(_ frame: DictationFrame) async throws -> String {
-        try await remote.dictate(on: mac, frame: frame)
-        guard frame.action == .finish, let target = frame.target else { return "" }
-        return try await input(.init(target: target, recording: frame.id, consume: true, includeReview: true))
-    }
-
-    func input(_ request: InputRequest) async throws -> String {
-        try await remote.input(on: mac, request: request)
-    }
 
     func changed(_ changes: RemoteChanges, sessions: SessionsViewModel) {
         if let thread = session.chatID {
@@ -58,13 +53,11 @@ final class ConversationViewModel {
         }
     }
 
-    func refreshDelay(eventsLive: Bool, busy: Bool) -> Duration {
+    func refreshDelay(eventsLive: Bool) -> Duration {
         if error != nil { return .seconds(10) }
-        if !eventsLive { return .seconds(2) }
-        if session.chatID != nil { return .seconds(60) }
-        // Terminal hooks signal turn boundaries, not every transcript append.
-        if busy || sentAt.map({ $0.duration(to: .now) < .seconds(10) }) == true { return .seconds(2) }
-        return .seconds(15)
+        // The Mac holds the read itself until there is something new.
+        if session.chatID == nil { return .zero }
+        return eventsLive ? .seconds(60) : .seconds(2)
     }
 
     func displayedReceipt(renderedRevision: String?, sessions: SessionsViewModel) -> String? {
@@ -77,7 +70,8 @@ final class ConversationViewModel {
     func watch(_ sessions: SessionsViewModel) async {
         let (signals, output) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         wake = output
-        defer { output.finish() }
+        await restore()
+        defer { output.finish(); keep() }
         var iterator = signals.makeAsyncIterator()
         var earliest = ContinuousClock.now
         var pendingReceipt: String?
@@ -89,7 +83,7 @@ final class ConversationViewModel {
                 do { try await Task.sleep(until: earliest, clock: .continuous) }
                 catch { return }
             }
-            earliest = .now.advanced(by: .seconds(2))
+            earliest = .now.advanced(by: .milliseconds(500))
             lastState = sessions.snapshot?.states[session.id]
             let receipt = sessions.receipts.unread(session.id)
             await refresh()
@@ -100,7 +94,7 @@ final class ConversationViewModel {
             }
             let waiting = receipt != nil && sessions.receipts.matchingReceipt(session, turn: loadedTurn) == nil
                 && error == nil && pendingSince.duration(to: .now) < .seconds(10)
-            let delay = waiting ? .seconds(2) : refreshDelay(eventsLive: sessions.eventsLive, busy: lastState?.busy == true)
+            let delay = min(waiting ? .seconds(2) : .seconds(60), refreshDelay(eventsLive: sessions.eventsLive))
             let timer = Task {
                 try await Task.sleep(for: delay)
                 output.yield(())
@@ -110,13 +104,32 @@ final class ConversationViewModel {
         }
     }
 
+    /// The conversation as last seen here, until the Mac says how it is now.
+    private func restore() async {
+        guard revision == nil, let kept else { return }
+        let page = await Task.detached { [mac, session] in kept.transcript(mac.id, session) }.value
+        guard revision == nil, let page, let text = page.snapshot else { return }
+        loadedTurn = text.isEmpty ? nil : page.latestTurn
+        snapshot = text
+        revision = page.revision
+        keptRevision = page.revision
+    }
+
+    /// Once it is no longer looked at: an agent at work changes it every few seconds.
+    private func keep() {
+        guard let kept, let revision, let snapshot, revision != keptRevision else { return }
+        keptRevision = revision
+        let page = Transcript(revision: revision, snapshot: snapshot, latestTurn: loadedTurn)
+        Task.detached { [mac, session, pairing] in kept.keep(page, of: session, for: mac.id, pairing: pairing) }
+    }
+
     func refresh() async {
         do {
             let response: Transcript
             if let thread = session.chatID {
                 response = try await remote.chat(on: mac, thread: thread, since: revision)
             } else {
-                response = try await remote.transcript(on: mac, task: session.id, since: revision)
+                response = try await remote.transcript(on: mac, task: session.id, since: revision, wait: 10)
             }
             try Task.checkCancellation()
             // A completion hook can precede the CLI's final transcript write.
@@ -142,9 +155,8 @@ final class ConversationViewModel {
         delivery.error = nil
         defer { delivery.sending = false }
         do {
-            try await delivery.sync.flushChat(text, target: target, using: input)
+            try await delivery.sync.flushChat(text, target: target, using: remote.draft(on: mac))
             try await remote.sendChat(on: mac, target: target, text: text)
-            sentAt = .now
             wake?.yield(())
             if text == delivery.text { delivery.text = "" }
             if delivery.sync.run == run { delivery.sync.chatSent() }
@@ -157,10 +169,10 @@ final class ConversationViewModel {
 
 struct ConversationView: View {
     @Bindable var model: ConversationViewModel
-    let terminal: TerminalViewModel?
+    /// Nil while no agent runs to take a message.
+    let composer: ComposerViewModel?
     let sessions: SessionsViewModel
     let visible: Bool
-    let openTerminal: () -> Void
     @State private var retry = 0
     @State private var renderedRevision: String?
     @State private var away = false
@@ -182,9 +194,9 @@ struct ConversationView: View {
             if drawn {
                 // The chat has all of the screen, and passes behind the bars.
                 GeometryReader { space in transcript(space.safeAreaInsets).ignoresSafeArea() }
-                    .safeAreaBar(edge: .bottom, spacing: 0) { VStack(spacing: 0) { problem; composer } }
+                    .safeAreaBar(edge: .bottom, spacing: 0) { VStack(spacing: 0) { problem; messageBox } }
             } else {
-                VStack(spacing: 0) { problem; transcript(nil); composer }
+                VStack(spacing: 0) { problem; transcript(nil); messageBox }
             }
         }
         .onChange(of: displayedReceipt, initial: true) {
@@ -224,21 +236,13 @@ struct ConversationView: View {
         }
     }
 
-    @ViewBuilder private var composer: some View {
-        if let terminal {
+    @ViewBuilder private var messageBox: some View {
+        if let composer {
             if let error = model.sendError {
-                VStack(spacing: 6) {
-                    Text(error).foregroundStyle(.secondary)
-                    Button("Open Terminal", systemImage: "terminal", action: openTerminal)
-                }
-                .font(.footnote).padding(.horizontal)
+                Text(error).font(.footnote).foregroundStyle(.secondary).padding(.horizontal)
             }
-            MessageComposer(mode: .chat, dictate: model.dictate, input: model.input, target: .init(task: model.session.id, run: terminal.run, mode: .chat),
-                            sync: model.delivery.sync, draft: $model.draft, tool: $model.composerTool, placeholder: "Message \(model.session.cli.capitalized)",
-                            suggestions: model.suggestions, sending: model.sending) {
-                Task { await model.send(run: terminal.run) }
-            }
-            .id(terminal.run)
+            MessageComposer(model: composer, placeholder: "Message \(model.session.cli.capitalized)")
+                .id(composer.target.run)
         }
     }
 }

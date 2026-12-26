@@ -157004,6 +157004,82 @@
         }
       }
     },
+    "This version of Cascade can’t make invitation links." : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cascade-এর এই সংস্করণ আমন্ত্রণ লিঙ্ক তৈরি করতে পারে না।"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esta versión de Cascade no puede crear enlaces de invitación."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cette version de Cascade ne peut pas créer de liens d’invitation."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cascade का यह संस्करण आमंत्रण लिंक नहीं बना सकता।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Questa versione di Cascade non può creare link di invito."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このバージョンのCascadeでは招待リンクを作成できません。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 버전의 Cascade에서는 초대 링크를 만들 수 없습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esta versão do Cascade não pode criar links de convite."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Эта версия Cascade не может создавать ссылки-приглашения."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Den här versionen av Cascade kan inte skapa inbjudningslänkar."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此版本的 Cascade 无法创建邀请链接。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此版本的 Cascade 無法建立邀請連結。"
+          }
+        }
+      }
+    },
     "This Mac can’t be reached through iCloud yet. On the Mac, update Cascade, sign in to the same Apple Account and turn on Settings → Remote → Connect from anywhere. If the Mac isn’t yours, ask its owner for an invitation." : {
       "localizations" : {
         "bn" : {

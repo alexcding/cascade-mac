@@ -41,6 +41,13 @@ def cloud_entitlements(profile, target):
     decoded = subprocess.check_output(["security", "cms", "-D", "-i", str(profile)])
     granted = plistlib.loads(decoded)["Entitlements"]
     wanted = plistlib.loads((CONFIG / "CascadeCloud.entitlements").read_bytes())
+    # Settings → Remote's invitation links. A profile without it still makes a build, which offers none.
+    links = "com.apple.developer.icloud-extended-share-access"
+    grant = granted.get(links)
+    if grant == "*" or "InProcessOneTimeLinks" in (grant or []):
+        wanted[links] = ["InProcessOneTimeLinks"]
+    else:
+        print("warning: the provisioning profile does not grant one-time iCloud links; this build cannot invite people")
     wanted["com.apple.developer.aps-environment"] = "production"
     wanted["com.apple.developer.icloud-container-environment"] = "Production"
     for key in ["com.apple.application-identifier", "com.apple.developer.team-identifier"]:

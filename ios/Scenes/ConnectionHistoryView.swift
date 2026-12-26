@@ -14,6 +14,7 @@ struct ConnectionHistoryView: View {
                     Text(drop.at, format: .dateTime.month().day().hour().minute()).font(.caption).foregroundStyle(.secondary)
                 }
                 Text(summary(drop)).font(.subheadline).foregroundStyle(.secondary)
+                if let unmet = drop.unmet { Text("iCloud: \(unmet)").font(.footnote).textSelection(.enabled) }
                 Text(drop.why).font(.footnote.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
             }
         }

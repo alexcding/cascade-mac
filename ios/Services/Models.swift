@@ -13,7 +13,7 @@ extension PairedMac {
     var met: RemotePlace { place ?? .own(id) }
 }
 
-struct SidebarGroup: Decodable, Equatable, Sendable {
+struct SidebarGroup: Codable, Equatable, Sendable {
     let folder: String?
     let items: [String]
 }
@@ -24,7 +24,7 @@ struct SessionReport: Decodable, Sendable {
 }
 
 struct SessionSnapshot: Decodable, Equatable, Sendable {
-    struct Project: Decodable, Equatable, Sendable {
+    struct Project: Codable, Equatable, Sendable {
         let id: String
         let name: String
     }
@@ -35,7 +35,7 @@ struct SessionSnapshot: Decodable, Equatable, Sendable {
     var sidebar: [SidebarGroup]?
 }
 
-struct Session: Decodable, Identifiable, Hashable, Sendable {
+struct Session: Codable, Identifiable, Hashable, Sendable {
     let id: String
     let projectId: String
     let name: String
@@ -68,6 +68,8 @@ struct SessionState: Decodable, Equatable, Sendable {
     var done: Bool?
     var completionId: String?
     var completionStartedAt: Double?
+    /// Whether the Mac has a tab open for it. Nil from an older Mac, which does not say.
+    var hasTabs: Bool?
 
     var status: String {
         if !live { return "Stopped" }
@@ -81,7 +83,7 @@ struct SessionState: Decodable, Equatable, Sendable {
     }
 }
 
-struct Transcript: Decodable, Sendable {
+struct Transcript: Codable, Sendable {
     let revision: String
     /// Absent on an unchanged revision. An empty string clears the displayed thread.
     let snapshot: String?
@@ -106,7 +108,7 @@ struct ChatSummary: Decodable, Sendable {
     let worktreePath: String?
     let updatedAt: String?
 
-    struct Turn: Decodable, Sendable {
+    struct Turn: Codable, Sendable {
         let state: String?
         var turnId: String?
         var assistantMessageId: String?

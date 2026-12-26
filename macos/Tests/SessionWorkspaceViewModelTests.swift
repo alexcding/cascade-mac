@@ -423,7 +423,7 @@ import Testing
     let request = RemoteBrowserRequest(task: "term", tab: context.activeID, width: 600, height: 400, lowData: false)
     _ = try await BrowserViewport.frame(in: context, viewer: "phone", request: request)
     let viewport = try #require(context.remotePanel)
-    #expect(viewport.surface.window?.occlusionState.contains(.visible) == false)
+    #expect(viewport.surface.window?.alphaValue == 0 && viewport.surface.window?.ignoresMouseEvents == true)
     await shell.start()
     try await shell.waitUntilReady()
     shell.applyPresentation(focus: false)

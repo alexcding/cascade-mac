@@ -60,8 +60,8 @@ what the person types and approves, and no credential crosses between the Macs.
   stays valid across restarts.
 - Certificate: `rcgen` self-signed, CN `cascade-<instanceId>`, key and certificate in
   `cascade.db` settings (same trust level as `jira_api_token`; Keychain later).
-- At most 32 connections at once, and each must finish its handshake and each request's
-  headers within 10 seconds, so a peer without a token cannot hold the app's descriptors.
+- At most 48 connections at once and 12 from one address. Each must finish its handshake within 10 seconds
+  and send each request's headers within a minute, so a peer without a token cannot hold the app's descriptors.
 - Every route but `/pair/*` requires `Authorization: Bearer <token>`. The middleware hashes
   the token (SHA-256) and looks it up in `remote_clients`; unknown or revoked is `401`.
 - The allowlist is its own `Router` naming each path and the same handler `build_app` uses.
@@ -127,9 +127,10 @@ and reads `GET /api/remote/pairing` (`{open, attemptsLeft, seconds}`) to show it
 ### Client: peers and the proxy
 
 - `remote::links` runs one task per paired host: it keeps the host's `/api/stream` open,
-  trying its stored addresses in turn, and drops a stream silent for 45 seconds (the host sends a
+  trying its stored addresses side by side, the one that last answered first, and drops a stream silent for 45 seconds (the host sends a
   keep-alive every 15). It tries once at start and after pairing; a stream that ends is opened
-  again once at once, which hears why. Nothing tries an unreachable host on a timer: only
+  again at once, which hears why, and then for about a minute at growing pauses (`links::AGAIN`), so a Mac that
+  woke or changed network is back by itself. After that nothing tries an unreachable host on a timer: only
   Settings → Remote, while it is open, through `POST /api/remote/peers/{id}/connect`
   `{address?}` (on opening, and when Bonjour sees the host, at the address it resolves). A `401` means this Mac was revoked there, and another certificate at
   the address means the Mac there is not the one paired (its data was reset, or another took
@@ -143,10 +144,31 @@ and reads `GET /api/remote/pairing` (`{open, attemptsLeft, seconds}`) to show it
     Settings → Remote; one online, being reached or revoked is left as it is.
   - `DELETE /api/remote/peers/{id}`: forget it, and stop its link.
   - `GET /api/remote/peers/{id}/tasks`, `GET /api/remote/peers/{id}/projects`,
-    `POST /api/remote/peers/{id}/chat/rpc`: forwarded to the host as they are, one pinned
-    connection per request; the host's answer comes back with its status, `404` for a Mac not
+    `POST /api/remote/peers/{id}/chat/rpc`: forwarded to the host as they are, over a
+    pinned connection kept from the last request ("One pipeline" below); the host's answer comes back with its status, `404` for a Mac not
     paired, and `502` when no address answers. A large answer may take as long as it keeps
     coming (15 seconds at most between pieces, 64 MiB at most). The host's own lists decide what passes.
+- **One pipeline**, for the phone and for another Mac: `client.rs`, `pool.rs` and `delta.rs` are compiled into both.
+  - *Addresses*: where the host last answered has a second to itself, then the others start 0.15 seconds apart
+    (`pool::ways`), and the first to show the pinned certificate is kept (`pool::race`).
+  - *Connections*: making one takes three trips to the host and back, and asking over one kept takes one. Four at
+    most are kept to a host, for 50 seconds after the last answer (`pool::OLD`; eight seconds to an older Cascade),
+    and as many are made beside the event stream as it opens (`pool::ready`), for the lists asked for next. A read
+    whose connection is lost is asked once more, and one not answered in two seconds over a kept connection is asked
+    over a new one. A command takes only a connection used in the last eight seconds, and is asked again only when
+    it never left (`client::Unsent`), so it is never done twice.
+  - *Reads*: a read names the answer the reader has by its hash (`x-cascade-have`), and a host that still has that
+    one sends what changed (`x-cascade-delta`) with the hash of the whole (`x-cascade-whole`), which the reader
+    checks; anything amiss is asked for again whole. Measured on an 18 MB transcript: 0.2 KB an update, 131 KB
+    before (both compressed).
+  - *Pace*: a read of a conversation with `wait=<seconds>` is held, ten seconds at most, until there is something
+    newer than `since`, so the reader asks again at once. An older Cascade ignores all of this: it is read whole,
+    every two seconds, which `pool::exchange` sees to.
+  - *Events*: `client::Events` follows a host's stream and gives one up after 45 seconds of silence.
+  - *Measured*: `remote/bench.rs` times all of this over imitated Wi-Fi, mobile data and a weak signal. Run it before
+    and after a change here.
+  - What differs: a phone asks its stream for what changed and not for its contents (`changes=true`), and may come
+    through a tunnel (`roads.rs`); a Mac is told the contents of the host's chats as they are written.
 - Events: what the host's stream carries comes back as `Event::Remote { peer, relayed }`
   (`{"type":"remote","peer":…,"relayed":{…}}`), and a change in whether it answers as
   `Event::RemotePeer { peer, reach }`.

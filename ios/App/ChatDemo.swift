@@ -7,8 +7,7 @@ enum ChatDemo {
     static var file: String? { ProcessInfo.processInfo.environment["CASCADE_CHAT_DEMO"] }
 
     @MainActor static func container(_ file: String) -> AppContainer {
-        AppContainer(remote: Studio(file: file), store: Store(), discovery: Nobody(), reach: Reach(), makeTerminal: { TerminalService() },
-                     defaults: UserDefaults(suiteName: "chat-demo"))
+        AppContainer(remote: Studio(file: file), store: Store(), discovery: Nobody(), reach: Reach(), defaults: UserDefaults(suiteName: "chat-demo"))
     }
 
     private struct Nobody: Discovering { func browse() -> AsyncStream<[NearbyMac]> { AsyncStream { $0.finish() } } }
@@ -52,7 +51,6 @@ enum ChatDemo {
             return draft
         }
         func dictate(on mac: PairedMac, frame: DictationFrame) { if frame.action == .startAAC { heard = 0 } }
-        func sendDictation(on mac: PairedMac, delivery: DictationSend) {}
         func sessions(on mac: PairedMac) -> SessionSnapshot {
             SessionSnapshot(projects: [.init(id: "p", name: "Cascade")],
                             tasks: [("demo", "Fix the login test"), ("asks", "Rename the settings of the notification service"), ("idle", "Speed up the first launch"),
@@ -89,9 +87,18 @@ enum ChatDemo {
         func browserFrame(on mac: PairedMac, _ request: RemoteBrowserRequest) throws -> RemoteBrowserFrame { throw absent }
         func compose(on mac: PairedMac, request: ComposerRequest) throws -> ComposerReply { throw absent }
         func chats(on mac: PairedMac) -> [ChatSummary] { [] }
-        func chat(on mac: PairedMac, thread: String, since: String?) throws -> Transcript { try transcript(on: mac, task: thread, since: since) }
+        func chat(on mac: PairedMac, thread: String, since: String?) throws -> Transcript { try read(since: since) }
         func sendChat(on mac: PairedMac, target: InputTarget, text: String) { draft = "" }
-        func transcript(on mac: PairedMac, task: String, since: String?) throws -> Transcript {
+        /// Held until there is something new, as a Mac holds it.
+        func transcript(on mac: PairedMac, task: String, since: String?, wait: Int?) async throws -> Transcript {
+            let end = ContinuousClock.now + .seconds(wait ?? 0)
+            while true {
+                let page = try read(since: since)
+                if page.snapshot != nil || .now >= end { return page }
+                try await Task.sleep(for: .milliseconds(200))
+            }
+        }
+        private func read(since: String?) throws -> Transcript {
             let raw = try String(contentsOfFile: file, encoding: .utf8), revision = "\(raw.count)-\(raw.hashValue)"
             return Transcript(revision: revision, snapshot: revision == since ? nil : raw)
         }

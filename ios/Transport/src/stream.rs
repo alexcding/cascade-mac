@@ -1,4 +1,4 @@
-use super::{events, response, runtime, terminal, Mac};
+use super::{events, response, runtime, Mac};
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::Value;
@@ -6,7 +6,7 @@ use std::{
     ffi::{c_char, CStr},
     ptr,
 };
-use tokio::{sync::mpsc, task::JoinHandle};
+use tokio::task::JoinHandle;
 
 type Callback = extern "C" fn(usize, *mut c_char);
 
@@ -29,13 +29,9 @@ impl Drop for Sink {
 #[serde(tag = "op", rename_all = "camelCase")]
 enum Subscription {
     Events { mac: Mac },
-    Terminal(terminal::Target),
 }
 
-pub struct MobileStream {
-    worker: JoinHandle<()>,
-    pub(super) input: Option<mpsc::Sender<terminal::Input>>,
-}
+pub struct MobileStream(JoinHandle<()>);
 
 /// # Safety
 /// The request must be a live C string. The callback must accept responses
@@ -47,38 +43,23 @@ pub unsafe extern "C" fn cascade_stream_open(
     callback: Callback,
 ) -> *mut MobileStream {
     let sink = Sink(context, callback);
-    let Ok(request) = serde_json::from_slice(CStr::from_ptr(request).to_bytes()) else {
+    let Ok(Subscription::Events { mac }) = serde_json::from_slice(CStr::from_ptr(request).to_bytes()) else {
         return ptr::null_mut();
     };
     let Ok(runtime) = runtime() else {
         return ptr::null_mut();
     };
-    let (worker, input) = match request {
-        Subscription::Events { mac } => (
-            runtime.spawn(async move {
-                if let Err(error) = events::listen(mac, &sink).await {
-                    sink.send(Err(error));
-                }
-            }),
-            None,
-        ),
-        Subscription::Terminal(target) => {
-            let (input, keys) = mpsc::channel(32);
-            let worker = runtime.spawn(async move {
-                if let Err(error) = terminal::connect(target, keys, &sink).await {
-                    sink.send(Err(error));
-                }
-            });
-            (worker, Some(input))
+    let worker = runtime.spawn(async move {
+        if let Err(error) = events::listen(mac, &sink).await {
+            sink.send(Err(error));
         }
-    };
-    Box::into_raw(Box::new(MobileStream { worker, input }))
+    });
+    Box::into_raw(Box::new(MobileStream(worker)))
 }
 
 /// # Safety
-/// Close each live stream once, on the same thread as writes.
+/// Close each live stream once.
 #[no_mangle]
 pub unsafe extern "C" fn cascade_stream_close(handle: *mut MobileStream) {
-    let stream = Box::from_raw(handle);
-    stream.worker.abort();
+    Box::from_raw(handle).0.abort();
 }

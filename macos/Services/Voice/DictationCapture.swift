@@ -193,12 +193,84 @@ private final class DictationTap: @unchecked Sendable {
     }
 }
 
+/// Sends a recording on, in order, while it is made. What is said while a piece is on its way goes with the next one,
+/// so a slow network never falls further behind.
+@MainActor private final class DictationUpload {
+    /// What the Mac takes at once (`DictationAACDecoder.append`).
+    private static let most = 16
+    private let id: UUID
+    private let exchange: DictationCapture.Exchange
+    private let accepted: () -> Void
+    private let heard: (String) -> Void
+    private var sequence = -1
+    private var waiting = [Data]()
+    private var sending: Task<Void, Never>?
+    private var failure: (any Error)?
+
+    init(id: UUID, exchange: @escaping DictationCapture.Exchange, accepted: @escaping () -> Void, heard: @escaping (String) -> Void) {
+        self.id = id
+        self.exchange = exchange
+        self.accepted = accepted
+        self.heard = heard
+        send()
+    }
+
+    func add(_ packets: [Data]) throws {
+        if let failure { throw failure }
+        waiting += packets
+        if sending == nil, !waiting.isEmpty { send() }
+    }
+
+    func finish(_ tail: [Data]) async throws -> String {
+        await sending?.value
+        if let failure { throw failure }
+        try Task.checkCancellation()
+        return try await ask(.finish, tail)
+    }
+
+    func cancel() {
+        sending?.cancel()
+        Task {
+            await sending?.value
+            _ = try? await ask(.cancel)
+        }
+    }
+
+    private func send() {
+        sending = Task {
+            defer { sending = nil }
+            do {
+                if sequence < 0 {
+                    _ = try await ask(.startAAC)
+                    try Task.checkCancellation()
+                    accepted()
+                }
+                while !waiting.isEmpty {
+                    let batch = Array(waiting.prefix(Self.most))
+                    waiting.removeFirst(batch.count)
+                    let words = try await ask(.audio, batch)
+                    try Task.checkCancellation()
+                    if !words.isEmpty { heard(words) }
+                }
+            } catch { failure = error }
+        }
+    }
+
+    private func ask(_ action: DictationFrame.Action, _ packets: [Data] = []) async throws -> String {
+        sequence += 1
+        return try await exchange(.init(id: id, sequence: sequence, action: action, packets: packets))
+    }
+}
+
 @Observable @MainActor final class DictationCapture {
     typealias Exchange = @MainActor @Sendable (DictationFrame) async throws -> String
     enum Phase { case idle, preparing, listening, finishing }
     private(set) var phase = Phase.idle
     private var draft = DictationDraft()
     private(set) var recordingID: UUID?
+    private var accepted = false
+    /// The recording whose words so far can be asked for: the Mac has taken it.
+    var previewID: UUID? { phase == .listening && accepted ? recordingID : nil }
     private(set) var wave = DictationWave()
     /// Told each time what was heard changes the words, for a field that shows them as they are said.
     @ObservationIgnored var onPreview: ((String) -> Void)?
@@ -258,8 +330,7 @@ private final class DictationTap: @unchecked Sendable {
         let id = UUID()
         recordingID = id
         work = Task {
-            var sequence = 0
-            var opened = false
+            var upload: DictationUpload?
             do {
                 try await prepare()
                 try Task.checkCancellation()
@@ -267,9 +338,13 @@ private final class DictationTap: @unchecked Sendable {
                 try Task.checkCancellation()
                 guard allowed else { throw DictationFailure("Allow Cascade to use the microphone in Settings.") }
                 let encoder = try DictationAACEncoder()
-                opened = true
-                _ = try await exchange(.init(id: id, sequence: sequence, action: .startAAC))
-                try Task.checkCancellation()
+                // Listens while the Mac is asked, so nothing said meanwhile is lost.
+                let sending = DictationUpload(id: id, exchange: exchange, accepted: { [weak self] in self?.accepted = true }) { [weak self] words in
+                    guard let self else { return }
+                    draft.receive(words)
+                    onPreview?(preview)
+                }
+                upload = sending
                 let stream = try microphone.start()
                 phase = .listening
                 limit = Task {
@@ -279,24 +354,13 @@ private final class DictationTap: @unchecked Sendable {
                 for try await bytes in stream {
                     try Task.checkCancellation()
                     wave.append(bytes)
-                    let packets = try await encoder.encode(bytes)
-                    if packets.isEmpty { continue }
-                    try Task.checkCancellation()
-                    sequence += 1
-                    let result = try await exchange(.init(id: id, sequence: sequence, action: .audio, packets: packets))
-                    try Task.checkCancellation()
-                    if !result.isEmpty {
-                        draft.receive(result)
-                        onPreview?(preview)
-                    }
+                    try sending.add(await encoder.encode(bytes))
                 }
                 try Task.checkCancellation()
                 let tail = try await encoder.encode(Data(), finishing: true)
+                let text = try await sending.finish(tail)
                 try Task.checkCancellation()
-                sequence += 1
-                let text = try await exchange(.init(id: id, sequence: sequence, action: .finish, packets: tail))
-                try Task.checkCancellation()
-                opened = false
+                upload = nil
                 guard !Self.singleLine(text).isEmpty else { throw DictationFailure.silence }
                 draft.receive(text)
                 if draft.needsReview { requireReview() }
@@ -304,16 +368,13 @@ private final class DictationTap: @unchecked Sendable {
                 guard !words.isEmpty else { throw DictationFailure.silence }
                 try await insert(words)
             } catch {
-                if opened {
-                    let cancel = DictationFrame(id: id, sequence: sequence + 1, action: .cancel)
-                    Task { _ = try? await exchange(cancel) }
-                }
+                upload?.cancel()
                 let silent = (error as? DictationFailure)?.silent == true && preview.isEmpty
                 if !Task.isCancelled, !(silent && onSilence?() == true) {
                     sendable = false
                     failure = error.localizedDescription
                     // A failed final pass keeps a usable preview for review.
-                    if opened, !preview.isEmpty {
+                    if upload != nil, !preview.isEmpty {
                         if draft.needsReview { requireReview() }
                         shouldSend = false
                         try? await insert(Self.singleLine(preview))
@@ -359,6 +420,7 @@ private final class DictationTap: @unchecked Sendable {
         stopMicrophone()
         work = nil
         recordingID = nil
+        accepted = false
         phase = .idle
         draft = DictationDraft()
         shouldSend = false

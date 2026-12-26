@@ -7,7 +7,6 @@ struct SettingsView: View {
     @AppStorage("notifications") private var notifications = false
     @AppStorage("chat.fontSize") private var fontSize = 20
     @AppStorage("browser.lowData") private var lowData = false
-    @AppStorage("terminal.wrapLines") private var wrap = true
     @AppStorage("sidebar.previews") private var previews = false
 
     var body: some View {
@@ -39,10 +38,7 @@ struct SettingsView: View {
                 Section {
                     Toggle("Always reduce streaming data", isOn: $lowData)
                 } header: { Text("Remote Tabs") } footer: {
-                    Text("Cascade reduces video resolution and frame rate automatically on cellular and in Low Data Mode.")
-                }
-                Section("Terminal") {
-                    Toggle("Wrap lines", isOn: $wrap)
+                    Text("Cascade sends fewer pictures a second automatically on cellular and in Low Data Mode.")
                 }
                 Section("Sidebar") {
                     Toggle("Show message previews", isOn: $previews)

@@ -394,7 +394,9 @@ at launch (`connect-src ws://127.0.0.1:*`).
   GIF, WebP) is read and sent to be uploaded, any other file or folder becomes an `@path` mention.
   `ChatPageModel` hosts it, `ChatPageAssets` serves it on `cascade-chat://`, and a
   `ChatPageBackend` answers it: the chat RPC for a chat session, the terminal transcript for a
-  terminal session, which is read only but for its message box, whose messages are typed into the
+  terminal session (all that was said, however long: a first read of a long one answers its end,
+  `partial`, and the rest is read right after; tool calls and thinking are kept for its last 4 MB alone,
+  `agents/transcript.rs`), which is read only but for its message box, whose messages are typed into the
   terminal's CLI (`TranscriptChatModel.composerRequest`, pushed back on the `terminal` channel; SYNARA.md,
   "A terminal session's composer"). **The message box over every chat's foot is the app's**, of New Task's pieces
   (`ChatPageView`: the page, and `ChatPageComposerView` under it). Its logic stays Synara's, in the page: drafts,

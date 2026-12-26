@@ -9,7 +9,7 @@ use std::{
     collections::HashMap,
     net::{SocketAddr, UdpSocket},
     sync::{Arc, Mutex, MutexGuard},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use tokio::{sync::Notify, task::JoinHandle};
 
@@ -24,6 +24,8 @@ struct Pending {
     since: Instant,
     /// The network it was made on: its addresses are of no other.
     network: u64,
+    /// This network gives the socket another port for each address (`punch::port_varies`).
+    port_varies: bool,
 }
 
 impl Drop for Pending {
@@ -45,6 +47,7 @@ pub(super) async fn offer(mac: &Mac, servers: &[&str]) -> Result<punch::Offer> {
     let socket = punch::bind()?;
     let gathered = punch::gather(&socket, servers).await?;
     ensure!(!gathered.candidates.is_empty(), "This device is offline.");
+    let port_varies = punch::port_varies(&gathered.candidates);
     let offer = punch::Offer::new(&mac.id, &mac.token, gathered.candidates)?;
     let (kept, id) = (socket.try_clone()?, offer.id.clone());
     let holding = tokio::spawn(async move {
@@ -57,7 +60,7 @@ pub(super) async fn offer(mac: &Mac, servers: &[&str]) -> Result<punch::Offer> {
     // One try for each Mac: an earlier one that was given up on lets go of its socket. A pairing the Mac no
     // longer takes goes on trying beside a new invitation to that Mac, and leaves its offer alone.
     pending.retain(|_, waiting| (waiting.host != mac.id || waiting.token != mac.token) && waiting.since.elapsed() < punch::OFFER);
-    pending.insert(offer.id.clone(), Pending { host: mac.id.clone(), token: mac.token.clone(), socket, holding, since: Instant::now(), network });
+    pending.insert(offer.id.clone(), Pending { host: mac.id.clone(), token: mac.token.clone(), socket, holding, since: Instant::now(), network, port_varies });
     Ok(offer)
 }
 
@@ -85,9 +88,21 @@ async fn unless_abandoned<T>(offer: &str, work: impl std::future::Future<Output 
 async fn meet(mac: &Mac, offer: &str, candidates: Vec<SocketAddr>) -> Result<(quinn::Connection, u64)> {
     let waiting = lock(&PENDING).get_or_insert_default().remove(offer).context("The connection attempt expired.")?;
     ensure!(waiting.host == mac.id, "The connection attempt was for another Mac.");
-    let (socket, network) = (waiting.socket.try_clone()?, waiting.network);
+    let (socket, network, port_varies) = (waiting.socket.try_clone()?, waiting.network, waiting.port_varies);
     drop(waiting);
-    Ok((punch::dial(socket, &mac.id, &punch::usable(candidates)).await?, network))
+    let mut candidates = candidates;
+    if roads::anywhere_only() {
+        candidates.retain(|address| match address.ip().to_canonical() {
+            std::net::IpAddr::V4(ip) => !(ip.is_private() || ip.is_link_local()),
+            std::net::IpAddr::V6(ip) => ip.segments()[0] & 0xe000 == 0x2000,
+        });
+    }
+    match punch::dial(socket, &mac.id, &punch::usable(candidates), port_varies).await {
+        Ok(tunnel) => Ok((tunnel, network)),
+        // Searched for and not found. The one cause the person can do something about, at the Mac's end.
+        Err(_) if port_varies => anyhow::bail!("This network changes ports, and none of those tried reached the Mac. Turning on UPnP or NAT-PMP in the Mac’s router can help."),
+        Err(error) => Err(error),
+    }
 }
 
 /// Meets the Mac that sent an invitation (`mac.token` is the invitation's) and asks to be let in, for
@@ -127,6 +142,45 @@ async fn ask(mac: &Mac, offer: &str, candidates: Vec<SocketAddr>, body: &Value, 
 
 pub(super) async fn join(mac: &Mac, offer: &str, candidates: Vec<SocketAddr>) -> Result<()> {
     unless_abandoned(offer, enter(mac, offer, candidates)).await
+}
+
+/// Closes `tunnel` once the Mac is silent on it, so that another way is looked for. It is heard from every five
+/// seconds while there is anything to hear (`punch::KEEP_ALIVE`). After iOS had this app stopped, what is asked
+/// first is answered at once or not at all.
+pub(super) async fn watch(tunnel: quinn::Connection) {
+    const TICK: Duration = Duration::from_millis(500);
+    const SILENT: Duration = Duration::from_secs(12);
+    const WOKEN: Duration = Duration::from_millis(2500);
+    let mut heard = tunnel.stats().udp_rx.datagrams;
+    let (mut quiet, mut allowed) = (Duration::ZERO, SILENT);
+    // The wall's clock: the other one stands still while the phone sleeps.
+    let mut last = SystemTime::now();
+    loop {
+        tokio::select! {
+            _ = tunnel.closed() => return,
+            _ = tokio::time::sleep(TICK) => {}
+        }
+        let slept = last.elapsed().unwrap_or_default() > TICK + Duration::from_secs(3);
+        last = SystemTime::now();
+        let now = tunnel.stats().udp_rx.datagrams;
+        if now != heard {
+            (heard, quiet, allowed) = (now, Duration::ZERO, SILENT);
+            continue;
+        }
+        if slept {
+            (quiet, allowed) = (Duration::ZERO, WOKEN);
+            // Something to answer, should nobody be asking for anything: a stream opened and closed.
+            if let Ok(Ok((mut send, _))) = tokio::time::timeout(TICK, tunnel.open_bi()).await {
+                let _ = send.finish();
+            }
+            continue;
+        }
+        quiet += TICK;
+        if quiet >= allowed {
+            tunnel.close(0u32.into(), b"");
+            return;
+        }
+    }
 }
 
 async fn enter(mac: &Mac, offer: &str, candidates: Vec<SocketAddr>) -> Result<()> {

@@ -495,8 +495,9 @@ and transcription instructions in a fresh Codex thread. No screenshot or session
 context is included. The existing Voice fast-tier setting applies.
 
 The paired listener separates `/api/dictation` (ordered uploads and acknowledgements)
-from `/api/session-input` (draft snapshots and conditional edits). Terminal draft
-sharing requires explicit opt-in on the phone. A shared terminal line expires after
+from `/api/session-input` (draft snapshots and conditional edits). The iPhone app
+writes to the chat alone; a terminal line is taken from its earlier versions, shared
+only where the phone opted in. A shared terminal line expires after
 ten seconds without a sharing request. Audio and draft changes stay off the event bus.
 
 `/api/dictation/send` submits a terminal recording once for the same paired client,

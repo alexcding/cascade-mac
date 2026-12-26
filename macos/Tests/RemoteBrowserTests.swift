@@ -46,6 +46,8 @@ private func decodeBrowserFrames(_ frames: [RemoteBrowserFrame]) throws {
     await #expect(throws: BackendError.self) {
         _ = try await BrowserViewport.frame(in: context, viewer: "other", request: request)
     }
+    // Shown to the phone alone, the page runs as one on screen does: its timers and its animations.
+    #expect(web.window?.isVisible == true && web.window?.alphaValue == 0)
     request.tab = first.tab
     request.cursor = first.cursor
     request.input = .init(x: 0.5, y: 0.1)
@@ -61,10 +63,21 @@ private func decodeBrowserFrames(_ frames: [RemoteBrowserFrame]) throws {
     await #expect(throws: BackendError.self) {
         _ = try await BrowserViewport.frame(in: context, viewer: "phone", request: request)
     }
+    // Something changing elsewhere on the page is no reason to refuse a tap.
+    _ = try await web.evaluateJavaScript("document.body.insertAdjacentHTML('beforeend', '<p style=\"margin-top:200px\">12:01</p>')")
     request.cursor = second.cursor
+    request.input = nil
+    let settled = try await BrowserViewport.frame(in: context, viewer: "phone", request: request)
+    _ = try await web.evaluateJavaScript("document.querySelector('p').textContent = '12:02'")
+    request.cursor = settled.cursor
+    request.input = .init(x: 0.5, y: 0.1)
+    let elsewhere = try await BrowserViewport.frame(in: context, viewer: "phone", request: request)
+    #expect(elsewhere.missedTap != true)
+    #expect(try await web.evaluateJavaScript("window.taps") as? Int == 2)
+    request.cursor = elsewhere.cursor
     request.input = .init(x: 0.5, y: 0.5, scroll: 0.5)
     let scrolled = try await BrowserViewport.frame(in: context, viewer: "phone", request: request)
-    try decodeBrowserFrames([first, changed, second, scrolled])
+    try decodeBrowserFrames([first, changed, second, settled, elsewhere, scrolled])
     #expect(try await web.evaluateJavaScript("scrollY") as? Int == 350)
     request = .init(task: "one", tab: first.tab, width: 700, height: 390, cursor: scrolled.cursor)
     let rotated = try await BrowserViewport.frame(in: context, viewer: "phone", request: request)
@@ -72,7 +85,7 @@ private func decodeBrowserFrames(_ frames: [RemoteBrowserFrame]) throws {
     let size = try #require(try rotated.sample().formatDescription?.dimensions)
     #expect(size.width > size.height)
     #expect(try await web.evaluateJavaScript("innerWidth") as? Int == 700)
-    #expect(try await web.evaluateJavaScript("window.taps") as? Int == 1)
+    #expect(try await web.evaluateJavaScript("window.taps") as? Int == 2)
     let panel = try #require(context.remotePanel)
     let local = NSScrollView(frame: CGRect(x: 0, y: 0, width: 400, height: 400))
     let window = NSWindow(contentRect: local.frame, styleMask: .borderless, backing: .buffered, defer: false)
@@ -85,7 +98,8 @@ private func decodeBrowserFrames(_ frames: [RemoteBrowserFrame]) throws {
     request.lowData = true
     let reduced = try await BrowserViewport.frame(in: context, viewer: "phone", request: request)
     try decodeBrowserFrames([reduced])
-    #expect(try reduced.sample().formatDescription!.dimensions.width <= 1080)
+    // Fewer pictures, and no smaller: a page that stands still is sent once, as sharp as on Wi-Fi.
+    #expect(try reduced.sample().formatDescription!.dimensions.width == size.width)
     #expect(try await web.evaluateJavaScript("innerWidth") as? Int == 700)
     request.cursor = reduced.cursor
     let still = try await BrowserViewport.frame(in: context, viewer: "phone", request: request)
@@ -124,7 +138,7 @@ private func decodeBrowserFrames(_ frames: [RemoteBrowserFrame]) throws {
     // An in-flight read advances the cursor in the same document.
     let model = RemoteBrowserModel()
     model.size = CGSize(width: 390, height: 700)
-    var presentations = [@MainActor @Sendable () -> Void]()
+    var presentations = [BrowserVideoRenderer.Shown]()
     model.present = { _, shown in presentations.append(shown) }
     let (commands, sent) = AsyncStream<RemoteBrowserRequest>.makeStream()
     await model.stream(task: "one") { request in
@@ -134,18 +148,18 @@ private func decodeBrowserFrames(_ frames: [RemoteBrowserFrame]) throws {
         if request.cursor == first.cursor {
             await MainActor.run {
                 #expect(!model.acceptsInput)
-                model.gesture(at: CGPoint(x: 40, y: 50), scroll: nil)
-                presentations[0]()
+                presentations[0](true)
                 #expect(model.acceptsInput)
-                model.gesture(at: CGPoint(x: 40, y: 50), scroll: nil)
+                // On the words that the next picture has changed.
+                model.tap(at: CGPoint(x: 195, y: 100), seen: first.cursor)
             }
             return changed
         }
         #expect(request.input == nil)
         await MainActor.run {
-            presentations[0]()
-            #expect(!model.acceptsInput && model.presentedCursor == nil)
-            presentations[1]()
+            presentations[0](true)
+            #expect(!model.acceptsInput && model.presentedCursor == first.cursor && model.missedTap == changed.cursor)
+            presentations[1](true)
             #expect(model.acceptsInput && model.presentedCursor == changed.cursor)
         }
         throw CocoaError(.coderReadCorrupt)
@@ -162,15 +176,39 @@ private func decodeBrowserFrames(_ frames: [RemoteBrowserFrame]) throws {
     model.select(first.tab)
     #expect(model.error == nil && model.retry == 1)
 
-    // Reopening can overlap the old stream's close. A dropped presentation
-    // on a static page must request another keyframe without enabling input.
+    // Where both pictures are the same, the tap is of the new one too: made during the read, or after it.
+    for late in [false, true] {
+        let moving = RemoteBrowserModel()
+        moving.size = model.size
+        moving.present = { _, shown in Task { @MainActor in shown(true) } }
+        let tapped = await withCheckedContinuation { (done: CheckedContinuation<RemoteBrowserRequest, Never>) in
+            Task {
+                await moving.stream(task: "one") { request in
+                    if request.close == true || request.cursor == nil { return first }
+                    if request.input != nil { done.resume(returning: request); throw CancellationError() }
+                    let next = request.cursor == first.cursor
+                    let tap = { @MainActor in moving.tap(at: CGPoint(x: 40, y: 50), seen: first.cursor) }
+                    if !late, next { await tap() }
+                    if late, !next { await tap() }
+                    return next ? changed : RemoteBrowserFrame(cursor: changed.cursor, tab: first.tab, tabs: first.tabs,
+                        document: first.document, acceptsInput: true, unchanged: true)
+                }
+            }
+        }
+        #expect(tapped.cursor == changed.cursor && tapped.input?.scroll == nil)
+        moving.select("another")
+    }
+
+    // Reopening can overlap the old stream's close. A picture of a static page that the screen
+    // dropped is drawn again, however often, and takes no input before it is shown.
     let staticPage = RemoteBrowserModel()
     staticPage.size = model.size
     var attempts = 0
     var drops = 0
     staticPage.present = { _, shown in
         drops += 1
-        if drops == 2 { shown() }
+        let made = drops == 5
+        Task { @MainActor in shown(made) }
     }
     let retrying = Task {
         await staticPage.stream(task: "one") { request in
@@ -180,7 +218,7 @@ private func decodeBrowserFrames(_ frames: [RemoteBrowserFrame]) throws {
                 if attempts == 1 { throw URLError(.resourceUnavailable) }
                 #expect(request.input == nil)
                 if request.cursor == nil { return first }
-                if drops == 1 { #expect(!staticPage.acceptsInput) }
+                if drops < 5 { #expect(!staticPage.acceptsInput) }
                 return RemoteBrowserFrame(cursor: first.cursor, tab: first.tab, tabs: first.tabs,
                     document: first.document, acceptsInput: true, unchanged: true)
             }
@@ -188,23 +226,81 @@ private func decodeBrowserFrames(_ frames: [RemoteBrowserFrame]) throws {
     }
     defer { retrying.cancel() }
     for _ in 0..<200 where !staticPage.acceptsInput { try await Task.sleep(for: .milliseconds(20)) }
-    #expect(staticPage.acceptsInput && drops == 2 && attempts >= 4)
+    #expect(staticPage.acceptsInput && staticPage.error == nil && drops == 5 && attempts >= 2)
 }
 
 @MainActor @Test func browserVideoPreservesTheTopOfThePageForTaps() throws {
     let device = try #require(MTLCreateSystemDefaultDevice())
     let queue = try #require(device.makeCommandQueue())
     let commands = try #require(queue.makeCommandBuffer())
-    let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 4, height: 4, mipmapped: false)
-    descriptor.usage = [.shaderRead, .shaderWrite, .renderTarget]
-    descriptor.storageMode = .shared
-    let texture = try #require(device.makeTexture(descriptor: descriptor))
-    let top = CIImage(color: .red).cropped(to: CGRect(x: 0, y: 2, width: 4, height: 2))
-    let image = top.composited(over: CIImage(color: .blue).cropped(to: CGRect(x: 0, y: 0, width: 4, height: 4)))
+    // A drawable, as the viewer has: Core Image turns the picture for one, and for no other texture.
+    let layer = CAMetalLayer()
+    layer.device = device
+    layer.framebufferOnly = false
+    layer.drawableSize = CGSize(width: 64, height: 64)
+    let texture = try #require(layer.nextDrawable()).texture
+    let top = CIImage(color: .red).cropped(to: CGRect(x: 0, y: 32, width: 64, height: 32))
+    let image = top.composited(over: CIImage(color: .blue).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 64)))
     BrowserVideoRenderer.render(image, with: CIContext(mtlDevice: device), to: texture, commands: commands)
+    let shown = try #require(device.makeBuffer(length: 64 * 256, options: .storageModeShared))
+    let copy = try #require(commands.makeBlitCommandEncoder())
+    copy.copy(from: texture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(), sourceSize: MTLSize(width: 64, height: 64, depth: 1),
+              to: shown, destinationOffset: 0, destinationBytesPerRow: 256, destinationBytesPerImage: 64 * 256)
+    copy.endEncoding()
     commands.commit()
     commands.waitUntilCompleted()
-    var pixels = [UInt8](repeating: 0, count: 64)
-    texture.getBytes(&pixels, bytesPerRow: 16, from: MTLRegionMake2D(0, 0, 4, 4), mipmapLevel: 0)
-    #expect(pixels[2] > pixels[0] && pixels[48] > pixels[50])
+    let pixels = shown.contents().assumingMemoryBound(to: UInt8.self)
+    let last = 63 * 256
+    #expect(pixels[2] > pixels[0] && pixels[last] > pixels[last + 2])
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func scrollingGoesOutAsTheFingerMovesAndOutlivesALostPicture() async throws {
+    let bitmap = try #require(CGContext(data: nil, width: 400, height: 800, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    bitmap.setFillColor(.white)
+    bitmap.fill(CGRect(x: 0, y: 0, width: 400, height: 800))
+    let picture = try #require(bitmap.makeImage())
+    let encoder = BrowserEncoder()
+    let model = RemoteBrowserModel()
+    model.size = CGSize(width: 400, height: 800)
+    // Never shown, as a picture still on its way to the screen: a tap waits for it, a scroll does not.
+    model.present = { _, _ in }
+    let point = CGPoint(x: 200, y: 400)
+    var asked = [RemoteBrowserRequest]()
+    let stream = Task { @MainActor in
+        await model.stream(task: "one") { request in
+            guard request.close != true else { return RemoteBrowserFrame(cursor: "", tab: "", tabs: []) }
+            let packet = try await encoder.encode(picture, reset: request.cursor == nil, lowData: false, skipIdentical: false)
+            return try await MainActor.run {
+                asked.append(request)
+                if asked.count == 2 {
+                    // While this one is away: both go with the next.
+                    model.scroll(at: point, by: 80)
+                    model.scroll(at: point, by: 40)
+                }
+                if asked.count == 3 { throw CocoaError(.coderReadCorrupt) }
+                return RemoteBrowserFrame(cursor: "\(asked.count)", tab: "page", tabs: [], document: "page", acceptsInput: true,
+                                          packet: packet?.data, parameters: packet?.parameters)
+            }
+        }
+    }
+    for _ in 0..<500 where asked.count < 5 { try await Task.sleep(for: .milliseconds(10)) }
+    stream.cancel()
+    await stream.value
+    try #require(asked.count >= 5)
+    #expect(asked[0].input == nil && asked[1].input == nil)
+    #expect(abs((asked[2].input?.scroll ?? 0) - 0.15) < 0.001, "all of it, in one")
+    #expect(asked[3].cursor == nil && asked[3].input == nil, "begun again, and the scroll is not sent twice")
+    #expect(asked[4].cursor == "4" && model.error == nil)
+}
+
+@MainActor @Test func aTaskSaysWhetherAPairedDeviceWouldFindATab() throws {
+    let store = ViewerStore()
+    #expect(store.hasSharedTabs(id: "task:new", url: "https://example.test/"))
+    #expect(!store.hasSharedTabs(id: "task:none", url: ""))
+    let context = store.restore(id: "task:one", url: "https://example.test/", title: "Example")
+    #expect(store.hasSharedTabs(id: "task:one", url: ""))
+    let page = try #require(context.activePage)
+    context.close(page)
+    #expect(!store.hasSharedTabs(id: "task:one", url: "https://example.test/"), "a New Tab is nothing to show")
 }

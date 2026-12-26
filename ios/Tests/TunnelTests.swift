@@ -160,6 +160,59 @@ private func invite(token: String = "ask", ends: TimeInterval = 60) -> RemoteInv
         #expect(await tunnel.tries == 2)
     }
 
+    @Test func theDevicesListIsToldHowAMacStands() async throws {
+        let remote = Remote(), tunnel = Tunnel(failures: 1)
+        let roads = MacRoads(remote: remote, store: ReachStore(), defaults: nil)
+        remote.downs = [away, away]
+        #expect(roads.links["host"] == nil, "nothing is known before it is listened to")
+        let model = SessionsViewModel(mac: mac, remote: remote, roads: roads, tunnel: tunnel)
+        let listening = Task { await model.monitor { _ in } }
+        defer { listening.cancel() }
+        try await until { roads.links["host"] == .away("Your Mac didn’t answer.") }
+        try await until { model.retry(); return remote.feeds == 3 }
+        #expect(roads.links["host"] == .connecting)
+        remote.events.continuation.yield(RemoteChanges(full: true, road: "direct"))
+        try await until { roads.links["host"] == .connected("direct") }
+        await roads.moved()
+        #expect(roads.links["host"] == .connecting, "what worked on the last network says nothing of this one")
+        listening.cancel()
+        await roads.keep(nil, for: "host")
+        #expect(roads.links["host"] == nil)
+    }
+
+    @Test func aMacIsMetWhileItsAddressesAreStillTried() async throws {
+        let remote = Remote(), tunnel = Tunnel()
+        remote.hangs = 1
+        let model = SessionsViewModel(mac: mac, remote: remote, tunnel: tunnel, headStart: .milliseconds(20))
+        let listening = Task { await model.monitor { _ in } }
+        defer { listening.cancel() }
+        try await until { remote.feeds == 2 }
+        #expect(await tunnel.tries == 1)
+        #expect(model.error == nil, "nothing failed")
+    }
+
+    @Test func aMacThatAnswersInTimeIsNotLookedForInICloud() async throws {
+        let remote = Remote(), tunnel = Tunnel()
+        let model = SessionsViewModel(mac: mac, remote: remote, tunnel: tunnel, headStart: .milliseconds(60))
+        let listening = Task { await model.monitor { _ in } }
+        defer { listening.cancel() }
+        remote.events.continuation.yield(RemoteChanges(full: true, road: "local"))
+        try await until { model.eventsLive }
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(await tunnel.tries == 0)
+    }
+
+    @Test func aNewNetworkEndsTheTriesOfTheLast() async throws {
+        let remote = Remote()
+        remote.hangs = 1
+        let model = SessionsViewModel(mac: mac, remote: remote, tunnel: Tunnel(), headStart: .seconds(60))
+        let listening = Task { await model.monitor { _ in } }
+        defer { listening.cancel() }
+        try await until { remote.feeds == 1 }
+        model.retry()
+        try await until { remote.feeds == 2 }
+    }
+
     @Test func aNewNetworkStartsTheMeetingOver() async throws {
         let remote = Remote(), tunnel = Tunnel(hangs: true)
         remote.downs = [away, away]

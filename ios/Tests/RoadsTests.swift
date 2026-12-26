@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 import Testing
 @testable import Cascade
 
@@ -26,12 +26,28 @@ private actor News: NewsCarrying {
     func latest(at place: RemotePlace) -> RemoteNews? { kept[place] }
 }
 
+/// The app's root as it is with Settings over the tasks.
+private struct Root: View {
+    let app: AppCoordinator
+    let connections: ConnectionsViewModel
+    let container: AppContainer
+
+    var body: some View {
+        ZStack {
+            SessionsView(connections: connections, app: app, container: container)
+            if app.settings { NavigationStack { ConnectionsView(model: connections, coordinator: app) } }
+        }
+        // A window of a test has no scene of SwiftUI's to say so.
+        .environment(\.scenePhase, .active)
+    }
+}
+
 @MainActor struct RoadsTests {
     private let remote = Remote()
     private let store = Store()
     private let reach = ReachStore()
     private var container: AppContainer {
-        AppContainer(remote: remote, store: store, discovery: Discovery(), reach: reach, makeTerminal: { TerminalService() })
+        AppContainer(remote: remote, store: store, discovery: Discovery(), reach: reach)
     }
 
     @Test func aPairingLinkSaysWhoTheMacIsAndWhereItIsMet() throws {
@@ -119,6 +135,9 @@ private actor News: NewsCarrying {
         #expect(roads.current[id] == nil)
         for _ in 0..<5 { roads.lost(studio, RemoteError(message: "Can’t reach the Mac.", unreachable: true)) }
         #expect(roads.drops.map(\.times) == [5, 1])
+        roads.unmet(studio, "no direct way")
+        roads.lost(studio, RemoteError(message: "Can’t reach the Mac.", unreachable: true))
+        #expect(roads.drops.map(\.unmet) == ["no direct way", nil] && roads.drops[0].times == 6)
         for index in 0..<60 { roads.lost(studio, RemoteError(message: "\(index)")) }
         #expect(roads.drops.count == 50 && roads.drops.first?.why == "59")
         #expect(MacRoads(remote: remote, store: reach, defaults: defaults).drops == roads.drops)
@@ -262,6 +281,63 @@ private actor News: NewsCarrying {
         await store.lock(false)
         try await connections.add(studio, reach: MacReach(addresses: []))
         #expect(await store.saved.map(\.id) == [id, "host"])
+    }
+
+    @Test func everyMacIsListenedToWhileTheDevicesAreShown() async throws {
+        let other = PairedMac(id: "other", name: "Mini", address: "mini.local:1", token: "mini")
+        try await store.save([studio, other])
+        let container = container
+        let connections = container.connections()
+        await connections.load()
+        let app = AppCoordinator()
+        app.restore(connections, lastMacID: "")
+        app.settings = true
+        let directory = SessionDirectory(macs: connections.macs, app: app, container: container)
+        #expect(directory.monitored.isEmpty, "the rest of Settings needs none")
+        app.showingDevices = true
+        #expect(directory.monitored.count == 2)
+        app.settings = false
+        #expect(directory.monitored.map(\.model.mac.id) == [id], "Settings has closed")
+        app.showingDevices = false
+
+        // On screen: the tasks listen while Settings is over them.
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: Root(app: app, connections: connections, container: container))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        for _ in 0..<300 where await remote.feeds < 1 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(await remote.feeds == 1)
+        app.settings = true
+        for _ in 0..<300 where await remote.feeds < 3 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(await remote.feeds == 3 && app.showingDevices)
+        #expect(Set(connections.roads.links.keys) == [id, "other"])
+    }
+
+    @Test func aTaskUnderSettingsIsNotRead() async throws {
+        try await store.save([studio])
+        let container = container
+        let connections = container.connections()
+        await connections.load()
+        let app = AppCoordinator()
+        app.restore(connections, lastMacID: "")
+        app.wanted = .init(mac: id, task: "s")
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: Root(app: app, connections: connections, container: container))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        remote.events.continuation.yield(RemoteChanges(full: true))
+        for _ in 0..<500 where await remote.cursors.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(await remote.cursors.count >= 2)
+        app.settings = true
+        try await Task.sleep(for: .milliseconds(700))
+        let read = await remote.cursors.count
+        try await Task.sleep(for: .milliseconds(1500))
+        #expect(await remote.cursors.count == read)
+        app.settings = false
+        for _ in 0..<500 where await remote.cursors.count == read { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(await remote.cursors.count > read)
     }
 
     @Test func theMacOnScreenIsListenedToWhateverTheViewsDo() async throws {

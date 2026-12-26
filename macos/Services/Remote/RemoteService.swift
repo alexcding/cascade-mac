@@ -109,7 +109,7 @@ protocol RemoteServing: Sendable {
     func browserFrame(peer id: String, _ request: RemoteBrowserRequest) async throws -> RemoteBrowserFrame
     /// A paired Mac's session's conversation, named by the session; with `thread`, as the chat
     /// page's read-only thread (`{revision, snapshot}`).
-    func sessionTranscript(peer id: String, session: String, since: String?) async throws -> AgentTranscript
+    func sessionTranscript(peer id: String, session: String, since: String?, wait: Int?) async throws -> AgentTranscript
     func sessionTranscriptThread(peer id: String, session: String, threadID: String, since: String?) async throws -> JSONValue
     /// Asks a paired Mac to do something with a session or project there (`RemoteCommand`): done
     /// at once (a rename), or handed to its app, whose answer comes as `session-command-done`.
@@ -194,9 +194,13 @@ struct APIRemoteService: RemoteServing {
             throw BackendError.operation(String(localized: "Update Cascade on the Mac to stream a browser tab."))
         }
     }
-    func sessionTranscript(peer id: String, session: String, since: String?) async throws -> AgentTranscript {
+    func sessionTranscript(peer id: String, session: String, since: String?, wait: Int?) async throws -> AgentTranscript {
         var query = ["task": session]
-        if let since { query["since"] = since }
+        if let since {
+            query["since"] = since
+            // The other Mac answers as soon as there is something newer.
+            if let wait { query["wait"] = String(wait) }
+        }
         return try await api.get(APIClient.query(Routes.remotePeerSessionTranscript(id), query), timeout: 20)
     }
     func sessionTranscriptThread(peer id: String, session: String, threadID: String, since: String?) async throws -> JSONValue {
@@ -289,10 +293,12 @@ struct RemoteSessionStatus: Codable, Equatable, Sendable {
     var active: Double?
     /// While it works, since when without a stop. Absent from an older Mac.
     var since: Double?
+    /// Whether its panel has a tab a paired device may open (`BrowserViewport.shared`). Absent from an older Mac.
+    var hasTabs: Bool?
     var workingSince: Date? { since.map { Date(timeIntervalSince1970: $0) } }
     var lastActive: Date? { active.map { Date(timeIntervalSince1970: $0) } }
 
-    enum CodingKeys: String, CodingKey { case live, busy, needsInput, done, completionID = "completionId", completionStartedAt, asking, idle, cli, conversation, runID = "runId", agentPGID = "agentPgid", promptCheck, said, active, since }
+    enum CodingKeys: String, CodingKey { case live, busy, needsInput, done, completionID = "completionId", completionStartedAt, asking, idle, cli, conversation, runID = "runId", agentPGID = "agentPgid", promptCheck, said, active, since, hasTabs }
 }
 
 /// A paired Mac's project, as it shows one to this Mac: no path, repository or Jira.

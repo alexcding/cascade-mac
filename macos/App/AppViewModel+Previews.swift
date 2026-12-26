@@ -5,13 +5,18 @@ import AppKit
 extension AppViewModel {
     /// In a loop of its own, as Projects' lanes are, so a message does not rebuild the sidebar.
     func followSidebarPreviews() {
-        let previews = withObservationTracking { makeSidebarPreviews() } onChange: { [weak self] in
+        let (previews, tabbed) = withObservationTracking { (makeSidebarPreviews(), makeTabbedSessions()) } onChange: { [weak self] in
             Task { @MainActor [weak self] in self?.followSidebarPreviews() }
         }
         if sidebarPreviews != previews { sidebarPreviews = previews }
+        tabbedSessions = tabbed
         // A paired Mac shows what was last said too.
         reportSessionStates()
         followWorking()
+    }
+
+    private func makeTabbedSessions() -> Set<String> {
+        Set(sessions.filter { viewer.hasSharedTabs(id: "task:\($0.id)", url: $0.url) }.map(\.id))
     }
 
     private func makeSidebarPreviews() -> [String: SidebarPreview] {

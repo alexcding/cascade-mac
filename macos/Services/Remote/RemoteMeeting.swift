@@ -5,15 +5,22 @@ import Observation
 /// is on, it looks for paired devices' offers in iCloud, has the backend open a way in for each
 /// (`RemoteServing.tunnel`), and leaves the answer. The backend decides whose offers are good.
 ///
-/// A push says when an offer is left. iCloud may hold one back, so it also looks by itself, often enough
-/// that a device still waits for the answer (`TunnelService.patience`).
+/// A push says when an offer is left. It takes some seconds, and iCloud may hold one back, so this also looks
+/// by itself: every few seconds while a phone looks at this Mac or did a moment ago, which is when one changes
+/// networks or is opened again, and else often enough that a device still waits for the answer
+/// (`TunnelService.patience`).
 @MainActor @Observable final class RemoteMeeting {
     /// Why devices cannot find this Mac through iCloud now, or nil when they can.
     private(set) var problem: String?
+    /// Whether this build is signed to make invitation links (`RemoteCloud.invites`).
+    let canInvite: Bool
 
     @ObservationIgnored private let store: any RendezvousStoring
     @ObservationIgnored private let news: (any NewsCarrying)?
     @ObservationIgnored private let interval: Duration
+    @ObservationIgnored private let closely: Duration
+    /// Until when a phone is likely to ask.
+    @ObservationIgnored private var expecting = Date.distantPast
     @ObservationIgnored private var running: (host: String, task: Task<Void, Never>)?
     @ObservationIgnored private var service: (any RemoteServing)?
     @ObservationIgnored private var waiting: Task<Void, Never>?
@@ -24,10 +31,12 @@ import Observation
     /// give up before the next look. The Mac still sleeps as it would.
     @ObservationIgnored private var awake: (any NSObjectProtocol)?
 
-    init(store: any RendezvousStoring, news: (any NewsCarrying)? = nil, interval: Duration = .seconds(20)) {
+    init(store: any RendezvousStoring, news: (any NewsCarrying)? = nil, canInvite: Bool = true, interval: Duration = .seconds(10), closely: Duration = .seconds(3)) {
         self.store = store
         self.news = news
+        self.canInvite = canInvite
         self.interval = interval
+        self.closely = closely
     }
 
     /// The Mac known by `host` (its certificate's fingerprint) can be met, through `service`.
@@ -54,6 +63,12 @@ import Observation
         waiting?.cancel()
     }
 
+    /// A phone looks at this Mac, or the last one stopped.
+    func near(_ looking: Bool) {
+        expecting = looking ? .distantFuture : .now + 180
+        look()
+    }
+
     /// The paired devices or the invitations changed: a place no longer anyone's goes.
     func changed() {
         prepared = false
@@ -62,6 +77,7 @@ import Observation
 
     /// Makes a link that lets one person with another Apple Account ask to connect to this Mac.
     func invite(name: String, address: String) async throws -> (id: String, link: URL) {
+        guard canInvite else { throw RendezvousError(message: String(localized: "This version of Cascade can’t make invitation links.")) }
         guard let service, let host = running?.host else { throw RendezvousError(message: String(localized: "Turn on Connect from anywhere first.")) }
         let made = try await service.makeInvitation()
         do {
@@ -108,6 +124,8 @@ import Observation
                 guard !Task.isCancelled else { return }
                 problem = nil
                 // Apart, so one that takes its time holds up no other.
+                // One that gets no way in soon asks again.
+                if !offers.isEmpty { expecting = max(expecting, .now + 60) }
                 if let service { for offer in offers { Task { await self.answer(offer, service) } } }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -117,7 +135,7 @@ import Observation
                 RemoteBonjour.log.error("iCloud offers: \(error.localizedDescription, privacy: .public)")
             }
             if again { continue }
-            let wait = Task { [interval] in _ = try? await Task.sleep(for: interval) }
+            let wait = Task { [interval = expecting > .now ? min(closely, interval) : interval] in _ = try? await Task.sleep(for: interval) }
             waiting = wait
             await wait.value
         }

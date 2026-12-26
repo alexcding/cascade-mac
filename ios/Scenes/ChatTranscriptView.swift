@@ -17,7 +17,7 @@ enum ChatTextSize {
 }
 
 /// A read-only host for the same Synara build as the desktop transcript overlay.
-/// Only native code contacts the Mac. Messages from the page cannot send terminal input.
+/// Only native code contacts the Mac. Nothing the page asks for is sent there.
 struct ChatTranscriptView: UIViewRepresentable {
     let session: Session
     let snapshot: String
@@ -94,7 +94,7 @@ struct ChatTranscriptView: UIViewRepresentable {
         private var lastScheme: ColorScheme?
         private var lastSize: CGFloat?
         private var pinchStart = 0
-        private static let unavailable = "Open Terminal to interact with this task."
+        private static let unavailable = "Do this on your Mac."
 
         private var lastJump: Int
 

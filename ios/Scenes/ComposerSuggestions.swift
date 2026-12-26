@@ -38,7 +38,7 @@ final class ComposerSuggestions {
     }
 
     func edit(_ tool: ComposerTool, draft: String, target: InputTarget) async throws -> ComposerReply {
-        guard target.task == task, target.mode == .chat else { throw CancellationError() }
+        guard target.task == task else { throw CancellationError() }
         // Clear has no input, even when the pasted draft exceeds the sync or request limit.
         let text = tool == .clear ? "" : draft
         return try await remote.compose(on: mac, request: .init(target: target, action: .edit, text: text, tool: tool))

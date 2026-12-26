@@ -42,6 +42,8 @@ public final class AppViewModel {
     /// The sessions' agent states the sidebar last drew, and the ones last told to the backend for
     /// paired Macs (`reportSessionStates`); nil once the backend changed, so they are told again.
     @ObservationIgnored var sidebarStates: [String: RemoteSessionStatus] = [:]
+    /// The sessions with a tab to show a paired device, told with the states.
+    @ObservationIgnored var tabbedSessions: Set<String> = []
     @ObservationIgnored private(set) var sidebarLayout: [RemoteSessionReport.Group] = []
     @ObservationIgnored var reportedStates: RemoteSessionReport?
     @ObservationIgnored var reportingStates: Task<Void, Never>?
@@ -52,7 +54,7 @@ public final class AppViewModel {
     /// What lets paired devices on other networks find this Mac (`meetDevices`); nil in a build with no iCloud.
     @ObservationIgnored lazy var remoteMeeting: RemoteMeeting? = RemoteCloud.container.map {
         let cloud = CloudRendezvous(container: $0)
-        return RemoteMeeting(store: cloud, news: cloud)
+        return RemoteMeeting(store: cloud, news: cloud, canInvite: RemoteCloud.invites)
     }
     /// This Mac's listener as last read, for `meetDevices` when only the setting changed.
     @ObservationIgnored var hostStatus: RemoteStatus?

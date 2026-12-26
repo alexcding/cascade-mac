@@ -102,6 +102,7 @@ mod apple {
     }
 }
 
+#[cfg_attr(not(feature = "host"), allow(dead_code))]
 fn pack(bytes: &[u8], budget: usize) -> Option<Vec<u8>> {
     if bytes.len() < MINIMUM {
         return None;
@@ -164,6 +165,7 @@ impl Frame {
 
 /// Terminal JSON keeps its newline. A binary LZ4 frame replaces one complete
 /// line, including its newline. No timers, flush thresholds or read-ahead.
+#[cfg_attr(not(feature = "host"), allow(dead_code))]
 pub(crate) struct Records {
     pub packed: bool,
     limit: usize,
@@ -171,6 +173,7 @@ pub(crate) struct Records {
     frame: Frame,
 }
 
+#[cfg_attr(not(feature = "host"), allow(dead_code))]
 impl Records {
     pub(crate) fn new(packed: bool, limit: usize) -> Self {
         Self {
@@ -213,13 +216,14 @@ impl Decoder for Records {
     }
 }
 
+#[cfg_attr(not(feature = "host"), allow(dead_code))]
 pub(crate) fn terminal(line: &[u8]) -> Option<Vec<u8>> {
     let bytes = line.strip_suffix(b"\n")?;
     pack(bytes, bytes.len())
 }
 
 /// SSE data must be UTF-8. Include the prefix and base64 expansion in the budget.
-#[cfg_attr(target_os = "ios", allow(dead_code))]
+#[cfg_attr(not(feature = "host"), allow(dead_code))]
 pub(crate) fn event(data: &str) -> Option<String> {
     if data.len() > EVENT_LIMIT || data.len() < MINIMUM {
         return None;

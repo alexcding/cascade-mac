@@ -7,7 +7,6 @@
 //! Nothing runs on a timer: a way is looked for when a connection is wanted.
 use super::{client, identity, pool, Mac};
 use anyhow::{bail, Context, Result};
-use futures_util::{stream::FuturesUnordered, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -138,8 +137,16 @@ impl Missed {
     }
 }
 
+/// Set by hand to test the way from another network: a cable to the Mac is a local network too.
+pub(super) fn anywhere_only() -> bool {
+    std::env::var_os("CASCADE_ANYWHERE_ONLY").is_some()
+}
+
 /// The addresses to try, soonest first, each with when to start.
 fn ways(mac: &Mac, state: &State) -> Vec<(Duration, String)> {
+    if anywhere_only() {
+        return Vec::new();
+    }
     let known = state.known.get(&mac.id).cloned().unwrap_or_default();
     let mut addresses: Vec<String> = Vec::new();
     for address in std::iter::once(&mac.address).chain(&known.addresses) {
@@ -147,49 +154,15 @@ fn ways(mac: &Mac, state: &State) -> Vec<(Duration, String)> {
             addresses.push(address.clone());
         }
     }
-    let used = state.used.get(&mac.id);
-    let mut ways: Vec<_> = addresses.into_iter().map(|address| (Duration::ZERO, address)).collect();
-    let remembered = ways.iter().any(|(_, address)| Some(address) == used);
-    for (at, (delay, address)) in ways.iter_mut().enumerate() {
-        // On a local network the first answers before the next starts, so the Mac sees one.
-        *delay += Duration::from_millis(150) * at as u32;
-        if remembered {
-            *delay = if Some(&*address) == used { Duration::ZERO } else { *delay + Duration::from_secs(1) };
-        }
-    }
-    ways.sort_by_key(|(delay, _)| *delay);
-    ways
+    pool::ways(&addresses, state.used.get(&mac.id))
 }
 
-async fn attempt(id: &str, address: String) -> (String, Result<client::Dialled>) {
-    let dialled = async { client::dial(client::Route::Address(&address), identity::pinned_client_config(id)?).await }.await;
-    (address, dialled)
-}
-
-/// The first of `ways` to reach the Mac `id`. One starts early when all before it failed.
+/// The first of `ways` to reach the Mac `id` (`pool::race`).
 async fn race(id: &str, ways: Vec<(Duration, String)>) -> Result<(String, client::Dialled)> {
-    let start = Instant::now();
-    let mut waiting = std::collections::VecDeque::from(ways);
-    let mut running = FuturesUnordered::new();
-    let mut failed: Vec<(String, anyhow::Error)> = Vec::new();
-    loop {
-        if running.is_empty() {
-            let Some((_, way)) = waiting.pop_front() else { break };
-            running.push(attempt(id, way));
-        }
-        let next = waiting.front().map(|(delay, _)| start + *delay);
-        tokio::select! {
-            Some((way, dialled)) = running.next() => match dialled {
-                Ok(dialled) => return Ok((way, dialled)),
-                Err(error) => failed.push((way, error)),
-            },
-            _ = tokio::time::sleep_until(next.unwrap_or(start)), if next.is_some() => {
-                if let Some((_, way)) = waiting.pop_front() {
-                    running.push(attempt(id, way));
-                }
-            }
-        }
-    }
+    let mut failed = match pool::race(id, ways).await {
+        Ok(reached) => return Ok(reached),
+        Err(failed) => failed,
+    };
     // Every answer was another Mac's, or there was one way and it says enough by itself.
     if !failed.is_empty() && (failed.len() == 1 || failed.iter().all(|(_, error)| error.is::<client::CertificateChanged>())) {
         return Err(failed.remove(0).1);
@@ -265,7 +238,7 @@ pub(super) fn leave(id: &str) {
     if let Some(tunnel) = tunnel {
         tunnel.close(0u32.into(), b"");
     }
-    pool::clear(Some(id));
+    pool::forget(id);
 }
 
 /// A direct connection to the Mac `id` was made (`tunnel`), begun when `moves` was `network()`: every
@@ -277,6 +250,7 @@ pub(super) fn met(id: &str, tunnel: quinn::Connection, moves: u64) -> Result<()>
             tunnel.close(0u32.into(), b"");
             bail!("this device changed network");
         }
+        tokio::spawn(super::tunnel::watch(tunnel.clone()));
         state.direct.insert(id.to_owned(), tunnel)
     };
     if let Some(old) = old {

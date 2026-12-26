@@ -10,6 +10,9 @@
     <array>
         <string>$(CASCADE_ICLOUD_CONTAINER)</string>
     </array>
+    <!-- Always the released apps' iCloud, in a build from Xcode too: the Mac it meets is the installed one. -->
+    <key>com.apple.developer.icloud-container-environment</key>
+    <string>Production</string>
     <key>com.apple.developer.icloud-services</key>
     <array>
         <string>CloudKit</string>

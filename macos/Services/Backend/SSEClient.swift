@@ -69,6 +69,8 @@ public struct ServerEvent: Decodable, Sendable, Equatable {
     /// iCloud to tell it at (`RemoteMeeting.tell`).
     var asks: Bool? = nil
     var places: [String]? = nil
+    /// `remote-listening`: whether a phone looks at this Mac.
+    var listening: Bool? = nil
     /// `device` and `device-open-pane`: the working folder whose Simulator pane it is about (a
     /// session's worktree). `device` carries the pane's new `OwnerDeviceState` under `state`, read
     /// as it comes; `device-open-pane` the device an agent drove and why (`agent-install`,
