@@ -75,6 +75,7 @@ struct Harness {
     client: HelperClient,
     requests: Arc<Mutex<Vec<Request>>>,
     exits: mpsc::UnboundedReceiver<String>,
+    stream_ends: mpsc::UnboundedReceiver<String>,
     frames: broadcast::Sender<DeviceFrameRecord>,
     exit: ExitSlot,
     child_spec: Arc<Mutex<Option<SpawnSpec>>>,
@@ -125,18 +126,23 @@ fn harness_with(
     let on_exit: HelperExitListener = Arc::new(move |reason| {
         let _ = exit_sender.send(reason);
     });
+    let (end_sender, stream_ends) = mpsc::unbounded_channel();
+    let on_stream_end: HelperExitListener = Arc::new(move |reason| {
+        let _ = end_sender.send(reason);
+    });
     let client = HelperClient::new(HelperClientOptions {
         spawner: Arc::new(spawner.clone()),
         launch,
         request_timeout,
         frames: frames.clone(),
         on_exit: Some(on_exit),
+        on_stream_end: Some(on_stream_end),
     });
     let requests = Arc::new(Mutex::new(Vec::new()));
     let exit: ExitSlot = Arc::default();
     let child_spec = Arc::new(Mutex::new(None));
     let play = tokio::spawn(play(spawner, requests.clone(), exit.clone(), child_spec.clone(), Box::new(handler)));
-    Harness { client, requests, exits, frames, exit, child_spec, play }
+    Harness { client, requests, exits, stream_ends, frames, exit, child_spec, play }
 }
 
 async fn play(
@@ -388,6 +394,7 @@ async fn a_request_started_after_dispose_never_spawns_a_helper() {
         request_timeout: SHORT,
         frames,
         on_exit: None,
+        on_stream_end: None,
     });
 
     client.dispose().await;
@@ -497,6 +504,7 @@ async fn a_helper_that_cannot_be_spawned_is_a_spawn_failure() {
         request_timeout: SHORT,
         frames,
         on_exit: None,
+        on_stream_end: None,
     });
 
     let error = error_of(client.request("ping", Value::Null).await);
@@ -908,6 +916,81 @@ async fn a_desynced_frame_stream_is_dropped_and_a_bad_envelope_is_skipped() {
     tokio::time::timeout(Duration::from_secs(5), closed).await.expect("the connection is dropped").unwrap();
     assert!(frames.try_recv().is_err());
     h.client.dispose().await;
+}
+
+/// Answers as the helper does with a stream it holds open until told to end it.
+fn answering_with_stream(end: Arc<tokio::sync::Notify>) -> impl FnMut(&Request) -> Vec<Reply> + Send + 'static {
+    move |request| match request.method.as_str() {
+        methods::ATTACH => vec![ok(request, phone())],
+        methods::STREAM_START => {
+            let socket_path = request.params["socketPath"].as_str().unwrap().to_owned();
+            let end = end.clone();
+            let connection = Reply::Task(Box::pin(async move {
+                let _stream = tokio::net::UnixStream::connect(&socket_path).await.expect("the frame socket is listening");
+                end.notified().await;
+            }));
+            vec![connection, ok(request, json!({}))]
+        }
+        methods::STREAM_STOP => {
+            // The helper closes the connection before it answers; with no stream there is none to close.
+            end.notify_waiters();
+            vec![Reply::Write { delay: Duration::from_millis(50), bytes: line(json!({ "jsonrpc": "2.0", "id": request.id, "result": {} })) }]
+        }
+        _ => vec![ok(request, json!({}))],
+    }
+}
+
+#[tokio::test]
+async fn a_stream_the_helper_ends_by_itself_is_told_once_and_starts_again() {
+    let end = Arc::new(tokio::sync::Notify::new());
+    let mut h = harness(LONG, answering_with_stream(end.clone()));
+    h.client.start_stream(DEVICE).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(h.stream_ends.try_recv().is_err(), "a live stream is not reported");
+
+    end.notify_one();
+
+    tokio::time::timeout(Duration::from_secs(5), h.stream_ends.recv()).await.expect("the end is told").unwrap();
+    assert!(h.client.running());
+    h.client.start_stream(DEVICE).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(h.stream_ends.try_recv().is_err(), "told once, and the new stream lives");
+    h.client.dispose().await;
+}
+
+#[tokio::test]
+async fn a_stream_stopped_here_is_not_told_as_ended() {
+    let mut h = harness(LONG, answering_with_stream(Arc::default()));
+    h.client.start_stream(DEVICE).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    h.client.stop_stream().await;
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(h.stream_ends.try_recv().is_err());
+    assert!(!h.methods().contains(&methods::STREAM_STATS.to_owned()));
+    h.client.dispose().await;
+}
+
+#[tokio::test]
+async fn a_helper_that_dies_with_its_stream_is_told_as_an_exit_alone() {
+    let end = Arc::new(tokio::sync::Notify::new());
+    let mut answer = answering_with_stream(end.clone());
+    let mut h = harness(LONG, move |request| match request.method.as_str() {
+        methods::STREAM_STATS => vec![],
+        _ => answer(request),
+    });
+    h.client.start_stream(DEVICE).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    // The connection goes first, the process a moment later.
+    end.notify_one();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    h.exit(Some(9));
+
+    h.next_exit().await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(h.stream_ends.try_recv().is_err());
 }
 
 #[tokio::test]

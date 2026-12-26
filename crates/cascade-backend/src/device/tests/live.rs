@@ -71,6 +71,7 @@ async fn builds_the_vendored_helper_and_probes_it_under_the_sandbox() {
         request_timeout: REQUEST_TIMEOUT,
         frames: tokio::sync::broadcast::channel(4).0,
         on_exit: None,
+        on_stream_end: None,
     });
     let ping = client.request(methods::PING, serde_json::Value::Null).await.expect("ping answers");
     println!("ping: {ping}");
@@ -81,4 +82,49 @@ async fn builds_the_vendored_helper_and_probes_it_under_the_sandbox() {
     let availability = backend.availability().await;
     println!("availability: {}", serde_json::to_string(&availability).unwrap());
     backend.dispose().await;
+}
+
+/// The real helper ends its stream behind the client's back, as it does on a tap when it takes the
+/// simulator for rebooted; the client hears of it, and a new stream brings frames. Only the screen is
+/// read. `CASCADE_LIVE_SIMULATOR` names a booted simulator.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a booted simulator, named by CASCADE_LIVE_SIMULATOR"]
+async fn a_stream_the_real_helper_ends_is_told_and_streams_again() {
+    let udid = std::env::var("CASCADE_LIVE_SIMULATOR").expect("CASCADE_LIVE_SIMULATOR names a booted simulator");
+    let cache = tempfile::tempdir().unwrap();
+    let mut options = IosSimulatorOptions::production();
+    options.helper_cache_root = cache.path().to_path_buf();
+    let backend: Arc<IosSimulatorBackend> = IosSimulatorBackend::new(options);
+    let binary = backend.compile_helper_if_needed().await.expect("the helper builds");
+    let developer_dir = std::process::Command::new("xcode-select").arg("-p").output().expect("xcode-select answers");
+    let developer_dir = String::from_utf8_lossy(&developer_dir.stdout).trim().to_owned();
+    let (frames, mut received) = tokio::sync::broadcast::channel(64);
+    let (ended, mut ends) = tokio::sync::mpsc::unbounded_channel();
+    let client = HelperClient::new(HelperClientOptions {
+        spawner: Arc::new(crate::chat::CliSpawner),
+        launch: HelperLaunch {
+            command: binary.to_string_lossy().into_owned(),
+            env: vec![("DEVELOPER_DIR".to_owned(), developer_dir)],
+            ..HelperLaunch::default()
+        },
+        request_timeout: REQUEST_TIMEOUT,
+        frames,
+        on_exit: None,
+        on_stream_end: Some(Arc::new(move |reason| {
+            let _ = ended.send(reason);
+        })),
+    });
+    let wait = std::time::Duration::from_secs(5);
+
+    client.start_stream(&udid).await.expect("the stream starts");
+    tokio::time::timeout(wait, received.recv()).await.expect("a frame arrives").unwrap();
+    client.request(methods::STREAM_STOP, serde_json::Value::Null).await.expect("the helper ends its stream");
+    let reason = tokio::time::timeout(wait, ends.recv()).await.expect("the end is told").unwrap();
+    println!("told: {reason}");
+
+    while received.try_recv().is_ok() {}
+    client.start_stream(&udid).await.expect("the stream starts again");
+    let frame = tokio::time::timeout(wait, received.recv()).await.expect("a frame arrives again").unwrap();
+    println!("streaming again, from frame {}", frame.frame.sequence);
+    client.dispose().await;
 }

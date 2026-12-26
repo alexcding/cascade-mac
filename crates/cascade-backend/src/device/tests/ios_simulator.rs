@@ -1618,6 +1618,50 @@ mod helper_process {
     }
 
     #[tokio::test]
+    async fn a_stream_its_living_helper_ends_is_told_as_interrupted_and_starts_again() {
+        // The real helper does this on a tap, once CoreSimulator's `lastBootedAt` has moved with no
+        // reboot behind it: it ends its stream, attaches again, and starts no other.
+        let (rig, backend, _simulator) = rig();
+        let mut interruptions = backend.subscribe_interruptions();
+        let end = Arc::new(tokio::sync::Notify::new());
+        let ending = end.clone();
+        let starts = Arc::new(AtomicUsize::new(0));
+        let started = starts.clone();
+        rig.helper.on_request(move |method, params| {
+            match method {
+                "stream.start" => {
+                    started.fetch_add(1, Ordering::SeqCst);
+                    let path = params["socketPath"].as_str().unwrap().to_owned();
+                    let end = ending.clone();
+                    tokio::spawn(async move {
+                        let _stream = tokio::net::UnixStream::connect(path).await.unwrap();
+                        end.notified().await;
+                    });
+                }
+                "tap" => ending.notify_one(),
+                _ => {}
+            }
+            default_reply(method)
+        });
+
+        cli::scoped(runner(), async {
+            backend.attach_stream(DEVICE).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            backend.tap(DEVICE, 10.0, 10.0, None).await.unwrap();
+            let told = tokio::time::timeout(Duration::from_secs(2), interruptions.recv()).await.unwrap().unwrap();
+            assert_eq!(told.udid, DEVICE);
+            backend.request_keyframe(DEVICE).await.unwrap_err();
+
+            backend.attach_stream(DEVICE).await.unwrap();
+            backend.request_keyframe(DEVICE).await.unwrap();
+        })
+        .await;
+
+        assert_eq!(starts.load(Ordering::SeqCst), 2);
+        assert_eq!(rig.helper.helper_spawns(), 1, "the helper itself was fine");
+    }
+
+    #[tokio::test]
     async fn a_helper_goes_when_its_simulator_is_shut_down_inside_cascade_or_out() {
         let (rig, backend, _simulator) = rig();
 

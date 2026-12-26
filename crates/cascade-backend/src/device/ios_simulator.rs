@@ -1120,6 +1120,19 @@ impl IosSimulatorBackend {
         }
     }
 
+    /// A stream ended while its helper lives on: told as interrupted, so the manager brings it up
+    /// again for whoever still watches.
+    fn stream_ended(&self, udid: &str, number: u64, reason: String) {
+        let streaming = {
+            let mut state = self.state.lock().unwrap();
+            let current = state.helpers.get(udid).map(|(current, _)| *current) == Some(number);
+            !state.disposed && current && state.streaming.remove(udid)
+        };
+        if streaming {
+            let _ = self.interruptions.send(DeviceStreamInterruption { udid: udid.to_owned(), reason });
+        }
+    }
+
     /// Disposes the helpers of `udids`, devices that are down. A stream one still carried is told
     /// interrupted with `reason`, so its viewers learn it ended rather than watch a frozen frame.
     async fn retire_helpers(&self, udids: &[String], reason: Option<&str>) {
@@ -1617,6 +1630,7 @@ impl IosSimulatorBackend {
         };
         let backend = self.this.clone();
         let owner = udid.to_owned();
+        let (stream_backend, stream_owner) = (backend.clone(), owner.clone());
         let helper = HelperClient::new(HelperClientOptions {
             spawner: self.options.spawner.clone(),
             launch: HelperLaunch { command: sandbox.command, args: sandbox.args, env, profile_path: sandbox.profile_path },
@@ -1625,6 +1639,11 @@ impl IosSimulatorBackend {
             on_exit: Some(Arc::new(move |reason| {
                 if let Some(backend) = backend.upgrade() {
                     backend.helper_exited(&owner, number, reason);
+                }
+            })),
+            on_stream_end: Some(Arc::new(move |reason| {
+                if let Some(backend) = stream_backend.upgrade() {
+                    backend.stream_ended(&stream_owner, number, reason);
                 }
             })),
         });

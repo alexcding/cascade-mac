@@ -21,7 +21,10 @@
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, Weak,
+    },
     time::Duration,
 };
 
@@ -126,6 +129,9 @@ pub struct HelperClientOptions {
     pub frames: broadcast::Sender<DeviceFrameRecord>,
     /// Told once, with a reason, when the process exits by itself.
     pub on_exit: Option<HelperExitListener>,
+    /// Told, with a reason, when a stream ends by itself while the process lives on: the helper ends
+    /// it when it attaches again after what it takes for a reboot, and starts no other.
+    pub on_stream_end: Option<HelperExitListener>,
 }
 
 /// Owns one helper process: spawn, JSON-RPC over stdio, and the unix socket the helper connects
@@ -166,11 +172,14 @@ struct Process {
 struct FrameServer {
     directory: PathBuf,
     accept: JoinHandle<()>,
+    /// Set once this side ends the stream: its connection closing is then expected.
+    ending: Arc<AtomicBool>,
 }
 
 impl FrameServer {
     /// Stops accepting, ends the connection, and removes the socket's folder.
     fn close(self) {
+        self.ending.store(true, Ordering::Release);
         self.accept.abort();
         let _ = std::fs::remove_dir_all(&self.directory);
     }
@@ -458,17 +467,24 @@ impl HelperClient {
         };
         let frames = self.shared.options.frames.clone();
         let routing: Arc<str> = Arc::from(udid);
+        let ending = Arc::new(AtomicBool::new(false));
+        let shared = Arc::downgrade(&self.shared);
+        let stopped = ending.clone();
         let accept = tokio::spawn(async move {
             let mut connection: Option<AbortOnDrop> = None;
             while let Ok((stream, _)) = listener.accept().await {
+                let (routing, frames, shared, stopped) = (routing.clone(), frames.clone(), shared.clone(), stopped.clone());
                 // A new connection replaces the old one, as the helper reconnects per stream.
-                connection = Some(AbortOnDrop(tokio::spawn(read_frames(stream, routing.clone(), frames.clone()))));
+                connection = Some(AbortOnDrop(tokio::spawn(async move {
+                    read_frames(stream, routing, frames).await;
+                    report_stream_end(shared, &stopped).await;
+                })));
             }
             drop(connection);
         });
         // A stream started meanwhile (two devices attached at once) is replaced, not leaked; one
         // that would outlive a disposal is not left listening.
-        let server = FrameServer { directory, accept };
+        let server = FrameServer { directory, accept, ending };
         let replaced = {
             let mut state = self.shared.state.lock().unwrap();
             if state.disposed {
@@ -502,7 +518,15 @@ impl HelperClient {
     }
 
     pub async fn stop_stream(&self) {
-        let streaming = self.running() && self.shared.state.lock().unwrap().frame_server.is_some();
+        let running = self.running();
+        let streaming = {
+            let state = self.shared.state.lock().unwrap();
+            // Before the helper is asked: it closes the connection ahead of its answer.
+            if let Some(server) = &state.frame_server {
+                server.ending.store(true, Ordering::Release);
+            }
+            running && state.frame_server.is_some()
+        };
         if streaming {
             let _ = self.request(methods::STREAM_STOP, Value::Null).await;
         }
@@ -694,6 +718,26 @@ async fn read_frames(
                 },
             });
         }
+    }
+}
+
+/// Tells the owner a stream ended that nobody here ended. The helper is asked something first: one
+/// that is gone answers nothing, and its exit tells of the stream, so a stream is not brought up
+/// again on a process that is on its way out.
+async fn report_stream_end(shared: Weak<Shared>, ending: &AtomicBool) {
+    let Some(shared) = shared.upgrade() else { return };
+    let Some(on_stream_end) = shared.options.on_stream_end.clone() else { return };
+    if ending.load(Ordering::Acquire) {
+        return;
+    }
+    let client = HelperClient { shared };
+    let answer = client.request(methods::STREAM_STATS, Value::Null).await;
+    if !client.running() || ending.load(Ordering::Acquire) {
+        return;
+    }
+    match answer {
+        Err(error) if matches!(error.code.as_str(), "helper_exited" | "helper_unavailable" | "helper_disposed" | "helper_write_failed") => {}
+        _ => on_stream_end("its video stream ended".to_owned()),
     }
 }
 
