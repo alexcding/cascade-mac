@@ -142,6 +142,8 @@ final class MacRoads {
         await know()
     }
 
+    func symbol(_ mac: PairedMac) -> String { MacReach.symbol(reach[mac.id]?.model, name: mac.name) }
+
     func answers(_ mac: PairedMac, by road: String?) {
         if current[mac.id] != road { current[mac.id] = road }
         link(mac, .connected(road))

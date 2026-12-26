@@ -8,16 +8,41 @@ enum ChatDemo {
     static var file: String? { ProcessInfo.processInfo.environment["CASCADE_CHAT_DEMO"] }
 
     @MainActor static func container(_ file: String) -> AppContainer {
-        AppContainer(remote: Studio(file: file), store: Store(), discovery: Nobody(), reach: Reach(), defaults: UserDefaults(suiteName: "chat-demo"))
+        AppContainer(remote: Studio(file: file), store: Store(), discovery: Nobody(), reach: Reach(),
+                     makeDictation: { DictationCapture(microphone: Speaker()) }, defaults: UserDefaults(suiteName: "chat-demo"))
     }
 
+    /// Someone who says a few words, waits and goes on.
+    private final class Speaker: DictationMicrophone {
+        private var speech: Task<Void, Never>?
+        private var output: AsyncThrowingStream<Data, Error>.Continuation?
+        func permission() async -> Bool { true }
+        func start() -> AsyncThrowingStream<Data, Error> {
+            let (stream, output) = AsyncThrowingStream<Data, Error>.makeStream()
+            self.output = output
+            speech = Task {
+                var at = 0
+                while !Task.isCancelled {
+                    let samples = (at..<at + 3_200).map { n in
+                        let time = Double(n) / 16_000, words = max(0, sin(time * 1.6)) * abs(sin(time * 9))
+                        return Int16((20 + 9_000 * words) * sin(time * 1_400))
+                    }
+                    output.yield(samples.withUnsafeBytes { Data($0) })
+                    at += 3_200
+                    try? await Task.sleep(for: .milliseconds(200))
+                }
+            }
+            return stream
+        }
+        func stop() { speech?.cancel(); output?.finish(); output = nil }
+    }
     private struct Nobody: Discovering { func browse() -> AsyncStream<[NearbyMac]> { AsyncStream { $0.finish() } } }
     private actor Store: MacStoring {
         func load() -> [PairedMac] { [PairedMac(id: "demo", name: "Studio", address: "studio.local:1", token: "")] }
         func save(_ macs: [PairedMac]) {}
     }
     private actor Reach: ReachStoring {
-        func load() -> [String: MacReach] { [:] }
+        func load() -> [String: MacReach] { ["demo": MacReach(model: "Mac Studio (2025)")] }
         func save(_ reach: [String: MacReach]) {}
         func unsilenced() -> [Unsilenced] { [] }
         func save(unsilenced: [Unsilenced]) {}
@@ -26,7 +51,7 @@ enum ChatDemo {
     private actor Studio: RemoteServing {
         let file: String
         private var draft = "", heard = 0
-        private var said = [String: [String]](), began = Date.now
+        private var said = [String: [String]](), began = Date.now, stopped = Set<String>()
         private static let words = "Run the login tests again and tell me what still fails".split(separator: " ")
         init(file: String) { self.file = file }
 
@@ -44,19 +69,20 @@ enum ChatDemo {
         func moved() {}
         func notify(_ mac: PairedMac, wanted: Bool) {}
         func report(_ drops: [ConnectionDrop], to mac: PairedMac) {}
-        func input(on mac: PairedMac, request: InputRequest) -> String {
+        func input(on mac: PairedMac, request: InputRequest) async -> String {
             if request.recording != nil {
-                if !request.consume { heard = min(Self.words.count, heard + 1) }
+                if request.consume { try? await Task.sleep(for: .seconds(1.5)) } else { heard = min(Self.words.count, heard + 1) }
                 return Self.words.prefix(request.consume ? Self.words.count : heard / 2).joined(separator: " ")
             }
             if let next = request.replacement { draft = next }
             return draft
         }
+        func speech(on mac: PairedMac, _ request: CallRequest) -> String { "" }
         func dictate(on mac: PairedMac, frame: DictationFrame) { if frame.action == .startAAC { heard = 0 } }
         func sessions(on mac: PairedMac) -> SessionSnapshot {
             SessionSnapshot(projects: [.init(id: "p", name: "Cascade")],
-                            tasks: [("demo", "Fix the login test"), ("asks", "Rename the settings of the notification service"), ("idle", "Speed up the first launch"),
-                                    ("old", "Move the release notes")].map {
+                            tasks: ([("demo", "Fix the login test"), ("asks", "Rename the settings of the notification service"), ("idle", "Speed up the first launch"),
+                                     ("old", "Move the release notes")] + (1...16).map { ("more\($0)", "Follow up on pull request \(200 + $0)") }).map {
                                 Session(id: $0.0, projectId: "p", name: $0.1, title: "", branch: $0.0, worktree: "/work/\($0.0)", cli: "claude")
                             },
                             states: states)
@@ -87,23 +113,40 @@ enum ChatDemo {
                 told.onTermination = { _ in watch.cancel() }
             })
         }
-        func command(on mac: PairedMac, _ command: SessionCommand) throws -> CommandReply { throw absent }
+        func command(on mac: PairedMac, _ command: SessionCommand) async throws -> CommandReply {
+            guard command.op == .interrupt, let task = command.task else { throw absent }
+            try await Task.sleep(for: .milliseconds(500))
+            stopped.insert(task)
+            return CommandReply()
+        }
         @MainActor func line(on mac: PairedMac, task: String, show: RemoteLine.Show) throws -> RemoteLine { throw RemoteError(message: "No Mac here.") }
         func browserFrame(on mac: PairedMac, _ request: RemoteBrowserRequest) throws -> RemoteBrowserFrame { throw absent }
-        func compose(on mac: PairedMac, request: ComposerRequest) throws -> ComposerReply { throw absent }
+        func compose(on mac: PairedMac, request: ComposerRequest) throws -> ComposerReply {
+            switch request.action {
+            case .commands: return .init(items: [("clear", "Start a new conversation"), ("compact", "Summarise the conversation to make room"), ("context", "Show what the context is used for"),
+                                                 ("review", "Review the changes on this branch"), ("security-review", "Look for security problems in the changes"), ("simplify", "Tidy the code that was changed")]
+                .filter { $0.0.hasPrefix(request.text) }.map { .init(title: "/" + $0.0, detail: $0.1, insert: "/\($0.0) ", kind: .command) })
+            case .files: return .init(items: ["LoginTests.swift", "LoginView.swift"].map { .init(title: $0, detail: "Sources/Login", insert: "@Sources/Login/\($0) ", kind: .file) })
+            case .edit:
+                let draft = request.text + (request.tool == .commands ? "/" : "@")
+                return .init(draft: draft, caret: draft.count)
+            }
+        }
         func agent(on mac: PairedMac, task: String, models: Bool) -> SessionAgentReadout {
             let levels = [("low", "Low"), ("medium", "Medium"), ("high", "High")].map { AgentCatalog.Effort(id: $0.0, name: $0.1) }
             return SessionAgentReadout(status: AgentStatus(model: "opus", effort: "high", tokens: 84_000, window: 200_000, percent: 42), busy: task == "demo",
                                        limits: .init(session: .init(usedPct: 38, resetsAt: nil, label: nil), weekly: .init(usedPct: 12, resetsAt: nil, label: nil), scoped: nil),
                                        models: models ? [("opus", "Opus 5.6"), ("sonnet", "Sonnet 5.6"), ("haiku", "Haiku 5.5")].map {
-                                           .init(id: $0.0, alias: $0.0, name: $0.1, efforts: levels, defaultEffort: "medium") } : nil)
+                                           .init(id: $0.0, alias: $0.0, name: $0.1, efforts: levels, defaultEffort: "medium") } : nil, stops: true)
         }
         func chats(on mac: PairedMac) -> [ChatSummary] { [] }
         func chat(on mac: PairedMac, thread: String, since: String?) throws -> Transcript { try read("demo", since: since) }
-        func sendChat(on mac: PairedMac, target: InputTarget, text: String) async throws {
+        func sendFile(on mac: PairedMac, _ piece: FilePiece) async throws { try await Task.sleep(for: .milliseconds(150)) }
+        func sendChat(on mac: PairedMac, target: InputTarget, text: String, files: [UUID]) async throws {
             try await Task.sleep(for: .milliseconds(700))
             draft = ""
-            Task { try await Task.sleep(for: .milliseconds(600)); began = .now; said[target.task, default: []].append(text) }
+            stopped.remove(target.task)
+            Task { try await Task.sleep(for: .milliseconds(600)); began = .now; said[target.task, default: []].append((files.indices.map { "[Image #\($0 + 1)]" } + [text]).joined(separator: " ")) }
         }
         /// Held until there is something new, as a Mac holds it.
         func transcript(on mac: PairedMac, task: String, since: String?, wait: Int?) async throws -> Transcript {
@@ -121,8 +164,9 @@ enum ChatDemo {
                 if let less = ["asks": 4, "idle": 9, "old": 14][task] { messages.removeLast(min(less, messages.count - 2)) }
                 for (n, text) in said[task, default: []].enumerated() {
                     messages.append(["id": "said-\(n)", "role": "user", "text": text, "createdAt": "2030-01-01T00:00:0\(n).000Z"])
-                    thread["session"] = ["status": "running", "activeTurnId": "said"]
-                    thread["latestTurn"] = ["turnId": "said", "state": "running", "startedAt": began.ISO8601Format()]
+                    let runs = !stopped.contains(task)
+                    thread["session"] = runs ? ["status": "running", "activeTurnId": "said"] : ["status": "ready"]
+                    thread["latestTurn"] = ["turnId": "said", "state": runs ? "running" : "completed", "startedAt": began.ISO8601Format()]
                 }
                 thread["id"] = task
                 thread["messages"] = messages
@@ -130,7 +174,8 @@ enum ChatDemo {
                 raw = try JSONSerialization.data(withJSONObject: all, options: .sortedKeys)
             }
             let text = String(decoding: raw, as: UTF8.self), revision = "\(text.count)-\(text.hashValue)"
-            return Transcript(revision: revision, snapshot: revision == since ? nil : text)
+            let turn = said[task] == nil ? nil : ChatSummary.Turn(state: stopped.contains(task) ? "completed" : "running", turnId: "said")
+            return Transcript(revision: revision, snapshot: revision == since ? nil : text, latestTurn: turn)
         }
     }
 }

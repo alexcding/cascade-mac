@@ -4,6 +4,8 @@ import UIKit
 /// The conversation, drawn by the view the Mac shares, under everything else on the screen. The page's bars lie over it and
 /// it passes behind them, blurred by the system's own soft edges.
 struct ChatRowsView: UIViewControllerRepresentable {
+    let reader: ReplyReader
+    let spoken: ReplyReader.Reply?
     let thread: String
     /// Nil until it is known; the chat before stays for the moment that takes.
     let snapshot: String?
@@ -21,8 +23,10 @@ struct ChatRowsView: UIViewControllerRepresentable {
     @AppStorage("chat.fontSize") private var fontSize = 17
     @Environment(\.openURL) private var openURL
 
-    init(thread: String, snapshot: String?, revision: String, sending: [SentMessage], sends: Int, insets: EdgeInsets, renderedRevision: Binding<String?>, away: Binding<Bool>,
+    init(reader: ReplyReader, spoken: ReplyReader.Reply?, thread: String, snapshot: String?, revision: String, sending: [SentMessage], sends: Int, insets: EdgeInsets, renderedRevision: Binding<String?>, away: Binding<Bool>,
          jumps: Int, failed: @escaping () -> Void) {
+        self.reader = reader
+        self.spoken = spoken
         self.thread = thread
         self.snapshot = snapshot
         self.revision = revision
@@ -42,11 +46,13 @@ struct ChatRowsView: UIViewControllerRepresentable {
         controller.onRendered = { [thread] in if $0 == thread { renderedRevision = $1 } }
         controller.onFailed = failed
         controller.onLink = { openURL($0) }
+        controller.onSpeak = { [reader] in reader.toggle($0, markdown: $1) }
         controller.fontSize = $fontSize
         controller.textSize = CGFloat(fontSize) * scale
         controller.take(insets)
         controller.take(jumps: jumps, sends: sends, of: thread)
         controller.take(thread: thread, snapshot: snapshot, revision: revision, sending: sending)
+        controller.spoken = .some(spoken)
     }
 
     static func dismantleUIViewController(_ controller: ChatRowsController, coordinator: ()) { controller.rest() }
@@ -74,6 +80,9 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
     var onRendered: ((_ thread: String, _ revision: String) -> Void)?
     var onFailed: (() -> Void)?
     var onLink: ((URL) -> Void)?
+    var onSpeak: ((_ reply: String, _ markdown: String) -> Void)?
+    /// The reply read aloud; nil before the view, which every chat has in turn, was told.
+    var spoken: ReplyReader.Reply?? { didSet { if let spoken, spoken != oldValue { gpui.speak(spoken); wake() } } }
     var fontSize: Binding<Int>?
     var textSize: CGFloat = 17 { didSet { if textSize != oldValue { gpui.size(Float(textSize)); wake() } } }
 
@@ -323,6 +332,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
             }
         case .link(let address):
             if let url = URL(string: address), ["https", "http"].contains(url.scheme?.lowercased() ?? "") { onLink?(url) }
+        case .speak(let id, let markdown): onSpeak?(id, markdown)
         case .copied: UINotificationFeedbackGenerator().notificationOccurred(.success)
         }
     }

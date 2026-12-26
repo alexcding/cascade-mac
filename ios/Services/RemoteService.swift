@@ -45,6 +45,8 @@ protocol RemoteServing: Sendable {
     func report(_ drops: [ConnectionDrop], to mac: PairedMac) async throws
     func input(on mac: PairedMac, request: InputRequest) async throws -> String
     func dictate(on mac: PairedMac, frame: DictationFrame) async throws
+    /// A reply read aloud: the Mac's Codex answers this iPhone's own audio connection, says a piece, or ends it.
+    func speech(on mac: PairedMac, _ request: CallRequest) async throws -> String
     func sessions(on mac: PairedMac) async throws -> SessionSnapshot
     func states(on mac: PairedMac) async throws -> SessionReport
     @MainActor func changes(on mac: PairedMac) throws -> RemoteFeed<RemoteChanges>
@@ -57,7 +59,9 @@ protocol RemoteServing: Sendable {
     func agent(on mac: PairedMac, task: String, models: Bool) async throws -> SessionAgentReadout
     func chats(on mac: PairedMac) async throws -> [ChatSummary]
     func chat(on mac: PairedMac, thread: String, since: String?) async throws -> Transcript
-    func sendChat(on mac: PairedMac, target: InputTarget, text: String) async throws
+    /// `files` are those `sendFile` took to the Mac before.
+    func sendChat(on mac: PairedMac, target: InputTarget, text: String, files: [UUID]) async throws
+    func sendFile(on mac: PairedMac, _ piece: FilePiece) async throws
     func transcript(on mac: PairedMac, task: String, since: String?, wait: Int?) async throws -> Transcript
 }
 
@@ -85,6 +89,7 @@ struct RemoteService: RemoteServing {
     private struct ChatSend: Encodable, Sendable {
         let target: InputTarget
         let text: String
+        let files: [UUID]
     }
 
     private struct Request: Encodable, Sendable {
@@ -101,8 +106,10 @@ struct RemoteService: RemoteServing {
         var browser: RemoteBrowserRequest?
         var compose: ComposerRequest?
         var frame: DictationFrame?
+        var speech: CallRequest?
         var input: InputRequest?
         var chat: ChatSend?
+        var file: FilePiece?
         var reach: MacReach?
         var replaces: String?
         var macs: [String: MacReach]?
@@ -210,6 +217,12 @@ struct RemoteService: RemoteServing {
         let _: Bool = try await perform(Request(op: "check", mac: mac))
     }
 
+    func speech(on mac: PairedMac, _ request: CallRequest) async throws -> String {
+        struct Answer: Decodable { var sdp: String? }
+        let answer: Answer = try await perform(Request(op: "speech", mac: mac, speech: request))
+        return answer.sdp ?? ""
+    }
+
     func dictate(on mac: PairedMac, frame: DictationFrame) async throws {
         struct Ack: Decodable { let ok: Bool }
         let reply: Ack = try await perform(Request(op: "dictation", mac: mac, frame: frame))
@@ -264,8 +277,12 @@ struct RemoteService: RemoteServing {
         try await perform(Request(op: "agent", mac: mac, task: task, models: models))
     }
 
-    func sendChat(on mac: PairedMac, target: InputTarget, text: String) async throws {
-        let sent: Bool = try await perform(Request(op: "sendChat", mac: mac, chat: .init(target: target, text: text)))
+    func sendFile(on mac: PairedMac, _ piece: FilePiece) async throws {
+        let _: Bool = try await perform(Request(op: "sendFile", mac: mac, file: piece))
+    }
+
+    func sendChat(on mac: PairedMac, target: InputTarget, text: String, files: [UUID]) async throws {
+        let sent: Bool = try await perform(Request(op: "sendChat", mac: mac, chat: .init(target: target, text: text, files: files)))
         guard sent else { throw RemoteError(message: "The Mac didn’t confirm delivery. Check Chat before retrying.") }
     }
 

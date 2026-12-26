@@ -2102,6 +2102,10 @@ public final class AppViewModel {
             guard let task, let run = args["runId"]?.string, let model = args["model"]?.string else { break }
             try await switchRemoteAgent(task: task, run: run, to: AgentSelection(model: model, effort: args["effort"]?.string))
             return nil
+        case "interrupt":
+            guard let task, let run = args["runId"]?.string else { break }
+            try await interruptRemoteAgent(task: task, run: run)
+            return nil
         case "browser-frame":
             guard let task, let session = sessions.first(where: { $0.id == task }), let client = args["viewer"]?.string else {
                 throw BackendError.operation(String(localized: "Task unavailable."))
@@ -2360,13 +2364,18 @@ public final class AppViewModel {
             api = connectedAPI
             DictationService.shared.api = connectedAPI
             DictationService.shared.voice = voice
+            DictationCapture.starts = { TerminalChat.reader.stop() }
+            TerminalChat.reader.call = { [weak self] request in
+                guard let self else { throw PtyError.closed }
+                return try await self.voiceCall(request)
+            }
             DictationService.shared.compose = { [weak self] request in
                 guard let self else { throw PtyError.closed }
                 return try await self.remoteCompose(request)
             }
-            DictationService.shared.sendChat = { [weak self] target, text in
+            DictationService.shared.sendChat = { [weak self] target, text, files in
                 guard let self else { throw PtyError.closed }
-                try await self.sendRemoteChat(target, text: text)
+                try await self.sendRemoteChat(target, text: text, files: files)
             }
             DictationService.shared.resolve = { [weak self] target in
                 guard let terminal = self?.terminals["task:\(target.task)"], terminal.ready, terminal.termID == target.run else { return nil }

@@ -211,9 +211,12 @@ impl Channel {
         if let Some(have) = have {
             builder = builder.header(delta::HAVE, have);
         }
-        // Only finalization waits for a model turn. Audio chunks stay short.
+        // Of dictation only its end waits for a model turn. Audio chunks stay short.
         let timeout = if path == "/api/dictation" && body.is_some_and(|frame| frame["action"] == "finish") {
             Duration::from_secs(70)
+        } else if path == "/api/speech" && body.is_some_and(|speech| speech["offer"].is_string()) {
+            // Codex is started for it, and has half a minute to answer (`voice/intent.rs` `START_TIMEOUT`).
+            Duration::from_secs(40)
         } else { EXCHANGE };
         let mut body = body.map(Value::to_string).unwrap_or_default().into_bytes();
         if self.packed && token.is_some() && (compression::MINIMUM..=compression::REQUEST_LIMIT).contains(&body.len()) {

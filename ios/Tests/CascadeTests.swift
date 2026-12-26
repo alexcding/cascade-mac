@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UIKit
 @testable import Cascade
 
 private let mac = PairedMac(id: "host", name: "Studio", address: "studio.local:8010", token: "new")
@@ -83,6 +84,8 @@ actor Remote: RemoteServing {
         notes.append(wanted)
     }
     func report(_ drops: [ConnectionDrop], to mac: PairedMac) { reported += drops }
+    private(set) var spoken: [CallRequest] = []
+    func speech(on mac: PairedMac, _ request: CallRequest) async throws -> String { spoken.append(request); return "answer" }
     private(set) var dictationFrames: [DictationFrame] = []
     func dictate(on mac: PairedMac, frame: DictationFrame) async throws {
         checkedMacs.append(mac)
@@ -155,11 +158,13 @@ actor Remote: RemoteServing {
     func command(on mac: PairedMac, _ command: SessionCommand) -> CommandReply {
         commandHosts.append(mac.id)
         if command.op == .switchModel { switched.append(command.args) }
+        if command.op == .interrupt { interrupted.append("\(command.task ?? "") \(command.args.runId ?? "")") }
         return CommandReply()
     }
     /// The model the agent says it runs on, and what it was asked to switch to.
     var running = AgentStatus(model: "opus", effort: "high", tokens: 84_000, window: 200_000, percent: 42)
     var switched: [SessionCommand.Arguments] = []
+    var interrupted = [String]()
     func runs(_ status: AgentStatus) { running = status }
     func agent(on mac: PairedMac, task: String, models: Bool) -> SessionAgentReadout {
         let levels = ["medium", "high"].map { AgentCatalog.Effort(id: $0, name: $0.capitalized) }
@@ -220,7 +225,15 @@ actor Remote: RemoteServing {
 
     var messages: [String] = []
     var composerRequests = 0
-    func sendChat(on mac: PairedMac, target: InputTarget, text: String) async throws {
+    var pieces: [FilePiece] = [], sentFiles: [[UUID]] = []
+    var refusesFiles: RemoteError?
+    func refuseFiles(_ error: RemoteError?) { refusesFiles = error }
+    func sendFile(on mac: PairedMac, _ piece: FilePiece) throws {
+        if let refusesFiles { throw refusesFiles }
+        pieces.append(piece)
+    }
+    func sendChat(on mac: PairedMac, target: InputTarget, text: String, files: [UUID]) async throws {
+        sentFiles.append(files)
         composerRequests += 1
         guard target.mode == .chat, target.task == session.id, target.run == "live", sharedDraft == text else {
             throw RemoteError(message: "Session or draft changed")
@@ -262,6 +275,16 @@ actor Remote: RemoteServing {
         #expect(workspace.composer == nil, "a shell has no agent to write to")
         workspace.select(nil, run: nil)
         #expect(workspace.composer == nil)
+    }
+
+    @Test func stopAsksTheMacOnceToEndThisRunsTurn() async throws {
+        let composer = container.composer(container.conversation(mac, session: session), run: "live")
+        composer.stop()
+        composer.stop()
+        #expect(composer.stopping)
+        for _ in 0..<200 where composer.stopping { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(!composer.stopping && composer.voice.failure == nil)
+        #expect(await remote.interrupted == ["s live"])
     }
 
     @Test func dictationUsesTheSelectedMacWithoutWritingToTheSession() async throws {
@@ -889,6 +912,7 @@ actor Remote: RemoteServing {
         await second.model.refresh()
         #expect(first.model.error != nil)
         #expect(second.model.snapshot?.tasks == [session])
+        #expect(list.connected.map { $0.model.mac } == [other], "the sidebar lists the connected ones alone")
         list.form = .init(host: second, action: .start(session))
         let form = try #require(list.form)
         _ = try await form.host.model.perform(.init(op: .start, task: session.id))
@@ -956,8 +980,8 @@ actor Remote: RemoteServing {
     }
 
     @Test func dialogOffersToolsForTheCurrentDraft() {
-        #expect(ComposerTool.available(draft: "") == [.commands, .mention, .code])
-        #expect(ComposerTool.available(draft: "review") == [.mention, .code, .clear])
+        #expect(ComposerTool.available(draft: "") == [.commands, .mention])
+        #expect(ComposerTool.available(draft: "review") == [.mention, .clear])
     }
 
     @Test func dismissingActionsOnlyTargetsTheOriginalComposer() async {
@@ -1270,6 +1294,61 @@ actor Remote: RemoteServing {
         #expect(model.sendError == nil)
         #expect(model.draft.isEmpty)
         #expect(await remote.messages == ["one\ntwo"])
+    }
+
+    @Test func aFileGoesInPiecesAndIsNamedByTheMessage() async throws {
+        let model = container.conversation(mac, session: session)
+        let bytes = Data((0..<(DraftFile.piece * 2 + 5)).map { UInt8(truncatingIfNeeded: $0) })
+        let file = DraftFile(name: "Report.pdf") { bytes }
+        model.attach([file])
+        // No words are needed with it, and Send waits for it.
+        await model.send(run: "live")
+        #expect(model.sendError == nil && model.files.isEmpty && file.state == .there)
+        #expect(await remote.sentFiles == [[file.id]])
+        let pieces = await remote.pieces
+        #expect(pieces.map(\.offset) == [0, DraftFile.piece, DraftFile.piece * 2])
+        #expect(pieces.allSatisfy { $0.id == file.id && $0.name == "Report.pdf" && $0.size == bytes.count })
+        #expect(pieces.reduce(Data()) { $0 + $1.data } == bytes)
+    }
+
+    @Test func aFileTheMacRefusesStaysWithTheMessage() async throws {
+        await remote.refuseFiles(RemoteError(message: "Update Cascade on your Mac to send files."))
+        let model = container.conversation(mac, session: session)
+        let file = DraftFile(name: "a.txt") { Data("a".utf8) }
+        model.draft = "look"
+        model.attach([file])
+        await model.send(run: "live")
+        #expect(model.sendError == "Update Cascade on your Mac to send files.")
+        #expect(model.draft == "look" && model.files.map(\.id) == [file.id])
+        #expect(await remote.messages.isEmpty)
+        await remote.refuseFiles(nil)
+        model.retry(file)
+        await model.send(run: "live")
+        #expect(await remote.messages == ["look"] && model.files.isEmpty)
+        // More than a message takes are left out, and one taken out is not sent.
+        model.attach((0..<12).map { n in DraftFile(name: "\(n)") { Data() } })
+        #expect(model.files.count == 10)
+        model.remove(model.files[0])
+        #expect(model.files.first?.name == "1")
+    }
+
+    @Test func aPhotoIsMadeSmallAndUpright() throws {
+        let big = UIGraphicsImageRenderer(size: CGSize(width: 1600, height: 1200)).image { context in
+            for n in 0..<4000 { UIColor(hue: Double(n % 97) / 97, saturation: 1, brightness: 1, alpha: 1).setFill(); context.fill(CGRect(x: n % 80 * 20, y: n / 80 * 24, width: 20, height: 24)) }
+        }
+        let turned = UIImage(cgImage: try #require(big.cgImage), scale: 1, orientation: .right)
+        let data = try #require(turned.jpegData(compressionQuality: 1))
+        let small = try #require(UIImage(data: try DraftFile.photo(data + Data(count: 1_500_000))))
+        #expect(small.imageOrientation == .up && small.size.height == 2048 && small.size.width < small.size.height)
+        #expect(throws: RemoteError.self) { try DraftFile.photo(Data("no".utf8)) }
+    }
+
+    @Test func aScreenshotIsNamedAsThePNGItStays() async throws {
+        let shot = try #require(UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).image { $0.fill(CGRect(x: 0, y: 0, width: 20, height: 20)) }.pngData())
+        let file = DraftFile(name: "Photo.jpg") { try DraftFile.photo(shot) }
+        file.send(to: PairedMac(id: "host", name: "Studio", address: "studio.local:8010", token: "token"), through: Remote())
+        try await file.arrives()
+        #expect(file.name == "Photo.png")
     }
 }
 

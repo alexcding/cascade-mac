@@ -3,6 +3,14 @@ import Foundation
 /// How a Mac may be reached besides the address it was paired at, as it says itself.
 struct MacReach: Codable, Hashable, Sendable {
     var addresses: [String] = []
+    /// What the Mac is, as macOS names it: "Mac Studio (2025)". Nil from one that does not say.
+    var model: String?
+
+    /// Its own SF Symbol. One that does not say what it is goes by its name, which macOS makes of it: "Chen's Mac Studio".
+    static func symbol(_ model: String?, name: String = "") -> String {
+        let symbols = [("MacBook", "macbook"), ("Mac Studio", "macstudio"), ("Mac mini", "macmini"), ("Mac Pro", "macpro.gen3")]
+        return symbols.first { (model ?? name).localizedCaseInsensitiveContains($0.0) }?.1 ?? "desktopcomputer"
+    }
 }
 
 /// What a Mac's QR code says (the backend's `invitations::link`): who the Mac is, by its

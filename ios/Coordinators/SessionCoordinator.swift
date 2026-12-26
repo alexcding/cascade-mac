@@ -86,9 +86,10 @@ final class SessionCoordinator {
         // Tabs are the task's, not the run's: they stay over a restart.
         if !sameTask { browser = nil }
         if let old = conversation {
-            drafts[old.session.id] = old.draft.isEmpty && !old.sending ? nil : old.delivery
+            drafts[old.session.id] = old.draft.isEmpty && old.files.isEmpty && !old.sending ? nil : old.delivery
         }
         if changed {
+            conversation?.reader.stop()
             conversation = session.map(conversation(of:))
             if let session, let saved = drafts[session.id] { conversation?.delivery = saved }
         } else if let session {

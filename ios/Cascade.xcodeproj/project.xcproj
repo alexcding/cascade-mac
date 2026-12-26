@@ -10,12 +10,23 @@
       "Base",
     ],
   },
+  "packages": [
+    {
+      "kind": "remote",
+      "repository": "https://github.com/stasel/WebRTC.git",
+      "version": {
+        "version": "159.0.0",
+      },
+    },
+  ],
   "files": [
     { "path": "../macos/Services/Remote/ComposerRequest.swift", "target-membership": [ "Cascade/compile-sources" ] },
     { "path": "../macos/Services/Agents/AgentCatalog.swift", "target-membership": [ "Cascade/compile-sources" ] },
     { "path": "../macos/Services/Chat/ChatRows.swift", "target-membership": [ "Cascade/compile-sources" ] },
     { "path": "../macos/Services/Voice/DictationCapture.swift", "target-membership": [ "Cascade/compile-sources" ] },
     { "path": "../macos/Services/Voice/DictationAAC.swift", "target-membership": [ "Cascade/compile-sources" ] },
+    { "path": "../macos/Services/Voice/VoicePeer.swift", "target-membership": [ "Cascade/compile-sources" ] },
+    { "path": "../macos/Services/Voice/ReplyReader.swift", "target-membership": [ "Cascade/compile-sources" ] },
     { "kind": "folder", "path": "App", "target-membership": [ "Cascade" ] },
     { "kind": "folder", "path": "Container", "target-membership": [ "Cascade" ] },
     { "kind": "folder", "path": "Coordinators", "target-membership": [ "Cascade" ] },
@@ -58,6 +69,7 @@
           "script": "bash \"$SRCROOT/scripts/build-mobile.sh\"",
         },
         "compile-sources",
+        "frameworks",
         "resources",
         {
           "kind": "script",
@@ -65,6 +77,13 @@
           "run-on-every-build": true,
           "shell": "/bin/sh",
           "script": "bash \"$SRCROOT/scripts/build-chat-view.sh\"",
+        },
+      ],
+      "package-product-members": [
+        {
+          "package": "WebRTC",
+          "product-name": "WebRTC",
+          "build-phase": { "build-phase": "frameworks" },
         },
       ],
       "build-settings": {
@@ -114,7 +133,15 @@
       ],
       "build-phases": [
         "compile-sources",
+        "frameworks",
         "resources",
+      ],
+      "package-product-members": [
+        {
+          "package": "WebRTC",
+          "product-name": "WebRTC",
+          "build-phase": { "build-phase": "frameworks" },
+        },
       ],
       "build-settings": {
         "BUNDLE_LOADER": "$(TEST_HOST)",

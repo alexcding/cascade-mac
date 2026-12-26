@@ -113,6 +113,10 @@ private final class EventLog: @unchecked Sendable {
     // takes the Enter behind it as a line break and the message is never sent.
     try await TranscriptChatModel.typing(into: { session })("one line", [], "\r", {})
     #expect(try await log.receives("\u{1b}[200~one line\u{1b}[201~\r"))
+    // A paired phone's message, held for its agent: each file in a paste of its own, then the words, then one Return.
+    let files = ["/tmp/a.jpg", "/tmp/b.pdf"].map { ChatAttachment(path: $0, name: $0) }
+    try await TranscriptChatModel.typing(into: { session }, agentPgid: try #require(foreground.pgid))("with files", files, "\r", {})
+    #expect(try await log.receives("\u{1b}[200~/tmp/a.jpg \u{1b}[201~\u{1b}[200~/tmp/b.pdf \u{1b}[201~\u{1b}[200~with files\u{1b}[201~\r"))
     try await session.submitToAgent([.line("/model"), .key("2")])
     #expect(try await log.receives("\u{1b}[200~/model\u{1b}[201~\r2"))
     for type in ["agent-turn-start", "agent-turn-done"] {

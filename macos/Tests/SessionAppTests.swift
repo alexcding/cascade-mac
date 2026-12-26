@@ -313,6 +313,44 @@ private actor SessionBackend: BackendTransport {
     try await app.finish()
 }
 
+/// Stop on a phone presses the key that stops a turn, in a turn alone: at its prompt, or over a question, it would do something else.
+@MainActor @Test(.timeLimit(.minutes(1))) func aPhoneStopsTheTurnOfAnAgentAtWorkAlone() async throws {
+    let app = try SessionHarness(sessions: ["a"])
+    defer { app.tearDown() }
+    let received = app.fixture.directory.appendingPathComponent("received")
+    try """
+        #!/bin/bash
+        stty -echo -icanon -icrnl min 1 time 0
+        printf '────────────\\n❯ \\n────────────\\n'
+        exec cat > '\(received.path)'
+        """.write(to: app.fixture.directory.appendingPathComponent("bin/claude"), atomically: false, encoding: .utf8)
+    try await app.start()
+    try await app.open("a")
+    let terminal = try #require(app.terminal("a"))
+    try await sessionEventually { terminal.launchedAgentForeground != nil }
+    terminal.agentTurns.setStreamAvailable(true)
+    let run = try #require(terminal.termID)
+    try await sessionEventually { try await app.model.remoteAgentPrompt(task: "a", run: run, pasted: nil).ready }
+    func typed() -> Data { (try? Data(contentsOf: received)) ?? Data() }
+    func hook(_ type: String) -> ServerEvent {
+        ServerEvent(type: type, projectId: nil, id: nil, runId: run, cli: "claude", sessionId: "conversation-a")
+    }
+    try await app.model.interruptRemoteAgent(task: "a", run: run)
+    #expect(terminal.agentTurns.receive(hook("agent-turn-start")))
+    await #expect(throws: (any Error).self) { try await app.model.interruptRemoteAgent(task: "a", run: "another") }
+    #expect(terminal.agentTurns.receivePermission(ServerEvent(type: "agent-permission", projectId: nil, id: "asks", runId: run, cli: "claude", sessionId: "conversation-a")))
+    await #expect(throws: (any Error).self) { try await app.model.interruptRemoteAgent(task: "a", run: run) }
+    #expect(terminal.agentTurns.receivePermission(ServerEvent(type: "agent-permission-done", projectId: nil, id: "asks", runId: run, cli: "claude", sessionId: "conversation-a")))
+    #expect(typed().isEmpty, "nothing was typed so far")
+    try await app.model.interruptRemoteAgent(task: "a", run: run)
+    try await sessionEventually { !typed().isEmpty }
+    #expect(terminal.agentTurns.receive(hook("agent-turn-done")))
+    try await app.model.interruptRemoteAgent(task: "a", run: run)
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(Array(typed()) == [0x1b])
+    try await app.finish()
+}
+
 /// The shell starts the agent itself once its startup files have run, so it is never typed ahead of
 /// the prompt, where it would echo twice, and it starts once.
 @MainActor @Test(.timeLimit(.minutes(1))) func theShellStartsTheAgentItselfOnce() async throws {

@@ -14,9 +14,9 @@ import Observation
 
     /// Only an explicit Send can consume the shared draft. A second device cannot send
     /// it again while the first is waiting for the agent, or clear a newer edit.
-    func sendChat(_ expected: String, submit: (UUID) async throws -> Void) async throws {
+    func sendChat(_ expected: String, withFiles: Bool = false, submit: (UUID) async throws -> Void) async throws {
         guard !sendingChat, recording == nil, text == expected,
-              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+              withFiles || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw DictationFailure("The Mac draft changed or is in use. Review Chat before sending.")
         }
         let submitted = version
