@@ -14,6 +14,8 @@ struct RemoteClient: Decodable, Equatable, Identifiable, Sendable {
     var label: String
     var createdAt: String
     var lastSeenAt: String?
+    /// What its place in iCloud is named for: the invitation it was let in by, else its own id.
+    var place: String?
 }
 
 /// A Mac this one paired with, whose sessions it shows (client side).
@@ -43,6 +45,22 @@ struct RemotePeer: Decodable, Equatable, Identifiable, Sendable {
     }
 }
 
+/// An invitation not used yet, and the name of the device asking to be let in with it, if one is.
+struct RemoteInvitationState: Decodable, Equatable, Identifiable, Sendable {
+    let id: String
+    let expires: Int
+    var asking: String?
+    /// Which device that is, sent back with the answer: another may have taken its place meanwhile.
+    var asker: String?
+}
+
+/// An invitation just made, for the app to share.
+struct RemoteInvitationMade: Decodable, Equatable, Sendable {
+    let id: String
+    let token: String
+    let expires: Int
+}
+
 /// The pairing window this Mac has open for another to pair in.
 struct RemotePairingWindow: Decodable, Equatable, Sendable {
     var open: Bool
@@ -53,12 +71,24 @@ struct RemotePairingWindow: Decodable, Equatable, Sendable {
 struct RemotePairingCode: Decodable, Equatable, Sendable {
     let code: String
     let seconds: Int
+    /// What the QR code beside it says.
+    var link: String?
 }
 
 /// The remote routes of this Mac's own backend. A fake implements it in tests.
 protocol RemoteServing: Sendable {
     func status() async throws -> RemoteStatus
     func setEnabled(_ enabled: Bool) async throws -> RemoteStatus
+    /// Opens a way in for the paired device that made `offer`, and answers where.
+    func tunnel(_ offer: RemoteOffer) async throws -> RemoteAnswer
+    /// Connect from anywhere: off, every device connected from another network is let go.
+    func allowTunnels(_ allowed: Bool) async throws
+    /// Invitations for people with another Apple Account (`RemoteMeeting.invite`), whose device this Mac asks
+    /// about before letting it in.
+    func invitations() async throws -> [RemoteInvitationState]
+    func makeInvitation() async throws -> RemoteInvitationMade
+    func answer(invitation id: String, asker: String, allow: Bool) async throws
+    func cancel(invitation id: String) async throws
     func clients() async throws -> [RemoteClient]
     func revoke(client id: String) async throws
     func openPairing(name: String?) async throws -> RemotePairingCode
@@ -106,6 +136,23 @@ struct APIRemoteService: RemoteServing {
     func status() async throws -> RemoteStatus { try await api.get(Routes.REMOTE) }
     func setEnabled(_ enabled: Bool) async throws -> RemoteStatus {
         try await api.request(enabled ? Routes.REMOTE_ENABLE : Routes.REMOTE_DISABLE, method: "POST", body: Empty())
+    }
+    func allowTunnels(_ allowed: Bool) async throws {
+        let _: OK = try await api.request(Routes.REMOTE_TUNNELS, method: "POST", body: ["allowed": allowed])
+    }
+    func tunnel(_ offer: RemoteOffer) async throws -> RemoteAnswer {
+        try await api.request(Routes.REMOTE_TUNNEL, method: "POST", body: offer, timeout: 20)
+    }
+    func invitations() async throws -> [RemoteInvitationState] { try await api.get(Routes.REMOTE_INVITATIONS) }
+    func makeInvitation() async throws -> RemoteInvitationMade {
+        try await api.request(Routes.REMOTE_INVITATIONS, method: "POST", body: Empty())
+    }
+    func answer(invitation id: String, asker: String, allow: Bool) async throws {
+        struct Body: Encodable { let allow: Bool, asker: String }
+        let _: OK = try await api.request(Routes.remoteInvitation(id), method: "POST", body: Body(allow: allow, asker: asker))
+    }
+    func cancel(invitation id: String) async throws {
+        let _: OK = try await api.request(Routes.remoteInvitation(id), method: "DELETE", body: Empty())
     }
     func clients() async throws -> [RemoteClient] { try await api.get(Routes.REMOTE_CLIENTS) }
     func revoke(client id: String) async throws {

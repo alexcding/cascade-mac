@@ -9,14 +9,19 @@ mod compression;
 mod dictation;
 mod handshake;
 mod identity;
+mod invitations;
 mod links;
 mod listener;
+mod mapping;
 mod pairing;
+mod news;
 pub(crate) mod routes;
 mod browser;
 mod store;
 pub(crate) mod commands;
 pub(crate) mod terminal;
+mod punch;
+mod tunnels;
 #[cfg(test)]
 mod tests;
 
@@ -37,6 +42,13 @@ const EVERYWHERE: IpAddr = IpAddr::V6(Ipv6Addr::UNSPECIFIED);
 
 pub struct Remote {
     browser: browser::Pending,
+    /// Direct connections from paired devices on other networks (`tunnels`).
+    tunnels: tunnels::Tunnels,
+    /// How many event streams each paired device holds open: one that does is looking, and is sent no
+    /// notification (`news`). Short lock.
+    streams: std::sync::Mutex<std::collections::HashMap<String, usize>>,
+    /// Devices asking to be let in with an invitation (`invitations`).
+    invitations: invitations::Invitations,
     pub(crate) dictation: dictation::Service,
     /// The server while it runs. An async lock: turning it on binds and stores the port under it,
     /// so an enable and a disable never interleave.
@@ -68,6 +80,8 @@ pub struct Remote {
     /// Each session's agent state as the app draws it (live, working, waiting for you), for paired
     /// Macs' sidebars: the backend does not know it, the app tells it (`routes::set_session_status`).
     pub(crate) statuses: std::sync::Mutex<routes::StatusBody>,
+    /// The sessions whose news waits to be told, each by when it last changed (`news`). Short lock.
+    settling: std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
     /// Commands handed to the app (`commands`), by key: the paired Mac that asked, which alone
     /// hears the answer.
     pub(crate) commands: std::sync::Mutex<std::collections::HashMap<String, (String, std::time::Instant)>>,
@@ -86,7 +100,7 @@ impl Drop for Running {
 
 impl Default for Remote {
     fn default() -> Self {
-        Self { dictation: Default::default(), browser: Default::default(), running: Mutex::new(None), revoked: broadcast::channel(16).0, pairing: std::sync::Mutex::new(None), links: links::Links::default(), replacing: Default::default(), log: Default::default(), seldom: Default::default(), terminals: std::sync::Arc::new(tokio::sync::Semaphore::new(terminal::TERMINALS)), stopped: tokio::sync::watch::channel(0).0, daemon: Default::default(), statuses: Default::default(), commands: Default::default() }
+        Self { tunnels: Default::default(), streams: Default::default(), invitations: Default::default(), dictation: Default::default(), browser: Default::default(), running: Mutex::new(None), revoked: broadcast::channel(16).0, pairing: std::sync::Mutex::new(None), links: links::Links::default(), replacing: Default::default(), log: Default::default(), seldom: Default::default(), terminals: std::sync::Arc::new(tokio::sync::Semaphore::new(terminal::TERMINALS)), stopped: tokio::sync::watch::channel(0).0, daemon: Default::default(), statuses: Default::default(), settling: Default::default(), commands: Default::default() }
     }
 }
 
@@ -99,6 +113,28 @@ pub struct Status {
     pub fingerprint: Option<String>,
 }
 
+/// Counts one open event stream of a device's, until dropped.
+pub(crate) struct Listening(AppState, String);
+
+impl Listening {
+    pub(crate) fn new(state: &AppState, client: &str) -> Self {
+        *state.remote.streams.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).entry(client.to_owned()).or_default() += 1;
+        Self(state.clone(), client.to_owned())
+    }
+}
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        let mut streams = self.0.remote.streams.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(count) = streams.get_mut(&self.1) {
+            *count -= 1;
+            if *count == 0 {
+                streams.remove(&self.1);
+            }
+        }
+    }
+}
+
 impl Remote {
     /// Resolves once the listener is next turned off.
     pub(crate) fn turned_off(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
@@ -106,6 +142,10 @@ impl Remote {
         async move {
             let _ = stopped.changed().await;
         }
+    }
+
+    pub(crate) fn listening(&self, client: &str) -> bool {
+        self.streams.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains_key(client)
     }
 
     pub(crate) fn revocations(&self) -> broadcast::Receiver<String> {
@@ -199,6 +239,41 @@ pub async fn status(state: &AppState) -> Result<Status> {
     Ok(Status { enabled: port.is_some(), port, fingerprint: host.map(|host| host.identity.fingerprint()) })
 }
 
+/// Where a device that was given `port` may reach this Mac by itself, at an address
+/// of its own. From anywhere else iCloud introduces the two (`tunnels`).
+fn addresses(port: u16) -> Vec<String> {
+    let interfaces = if_addrs::get_if_addrs().unwrap_or_default().into_iter();
+    let found = interfaces.filter(|interface| !interface.is_loopback() || cfg!(test)).map(|interface| (interface.ip(), interface.name)).collect();
+    let mut found: Vec<String> = offered(found).into_iter().map(|address| SocketAddr::new(address, port).to_string()).collect();
+    // Its name goes on working when the router gives it another address.
+    if let Some(name) = host_name().filter(|name| name.ends_with(".local")) {
+        found.push(format!("{name}:{port}"));
+    }
+    found
+}
+
+/// The five of this Mac's addresses to give a device, its network cards' first. IPv6 is left to the name.
+fn offered(mut found: Vec<(IpAddr, String)>) -> Vec<IpAddr> {
+    found.retain(|(address, _)| matches!(address, IpAddr::V4(ip) if !ip.is_link_local()));
+    found.sort_by_key(|(_, name)| !name.starts_with("en"));
+    found.into_iter().map(|(address, _)| address).take(5).collect()
+}
+
+/// This Mac's name on the network (`Studio.local`).
+fn host_name() -> Option<String> {
+    let mut buffer = [0u8; 256];
+    let named = unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len()) } == 0;
+    let end = buffer.iter().position(|byte| *byte == 0).unwrap_or(buffer.len());
+    let name = String::from_utf8_lossy(&buffer[..end]).into_owned();
+    (named && !name.is_empty()).then_some(name)
+}
+
+/// Every way to this Mac a paired device may keep.
+pub(crate) async fn reach(state: &AppState) -> Result<Value> {
+    let port = state.remote.running.lock().await.as_ref().map(|running| running.port);
+    Ok(json!({ "addresses": port.map(addresses).unwrap_or_default() }))
+}
+
 pub async fn enable(state: &AppState) -> Result<Status> {
     start(state, EVERYWHERE).await
 }
@@ -223,7 +298,7 @@ async fn start(state: &AppState, address: IpAddr) -> Result<Status> {
         let tls = host.identity.server_config()?;
         // Stored before it serves, so a listener never runs that the next start would not resume.
         store::set_enabled(&state.db, true, Some(port)).await?;
-        let task = tokio::spawn(listener::serve(state.clone(), listener, tls, listener::router(state.clone())));
+        let task = tokio::spawn(listener::serve(state.clone(), listener, tls, listener::router(state.clone(), listener::Pairing::Offered)));
         *running = Some(Running { port, task });
         log(state, "info", "listener_on", json!({ "port": port }));
         state.publish(Event::RemoteHost);
@@ -274,6 +349,8 @@ pub(crate) async fn used(state: &AppState, id: &str) {
     let old = state.remote.replacing.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(id);
     if let Some(old) = old {
         log(state, "info", "client_replaced", json!({ "old": old, "new": id }));
+        // Before the old one goes: its place in iCloud is never without a client.
+        let _ = store::inherit(&state.db, id, &old).await;
         let _ = revoke(state, &old).await;
     }
 }

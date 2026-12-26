@@ -13,7 +13,7 @@ use serde_json::Value;
 use tokio::{net::TcpStream, task::JoinHandle};
 use tokio_rustls::TlsConnector;
 
-use super::{compression, identity};
+use super::{compression, identity, punch};
 
 /// Connecting and the TLS handshake; then the answer's headers, and each piece of its body after
 /// them. A large answer that keeps coming is not cut off; pairing bounds its whole exchange itself.
@@ -73,18 +73,77 @@ impl Drop for Connection {
     }
 }
 
+/// A connection's bytes, whichever way it was made.
+pub(crate) trait Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin> Io for T {}
+
+/// How the other Mac is reached: TLS to an address (`host:port`), or a stream of a tunnel already open to it (`punch`), which pinned its certificate when it was made.
+/// A Mac knows another by address alone; the phone takes any (`ios/Transport`, `roads`).
+#[derive(Clone)]
+pub(crate) enum Route<'a> {
+    Address(&'a str),
+    #[cfg_attr(feature = "host", allow(dead_code))]
+    Tunnel(quinn::Connection),
+}
+
+impl<'a> From<&'a str> for Route<'a> {
+    fn from(address: &'a str) -> Self {
+        Route::Address(address)
+    }
+}
+
+impl<'a> From<&'a String> for Route<'a> {
+    fn from(address: &'a String) -> Self {
+        Route::Address(address)
+    }
+}
+
+/// A connection just made: its bytes, and whether both ends know the compressed records.
+pub(crate) struct Dialled {
+    pub io: Box<dyn Io>,
+    pub packed: bool,
+}
+
+pub(crate) async fn dial(route: Route<'_>, tls: rustls::ClientConfig) -> Result<Dialled> {
+    tokio::time::timeout(CONNECT, async {
+        let stream: Box<dyn Io> = match route {
+            Route::Address(address) => {
+                let tcp = TcpStream::connect(address).await.with_context(|| format!("connect to {address}"))?;
+                // A stream or terminal stays open for as long as it is looked at: a Mac gone
+                // without a word is found.
+                keep_alive(&tcp);
+                Box::new(tcp)
+            }
+            Route::Tunnel(tunnel) => {
+                let (send, receive) = tunnel.open_bi().await.context("the direct connection ended")?;
+                return Ok(Dialled { io: Box::new(tokio::io::join(receive, send)), packed: punch::packed(&tunnel) });
+            }
+        };
+        // The name is never checked: the certificate is taken or pinned by fingerprint.
+        let name = ServerName::try_from("cascade")?;
+        match TlsConnector::from(Arc::new(tls)).connect(name, stream).await {
+            Ok(stream) => {
+                let packed = stream.get_ref().1.alpn_protocol() == Some(compression::PROTOCOL);
+                Ok(Dialled { io: Box::new(stream), packed })
+            }
+            Err(error) if not_pinned(&error) => Err(anyhow::Error::new(CertificateChanged)),
+            Err(error) => Err(anyhow::Error::new(error).context("TLS with the other Mac")),
+        }
+    })
+    .await
+    .context("the other Mac did not answer")?
+}
+
 /// Sends one request and answers as soon as the headers come; the body is the caller's to read.
 pub(crate) async fn open(
-    address: &str,
+    route: impl Into<Route<'_>>,
     tls: rustls::ClientConfig,
     method: Method,
     path: &str,
     token: Option<&str>,
     body: Option<&Value>,
 ) -> Result<Open> {
-    let mut channel = connect(address, tls).await?;
-    let response = channel.send(method, path, token, body).await?;
-    Ok(Open { response, connection: channel.connection, packed: channel.packed })
+    connect(route, tls).await?.open(method, path, token, body).await
 }
 
 /// One HTTP/1 connection. Reuse only after consuming the whole response body.
@@ -94,22 +153,14 @@ pub(crate) struct Channel {
     packed: bool,
 }
 
-pub(crate) async fn connect(address: &str, tls: rustls::ClientConfig) -> Result<Channel> {
-    let stream = tokio::time::timeout(CONNECT, async {
-        let tcp = TcpStream::connect(address).await.with_context(|| format!("connect to {address}"))?;
-        // The name is never checked: the certificate is taken or pinned by fingerprint.
-        let name = ServerName::try_from("cascade")?;
-        match TlsConnector::from(Arc::new(tls)).connect(name, tcp).await {
-            Ok(stream) => Ok(stream),
-            Err(error) if not_pinned(&error) => Err(anyhow::Error::new(CertificateChanged)),
-            Err(error) => Err(anyhow::Error::new(error).context("TLS with the other Mac")),
-        }
-    })
-    .await
-    .context("the other Mac did not answer")??;
-    let packed = stream.get_ref().1.alpn_protocol() == Some(compression::PROTOCOL);
+pub(crate) async fn connect(route: impl Into<Route<'_>>, tls: rustls::ClientConfig) -> Result<Channel> {
+    converse(dial(route.into(), tls).await?).await
+}
+
+/// HTTP on a connection just made.
+pub(crate) async fn converse(Dialled { io, packed }: Dialled) -> Result<Channel> {
     tokio::time::timeout(EXCHANGE, async {
-        let (sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
+        let (sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(io)).await?;
         let connection = tokio::spawn(async move {
             let _ = connection.await;
         });
@@ -122,6 +173,12 @@ pub(crate) async fn connect(address: &str, tls: rustls::ClientConfig) -> Result<
 }
 
 impl Channel {
+    /// `send`, for an answer read as it comes: the connection is that answer's from now on.
+    pub(crate) async fn open(mut self, method: Method, path: &str, token: Option<&str>, body: Option<&Value>) -> Result<Open> {
+        let response = self.send(method, path, token, body).await?;
+        Ok(Open { response, connection: self.connection, packed: self.packed })
+    }
+
     pub(crate) async fn send(&mut self, method: Method, path: &str, token: Option<&str>, body: Option<&Value>) -> Result<Response<Incoming>> {
         let mut builder = Request::builder()
             .method(method)
@@ -164,10 +221,10 @@ impl Channel {
     }
 }
 
-/// One request, read whole: the status and the body as JSON (`Null` when it is not). `address`
-/// is `host:port`; the body may hold at most `limit` bytes.
+/// One request, read whole: the status and the body as JSON (`Null` when it is not). The
+/// body may hold at most `limit` bytes.
 pub(crate) async fn request(
-    address: &str,
+    route: impl Into<Route<'_>>,
     tls: rustls::ClientConfig,
     method: Method,
     path: &str,
@@ -175,7 +232,7 @@ pub(crate) async fn request(
     body: Option<&Value>,
     limit: usize,
 ) -> Result<(StatusCode, Value)> {
-    let Open { response, connection: _connection, .. } = open(address, tls, method, path, token, body).await?;
+    let Open { response, connection: _connection, .. } = open(route, tls, method, path, token, body).await?;
     read_json(response, limit).await
 }
 
@@ -214,29 +271,21 @@ pub(crate) struct Upgraded {
 
 /// Opens `path` with `Upgrade: <protocol>` and answers the upgraded connection; an answer other
 /// than `101` is the status it came with, for the caller to read.
+#[cfg_attr(not(feature = "host"), allow(dead_code))]
 pub(crate) async fn upgrade(
-    address: &str,
+    route: impl Into<Route<'_>>,
     tls: rustls::ClientConfig,
     path: &str,
     protocol: &str,
     token: &str,
 ) -> Result<std::result::Result<Upgraded, StatusCode>> {
-    let stream = tokio::time::timeout(CONNECT, async {
-        let tcp = TcpStream::connect(address).await.with_context(|| format!("connect to {address}"))?;
-        // A terminal stays open for as long as it is looked at: a Mac gone without a word is found.
-        keep_alive(&tcp);
-        let name = ServerName::try_from("cascade")?;
-        match TlsConnector::from(Arc::new(tls)).connect(name, tcp).await {
-            Ok(stream) => Ok(stream),
-            Err(error) if not_pinned(&error) => Err(anyhow::Error::new(CertificateChanged)),
-            Err(error) => Err(anyhow::Error::new(error).context("TLS with the other Mac")),
-        }
-    })
-    .await
-    .context("the other Mac did not answer")??;
-    let packed = stream.get_ref().1.alpn_protocol() == Some(compression::PROTOCOL);
+    upgraded(dial(route.into(), tls).await?, path, protocol, token).await
+}
+
+/// `upgrade`, on a connection just made.
+pub(crate) async fn upgraded(Dialled { io, packed }: Dialled, path: &str, protocol: &str, token: &str) -> Result<std::result::Result<Upgraded, StatusCode>> {
     tokio::time::timeout(EXCHANGE, async {
-        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
+        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(io)).await?;
         // Runs until the upgrade hands the connection over, then ends by itself.
         tokio::spawn(async move {
             let _ = connection.with_upgrades().await;

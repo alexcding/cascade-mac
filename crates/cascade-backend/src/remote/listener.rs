@@ -19,8 +19,9 @@ use futures_util::StreamExt;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::{json, Value};
 use tokio::{
+    io::{AsyncRead, AsyncWrite},
     net::TcpListener,
-    sync::{broadcast::error::RecvError, Semaphore},
+    sync::{broadcast::{self, error::RecvError}, Semaphore},
     task::JoinSet,
 };
 use tokio_rustls::TlsAcceptor;
@@ -28,7 +29,7 @@ use tokio_stream::wrappers::BroadcastStream;
 use tower::Service;
 use tower_http::set_header::SetResponseHeaderLayer;
 
-use super::{compression, pairing, store, terminal};
+use super::{compression, invitations, pairing, store, terminal};
 
 #[derive(Clone, Copy)]
 struct Packed(bool);
@@ -140,10 +141,20 @@ const PAIR_BODY: Duration = if cfg!(test) { Duration::from_millis(500) } else { 
 #[derive(Clone)]
 pub(super) struct Client(pub(super) String);
 
-pub(crate) fn router(state: AppState) -> Router {
+/// How a new device may pair on a connection: on the listener by the code or a link; not at all on a
+/// tunnel, which is made for a device already paired and whose port is open to the internet. One made for an
+/// invitation takes its token alone (`invitations`), which cannot be guessed as six digits can.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Pairing {
+    Offered,
+    Refused,
+    Invited,
+}
+
+pub(crate) fn router(state: AppState, pairing: Pairing) -> Router {
     use tower_http::compression::{CompressionLayer, CompressionLevel, predicate::SizeAbove};
     let no_store = SetResponseHeaderLayer::overriding(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    Router::new()
+    let paired = Router::new()
         .route("/api/backend/health", get(health))
         .route("/api/tasks", get(routes::get_tasks))
         .route("/api/projects", get(projects))
@@ -153,38 +164,52 @@ pub(crate) fn router(state: AppState) -> Router {
         .route("/api/session-completions", get(session_completions))
         .route("/api/session-command", post(session_command))
         .route("/api/chat/rpc", post(chat_rpc))
-        // Decode authenticated requests before JSON extraction. Pairing and streams stay separate.
-        .route_layer(middleware::from_fn(decode_request))
-        // Negotiated per JSON response. Never buffer events, PTY upgrades or pairing.
-        .route_layer(CompressionLayer::new().quality(CompressionLevel::Fastest).compress_when(SizeAbove::new(1024)))
-        .route("/api/stream", get(stream))
-        .route("/api/terminal", get(open_terminal))
+        .route("/api/reach", get(reach))
+        .route("/api/notifications", post(notifications))
+        .route("/api/drops", post(drops))
         .route("/api/session-input", post(session_input).layer(DefaultBodyLimit::max(160 * 1024)))
         .route("/api/session-input/compose", post(compose).layer(DefaultBodyLimit::max(160 * 1024)))
         .route("/api/session-input/send", post(send_chat).layer(DefaultBodyLimit::max(160 * 1024)))
         .route("/api/dictation/send", post(send_dictation).layer(DefaultBodyLimit::max(160 * 1024)))
         .route("/api/dictation", post(dictation).layer(DefaultBodyLimit::max(48 * 1024)))
-        // Every route above needs a token; the two below are how a Mac gets one, and answer only
-        // while the host's pairing window is open (`pairing`).
-        .route_layer(middleware::from_fn_with_state(state.clone(), authorize))
-        .merge(
+        // Decode authenticated requests before JSON extraction. Pairing and streams stay separate.
+        // A device packs any body worth it, so every route that takes one goes above this.
+        .route_layer(middleware::from_fn(decode_request))
+        // Negotiated per JSON response. Never buffer events, PTY upgrades or pairing.
+        .route_layer(CompressionLayer::new().quality(CompressionLevel::Fastest).compress_when(SizeAbove::new(1024)))
+        .route("/api/stream", get(stream))
+        .route("/api/terminal", get(open_terminal))
+        // Every route above needs a token of this Mac's own; those below are how a device gets one.
+        .route_layer(middleware::from_fn_with_state(state.clone(), authorize));
+    let invited = Router::new().route("/pair/request", post(invitations::ask)).route_layer(middleware::from_fn(whole));
+    let routes = match pairing {
+        Pairing::Refused => paired,
+        Pairing::Invited => paired.merge(invited),
+        Pairing::Offered => paired.merge(invited).merge(
             Router::new()
                 .route("/pair/start", post(pairing::start))
                 .route("/pair/finish", post(pairing::finish))
                 .route_layer(middleware::from_fn_with_state(state.clone(), pairing_gate)),
-        )
+        ),
+    };
+    routes
         .fallback(|| async { ApiError::not_found("Not found") })
         .layer(no_store)
         .layer(DefaultBodyLimit::max(compression::REQUEST_LIMIT))
         .with_state(state)
 }
 
-/// Anyone can reach `/pair/*`: it is answered only while a window is open, before its body is
-/// read, and the body must come whole within `PAIR_BODY`, so a slow sender cannot hold a slot.
+/// Anyone can reach the code's two steps: they are answered only while a window is open, before
+/// their body is read.
 async fn pairing_gate(State(state): State<AppState>, request: Request, next: Next) -> Response {
     if !pairing::accepting(&state) {
         return ApiError::not_found("not pairing").into_response();
     }
+    whole(request, next).await
+}
+
+/// The body must come whole within `PAIR_BODY`, so a slow sender with no token cannot hold a slot.
+async fn whole(request: Request, next: Next) -> Response {
     let (parts, body) = request.into_parts();
     match tokio::time::timeout(PAIR_BODY, axum::body::to_bytes(body, 64 * 1024)).await {
         Ok(Ok(bytes)) => next.run(Request::from_parts(parts, axum::body::Body::from(bytes))).await,
@@ -223,6 +248,9 @@ async fn authorize(State(state): State<AppState>, mut request: Request, next: Ne
     };
     match client {
         Ok(Some(id)) => {
+            if let Some(proof) = request.extensions().get::<super::tunnels::Proof>() {
+                proof.given();
+            }
             super::used(&state, &id).await;
             request.extensions_mut().insert(Client(id));
             next.run(request).await
@@ -243,6 +271,52 @@ async fn authorize(State(state): State<AppState>, mut request: Request, next: Ne
 async fn health(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
     let id = store::host(&state.db).await?.map(|host| host.identity.fingerprint());
     Ok(Json(json!({ "service": "cascade", "protocol": 1, "id": id, "instanceId": state.instance_id })))
+}
+
+/// The ways to this Mac, for a paired device to keep: it was paired by one, and may need another.
+async fn reach(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(super::reach(&state).await.map_err(ApiError::internal)?))
+}
+
+#[derive(serde::Deserialize)]
+struct Notified {
+    wanted: bool,
+}
+
+/// `{wanted}`: whether this device is told that an agent finished or asks (`news`).
+async fn notifications(State(state): State<AppState>, Extension(Client(id)): Extension<Client>, Json(asked): Json<Notified>) -> Result<Json<Value>, ApiError> {
+    store::set_notified(&state.db, &id, asked.wanted).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// A connection this device lost, as it saw it.
+#[derive(serde::Deserialize)]
+struct Dropped {
+    /// Unix seconds.
+    at: i64,
+    #[serde(default)]
+    road: String,
+    #[serde(default)]
+    seconds: u64,
+    #[serde(default)]
+    why: String,
+}
+
+#[derive(serde::Deserialize)]
+struct Drops {
+    drops: Vec<Dropped>,
+}
+
+/// The device's lost connections since it last told, for Activity's Remote log beside this Mac's own
+/// lines: the two sides rarely see the same end of one.
+async fn drops(State(state): State<AppState>, Extension(Client(id)): Extension<Client>, Json(told): Json<Drops>) -> Json<Value> {
+    let short = |text: &str, length| text.chars().take(length).collect::<String>();
+    // As many as a phone keeps (`MacRoads`), since it counts all it sent as told.
+    for drop in told.drops.iter().take(50) {
+        let at = chrono::DateTime::from_timestamp(drop.at, 0).map(|at| at.to_rfc3339());
+        super::log(&state, "info", "client_dropped", json!({ "client": id, "at": at, "road": short(&drop.road, 32), "seconds": drop.seconds, "why": short(&drop.why, 300) }));
+    }
+    Json(json!({ "ok": true }))
 }
 
 /// Each session's agent state as this Mac's app draws it, by session id.
@@ -376,32 +450,36 @@ struct StreamOptions {
     changes: Option<bool>,
 }
 
+/// Resolves once `client` is revoked, as heard on `revoked`, which was subscribed to before the
+/// client was last looked up.
+pub(super) async fn revoked(db: Arc<crate::Database>, client: String, mut revoked: broadcast::Receiver<String>) {
+    loop {
+        match revoked.recv().await {
+            Ok(gone) if gone == client => return,
+            Ok(_) => {}
+            Err(RecvError::Closed) => return,
+            // Revocations were missed, maybe this one's: ask the store.
+            Err(RecvError::Lagged(_)) => {
+                if !store::known(&db, &client).await.unwrap_or(false) {
+                    return;
+                }
+            }
+        }
+    }
+}
+
 /// The loopback stream's events, only those a paired Mac may hear (`EVENTS`), until this client is revoked.
 async fn stream(State(state): State<AppState>, Extension(Client(id)): Extension<Client>, Query(options): Query<StreamOptions>, Extension(Packed(packed)): Extension<Packed>) -> Response {
     let listener = id.clone();
+    let listening = super::Listening::new(&state, &id);
     // Listening before looking again: a revoke between `authorize` and here is seen either way.
-    let mut revoked = state.remote.revocations();
+    let revocations = state.remote.revocations();
     match store::client_exists(&state.db, &id).await {
         Ok(true) => super::log(&state, "info", "client_stream", json!({ "client": id })),
         Ok(false) => return ApiError::status(StatusCode::UNAUTHORIZED, "unauthorized").into_response(),
         Err(error) => return ApiError::from(error).into_response(),
     }
-    let db = state.db.clone();
-    let ended = async move {
-        loop {
-            match revoked.recv().await {
-                Ok(gone) if gone == id => return,
-                Ok(_) => {}
-                Err(RecvError::Closed) => return,
-                // Revocations were missed, maybe this one's: ask the store.
-                Err(RecvError::Lagged(_)) => {
-                    if !store::client_exists(&db, &id).await.unwrap_or(false) {
-                        return;
-                    }
-                }
-            }
-        }
-    };
+    let ended = revoked(state.db.clone(), id, revocations);
     let initial = futures_util::stream::once(async {
         Ok::<_, Infallible>(Event::default().comment("connected").retry(Duration::from_secs(1)))
     });
@@ -410,6 +488,8 @@ async fn stream(State(state): State<AppState>, Extension(Client(id)): Extension<
         Event::default().data(bytes)
     };
     let events = BroadcastStream::new(state.events.subscribe()).filter_map(move |message| {
+        // Counted for as long as the stream is.
+        let _ = &listening;
         let listener = listener.clone();
         async move {
         match message {
@@ -464,7 +544,7 @@ async fn open_terminal(State(state): State<AppState>, Extension(Client(id)): Ext
         return ApiError::status(StatusCode::UPGRADE_REQUIRED, "upgrade to cascade-pty").into_response();
     }
     // Heard from before the client is checked again below, so a revocation in between is not missed.
-    let mut revoked = state.remote.revocations();
+    let revocations = state.remote.revocations();
     let turned_off = state.remote.turned_off();
     let Some(upgrade) = request.extensions_mut().remove::<hyper::upgrade::OnUpgrade>() else {
         return ApiError::bad_request("cannot upgrade this connection").into_response();
@@ -485,22 +565,7 @@ async fn open_terminal(State(state): State<AppState>, Extension(Client(id)): Ext
         Ok(false) => return ApiError::status(StatusCode::UNAUTHORIZED, "unauthorized").into_response(),
         Err(error) => return ApiError::from(error).into_response(),
     }
-    let db = state.db.clone();
-    let client = id.clone();
-    let revocation = async move {
-        loop {
-            match revoked.recv().await {
-                Ok(gone) if gone == client => return,
-                Ok(_) => {}
-                Err(RecvError::Closed) => return,
-                Err(RecvError::Lagged(_)) => {
-                    if !store::client_exists(&db, &client).await.unwrap_or(false) {
-                        return;
-                    }
-                }
-            }
-        }
-    };
+    let revocation = revoked(state.db.clone(), id, revocations);
     // Ends with its client's revocation or the listener turned off, whichever comes first.
     let ended = async move {
         tokio::select! {
@@ -519,6 +584,21 @@ async fn open_terminal(State(state): State<AppState>, Extension(Client(id)): Ext
         .header(header::UPGRADE, terminal::UPGRADE)
         .body(axum::body::Body::empty())
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// One HTTP/1 connection to `router`, over TLS or a tunnel's stream.
+pub(super) async fn serve_connection(io: impl AsyncRead + AsyncWrite + Send + Unpin + 'static, packed: bool, router: Router) {
+    let service = hyper::service::service_fn(move |mut request: hyper::Request<hyper::body::Incoming>| {
+        request.extensions_mut().insert(Packed(packed));
+        router.clone().call(request)
+    });
+    let _ = hyper::server::conn::http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(HEADER_READ)
+        .serve_connection(TokioIo::new(io), service)
+        // A terminal (`/api/terminal`) leaves HTTP for the daemon's protocol.
+        .with_upgrades()
+        .await;
 }
 
 /// Serves `router` over TLS on `listener` until the task running it is aborted, which ends every
@@ -553,18 +633,8 @@ pub(crate) async fn serve(state: AppState, listener: TcpListener, tls: rustls::S
                 connections.spawn(async move {
                     let _slots = (slot, source);
                     let Ok(Ok(tls)) = tokio::time::timeout(HANDSHAKE, acceptor.accept(stream)).await else { return };
-                    let packed = Packed(tls.get_ref().1.alpn_protocol() == Some(compression::PROTOCOL));
-                    let service = hyper::service::service_fn(move |mut request: hyper::Request<hyper::body::Incoming>| {
-                        request.extensions_mut().insert(packed);
-                        router.clone().call(request)
-                    });
-                    let _ = hyper::server::conn::http1::Builder::new()
-                        .timer(TokioTimer::new())
-                        .header_read_timeout(HEADER_READ)
-                        .serve_connection(TokioIo::new(tls), service)
-                        // A terminal (`/api/terminal`) leaves HTTP for the daemon's protocol.
-                        .with_upgrades()
-                        .await;
+                    let packed = tls.get_ref().1.alpn_protocol() == Some(compression::PROTOCOL);
+                    serve_connection(tls, packed, router).await;
                 });
             }
             Some(_) = connections.join_next() => {}

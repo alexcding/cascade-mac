@@ -10,7 +10,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::{links, pairing, store, Status};
+use super::{invitations, links, pairing, store, Status};
 use crate::{error::ApiError, local::foreign_origin, AppState};
 
 type ApiResult<T> = Result<Json<T>, ApiError>;
@@ -49,13 +49,64 @@ pub async fn revoke(State(state): State<AppState>, headers: HeaderMap, Path(id):
     Ok(Json(json!({ "ok": true })))
 }
 
+/// `POST /api/remote/tunnel` with a paired device's offer, as the app read it from iCloud →
+/// `{candidates}`: where this Mac may be reached, for the app to write as the answer.
+pub async fn tunnel(State(state): State<AppState>, headers: HeaderMap, Json(offer): Json<super::punch::Offer>) -> ApiResult<Value> {
+    local_only(&headers)?;
+    let candidates = super::tunnels::answer(&state, offer).await?;
+    Ok(Json(json!({ "candidates": candidates })))
+}
+
+#[derive(Deserialize)]
+pub struct AllowBody {
+    allowed: bool,
+}
+
+/// `POST /api/remote/tunnels` `{allowed}`: Connect from anywhere, as the app keeps it. Off ends every tunnel.
+pub async fn allow_tunnels(State(state): State<AppState>, headers: HeaderMap, Json(body): Json<AllowBody>) -> ApiResult<Value> {
+    local_only(&headers)?;
+    super::tunnels::allow(&state, body.allowed);
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// The invitations not used yet, each with the device asking to be let in by it, if one is.
+pub async fn invitations(State(state): State<AppState>) -> ApiResult<Vec<invitations::Invitation>> {
+    Ok(Json(invitations::list(&state).await?))
+}
+
+/// `POST /api/remote/invitations` → `{id, token, expires}`, for the app to share through iCloud.
+pub async fn invite(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<invitations::Made> {
+    local_only(&headers)?;
+    Ok(Json(invitations::make(&state).await?))
+}
+
+#[derive(Deserialize)]
+pub struct InvitationAnswer {
+    allow: bool,
+    /// The device the person was asked about (`Invitation::asker`).
+    #[serde(default)]
+    asker: String,
+}
+
+pub async fn answer_invitation(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>, Json(body): Json<InvitationAnswer>) -> ApiResult<Value> {
+    local_only(&headers)?;
+    invitations::answer(&state, &id, &body.asker, body.allow).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn cancel_invitation(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> ApiResult<Value> {
+    local_only(&headers)?;
+    invitations::cancel(&state, &id).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
 /// This Mac's name, for the other Mac to show when the app gives none.
 fn host_name() -> String {
-    let mut buffer = [0u8; 256];
-    let named = unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len()) } == 0;
-    let end = buffer.iter().position(|byte| *byte == 0).unwrap_or(buffer.len());
-    let name = String::from_utf8_lossy(&buffer[..end]).trim_end_matches(".local").to_owned();
-    if named && !name.is_empty() { name } else { "Mac".into() }
+    super::host_name().map(|name| name.trim_end_matches(".local").to_owned()).filter(|name| !name.is_empty()).unwrap_or_else(|| "Mac".into())
+}
+
+fn named(body: Option<Json<OpenBody>>) -> String {
+    body.and_then(|Json(body)| body.name).filter(|name| !name.trim().is_empty()).unwrap_or_else(host_name)
 }
 
 #[derive(Default, Deserialize)]
@@ -63,11 +114,10 @@ pub struct OpenBody {
     name: Option<String>,
 }
 
-/// `POST /api/remote/pairing` `{name?}` → `{code, seconds}`: the code to show while it is open.
+/// `POST /api/remote/pairing` `{name?}` → `{code, seconds, link}`: the code and the QR code to show while it is open.
 pub async fn open_pairing(State(state): State<AppState>, headers: HeaderMap, body: Option<Json<OpenBody>>) -> ApiResult<pairing::Opened> {
     local_only(&headers)?;
-    let name = body.and_then(|Json(body)| body.name).filter(|name| !name.trim().is_empty()).unwrap_or_else(host_name);
-    Ok(Json(pairing::open(&state, &name).await.map_err(|error| ApiError::conflict(error.to_string()))?))
+    Ok(Json(pairing::open(&state, &named(body)).await.map_err(|error| ApiError::conflict(error.to_string()))?))
 }
 
 pub async fn pairing_state(State(state): State<AppState>) -> Json<pairing::WindowState> {
@@ -157,13 +207,13 @@ pub async fn peer_session_status(State(state): State<AppState>, Path(id): Path<S
 /// Told again only when they changed; a change is announced to them as `session-status`.
 pub async fn set_session_status(State(state): State<AppState>, headers: HeaderMap, Json(body): Json<StatusBody>) -> ApiResult<Value> {
     local_only(&headers)?;
-    let changed = {
+    let now = body.sessions.clone();
+    let before = {
         let mut statuses = state.remote.statuses.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let changed = *statuses != body;
-        *statuses = body;
-        changed
+        (*statuses != body).then(|| std::mem::replace(&mut *statuses, body))
     };
-    if changed {
+    if let Some(before) = before {
+        super::news::changed(&state, &before.sessions, &now);
         state.publish(crate::Event::SessionStatus);
     }
     Ok(Json(json!({})))

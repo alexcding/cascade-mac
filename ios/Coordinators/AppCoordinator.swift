@@ -8,6 +8,23 @@ final class AppCoordinator {
     private(set) var macID: String?
     private(set) var restored = false
     var pairing = false
+    /// A Mac's QR code just scanned, or an invitation just opened.
+    var request: PairingRequest?
+    /// The one to show once the pairing sheet has gone: two sheets are not shown at once.
+    private var next: PairingRequest?
+    /// The task a tapped notification is about, until its Mac lists it.
+    var wanted: PushNotifications.Opened?
+
+    func open(_ request: PairingRequest) {
+        guard pairing else { self.request = request; return }
+        next = request
+        pairing = false
+    }
+
+    func pairingClosed() {
+        if let next { request = next }
+        next = nil
+    }
 
     func restore(_ connections: ConnectionsViewModel, lastMacID: String) {
         guard !restored, !connections.loading, connections.error == nil else { return }
@@ -27,6 +44,8 @@ final class AppCoordinator {
     }
 
     func focus(_ mac: PairedMac) {
+        // Another Mac than a tapped notification's, which may not have answered yet: that one is given up.
+        if let wanted, wanted.mac != mac.id { self.wanted = nil }
         macID = mac.id
         tab = .sessions
     }

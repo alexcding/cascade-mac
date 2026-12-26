@@ -1,6 +1,6 @@
 //! One subscription per visible Mac. Events invalidate snapshots, never deliver
 //! commands or replace the host's authoritative state.
-use super::{client, identity, Mac, Sink};
+use super::{client, roads, Mac, Sink};
 use anyhow::{ensure, Context, Result};
 use http_body_util::BodyExt;
 use hyper::Method;
@@ -33,26 +33,50 @@ impl Changes {
         }
     }
 
-    fn send(self, sink: &Sink) {
-        sink.send(Ok(json!({"full":self.full,"status":self.status,"chats":self.chats,"threads":self.threads})));
+    fn send(self, mac: &Mac, sink: &Sink) {
+        sink.send(Ok(json!({"full":self.full,"status":self.status,"chats":self.chats,"threads":self.threads, "road":roads::current(&mac.id)})));
     }
 }
 
+/// A stream that was open ended: by which way it came, for how long it was up, and why, which is the
+/// error this wraps. Swift keeps it for the connection's history (`ConnectionLog`).
+#[derive(Debug)]
+pub(super) struct Dropped {
+    pub road: &'static str,
+    pub seconds: u64,
+}
+
+impl std::fmt::Display for Dropped {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("The connection to the Mac was lost.")
+    }
+}
+
+impl std::error::Error for Dropped {}
+
 pub(super) async fn listen(mac: Mac, sink: &Sink) -> Result<()> {
+    // Heard from before it connects: a network left meanwhile is not missed.
+    let moved = roads::until_moved();
+    tokio::pin!(moved);
+    let (road, dialled) = roads::dial(&mac).await?;
     let client::Open {
         response,
         connection: _connection,
         packed,
-    } = client::open(
-        &mac.address,
-        identity::pinned_client_config(&mac.id)?,
-        Method::GET,
-        "/api/stream?changes=true",
-        Some(&mac.token),
-        None,
-    )
-    .await?;
+    } = client::converse(dialled)
+        .await?
+        .open(Method::GET, "/api/stream?changes=true", Some(&mac.token), None)
+        .await?;
     ensure!(response.status().is_success(), "Event stream unavailable");
+    let up = Instant::now();
+    let ended = tokio::select! {
+        ended = follow(&mac, response, packed, sink) => ended,
+        _ = moved => Err(anyhow::anyhow!("this device changed network")),
+    };
+    ended.context(Dropped { road, seconds: up.elapsed().as_secs() })
+}
+
+async fn follow(mac: &Mac, response: hyper::Response<hyper::body::Incoming>, packed: bool, sink: &Sink) -> Result<()> {
     let mut body = response.into_body();
     let mut parser = client::Sse::default();
     let mut changes = Changes::default();
@@ -65,22 +89,22 @@ pub(super) async fn listen(mac: Mac, sink: &Sink) -> Result<()> {
         full: true,
         ..Default::default()
     }
-    .send(sink);
+    .send(mac, sink);
     loop {
         tokio::select! {
-            _ = sleep_until(silent) => anyhow::bail!("Event stream timed out"),
+            _ = sleep_until(silent) => anyhow::bail!("the Mac stopped answering"),
             _ = sleep_until(flush) => {
                 if Instant::now() >= refresh {
                     changes.full = true;
                     refresh = Instant::now() + Duration::from_secs(60);
                 }
-                std::mem::take(&mut changes).send(sink);
+                std::mem::take(&mut changes).send(mac, sink);
                 // Bound snapshot downloads while an agent streams tokens.
                 next_batch = Instant::now() + Duration::from_secs(2);
                 flush = refresh;
             }
             piece = body.frame() => {
-                let Ok(bytes) = piece.context("Event stream ended")??.into_data() else {continue};
+                let Ok(bytes) = piece.context("the Mac closed the connection")??.into_data() else {continue};
                 silent = Instant::now() + Duration::from_secs(45);
                 for item in parser.events(&bytes, packed) {
                     changes.add(&item?);

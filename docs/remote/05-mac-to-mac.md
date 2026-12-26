@@ -29,7 +29,7 @@ what the person types and approves, and no credential crosses between the Macs.
 | Decision | Why |
 |---|---|
 | **Pair once on the local network, with a 6-digit code.** No iCloud, no Developer team | Works between Macs on different Apple IDs and in ad-hoc ⌘R builds. iCloud and pairing links are later ways into the same sessions |
-| **The network never grants trust.** TLS with a pinned certificate and a token on every request, on the LAN too | Off-network access (Tailscale, SSH) is then only another address, with no change to the security model |
+| **The network never grants trust.** TLS with a pinned certificate and a token on every request, on the LAN too | Off-network access (a VPN, SSH) is then only another address, with no change to the security model |
 | **The code is checked with SPAKE2** (RustCrypto `spake2`) | Someone watching the network learns nothing and cannot guess the code offline; one online guess per attempt, and the host ends pairing after 3 wrong ones |
 | **One session per paired client, revocable on its own** | Fixes N3 of [01-requirements.md](01-requirements.md). The host keeps a hash of each token, never the token |
 | **A separate listener with an allowlist**, as in 03 §2 | The loopback router has no auth and trusts its callers; exposing it is a shell on the Mac |
@@ -47,7 +47,7 @@ what the person types and approves, and no credential crosses between the Macs.
  │ APIClient (loopback) ──────┐   │                │                                  │
  │ Rust backend               ▼   │                │ Rust backend                     │
  │   remote::peers ───── TLS + token ─────────────►│   remote::listener (TLS, port P) │
- │     proxy, event relay     │   │  LAN / tailnet │     auth ► allowlist ► handlers  │
+ │     proxy, event relay     │   │  LAN / VPN     │     auth ► allowlist ► handlers  │
  │     pairing (SPAKE2) ──────┘   │                │     /pair (SPAKE2, while open)   │
  │ NWBrowser _cascade._tcp ◄──────┼── Bonjour ─────┤ DNSServiceRegister (Swift)       │
  └────────────────────────────────┘                └──────────────────────────────────┘
@@ -197,7 +197,7 @@ Each phase ends with its tests green and an independent review before the next.
 | 2 Pairing | `/pair` with SPAKE2 and the fingerprint MACs; pairing window and attempt limit; client `remote_peers` and `POST /api/remote/peers/pair`. Tests: two backends in one process pair; a wrong code fails, and the third ends the window; a different certificate in the middle fails | Two backends pair in a test with no app |
 | 3 Client proxy | `remote::peers` connections, the proxied routes, `Remote` and `RemotePeer` events, reconnect | The client backend lists the host's sessions and relays its events, in a test |
 | 4 App | Bonjour advertise and browse, Settings → Remote, the sidebar section, the read-only chat | On two Macs on one Wi-Fi: pair with the code, see the Mini's sessions, open one's chat |
-| Later | Act on remote sessions (reply, approve, stop), the terminal bridge (03 §6), Tailscale addresses, pairing links, iCloud pairing, Keychain for tokens | |
+| Later | Act on remote sessions (reply, approve, stop), the terminal bridge (03 §6), VPN addresses, pairing links, iCloud pairing, Keychain for tokens | |
 
 ## Open questions
 

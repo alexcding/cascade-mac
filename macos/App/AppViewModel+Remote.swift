@@ -14,9 +14,12 @@ extension AppViewModel {
         remotePeers.onRead = { [weak self] in self?.remoteRead() }
         remotePeers.connect(service)
         settings?.remote.onStatus = { [weak self] in self?.advertiseHost($0) }
+        settings?.remote.meeting = remoteMeeting
+        settings?.remote.onAnywhere = { [weak self] in self?.meetDevices(); self?.allowTunnels() }
         settings?.remote.connect(service)
         advertiseHost(nil)
         guard let service else { return }
+        allowTunnels()
         let daemon = platformFactory.terminalDaemonSocket()
         Task { [weak self] in
             // Before anything else: a paired Mac may open a session's terminal as soon as it can.
@@ -257,11 +260,84 @@ extension AppViewModel {
                      busy: turns.busy, asking: turns.mayBeAsking)
     }
 
+    /// A device invited to this Mac asks to be let in: the person here decides, wherever in the app they are.
+    func askAboutGuests() {
+        guard let service = remotePeers.service else { return }
+        Task { [weak self] in
+            guard let invitations = try? await service.invitations(), let self else { return }
+            for guest in invitations {
+                guard let device = guest.asking, askingGuests.insert(guest.id).inserted else { continue }
+                Task {
+                    let person = await self.remoteMeeting?.guest(guest.id)
+                    let allow = await self.confirmGuest(device: device, person: person)
+                    // Until it is answered: an event meanwhile must not ask again.
+                    defer { self.askingGuests.remove(guest.id) }
+                    do { try await service.answer(invitation: guest.id, asker: guest.asker ?? "", allow: allow) } catch {
+                        RemoteBonjour.log.error("invitation not answered: \(error.localizedDescription, privacy: .public)")
+                        guard allow else { return }
+                        let failed = NSAlert()
+                        failed.messageText = String(localized: "“\(device)” couldn’t be allowed")
+                        failed.informativeText = error.localizedDescription
+                        _ = await self.show(failed)
+                        // Another device with the same invitation may have asked meanwhile: a question of its own.
+                        self.askAboutGuests()
+                    }
+                }
+            }
+        }
+    }
+
+    private func confirmGuest(device: String, person: String?) async -> Bool {
+        let alert = NSAlert()
+        alert.messageText = person.map { String(localized: "Allow “\(device)” (\($0)) to connect to this Mac?") }
+            ?? String(localized: "Allow “\(device)” to connect to this Mac?")
+        alert.informativeText = String(localized: "It opened your invitation. It will be able to use your tasks, terminals and projects as you can, from any network, until you remove it in Settings → Remote.")
+        // Refusing is what Return does.
+        alert.addButton(withTitle: String(localized: "Don’t Allow"))
+        alert.addButton(withTitle: String(localized: "Allow"))
+        return await show(alert) == .alertSecondButtonReturn
+    }
+
+    /// Over the main window, brought back if it was closed, and after any sheet it has. Never `runModal`:
+    /// nobody may be at the Mac, and nothing else of the app's would run until it is answered.
+    private func show(_ alert: NSAlert) async -> NSApplication.ModalResponse {
+        NSApp.requestUserAttention(.criticalRequest)
+        let main = { NSApp.windows.first { $0.windowController is MainWindowController } }
+        if main()?.isVisible != true { showMainWindow?() }
+        guard let window = main() else { return .abort }
+        return await alert.beginSheetModal(for: window)
+    }
+
+    /// Tells the backend whether devices may connect from other networks: off lets go of those connected.
+    /// One at a time, each telling the setting as it then is, so the last one told is the setting.
+    func allowTunnels() {
+        guard remoteMeeting != nil, let service = remotePeers.service else { return }
+        allowingTunnels = Task { [weak self, before = allowingTunnels] in
+            await before?.value
+            do { try await service.allowTunnels(RemoteCloud.enabled) } catch {
+                RemoteBonjour.log.error("connect from anywhere not told: \(error.localizedDescription, privacy: .public)")
+                self?.settings?.remote.report(error)
+            }
+        }
+    }
+
+    /// Paired devices on other networks find this Mac through iCloud for as long as other devices may
+    /// connect and Connect from anywhere is on.
+    func meetDevices() {
+        guard let remoteMeeting else { return }
+        guard RemoteCloud.enabled, let status = hostStatus, status.enabled, let host = status.fingerprint,
+              let service = remotePeers.service else { remoteMeeting.stop(); return }
+        remoteMeeting.start(host: host, service: service)
+        NSApp?.registerForRemoteNotifications()
+    }
+
     /// This Mac is on Bonjour for as long as other Macs may connect: a Mac paired with it finds it
     /// again there when its address or port changed, and a new one lists it to pair with. It is kept
     /// awake for as long too, if the person asked for that.
     func advertiseHost(_ status: RemoteStatus?) {
         remoteKeepAwake.follow(status)
+        hostStatus = status
+        meetDevices()
         guard let status, status.enabled, let port = status.port, let fingerprint = status.fingerprint else {
             hostAdvertiser?.advertiser.stop(); hostAdvertiser = nil
             return
@@ -400,6 +476,17 @@ extension AppViewModel {
 
     func receiveRemote(_ event: ServerEvent) {
         settings?.remote.receive(event)
+        switch event.type {
+        case "remote-invitations", "remote-clients":
+            remoteMeeting?.changed()
+            if event.type == "remote-invitations" { askAboutGuests() }
+            return
+        case "remote-news":
+            guard let task = event.task, let places = event.places, let remoteMeeting else { return }
+            Task { await remoteMeeting.tell(task: task, asks: event.asks == true, clients: places) }
+            return
+        default: break
+        }
         if event.type == "remote-host", let service = remotePeers.service {
             Task { [weak self] in
                 guard let status = try? await service.status(), let self, remotePeers.service != nil else { return }

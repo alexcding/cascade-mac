@@ -35,15 +35,15 @@ The Rust worker delivers changed terminal frames to Swift through a bounded asyn
 
 ## Next transport, in order
 
-### 1. CloudKit discovery and invitations
+### 1. Connecting from another network
 
-Use a dedicated private record zone for each Mac. Same-account devices discover a host record there. Invite another Apple Account with a participant-specific CKShare. Accepting a share lets a device request access. The Mac must still approve that device and its capabilities. Give each collaborator a separate signaling space so participants cannot edit each other's offers.
+Built, for one's own devices and for people invited: [08-anywhere.md](08-anywhere.md). iCloud introduces the two devices and they connect directly over QUIC, rather than the WebRTC first planned here, so the listener's routes, token check and streams run over it unchanged.
 
-Use short-lived records for connection offers, answers and ICE candidates. Include device identity, attempt ID, generation and expiry. Treat records as untrusted until the pairing establishes trust. Bind the negotiated connection and device keys to the approved pairing. Keep bearer tokens and private keys out of CloudKit. Revoke the Mac grant, close active transports, and remove sharing access independently. A common iCloud container and signing profiles are required for this phase only.
+Still to do: limit what an invited device may do, which now is what any paired one may.
 
-### 2. Direct streaming
+### 2. Media over the direct connection
 
-Try the current pinned TLS route first when reachable. For different networks, use WebRTC with ICE and STUN. CloudKit carries signaling only. The peers transport session data directly. No TURN service is configured by default. If direct candidates fail under restrictive NAT or firewall rules, show the failure and allow a reachable address or an optional VPN. Relay support needs a separate operating and cost decision.
+The channels below were planned over WebRTC. Requests, events and terminals now each use a QUIC stream. The video rows remain a plan.
 
 | Surface | Planned WebRTC transport | Recovery |
 |---|---|---|

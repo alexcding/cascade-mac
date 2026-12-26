@@ -133,6 +133,13 @@ public enum Routes {
     public static let REMOTE = "/api/remote"
     public static let REMOTE_ENABLE = "/api/remote/enable"
     public static let REMOTE_DISABLE = "/api/remote/disable"
+    public static let REMOTE_TUNNEL = "/api/remote/tunnel"
+    public static let REMOTE_TUNNELS = "/api/remote/tunnels"
+    public static let REMOTE_INVITATIONS = "/api/remote/invitations"
+    public static let REMOTE_INVITATION = "/api/remote/invitations/:id"
+    public static func remoteInvitation(_ value: String) -> String {
+        "/api/remote/invitations/\(encodeComponent(value))"
+    }
     public static let REMOTE_CLIENTS = "/api/remote/clients"
     public static let REMOTE_CLIENT = "/api/remote/clients/:id"
     public static func remoteClient(_ value: String) -> String {

@@ -10,6 +10,8 @@ PRODUCT_BUNDLE_IDENTIFIER = com.alexcding.cascade.debug
 // The person's own Apple Development certificate, when they have one (written by bootstrap.sh): an ad-hoc
 // signature is a new app to macOS at every build, and every permission is asked for again.
 #include? "../../.build/signing.xcconfig"
+// iCloud, for being reached from other networks: off unless this names a team (Signing.local.xcconfig.example).
+#include? "../../Signing.local.xcconfig"
 
 INFOPLIST_FILE = Resources/Configs/App-Info.plist
 

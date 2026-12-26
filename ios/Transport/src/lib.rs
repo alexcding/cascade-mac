@@ -10,9 +10,13 @@ mod handshake;
 #[path = "../../../crates/cascade-backend/src/remote/identity.rs"]
 mod identity;
 mod pool;
+#[path = "../../../crates/cascade-backend/src/remote/punch.rs"]
+mod punch;
+mod roads;
 mod stream;
 use stream::Sink;
 mod terminal;
+mod tunnel;
 
 use anyhow::{bail, Context, Result};
 use http_body_util::BodyExt;
@@ -26,7 +30,7 @@ use std::{
     panic::catch_unwind,
 };
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Mac {
     id: String,
     address: String,
@@ -34,6 +38,11 @@ struct Mac {
 }
 
 impl Mac {
+    /// One request by the best way now, its answer read as it comes.
+    async fn open(&self, method: Method, path: &str, body: Option<&Value>) -> Result<client::Open> {
+        roads::channel(self).await?.open(method, path, Some(&self.token), body).await
+    }
+
     async fn get(&self, path: &str) -> Result<Value> {
         self.request(Method::GET, path, None).await
     }
@@ -51,16 +60,8 @@ impl Mac {
         let (status, value) = if retry || matches!(path, "/api/dictation" | "/api/session-input" | "/api/session-input/compose") {
             pool::exchange(self, method, path, body, retry).await?
         } else {
-            client::request(
-                &self.address,
-                identity::pinned_client_config(&self.id)?,
-                method,
-                path,
-                Some(&self.token),
-                body,
-                client::PAIRED_BODY,
-            )
-            .await?
+            let client::Open { response, connection: _connection, .. } = self.open(method, path, body).await?;
+            client::read_json(response, client::PAIRED_BODY).await?
         };
         match status {
             StatusCode::OK | StatusCode::ACCEPTED => Ok(value),
@@ -97,6 +98,43 @@ enum Request {
         label: String,
         held: HashMap<String, String>,
     },
+    /// Asks to be let in by a Mac's QR code, whose token `mac` has: `{token}`, this device's own.
+    Accept {
+        mac: Mac,
+        reach: roads::Known,
+        label: String,
+        replaces: Option<String>,
+    },
+    /// The offer for the Mac to answer, for Swift to leave in iCloud.
+    Offer { mac: Mac },
+    /// The Mac's answer to `offer`: connects to it.
+    Join { mac: Mac, offer: String, candidates: Vec<std::net::SocketAddr> },
+    /// `Join` with an invitation: asks to be let in, and answers this device's token.
+    Redeem {
+        mac: Mac,
+        offer: String,
+        candidates: Vec<std::net::SocketAddr>,
+        label: String,
+        replaces: Option<String>,
+    },
+    /// Gives up on an offer, answered or not.
+    Abandon { offer: String },
+    /// Lets go of what is open to a Mac forgotten here.
+    Leave { id: String },
+    /// What Swift keeps of how each Mac is reached.
+    Know {
+        macs: HashMap<String, roads::Known>,
+    },
+    /// Asks a Mac how else it is reached.
+    Reach { mac: Mac },
+    /// Whether the Mac is at the address given, whatever other way to it is open.
+    Check { mac: Mac },
+    /// This device changed network.
+    Moved,
+    /// Whether the Mac tells this device, through iCloud, that an agent finished or asks.
+    Notifications { mac: Mac, wanted: bool },
+    /// Tells the Mac of connections lost, for its log.
+    Drops { mac: Mac, drops: Value },
     Dictation { mac: Mac, frame: Value },
     SendDictation { mac: Mac, delivery: Value },
     SessionInput { mac: Mac, input: Value },
@@ -150,15 +188,7 @@ async fn command_result(mac: &Mac, command: &Value) -> Result<Value> {
         response,
         connection: _connection,
         packed,
-    } = client::open(
-        &mac.address,
-        identity::pinned_client_config(&mac.id)?,
-        Method::GET,
-        "/api/stream",
-        Some(&mac.token),
-        None,
-    )
-    .await?;
+    } = mac.open(Method::GET, "/api/stream", None).await?;
     anyhow::ensure!(
         response.status().is_success(),
         "Couldn’t connect to Mac events."
@@ -205,6 +235,26 @@ async fn command_result(mac: &Mac, command: &Value) -> Result<Value> {
     bail!("Lost the reply. Check the Mac before retrying.")
 }
 
+/// Tells this device from any other that has the same invitation, for as long as the app runs.
+static ASKER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| identity::token().unwrap_or_default());
+
+async fn accept(mac: &Mac, reach: roads::Known, label: &str, replaces: Option<&str>) -> Result<Value> {
+    roads::learn(&mac.id, reach);
+    let body = json!({ "label": label, "replaces": replaces, "asker": *ASKER });
+    let client::Open { response, connection: _connection, .. } =
+        roads::knock(mac).await?.open(Method::POST, "/pair/request", Some(&mac.token), Some(&body)).await?;
+    let (status, answer) = client::read_json(response, client::PAIRING_BODY).await?;
+    match status {
+        StatusCode::OK if answer["token"].is_string() => {
+            roads::leave(&mac.id);
+            Ok(json!({ "token": answer["token"] }))
+        }
+        StatusCode::FORBIDDEN => bail!("This code was used or has ended. Show a new one on the Mac."),
+        StatusCode::NOT_FOUND => bail!("Update Cascade on the Mac to pair by its QR code."),
+        _ => bail!("The Mac returned {status}."),
+    }
+}
+
 // Older hosts ignore the query and return only the session-to-status map.
 fn session_report(reply: Value) -> Value {
     if reply["states"].is_object() && reply.get("sidebar").is_some() {
@@ -231,6 +281,49 @@ async fn perform(request: Request) -> Result<Value> {
             .await
             .context("Pairing timed out.")??;
             Ok(json!({"id":peer.id, "name":peer.name, "address":address, "token":token}))
+        }
+        Request::Accept { mac, reach, label, replaces } => accept(&mac, reach, &label, replaces.as_deref()).await,
+        Request::Offer { mac } => Ok(serde_json::to_value(tunnel::offer(&mac, punch::STUN).await?)?),
+        Request::Join { mac, offer, candidates } => {
+            tunnel::join(&mac, &offer, candidates).await?;
+            Ok(Value::Bool(true))
+        }
+        Request::Redeem { mac, offer, candidates, label, replaces } => {
+            let patience = std::time::Duration::from_secs(180);
+            let ask = json!({ "label": label, "replaces": replaces, "asker": *ASKER });
+            Ok(Value::String(tunnel::redeem(&mac, &offer, candidates, &ask, patience).await?))
+        }
+        Request::Abandon { offer } => {
+            tunnel::abandon(&offer);
+            Ok(Value::Bool(true))
+        }
+        Request::Leave { id } => {
+            roads::leave(&id);
+            Ok(Value::Bool(true))
+        }
+        Request::Know { macs } => {
+            roads::know(macs);
+            Ok(Value::Bool(true))
+        }
+        Request::Reach { mac } => roads::ask(&mac).await,
+        Request::Check { mac } => {
+            let tls = identity::pinned_client_config(&mac.id)?;
+            let (status, _) =
+                client::request(&mac.address, tls, Method::GET, "/api/backend/health", Some(&mac.token), None, client::PAIRING_BODY).await?;
+            anyhow::ensure!(status.is_success(), "The Mac returned {status}.");
+            Ok(Value::Bool(true))
+        }
+        Request::Moved => {
+            roads::moved();
+            Ok(Value::Bool(true))
+        }
+        Request::Notifications { mac, wanted } => {
+            mac.request(Method::POST, "/api/notifications", Some(&json!({ "wanted": wanted }))).await?;
+            Ok(Value::Bool(true))
+        }
+        Request::Drops { mac, drops } => {
+            mac.request(Method::POST, "/api/drops", Some(&json!({ "drops": drops }))).await?;
+            Ok(Value::Bool(true))
         }
         Request::SessionInput { mac, input } => {
             mac.request(Method::POST, "/api/session-input", Some(&input)).await
@@ -341,15 +434,40 @@ fn runtime() -> Result<&'static tokio::runtime::Runtime> {
         .map_err(|error| anyhow::anyhow!("{error}"))
 }
 
+/// No answer came at all, as opposed to one that refuses.
+fn unreachable(error: &anyhow::Error) -> bool {
+    error.is::<roads::NoRoad>()
+        || error.chain().any(|cause| {
+            cause.is::<std::io::Error>()
+                || cause.is::<tokio::time::error::Elapsed>()
+                || cause.is::<hyper::Error>()
+                || cause.is::<quinn::ConnectionError>()
+        }) && !error.is::<client::CertificateChanged>()
+}
+
+fn failure(error: &anyhow::Error) -> Value {
+    let message = if error.is::<std::io::Error>() && error.to_string().starts_with("connect to ") {
+        "Can’t reach this Mac. Check its address, network and Remote settings.".to_string()
+    } else {
+        error.to_string()
+    };
+    let why = match error.downcast_ref::<roads::NoRoad>() {
+        Some(none) => none.why(),
+        None => format!("{error:#}"),
+    };
+    let mut body = json!({ "error": message, "unreachable": unreachable(error), "why": why });
+    if let Some(dropped) = error.downcast_ref::<events::Dropped>() {
+        // What it wraps says why; its own words are for the screen.
+        body["why"] = json!(error.chain().skip(1).map(ToString::to_string).collect::<Vec<_>>().join(": "));
+        body["dropped"] = json!({ "road": dropped.road, "seconds": dropped.seconds });
+    }
+    body
+}
+
 fn response(result: Result<Value>) -> *mut c_char {
     let body = match result {
         Ok(value) => Value::Object(serde_json::Map::from_iter([("value".into(), value)])),
-        Err(error)
-            if error.is::<std::io::Error>() && error.to_string().starts_with("connect to ") =>
-        {
-            json!({"error":"Can’t reach this Mac. Check its address, network and Remote settings."})
-        }
-        Err(error) => json!({"error":error.to_string()}),
+        Err(error) => failure(&error),
     };
     CString::new(body.to_string())
         .expect("JSON escapes NUL")
@@ -390,4 +508,23 @@ fn status_reads_keep_legacy_maps_and_explicitly_empty_sidebars_distinct() {
     assert_eq!(session_report(states.clone()), json!({"states":states}));
     let filtered = json!({"states":states, "sidebar":[]});
     assert_eq!(session_report(filtered.clone()), filtered);
+}
+
+#[test]
+fn only_an_answer_that_never_came_calls_for_another_way() {
+    let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
+    assert!(unreachable(&anyhow::Error::new(refused).context("connect to studio.local:1")));
+    assert!(!unreachable(&anyhow::anyhow!("Access was revoked. Pair this Mac again.")));
+    assert!(!unreachable(&anyhow::Error::new(client::CertificateChanged)));
+}
+
+#[test]
+fn a_lost_connection_tells_its_way_and_its_cause() {
+    let error = anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::ConnectionReset))
+        .context("the Mac closed the connection")
+        .context(events::Dropped { road: "direct", seconds: 90 });
+    assert_eq!(
+        failure(&error),
+        json!({"error":"The connection to the Mac was lost.", "unreachable":true, "why":"the Mac closed the connection: connection reset", "dropped":{"road":"direct", "seconds":90}})
+    );
 }

@@ -1,6 +1,6 @@
 //! A short idle cache for authenticated reads and ordered input exchanges. The Mac closes idle HTTP
 //! connections after ten seconds. Never store a bearer token with a socket.
-use super::{client, identity, Mac};
+use super::{client, roads, Mac};
 use anyhow::Result;
 use hyper::{Method, StatusCode};
 use serde_json::Value;
@@ -10,16 +10,9 @@ use std::{
 };
 
 struct Idle {
-    address: String,
     fingerprint: String,
     since: Instant,
     channel: client::Channel,
-}
-
-impl Idle {
-    fn matches(&self, mac: &Mac) -> bool {
-        self.fingerprint == mac.id && self.address == mac.address
-    }
 }
 
 static IDLE: Mutex<Vec<Idle>> = Mutex::new(Vec::new());
@@ -35,7 +28,7 @@ pub(super) async fn exchange(
         let mut idle = IDLE.lock().unwrap();
         idle.retain(|c| c.since.elapsed() < Duration::from_secs(8));
         idle.iter()
-            .rposition(|c| c.matches(mac))
+            .rposition(|c| c.fingerprint == mac.id)
             .map(|i| idle.swap_remove(i).channel)
     };
     let mut channel = match cached {
@@ -44,17 +37,21 @@ pub(super) async fn exchange(
             .await
         {
             Ok(response) => return finish(mac, channel, response).await,
-            Err(_) if retry => connect(mac).await?,
+            Err(_) if retry => roads::channel(mac).await?,
             Err(error) => return Err(error),
         },
-        None => connect(mac).await?,
+        None => roads::channel(mac).await?,
     };
     let response = channel.send(method, path, Some(&mac.token), body).await?;
     finish(mac, channel, response).await
 }
 
-async fn connect(mac: &Mac) -> Result<client::Channel> {
-    client::connect(&mac.address, identity::pinned_client_config(&mac.id)?).await
+/// Lets go of the idle connections to `id`, or to every Mac: a better way was found, or they are of
+/// a network this device left.
+pub(super) fn clear(id: Option<&str>) {
+    IDLE.lock()
+        .unwrap()
+        .retain(|c| id.is_some_and(|id| c.fingerprint != id));
 }
 
 async fn finish(
@@ -65,12 +62,11 @@ async fn finish(
     let result = client::read_json(response, client::PAIRED_BODY).await?;
     if result.0.is_success() {
         let mut idle = IDLE.lock().unwrap();
-        if idle.iter().filter(|c| c.matches(mac)).count() < 2 {
+        if idle.iter().filter(|c| c.fingerprint == mac.id).count() < 2 {
             if idle.len() >= 12 {
                 idle.remove(0);
             }
             idle.push(Idle {
-                address: mac.address.clone(),
                 fingerprint: mac.id.clone(),
                 since: Instant::now(),
                 channel,
@@ -82,6 +78,7 @@ async fn finish(
 
 #[cfg(test)]
 mod tests {
+    use super::super::identity;
     use super::*;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
@@ -135,10 +132,12 @@ mod tests {
             mac.token = "second".into();
             mac.get("/api/tasks").await.unwrap();
             mac.get("/api/session-status").await.unwrap();
-            let idle = IDLE.lock().unwrap();
-            let cached = idle.iter().find(|c| c.matches(&mac)).unwrap();
-            mac.id = "different".into();
-            assert!(!cached.matches(&mac));
+            let kept = |id: &str| IDLE.lock().unwrap().iter().any(|c| c.fingerprint == id);
+            assert!(kept(&mac.id));
+            clear(Some("different"));
+            assert!(kept(&mac.id));
+            clear(Some(&mac.id));
+            assert!(!kept(&mac.id));
         };
         tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(server, client)

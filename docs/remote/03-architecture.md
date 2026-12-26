@@ -5,7 +5,7 @@
  ┌──────────────────────┐                      ┌────────────────────────────────────────┐
  │ SwiftUI views        │                      │ Swift                                  │
  │ RemoteClient ────────┼── HTTPS/SSE/WS ─────►│  RemoteListener (Rust, port N, TLS)    │
- │  (pinned cert,       │   on LAN/tailnet     │   ├─ auth + allowlist ─► axum router   │
+ │  (pinned cert,       │   on LAN/VPN         │   ├─ auth + allowlist ─► axum router   │
  │   bearer secret)     │                      │   ├─ /sim/{udid}/… ───► serve-sim 3100 │
  │ WKWebView ───────────┼── relayed page ─────►│   └─ /pty (WS) ───────► ptyd socket    │
  │ CloudKit (private DB)│◄─ Host, Alert ──────►│  RemotePairing (Swift, CloudKit)       │
@@ -16,7 +16,7 @@
 Two channels. **CloudKit** carries the pairing record and small alerts; it is slow (seconds)
 and rate-limited but reaches the phone anywhere and wakes it. **The direct connection**
 carries everything live; it needs the phone and Mac to be on the same network (LAN or
-tailnet).
+VPN).
 
 ## 1. Pairing through iCloud
 
@@ -28,7 +28,7 @@ tailnet).
 |---|---|---|
 | `name` | String | e.g. "Alex's MacBook Pro" |
 | `instanceId` | String | matches `/api/backend/health` `instanceId` so the phone can verify it reached the right Mac |
-| `endpoints` | [String] | candidate `host:port` list: every non-loopback IPv4/IPv6 of the Mac, Tailscale address included, refreshed by `NWPathMonitor` |
+| `endpoints` | [String] | candidate `host:port` list: every non-loopback IPv4/IPv6 of the Mac, a VPN's included, refreshed by `NWPathMonitor` |
 | `certFingerprint` | String | SHA-256 of the listener's certificate SPKI, hex |
 | `secret` | String | 32 random bytes, base64url; the bearer token |
 | `generation` | Int | bumped on rotate; the phone drops cached state when it changes |
@@ -141,7 +141,7 @@ to `127.0.0.1:{helperPort}/{path}` from presence. Rules:
 - Starting a stream from the phone: `POST /api/sim-preview` is allowlisted (phase 3) so a
   phone can bring a helper up for a booted device; stopping is only through the Mac
   (`DELETE` kills every helper, `sim_preview.rs:190-203`, too blunt for a remote).
-- Bandwidth: on a tailnet over cellular, start the helper with `--mjpeg-fps 15
+- Bandwidth: on a VPN over cellular, start the helper with `--mjpeg-fps 15
   --mjpeg-quality 0.5 --max-dimension 900`; this is a Settings → Remote choice, not a
   per-request one, because the helper is shared with the Mac's own view.
 - The Mac's own `active` gating is untouched: unloading the Mac's page never stops the

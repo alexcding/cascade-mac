@@ -29,6 +29,14 @@ struct RemoteSettingsView: View {
                     }
                     pairingRow
                 }
+                if model.enabled, let meeting = model.meeting {
+                    SettingsRow(title: String(localized: "Connect from anywhere"),
+                                caption: meeting.problem ?? String(localized: "A paired iPhone or iPad on another network finds this Mac through iCloud, then connects to it directly. It needs your Apple Account or an invitation, and this Mac must be awake.")) {
+                        Toggle("Connect from anywhere", isOn: Binding(get: { model.anywhere }, set: { model.setAnywhere($0) }))
+                            .labelsHidden().toggleStyle(.switch).accessibilityIdentifier("settings-remote-anywhere")
+                    }
+                    if model.anywhere { invitationRows }
+                }
                 MobileAppLink()
             } header: { Text("This Mac") }
             if !model.clients.isEmpty {
@@ -72,9 +80,44 @@ struct RemoteSettingsView: View {
         }
     }
 
+    @ViewBuilder private var invitationRows: some View {
+        SettingsRow(title: String(localized: "Invite someone"),
+                    caption: model.invitationLink == nil
+                        ? String(localized: "Makes a link for the iPhone or iPad of someone with another Apple Account. It works once, for three days, and this Mac asks you before their device gets in.")
+                        : String(localized: "Send this link to one person. This Mac asks you when their device wants to connect.")) {
+            HStack {
+                if model.inviting { ProgressView().controlSize(.small) }
+                if let link = model.invitationLink {
+                    Button("Copy Link") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(link.absoluteString, forType: .string)
+                    }
+                    ShareLink("Share…", item: link)
+                } else {
+                    Button("Invite…") { Task { await model.invite() } }.disabled(model.inviting)
+                        .accessibilityIdentifier("settings-remote-invite")
+                }
+            }
+        }
+        ForEach(model.invitations) { invitation in
+            SettingsRow(title: invitation.asking ?? String(localized: "Invitation not used yet"),
+                        caption: invitation.asking == nil
+                            ? String(localized: "Ends \(Date(timeIntervalSince1970: TimeInterval(invitation.expires)).formatted(.relative(presentation: .named)))")
+                            : String(localized: "Wants to connect")) {
+                Button("Cancel Invitation", role: .destructive) { Task { await model.cancel(invitation) } }
+            }
+        }
+    }
+
     @ViewBuilder private var pairingRow: some View {
         if let code = model.pairingCode, let closes = model.pairingCloses {
-            SettingsRow(title: String(localized: "Pairing code"),
+            if let link = model.pairingLink {
+                SettingsRow(title: String(localized: "iPhone or iPad"),
+                            caption: String(localized: "Point its camera at this code. It is let in at once, so show it to nobody else.")) {
+                    QRCode(text: link).frame(width: 190, height: 190).accessibilityLabel("Pairing QR code")
+                }
+            }
+            SettingsRow(title: String(localized: "Another Mac"),
                         caption: [String(localized: "Type it on the other Mac, in Settings → Remote. Tries left: \(model.attemptsLeft)."),
                                   model.address.map { String(localized: "Address: \($0)") }].compactMap(\.self).joined(separator: "\n")) {
                 HStack {
@@ -92,8 +135,8 @@ struct RemoteSettingsView: View {
                 }
             }
         } else {
-            SettingsRow(title: String(localized: "Pair a Mac"),
-                        caption: String(localized: "Shows a code for five minutes, to type on the other Mac.")) {
+            SettingsRow(title: String(localized: "Pair a device"),
+                        caption: String(localized: "Shows a QR code for an iPhone or iPad, and a code to type on another Mac, for five minutes.")) {
                 Button("Show Code") { Task { await model.openPairing() } }
                     .accessibilityIdentifier("settings-remote-open-pairing")
             }

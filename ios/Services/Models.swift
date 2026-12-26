@@ -5,6 +5,12 @@ struct PairedMac: Codable, Identifiable, Hashable, Sendable {
     let name: String
     let address: String
     let token: String
+    /// Where its owner's invitation has this device meet it in iCloud; nil for a Mac of one's own.
+    var place: RemotePlace?
+}
+
+extension PairedMac {
+    var met: RemotePlace { place ?? .own(id) }
 }
 
 struct SidebarGroup: Decodable, Equatable, Sendable {

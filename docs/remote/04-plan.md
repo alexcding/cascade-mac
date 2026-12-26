@@ -118,7 +118,7 @@ Exit: live terminal of any session on the phone with input.
    ephemeral with a re-save on every start? Fixed is simpler; the plan assumes fixed.
 5. **Stop from the phone:** `DELETE /api/sim-preview` kills every helper. Is a per-udid stop
    worth adding to `sim_preview.rs`, or is stop Mac-only?
-6. **Tailscale:** document it as the supported off-network path, or leave it unmentioned
+6. **A VPN:** document it as the supported off-network path, or leave it unmentioned
    until someone asks?
 
 ## How to start

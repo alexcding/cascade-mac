@@ -1,5 +1,5 @@
 //! Each view owns one attachment. Coalesce rendered screens, never input or PTY bytes.
-use super::{client, identity, stream::MobileStream, Mac, Sink};
+use super::{client, roads, stream::MobileStream, Mac, Sink};
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::StreamExt;
@@ -275,15 +275,10 @@ async fn attach(
 }
 
 async fn open(mac: &Mac) -> Result<client::Upgraded> {
-    let stream = client::upgrade(
-        &mac.address,
-        identity::pinned_client_config(&mac.id)?,
-        "/api/terminal",
-        "cascade-pty",
-        &mac.token,
-    )
-    .await?
-    .map_err(|status| anyhow::anyhow!("Terminal unavailable ({status})."))?;
+    let (_, dialled) = roads::dial(mac).await?;
+    let stream = client::upgraded(dialled, "/api/terminal", "cascade-pty", &mac.token)
+        .await?
+        .map_err(|status| anyhow::anyhow!("Terminal unavailable ({status})."))?;
     Ok(stream)
 }
 
@@ -292,8 +287,12 @@ pub(super) async fn connect(
     keys: mpsc::Receiver<Input>,
     sink: &Sink,
 ) -> Result<()> {
+    let moved = roads::until_moved();
     let stream = open(&target.mac).await?;
-    attach(stream.io, stream.packed, target, keys, |frame| sink.send(Ok(frame))).await
+    tokio::select! {
+        ended = attach(stream.io, stream.packed, target, keys, |frame| sink.send(Ok(frame))) => ended,
+        _ = moved => bail!("The connection to the Mac was lost."),
+    }
 }
 
 /// # Safety

@@ -149,12 +149,11 @@ phone can use ring replay and skip snapshots (which would also pin it to the Gho
 | libghostty on iOS | Community XCFrameworks with iOS slices exist (`Lakr233/libghostty-spm`); `madeye/gterm` ships on it. Our own `ghostty-terminal-spm` has no iOS slice today (UNVERIFIED from the package manifest) |
 | SwiftTerm | Maintained, UIKit `iOSTerminalView`, latest tag v1.20.0 |
 
-### E-d. Tailscale
+### E-d. A VPN
 
-The Tailscale iOS app is a system VPN (`NEPacketTunnelProvider`); any app's sockets to a
-100.x address traverse it with no per-app integration. So publishing the Mac's tailnet IP as
-one more candidate address gives off-network access for free when both devices run Tailscale.
-Source: tailscale.com/docs/features/exit-nodes.
+A VPN app on iOS is a system one (`NEPacketTunnelProvider`); any app's sockets to an address
+on it traverse it with no per-app integration. So publishing the Mac's address there as one
+more candidate gives off-network access for free when both devices are on the same VPN.
 
 ## F. Signing, settings, secrets, notifications
 

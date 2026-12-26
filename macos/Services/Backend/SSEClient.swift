@@ -65,6 +65,10 @@ public struct ServerEvent: Decodable, Sendable, Equatable {
     var task: String? = nil
     var project: String? = nil
     var args: JSONValue? = nil
+    /// `remote-news`: whether the agent of `task` waits for an answer or finished, and the clients' places in
+    /// iCloud to tell it at (`RemoteMeeting.tell`).
+    var asks: Bool? = nil
+    var places: [String]? = nil
     /// `device` and `device-open-pane`: the working folder whose Simulator pane it is about (a
     /// session's worktree). `device` carries the pane's new `OwnerDeviceState` under `state`, read
     /// as it comes; `device-open-pane` the device an agent drove and why (`agent-install`,

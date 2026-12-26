@@ -10,6 +10,12 @@ license = "MIT"
 [lib]
 crate-type = ["rlib", "staticlib"]
 
+[features]
+# This crate is the Mac's side of a remote connection. The files the iPhone's transport compiles
+# too (`ios/Transport`) tell the side they are built for by it.
+default = ["host"]
+host = []
+
 [dependencies]
 agent-client-protocol = "5.10.0"
 tokio-util = { version = "0.7", features = ["codec", "compat", "rt"] }
@@ -27,6 +33,10 @@ libc = "0.2"
 mime_guess = "2.0"
 # The remote listener (src/remote): its self-signed certificate, TLS and tokens, on ring.
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+# A direct connection to a paired device on another network (src/remote/punch.rs): QUIC on ring,
+# and the addresses of this Mac's interfaces.
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+if-addrs = "0.13"
 regex = "1.11"
 ring = "0.17"
 rusqlite = { version = "0.37", features = ["bundled", "backup"] }

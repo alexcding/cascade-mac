@@ -2,11 +2,47 @@ import Foundation
 
 struct RemoteError: LocalizedError {
     let message: String
+    /// No answer came at all, so another way to the Mac may help.
+    var unreachable = false
+    /// What went wrong underneath, for the connection's history.
+    var why: String?
+    /// The way and the length of a stream that was open.
+    var dropped: Dropped?
+
+    struct Dropped: Decodable, Sendable {
+        let road: String
+        let seconds: Int
+    }
+
     var errorDescription: String? { message }
 }
 
 protocol RemoteServing: Sendable {
     func pair(address: String, code: String, label: String, held: [String: String]) async throws -> PairedMac
+    /// Pairs by a Mac's QR code: this device's own token. `replaces` is the token held for that Mac before.
+    func accept(_ link: PairingLink, label: String, replaces: String?) async throws -> String
+    /// What to leave for the Mac in iCloud, to connect to it from another network.
+    func offer(to mac: PairedMac) async throws -> RemoteOffer
+    func join(_ mac: PairedMac, offer: RemoteOffer, answer: RemoteAnswer) async throws
+    /// Joins the Mac that sent an invitation (`mac.token` is the invitation's) and answers this
+    /// device's own token, once the Mac's owner allowed it.
+    func redeem(_ mac: PairedMac, offer: RemoteOffer, answer: RemoteAnswer, label: String, replaces: String?) async throws -> String
+    /// Gives up on an offer: nothing is kept open for its answer.
+    func abandon(_ offer: RemoteOffer) async
+    /// Closes what is open to a Mac forgotten here.
+    func leave(_ id: String) async
+    /// Whether the Mac is at `mac.address`, asked there whatever other way is open.
+    func check(_ mac: PairedMac) async throws
+    /// Every way known to each Mac, by its id, and which are allowed.
+    func know(_ reach: [String: MacReach]) async throws
+    /// Asks a Mac how else it is reached.
+    func reach(_ mac: PairedMac) async throws -> MacReach
+    /// This device changed network: what is open is let go, and each way looked for again.
+    func moved() async
+    /// Has the Mac tell this device of its agents through iCloud, or no more.
+    func notify(_ mac: PairedMac, wanted: Bool) async throws
+    /// Tells the Mac of the connections to it that were lost.
+    func report(_ drops: [ConnectionDrop], to mac: PairedMac) async throws
     func input(on mac: PairedMac, request: InputRequest) async throws -> String
     func dictate(on mac: PairedMac, frame: DictationFrame) async throws
     func sendDictation(on mac: PairedMac, delivery: DictationSend) async throws
@@ -25,6 +61,9 @@ protocol RemoteServing: Sendable {
 private struct Reply<Value: Decodable>: Decodable {
     let value: Value?
     let error: String?
+    var unreachable: Bool?
+    var why: String?
+    var dropped: RemoteError.Dropped?
 }
 
 private func decode<Value: Decodable>(_ pointer: UnsafeMutablePointer<CChar>?) throws -> Value {
@@ -33,7 +72,8 @@ private func decode<Value: Decodable>(_ pointer: UnsafeMutablePointer<CChar>?) t
     let bytes = Data(bytesNoCopy: pointer, count: strlen(pointer), deallocator: .none)
     let result = try JSONDecoder().decode(Reply<Value>.self, from: bytes)
     guard let value = result.value else {
-        throw RemoteError(message: result.error ?? "Unexpected response from the Mac.")
+        throw RemoteError(message: result.error ?? "Unexpected response from the Mac.", unreachable: result.unreachable ?? false,
+                          why: result.why, dropped: result.dropped)
     }
     return value
 }
@@ -60,11 +100,32 @@ struct RemoteService: RemoteServing {
         var delivery: DictationSend?
         var input: InputRequest?
         var chat: ChatSend?
+        var reach: MacReach?
+        var replaces: String?
+        var macs: [String: MacReach]?
+        var wanted: Bool?
+        var offer: String?
+        var candidates: [String]?
+        var id: String?
+        var drops: [Drop]?
+    }
+
+    private struct Drop: Encodable, Sendable {
+        let at: Int
+        let road: String
+        let seconds: Int
+        let why: String
     }
 
     private func perform<Value: Decodable & Sendable>(_ request: Request) async throws -> Value {
         try Task.checkCancellation()
-        let value: Value = try await withCheckedThrowingContinuation { continuation in
+        let value: Value = try await send(request)
+        try Task.checkCancellation()
+        return value
+    }
+
+    private func send<Value: Decodable & Sendable>(_ request: Request) async throws -> Value {
+        try await withCheckedThrowingContinuation { continuation in
             // Rust runs a bounded synchronous request. Keep it off Swift's cooperative pool.
             DispatchQueue.global(qos: .userInitiated).async {
                 continuation.resume(with: Result {
@@ -73,12 +134,74 @@ struct RemoteService: RemoteServing {
                 })
             }
         }
-        try Task.checkCancellation()
-        return value
     }
 
     func pair(address: String, code: String, label: String, held: [String: String]) async throws -> PairedMac {
         try await perform(Request(op: "pair", address: address, code: code, label: label, held: held))
+    }
+
+    func accept(_ link: PairingLink, label: String, replaces: String?) async throws -> String {
+        struct Answer: Decodable { let token: String }
+        try Task.checkCancellation()
+        // Answered even when cancelled just after the Mac said yes: its link is used up by that.
+        let answer: Answer = try await send(Request(op: "accept", mac: link.mac(token: link.token), label: label, reach: link.reach, replaces: replaces))
+        return answer.token
+    }
+
+    func offer(to mac: PairedMac) async throws -> RemoteOffer {
+        try await perform(Request(op: "offer", mac: mac))
+    }
+
+    func join(_ mac: PairedMac, offer: RemoteOffer, answer: RemoteAnswer) async throws {
+        try Task.checkCancellation()
+        try await withTaskCancellationHandler {
+            let _: Bool = try await perform(Request(op: "join", mac: mac, offer: offer.id, candidates: answer.candidates))
+        } onCancel: {
+            Task.detached { await abandon(offer) }
+        }
+    }
+
+    func redeem(_ mac: PairedMac, offer: RemoteOffer, answer: RemoteAnswer, label: String, replaces: String?) async throws -> String {
+        try Task.checkCancellation()
+        // Answered even when cancelled just after the Mac said yes: its invitation is used up by that.
+        return try await withTaskCancellationHandler {
+            try await send(Request(op: "redeem", mac: mac, label: label, replaces: replaces, offer: offer.id, candidates: answer.candidates))
+        } onCancel: {
+            Task.detached { await abandon(offer) }
+        }
+    }
+
+    func abandon(_ offer: RemoteOffer) async {
+        let _: Bool? = try? await send(Request(op: "abandon", offer: offer.id))
+    }
+
+    func leave(_ id: String) async {
+        let _: Bool? = try? await send(Request(op: "leave", id: id))
+    }
+
+    func know(_ reach: [String: MacReach]) async throws {
+        let _: Bool = try await send(Request(op: "know", macs: reach))
+    }
+
+    func reach(_ mac: PairedMac) async throws -> MacReach {
+        try await perform(Request(op: "reach", mac: mac))
+    }
+
+    func moved() async {
+        let _: Bool? = try? await send(Request(op: "moved"))
+    }
+
+    func notify(_ mac: PairedMac, wanted: Bool) async throws {
+        let _: Bool = try await perform(Request(op: "notifications", mac: mac, wanted: wanted))
+    }
+
+    func report(_ drops: [ConnectionDrop], to mac: PairedMac) async throws {
+        let told = drops.map { Drop(at: Int($0.at.timeIntervalSince1970), road: $0.road ?? "", seconds: $0.seconds, why: $0.why) }
+        let _: Bool = try await perform(Request(op: "drops", mac: mac, drops: told))
+    }
+
+    func check(_ mac: PairedMac) async throws {
+        let _: Bool = try await perform(Request(op: "check", mac: mac))
     }
 
     func sendDictation(on mac: PairedMac, delivery: DictationSend) async throws {
@@ -106,7 +229,7 @@ struct RemoteService: RemoteServing {
     }
 
     @MainActor func changes(on mac: PairedMac) throws -> RemoteFeed<RemoteChanges> {
-        try RemoteFeed(request: Request(op: "events", mac: mac), onOverflow: RemoteChanges(full: true))
+        try RemoteFeed(request: Request(op: "events", mac: mac), onOverflow: { RemoteChanges(full: true, road: $0.road) })
     }
 
     func command(on mac: PairedMac, _ command: SessionCommand) async throws -> CommandReply {
@@ -144,6 +267,8 @@ struct RemoteChanges: Decodable, Sendable {
     var status = false
     var chats = false
     var threads = Set<String>()
+    /// The way the Mac answers by now.
+    var road: String?
 }
 
 // The worker owns this callback until its final null, even if the view has
@@ -170,7 +295,7 @@ private func receive(_ context: UInt, _ pointer: UnsafeMutablePointer<CChar>?) {
         self.values = values
     }
 
-    init(request: some Encodable, onOverflow: Value? = nil) throws {
+    init(request: some Encodable, onOverflow: (@Sendable (Value) -> Value)? = nil) throws {
         let input = String(decoding: try JSONEncoder().encode(request), as: UTF8.self)
         let (stream, output) = AsyncThrowingStream<Value, Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
         values = stream
@@ -179,7 +304,7 @@ private func receive(_ context: UInt, _ pointer: UnsafeMutablePointer<CChar>?) {
             do {
                 let value: Value = try decode(pointer)
                 // Frames are cumulative. A lost invalidation needs a fresh snapshot.
-                if case .dropped = output.yield(value), let onOverflow { output.yield(onOverflow) }
+                if case .dropped = output.yield(value), let onOverflow { output.yield(onOverflow(value)) }
             } catch { output.finish(throwing: error) }
         }
         let context = UInt(bitPattern: Unmanaged.passRetained(receiver).toOpaque())

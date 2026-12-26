@@ -14,7 +14,7 @@ use tokio::{
 };
 use tokio_rustls::{client::TlsStream, TlsConnector};
 
-use super::{identity, start, store, Status};
+use super::{client, identity, invitations, mapping, pairing, punch, start, store, tunnels, Status};
 use crate::{AppState, Event};
 
 const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -294,7 +294,6 @@ async fn connections_past_one_addresss_share_are_closed_as_they_come() {
 
 // ---- pairing ---------------------------------------------------------------------------------
 
-use super::{client, pairing};
 use axum::http::Method;
 
 /// A host listening with its pairing window open, a second Mac's state, and the code.
@@ -1375,4 +1374,412 @@ async fn dictation_is_private_to_the_paired_request_and_bounded() {
     assert_eq!(call(&status, "POST", send, Some(&token), Some(delivery)).await, (200, json!(true)));
     let large = json!({"audio":"A".repeat(50_000)});
     assert_eq!(call(&status, "POST", path, Some(&token), Some(large)).await.0, 413);
+}
+
+// ---- direct connections ----------------------------------------------------------------------
+
+/// What the phone does with an answer: dials it, and asks over the tunnel as over TLS.
+async fn dialled(state: &AppState, status: &Status, token: &str) -> quinn::Connection {
+    let fingerprint = status.fingerprint.as_deref().unwrap();
+    let socket = punch::bind().unwrap();
+    let mine = punch::gather(&socket, &[]).await.unwrap();
+    let offer = punch::Offer::new(fingerprint, token, mine.candidates).unwrap();
+    let theirs = tunnels::answer_by(state, offer, &[]).await.unwrap();
+    punch::dial(socket, fingerprint, &theirs).await.unwrap()
+}
+
+async fn through(tunnel: &quinn::Connection, method: hyper::Method, path: &str, token: Option<&str>) -> anyhow::Result<u16> {
+    let tls = identity::pinned_client_config("unused").unwrap();
+    client::request(client::Route::Tunnel(tunnel.clone()), tls, method, path, token, None, client::PAIRED_BODY).await.map(|(status, _)| status.as_u16())
+}
+
+#[tokio::test]
+async fn a_tunnel_serves_the_listeners_routes_and_no_pairing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, status) = listening(dir.path()).await;
+    let (_, token) = store::add_client(&state.db, "iPhone").await.unwrap();
+    let tunnel = dialled(&state, &status, &token).await;
+    assert!(punch::packed(&tunnel));
+
+    assert_eq!(through(&tunnel, hyper::Method::GET, "/api/tasks", Some(&token)).await.unwrap(), 200);
+    assert_eq!(through(&tunnel, hyper::Method::GET, "/api/tasks", None).await.unwrap(), 401);
+    assert_eq!(through(&tunnel, hyper::Method::GET, "/api/config", Some(&token)).await.unwrap(), 404);
+    // Pairing is the listener's alone, a window open or not.
+    pairing::open(&state, "Mac").await.unwrap();
+    assert_eq!(through(&tunnel, hyper::Method::POST, "/pair/start", None).await.unwrap(), 404);
+}
+
+#[tokio::test]
+async fn a_tunnel_ends_with_its_client_and_with_the_listener() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, status) = listening(dir.path()).await;
+    let (id, token) = store::add_client(&state.db, "iPhone").await.unwrap();
+    let (_, other) = store::add_client(&state.db, "iPad").await.unwrap();
+    let (first, second) = (dialled(&state, &status, &token).await, dialled(&state, &status, &other).await);
+
+    super::revoke(&state, &id).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), first.closed()).await.expect("revoked");
+    assert_eq!(through(&second, hyper::Method::GET, "/api/tasks", Some(&other)).await.unwrap(), 200);
+    super::disable(&state).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), second.closed()).await.expect("turned off");
+}
+
+#[tokio::test]
+async fn only_a_paired_devices_offer_is_answered_and_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, status) = listening(dir.path()).await;
+    let (_, token) = store::add_client(&state.db, "iPhone").await.unwrap();
+    let host = status.fingerprint.as_deref().unwrap();
+    let stranger = punch::Offer::new(host, "made up", vec![]).unwrap();
+    assert!(tunnels::answer_by(&state, stranger, &[]).await.is_err());
+    let elsewhere = punch::Offer::new("another Mac", &token, vec![]).unwrap();
+    assert!(tunnels::answer_by(&state, elsewhere, &[]).await.is_err());
+
+    let offer = punch::Offer::new(host, &token, vec![]).unwrap();
+    assert!(!tunnels::answer_by(&state, offer.clone(), &[]).await.unwrap().is_empty());
+    assert!(tunnels::answer_by(&state, offer, &[]).await.is_err(), "answered twice");
+
+    super::disable(&state).await.unwrap();
+    let late = punch::Offer::new(host, &token, vec![]).unwrap();
+    assert!(tunnels::answer_by(&state, late, &[]).await.is_err(), "remote access is off");
+}
+
+#[tokio::test]
+async fn a_tunnel_pins_the_macs_certificate() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, status) = listening(dir.path()).await;
+    let (_, token) = store::add_client(&state.db, "iPhone").await.unwrap();
+    let offer = punch::Offer::new(status.fingerprint.as_deref().unwrap(), &token, vec![]).unwrap();
+    let theirs = tunnels::answer_by(&state, offer, &[]).await.unwrap();
+    let other = identity::Identity::generate(None).unwrap().fingerprint();
+    let refused = tokio::time::timeout(Duration::from_secs(20), punch::dial(punch::bind().unwrap(), &other, &theirs)).await.unwrap();
+    assert!(refused.is_err());
+}
+
+#[tokio::test]
+async fn turned_off_every_tunnel_ends_and_no_offer_is_answered() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, status) = listening(dir.path()).await;
+    let (_, token) = store::add_client(&state.db, "iPhone").await.unwrap();
+    let tunnel = dialled(&state, &status, &token).await;
+    assert_eq!(through(&tunnel, hyper::Method::GET, "/api/tasks", Some(&token)).await.unwrap(), 200);
+    tunnels::allow(&state, false);
+    tokio::time::timeout(Duration::from_secs(2), tunnel.closed()).await.expect("ended");
+    let offer = || punch::Offer::new(status.fingerprint.as_deref().unwrap(), &token, vec![]).unwrap();
+    assert!(tunnels::answer_by(&state, offer(), &[]).await.is_err());
+    assert_eq!(call(&status, "GET", "/api/tasks", Some(&token), None).await.0, 200, "the local network is not touched");
+    tunnels::allow(&state, true);
+    assert!(tunnels::answer_by(&state, offer(), &[]).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_devices_offers_never_use_up_the_others_tunnels() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, status) = listening(dir.path()).await;
+    let (_, token) = store::add_client(&state.db, "iPhone").await.unwrap();
+    let invited = invitations::make(&state).await.unwrap();
+    let first = dialled(&state, &status, &invited.token).await;
+    for _ in 0..12 {
+        let offer = punch::Offer::new(status.fingerprint.as_deref().unwrap(), &invited.token, vec![]).unwrap();
+        tunnels::answer_by(&state, offer, &[]).await.unwrap();
+    }
+    tokio::time::timeout(Duration::from_secs(2), first.closed()).await.expect("replaced");
+    let tunnel = dialled(&state, &status, &token).await;
+    assert_eq!(through(&tunnel, hyper::Method::GET, "/api/tasks", Some(&token)).await.unwrap(), 200);
+}
+
+#[tokio::test]
+async fn with_every_tunnel_taken_a_device_that_comes_again_is_answered() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, status) = listening(dir.path()).await;
+    let host = status.fingerprint.as_deref().unwrap();
+    let mut tokens = Vec::new();
+    for at in 0..9 {
+        tokens.push(store::add_client(&state.db, &format!("iPhone {at}")).await.unwrap().1);
+    }
+    let ask = async |token: &str| tunnels::answer_by(&state, punch::Offer::new(host, token, vec![]).unwrap(), &[]).await;
+    for token in &tokens[..8] {
+        ask(token).await.unwrap();
+    }
+    assert!(ask(&tokens[8]).await.is_err(), "no more than eight");
+    ask(&tokens[0]).await.expect("its own tunnel from before makes way");
+}
+
+#[test]
+fn a_device_is_given_the_network_cards_addresses_first() {
+    let found = [("bridge100", "192.168.64.1"), ("utun3", "10.8.0.2"), ("vmnet1", "172.16.1.1"), ("vmnet8", "172.16.8.1"), ("en7", "169.254.3.4"),
+        ("en0", "192.168.1.20"), ("en1", "192.168.1.21"), ("en0", "2001:db8::1")];
+    let offered = super::offered(found.iter().map(|(name, address)| (address.parse().unwrap(), (*name).to_owned())).collect());
+    let offered: Vec<String> = offered.iter().map(ToString::to_string).collect();
+    assert_eq!(offered, ["192.168.1.20", "192.168.1.21", "192.168.64.1", "10.8.0.2", "172.16.1.1"]);
+}
+
+#[tokio::test]
+async fn a_stranger_on_a_tunnels_port_is_ended_and_ends_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, status) = listening(dir.path()).await;
+    let (_, token) = store::add_client(&state.db, "iPhone").await.unwrap();
+    let host = status.fingerprint.as_deref().unwrap();
+    // One of the device's addresses, to see what this Mac sends there.
+    let address = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let offer = punch::Offer::new(host, &token, vec![address.local_addr().unwrap()]).unwrap();
+    let theirs = tunnels::answer_by(&state, offer, &[]).await.unwrap();
+    // One comes and goes, one stays without a token; neither is taken for the device.
+    let gone = punch::dial(punch::bind().unwrap(), host, &theirs).await.unwrap();
+    gone.close(0u32.into(), b"");
+    let stranger = punch::dial(punch::bind().unwrap(), host, &theirs).await.unwrap();
+    assert_eq!(through(&stranger, hyper::Method::GET, "/api/tasks", Some("made up")).await.unwrap(), 401);
+    let device = punch::dial(punch::bind().unwrap(), host, &theirs).await.unwrap();
+    assert_eq!(through(&device, hyper::Method::GET, "/api/tasks", Some(&token)).await.unwrap(), 200);
+    tokio::time::timeout(Duration::from_secs(5), stranger.closed()).await.expect("no token, no connection");
+    assert_eq!(through(&device, hyper::Method::GET, "/api/tasks", Some(&token)).await.unwrap(), 200);
+
+    let mut byte = [0; 1];
+    while address.try_recv_from(&mut byte).is_ok() {}
+    assert!(tokio::time::timeout(Duration::from_millis(700), address.recv_from(&mut byte)).await.is_err(), "nothing is sent once it came");
+}
+
+#[tokio::test]
+async fn a_device_that_pairs_again_is_met_where_it_was_invited() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, status) = listening(dir.path()).await;
+    let made = invitations::make(&state).await.unwrap();
+    store::accept_invitation(&state.db, &made.id, "iPhone").await.unwrap().unwrap();
+    let mut old = made.id.clone();
+    for _ in 0..2 {
+        let (id, token) = store::add_client(&state.db, "iPhone").await.unwrap();
+        super::replace(&state, id.clone(), old);
+        assert_eq!(call(&status, "GET", "/api/tasks", Some(&token), None).await.0, 200);
+        let clients = store::clients(&state.db).await.unwrap();
+        assert_eq!(clients.iter().map(|client| (client.id.as_str(), client.place.as_str())).collect::<Vec<_>>(), [(id.as_str(), made.id.as_str())]);
+        old = id;
+    }
+    // Invited anew, it is met at the new place.
+    let again = invitations::make(&state).await.unwrap();
+    let token = store::accept_invitation(&state.db, &again.id, "iPhone").await.unwrap().unwrap();
+    super::replace(&state, again.id.clone(), old);
+    assert_eq!(call(&status, "GET", "/api/tasks", Some(&token), None).await.0, 200);
+    let clients = store::clients(&state.db).await.unwrap();
+    assert_eq!(clients.iter().map(|client| (&client.id, &client.place)).collect::<Vec<_>>(), [(&again.id, &again.id)]);
+}
+
+// ---- pairing by a link and by invitation -------------------------------------------------------------------------
+
+/// A pairing link's fields, as the iPhone app reads them.
+fn read_link(link: &str) -> std::collections::HashMap<String, String> {
+    let link = url::Url::parse(link).unwrap();
+    assert_eq!((link.scheme(), link.host_str()), ("cascade-pair", Some("mac")));
+    assert!(!link.query().unwrap().contains('+'), "a space is %20, which every reader takes");
+    link.query_pairs().into_owned().collect()
+}
+
+#[tokio::test]
+async fn the_sheets_qr_code_lets_its_reader_in_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, status) = listening(dir.path()).await;
+    let (old, held) = store::add_client(&state.db, "iPhone").await.unwrap();
+    let link = read_link(&pairing::open(&state, "Studio Mac").await.unwrap().link);
+    assert_eq!((link["name"].as_str(), Some(&link["id"])), ("Studio Mac", status.fingerprint.as_ref()));
+    assert!(link["at"].ends_with(&format!(":{}", status.port.unwrap())));
+
+    assert_eq!(call(&status, "POST", "/pair/request", Some("made up"), Some(json!({}))).await.0, 403);
+    let asked = json!({ "label": "iPhone", "replaces": held });
+    let (code, given) = call(&status, "POST", "/pair/request", Some(&link["token"]), Some(asked.clone())).await;
+    assert_eq!(code, 200);
+    assert_eq!(call(&status, "GET", "/api/tasks", given["token"].as_str(), None).await.0, 200);
+    assert!(!store::client_exists(&state.db, &old).await.unwrap(), "paired again, it is listed once");
+    assert!(!pairing::window(&state).open);
+    assert_eq!(call(&status, "POST", "/pair/request", Some(&link["token"]), Some(asked)).await.0, 403, "used up");
+
+    let link = read_link(&pairing::open(&state, "Mac").await.unwrap().link);
+    pairing::close(&state);
+    assert_eq!(call(&status, "POST", "/pair/request", Some(&link["token"]), Some(json!({}))).await.0, 403, "the sheet was closed");
+}
+
+async fn ask(tunnel: &quinn::Connection, token: &str, asker: &str) -> anyhow::Result<(u16, Value)> {
+    let tls = identity::pinned_client_config("unused").unwrap();
+    let body = json!({ "label": format!("{asker}’s iPhone"), "asker": asker });
+    let route = client::Route::Tunnel(tunnel.clone());
+    client::request(route, tls, hyper::Method::POST, "/pair/request", Some(token), Some(&body), client::PAIRING_BODY).await.map(|(status, value)| (status.as_u16(), value))
+}
+
+#[tokio::test]
+async fn an_invited_device_gets_nothing_until_it_is_allowed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, status) = listening(dir.path()).await;
+    let made = invitations::make(&state).await.unwrap();
+    assert!(invitations::answer(&state, &made.id, "Sam", true).await.is_err(), "nobody asks: a yes is not kept");
+    let tunnel = dialled(&state, &status, &made.token).await;
+    assert_eq!(through(&tunnel, hyper::Method::GET, "/api/tasks", Some(&made.token)).await.unwrap(), 401);
+    assert_eq!(through(&tunnel, hyper::Method::POST, "/pair/start", None).await.unwrap(), 404);
+    assert_eq!(ask(&tunnel, "made up", "Sam").await.unwrap().0, 403);
+
+    assert_eq!(ask(&tunnel, &made.token, "Sam").await.unwrap(), (202, json!({ "waiting": true })));
+    // Another device that has the token too.
+    assert_eq!(ask(&tunnel, &made.token, "Eve").await.unwrap().0, 202);
+    let shown = invitations::list(&state).await.unwrap().remove(0);
+    assert_eq!((shown.asking.as_deref(), shown.asker.as_deref()), (Some("Sam’s iPhone"), Some("Sam")));
+    assert!(invitations::answer(&state, &made.id, "Eve", true).await.is_err(), "a yes about one that has gone is not another's");
+    assert!(store::clients(&state.db).await.unwrap().is_empty());
+    invitations::answer(&state, &made.id, "Sam", true).await.unwrap();
+    assert_eq!(ask(&tunnel, &made.token, "Eve").await.unwrap().0, 202, "the yes was for the device that was shown");
+    let (code, given) = ask(&tunnel, &made.token, "Sam").await.unwrap();
+    let token = given["token"].as_str().unwrap();
+    assert!(code == 200 && token != made.token);
+
+    // The same tunnel now serves it, as the client of the invitation's id, which is used up.
+    assert_eq!(through(&tunnel, hyper::Method::GET, "/api/tasks", Some(token)).await.unwrap(), 200);
+    assert_eq!(store::clients(&state.db).await.unwrap()[0].id, made.id);
+    assert!(invitations::list(&state).await.unwrap().is_empty());
+    assert_eq!(ask(&tunnel, &made.token, "Sam").await.unwrap().0, 403);
+    let again = punch::Offer::new(status.fingerprint.as_deref().unwrap(), &made.token, vec![]).unwrap();
+    assert!(tunnels::answer_by(&state, again, &[]).await.is_err());
+    super::revoke(&state, &made.id).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), tunnel.closed()).await.expect("revoked");
+}
+
+#[tokio::test]
+async fn a_refused_or_expired_invitation_is_worth_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, status) = listening(dir.path()).await;
+    let made = invitations::make(&state).await.unwrap();
+    let tunnel = dialled(&state, &status, &made.token).await;
+    let (asked, refused) = tokio::join!(ask(&tunnel, &made.token, "Sam"), async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        invitations::answer(&state, &made.id, "Sam", false).await
+    });
+    refused.unwrap();
+    assert_eq!(asked.unwrap().0, 403);
+    tokio::time::timeout(Duration::from_secs(4), tunnel.closed()).await.expect("its tunnel goes too");
+    assert!(store::clients(&state.db).await.unwrap().is_empty());
+
+    let (_, token) = store::add_invitation(&state.db, chrono::Utc::now().timestamp() - 1).await.unwrap();
+    let late = punch::Offer::new(status.fingerprint.as_deref().unwrap(), &token, vec![]).unwrap();
+    assert!(tunnels::answer_by(&state, late, &[]).await.is_err());
+}
+
+// ---- notifications and the log ------------------------------------------------------------------
+
+async fn until<F: std::future::Future<Output = bool>>(mut done: impl FnMut() -> F) {
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while !done().await {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("it never came about");
+}
+
+#[tokio::test]
+async fn a_device_that_is_not_looking_has_the_app_tell_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, status) = listening(dir.path()).await;
+    let (id, token) = store::add_client(&state.db, "iPhone").await.unwrap();
+    let mut events = state.events.subscribe();
+    let mut told = move || {
+        let mut told = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            let event: Value = event;
+            if event["type"] == "remote-news" {
+                told.push(event);
+            }
+        }
+        told
+    };
+    let report = async |sessions: Value| {
+        let body = serde_json::from_value(json!({ "sessions": sessions })).unwrap();
+        let _ = super::routes::set_session_status(axum::extract::State(state.clone()), Default::default(), axum::Json(body)).await.unwrap();
+    };
+    let settle = || tokio::time::sleep(Duration::from_millis(400));
+    report(json!({ "s1": { "busy": true } })).await;
+    report(json!({ "s1": { "busy": true, "needsInput": true } })).await;
+    settle().await;
+    assert!(told().is_empty(), "no device wants any");
+    assert_eq!(call(&status, "POST", "/api/notifications", Some(&token), Some(json!({ "wanted": true }))).await.0, 200);
+
+    // Looking: its stream is open.
+    let tls = identity::pinned_client_config(status.fingerprint.as_deref().unwrap()).unwrap();
+    let address = format!("127.0.0.1:{}", status.port.unwrap());
+    let open = client::open(&address, tls, hyper::Method::GET, "/api/stream?changes=true", Some(&token), None).await.unwrap();
+    report(json!({ "s1": { "busy": true } })).await;
+    report(json!({ "s1": { "busy": true, "needsInput": true } })).await;
+    settle().await;
+    assert!(told().is_empty());
+    drop(open);
+    until(|| async { !state.remote.listening(&id) }).await;
+
+    // Answered at the Mac before it was told: nothing to say.
+    report(json!({ "s1": { "busy": true } })).await;
+    report(json!({ "s1": { "busy": true, "needsInput": true } })).await;
+    report(json!({ "s1": { "busy": true } })).await;
+    settle().await;
+    assert!(told().is_empty());
+    // Asked, answered and asked again at once: told once.
+    report(json!({ "s1": { "busy": true, "needsInput": true } })).await;
+    report(json!({ "s1": { "busy": true } })).await;
+    report(json!({ "s1": { "busy": true, "needsInput": true } })).await;
+    settle().await;
+    assert_eq!(told().len(), 1);
+    report(json!({ "s1": { "done": true, "completionId": "t1" } })).await;
+    settle().await;
+    assert_eq!(told(), [json!({ "type": "remote-news", "task": "s1", "asks": false, "places": [id] })]);
+
+    assert_eq!(call(&status, "POST", "/api/notifications", Some(&token), Some(json!({ "wanted": false }))).await.0, 200);
+    report(json!({ "s1": { "done": true, "completionId": "t2" } })).await;
+    settle().await;
+    assert!(told().is_empty());
+}
+
+#[tokio::test]
+async fn a_devices_lost_connections_are_kept_in_the_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, status) = listening(dir.path()).await;
+    let (_, token) = store::add_client(&state.db, "iPhone").await.unwrap();
+    let drops = json!({ "drops": [{ "at": 1_766_000_000, "road": "direct", "seconds": 90, "why": "x".repeat(1000) }] });
+    assert_eq!(call(&status, "POST", "/api/drops", None, Some(drops.clone())).await.0, 401);
+    assert_eq!(call(&status, "POST", "/api/drops", Some(&token), Some(drops)).await.0, 200);
+    until(|| async {
+        let logged = serde_json::to_string(&state.db.query_logs(Some("remote"), None, 20).await.unwrap()).unwrap();
+        logged.contains("client_dropped") && !logged.contains(&"x".repeat(301))
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn every_route_a_device_posts_to_takes_a_packed_body() {
+    use super::client;
+    let dir = tempfile::tempdir().unwrap();
+    let (state, status) = listening(dir.path()).await;
+    let (_, token) = store::add_client(&state.db, "iPhone").await.unwrap();
+    assert!(state.remote.dictation.set(Box::new(|_, _, reply| drop(reply.send(Ok("heard".to_owned()))))).is_ok());
+    let long = "a".repeat(2000);
+    let lost: Vec<_> = (0..35).map(|at| json!({ "at": 1_766_000_000 + at, "road": "direct", "seconds": at, "why": "timed out" })).collect();
+    for (path, body) in [
+        ("/api/drops", json!({ "drops": lost })),
+        ("/api/notifications", json!({ "wanted": true, "more": long })),
+        ("/api/session-input", json!({ "text": long })),
+        ("/api/dictation/send", json!({ "line": long })),
+        ("/api/dictation", json!({ "audio": long })),
+    ] {
+        let tls = identity::pinned_client_config(status.fingerprint.as_deref().unwrap()).unwrap();
+        let (code, answer) = client::request(&address(&status), tls, hyper::Method::POST, path, Some(&token), Some(&body), client::PAIRED_BODY).await.unwrap();
+        assert_eq!(code, 200, "{path}: {answer}");
+    }
+    until(|| async {
+        let logged = serde_json::to_string(&state.db.query_logs(Some("remote"), None, 100).await.unwrap()).unwrap();
+        logged.matches("client_dropped").count() == 35
+    })
+    .await;
+}
+
+/// Against the real internet, by hand: `cargo test … what_this_network_allows -- --ignored --nocapture`.
+#[tokio::test]
+#[ignore = "asks real STUN servers and the router"]
+async fn what_this_network_allows() {
+    let socket = punch::bind().unwrap();
+    let gathered = punch::gather(&socket, punch::STUN).await.unwrap();
+    println!("servers {:?}\ncandidates {:?}", gathered.servers, gathered.candidates);
+    let mapping = mapping::open(socket.local_addr().unwrap().port()).await;
+    println!("forwarded {:?}", mapping.as_ref().map(|mapping| mapping.address));
+    assert!(!gathered.servers.is_empty());
 }

@@ -67,6 +67,9 @@ pub(crate) struct Client {
     pub label: String,
     pub created_at: String,
     pub last_seen_at: Option<String>,
+    /// The invitation it, or the client it replaced, was let in by: what its place in iCloud is named for.
+    /// Its own id for one never invited.
+    pub place: String,
 }
 
 /// A new paired client, and the token it is given; only the token's hash is stored.
@@ -111,13 +114,107 @@ pub(crate) async fn clients(db: &Database) -> rusqlite::Result<Vec<Client>> {
     db.durable
         .call(|conn| {
             let mut statement =
-                conn.prepare("SELECT id, label, created_at, last_seen_at FROM remote_clients ORDER BY created_at")?;
+                conn.prepare(
+                    "SELECT id, label, created_at, last_seen_at, COALESCE(invitation, id) FROM remote_clients
+                     LEFT JOIN remote_guests ON client = id ORDER BY created_at",
+                )?;
             let rows = statement.query_map([], |row| {
-                Ok(Client { id: row.get(0)?, label: row.get(1)?, created_at: row.get(2)?, last_seen_at: row.get(3)? })
+                Ok(Client { id: row.get(0)?, label: row.get(1)?, created_at: row.get(2)?, last_seen_at: row.get(3)?, place: row.get(4)? })
             })?;
             rows.collect()
         })
         .await
+}
+
+/// Who may make an offer (`tunnels`): a paired client or an invitation still standing.
+pub(crate) struct Holder {
+    pub id: String,
+    pub digest: String,
+    pub invited: bool,
+}
+
+pub(crate) async fn holders(db: &Database) -> rusqlite::Result<Vec<Holder>> {
+    db.durable
+        .call(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT id, token_sha256, 0 FROM remote_clients
+                 UNION ALL SELECT id, token_sha256, 1 FROM remote_invitations WHERE expires > ?1",
+            )?;
+            let rows = statement.query_map([Utc::now().timestamp()], |row| Ok(Holder { id: row.get(0)?, digest: row.get(1)?, invited: row.get(2)? }))?;
+            rows.collect()
+        })
+        .await
+}
+
+pub(crate) async fn add_invitation(db: &Database, expires: i64) -> anyhow::Result<(String, String)> {
+    let id = Uuid::new_v4().to_string();
+    let token = identity::token()?;
+    let (row, digest) = (id.clone(), identity::digest(&token));
+    db.durable
+        .call(move |conn| {
+            conn.execute("DELETE FROM remote_invitations WHERE expires <= ?1", [Utc::now().timestamp()])?;
+            conn.execute("INSERT INTO remote_invitations (id, token_sha256, expires) VALUES (?1, ?2, ?3)", params![row, digest, expires])
+        })
+        .await?;
+    Ok((id, token))
+}
+
+/// The invitations still standing: id and when each ends.
+pub(crate) async fn invitations(db: &Database) -> rusqlite::Result<Vec<(String, i64)>> {
+    db.durable
+        .call(|conn| {
+            let mut statement = conn.prepare("SELECT id, expires FROM remote_invitations WHERE expires > ?1 ORDER BY expires")?;
+            let rows = statement.query_map([Utc::now().timestamp()], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect()
+        })
+        .await
+}
+
+pub(crate) async fn invitation_for(db: &Database, token: &str) -> rusqlite::Result<Option<String>> {
+    let digest = identity::digest(token);
+    db.durable
+        .call(move |conn| {
+            conn.query_row("SELECT id FROM remote_invitations WHERE token_sha256=?1 AND expires > ?2", params![digest, Utc::now().timestamp()], |row| row.get(0))
+                .optional()
+        })
+        .await
+}
+
+pub(crate) async fn invited(db: &Database, id: &str) -> rusqlite::Result<bool> {
+    let id = id.to_owned();
+    db.durable.call(move |conn| conn.query_row("SELECT EXISTS(SELECT 1 FROM remote_invitations WHERE id=?1)", [id], |row| row.get(0))).await
+}
+
+pub(crate) async fn remove_invitation(db: &Database, id: &str) -> rusqlite::Result<bool> {
+    let id = id.to_owned();
+    db.durable.call(move |conn| Ok(conn.execute("DELETE FROM remote_invitations WHERE id=?1", [id])? > 0)).await
+}
+
+/// Makes an invitation the client of the same id and answers its token; None when the invitation
+/// is gone, used or cancelled.
+pub(crate) async fn accept_invitation(db: &Database, id: &str, label: &str) -> anyhow::Result<Option<String>> {
+    let token = identity::token()?;
+    let (id, label, digest) = (id.to_owned(), label.to_owned(), identity::digest(&token));
+    let accepted = db
+        .durable
+        .call(move |conn| {
+            let change = conn.unchecked_transaction()?;
+            if change.execute("DELETE FROM remote_invitations WHERE id=?1", [&id])? == 0 {
+                return Ok(false);
+            }
+            change.execute("INSERT INTO remote_clients (id, label, token_sha256, created_at) VALUES (?1, ?2, ?3, ?4)", params![id, label, digest, now()])?;
+            // Met where it was invited, whichever client it replaces (`inherit`).
+            change.execute("INSERT OR REPLACE INTO remote_guests (client, invitation) VALUES (?1, ?1)", [&id])?;
+            change.commit()?;
+            Ok(true)
+        })
+        .await?;
+    Ok(accepted.then_some(token))
+}
+
+/// Whether `id` is a paired client's or an invitation's, which becomes one.
+pub(crate) async fn known(db: &Database, id: &str) -> rusqlite::Result<bool> {
+    Ok(client_exists(db, id).await? || invited(db, id).await?)
 }
 
 pub(crate) async fn client_exists(db: &Database, id: &str) -> rusqlite::Result<bool> {
@@ -127,10 +224,56 @@ pub(crate) async fn client_exists(db: &Database, id: &str) -> rusqlite::Result<b
         .await
 }
 
+/// `new` replaces `old`, and is met in iCloud where `old` was, unless it was invited to a place of its own.
+pub(crate) async fn inherit(db: &Database, new: &str, old: &str) -> rusqlite::Result<()> {
+    let (new, old) = (new.to_owned(), old.to_owned());
+    db.durable
+        .call(move |conn| {
+            conn.execute(
+                "INSERT OR IGNORE INTO remote_guests (client, invitation)
+                 VALUES (?1, COALESCE((SELECT invitation FROM remote_guests WHERE client=?2), ?2))",
+                params![new, old],
+            )?;
+            Ok(())
+        })
+        .await
+}
+
 /// Forgets a client; answers whether there was one.
 pub(crate) async fn remove_client(db: &Database, id: &str) -> rusqlite::Result<bool> {
     let id = id.to_owned();
-    db.durable.call(move |conn| Ok(conn.execute("DELETE FROM remote_clients WHERE id=?1", [id])? > 0)).await
+    db.durable
+        .call(move |conn| {
+            conn.execute("DELETE FROM remote_guests WHERE client=?1", [&id])?;
+            conn.execute("DELETE FROM remote_notified WHERE client=?1", [&id])?;
+            Ok(conn.execute("DELETE FROM remote_clients WHERE id=?1", [&id])? > 0)
+        })
+        .await
+}
+
+/// The paired devices that want notifications (`news`), and the place in iCloud each is met at.
+pub(crate) async fn notified(db: &Database) -> rusqlite::Result<Vec<(String, String)>> {
+    db.durable
+        .call(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT notified.client, COALESCE(invitation, notified.client) FROM remote_notified notified
+                 LEFT JOIN remote_guests guest ON guest.client = notified.client",
+            )?;
+            let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect()
+        })
+        .await
+}
+
+pub(crate) async fn set_notified(db: &Database, client: &str, wanted: bool) -> rusqlite::Result<()> {
+    let client = client.to_owned();
+    db.durable
+        .call(move |conn| {
+            let change = if wanted { "INSERT OR IGNORE INTO remote_notified (client) VALUES (?1)" } else { "DELETE FROM remote_notified WHERE client=?1" };
+            conn.execute(change, [client])?;
+            Ok(())
+        })
+        .await
 }
 
 pub use super::handshake::Peer;

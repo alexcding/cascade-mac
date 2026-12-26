@@ -3,6 +3,8 @@ import SwiftUI
 struct SettingsView: View {
     let connections: ConnectionsViewModel
     let coordinator: AppCoordinator
+    let push: PushNotifications
+    @AppStorage("notifications") private var notifications = false
     @AppStorage("chat.fontSize") private var fontSize = 20
     @AppStorage("browser.lowData") private var lowData = false
     @AppStorage("terminal.wrapLines") private var wrap = true
@@ -16,6 +18,17 @@ struct SettingsView: View {
                         ConnectionsView(model: connections, coordinator: coordinator)
                     } label: {
                         Label("Devices", systemImage: "desktopcomputer")
+                    }
+                }
+                if PushNotifications.available {
+                    Section {
+                        Toggle("Notifications", isOn: Binding(get: { notifications }, set: { on in
+                            notifications = on
+                            Task { if await push.turn(on: on) != on { notifications = false } }
+                        }))
+                        if let error = push.error ?? connections.roads.newsError { Text(error).font(.footnote).foregroundStyle(.red) }
+                    } footer: {
+                        Text("When an agent finishes or needs your answer while Cascade isn’t open. They come through iCloud, without the task’s name.")
                     }
                 }
                 Section("Chat") {

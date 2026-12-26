@@ -8,6 +8,10 @@ publish = false
 [lib]
 crate-type = ["staticlib"]
 
+[features]
+# Never on: `cascade-backend` has it, and the files both compile tell the Mac's side by it.
+host = []
+
 [dependencies]
 anyhow = "1.0"
 base64 = "0.22"
@@ -16,7 +20,9 @@ futures-util = "0.3"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+if-addrs = "0.13"
 percent-encoding = "2"
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }

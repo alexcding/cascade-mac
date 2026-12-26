@@ -18,6 +18,8 @@ import Observation
     private(set) var nearby: [RemoteBonjour.Sighting] = []
     /// The code shown while a pairing window is open, and when it closes.
     private(set) var pairingCode: String?
+    /// What the QR code beside it says, for a phone's camera.
+    private(set) var pairingLink: String?
     private(set) var pairingCloses: Date?
     private(set) var attemptsLeft = 3
     /// A pairing this Mac is making with another, and why the last one failed.
@@ -26,6 +28,16 @@ import Observation
     private(set) var saving = false
     /// This Mac does not go to sleep by itself while other Macs may connect (`RemoteKeepAwake`).
     private(set) var keepsAwake: Bool
+    /// What meets devices on other networks; nil in a build with no iCloud, where nothing offers it.
+    var meeting: RemoteMeeting?
+    /// Connect from anywhere was turned on or off.
+    @ObservationIgnored var onAnywhere: () -> Void = {}
+    private(set) var anywhere = RemoteCloud.enabled
+    private(set) var invitations: [RemoteInvitationState] = []
+    /// An invitation being made, then its link until another is made.
+    private(set) var inviting = false
+    private(set) var invitationLink: URL?
+    @ObservationIgnored private var invitationID: String?
     private(set) var error: String?
     private(set) var retired = false
     private(set) var active = false
@@ -61,9 +73,9 @@ import Observation
     func connect(_ service: (any RemoteServing)?) {
         guard !retired else { return }
         self.service = service; generation = UUID()
-        saving = false; pairing = false; error = nil; pairError = nil
+        saving = false; pairing = false; inviting = false; error = nil; pairError = nil
         clearPairing()
-        if service == nil { status = nil; clients = []; peers = []; return }
+        if service == nil { status = nil; clients = []; peers = []; setInvitations([]); return }
         if active { refresh() }
     }
 
@@ -94,12 +106,14 @@ import Observation
                 async let clients = service.clients()
                 async let peers = service.peers()
                 async let window = service.pairingWindow()
-                let read = try await (status, clients, peers, window)
+                async let invitations = service.invitations()
+                let read = try await (status, clients, peers, window, invitations)
                 guard let self, !self.retired, self.generation == token else { return }
                 self.status = read.0; self.clients = read.1; self.error = nil
                 self.onStatus(read.0)
                 self.setPeers(read.2)
                 self.windowRead(read.3)
+                self.setInvitations(read.4)
             } catch {
                 RemoteBonjour.log.error("settings read failed: \(error.localizedDescription, privacy: .public)")
                 guard let self, !self.retired, self.generation == token else { return }
@@ -131,6 +145,47 @@ import Observation
         if let status { onStatus(status) }
     }
 
+    func setAnywhere(_ value: Bool) {
+        guard !retired, anywhere != value else { return }
+        anywhere = value
+        RemoteCloud.enabled = value
+        onAnywhere()
+    }
+
+    /// Something asked for here failed elsewhere in the app.
+    func report(_ error: any Error) {
+        if !retired { self.error = error.localizedDescription }
+    }
+
+    /// Makes a link for someone with another Apple Account.
+    func invite() async {
+        guard !retired, !inviting, let meeting, let address else { return }
+        let token = generation
+        inviting = true; error = nil; invitationLink = nil
+        defer { if generation == token { inviting = false } }
+        do {
+            let made = try await meeting.invite(name: name() ?? "Mac", address: address)
+            guard !retired, generation == token else { return }
+            invitationLink = made.link
+            invitationID = made.id
+            refresh()
+        } catch {
+            if !retired, generation == token { self.error = error.localizedDescription }
+        }
+    }
+
+    func cancel(_ invitation: RemoteInvitationState) async {
+        guard !retired, let service else { return }
+        do { try await service.cancel(invitation: invitation.id) } catch { self.error = error.localizedDescription }
+        refresh()
+    }
+
+    /// The link shown goes with its invitation, used or cancelled.
+    private func setInvitations(_ listed: [RemoteInvitationState]) {
+        if invitationLink != nil, !listed.contains(where: { $0.id == invitationID }) { invitationLink = nil; invitationID = nil }
+        if invitations != listed { invitations = listed }
+    }
+
     /// Opens a pairing window and shows its code.
     func openPairing() async {
         guard !retired, let service else { return }
@@ -140,6 +195,7 @@ import Observation
             let opened = try await service.openPairing(name: name())
             guard !retired, generation == token else { return }
             pairingCode = opened.code
+            pairingLink = opened.link
             attemptsLeft = 3
             closes(in: opened.seconds)
         } catch {
@@ -206,7 +262,7 @@ import Observation
     func receive(_ event: ServerEvent) {
         guard !retired, service != nil else { return }
         switch event.type {
-        case "remote-clients", "remote-peers", "remote-host":
+        case "remote-clients", "remote-peers", "remote-host", "remote-invitations":
             if active { refresh() }
         case "remote-pairing":
             readWindow()
@@ -224,7 +280,7 @@ import Observation
         guard !retired else { return }
         setActive(false)
         clearPairing()
-        retired = true; service = nil; onStatus = { _ in }
+        retired = true; service = nil; onStatus = { _ in }; onAnywhere = {}; meeting = nil
     }
 
     func disconnect() {
@@ -304,7 +360,7 @@ import Observation
     }
 
     private func clearPairing() {
-        pairingCode = nil; pairingCloses = nil; attemptsLeft = 3
+        pairingCode = nil; pairingLink = nil; pairingCloses = nil; attemptsLeft = 3
         expiry?.cancel(); expiry = nil
     }
 }

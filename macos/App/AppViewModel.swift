@@ -49,6 +49,16 @@ public final class AppViewModel {
     @ObservationIgnored var hostAdvertiser: (key: String, advertiser: RemoteAdvertiser)?
     /// Keeps this Mac from sleeping while other Macs may connect, when Settings → Remote says so.
     @ObservationIgnored let remoteKeepAwake = RemoteKeepAwake()
+    /// What lets paired devices on other networks find this Mac (`meetDevices`); nil in a build with no iCloud.
+    @ObservationIgnored lazy var remoteMeeting: RemoteMeeting? = RemoteCloud.container.map {
+        let cloud = CloudRendezvous(container: $0)
+        return RemoteMeeting(store: cloud, news: cloud)
+    }
+    /// This Mac's listener as last read, for `meetDevices` when only the setting changed.
+    @ObservationIgnored var hostStatus: RemoteStatus?
+    @ObservationIgnored var allowingTunnels: Task<Void, Never>?
+    /// The invitations whose device the person is being asked about.
+    @ObservationIgnored var askingGuests: Set<String> = []
     /// The chat backend while connected; a chat page looks it up for each request.
     @ObservationIgnored private(set) var chatService: (any ChatServing)?
     @ObservationIgnored let chatFactory: any ChatFeatureFactory

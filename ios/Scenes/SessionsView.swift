@@ -34,9 +34,23 @@ final class SessionsViewModel {
         if let session { receipts.markSeen(session.id) }
     }
 
-    init(mac: PairedMac, remote: any RemoteServing, defaults: UserDefaults? = nil) {
+    private let roads: MacRoads?
+    private let tunnel: (any Tunnelling)?
+    /// None of the Mac's addresses answers; it is met through iCloud, and why the last try of that failed.
+    private(set) var unreachable = false
+    private(set) var reaching = false
+    private var reachError: String?
+    private var pause: Task<Void, Never>?
+    private var meeting: Task<Void, any Error>?
+    /// How often the addresses are asked while iCloud is waited for.
+    private let knocking: Duration
+
+    init(mac: PairedMac, remote: any RemoteServing, roads: MacRoads? = nil, defaults: UserDefaults? = nil, tunnel: (any Tunnelling)? = nil, knocking: Duration = .seconds(5)) {
         self.mac = mac
         self.remote = remote
+        self.roads = roads
+        self.tunnel = tunnel
+        self.knocking = knocking
         receipts = ChatReadState(mac: mac.id, defaults: defaults)
     }
 
@@ -86,13 +100,19 @@ final class SessionsViewModel {
     private(set) var eventsLive = false
 
     func monitor(notify: (RemoteChanges) -> Void) async {
+        // Of the time before this one, which ended with the app in the background or another tab shown.
+        eventsLive = false
         while !Task.isCancelled {
+            var lost: RemoteError?
             do {
                 let feed = try remote.changes(on: mac)
                 defer { feed.close() }
                 try await withTaskCancellationHandler {
                     for try await changes in feed.values {
                         guard !Task.isCancelled else { return }
+                        roads?.answers(mac, by: changes.road)
+                        // Behind the first look at the tasks, which is what the person waits for.
+                        if !eventsLive, let roads { Task { [mac] in await roads.connected(mac) } }
                         eventsLive = true
                         await refresh(changes)
                         guard !Task.isCancelled else { return }
@@ -104,15 +124,83 @@ final class SessionsViewModel {
                 }
             } catch {
                 // Older hosts and interrupted streams still work by snapshot.
+                lost = error as? RemoteError
             }
             guard !Task.isCancelled else { return }
+            if let lost { roads?.lost(mac, lost) }
             let failedRead = eventsLive && error != nil
             eventsLive = false
-            if !failedRead { await refresh() }
+            if let lost, lost.unreachable, lost.dropped == nil, tunnel != nil {
+                // Asked at every address just now: asking them all again only holds up the other way.
+                request += 1
+                failed(lost)
+            } else if !failedRead { await refresh() }
             guard !Task.isCancelled else { return }
             notify(RemoteChanges(full: true))
-            try? await Task.sleep(for: .seconds(error == nil ? 10 : 20))
+            // It answers again already, by another way: its changes are listened to at once.
+            if error == nil, let up = lost?.dropped?.seconds, up >= 5 { continue }
+            if await meet() { continue }
+            guard !Task.isCancelled else { return }
+            let seconds = error == nil ? 10 : 20
+            let pause = Task { _ = try? await Task.sleep(for: .seconds(seconds)) }
+            self.pause = pause
+            await withTaskCancellationHandler { await pause.value } onCancel: { pause.cancel() }
         }
+    }
+
+    /// Connects to a Mac that none of its addresses reaches, introduced by iCloud. Answers whether to try it
+    /// again at once.
+    private func meet() async -> Bool {
+        guard let tunnel, unreachable else { return false }
+        reaching = true
+        defer { reaching = false; meeting = nil }
+        let meeting = Task { [mac] in try await tunnel.open(to: mac) }
+        self.meeting = meeting
+        let knock = Task { await self.knock(until: meeting) }
+        defer { knock.cancel() }
+        do {
+            try await withTaskCancellationHandler { try await meeting.value } onCancel: { meeting.cancel() }
+            reachError = nil
+        } catch {
+            guard !Task.isCancelled else { return false }
+            // Given up for a new network, or for an address that answers again, not failed.
+            if meeting.isCancelled { return true }
+            reachError = error.localizedDescription
+            return false
+        }
+        return true
+    }
+
+    /// Asks the Mac's addresses while iCloud is waited for: a Mac that was away only a moment answers there
+    /// long before.
+    private func knock(until meeting: Task<Void, any Error>) async {
+        while (try? await Task.sleep(for: knocking)) != nil {
+            do { _ = try await remote.states(on: mac) } catch {
+                guard !Task.isCancelled else { return }
+                // Any other error is the Mac's own answer.
+                if (error as? RemoteError)?.unreachable != false { continue }
+            }
+            meeting.cancel()
+            return
+        }
+    }
+
+    private func failed(_ error: any Error) {
+        self.error = error.localizedDescription
+        unreachable = (error as? RemoteError)?.unreachable == true
+        discoveryAttempt = request
+    }
+
+    /// What to say while the Mac does not answer.
+    var problem: String? {
+        guard let error, unreachable else { return error }
+        return reaching ? String(localized: "Connecting to your Mac from this network…") : reachError ?? error
+    }
+
+    /// The network changed: tried again now, not when the pause after the last failure ends.
+    func retry() {
+        pause?.cancel()
+        meeting?.cancel()
     }
 
     private var loadingFull = false
@@ -141,12 +229,11 @@ final class SessionsViewModel {
                     revision += 1
                 }
                 error = nil
+                unreachable = false
+                reachError = nil
                 discoveryAttempt = nil
             } catch {
-                if !Task.isCancelled, current == request {
-                    self.error = error.localizedDescription
-                    discoveryAttempt = current
-                }
+                if !Task.isCancelled, current == request { failed(error) }
                 return
             }
         }
@@ -234,24 +321,17 @@ struct SessionsView: View {
             directory.sidebar = false
             directory.reconcile()
         }
+        .onChange(of: app.wanted, initial: true) { directory.showWanted() }
+        .onChange(of: directory.active.map { "\($0.id) \($0.model.revision)" }) { directory.showWanted() }
         .onChange(of: directory.sidebar) { _, visible in
             if visible { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
         }
-        // Keep the selected list task alive when the drawer opens or closes.
-        .background {
-            if phase == .active {
-                ForEach(directory.monitored) { host in
-                    Color.clear.task {
-                        await host.model.monitor { changes in
-                            host.workspace.conversation?.changed(changes, sessions: host.model)
-                        }
-                    }
-                    .task(id: host.model.discoveryAttempt) {
-                        if host.model.discoveryAttempt != nil { await connections.rediscover(host.model.mac) }
-                    }
-                }
-            }
-        }
+        // By what is on screen, not by a view's own task: a tab turned to as its Mac was paired had that
+        // task ended as it came up, and never started again.
+        .onChange(of: phase == .active ? directory.monitored.map(\.id) : [], initial: true) { listen() }
+        .onAppear { listen() }
+        .onDisappear { listen() }
+        .onChange(of: connections.roads.moves) { directory.monitored.forEach { $0.model.retry() } }
         .sheet(item: $directory.form) { target in
             NavigationStack {
                 SessionActionView(action: target.action, model: target.host.model) {
@@ -264,6 +344,8 @@ struct SessionsView: View {
             Button("OK") { directory.notice = nil }
         } message: { Text(directory.notice ?? "") }
     }
+
+    private func listen() { directory.listen(phase == .active, connections: connections) }
 }
 
 private struct SessionDetail: View {
@@ -276,7 +358,7 @@ private struct SessionDetail: View {
         @Bindable var workspace = workspace
         VStack(spacing: 0) {
             header
-            if let error = model.error {
+            if let error = model.problem {
                 HStack {
                     Text(error).font(.footnote).lineLimit(3)
                     Button("Try Again") { Task { await model.refresh() } }

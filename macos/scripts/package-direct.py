@@ -30,8 +30,37 @@ def mach_o(path):
         }
 
 
-def sign_app(app, identity, local):
-    config = Path(__file__).resolve().parents[1] / "Resources" / "Configs"
+CONFIG = Path(__file__).resolve().parents[1] / "Resources" / "Configs"
+
+
+def cloud_entitlements(profile, target):
+    """The entitlements of a build that uses iCloud, as `profile` grants them; written to `target`.
+
+    macOS will not launch an app whose restricted entitlements its embedded profile does not grant,
+    so a profile that lacks one is refused here, before anything is signed."""
+    decoded = subprocess.check_output(["security", "cms", "-D", "-i", str(profile)])
+    granted = plistlib.loads(decoded)["Entitlements"]
+    wanted = plistlib.loads((CONFIG / "CascadeCloud.entitlements").read_bytes())
+    wanted["com.apple.developer.aps-environment"] = "production"
+    wanted["com.apple.developer.icloud-container-environment"] = "Production"
+    for key in ["com.apple.application-identifier", "com.apple.developer.team-identifier"]:
+        if key not in granted:
+            raise RuntimeError(f"The provisioning profile has no {key}")
+        wanted[key] = granted[key]
+    if not granted["com.apple.application-identifier"].endswith(".com.alexcding.cascade"):
+        raise RuntimeError("The provisioning profile is for another app")
+    for key, value in wanted.items():
+        if not key.startswith("com.apple.developer."):
+            continue
+        grant = granted.get(key)
+        grants = grant if isinstance(grant, list) else [grant]
+        if grant != "*" and any(item not in grants for item in (value if isinstance(value, list) else [value])):
+            raise RuntimeError(f"The provisioning profile does not grant {key} {value}")
+    target.write_bytes(plistlib.dumps(wanted))
+    return target
+
+
+def sign_app(app, identity, local, app_entitlements=CONFIG / "Cascade.entitlements"):
     common = ["codesign", "--force", "--sign", identity]
     if not local:
         common += ["--options", "runtime", "--timestamp"]
@@ -41,7 +70,7 @@ def sign_app(app, identity, local):
     for binary in sorted(binaries, key=lambda p: (-len(p.parts), str(p))):
         entitlements = []
         if binary == app / "Contents/MacOS/Cascade":
-            entitlements = ["--entitlements", config / "Cascade.entitlements"]
+            entitlements = ["--entitlements", app_entitlements]
         elif "Frameworks" in binary.parts:
             entitlements = ["--preserve-metadata=entitlements"]
         run(*common, *entitlements, binary)
@@ -54,7 +83,7 @@ def sign_app(app, identity, local):
         if not infos or not plistlib.loads(infos[0].read_bytes()).get("CFBundleExecutable"):
             continue
         run(*common, "--preserve-metadata=entitlements", bundle)
-    run(*common, "--entitlements", config / "Cascade.entitlements", app)
+    run(*common, "--entitlements", app_entitlements, app)
     run("codesign", "--verify", "--deep", "--strict", app)
 
 
@@ -82,6 +111,8 @@ def main():
     signing = parser.add_mutually_exclusive_group(required=True)
     signing.add_argument("--local", action="store_true", help="Ad-hoc app for local review; no Apple submission")
     signing.add_argument("--identity", help="Developer ID Application signing identity")
+    parser.add_argument("--provisioning-profile", type=Path,
+                        help="Developer ID profile granting iCloud and pushes, for Connect from anywhere; without it the app is built without")
     parser.add_argument("--notary-profile", help="Existing notarytool Keychain profile")
     # An App Store Connect API key, used as is: nothing is read from or written to the Keychain,
     # so a noninteractive session cannot be refused.
@@ -100,6 +131,10 @@ def main():
         parser.error(f"No API key at {args.notary_key}")
     credentials = (["--key", str(args.notary_key), "--key-id", args.notary_key_id, "--issuer", args.notary_issuer]
                    if all(key) else ["--keychain-profile", args.notary_profile] if args.notary_profile else None)
+    if args.provisioning_profile and args.local:
+        parser.error("An ad-hoc app cannot use a provisioning profile")
+    if args.provisioning_profile and not args.provisioning_profile.is_file():
+        parser.error(f"No provisioning profile at {args.provisioning_profile}")
     if args.local and credentials:
         parser.error("Local packaging does not submit to Apple")
     if not args.local and (not args.identity.startswith("Developer ID Application:") or not credentials):
@@ -133,7 +168,11 @@ def main():
         result.mkdir()
         staged_app = result / "Cascade.app"
         run("ditto", app, staged_app)
-        sign_app(staged_app, args.identity or "-", args.local)
+        entitlements = {}
+        if args.provisioning_profile:
+            entitlements = {"app_entitlements": cloud_entitlements(args.provisioning_profile, stage / "app.entitlements")}
+            shutil.copyfile(args.provisioning_profile, staged_app / "Contents/embedded.provisionprofile")
+        sign_app(staged_app, args.identity or "-", args.local, **entitlements)
         zip_path = result / "Cascade.zip"
         archive(staged_app, zip_path)
         if not args.local:

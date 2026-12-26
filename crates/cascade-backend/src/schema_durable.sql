@@ -67,6 +67,14 @@ CREATE TABLE IF NOT EXISTS remote_clients (
   id TEXT PRIMARY KEY, label TEXT NOT NULL DEFAULT '', token_sha256 TEXT NOT NULL UNIQUE,
   created_at TEXT NOT NULL, last_seen_at TEXT
 );
+-- Invitations not used yet. Their tokens only ask to be let in; an accepted one becomes the client of its id.
+CREATE TABLE IF NOT EXISTS remote_invitations (
+  id TEXT PRIMARY KEY, token_sha256 TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL
+);
+-- A client that replaced an invited one, and the invitation its place in iCloud is named for.
+CREATE TABLE IF NOT EXISTS remote_guests (client TEXT PRIMARY KEY, invitation TEXT NOT NULL);
+-- The paired devices that want notifications.
+CREATE TABLE IF NOT EXISTS remote_notified (client TEXT PRIMARY KEY);
 -- The Macs this one paired with, to see their sessions: `id` is the SHA-256 of the certificate
 -- every connection pins; where they were reached, and the token each request carries.
 CREATE TABLE IF NOT EXISTS remote_peers (

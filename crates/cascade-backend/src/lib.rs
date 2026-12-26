@@ -252,6 +252,10 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/remote", get(remote::routes::status))
         .route("/api/remote/enable", post(remote::routes::enable))
         .route("/api/remote/disable", post(remote::routes::disable))
+        .route("/api/remote/tunnel", post(remote::routes::tunnel))
+        .route("/api/remote/tunnels", post(remote::routes::allow_tunnels))
+        .route("/api/remote/invitations", get(remote::routes::invitations).post(remote::routes::invite))
+        .route("/api/remote/invitations/{id}", post(remote::routes::answer_invitation).delete(remote::routes::cancel_invitation))
         .route("/api/remote/clients", get(remote::routes::clients))
         .route("/api/remote/clients/{id}", delete(remote::routes::revoke))
         .route(

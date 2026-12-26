@@ -10,6 +10,10 @@
 //!
 //! A pairing window is open while the host's sheet is: until it is closed, a client pairs, five
 //! minutes pass, or three attempts are used.
+//!
+//! The sheet also shows a QR code for a phone's camera (`invitations::link`). It carries a token of
+//! the window's own and the certificate's fingerprint, so there is nothing to type or to prove: whoever
+//! sees this Mac's screen is let in at once (`scanned`), as with the code.
 
 use std::{
     collections::HashMap,
@@ -40,6 +44,8 @@ pub(crate) const ATTEMPTS: u8 = 3;
 /// The host's open pairing window.
 pub(crate) struct Window {
     code: String,
+    /// What the QR code's token is stored as.
+    scan: String,
     name: String,
     /// The listener's certificate, which the client's proof must cover.
     fingerprint: String,
@@ -70,6 +76,8 @@ fn code() -> Result<String> {
 pub struct Opened {
     pub code: String,
     pub seconds: u64,
+    /// What the QR code says.
+    pub link: String,
 }
 
 /// Opens a pairing window under `name` (the Mac's name, shown to the other Mac), replacing any
@@ -77,13 +85,16 @@ pub struct Opened {
 pub async fn open(state: &AppState, name: &str) -> Result<Opened> {
     // Under the listener's lock, so turning it off cannot come between the check and the window.
     let running = state.remote.running.lock().await;
-    if running.is_none() {
+    let Some(port) = running.as_ref().map(|running| running.port) else {
         bail!("turn on other Macs' access first");
-    }
+    };
     let host = store::host(&state.db).await?.context("the listener has no certificate")?;
-    let code = code()?;
+    let (code, token) = (code()?, identity::token()?);
+    let expires = chrono::Utc::now().timestamp() + WINDOW.as_secs() as i64;
+    let link = super::invitations::link(state, port, name, &token, expires).await?;
     *lock(&state.remote.pairing) = Some(Window {
         code: code.clone(),
+        scan: identity::digest(&token),
         name: name.to_owned(),
         fingerprint: host.identity.fingerprint(),
         closes: Instant::now() + WINDOW,
@@ -93,7 +104,38 @@ pub async fn open(state: &AppState, name: &str) -> Result<Opened> {
     drop(running);
     super::log(state, "info", "pairing_opened", json!({ "seconds": WINDOW.as_secs() }));
     state.publish(Event::RemotePairing);
-    Ok(Opened { code, seconds: WINDOW.as_secs() })
+    Ok(Opened { code, seconds: WINDOW.as_secs(), link })
+}
+
+/// Lets in the device that read the window's QR code, and closes the window; None when `token` is not
+/// an open window's. `replaces` is the token it held here before.
+pub(crate) async fn scanned(state: &AppState, token: &str, label: &str, replaces: Option<&str>) -> Result<Option<String>, ApiError> {
+    {
+        let mut guard = lock(&state.remote.pairing);
+        if let Some(reason) = settle(&mut guard) {
+            settled(state, reason);
+        }
+        if guard.as_ref().is_none_or(|window| window.scan != identity::digest(token)) {
+            return Ok(None);
+        }
+        *guard = None;
+    }
+    let (id, token) = store::add_client(&state.db, label).await.map_err(ApiError::internal)?;
+    super::log(state, "info", "client_paired", json!({ "label": label, "client": id, "scanned": true, "again": replaces.is_some() }));
+    replace(state, &id, replaces).await;
+    state.publish(Event::RemotePairing);
+    state.publish(Event::RemoteClients);
+    Ok(Some(token))
+}
+
+/// Client `id` held `old` before, a token this host gave: that client goes once the new token is used
+/// (`listener::authorize`), since until then the answer may not have arrived.
+pub(super) async fn replace(state: &AppState, id: &str, old: Option<&str>) {
+    if let Some(old) = old {
+        if let Ok(Some(old)) = store::client_for(&state.db, old).await {
+            super::replace(state, id.to_owned(), old);
+        }
+    }
 }
 
 pub fn close(state: &AppState) {
@@ -266,13 +308,8 @@ pub(crate) async fn finish(State(state): State<AppState>, Json(body): Json<Finis
         ApiError::internal(error)
     })?;
     super::log(&state, "info", "client_paired", json!({ "label": started.label, "client": id, "again": body.replaces.is_some() }));
-    // Only a token this host gave, and only now the code is proven. The old client goes once the
-    // new token is used (`listener::authorize`): until then this answer may not have arrived.
-    if let Some(old) = body.replaces.as_deref() {
-        if let Ok(Some(old)) = store::client_for(&state.db, old).await {
-            super::replace(&state, id, old);
-        }
-    }
+    // Only now the code is proven.
+    replace(&state, &id, body.replaces.as_deref()).await;
     state.publish(Event::RemotePairing);
     state.publish(Event::RemoteClients);
     let proof = proof(&started.key, HOST, &started.transcript, &fingerprint);

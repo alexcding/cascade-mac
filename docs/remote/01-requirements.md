@@ -22,13 +22,13 @@ A mobile app that can remote-control the Cascade desktop app running on the user
 | # | Requirement | Notes |
 |---|---|---|
 | N1 | Live terminal of a session on the phone, with input | Hardest piece; last |
-| N2 | Works away from home Wi-Fi | Tailscale on both devices gets this for free (see research §E); a built-in relay is out of scope |
+| N2 | Works away from home Wi-Fi | A VPN on both devices gets this for free (see research §E); a built-in relay is out of scope |
 | N3 | Per-device revocation | v1 has one host secret; rotating it revokes every phone |
 
 ## Out of scope
 
 - An Android app.
-- A hosted relay/TURN service run by us. Off-network access is delegated to Tailscale.
+- A hosted relay/TURN service run by us. Off-network access is delegated to a VPN.
 - Syncing Cascade's data through iCloud. CloudKit carries only the pairing record and small
   alert records; live state comes over the direct connection.
 - Exposing the existing loopback API as-is. It has no authentication and trusts its callers

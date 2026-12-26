@@ -1,0 +1,5 @@
+// Copy to Signing.local.xcconfig (never committed) to run a Debug build that other networks can reach
+// (docs/remote/08-anywhere.md). It needs a paid developer team: Xcode registers the bundle ID and the
+// iCloud container with that team the first time it signs, and a container can never be deleted.
+CODE_SIGN_STYLE = Automatic
+CODE_SIGN_ENTITLEMENTS = Resources/Configs/CascadeCloud.entitlements

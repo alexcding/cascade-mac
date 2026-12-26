@@ -159,6 +159,12 @@ pub enum Event {
     /// The pairing window opened, closed, paired a Mac or used its attempts up
     /// (`GET /api/remote/pairing`).
     RemotePairing,
+    /// An invitation was made, used or cancelled, or a device asks to be let in with one
+    /// (`GET /api/remote/invitations`).
+    RemoteInvitations,
+    /// Something of `task` that paired devices which are not looking want to hear of: its agent waits for an
+    /// answer, or finished. The app tells them through iCloud, at the `places` they are met.
+    RemoteNews { task: String, asks: bool, places: Vec<String> },
     /// An event a paired Mac told this one, as it told it (`remote::links`).
     Remote { peer: String, relayed: Value },
     /// Whether a paired Mac answers changed: `connecting`, `online`, `offline`, `revoked` or `changed`.
@@ -214,6 +220,11 @@ mod tests {
         assert_eq!(Value::from(Event::RemoteHost), json!({"type":"remote-host"}));
         assert_eq!(Value::from(Event::RemotePeers), json!({"type":"remote-peers"}));
         assert_eq!(Value::from(Event::RemotePairing), json!({"type":"remote-pairing"}));
+        assert_eq!(Value::from(Event::RemoteInvitations), json!({"type":"remote-invitations"}));
+        assert_eq!(
+            Value::from(Event::RemoteNews { task: "t".into(), asks: true, places: vec!["a".into()] }),
+            json!({"type":"remote-news","task":"t","asks":true,"places":["a"]})
+        );
         assert_eq!(
             Value::from(Event::Remote { peer: "ab".into(), relayed: json!({"type":"tasks"}) }),
             json!({"type":"remote","peer":"ab","relayed":{"type":"tasks"}})

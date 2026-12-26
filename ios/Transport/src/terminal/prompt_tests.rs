@@ -62,7 +62,7 @@ async fn ask(
 
 #[tokio::test]
 async fn shared_chat_send_calls_the_mac_without_opening_a_terminal() {
-    let identity = identity::Identity::generate(None).unwrap();
+    let identity = crate::identity::Identity::generate(None).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let tls = TlsAcceptor::from(std::sync::Arc::new(identity.server_config().unwrap()));
     let command = serde_json::from_value(json!({
@@ -84,7 +84,7 @@ async fn shared_chat_send_calls_the_mac_without_opening_a_terminal() {
 #[tokio::test]
 async fn long_paste_and_reply_work_with_new_and_legacy_hosts() {
     for packed in [true, false] {
-        let identity = identity::Identity::generate(None).unwrap();
+        let identity = crate::identity::Identity::generate(None).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mac = Mac {
             id: identity.fingerprint(),
@@ -135,7 +135,7 @@ async fn long_paste_and_reply_work_with_new_and_legacy_hosts() {
 #[tokio::test]
 async fn commands_use_gzip_only_on_a_negotiated_connection() {
     for packed in [true, false] {
-        let identity = identity::Identity::generate(None).unwrap();
+        let identity = crate::identity::Identity::generate(None).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mac = Mac {
             id: identity.fingerprint(),

@@ -7,25 +7,83 @@ private let mac = PairedMac(id: "host", name: "Studio", address: "studio.local:8
 private let session = Session(id: "s", projectId: "p", name: "Fix login", title: "", branch: "fix",
                               worktree: "/work/fix", cli: "test-agent")
 
-private actor Store: MacStoring {
+actor Store: MacStoring {
     var saved = [PairedMac(id: "host", name: "Studio", address: "old.local:8000", token: "old")]
     var fail = false
     func rejectChanges() { fail = true }
-    func load() -> [PairedMac] { saved }
+    var unreadable = false
+    func lock(_ value: Bool) { unreadable = value }
+    func load() throws -> [PairedMac] {
+        if unreadable { throw RemoteError(message: "Keychain locked") }
+        return saved
+    }
     func save(_ macs: [PairedMac]) throws {
         if fail { throw RemoteError(message: "Keychain unavailable") }
         saved = macs
     }
 }
 
-private struct Discovery: Discovering {
+struct Discovery: Discovering {
     var results: [NearbyMac] = []
     func browse() -> AsyncStream<[NearbyMac]> {
         AsyncStream { $0.yield(results); $0.finish() }
     }
 }
 
-private actor Remote: RemoteServing {
+actor ReachStore: ReachStoring {
+    private(set) var saved = [String: MacReach]()
+    func load() -> [String: MacReach] { saved }
+    func save(_ reach: [String: MacReach]) { saved = reach }
+    private(set) var silences = [Unsilenced]()
+    func unsilenced() -> [Unsilenced] { silences }
+    func save(unsilenced: [Unsilenced]) { silences = unsilenced }
+}
+
+actor Remote: RemoteServing {
+    private(set) var known = [String: MacReach]()
+    private(set) var moves = 0
+    private(set) var reported = [ConnectionDrop]()
+    private(set) var notes = [Bool]()
+    private(set) var asks = 0
+    private(set) var replaced: String?
+    /// The Mac lets nobody in.
+    private var closed = false
+    var told = MacReach()
+    func refuse(_ closed: Bool) { self.closed = closed }
+    func tell(_ reach: MacReach) { told = reach }
+    func accept(_ link: PairingLink, label: String, replaces: String?) throws -> String {
+        asks += 1
+        replaced = replaces
+        guard !closed else { throw RemoteError(message: "The Mac didn’t let this device in.") }
+        return "own"
+    }
+    private(set) var joined = [RemoteAnswer]()
+    private(set) var left = [String]()
+    private(set) var abandoned = [String]()
+    func offer(to mac: PairedMac) -> RemoteOffer {
+        RemoteOffer(id: "offer", host: mac.id, candidates: ["198.51.100.1:1"], expires: 0, proof: "proof")
+    }
+    func join(_ mac: PairedMac, offer: RemoteOffer, answer: RemoteAnswer) { joined.append(answer) }
+    func redeem(_ mac: PairedMac, offer: RemoteOffer, answer: RemoteAnswer, label: String, replaces: String?) throws -> String {
+        guard mac.token == "ask" else { throw RemoteError(message: "The Mac didn’t let this device in.") }
+        joined.append(answer)
+        replaced = replaces
+        return "own"
+    }
+    func abandon(_ offer: RemoteOffer) { abandoned.append(offer.id) }
+    func leave(_ id: String) { left.append(id) }
+    func check(_ mac: PairedMac) throws { _ = try states(on: mac) }
+    func know(_ reach: [String: MacReach]) { known = reach }
+    func reach(_ mac: PairedMac) -> MacReach { told }
+    func moved() { moves += 1 }
+    /// What the next notes about notifications meet.
+    var away: RemoteError?
+    func goAway(_ error: RemoteError?) { away = error }
+    func notify(_ mac: PairedMac, wanted: Bool) throws {
+        if let away { throw away }
+        notes.append(wanted)
+    }
+    func report(_ drops: [ConnectionDrop], to mac: PairedMac) { reported += drops }
     func dictate(on mac: PairedMac, frame: DictationFrame) async throws {
         checkedMacs.append(mac)
     }
@@ -43,8 +101,13 @@ private actor Remote: RemoteServing {
         return sharedDraft
     }
     nonisolated let events = AsyncThrowingStream<RemoteChanges, Error>.makeStream()
+    @MainActor private(set) var feeds = 0
+    /// What the next connections meet, one each.
+    @MainActor var downs = [RemoteError]()
     @MainActor func changes(on mac: PairedMac) throws -> RemoteFeed<RemoteChanges> {
-        RemoteFeed(values: events.stream)
+        feeds += 1
+        if !downs.isEmpty { throw downs.removeFirst() }
+        return RemoteFeed(values: events.stream)
     }
     var sidebar: [SidebarGroup]?
     var tasks = [session]
@@ -118,12 +181,13 @@ private actor Remote: RemoteServing {
     }
 
     var failNext = false
-    func disconnect() { failNext = true }
+    private var failure = "Connection lost"
+    func disconnect(_ message: String = "Connection lost") { failNext = true; failure = message }
     func sessions(on mac: PairedMac) throws -> SessionSnapshot {
         listReads += 1
         if failNext {
             failNext = false
-            throw RemoteError(message: "Connection lost")
+            throw RemoteError(message: failure, unreachable: failure == "Connection lost")
         }
         return SessionSnapshot(projects: [.init(id: "p", name: "Cascade")], tasks: tasks, states: sessionStates, sidebar: sidebar)
     }
@@ -185,7 +249,7 @@ private actor Remote: RemoteServing {
     private let remote = Remote()
     private let terminal = Terminal()
     private var container: AppContainer {
-        AppContainer(remote: remote, store: store, discovery: Discovery(), makeTerminal: { terminal })
+        AppContainer(remote: remote, store: store, discovery: Discovery(), reach: ReachStore(), makeTerminal: { terminal })
     }
 
     @Test func dictationUsesTheSelectedMacWithoutWritingToTheSession() async throws {
@@ -339,7 +403,8 @@ private actor Remote: RemoteServing {
         let nearby = try #require(NearbyMac(["id": mac.id, "host": "new.local", "port": "9010"]))
         let moved = PairedMac(id: mac.id, name: mac.name, address: nearby.address, token: mac.token)
         try await store.save([mac])
-        let connections = ConnectionsViewModel(remote: remote, store: store, discovery: Discovery(results: [other, nearby]))
+        let connections = ConnectionsViewModel(remote: remote, store: store, discovery: Discovery(results: [other, nearby]),
+                                               roads: MacRoads(remote: remote, store: ReachStore(), defaults: nil))
         await connections.load()
         let app = AppCoordinator()
         app.focus(mac)

@@ -5,7 +5,7 @@ import Testing
 // MARK: - Fixtures
 
 /// This Mac's remote routes, answered from what the test sets; every call is kept.
-private final class FakeRemote: RemoteServing, @unchecked Sendable {
+final class FakeRemote: RemoteServing, @unchecked Sendable {
     private let lock = NSLock()
     private var _status = RemoteStatus(enabled: true, port: 52000, fingerprint: "self")
     private var _peers: [RemotePeer] = []
@@ -34,9 +34,27 @@ private final class FakeRemote: RemoteServing, @unchecked Sendable {
         log("enabled \(enabled)")
         return lock.withLock { _status.enabled = enabled; return _status }
     }
-    func clients() async throws -> [RemoteClient] { [] }
+    func allowTunnels(_ allowed: Bool) async throws { log("tunnels \(allowed)") }
+    var tunnelled: [RemoteOffer] = []
+    func tunnel(_ offer: RemoteOffer) async throws -> RemoteAnswer {
+        if offer.proof == "bad" { throw BackendError.operation("the offer is from no paired device") }
+        tunnelled.append(offer)
+        return RemoteAnswer(candidates: ["203.0.113.9:4242"])
+    }
+    private var _invitations: [RemoteInvitationState] = []
+    private var _clients: [RemoteClient] = []
+    func set(invitations: [RemoteInvitationState], clients: [RemoteClient] = []) { lock.withLock { _invitations = invitations; _clients = clients } }
+    func invitations() async throws -> [RemoteInvitationState] { lock.withLock { _invitations } }
+    func makeInvitation() async throws -> RemoteInvitationMade {
+        log("invite")
+        lock.withLock { _invitations.append(.init(id: "guest", expires: 100)) }
+        return .init(id: "guest", token: "ask", expires: 100)
+    }
+    func answer(invitation id: String, asker: String, allow: Bool) async throws { log("answer \(id) \(asker) \(allow)") }
+    func cancel(invitation id: String) async throws { log("cancel \(id)"); lock.withLock { _invitations.removeAll { $0.id == id } } }
+    func clients() async throws -> [RemoteClient] { lock.withLock { _clients } }
     func revoke(client id: String) async throws { log("revoke \(id)") }
-    func openPairing(name: String?) async throws -> RemotePairingCode { log("open"); return RemotePairingCode(code: "123456", seconds: lock.withLock { _pairingSeconds }) }
+    func openPairing(name: String?) async throws -> RemotePairingCode { log("open"); return RemotePairingCode(code: "123456", seconds: lock.withLock { _pairingSeconds }, link: "cascade-pair://mac?token=scan") }
     func pairingWindow() async throws -> RemotePairingWindow { RemotePairingWindow(open: false, attemptsLeft: 3, seconds: 0) }
     func closePairing() async throws { log("close") }
     func peers() async throws -> [RemotePeer] { log("peers"); return lock.withLock { _peers } }
@@ -584,9 +602,9 @@ private func event(_ json: String) throws -> ServerEvent {
     model.setActive(false)
 
     await model.openPairing()
-    #expect(model.pairingCode == "123456" && model.pairingCloses != nil)
+    #expect(model.pairingCode == "123456" && model.pairingCloses != nil && model.pairingLink == "cascade-pair://mac?token=scan")
     await model.closePairing()
-    #expect(model.pairingCode == nil && remote.calls.contains("close"))
+    #expect(model.pairingCode == nil && model.pairingLink == nil && remote.calls.contains("close"))
 
     // A code that runs out goes by itself, whether or not the section shows it.
     remote.pairingLasts(0)

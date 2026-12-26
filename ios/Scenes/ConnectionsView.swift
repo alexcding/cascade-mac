@@ -24,7 +24,8 @@ struct ConnectionsView: View {
                             Label {
                                 VStack(alignment: .leading) {
                                     Text(mac.name).font(.headline)
-                                    Text(mac.address).font(.subheadline).foregroundStyle(.secondary)
+                                    Text(model.roads.current[mac.id].map(MacRoads.name) ?? mac.address)
+                                        .font(.subheadline).foregroundStyle(.secondary)
                                 }
                             } icon: { Image(systemName: "desktopcomputer") }
                             .swipeActions {
@@ -43,6 +44,13 @@ struct ConnectionsView: View {
                     }
                     if let error = model.error { Text(error).foregroundStyle(.red) }
                     Button("Pair a Mac", systemImage: "plus") { coordinator.pairing = true }
+                    Section {
+                        NavigationLink("Connection History") {
+                            ConnectionHistoryView(roads: model.roads, macs: model.macs)
+                        }
+                    } footer: {
+                        Text("Cascade uses your local network when it reaches your Mac. From anywhere else iCloud introduces the two, and they connect directly.")
+                    }
                 }
                 .disabled(model.saving)
                 .navigationTitle("Devices")
@@ -84,7 +92,7 @@ private struct WelcomeView: View {
                 VStack(alignment: .leading, spacing: 24) {
                     step("wifi", "Join the same network", "Keep Cascade running on your Mac.")
                     step("switch.2", "Enable Remote", "In Cascade, open Settings → Remote and allow other Macs to connect.")
-                    step("number", "Get a pairing code", "Click Show Code on your Mac. The six digits expire in five minutes.")
+                    step("qrcode", "Scan the QR code", "Click Show Code on your Mac and point this device’s camera at it.")
                 }
                 Link(destination: URL(string: "https://github.com/alexcding/cascade-mac/releases/latest")!) {
                     HStack(spacing: 5) {
@@ -126,10 +134,18 @@ struct PairingView: View {
     @Bindable var model: ConnectionsViewModel
     @Bindable var coordinator: AppCoordinator
     @Environment(\.scenePhase) private var phase
+    @State private var scanning = false
 
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    if ScannerView.supported {
+                        Button("Scan QR Code", systemImage: "qrcode.viewfinder") { scanning = true }
+                    }
+                } header: { Text("QR code") } footer: {
+                    Text("In Cascade on your Mac, open Settings → Remote → Show Code. If someone sent you an invitation, open its link on this device.")
+                }
                 Section {
                     if model.nearby.isEmpty {
                         Label("Looking for nearby Macs…", systemImage: "wifi").foregroundStyle(.secondary)
@@ -152,7 +168,7 @@ struct PairingView: View {
                     TextField("studio.local:12345", text: $model.address)
                         .autocorrectionDisabled().textInputAutocapitalization(.never).keyboardType(.URL)
                 } header: { Text("Mac address") } footer: {
-                    Text("For cellular access, use an address and port you can reach over your private VPN.")
+                    Text("The code works on the same network as your Mac, or over your private VPN.")
                 }
                 Section {
                     TextField("Six-digit code", text: $model.code)
@@ -184,6 +200,7 @@ struct PairingView: View {
             }
         }
         .interactiveDismissDisabled(model.saving)
+        .fullScreenCover(isPresented: $scanning) { ScannerView { coordinator.open(.code($0)) } }
         .task(id: phase) { if phase == .active { await model.browse() } }
         .onDisappear {
             model.address = ""

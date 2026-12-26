@@ -126,6 +126,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { await model.start() }
     }
 
+    // A paired device left an offer in iCloud (`RemoteMeeting`), the only pushes the app has.
+    func application(_ application: NSApplication, didFailToRegisterForRemoteNotificationsWithError error: any Error) {
+        RemoteBonjour.log.error("no pushes: \(error.localizedDescription, privacy: .public)")
+    }
+
+    func application(_ application: NSApplication, didReceiveRemoteNotification userInfo: [String: Any]) {
+        model.remoteMeeting?.look()
+    }
+
     var canCheckForUpdates: Bool {
         termination.pending == nil && updater?.canCheckForUpdates == true
     }

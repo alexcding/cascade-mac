@@ -321,6 +321,14 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
   the transcript has it. Into a question or a list on the screen none is typed, as its Enter would answer: it goes back into the box, as it does when the agent has gone and only its shell
   would read it. Voice control picks from no list by itself, and a screen the app
   cannot draw offers the terminal. Claude's lists are not read.
+- **A paired phone reaches this Mac from another network through iCloud's introduction** (`docs/remote/08-anywhere.md`).
+  The phone leaves a signed offer in the Mac's zone of the person's private CloudKit database, the app hands it to the
+  backend (`RemoteMeeting`, `POST /api/remote/tunnel`), and the two connect directly over QUIC (`remote/punch.rs`,
+  `remote/tunnels.rs`): iCloud carries no traffic, and there is no server of ours. A build not signed for the container
+  (`RemoteCloud.container` nil) offers none of it. Which way is used is decided in `ios/Transport/src/roads.rs`; nothing
+  above it asks. A device is let in by the pairing code, by the QR code beside it, or by an invitation (a `CKShare`),
+  whose token only asks and the person at the Mac allows (`remote/invitations.rs`). A notification is a record's push:
+  never put a task's name or an agent's words in one (`remote/news.rs`).
 - **Views present what the API returns.** No view computes `gh`/`acli`-shaped logic or
   reaches for a CLI; that belongs in the backend.
 - **Theme tokens only** (`Theme/`). The dark theme is a palette swap, never per-widget
