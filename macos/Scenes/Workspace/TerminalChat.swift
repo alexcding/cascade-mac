@@ -78,6 +78,7 @@ import SwiftUI
     }
 
     private func toggle(_ key: String) {
+        transcript.hold()
         next { chat in
             var rows = await ChatRows.shared.toggle(key, of: chat.id)
             if rows == nil {

@@ -9,6 +9,7 @@ import Testing
     ]
     var calls: [(method: String, params: JSONValue)] = []
     var refuses: String?
+    var away = false
     var commands: [JSONValue] { calls.filter { $0.method == "orchestration.dispatchCommand" }.compactMap { $0.params["command"] } }
     func command(_ type: String) -> JSONValue? { commands.last { $0["type"]?.string == type } }
 
@@ -25,7 +26,10 @@ import Testing
         }
     }
     func providers() async throws -> JSONValue { [["provider": "claudeAgent", "available": true, "status": "ready"]] }
-    func snapshot(threadID: String) async throws -> JSONValue { ["snapshotSequence": 1, "thread": .object(thread)] }
+    func snapshot(threadID: String) async throws -> JSONValue {
+        if away { throw ChatRPCError(message: "Not connected") }
+        return ["snapshotSequence": 1, "thread": .object(thread)]
+    }
 }
 
 @MainActor private func eventually(_ what: String = "", _ done: () -> Bool) async throws {
@@ -77,6 +81,30 @@ private func activity(_ kind: String, _ payload: JSONValue) -> JSONValue { ["id"
         try await eventually("back") { box.text == "Hello" && live.error == "Provider offline" }
         live.dismissError()
         #expect(live.error == nil)
+    }
+
+    @Test func aMessageRefusedAfterTheChatIsLeftIsItsDraft() async throws {
+        let backend = ThreadBackend(), live = try await open(backend), box = live.chat.box
+        defer { UserDefaults.standard.removeObject(forKey: "chat.draft.t1") }
+        try await eventually("the models") { box.model?.agents.first?.loading == false }
+        backend.refuses = "Provider offline"
+        write("Hello", in: box)
+        box.act()
+        write("and more", in: box)
+        live.retire()
+        try await eventually("kept") { UserDefaults.standard.string(forKey: "chat.draft.t1") == "Hello\nand more" }
+    }
+
+    @Test func whatStoppedTheFirstReadIsGoneOnceItIsRead() async throws {
+        let backend = ThreadBackend()
+        backend.away = true
+        let live = LiveChat(context: ChatPageContext(threadId: "t1", projectId: "p", cwd: "/work", projectName: "Project"), backend: backend)
+        defer { live.retire() }
+        live.chat.onFail = {}
+        try await eventually("said") { live.error == "Not connected" }
+        backend.away = false
+        live.changed()
+        try await eventually("read") { live.thread != nil && live.error == nil }
     }
 
     @Test func anImageIsSavedForTheMessageItGoesWith() async throws {

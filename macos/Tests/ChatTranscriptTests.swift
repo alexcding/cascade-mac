@@ -160,6 +160,40 @@ final class ChatTranscriptTests: XCTestCase {
         if let folder = ProcessInfo.processInfo.environment["CASCADE_CHAT_SHOTS"] { try Self.picture(of: window, to: folder, "zoomed.png") }
     }
 
+    /// What a press opens stays where it was pressed though the page was at its end; closed again, the end is followed as before.
+    @MainActor func testWhatIsOpenedAtTheEndStaysInView() async throws {
+        guard case .object(var long) = try Self.long(reply: "Done.") else { return XCTFail() }
+        let output = (1...80).map { "line \($0)" }.joined(separator: "\n")
+        long["activities"] = [["id": "run", "kind": "tool.completed", "turnId": "t19", "createdAt": long["latestTurn"]?["startedAt"] ?? .null,
+                               "payload": ["itemType": "command_execution", "status": "completed", "data": ["toolCallId": "run", "toolName": "Bash", "input": ["command": "make"], "result": .string(output)]]]]
+        if case .object(var turn)? = long["latestTurn"] { turn["completedAt"] = .null; long["latestTurn"] = .object(turn) }
+        if case .object(var session)? = long["session"] { session["status"] = "running"; session["activeTurnId"] = "t19"; long["session"] = .object(session) }
+        let (_, _, window, transcript, view) = try await open(.object(long))
+        var said: [JSONValue] = []
+        let tell = transcript.tell
+        transcript.tell = { said.append($0); tell($0) }
+        let atEnd = { said.last { $0["kind"] == "atEnd" }?["atEnd"]?.bool }, pressed = { said.filter { $0["kind"] == "toggle" }.count }
+        try await Self.events(for: .milliseconds(500))
+        let foot = view.convert(NSPoint(x: view.bounds.minX + 120, y: view.isFlipped ? view.bounds.maxY - transcript.foot - 8 : view.bounds.minY + transcript.foot + 8), to: nil)
+        // The run's line, over the reply; what is under it, if anything opens there, is no bigger than the page.
+        var at = foot
+        for up in stride(from: CGFloat(0), to: 300, by: 8) where pressed() == 0 {
+            at = NSPoint(x: foot.x, y: foot.y + up)
+            try await Self.click(window, view, [at])
+        }
+        XCTAssertEqual(pressed(), 1)
+        try await Self.until { atEnd() == false }
+        XCTAssertEqual(atEnd(), false, "the page went after what was opened")
+        try await Self.events(for: .milliseconds(600))
+        XCTAssertEqual(atEnd(), false)
+        if let folder = ProcessInfo.processInfo.environment["CASCADE_CHAT_SHOTS"] { try Self.picture(of: window, to: folder, "opened.png") }
+        // It is still under the pointer.
+        try await Self.click(window, view, [at])
+        XCTAssertEqual(pressed(), 2)
+        try await Self.until { atEnd() == true }
+        XCTAssertEqual(atEnd(), true)
+    }
+
     /// A long conversation opens with its end alone, and what is read stays where it is when the rest has come over it.
     @MainActor func testEarlierMessagesComeOverWhatIsRead() async throws {
         let (chat, thread, window, transcript, view) = try await open(try Self.long(reply: "Short.", from: 8))

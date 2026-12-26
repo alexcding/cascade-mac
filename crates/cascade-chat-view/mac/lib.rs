@@ -144,6 +144,9 @@ pub extern "C" fn cascade_chat_cover(id: u32, top: f32, bottom: f32) { chat(id, 
 /// Goes to the latest message.
 #[unsafe(no_mangle)]
 pub extern "C" fn cascade_chat_end(id: u32) { chat(id, |c, cx| c.to_end(cx)) }
+/// A row of it is about to open or close: the page stays with it.
+#[unsafe(no_mangle)]
+pub extern "C" fn cascade_chat_hold(id: u32) { chat(id, |c, _| c.hold()) }
 /// Whether text is selected in it; with `take` it is told to the app, which copies it.
 #[unsafe(no_mangle)]
 pub extern "C" fn cascade_chat_copy(id: u32, take: bool) -> bool {

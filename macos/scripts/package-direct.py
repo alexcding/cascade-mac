@@ -162,6 +162,9 @@ def main():
     for relative in ["Contents/Helpers/cascade-ptyd"]:
         if not (app / relative).is_file():
             parser.error("Run bundle-backend.sh before packaging: missing " + relative)
+    # Loaded when a chat is first shown, so nothing else would miss it: every chat would be blank.
+    if not (app / "Contents/Frameworks/libCascadeChatView.dylib").is_file():
+        parser.error("The shared chat view was not built (build-chat-view.sh): missing Contents/Frameworks/libCascadeChatView.dylib")
     if (app / "Contents/Helpers/cascade-backend").exists():
         parser.error("Stale helper remains; rerun bundle-backend.sh: Contents/Helpers/cascade-backend")
     for relative in ["Contents/Helpers/cascade-node", "Contents/Resources/backend"]:

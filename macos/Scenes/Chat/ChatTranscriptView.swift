@@ -13,18 +13,19 @@ import AppKit
     let look: @convention(c) (UInt32, Bool, UInt32, Float) -> Void
     let cover: @convention(c) (UInt32, Float, Float) -> Void
     let end: @convention(c) (UInt32) -> Void
+    let hold: @convention(c) (UInt32) -> Void
     let copy: @convention(c) (UInt32, Bool) -> Bool
     let show: @convention(c) (UInt32, UnsafeMutableRawPointer, Bool) -> Void
 
     private init?() {
         guard let library = ChatLibrary.shared else { return nil }
-        let names = ["start", "open", "close", "moved", "folder", "look", "cover", "end", "copy", "show"]
+        let names = ["start", "open", "close", "moved", "folder", "look", "cover", "end", "hold", "copy", "show"]
         let found = names.compactMap { name in library.symbol(name).map { (name, $0) } }
         guard found.count == names.count else { return nil }
         let functions = Dictionary(uniqueKeysWithValues: found)
         func function<T>(_ name: String, _: T.Type = T.self) -> T { unsafeBitCast(functions[name]!, to: T.self) }
         open = function("open"); close = function("close"); moved = function("moved");
-        folder = function("folder"); look = function("look"); cover = function("cover"); end = function("end"); copy = function("copy")
+        folder = function("folder"); look = function("look"); cover = function("cover"); end = function("end"); hold = function("hold"); copy = function("copy")
         show = function("show")
         let start: @convention(c) (@convention(c) (UInt32, UInt8, Bytes?, Int) -> Void) -> Void = function("start")
         start { id, what, bytes, count in
@@ -161,6 +162,8 @@ import AppKit
     private static let textSize: CGFloat = 16
 
     func toEnd() { library?.end(id) }
+    /// A row is about to open or close: the page stays with it.
+    func hold() { library?.hold(id) }
 
     /// Edit → Copy, with the keyboard in the conversation.
     var hasSelection: Bool { view != nil && library?.copy(id, false) == true }

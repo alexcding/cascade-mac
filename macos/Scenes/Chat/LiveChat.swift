@@ -52,7 +52,11 @@ import Observation
                                   "threadId": .string(context.threadId), "cwd": .string(folder), "query": .string(query), "limit": 60]))
                           }),
             placeholder: String(localized: "Ask anything"), takesFiles: true,
-            session: .init(send: { try await owner.chat?.send($0, files: $1) }, stop: { try await owner.chat?.stop() }, save: { await Self.keep($0) },
+            session: .init(send: { text, files in
+                               // Left before it was sent: the message is its draft again, not lost.
+                               guard let chat = owner.chat else { throw ChatRPCError(message: String(localized: "Not connected to the backend.")) }
+                               try await chat.send(text, files: files)
+                           }, stop: { try await owner.chat?.stop() }, save: { await Self.keep($0) },
                            history: { owner.chat?.thread?.said.map(\.text) ?? [] }, failed: { owner.chat?.error = $0 },
                            draft: defaults.string(forKey: key) ?? "", keep: { defaults.set($0.isEmpty ? nil : $0, forKey: key) },
                            other: { owner.chat?.hear($0) }))
@@ -95,6 +99,8 @@ import Observation
     private func take(_ snapshot: JSONValue) async {
         guard let read = await Task.detached(priority: .userInitiated, operation: { ChatThread(snapshot: snapshot) }).value, !retired else { return }
         let first = thread == nil
+        // What stopped it from being read before is over.
+        if first { error = nil }
         for request in read.requests where request.refusals.count > (thread?.requests.first { $0.id == request.id }?.refusals.count ?? .max) { error = request.refusals.last }
         thread = read
         // What was picked here holds until the thread says the same.

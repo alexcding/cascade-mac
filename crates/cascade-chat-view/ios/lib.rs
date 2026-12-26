@@ -40,6 +40,7 @@ pub extern "C" fn gpui_chat_start(ready: extern "C" fn(*mut c_void)) {
     gpui_platform_ios::ios::embed::embed();
     let app = gpui_platform::application().with_assets(Assets).run_embedded(move |cx| {
         gpui_kit::component::init(cx);
+        cascade_chat_view::on_copied(cx, || stirred(2));
         let window = cx.open_window(WindowOptions { inactive_frame_interval: None, low_power_frame_interval: None, ..Default::default() }, |window, cx| {
             let palette = palette_for(window.appearance());
             install(&palette, &M, cx);

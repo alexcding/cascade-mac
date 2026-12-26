@@ -146,6 +146,8 @@ fn alert(ext: MarkdownExtensions, name: &'static str, title: &'static str, color
 #[derive(Default)]
 struct Copied(Option<SharedString>);
 impl Global for Copied {}
+/// Calls `then` as a tick comes and goes, for a host that runs the frames.
+pub fn on_copied(cx: &mut App, then: impl Fn() + 'static) { cx.observe_global::<Copied>(move |_| then()).detach() }
 
 fn button(id: impl Into<ElementId>, name: &str, size: f32, p: &Palette, active: bool, on: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
     let (fg, hover) = (p.fg, p.hover);

@@ -314,7 +314,11 @@ impl Output {
         for (_, _, e) in &mut events { if let What::Tool(t) = &mut e.what { t.stopped = !t.done && (current.is_none() || e.turn.as_deref() != current) } }
         events.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         self.events = in_turns(events.into_iter().map(|e| e.2).collect(), &own, current);
-        self.working = runs.then(|| time(&turn["startedAt"]).or(time(&turn["requestedAt"])).or(self.events.last().map(|e| e.at)).unwrap_or(0.));
+        // A turn on its way counts from when it was asked for, or from the end of the last one, which is still the thread's latest.
+        let over = time(&turn["completedAt"]);
+        let asked = || self.events.iter().filter(|e| matches!(e.what, What::User { .. })).map(|e| e.at).chain(over).reduce(f64::max);
+        let begun = if over.is_none() { time(&turn["startedAt"]).or(time(&turn["requestedAt"])) } else { None };
+        self.working = runs.then(|| begun.or_else(asked).or(self.events.last().map(|e| e.at)).unwrap_or(0.));
         self.waits = waits.last().map(|w| w.1);
         self.folder = text(thread, "worktreePath").into();
         self.changes = list("checkpoints").iter().filter_map(|c| {
@@ -487,7 +491,9 @@ fn in_turns(events: Vec<Event>, own: &HashMap<String, bool>, current: Option<&st
             }
             out.push(i);
         }
-        let left = waiting.iter().any(|&i| !own[&events[i].id]) && current.is_none_or(|c| ends.contains_key(c));
+        // One may be the turn's at work, which has said nothing yet.
+        let next = current.is_some_and(|c| !ends.contains_key(c)) as usize;
+        let left = waiting.iter().filter(|&&i| !own[&events[i].id]).count() > next;
         out.extend(waiting);
         (out, left)
     };
@@ -583,6 +589,25 @@ mod tests {
         // The first was stopped before it said anything: the answer is the second's.
         assert_eq!(chat(&[("u", 1), ("v", 5)], &[("a", 8, "B")], None), ["u", "v", "a", "a:foot"]);
         assert_eq!(chat(&[("u", 1), ("v", 5)], &[("a", 8, "B")], Some(("B", 6))), ["u", "v", "a", "working"]);
+        // And so while the next has not said anything either.
+        assert_eq!(chat(&[("u", 1), ("v", 5), ("w", 20)], &[("a", 8, "B")], Some(("C", 21))), ["u", "v", "a", "a:foot", "w", "working"]);
+        // One of two that waited is at work, and has said nothing.
+        assert_eq!(chat(&[("u", 1), ("v", 5), ("w", 6)], &[("a", 3, "A"), ("b", 9, "A")], Some(("B", 5))), ["u", "a", "b", "b:foot", "v", "w", "working"]);
+    }
+
+    #[test]
+    fn a_turn_on_its_way_does_not_count_from_the_last() {
+        let since = |completed: Value, status: &str| {
+            let mut o = Output::default();
+            o.read(&json!({"thread": {"id": "t", "messages": [{"id": "u", "role": "user", "text": "u", "createdAt": "2026-10-05T10:00:01.000Z"}, {"id": "v", "role": "user", "text": "v", "createdAt": "2026-10-05T11:00:00.000Z"}],
+                "activities": [], "session": {"status": status, "activeTurnId": null}, "latestTurn": {"turnId": "A", "startedAt": "2026-10-05T10:00:02.000Z", "completedAt": completed}}}).to_string());
+            o.working
+        };
+        let at = |s: &str| time(&json!(s));
+        assert_eq!(since(json!("2026-10-05T10:00:09.000Z"), "starting"), at("2026-10-05T11:00:00.000Z"));
+        // Sent while the last one was at work: from the end of that.
+        assert_eq!(since(json!("2026-10-05T11:30:00.000Z"), "starting"), at("2026-10-05T11:30:00.000Z"));
+        assert_eq!(since(Value::Null, "running"), at("2026-10-05T10:00:02.000Z"));
     }
 
     #[test]

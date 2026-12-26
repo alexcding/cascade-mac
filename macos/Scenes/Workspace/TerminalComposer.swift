@@ -34,6 +34,8 @@ import AppKit
     /// Which of the messages sent before is in the box, as Up and Down go through them, and what it said.
     private var recalled: (at: Int, text: String)?
     private var closed = false
+    /// What was still in the box as it closed.
+    private var left = ""
 
     init(box: ChatPageComposer, place: ComposerCompletion.Place, source: ComposerCompletion.Source, placeholder: String, takesFiles: Bool, session: Session) {
         self.box = box
@@ -155,7 +157,8 @@ import AppKit
         clear()
         Task {
             do { try await session.send(text, files) } catch {
-                guard !closed else { return }
+                // Gone from the screen meanwhile: it is the chat's draft again.
+                guard !closed else { return session.keep([text, left].filter { !$0.isEmpty }.joined(separator: "\n")) }
                 give(back: text, files: files, thumbnails: thumbnails)
                 session.failed(error.localizedDescription)
             }
@@ -225,6 +228,7 @@ import AppKit
 
     func close() {
         closed = true
+        left = box.text
         completion.hide()
         box.tell = { _ in }; box.add = { _ in }
         box.reset()

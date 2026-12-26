@@ -96,12 +96,11 @@ if [[ -n "${TARGET_BUILD_DIR:-}" && -n "${CONTENTS_FOLDER_PATH:-}" ]]; then
   fi
 fi
 
-# 4b. The shared chat view, behind a setting that is off by default: a build without it is a whole
-#     app all the same, so what stops it (no network for its own Rust, say) stops nothing else.
+# 4b. The shared chat view, which draws every chat: a build without it would show each one blank.
 if [[ -n "${TARGET_BUILD_DIR:-}" && -n "${CONTENTS_FOLDER_PATH:-}" ]]; then
   log "Building the shared chat view"
   "$MACOS/scripts/build-chat-view.sh" "$TARGET_BUILD_DIR/$WRAPPER_NAME" "${CONFIGURATION:-Release}" \
-    || log "warning: the shared chat view was not built; Settings will not offer it"
+    || fail "could not build the shared chat view"
 fi
 
 # 5. The output directory the vendored SwiftLint plugin declares but never creates.

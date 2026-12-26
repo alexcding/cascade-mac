@@ -44,6 +44,8 @@ pub struct Chat {
     entering: HashMap<String, f64>,
     /// The scroll bar moved the page since the last frame.
     dragged: Rc<Cell<bool>>,
+    /// A row was pressed to open or close, and whether the end was followed then.
+    held: Option<bool>,
     /// Its knob, the row that was at the top when it was last placed, and whether more was written since.
     knob: Rc<RefCell<Knob>>,
     knob_row: Option<(Rc<Item>, ListOffset)>,
@@ -65,7 +67,7 @@ pub struct Chat {
 impl Chat {
     pub fn new(palette: Palette, metrics: Metrics, scroll: Scroll) -> Self {
         Self { palette, metrics, folder: None, scroll, above: vec![], items: vec![], states: HashMap::new(), list: ListState::new(0, ListAlignment::Top, px(400.)), live: None,
-            follow: Follow::default(), glide: Glide::default(), rail: Rail::new(&metrics), rail_moves: false, jump: None, beat: None, woken: false, entering: HashMap::new(), dragged: Default::default(), knob: Default::default(), knob_row: None, knob_grew: false, over: 0., covered: (0., 0.), step: 0, ticking: None, paints: Default::default(), on_change: None, on_tick: None }
+            follow: Follow::default(), glide: Glide::default(), rail: Rail::new(&metrics), rail_moves: false, jump: None, beat: None, woken: false, entering: HashMap::new(), dragged: Default::default(), held: None, knob: Default::default(), knob_row: None, knob_grew: false, over: 0., covered: (0., 0.), step: 0, ticking: None, paints: Default::default(), on_change: None, on_tick: None }
     }
 
     /// A conversation of words alone, as `set` takes one of everything.
@@ -169,7 +171,7 @@ impl Chat {
         }
         if writing.is_none() { self.finish(cx) }
         self.jump = self.jump.filter(|j| !sent && !fresh && j.row < count);
-        if sent { self.follow.to_end() }
+        if (self.held.take() == Some(true) && count < old.len()) || sent { self.follow.to_end() }
         self.mark();
         self.woken = true;
         self.tick(cx);
@@ -252,7 +254,14 @@ impl Chat {
         cx.notify();
     }
     /// The "to the end" button.
-    pub fn to_end(&mut self, cx: &mut Context<Self>) { self.jump = None; self.follow.to_end(); cx.notify() }
+    /// A row is pressed to open or close: the page stays with it, whatever comes under it. One that closes takes the end up again.
+    pub fn hold(&mut self) {
+        self.held = Some(self.follow.on || self.held == Some(true));
+        self.follow.on = false;
+        self.glide.stop();
+        self.jump = None;
+    }
+    pub fn to_end(&mut self, cx: &mut Context<Self>) { self.held = None; self.jump = None; self.follow.to_end(); cx.notify() }
     pub fn to_top(&mut self, past: f32, cx: &mut Context<Self>) { self.jump = None; self.follow.on = false; self.glide.stop(); self.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(past) }); cx.notify() }
     pub fn following(&self) -> bool { self.follow.on }
     pub fn near_end(&self) -> bool { self.follow.near_end }

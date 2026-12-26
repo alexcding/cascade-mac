@@ -310,6 +310,8 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         guard owns else { return }
         switch act {
         case .toggle(let key):
+            // A turn's changes are looked at on the Mac.
+            if key.hasPrefix("review:") { return }
             // What was pressed stays under the finger.
             follow = false
             gliding = false
