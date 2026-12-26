@@ -119,7 +119,6 @@ private let local = Project(id: "p", name: "P", repo: "", color: nil, workspace:
         await chat.load()
         #expect(chat.agent == "claude" && chat.model == "opus" && chat.canStart, "nothing typed is a chat too")
         #expect(chat.folder.isEmpty && chat.askPlaceholder == "Ask Claude anything")
-        #expect(!chat.offersKnowledge, "the session knowledge is a pane chat's alone")
         chat.prompt = "What does the poller do?"
         #expect(chat.canStart, "no folder is needed")
         await chat.start()

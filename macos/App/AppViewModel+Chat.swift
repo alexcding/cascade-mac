@@ -124,7 +124,10 @@ extension AppViewModel: ChatCoordinating {
               let session = workspaceState(in: context).session, !session.worktree.isEmpty else { return nil }
         let projectName = projects.first { $0.id == session.projectId }?.name ?? ""
         return chatFactory.paneChat(projectID: session.projectId, projectName: projectName, worktree: session.worktree,
-                                    agent: session.cli, conversation: session.sessionId, service: service)
+                                    agent: session.cli, knowledge: { [weak self, weak context] in
+            guard let self, let context, let session = workspaceState(in: context).session else { return nil }
+            return .init(cli: session.cli, conversationID: session.sessionId)
+        }, service: service)
     }
 
     func paneChatStarted(_ shell: ChatThreadShell) { chats.receive(shell) }

@@ -9,18 +9,18 @@ import Observation
     /// backend makes, and placed by the page in a project.
     func newChat(agent: String?, service: any ChatServing) -> NewChatViewModel
     /// The new-chat form of a Chat tab in a session's pane: the chat works in the session's
-    /// worktree and is tagged with it, on the session's agent unless another is picked, and may
-    /// start with what that agent knows in `conversation`.
-    func paneChat(projectID: String, projectName: String, worktree: String, agent: String?, conversation: String?,
-                  service: any ChatServing) -> NewChatViewModel
+    /// worktree and is tagged with it, on the session's agent unless another is picked, and
+    /// starts with what that agent knows (`knowledge`).
+    func paneChat(projectID: String, projectName: String, worktree: String, agent: String?,
+                  knowledge: @escaping @MainActor () -> NewChatViewModel.SessionKnowledge?, service: any ChatServing) -> NewChatViewModel
 }
 
 extension ChatFeatureFactory {
-    func paneChat(projectID: String, projectName: String, worktree: String, agent: String?, conversation: String?,
-                  service: any ChatServing) -> NewChatViewModel {
+    func paneChat(projectID: String, projectName: String, worktree: String, agent: String?,
+                  knowledge: @escaping @MainActor () -> NewChatViewModel.SessionKnowledge?, service: any ChatServing) -> NewChatViewModel {
         NewChatViewModel(projectID: projectID, projectName: projectName, folder: worktree, service: service,
                          worktreePath: worktree, agent: agent,
-                         knowledgeSession: .init(cli: agent, conversationID: conversation))
+                         knowledgeSession: knowledge)
     }
 }
 

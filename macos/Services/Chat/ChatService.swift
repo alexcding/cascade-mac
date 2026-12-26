@@ -131,8 +131,7 @@ extension ChatServing {
     }
 
     /// The conversation of a session's agent a chat can start knowing (`chat.sessionKnowledge`):
-    /// `conversationID` when it is on disk, else the newest the agent has in `worktree`; nil when
-    /// it has none yet.
+    /// `conversationID` when `worktree` holds it, never another; nil when it has none yet.
     func sessionKnowledge(provider: String, worktree: String, conversationID: String?) async throws -> String? {
         var params: [String: JSONValue] = ["provider": .string(provider), "worktree": .string(worktree)]
         if let conversationID, !conversationID.isEmpty { params["conversationId"] = .string(conversationID) }

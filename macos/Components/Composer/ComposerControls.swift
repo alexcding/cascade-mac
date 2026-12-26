@@ -2,7 +2,8 @@ import AppKit
 import SwiftUI
 
 // The composer, in pieces: one sheet of Liquid Glass with the text on it, and at its foot one row of
-// "+", what it starts with, the agent and its model, and the round arrow. New Task's Start
+// "+", the agent and its model, and the round arrow, with what New Task starts in on a tray over it
+// (`ComposerTray`). New Task's Start
 // (`ProjectComposerView`, `NewTaskChatComposer`), a pane's Chat tab (`PaneChatComposer`) and every chat's
 // message box (`ChatPageComposerView`) are built from them.
 
@@ -34,6 +35,37 @@ struct ComposerSheet<Field: View, Below: View, Leading: View, Chips: View, Agent
         }
         .padding(.top, 18).padding([.horizontal, .bottom], ComposerMetrics.inset)
         .background { ComposerGlass() }
+    }
+}
+
+/// New Task's sheet with what it starts in on a grey tray that comes out from behind its top: the project, and a
+/// task's branch. While something is dictated they wait: another project is another box, and what was said would be lost.
+struct ComposerTray<Chips: View, Sheet: View>: View {
+    var dictating = false
+    @ViewBuilder let chips: Chips
+    @ViewBuilder let sheet: Sheet
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 4) { chips; Spacer(minLength: 0) }
+                .disabled(dictating)
+                .padding(.horizontal, 8).padding(.vertical, 8)
+                .background(Theme.composerFill, in: TrayShape())
+                .padding(.horizontal, TrayShape.inset)
+            sheet
+        }
+    }
+}
+
+/// The tray: it meets the sheet's round corners and stops there: under the glass it would show through.
+private struct TrayShape: Shape {
+    static let inset: CGFloat = 14
+
+    func path(in rect: CGRect) -> Path {
+        let behind = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height + 24)
+        let sheet = CGRect(x: rect.minX - Self.inset, y: rect.maxY, width: rect.width + 2 * Self.inset, height: 110)
+        return UnevenRoundedRectangle(topLeadingRadius: 18, topTrailingRadius: 18, style: .continuous).path(in: behind)
+            .subtracting(ComposerMetrics.shape.path(in: sheet))
     }
 }
 
@@ -196,7 +228,7 @@ struct ComposerAgentButton<Chooser: View>: View {
     }
 }
 
-/// One of the quiet controls under Start's field: a symbol and a name, on a soft fill under the
+/// One of the quiet controls on New Task's tray and in a box's row: a symbol and a name, on a soft fill under the
 /// pointer or while what it opens is open.
 struct ComposerChip: View {
     let symbol: String
@@ -222,46 +254,6 @@ struct ComposerChip: View {
             .fill(interactive && (active || hovering) ? Theme.composerFill : .clear))
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
-    }
-}
-
-/// A choice in the row that is on or off: a chip with a small round-cornered check, filled as the arrow is.
-struct ComposerCheckStyle: ToggleStyle {
-    func makeBody(configuration: Configuration) -> some View { Check(configuration: configuration) }
-
-    private struct Check: View {
-        let configuration: Configuration
-        @Environment(\.isEnabled) private var enabled
-        @State private var hovering = false
-
-        var body: some View {
-            let box = RoundedRectangle(cornerRadius: 4, style: .continuous)
-            Button { configuration.isOn.toggle() } label: {
-                HStack(spacing: 6) {
-                    box.fill(configuration.isOn ? Theme.prominent : .clear)
-                        .overlay { if !configuration.isOn { box.strokeBorder(Theme.textTertiary) } }
-                        .overlay {
-                            if configuration.isOn {
-                                Image(systemName: "checkmark").font(.system(size: 8, weight: .bold)).foregroundStyle(Theme.onProminent)
-                            }
-                        }
-                        .frame(width: 14, height: 14)
-                    configuration.label.lineLimit(1)
-                }
-                .font(.system(size: 13))
-                .foregroundStyle(Color.primary.opacity(0.8))
-                .composerRowControl()
-                .background(Capsule().fill(enabled && hovering ? Theme.composerFill : .clear))
-                .contentShape(Rectangle())
-                .opacity(enabled ? 1 : 0.5)
-            }
-            .buttonStyle(.plain)
-            .onHover { hovering = $0 }
-            // Told as the checkbox it is.
-            .accessibilityRepresentation {
-                Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.checkbox)
-            }
-        }
     }
 }
 

@@ -222,8 +222,8 @@ struct ProjectPageView: View {
     }
 }
 
-/// Start: the question in the middle of the page, and at its foot the field, over the row of what the
-/// session starts in — the project and the branch — and with: the agent, its model and effort.
+/// Start: the question in the middle of the page, and at its foot the field, on its tray what the session
+/// starts in — the project and the branch — and in its row what with: the agent, its model and effort.
 struct ProjectComposerView: View {
     let project: Project
     let model: ProjectComposerModel
@@ -288,7 +288,10 @@ struct ProjectComposerView: View {
                         Text("Choose the project folder in Settings to start sessions.").foregroundStyle(.secondary)
                     }
                 }
-                sheet
+                ComposerTray(dictating: model.dictation.active) {
+                    projectChip
+                    if !model.branches.isEmpty { baseMenu }
+                } sheet: { sheet }
             }
             .frame(maxWidth: ComposerMetrics.width)
         }
@@ -309,9 +312,6 @@ struct ProjectComposerView: View {
                     .onSubmit { Task { await model.submit() } }
                     .accessibilityIdentifier("project-composer-pr-branch")
             }
-        } chips: {
-            projectChip
-            if !model.branches.isEmpty { baseMenu }
         } agent: {
             ComposerAgentMenu(model: model)
         }
@@ -352,7 +352,7 @@ struct ProjectComposerView: View {
     }
 }
 
-/// A composer's project chip, opening the projects to pick from (`ProjectPicker`): Start's, and New
+/// New Task's project chip, opening the projects to pick from (`ProjectPicker`): Start's, and New
 /// Task's chat's, which offers no project too. `closed` gives the keyboard back to the field.
 struct ProjectChip: View {
     var symbol = "folder"

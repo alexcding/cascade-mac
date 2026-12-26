@@ -36,9 +36,9 @@ struct PaneChatView: View {
     }
 }
 
-/// New Chat inside a tab, as New Task's Start: the question, and the composer under it — the
-/// worktree, the session-knowledge option, and the agent and model in its row. Start makes the
-/// chat in the session's worktree and sends what is typed as its first message; closing the tab is
+/// New Chat inside a tab, as New Task's Start: the question, and the composer under it, with
+/// the agent and model in its row; the folder is always the session's, so it is not named. Start makes
+/// the chat in the session's worktree, knowing what the session's agent knows, and sends what is typed as its first message; closing the tab is
 /// how it is cancelled. Above the composer, the worktree's chats with no open tab can be reopened here.
 struct PaneChatComposer: View {
     @Bindable var model: NewChatViewModel
@@ -58,19 +58,12 @@ struct PaneChatComposer: View {
                 ComposerMessageLine {
                     if let error = model.error {
                         Text(error).foregroundStyle(Theme.danger).textSelection(.enabled)
-                    } else if let reason = model.knowledgeUnavailableReason {
-                        Text(reason).foregroundStyle(.secondary)
                     } else if let chosen, !chosen.usable, let note = chosen.note {
                         Text(note).foregroundStyle(.secondary)
                     }
                 }
                 StartChatSheet(model: model, placeholder: AgentDrivers.of(model.agent)?.chatPlaceholder ?? String(localized: "Ask anything"),
                                name: "pane-chat") {
-                    ComposerChip(symbol: "folder", title: (model.folder as NSString).lastPathComponent, interactive: false)
-                        .help(model.folder)
-                        .accessibilityIdentifier("pane-chat-folder")
-                    if model.offersKnowledge { knowledgeChip }
-                } agent: {
                     ComposerAgentButton(agent: model.agentMark, title: model.agentTitle,
                                         help: String(localized: "The agent and model the chat starts with"),
                                         identifier: "pane-chat-agent", openLabel: String(localized: "Select effort")) { close in
@@ -86,19 +79,6 @@ struct PaneChatComposer: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear { model.requestFocus() }
         .task { await model.load() }
-    }
-
-    /// Start with what the session's agent knows: off until turned on, and greyed with its reason
-    /// above when the agent has nothing to start from.
-    private var knowledgeChip: some View {
-        Toggle(String(localized: "What \(model.knowledgeAgentName) knows"),
-               isOn: Binding(get: { model.includeKnowledge }, set: { model.includeKnowledge = $0 }))
-        .toggleStyle(ComposerCheckStyle())
-        .disabled(!model.canIncludeKnowledge)
-        .onChange(of: model.includeKnowledge) { _, _ in model.requestFocus() }
-        .help(model.knowledgeUnavailableReason
-              ?? String(localized: "The chat starts knowing what \(model.knowledgeAgentName) knows in the terminal, without showing its messages. The session is not changed."))
-        .accessibilityIdentifier("pane-chat-knowledge")
     }
 
     /// The worktree's chats no tab shows, as rows of Start's pickers.
@@ -131,8 +111,8 @@ struct PaneChatComposer: View {
 }
 
 /// The message box that starts something, a chat's or New Task's: the message with its files as chips, "+",
-/// what it starts with and the arrow. Files paste and drop into it; Return starts, and with a modifier a new line.
-struct StartSheet<Below: View, Chips: View, Agent: View>: View {
+/// the agent and the arrow. Files paste and drop into it; Return starts, and with a modifier a new line.
+struct StartSheet<Below: View, Agent: View>: View {
     let model: any ChatComposing
     let placeholder: String
     /// The accessibility identifiers of its field, and of "+" and the arrow, which begin with `name`.
@@ -142,7 +122,6 @@ struct StartSheet<Below: View, Chips: View, Agent: View>: View {
     let busy: Bool
     let label: String
     @ViewBuilder var below: Below
-    @ViewBuilder var chips: Chips
     @ViewBuilder var agent: Agent
     @State private var dropTargeted = false
 
@@ -160,7 +139,6 @@ struct StartSheet<Below: View, Chips: View, Agent: View>: View {
                              help: String(localized: "Attach files or folders. Images go with the message; other files are named by their path."),
                              identifier: "\(name)-attach")
         } chips: {
-            if !model.dictation.active { chips }
         } agent: {
             if model.dictation.active {
                 DictationStrip(capture: model.dictation.capture) { model.dictation.cancel() }.layoutPriority(1)
@@ -187,18 +165,15 @@ struct StartSheet<Below: View, Chips: View, Agent: View>: View {
 }
 
 /// `StartSheet` for a new chat, New Task's or a pane's.
-struct StartChatSheet<Chips: View, Agent: View>: View {
+struct StartChatSheet<Agent: View>: View {
     let model: NewChatViewModel
     let placeholder: String
     let name: String
-    @ViewBuilder var chips: Chips
     @ViewBuilder var agent: Agent
 
     var body: some View {
         StartSheet(model: model, placeholder: placeholder, name: name, field: "\(name)-prompt", enabled: model.canStart,
                    busy: model.busy || (model.loading && model.agents.isEmpty), label: String(localized: "Start Chat")) {
-        } chips: {
-            chips
         } agent: {
             agent
         }
