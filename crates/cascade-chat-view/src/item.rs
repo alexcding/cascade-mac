@@ -105,12 +105,12 @@ pub fn clock(ms: f64) -> String {
 pub(crate) mod sheen {
     pub const STEPS: u32 = 40;
     pub const STEP: std::time::Duration = std::time::Duration::from_millis(50);
-    /// How much of its ink a letter `at` of the way along `letters` has, with the band at `step`.
-    pub fn ink(at: usize, letters: usize, step: u32) -> f32 {
-        let spread = 8.;
-        let head = -spread + (letters as f32 + 2. * spread) * step as f32 / STEPS as f32;
-        let near = 1. - ((at as f32 - head).abs() / spread).min(1.);
-        1. - 0.8 * near
+    /// How much of the ink is gone in the band's middle.
+    pub const FADE: f32 = 0.8;
+    /// Where the band's middle is at `step`, and how far it goes to each side of it (8 letters), as parts of the width of `letters`.
+    pub fn band(letters: usize, step: u32) -> (f32, f32) {
+        let (n, spread) = (letters.max(1) as f32, 8.);
+        ((-spread + (n + 2. * spread) * step as f32 / STEPS as f32) / n, spread / n)
     }
 }
 
@@ -138,22 +138,26 @@ impl Look<'_> {
             None => row,
         }
     }
-    fn words(&self, parts: &[Part], sheen: Option<u32>) -> StyledText {
+    /// The sheen is the page's own colour laid over the words, not a colour for each letter: letters of two colours are
+    /// set apart from each other without their kerning, and a word moved as the band went over it.
+    fn words(&self, parts: &[Part], sheen: Option<u32>) -> Div {
         let text: String = parts.iter().map(|p| p.text.as_str()).collect();
         let mut marks: Vec<(Range<usize>, HighlightStyle)> = vec![];
+        let line = div().relative().overflow_hidden();
         if let Some(step) = sheen {
-            let (dim, n) = (self.dim(), text.chars().count());
-            marks.extend(text.char_indices().enumerate().map(|(i, (at, c))| (at..at + c.len_utf8(), HighlightStyle { color: Some(self.solid(dim.opacity(sheen::ink(i, n, step)))), ..Default::default() })));
-        } else {
-            let mut at = 0;
-            for p in parts {
-                let color = if p.failed { Some(self.p.destructive) } else if p.strong { Some(self.p.fg.opacity(0.85)) } else if p.faint { Some(self.p.muted.opacity(0.55)) } else { None };
-                let color = color.map(|c| self.solid(c));
-                if color.is_some() { marks.push((at..at + p.text.len(), HighlightStyle { color, font_weight: p.strong.then_some(FontWeight::MEDIUM), ..Default::default() })) }
-                at += p.text.len();
-            }
+            let (middle, spread) = sheen::band(text.chars().count(), step);
+            let (none, most) = (self.p.surface.opacity(0.), self.p.surface.opacity(sheen::FADE));
+            let half = |at: f32, from: Hsla, to: Hsla| div().absolute().top_0().bottom_0().left(relative(at)).w(relative(spread)).bg(linear_gradient(90., linear_color_stop(from, 0.), linear_color_stop(to, 1.)));
+            return line.child(text).child(half(middle - spread, none, most)).child(half(middle, most, none));
         }
-        StyledText::new(text).with_highlights(marks)
+        let mut at = 0;
+        for p in parts {
+            let color = if p.failed { Some(self.p.destructive) } else if p.strong { Some(self.p.fg.opacity(0.85)) } else if p.faint { Some(self.p.muted.opacity(0.55)) } else { None };
+            let color = color.map(|c| self.solid(c));
+            if color.is_some() { marks.push((at..at + p.text.len(), HighlightStyle { color, font_weight: p.strong.then_some(FontWeight::MEDIUM), ..Default::default() })) }
+            at += p.text.len();
+        }
+        line.child(StyledText::new(text).with_highlights(marks))
     }
 
     /// Under a finished turn, as Alma's: how long it worked, when it ended, its copy button, and at the end what it changed.
@@ -202,7 +206,7 @@ impl Look<'_> {
             Kind::Thought { text, inset } => self.within(item, *inset).child(div().w_full().italic().text_size(self.small()).line_height(self.tight()).text_color(p.muted).child(text.clone())).into_any_element(),
             Kind::Working { text, since } => {
                 let part = Part::of(match since { Some(at) => format!("{text}{}", clock(self.now - at)), None => text.clone() });
-                div().w_full().text_color(self.dim()).line_height(self.tight()).child(self.words(&[part], self.step.filter(|_| since.is_some()))).into_any_element()
+                div().w_full().flex().text_color(self.dim()).line_height(self.tight()).child(self.words(&[part], self.step.filter(|_| since.is_some()))).into_any_element()
             }
             Kind::Header { text, since, toggle, open, rule } => {
                 let text = match since { Some(at) => format!("{text}{}", clock(self.now - at)), None => text.clone() };
@@ -282,8 +286,9 @@ mod tests {
     }
     #[test]
     fn the_sheen_passes_from_end_to_end() {
-        assert_eq!(sheen::ink(0, 10, 0), 1.);
-        assert_eq!(sheen::ink(9, 10, sheen::STEPS), 1.);
-        assert!((0..sheen::STEPS).any(|s| sheen::ink(5, 10, s) < 0.35));
+        let (first, spread) = sheen::band(10, 0);
+        let (last, _) = sheen::band(10, sheen::STEPS);
+        assert!((first + spread).abs() < 1e-4 && (last - spread - 1.).abs() < 1e-4, "off both ends: {first} {last}");
+        assert!((sheen::band(10, sheen::STEPS / 2).0 - 0.5).abs() < 1e-4);
     }
 }

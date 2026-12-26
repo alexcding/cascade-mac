@@ -96,7 +96,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
     private var filling = false
     private var emptying: Task<Void, Never>?
 
-    private var link: CADisplayLink?
+    private var link: UIUpdateLink?
     private var beat: CFTimeInterval = 0
     /// Time gone by that GPUI has not been told of, and whether it has a frame to draw.
     private var owed: CFTimeInterval = 0
@@ -105,7 +105,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
     private var sent = CGPoint(x: CGFloat.nan, y: 0)
 
     private var follow = true, away = false, opening = true
-    private var gliding = false, glideLast: CFTimeInterval = 0, velocity = 0.0
+    private var gliding = false, glideLast: CFTimeInterval = 0, glideAt: CGFloat = 0, velocity = 0.0
     /// The scroll view is being moved by us, not by a finger.
     private var programmatic = false
     private var laying = false
@@ -147,7 +147,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         // The chat is blurred under the top bar alone.
         scroller.bottomEdgeEffect.isHidden = true
         scroller.delegate = self
-        scroller.laidOut = { [weak self] in self?.layOut() }
+        scroller.laidOut = { [weak self] in self?.scrolled() }
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
         tap.cancelsTouchesInView = false
         let hold = UILongPressGestureRecognizer(target: self, action: #selector(railed(_:)))
@@ -173,7 +173,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
     override func viewWillAppear(_ animated: Bool) { super.viewWillAppear(animated); claim(); reread() }
     override func viewDidAppear(_ animated: Bool) { super.viewDidAppear(animated); onScreen = true; wake() }
     override func viewDidDisappear(_ animated: Bool) { super.viewDidDisappear(animated); rest() }
-    func rest() { onScreen = false; link?.invalidate(); link = nil }
+    func rest() { onScreen = false; link?.isEnabled = false; link = nil }
     @objc private func opened() { claim(); give() }
 
     /// GPUI has one view: the chat last shown has it.
@@ -363,40 +363,46 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
 
     // MARK: The beat
 
-    /// The display link runs while there is something to move or draw.
+    /// The beat runs while there is something to move or draw. It is UIKit's own update, where the scroll view moves too,
+    /// and the last thing done before what changed goes to the screen.
     private func wake() {
         stale = true
         if isViewLoaded { scroller.setNeedsLayout() }
         guard onScreen else { return }
         if let link {
-            if link.isPaused { beat = CACurrentMediaTime(); link.isPaused = false }
+            if !link.isEnabled { beat = CACurrentMediaTime(); link.isEnabled = true }
             return
         }
-        let link = CADisplayLink(target: Beat(self), selector: #selector(Beat.tick))
+        let link = UIUpdateLink(view: view)
+        link.addAction(to: .beforeCATransactionCommit) { [weak self] link, info in
+            if let self { tick(link, info.modelTime) } else { link.isEnabled = false }
+        }
+        // As measured on an iPhone Air: 120 a second while a finger scrolls, and 60 by itself, as when a reply is written.
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
-        link.add(to: .main, forMode: .common)
+        link.requiresContinuousUpdates = true
+        link.isEnabled = true
         beat = CACurrentMediaTime()
         self.link = link
     }
 
-    private final class Beat: NSObject {
-        weak var page: ChatRowsController?
-        init(_ page: ChatRowsController) { self.page = page }
-        @MainActor @objc func tick(_ link: CADisplayLink) { if let page { page.tick(link) } else { link.invalidate() } }
-    }
-
-    private func tick(_ link: CADisplayLink) {
+    private func tick(_ link: UIUpdateLink, _ now: CFTimeInterval) {
         guard owns else { return }
-        owed += max(0, min(0.1, link.targetTimestamp - beat))
-        beat = link.targetTimestamp
-        if gliding { glide(link.targetTimestamp) }
+        owed += max(0, min(0.1, now - beat))
+        beat = now
+        if gliding { glide(now) }
         // More of the chat while nothing else goes on, or before the reader is at the first of it.
         let near = scroller.contentOffset.y < scroller.bounds.height
-        if filling, near || !moving && !gliding && link.targetTimestamp - openedAt > Self.settles { fill() }
+        if filling, near || !moving && !gliding && now - openedAt > Self.settles { fill() }
         drift()
-        guard stale || gliding || moving || filling || finger != nil else { link.isPaused = true; return }
+        guard stale || gliding || moving || filling || finger != nil else { link.isEnabled = false; return }
         stale = true
-        scroller.setNeedsLayout()
+        if moving || gliding { layOut() } else { scroller.setNeedsLayout() }
+    }
+
+    /// A page on the move is laid out more than once in some beats. Drawn each time, the second frame is never
+    /// seen, waits for the screen to take the first and loses the next: the beat draws it, once, where it then is.
+    private func scrolled() {
+        if moving || gliding, link?.isEnabled == true, !opening { pin(); stale = true } else { layOut() }
     }
 
     /// GPUI is told where the page is, on a whole pixel, and draws.
@@ -469,13 +475,17 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         guard !UIAccessibility.isReduceMotionEnabled else { move(to: maxY); return }
         guard !gliding else { return }
         gliding = true
+        glideAt = scroller.contentOffset.y
         glideLast = CACurrentMediaTime()
         velocity = 0
         wake()
     }
 
     private func glide(_ now: CFTimeInterval) {
-        let to = maxY, y = scroller.contentOffset.y
+        let to = maxY
+        // The scroll view stands on whole pixels, and near the end a step is less than one: it would never get there.
+        if abs(scroller.contentOffset.y - glideAt) > 1 { glideAt = scroller.contentOffset.y }
+        let y = glideAt
         guard follow, !moving, abs(to - y) > 0.01 else {
             // What was sent is still on its way in.
             gliding = follow && !moving && now - sentAt < 0.25
@@ -485,6 +495,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         var next = gpui.spring(y, &velocity, to, false, min(0.05, now - glideLast))
         if (next - to) * (y - to) <= 0 || abs(next - to) < 0.25 { next = to }
         glideLast = now
+        glideAt = next
         programmatic = true
         scroller.contentOffset.y = next
         lastY = next

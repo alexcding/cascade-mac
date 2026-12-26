@@ -4,6 +4,9 @@
 <dict>
     <key>ITSAppUsesNonExemptEncryption</key>
     <false/>
+    <!-- Without it an iPhone with a 120 Hz screen draws the app at 60, whatever a display link asks for. -->
+    <key>CADisableMinimumFrameDurationOnPhone</key>
+    <true/>
     <key>NSMicrophoneUsageDescription</key>
     <string>Cascade streams your voice to your paired Mac for live text. When you finish, the Mac sends the recording to GPT-6.3 Astra for transcription.</string>
     <!-- Empty in a build with no iCloud, which then connects on reachable networks only. -->
