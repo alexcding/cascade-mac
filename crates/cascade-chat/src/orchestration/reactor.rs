@@ -29,7 +29,7 @@ use crate::{
         provider_runtime::{ProviderRuntimeEvent, ProviderRuntimeEventBody, RuntimeTurnState},
     },
     persistence::store::ProviderSessionRecord,
-    provider::{adapter::ProviderSessionHandle, claude::adapter::is_claude_native_slash_command},
+    provider::{acp::adapter::COMPACT, adapter::ProviderSessionHandle, claude::adapter::is_claude_native_slash_command},
     text_generation::{
         is_generic_chat_thread_title, is_usable_generated_thread_title,
         sanitize_generated_thread_title, title_words, truncate_chat_thread_title, ThreadTitleGenerationInput,
@@ -833,8 +833,14 @@ impl Actor {
         if payload.review_target.is_none() && !native_steer {
             let provider = model_selection_provider(&session.model_selection);
             let lacks_history = self.sessions.get(&ctx.thread_id).is_some_and(|live| live.lacks_history.is_some());
-            // A native command must reach Claude bare: the turn after it carries the recap.
-            let command = provider == ProviderKind::ClaudeAgent && is_claude_native_slash_command(Some(&message.text), None);
+            // A native command must reach Claude bare, and so must the one Codex's adapter has: the turn
+            // after it carries the recap.
+            let over_acp = self.sessions.get(&ctx.thread_id).is_some_and(|live| live.handle.is_over_acp());
+            let command = match provider {
+                ProviderKind::ClaudeAgent => is_claude_native_slash_command(Some(&message.text), None),
+                ProviderKind::Codex => over_acp && message.text == COMPACT,
+                _ => false,
+            };
             if let Some(knowledge) = self.knowledge_recap(ctx, provider) {
                 input.input = Some(with_handoff_context(&knowledge, &message.text));
                 nothing_to_tell = true;

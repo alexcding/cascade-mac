@@ -34,8 +34,9 @@ use super::{
 use crate::{
     contracts::{
         base::{now_iso, EventId, RuntimeItemId, RuntimeRequestId, TurnId},
+        model::default_model_by_provider,
         orchestration::{
-            ChatAttachment, ProviderApprovalDecision, ProviderInteractionMode, ProviderReviewTarget, ProviderUserInputAnswers, RuntimeMode,
+            ChatAttachment, ProviderApprovalDecision, ProviderInteractionMode, ProviderKind, ProviderReviewTarget, ProviderUserInputAnswers, RuntimeMode,
         },
         provider::{ProviderSendTurnInput, ProviderSessionStartInput, ProviderTurnStartResult},
         provider_runtime::*,
@@ -48,7 +49,7 @@ use crate::{
         },
         codex::{
             adapter::codex_model_selection_overrides,
-            app_server_manager::{format_codex_thread_resume_error, normalize_codex_model_slug, read_resume_cursor_thread_id},
+            app_server_manager::{format_codex_thread_resume_error, normalize_codex_model_slug, read_resume_cursor_thread_id, CODEX_SPARK_MODEL},
         },
         process::{SpawnSpec, Spawner},
     },
@@ -63,7 +64,7 @@ const QUIET: Duration = Duration::from_secs(60);
 const NOT_FOUND: i32 = -32002;
 const AUTH_REQUIRED: i32 = -32000;
 /// Codex's own command that makes a conversation's context smaller.
-const COMPACT: &str = "/compact";
+pub(crate) const COMPACT: &str = "/compact";
 
 /// `codex-acp`'s name for what a runtime mode allows; `None` for one it has no equal of. Codex's
 /// "ask before everything" (`untrusted`) is one the adapter cannot ask for: its `read-only` leaves
@@ -1037,6 +1038,8 @@ impl Session {
                 let _ = reply.send(self.interrupt().await);
             }
             SessionCommand::RespondToRequest { request_id, decision, reply } => {
+                // Claude goes on from here, however long the person took.
+                self.heard = Instant::now();
                 let at = self.approvals.iter().position(|approval| approval.id == request_id);
                 let result = match at {
                     Some(at) => self.respond(at, decision).await,
@@ -1045,6 +1048,7 @@ impl Session {
                 let _ = reply.send(result);
             }
             SessionCommand::RespondToUserInput { request_id, answers, reply } => {
+                self.heard = Instant::now();
                 let at = self.questions.iter().position(|question| question.id == request_id);
                 let _ = reply.send(match at {
                     Some(at) => {
@@ -1189,7 +1193,13 @@ impl Session {
         let prompt = self.prompt(input)?;
         self.set_modes(plans(input)).await?;
         let wanted = codex_model_selection_overrides(input.model_selection.as_ref());
-        if let Some(model) = normalize_codex_model_slug(wanted.model.as_deref()) {
+        let mut model = normalize_codex_model_slug(wanted.model.as_deref());
+        if model.as_deref() == Some(CODEX_SPARK_MODEL) && !self.offers("model", CODEX_SPARK_MODEL) {
+            // As today's driver (`resolve_codex_model_for_account`): not every plan has this one. With the
+            // default not offered either, the model stays the one Codex opened with.
+            model = default_model_by_provider(ProviderKind::Codex).filter(|model| self.offers("model", model)).map(str::to_owned);
+        }
+        if let Some(model) = model {
             self.set_option("model", &model).await?;
         }
         if let Some(effort) = &wanted.effort {

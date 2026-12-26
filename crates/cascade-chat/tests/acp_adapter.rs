@@ -962,6 +962,81 @@ async fn a_chat_goes_from_one_driver_to_the_other_and_back() {
     }
 }
 
+/// Codex's adapter compacts for a message that is "/compact" and nothing else, so the history a new
+/// conversation lacks is told with the message after it.
+#[tokio::test]
+async fn compacting_goes_bare_to_a_conversation_that_lacks_the_history() {
+    let (data, workspace) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let spawner = ScriptedSpawner::new();
+    let config = ChatEngineConfig {
+        spawner: Arc::new(spawner.clone()),
+        over_acp: codex(Arc::new(AtomicBool::new(true))),
+        ..ChatEngineConfig::new(data.path().to_path_buf(), Arc::new(|_| {}))
+    };
+    let engine = ChatEngine::start(config).await.unwrap();
+    let mut source = serde_json::to_value(create(workspace.path())).unwrap();
+    source["threadId"] = json!("source");
+    engine.dispatch(command(source)).await.unwrap();
+    let at = "2026-12-26T10:00:00.000Z";
+    let said = |id: &str, role: &str, text: &str| json!({ "messageId": id, "role": role, "text": text, "createdAt": at, "updatedAt": at });
+    engine.dispatch(command(json!({
+        "type": "thread.fork.create", "commandId": "fork", "threadId": THREAD, "sourceThreadId": "source", "projectId": "project-1", "title": "Fork",
+        "modelSelection": { "provider": "codex", "model": "gpt-6.3-astra" }, "runtimeMode": "auto", "branch": null,
+        "worktreePath": workspace.path().to_string_lossy(), "createdAt": at,
+        "importedMessages": [said("one", "user", "Write the probe"), said("two", "assistant", "Written")],
+    }))).await.unwrap();
+    let mut compact = serde_json::to_value(turn_start(1)).unwrap();
+    compact["message"]["text"] = json!("/compact");
+    engine.dispatch(command(compact)).await.unwrap();
+    let mut agent = Agent::spawned(&spawner).await;
+    agent.open().await;
+    let prompt = agent.expect_past("session/prompt").await;
+    assert_eq!(prompt["params"]["prompt"], json!([{ "type": "text", "text": "/compact" }]));
+    agent.end_turn(&prompt, "end_turn").await;
+    engine.dispatch(turn_start(2)).await.unwrap();
+    let prompt = agent.expect_past("session/prompt").await;
+    let told = prompt["params"]["prompt"].to_string();
+    assert!(told.contains("Write the probe") && told.contains("turn 2"), "{told}");
+    agent.end_turn(&prompt, "end_turn").await;
+    let ended = tokio::spawn(async move { while agent.read().await.is_some() {} let _ = agent.exit.send(Some(0)); });
+    engine.shutdown().await;
+    ended.await.unwrap();
+}
+
+/// Spark is not on every plan: a chat set to it goes on with the default model, or the one Codex opened with.
+#[tokio::test]
+async fn a_plan_without_spark_gets_the_default_model() {
+    let default = cascade_chat::contracts::model::default_model_by_provider(ProviderKind::Codex).unwrap();
+    for offered in [None, Some(default), Some("gpt-5.3-codex-spark")] {
+        let chat = Chat::start(start_input(RuntimeMode::FullAccess));
+        let selection: ModelSelection = serde_json::from_value(json!({ "provider": "codex", "model": "gpt-5.3-codex-spark" })).unwrap();
+        let sent = chat.send(ProviderSendTurnInput { model_selection: Some(selection), ..message("go") });
+        let mut agent = Agent::spawned(&chat.spawner).await;
+        let open = agent.opened_with().await;
+        let mut session = session();
+        let model = session["configOptions"].as_array_mut().unwrap().iter_mut().find(|option| option["id"] == "model").unwrap();
+        model["currentValue"] = json!("gpt-6.2-sol");
+        if let Some(offered) = offered {
+            model["options"].as_array_mut().unwrap().push(json!({ "value": offered, "name": offered }));
+        }
+        agent.answer(&open, session.clone()).await;
+        let mut model = None;
+        loop {
+            let asked = agent.read().await.unwrap();
+            if asked["method"] == "session/prompt" {
+                break;
+            }
+            if asked["params"]["configId"] == "model" {
+                model = asked["params"]["value"].as_str().map(str::to_owned);
+            }
+            agent.answer(&asked, json!({ "configOptions": session["configOptions"] })).await;
+        }
+        sent.await.unwrap().unwrap();
+        assert_eq!(model.as_deref(), offered);
+        chat.stop(agent).await;
+    }
+}
+
 impl Agent {
     /// The next request of `method`, past the options set before it.
     async fn expect_past(&mut self, method: &str) -> Value {

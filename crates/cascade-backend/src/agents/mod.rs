@@ -132,6 +132,9 @@ pub struct Profile {
     /// The prompt that compacts its conversation, when a prompt can (`provider.compactThread`).
     #[serde(skip)]
     pub compact_prompt: Option<&'static str>,
+    /// The one that does when its chat is driven over ACP, for a CLI that has none of its own.
+    #[serde(skip)]
+    pub acp_compact_prompt: Option<&'static str>,
 }
 
 /// How a CLI takes Cascade's hooks (`integrations`).
@@ -185,6 +188,14 @@ impl Agent {
         match self {
             Agent::Claude => "claude-agent-acp",
             Agent::Codex => "codex-acp",
+        }
+    }
+
+    /// What `acp_program` is told of the person's own CLI. The app's `codex-acp` brings no Codex with it.
+    pub(crate) fn acp_env(self) -> Vec<(String, String)> {
+        match self {
+            Agent::Claude => vec![],
+            Agent::Codex => vec![("CODEX_PATH".into(), self.profile().command.into())],
         }
     }
 

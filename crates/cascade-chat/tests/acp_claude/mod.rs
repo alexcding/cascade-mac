@@ -342,6 +342,31 @@ async fn a_turn_of_claudes_own_that_does_not_end_is_ended() {
     chat.stop(claude.agent).await;
 }
 
+/// A question in a turn of Claude's own may wait for the person as long as it takes: the turn goes on from
+/// the answer, not from when Claude was last heard.
+#[tokio::test]
+async fn a_late_answer_does_not_end_a_turn_of_claudes_own() {
+    let (mut chat, mut claude, prompt) = working(start_input(RuntimeMode::FullAccess), message("go")).await;
+    claude.agent.end_turn(&prompt, "end_turn").await;
+    chat.until("turn.completed").await;
+    claude.agent.say("back", "It is done").await;
+    chat.until("content.delta").await;
+    claude.says(&mut case("ask").into_iter(), &prompt).await;
+    let asked = chat.until("user-input.requested").await;
+    let asked = asked.last().unwrap();
+    let question = payload(asked)["questions"][0]["id"].as_str().unwrap().to_owned();
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(120)).await;
+    chat.handle.respond_to_user_input(request_id(asked), [(question, ProviderUserInputAnswer::Text("Here".into()))].into()).await.unwrap();
+    assert_eq!(claude.next().await["result"]["action"], "accept");
+    claude.agent.say("on", "Going on").await;
+    let seen = chat.until("content.delta").await;
+    tokio::time::resume();
+    assert!(!seen.iter().any(|event| kind(event) == "turn.completed"), "{:?}", seen.iter().map(kind).collect::<Vec<_>>());
+    assert_eq!(seen.last().unwrap().turn_id, asked.turn_id);
+    chat.stop(claude.agent).await;
+}
+
 /// Stop is told before what waits is taken back, so nothing is taken as refused.
 #[tokio::test]
 async fn stop_takes_back_what_waits() {

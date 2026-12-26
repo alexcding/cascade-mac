@@ -19,6 +19,7 @@ impl AgentProbe for Codex {
         id: "codex", command: "codex", queues_mid_turn: true, queue_key: "\t", chat_provider: "codex",
         display_name: "Codex",
         compact_prompt: None,
+        acp_compact_prompt: Some("/compact"),
     };
     /// How Codex spawns its hooks has not been checked, so none is guarded: a wrong guard would
     /// silence them.

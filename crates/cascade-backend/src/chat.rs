@@ -924,18 +924,17 @@ async fn compact_thread(app: &AppState, raw: Value) -> RpcResult {
         .as_str()
         .unwrap_or_default()
         .to_owned();
-    // Codex has one over ACP alone, which the Ask mode is never driven over. A session that runs
-    // keeps the way it has, whatever the setting says since.
-    let over_acp = provider == "codex"
-        && thread.runtime_mode != cascade_chat::contracts::orchestration::RuntimeMode::ApprovalRequired
-        && engine
-            .over_acp(ThreadId::new(&thread_id))
-            .await
-            .map_err(RpcError::internal)?
-            .unwrap_or_else(|| app.chat.over_acp.codex.load(Ordering::Relaxed));
-    let prompt = Agent::of_chat_provider(&provider)
-        .and_then(|agent| agent.profile().compact_prompt)
-        .or(over_acp.then_some("/compact"))
+    let profile = Agent::of_chat_provider(&provider).map(|agent| agent.profile());
+    let mut prompt = profile.and_then(|profile| profile.compact_prompt);
+    if let (None, Some(over_acp)) = (prompt, profile.and_then(|profile| profile.acp_compact_prompt)) {
+        // Over ACP alone, which the Ask mode is never driven over. A session that runs keeps the way it
+        // has, whatever the setting says since.
+        let asks = thread.runtime_mode == cascade_chat::contracts::orchestration::RuntimeMode::ApprovalRequired;
+        let runs = engine.over_acp(ThreadId::new(&thread_id)).await.map_err(RpcError::internal)?;
+        let set = || app.chat.over_acp.codex.load(Ordering::Relaxed);
+        prompt = (!asks && runs.unwrap_or_else(set)).then_some(over_acp);
+    }
+    let prompt = prompt
         .ok_or_else(|| RpcError::unavailable("This provider cannot compact a conversation."))?;
     let command: ClientThreadCommand = serde_json::from_value(json!({
         "type": "thread.turn.start",
