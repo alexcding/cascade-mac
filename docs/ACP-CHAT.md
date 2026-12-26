@@ -57,7 +57,7 @@ Questions, subagents, plan mode and compaction were tested the same way later th
 | `/clear` typed in the box | Claude | Accept. The adapter refuses it. `/plugin` and `/remote-control` it runs itself |
 | Changed files updating during a turn | Codex | Accept. The git checkpoint still gives them at the end |
 | A review's own start and end marks | Codex | Accept. The adapter's `/review` and `/review-branch` give the result as a message, and no app shows the marks |
-| One program per chat | both | Adapter needs Node 22+, or a standalone build (phase 4) |
+| One program per chat | both | Codex's comes with the app. Claude's needs Node 22+ and is the person's to install |
 
 ## Codex as built
 
@@ -127,6 +127,29 @@ What the adapter (claude-agent-acp 0.119.2, Claude Code 2.1.358) taught us:
 
 Tests: `tests/acp_claude/mod.rs`, on recorded turns (`fixtures/claude-acp-turns.jsonl`). `live_claude_through_both_drivers` runs the real programs on a fake
 model: from today's driver to ACP and back, with everything above on the way. It refuses any address but this Mac's.
+
+## How the adapters reach people
+
+**Codex's comes with the app**, as `Contents/Helpers/codex-acp`: `macos/scripts/build-codex-acp.sh` takes the npm package
+and Bun at the versions and checksums pinned in it, and compiles the two into one program of 64 MB (about 26 MB of a
+download), so nobody needs Node. The build phase and `bundle-backend.sh` put it in the app, `package-direct.py` signs it
+with `CodexACP.entitlements` (`allow-jit`, all it needs under the hardened runtime), and the licences of both go along.
+Without the network a development build goes on without it, and a release is refused. `cli.rs` `locate` finds it for
+chats, automations and Settings alike, before any installed one, since it is the one that was tested. It runs the
+person's own `codex` (`CODEX_PATH`), never one of its own.
+
+It starts in the chat's folder, and a program compiled with Bun obeys the `bunfig.toml` and `.env` it finds there, which
+let any repository run code as a chat opened. The build turns both off and tries the result on such a folder; it is
+refused if anything ran.
+
+Checked against Codex 0.180, 0.175, 0.166, 0.165 and 0.155 on a fake model: the whole live run passes on each. The
+adapter names 0.166 as its minimum but does not check it.
+
+**Claude's is not brought along**, and stays the person's to install. Its script has Anthropic's Claude Agent SDK in it,
+which is "All rights reserved" under Anthropic's own terms, and those do not say it may be passed on.
+
+They release every few days. Move a pin on purpose, after the live runs: the version and checksum in
+`build-codex-acp.sh`, `AcpAgent::install`, and `ManagedCLI.installCommand`.
 
 ## How it fits the code
 
@@ -198,11 +221,8 @@ chat still works after switching back.
 **3. Claude. Built 2026-12-26, the checklist and the week of use still to come.** The same adapter with Claude's differences: `resumeSessionAt`, slash commands sent bare, the
 plan tool (`synara_update_plan`), 401 and 403. *Gate:* the same checklist, and a week of daily use without going back.
 
-**4. Installing the adapters.** Until here both must be on the PATH, as project automations need. Before it can be the
-default, Cascade must provide them at pinned versions. Claude's adapter has a standalone macOS build (226 MB
-zipped, with a Claude CLI inside that we would leave out); Codex's has none published but can be built with
-`npm run bundle:all`. Measure both sizes before choosing between bundling and downloading. They release every few
-days: move the pin on purpose, after running the probe.
+**4. Installing the adapters. Built 2026-12-26** for Codex, see [How the adapters reach people](#how-the-adapters-reach-people).
+Claude's stays the person's to install.
 
 **5. On by default, then remove.** Default on for one release with the setting still there. Then delete
 `provider/claude` and `provider/codex` and what only they use, and update `AGENTS.md` and `SYNARA.md`.
@@ -223,5 +243,5 @@ approval is answered wrongly, or turns fail that do not fail today. Codex can mo
 
 ## Still to decide
 
-1. **How the adapters reach people** (phase 4): bundled, which makes the app bigger, or downloaded on first use.
+1. **Whether Claude's adapter may be passed on**, or downloaded by the app for the person. Only Anthropic can say.
 2. **Whether about 100 to 130 MB more per running chat is acceptable.** Ending idle adapters sooner would soften it.

@@ -17,7 +17,7 @@ The app and backend have two main languages:
 - **Rust** (`crates/`) — the API, poller, CLI integrations and SQLite stores, linked
   **into the app** as a static library and called over a C ABI.
 
-There is no Node or Tauri app host. The only bundled application JavaScript is three
+There is no Node or Tauri app host. Beside `codex-acp`, a helper program with a runtime of its own, the only bundled application JavaScript is three
 pages, the working-changes diff, the Simulator tab's device panel and Pull Requests
 (`macos/Resources/ChatPage/`, built from `macos/web/chat/`), plus one script built
 beside them that the app runs in JavaScriptCore for the chat's model list
@@ -512,7 +512,9 @@ ours, not Synara's; Settings → Integrations → "Use ACP for Codex chats" and 
 and `ClaudeDriver` (`provider/codex_driver.rs`, `claude_driver.rs`) pick one as a session starts; both name a conversation the same way, so a chat
 moves between them. Codex's Ask mode always takes today's driver, as ACP has no equal of
 it: never let one fall to a mode that asks less. An approval is answered by what an option is, never by
-its place, and never with one that writes a rule for later conversations. `docs/ACP-CHAT.md` has the plan.
+its place, and never with one that writes a rule for later conversations. `codex-acp` comes with the app
+(`Contents/Helpers`, pinned in `macos/scripts/build-codex-acp.sh`; `cli.rs` `locate` takes the app's own copy of a program first); Claude's adapter
+is the person's to install, since its licence does not let us pass it on. `docs/ACP-CHAT.md` has the plan.
 
 A session's pane has Chat tabs too (`PaneChatModel`, `PaneChatView`): each starts a chat from its
 own new-chat form (`PaneNewChatForm`), a regular chat with a history of its own that works in the
