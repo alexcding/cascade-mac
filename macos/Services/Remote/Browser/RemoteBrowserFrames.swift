@@ -20,6 +20,10 @@ struct RemoteBrowserRequest: Codable, Sendable {
     // A delayed close must never release a later visit from the same device.
     var stream: String?
     var close: Bool?
+    // Set by the Mac's own backend alone, for a viewer that is pushed its pictures (`RemoteLine`):
+    // the one a tap was on can be a few before the last.
+    var live: Bool?
+    var seen: String?
 
     static func viewport(_ size: CGSize) -> CGSize {
         guard size.width >= 64, size.height >= 64 else { return .zero }
@@ -32,6 +36,19 @@ struct RemoteBrowserFrame: Codable, Sendable {
     struct Tab: Codable, Identifiable, Sendable, Equatable {
         let id: String
         let title: String
+        /// `page`, `file` or the tool's name. Nil from a Mac that does not say, whose tools' ids do.
+        var kind: String?
+
+        var symbol: String {
+            switch kind ?? (id.hasPrefix("tool:") ? String(id.dropFirst(5).prefix { $0 != ":" }) : "page") {
+            case "file", "files": "doc.text"
+            case "changes": "plus.forwardslash.minus"
+            case "simulator": "iphone"
+            case "terminal": "terminal"
+            case "chat": "bubble.left.and.bubble.right"
+            default: "globe"
+            }
+        }
     }
 
     let cursor: String
@@ -64,6 +81,54 @@ struct RemoteBrowserFrame: Codable, Sendable {
         sample.sampleAttachments[0][.displayImmediately] = true
         return sample
     }
+}
+
+/// What a Mac says on a line of moving pictures (`crates/cascade-backend/src/remote/live.rs`).
+struct RemoteLive: Decodable, Sendable {
+    struct Geometry: Decodable, Sendable, Equatable { let pointWidth: Double; let pointHeight: Double }
+    /// There is no such line, or nothing to show on it.
+    var refused: Int?
+    // A session's tabs: a picture of the view asked for by that number, or why there are no more.
+    var view: Int?
+    var picture: RemoteBrowserFrame?
+    var error: String?
+    // Its simulator: a frame as its encoder made it, and the screen's size in its own points.
+    var frame: Data?
+    var geometry: Geometry?
+}
+
+/// What a viewer says on one.
+struct RemoteLiveWord: Encodable, Sendable {
+    struct View: Encodable, Sendable, Equatable { var number = 0; var tab: String?; let width: Int; let height: Int; let lowData: Bool }
+    var view: View?
+    var input: RemoteBrowserRequest.Input?
+    var seen: String?
+    var shown: String?
+    var hold: Bool?
+    // A simulator's.
+    var type: String?
+    var phase: String?
+    var x: Double?
+    var y: Double?
+
+    static func touch(_ phase: String, at point: CGPoint) -> Self { .init(type: "device.frame.touch", phase: phase, x: point.x, y: point.y) }
+    static let resync = Self(type: "device.frame.resync")
+}
+
+/// An open line. It ends when it is let go.
+@MainActor final class RemoteLine {
+    enum Show: String, Sendable { case tabs, simulator }
+    typealias Open = @MainActor (_ task: String, _ show: Show) throws -> RemoteLine
+
+    let told: AsyncThrowingStream<RemoteLive, Error>
+    let say: (RemoteLiveWord) -> Void
+    private let end: () -> Void
+    init(told: AsyncThrowingStream<RemoteLive, Error>, say: @escaping (RemoteLiveWord) -> Void, end: @escaping () -> Void = {}) {
+        self.told = told
+        self.say = say
+        self.end = end
+    }
+    isolated deinit { end() }
 }
 
 typealias RemoteBrowserRead = @Sendable (RemoteBrowserRequest) async throws -> RemoteBrowserFrame

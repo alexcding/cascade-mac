@@ -33,12 +33,12 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
-use super::{backend::DeviceTouchPhase, contracts::DeviceGeometry, manager::DeviceManager};
+use super::{backend::DeviceTouchPhase, contracts::DeviceGeometry, manager::DeviceManager, transport::FrameRecord};
 use crate::AppState;
 
 /// Synara `DEVICE_FRAME_WS_PATH`.
@@ -190,6 +190,44 @@ fn web_origin(headers: &HeaderMap) -> bool {
 }
 
 async fn serve(socket: WebSocket, state: AppState, manager: DeviceManager, udid: String) {
+    let (sink, stream) = socket.split();
+    let out = sink.with(|told: Told| async move {
+        Ok::<_, axum::Error>(match told {
+            Told::Text(text) => Message::Text(text.into()),
+            Told::Envelope(record) => Message::Binary(envelope(&record).to_vec().into()),
+        })
+    });
+    let heard = stream
+        .take_while(|message| std::future::ready(matches!(message, Ok(message) if !matches!(message, Message::Close(_)))))
+        .filter_map(|message| async move {
+            match message {
+                Ok(Message::Text(text)) => Some(text.as_str().to_owned()),
+                Ok(Message::Binary(bytes)) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+                _ => None,
+            }
+        });
+    relay(state, manager, udid, Box::pin(out), Box::pin(heard)).await;
+}
+
+/// What a viewer is told: a control message, or a frame's record, its length before the envelope.
+pub(crate) enum Told {
+    Text(String),
+    Envelope(FrameRecord),
+}
+
+pub(crate) fn envelope(record: &FrameRecord) -> &[u8] {
+    record.get(LENGTH_PREFIX_BYTES..).unwrap_or_default()
+}
+
+/// Shows `udid` to one viewer and takes its touches until either end closes: the page's socket here, a
+/// paired phone's line (`remote/live.rs`).
+pub(crate) async fn relay(
+    state: AppState,
+    manager: DeviceManager,
+    udid: String,
+    mut sink: impl Sink<Told> + Unpin,
+    mut stream: impl Stream<Item = String> + Unpin,
+) {
     let subscription = manager.subscribe_frames(&udid).await;
     let id = subscription.id();
     // An idle screen emits no frames, so a viewer joining a running stream with no keyframe cached
@@ -208,7 +246,6 @@ async fn serve(socket: WebSocket, state: AppState, manager: DeviceManager, udid:
     // touch lane is let go only once that has run, so a socket that comes right after shares the lane
     // and its press is never lifted by this one's release.
     let _visit = Visit { state: state.clone(), udid: udid.clone(), owner, open: open.clone(), touches: touches.clone() };
-    let (mut sink, mut stream) = socket.split();
     // Touch errors come back from the touch lane; the writer is the one place that sends.
     let (errors, mut touch_errors) = mpsc::unbounded_channel::<()>();
     let writer = async {
@@ -222,18 +259,17 @@ async fn serve(socket: WebSocket, state: AppState, manager: DeviceManager, udid:
                     if geometry.is_some() && geometry != last_geometry {
                         last_geometry = geometry;
                         let message = json!({ "type": "device.frame.geometry", "geometry": geometry });
-                        if sink.send(Message::Text(message.to_string().into())).await.is_err() {
+                        if sink.send(Told::Text(message.to_string())).await.is_err() {
                             return;
                         }
                     }
-                    let Some(envelope) = record.get(LENGTH_PREFIX_BYTES..) else { continue };
-                    if sink.send(Message::Binary(envelope.to_vec().into())).await.is_err() {
+                    if sink.send(Told::Envelope(record)).await.is_err() {
                         return;
                     }
                 }
                 Some(()) = touch_errors.recv() => {
                     let message = json!({ "type": "device.frame.touch-error" });
-                    if sink.send(Message::Text(message.to_string().into())).await.is_err() {
+                    if sink.send(Told::Text(message.to_string())).await.is_err() {
                         return;
                     }
                 }
@@ -241,13 +277,7 @@ async fn serve(socket: WebSocket, state: AppState, manager: DeviceManager, udid:
         }
     };
     let reader = async {
-        while let Some(Ok(message)) = stream.next().await {
-            let text = match &message {
-                Message::Text(text) => text.as_str().to_owned(),
-                Message::Binary(bytes) => String::from_utf8_lossy(bytes).into_owned(),
-                Message::Close(_) => return,
-                _ => continue,
-            };
+        while let Some(text) = stream.next().await {
             match decode_client_message(&text) {
                 Some(ClientMessage::Resync) => {
                     let (manager, udid) = (manager.clone(), udid.clone());

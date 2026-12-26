@@ -1,4 +1,4 @@
-use super::{events, response, runtime, Mac};
+use super::{events, live, response, runtime, Mac};
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::Value;
@@ -6,7 +6,7 @@ use std::{
     ffi::{c_char, CStr},
     ptr,
 };
-use tokio::task::JoinHandle;
+use tokio::{sync::mpsc, task::JoinHandle};
 
 type Callback = extern "C" fn(usize, *mut c_char);
 
@@ -29,9 +29,12 @@ impl Drop for Sink {
 #[serde(tag = "op", rename_all = "camelCase")]
 enum Subscription {
     Events { mac: Mac },
+    /// A session's tabs or its simulator as they move (`live`).
+    Live { mac: Mac, task: String, show: String },
 }
 
-pub struct MobileStream(JoinHandle<()>);
+/// The worker, and what a `Live` one is to say. That one ends by itself once there is nothing left to.
+pub struct MobileStream(JoinHandle<()>, Option<mpsc::UnboundedSender<String>>);
 
 /// # Safety
 /// The request must be a live C string. The callback must accept responses
@@ -43,23 +46,43 @@ pub unsafe extern "C" fn cascade_stream_open(
     callback: Callback,
 ) -> *mut MobileStream {
     let sink = Sink(context, callback);
-    let Ok(Subscription::Events { mac }) = serde_json::from_slice(CStr::from_ptr(request).to_bytes()) else {
+    let Ok(asked) = serde_json::from_slice::<Subscription>(CStr::from_ptr(request).to_bytes()) else {
         return ptr::null_mut();
     };
     let Ok(runtime) = runtime() else {
         return ptr::null_mut();
     };
+    let (say, words) = mpsc::unbounded_channel();
+    let say = matches!(asked, Subscription::Live { .. }).then_some(say);
     let worker = runtime.spawn(async move {
-        if let Err(error) = events::listen(mac, &sink).await {
+        let ended = match asked {
+            Subscription::Events { mac } => events::listen(mac, &sink).await,
+            Subscription::Live { mac, task, show } => live::watch(mac, &task, &show, words, &sink).await,
+        };
+        if let Err(error) = ended {
             sink.send(Err(error));
         }
     });
-    Box::into_raw(Box::new(MobileStream(worker)))
+    Box::into_raw(Box::new(MobileStream(worker, say)))
+}
+
+/// Says `word`, a JSON object, on a line that is open or still opening; one that ended drops it.
+///
+/// # Safety
+/// The stream must not be closed yet, and the word must be a live C string.
+#[no_mangle]
+pub unsafe extern "C" fn cascade_stream_send(handle: *const MobileStream, word: *const c_char) {
+    if let (Some(say), Ok(word)) = (&(*handle).1, CStr::from_ptr(word).to_str()) {
+        let _ = say.send(word.to_owned());
+    }
 }
 
 /// # Safety
 /// Close each live stream once.
 #[no_mangle]
 pub unsafe extern "C" fn cascade_stream_close(handle: *mut MobileStream) {
-    Box::from_raw(handle).0.abort();
+    let MobileStream(worker, say) = *Box::from_raw(handle);
+    if say.is_none() {
+        worker.abort();
+    }
 }

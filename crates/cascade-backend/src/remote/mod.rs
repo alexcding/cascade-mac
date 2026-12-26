@@ -19,6 +19,7 @@ mod pairing;
 mod news;
 pub(crate) mod routes;
 mod browser;
+mod live;
 mod store;
 pub(crate) mod commands;
 pub(crate) mod terminal;
@@ -26,6 +27,8 @@ mod punch;
 mod tunnels;
 #[cfg(test)]
 mod bench;
+#[cfg(test)]
+mod live_tests;
 #[cfg(test)]
 mod tests;
 
@@ -79,6 +82,8 @@ pub struct Remote {
     /// The terminals paired Macs hold open here (`terminal`), at most `terminal::TERMINALS`. An
     /// upgraded connection leaves the listener's own count, so this is what bounds them.
     terminals: std::sync::Arc<tokio::sync::Semaphore>,
+    /// The lines phones watch tabs and simulators on (`live`), bounded the same way.
+    lines: std::sync::Arc<tokio::sync::Semaphore>,
     /// Counts the times the listener was turned off: an open terminal ends when it moves, since
     /// an upgraded connection is no longer the listener's to end.
     stopped: tokio::sync::watch::Sender<u64>,
@@ -108,7 +113,7 @@ impl Drop for Running {
 
 impl Default for Remote {
     fn default() -> Self {
-        Self { tunnels: Default::default(), sent: delta::Kept::new(32 << 20), near: Default::default(), streams: Default::default(), invitations: Default::default(), dictation: Default::default(), browser: Default::default(), running: Mutex::new(None), revoked: broadcast::channel(16).0, pairing: std::sync::Mutex::new(None), links: links::Links::default(), replacing: Default::default(), log: Default::default(), seldom: Default::default(), terminals: std::sync::Arc::new(tokio::sync::Semaphore::new(terminal::TERMINALS)), stopped: tokio::sync::watch::channel(0).0, daemon: Default::default(), statuses: Default::default(), settling: Default::default(), commands: Default::default() }
+        Self { tunnels: Default::default(), sent: delta::Kept::new(32 << 20), near: Default::default(), streams: Default::default(), invitations: Default::default(), dictation: Default::default(), browser: Default::default(), running: Mutex::new(None), revoked: broadcast::channel(16).0, pairing: std::sync::Mutex::new(None), links: links::Links::default(), replacing: Default::default(), log: Default::default(), seldom: Default::default(), terminals: std::sync::Arc::new(tokio::sync::Semaphore::new(terminal::TERMINALS)), lines: std::sync::Arc::new(tokio::sync::Semaphore::new(live::LINES)), stopped: tokio::sync::watch::channel(0).0, daemon: Default::default(), statuses: Default::default(), settling: Default::default(), commands: Default::default() }
     }
 }
 

@@ -17,6 +17,8 @@ import WebKit
     private let encoder = BrowserEncoder()
     private var cursor: String?
     private var document = UUID().uuidString
+    /// The last pictures of `document`, the newest last.
+    private var pictures = [String]()
     private var address: URL?
     private var expiry: Task<Void, Never>?
     private var capturing = false
@@ -37,6 +39,7 @@ import WebKit
             }
             self.page = page
             surface = web
+            Self.animate(web, always: true)
             originalZoom = web.pageZoom
             web.pageZoom = 1
         default:
@@ -57,8 +60,7 @@ import WebKit
         capturedTerminal?.applyPresentation(focus: false)
         window.isReleasedWhenClosed = false
         window.isExcludedFromWindowsMenu = true
-        // On screen but clear, behind everything: in a window that is not, WebKit runs a page's timers once a
-        // second and its animation frames never.
+        // On screen but clear, behind everything.
         window.alphaValue = 0
         window.ignoresMouseEvents = true
         window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
@@ -104,14 +106,25 @@ import WebKit
         if let page, page.remoteViewport === self {
             surface.frame = original
             page.webView?.pageZoom = originalZoom
+            page.webView.map { Self.animate($0, always: false) }
             page.remoteViewport = nil
         }
         context.remotePanel = nil
         context.workspaceViewModel?.documentStateChanged()
     }
 
+    /// WebKit runs a page's timers once a second and its animation frames never while other windows cover its own,
+    /// as they do this one: `always` has it not look.
+    private static func animate(_ web: WKWebView, always: Bool) {
+        let detect = NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")
+        guard web.responds(to: detect) else { return }
+        typealias Set = @convention(c) (AnyObject, Selector, Bool) -> Void
+        unsafeBitCast(web.method(for: detect), to: Set.self)(web, detect, !always)
+    }
+
     func navigationStarted() {
         document = UUID().uuidString
+        pictures = []
         address = nil
     }
 
@@ -166,14 +179,17 @@ import WebKit
         switch tab {
         case .page(let page): named(.init(id: page.id, url: page.url, title: page.title))
         case .tool(let tool): named(tool)
-        case .file: .init(id: tab.id, title: String(tab.title.prefix(120)))
+        case .file: named(file: tab.id, tab.title)
         }
     }
     static func named(_ page: WebPageRecord) -> RemoteBrowserFrame.Tab {
-        .init(id: page.id, title: page.title.isEmpty ? URL(string: page.url)?.host ?? "Browser" : String(page.title.prefix(120)))
+        .init(id: page.id, title: page.title.isEmpty ? URL(string: page.url)?.host ?? "Browser" : String(page.title.prefix(120)), kind: "page")
+    }
+    static func named(file id: String, _ title: String) -> RemoteBrowserFrame.Tab {
+        .init(id: id, title: String(title.prefix(120)), kind: "file")
     }
     static func named(_ tool: WorkspaceToolTab) -> RemoteBrowserFrame.Tab {
-        .init(id: tool.id, title: tool.number > 1 ? "\(tool.tool.title) \(tool.number)" : tool.tool.title)
+        .init(id: tool.id, title: tool.number > 1 ? "\(tool.tool.title) \(tool.number)" : tool.tool.title, kind: tool.tool.rawValue)
     }
 
     private static var stale: BackendError {
@@ -207,13 +223,13 @@ import WebKit
         }
         guard surface.bounds.size == size else { throw Self.stale }
         let lowData = request.lowData == true
-        let longest: CGFloat = 1920
         let backing = surface.window?.backingScaleFactor ?? 1
-        let scale = min(backing, longest / max(size.width, size.height))
+        // As the encoder makes it.
+        let scale = min(backing, 2048 / max(size.width, size.height))
         func snapshot(_ view: WKWebView) async throws -> CGImage {
             let config = WKSnapshotConfiguration()
             config.afterScreenUpdates = true
-            config.snapshotWidth = NSNumber(value: Double(size.width * scale / backing))
+            // At its own size: WebKit takes over 20 ms to scale one, and the encoder does it on the GPU.
             let image = try await view.takeSnapshot(configuration: config)
             guard let bitmap = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { throw Self.stale }
             return bitmap
@@ -230,7 +246,9 @@ import WebKit
             // navigation or another frame request. Never click through that change.
             if input.scroll == nil {
                 let current = try await snapshot(view)
-                missedTap = try await !encoder.stillShows(current, near: CGPoint(x: input.x, y: input.y), within: 44 * scale)
+                let known = request.seen.map(pictures.contains) ?? true
+                let same = try await encoder.stillShows(current, near: CGPoint(x: input.x, y: input.y), within: 44 * scale, seen: request.seen)
+                missedTap = !known || !same
                 guard context.remotePanel === self, page?.webView === view, page?.isOwned() == true,
                       surface.bounds.size == size, document == seen, url == view.url,
                       !view.isLoading, page?.dialogs.request == nil else { throw Self.stale }
@@ -244,10 +262,14 @@ import WebKit
         else { cg = try await PanelSnapshot.capture(surface, scale: scale) }
         let skip = request.lowData != nil && !restart && request.input == nil && document == capturedDocument
             && (view == nil || (address != nil && address == capturedURL))
-        let packet = try await encoder.encode(cg, reset: restart, lowData: lowData, skipIdentical: skip)
+        let made = UUID().uuidString
+        let packet = try await encoder.encode(cg, as: made, reset: restart, lowData: lowData, live: request.live == true, skipIdentical: skip)
         guard context.remotePanel === self, context.tab(tab) != nil, surface.bounds.size == size,
               view == nil || (page?.isOwned() == true && page?.webView === view) else { throw Self.stale }
-        if packet != nil { cursor = UUID().uuidString }
+        if packet != nil {
+            cursor = made
+            if capturedDocument == document { pictures = pictures.suffix(7) + [made] }
+        }
         guard let cursor else { throw Self.stale }
         address = capturedDocument == document ? capturedURL : nil
         return RemoteBrowserFrame(cursor: cursor, tab: tab, tabs: tabs, document: capturedDocument,

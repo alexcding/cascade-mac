@@ -160,6 +160,11 @@ actor Remote: RemoteServing {
     func browserFrame(on mac: PairedMac, _ request: RemoteBrowserRequest) -> RemoteBrowserFrame {
         .init(cursor: mac.id, tab: "tab", tabs: [])
     }
+    @MainActor func line(on mac: PairedMac, task: String, show: RemoteLine.Show) throws -> RemoteLine {
+        let (told, tells) = AsyncThrowingStream<RemoteLive, Error>.makeStream()
+        tells.yield(.init(refused: 404))
+        return RemoteLine(told: told, say: { _ in }, end: { tells.finish() })
+    }
     func compose(on mac: PairedMac, request: ComposerRequest) -> ComposerReply {
         switch request.action {
         case .commands: .init(items: [.init(title: "/help", detail: "Help", insert: "/help ", kind: .command)])
@@ -1359,4 +1364,15 @@ private final class Unheard: NSObject, WKScriptMessageHandler {
     #expect(body["task"] as? String == "one")
     #expect(body["viewer"] == nil && body["url"] == nil)
     #expect(body["input"] != nil)
+}
+
+@MainActor @Test func aSimulatorsScreenTakesTouchesInItsOwnPoints() throws {
+    // SPS, PPS and a picture, with either start code.
+    let bytes: [UInt8] = [9, 0, 0, 0, 1, 0x67, 1, 2, 0, 0, 1, 0x68, 3, 0, 0, 0, 1, 0x65, 0, 0, 3, 4]
+    #expect(SimulatorVideo.units(bytes, from: 1).map { Array(bytes[$0]) } == [[0x67, 1, 2], [0x68, 3], [0x65, 0, 0, 3, 4]])
+    var video = SimulatorVideo()
+    #expect(throws: (any Error).self) { try video.sample(of: Data("nothing of the kind".utf8)) }
+    // A picture of others that were never seen is not shown.
+    let header: [UInt8] = [0x46, 0x53, 1, 0] + [UInt8](repeating: 0, count: 12) + [1, 0x41]
+    #expect(try video.sample(of: Data(header + [0, 0, 1, 0x41, 7])) == nil && video.waiting)
 }

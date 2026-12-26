@@ -306,18 +306,16 @@ pub(crate) async fn read_within(response: Response<Incoming>, limit: usize, quie
     Ok(Answer { status, bytes, whole, delta })
 }
 
-#[cfg(feature = "host")]
-/// A connection to the other Mac's terminal daemon (`terminal`), upgraded from `GET path`: what
-/// is written to it and read from it is the daemon's protocol, through the other Mac's filter.
+/// A connection that left HTTP, upgraded from `GET path`: another Mac's terminal daemon through its filter
+/// (`terminal`), or a phone's line for moving pictures (`live`).
 pub(crate) type Socket = TokioIo<hyper::upgrade::Upgraded>;
 
-#[cfg(feature = "host")]
 pub(crate) struct Upgraded {
     pub io: Socket,
+    #[cfg_attr(not(feature = "host"), allow(dead_code))]
     pub packed: bool,
 }
 
-#[cfg(feature = "host")]
 /// Opens `path` with `Upgrade: <protocol>` on a connection just made, and answers the upgraded connection; an
 /// answer other than `101` is the status it came with, for the caller to read.
 pub(crate) async fn upgraded(Dialled { io, packed }: Dialled, path: &str, protocol: &str, token: &str) -> Result<std::result::Result<Upgraded, StatusCode>> {
@@ -339,7 +337,7 @@ pub(crate) async fn upgraded(Dialled { io, packed }: Dialled, path: &str, protoc
         if response.status() != StatusCode::SWITCHING_PROTOCOLS {
             return Ok(Err(response.status()));
         }
-        let io = TokioIo::new(hyper::upgrade::on(response).await.context("the other Mac's terminal")?);
+        let io = TokioIo::new(hyper::upgrade::on(response).await.context("the other Mac closed the line")?);
         Ok(Ok(Upgraded { io, packed }))
     })
     .await

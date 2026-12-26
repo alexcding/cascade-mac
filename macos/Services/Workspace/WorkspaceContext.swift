@@ -795,7 +795,7 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
             tabs = BrowserViewport.shared(context).map(BrowserViewport.named)
         } else if let saved = saved[id] {
             let all = saved.pages.filter { safeWebURL($0.url) != nil }.map(BrowserViewport.named)
-                + (saved.documents ?? []).map { .init(id: $0.id, title: String($0.title.prefix(120))) }
+                + (saved.documents ?? []).map { BrowserViewport.named(file: $0.id, $0.title) }
                 + (saved.tools ?? []).compactMap(WorkspaceToolTab.init(rawValue:)).filter { $0.tool != .terminal }.map(BrowserViewport.named)
             let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             tabs = WorkspaceContext.order(saved.tabOrder, ids: all.map(\.id)).compactMap { byID[$0] }

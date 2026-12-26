@@ -181,6 +181,7 @@ pub(crate) fn router(state: AppState, pairing: Pairing) -> Router {
         .route_layer(CompressionLayer::new().quality(CompressionLevel::Precise(4)).compress_when(SizeAbove::new(1024)))
         .route("/api/stream", get(stream))
         .route("/api/terminal", get(open_terminal))
+        .route(super::live::PATH, get(super::live::open))
         // Every route above needs a token of this Mac's own; those below are how a device gets one.
         .route_layer(middleware::from_fn_with_state(state.clone(), authorize));
     let invited = Router::new().route("/pair/request", post(invitations::ask)).route_layer(middleware::from_fn(whole));

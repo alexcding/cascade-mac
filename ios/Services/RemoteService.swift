@@ -50,6 +50,8 @@ protocol RemoteServing: Sendable {
     @MainActor func changes(on mac: PairedMac) throws -> RemoteFeed<RemoteChanges>
     func command(on mac: PairedMac, _ command: SessionCommand) async throws -> CommandReply
     func browserFrame(on mac: PairedMac, _ request: RemoteBrowserRequest) async throws -> RemoteBrowserFrame
+    /// A task's tabs or its simulator as they move, on a line of their own.
+    @MainActor func line(on mac: PairedMac, task: String, show: RemoteLine.Show) throws -> RemoteLine
     func compose(on mac: PairedMac, request: ComposerRequest) async throws -> ComposerReply
     func chats(on mac: PairedMac) async throws -> [ChatSummary]
     func chat(on mac: PairedMac, thread: String, since: String?) async throws -> Transcript
@@ -107,6 +109,7 @@ struct RemoteService: RemoteServing {
         var candidates: [String]?
         var id: String?
         var drops: [Drop]?
+        var show: String?
     }
 
     private struct Drop: Encodable, Sendable {
@@ -228,6 +231,12 @@ struct RemoteService: RemoteServing {
         try RemoteFeed(request: Request(op: "events", mac: mac), onOverflow: { RemoteChanges(full: true, road: $0.road) })
     }
 
+    @MainActor func line(on mac: PairedMac, task: String, show: RemoteLine.Show) throws -> RemoteLine {
+        // Each frame is of the one before: none is dropped.
+        let feed = try RemoteFeed<RemoteLive>(request: Request(op: "live", mac: mac, task: task, show: show.rawValue), keeps: .unbounded)
+        return RemoteLine(told: feed.values, say: { feed.say($0) }, end: { feed.close() })
+    }
+
     func command(on mac: PairedMac, _ command: SessionCommand) async throws -> CommandReply {
         try await perform(Request(op: "command", mac: mac, command: command))
     }
@@ -293,9 +302,10 @@ private func receive(_ context: UInt, _ pointer: UnsafeMutablePointer<CChar>?) {
         self.onClose = onClose
     }
 
-    init(request: some Encodable, onOverflow: (@Sendable (Value) -> Value)? = nil) throws {
+    init(request: some Encodable, keeps: AsyncThrowingStream<Value, Error>.Continuation.BufferingPolicy = .bufferingNewest(1),
+         onOverflow: (@Sendable (Value) -> Value)? = nil) throws {
         let input = String(decoding: try JSONEncoder().encode(request), as: UTF8.self)
-        let (stream, output) = AsyncThrowingStream<Value, Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let (stream, output) = AsyncThrowingStream<Value, Error>.makeStream(bufferingPolicy: keeps)
         values = stream
         let receiver = Receiver { pointer in
             guard let pointer else { output.finish(); return }
@@ -308,6 +318,11 @@ private func receive(_ context: UInt, _ pointer: UnsafeMutablePointer<CChar>?) {
         let context = UInt(bitPattern: Unmanaged.passRetained(receiver).toOpaque())
         handle = cascade_stream_open(input, context, receive)
         guard handle != nil else { throw RemoteError(message: "Couldn’t open the remote stream.") }
+    }
+
+    func say(_ word: some Encodable) {
+        guard let handle, let word = try? JSONEncoder().encode(word) else { return }
+        cascade_stream_send(handle, String(decoding: word, as: UTF8.self))
     }
 
     func close() {

@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreImage
 import CoreMedia
 import Foundation
 import Synchronization
@@ -15,12 +16,14 @@ actor BrowserEncoder {
     private var session: VTCompressionSession?
     private var size = CGSize.zero
     private var sequence: Int64 = 0
-    private var previous: CVPixelBuffer?
+    /// The last pictures, the newest last: a phone that is pushed them taps on one a few before it.
+    private var recent = [(id: String, pixels: CVPixelBuffer)]()
+    private static let kept = 8
     private var lowData = false
 
     // Exact comparison avoids both video traffic and unnecessary keyframes
     // while reading a static page. Ignore the row padding.
-    private func matches(_ buffer: CVPixelBuffer, in area: CGRect) -> Bool {
+    private func matches(_ buffer: CVPixelBuffer, _ previous: CVPixelBuffer?, in area: CGRect) -> Bool {
         guard let previous, CVPixelBufferLockBaseAddress(previous, .readOnly) == kCVReturnSuccess else { return false }
         defer { CVPixelBufferUnlockBaseAddress(previous, .readOnly) }
         guard let a = CVPixelBufferGetBaseAddress(previous), let b = CVPixelBufferGetBaseAddress(buffer) else { return false }
@@ -35,42 +38,62 @@ actor BrowserEncoder {
     // Compare the same uncompressed pixels used for the last video sample.
     // A failed check must not advance the HEVC prediction chain.
     // Only what is under the finger counts: a clock elsewhere on the page is no reason to refuse a tap.
-    // `point` is in parts of the picture, `reach` in its pixels.
-    func stillShows(_ image: CGImage, near point: CGPoint, within reach: CGFloat) throws -> Bool {
-        let width = min(2048, image.width) & ~1, height = min(2048, image.height) & ~1
-        guard previous != nil, size == CGSize(width: width, height: height) else { return false }
+    // `point` is in parts of the picture, `reach` in its pixels; `seen` is the picture, or the last one.
+    func stillShows(_ image: CGImage, near point: CGPoint, within reach: CGFloat, seen: String? = nil) throws -> Bool {
+        let (width, height) = Self.fit(image)
+        let then = seen == nil ? recent.last : recent.last { $0.id == seen }
+        guard let then, size == CGSize(width: width, height: height) else { return false }
         let area = CGRect(x: point.x * CGFloat(width), y: point.y * CGFloat(height), width: 0, height: 0)
             .insetBy(dx: -reach, dy: -reach).integral.intersection(CGRect(origin: .zero, size: size))
-        return try pixels(image, width: width, height: height, unless: area) == nil
+        return try pixels(image, width: width, height: height, unless: area, isAsIn: then.pixels) == nil
     }
 
-    /// Nil when `area` is as it was in the last picture.
-    private func pixels(_ image: CGImage, width: Int, height: Int, unless area: CGRect?) throws -> CVPixelBuffer? {
+    /// What a viewer takes at the most, in proportion.
+    private static func fit(_ image: CGImage) -> (width: Int, height: Int) {
+        let scale = min(1, 2048 / Double(max(image.width, image.height, 1)))
+        return (Int((Double(image.width) * scale).rounded()) & ~1, Int((Double(image.height) * scale).rounded()) & ~1)
+    }
+    private static let scaling = CIContext()
+
+    /// Nil when `area` is as it was in `then`.
+    private func pixels(_ image: CGImage, width: Int, height: Int, unless area: CGRect?, isAsIn then: CVPixelBuffer?) throws -> CVPixelBuffer? {
         var buffer: CVPixelBuffer?
         guard let session, let pool = VTCompressionSessionGetPixelBufferPool(session),
               CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess, let buffer else { throw Self.failed }
+        // A picture copied as it is takes a fifth of a millisecond at an iPad's size. Its colours turned into another
+        // space take ten, and scaled on the CPU twenty.
+        let space = image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpaceCreateDeviceRGB()
+        let scale = Double(width) / Double(image.width)
+        if scale < 0.99 {
+            Self.scaling.render(CIImage(cgImage: image).transformed(by: .init(scaleX: scale, y: Double(height) / Double(image.height)), highQualityDownsample: true),
+                                to: buffer, bounds: CGRect(x: 0, y: 0, width: width, height: height), colorSpace: space)
+        }
         do {
             guard CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess else { throw Self.failed }
             defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
-            guard let context = CGContext(data: CVPixelBufferGetBaseAddress(buffer), width: width, height: height,
-                    bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: CGColorSpaceCreateDeviceRGB(),
-                    bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
-            else { throw Self.failed }
-            context.setBlendMode(.copy)
-            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-            if let area, matches(buffer, in: area) { return nil }
+            if scale >= 0.99 {
+                guard let context = CGContext(data: CVPixelBufferGetBaseAddress(buffer), width: width, height: height,
+                        bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: space,
+                        bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
+                else { throw Self.failed }
+                context.setBlendMode(.copy)
+                context.interpolationQuality = .none
+                // At its own size, an odd last row or column left out.
+                context.draw(image, in: CGRect(x: 0, y: height - image.height, width: image.width, height: image.height))
+            }
+            if let area, matches(buffer, then, in: area) { return nil }
         }
         return buffer
     }
 
-    func encode(_ image: CGImage, reset: Bool, lowData: Bool, skipIdentical: Bool) throws -> Packet? {
-        let width = min(2048, image.width) & ~1
-        let height = min(2048, image.height) & ~1
+    /// `live`: as many as 60 a second rather than one for each request. A picture has the same room either way.
+    func encode(_ image: CGImage, as id: String = "", reset: Bool, lowData: Bool, live: Bool = false, skipIdentical: Bool) throws -> Packet? {
+        let (width, height) = Self.fit(image)
         let dimensions = CGSize(width: width, height: height)
         guard width > 0, height > 0 else { throw Self.failed }
-        let rate: Int32 = lowData ? 6 : 10
+        let rate: Int32 = lowData ? 6 : live ? 60 : 10
         if reset || size != dimensions || session == nil || self.lowData != lowData {
-            previous = nil
+            recent = []
             self.lowData = lowData
             if let session { VTCompressionSessionInvalidate(session) }
             session = nil
@@ -83,7 +106,7 @@ actor BrowserEncoder {
                 kVTCompressionPropertyKey_RealTime: true,
                 kVTCompressionPropertyKey_AllowFrameReordering: false,
                 kVTCompressionPropertyKey_ExpectedFrameRate: rate,
-                kVTCompressionPropertyKey_AverageBitRate: lowData ? 650_000 : 2_500_000,
+                kVTCompressionPropertyKey_AverageBitRate: lowData ? 650_000 : Int(rate) * 250_000,
                 // Every stream starts on one and a lost picture asks for another: more would only be weight.
                 kVTCompressionPropertyKey_MaxKeyFrameInterval: 300
             ]
@@ -92,7 +115,8 @@ actor BrowserEncoder {
         }
         guard let session else { throw Self.failed }
         guard let buffer = try pixels(image, width: width, height: height,
-                                      unless: skipIdentical ? CGRect(origin: .zero, size: dimensions) : nil) else { return nil }
+                                      unless: skipIdentical ? CGRect(origin: .zero, size: dimensions) : nil,
+                                      isAsIn: recent.last?.pixels) else { return nil }
         sequence += 1
         let time = CMTime(value: sequence, timescale: rate)
         let result = Mutex<Packet?>(nil)
@@ -104,7 +128,7 @@ actor BrowserEncoder {
         }
         guard code == noErr, VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: time) == noErr,
               let packet = result.withLock({ $0 }) else { throw Self.failed }
-        previous = buffer
+        recent = recent.suffix(live ? Self.kept - 1 : 0) + [(id, buffer)]
         return packet
     }
 }

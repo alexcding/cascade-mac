@@ -5,7 +5,7 @@ mod boot_ownership;
 mod cache;
 mod capabilities;
 mod catalogue;
-mod fake;
+pub(crate) mod fake;
 mod frame;
 mod helper;
 mod ios_parsing;

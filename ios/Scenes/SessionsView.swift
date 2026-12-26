@@ -346,6 +346,9 @@ final class SessionsViewModel {
     var browserRead: RemoteBrowserRead {
         { [remote, mac] request in try await remote.browserFrame(on: mac, request) }
     }
+    var line: RemoteLine.Open {
+        { [remote, mac] task, show in try remote.line(on: mac, task: task, show: show) }
+    }
 
     func perform(_ command: SessionCommand) async throws -> CommandReply {
         try await remote.command(on: mac, command)
@@ -503,7 +506,8 @@ private struct SessionDetail: View {
                         Toggle("Chat", systemImage: "bubble.left.and.bubble.right", isOn: Binding { !workspace.showingTabs } set: { _ in workspace.showChat() })
                         Divider()
                         ForEach(tabs) { tab in
-                            Toggle(tab.title, isOn: Binding { workspace.browser?.tab == tab.id } set: { _ in show(tab.id) })
+                            Toggle(oneLine(tab.title), systemImage: tab.symbol, isOn: Binding { workspace.browser?.tab == tab.id } set: { _ in show(tab.id) })
+                                .accessibilityLabel(tab.title)
                         }
                         if tabs.isEmpty, !workspace.showingTabs { Button("Tabs", systemImage: "square.on.square") { show(nil) } }
                     } label: {
@@ -527,6 +531,15 @@ private struct SessionDetail: View {
         return state.tabs.flatMap { $0.isEmpty ? nil : $0 } ?? shown ?? []
     }
 
+    /// A menu breaks a long title over two lines, whatever it is told: it is given what fits one.
+    private func oneLine(_ title: String) -> String {
+        let font = UIFont.preferredFont(forTextStyle: .body), room: CGFloat = 168
+        func fits(_ text: String) -> Bool { (text as NSString).size(withAttributes: [.font: font]).width <= room }
+        let line = title.replacing(/\s+/, with: " ")
+        guard !fits(line) else { return line }
+        return (line.indices.reversed().lazy.map { line[..<$0].trimmingCharacters(in: .whitespaces) + "…" }.first(where: fits)) ?? line
+    }
+
     private func show(_ tab: String?) {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         workspace.show(tab: tab, of: tabs ?? [])
@@ -535,7 +548,12 @@ private struct SessionDetail: View {
     /// Over the chat, which stays as it was under it.
     @ViewBuilder private var tab: some View {
         if let browser = workspace.browser, let session = workspace.selected {
-            RemoteBrowserView(task: session.id, model: browser, read: model.browserRead)
+            let page = RemoteBrowserView(task: session.id, model: browser, line: model.line, read: model.browserRead)
+            Group {
+                if tabs?.first(where: { $0.id == browser.tab })?.symbol == "iphone" {
+                    SimulatorScreen(task: session.id, line: model.line) { page }
+                } else { page }
+            }
                 .id(ObjectIdentifier(browser))
                 .background(Color(uiColor: .systemBackground).ignoresSafeArea())
         }

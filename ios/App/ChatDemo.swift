@@ -88,6 +88,7 @@ enum ChatDemo {
             })
         }
         func command(on mac: PairedMac, _ command: SessionCommand) throws -> CommandReply { throw absent }
+        @MainActor func line(on mac: PairedMac, task: String, show: RemoteLine.Show) throws -> RemoteLine { throw RemoteError(message: "No Mac here.") }
         func browserFrame(on mac: PairedMac, _ request: RemoteBrowserRequest) throws -> RemoteBrowserFrame { throw absent }
         func compose(on mac: PairedMac, request: ComposerRequest) throws -> ComposerReply { throw absent }
         func chats(on mac: PairedMac) -> [ChatSummary] { [] }

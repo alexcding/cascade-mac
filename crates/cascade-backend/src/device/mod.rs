@@ -37,7 +37,7 @@ pub mod ui_snapshot;
 pub mod ui_targeting;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// Milliseconds since the epoch as JavaScript's `toISOString` writes them.
 pub(crate) fn iso_from_millis(millis: i64) -> String {

@@ -11,6 +11,7 @@ mod handshake;
 #[allow(dead_code)]
 #[path = "../../../crates/cascade-backend/src/remote/identity.rs"]
 mod identity;
+mod live;
 #[path = "../../../crates/cascade-backend/src/remote/pool.rs"]
 mod pool;
 #[cfg(test)]

@@ -300,7 +300,7 @@ private func decodeBrowserFrames(_ frames: [RemoteBrowserFrame]) throws {
     #expect(store.sharedTabs(id: "task:none", url: "") == nil)
     let context = store.restore(id: "task:one", url: "https://example.test/", title: "Example")
     let page = try #require(context.activePage)
-    #expect(store.sharedTabs(id: "task:one", url: "") == [.init(id: page.id, title: "Example")])
+    #expect(store.sharedTabs(id: "task:one", url: "") == [.init(id: page.id, title: "Example", kind: "page")])
     context.close(page)
     #expect(store.sharedTabs(id: "task:one", url: "https://example.test/") == nil, "a New Tab is nothing to show")
 }
@@ -321,6 +321,95 @@ private func decodeBrowserFrames(_ frames: [RemoteBrowserFrame]) throws {
     #expect(Set(told.map(\.id)) == ["a", "b", "c", tool.id])
     #expect(told.first { $0.id == "b" }?.title == "other.test")
     #expect(told.first { $0.id == "c" }?.title == "main.rs")
+    #expect(Dictionary(uniqueKeysWithValues: told.map { ($0.id, $0.symbol) }) == ["a": "globe", "b": "globe", "c": "doc.text", tool.id: "doc.text"])
+    // A Mac that names no kind: its tools go by their ids.
+    #expect(RemoteBrowserFrame.Tab(id: "tool:simulator", title: "").symbol == "iphone")
     let context = store.restore(id: "task:one", url: "", title: "")
     #expect(told.map(\.id) == context.tabs.map(\.id).filter { $0 != WorkspaceTool.terminal.id })
+}
+
+/// Pushed its pictures: the phone says what it looks at once, that each was drawn, and where the finger was on which.
+@MainActor @Test(.timeLimit(.minutes(1))) func aPushedTabIsDrawnAndWorkedWithoutAskingForEachPicture() async throws {
+    let encoder = BrowserEncoder()
+    func picture(_ gray: CGFloat, _ cursor: String, first: Bool, tab: String = "one") async throws -> RemoteBrowserFrame {
+        let bitmap = try #require(CGContext(data: nil, width: 400, height: 800, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        bitmap.setFillColor(CGColor(gray: gray, alpha: 1))
+        bitmap.fill(CGRect(x: 0, y: 0, width: 400, height: 800))
+        let packet = try await encoder.encode(#require(bitmap.makeImage()), as: cursor, reset: first, lowData: false, live: true, skipIdentical: false)
+        return .init(cursor: cursor, tab: tab, tabs: [.init(id: "one", title: "One"), .init(id: "two", title: "Two")], document: "d",
+                     acceptsInput: true, packet: packet?.data, parameters: packet?.parameters)
+    }
+    let model = RemoteBrowserModel()
+    model.size = CGSize(width: 200, height: 400)
+    var drawn = 0
+    model.present = { _, shown in drawn += 1; shown(true) }
+    let (told, tells) = AsyncThrowingStream<RemoteLive, Error>.makeStream()
+    var words = [RemoteLiveWord](), opened = 0, ended = false
+    let watching = Task {
+        await model.stream(task: "one", line: { task, show in
+            #expect(task == "one" && show == .tabs)
+            opened += 1
+            return RemoteLine(told: told, say: { words.append($0) }, end: { ended = true })
+        }) { _ in Issue.record("asked for a picture"); throw CancellationError() }
+    }
+    func until(_ met: () -> Bool) async throws { for _ in 0..<500 where !met() { try await Task.sleep(for: .milliseconds(10)) }; try #require(met()) }
+    try await until { !words.isEmpty }
+    let number = try #require(words[0].view?.number)
+    #expect(words[0].view == .init(number: number, tab: nil, width: 200, height: 400, lowData: false))
+    for (at, cursor) in ["a", "b", "c"].enumerated() {
+        tells.yield(.init(view: number, picture: try await picture(CGFloat(at) / 4, cursor, first: at == 0)))
+    }
+    try await until { model.presentedCursor == "c" }
+    #expect(drawn == 3 && words.compactMap(\.shown) == ["a", "b", "c"] && model.tab == "one" && model.ready)
+    #expect(words.compactMap(\.view).count == 1, "the Mac's own choice is no other view")
+    // A tap names the picture under the finger, though others came since.
+    model.touch(true)
+    model.tap(at: CGPoint(x: 50, y: 100), seen: "a")
+    model.touch(false)
+    model.scroll(at: CGPoint(x: 100, y: 100), by: 40)
+    let tail = words.suffix(4)
+    #expect(tail.map(\.hold) == [true, nil, false, nil])
+    #expect(tail.compactMap(\.input).map(\.x) == [0.25, 0.5] && tail.compactMap(\.seen) == ["a"])
+    #expect(tail.last?.input?.scroll == 0.1)
+    // Another tab: what still comes of the one before is not drawn.
+    model.select("two")
+    #expect(words.last?.view?.number == number + 1 && words.last?.view?.tab == "two")
+    tells.yield(.init(view: number, picture: try await picture(0.9, "late", first: false)))
+    tells.yield(.init(view: number + 1, picture: try await picture(0.1, "d", first: true, tab: "two")))
+    try await until { model.presentedCursor == "d" }
+    #expect(drawn == 4 && opened == 1)
+    watching.cancel()
+    await watching.value
+    try await until { ended }
+
+    // A Mac without such a line is asked for each picture, as before.
+    let old = RemoteBrowserModel()
+    old.size = model.size
+    old.present = { _, shown in shown(true) }
+    let first = try await picture(0.5, "old", first: true)
+    let (refusals, refuses) = AsyncThrowingStream<RemoteLive, Error>.makeStream()
+    refuses.yield(.init(refused: 404))
+    let asking = Task { await old.stream(task: "one", line: { _, _ in RemoteLine(told: refusals, say: { _ in }) }) { _ in first } }
+    try await until { old.presentedCursor == "old" }
+    asking.cancel()
+}
+
+/// A tap is of the picture it was made on, though the Mac has made others since.
+@Test func theEncoderKnowsThePicturesAPhoneMayStillShow() async throws {
+    func image(_ gray: CGFloat) throws -> CGImage {
+        let bitmap = try #require(CGContext(data: nil, width: 128, height: 128, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        bitmap.setFillColor(CGColor(gray: 1, alpha: 1))
+        bitmap.fill(CGRect(x: 0, y: 0, width: 128, height: 128))
+        bitmap.setFillColor(CGColor(gray: gray, alpha: 1))
+        bitmap.fill(CGRect(x: 0, y: 0, width: 64, height: 128))
+        return try #require(bitmap.makeImage())
+    }
+    let encoder = BrowserEncoder()
+    for at in 0..<12 { _ = try await encoder.encode(image(CGFloat(at) / 20), as: "\(at)", reset: at == 0, lowData: false, live: true, skipIdentical: false) }
+    let now = try image(0.9), moved = CGPoint(x: 0.2, y: 0.5), still = CGPoint(x: 0.8, y: 0.5)
+    #expect(try await encoder.stillShows(now, near: still, within: 10, seen: "8"))
+    #expect(try await !encoder.stillShows(now, near: moved, within: 10, seen: "8"))
+    #expect(try await !encoder.stillShows(now, near: still, within: 10, seen: "1"), "too long ago to know")
 }
