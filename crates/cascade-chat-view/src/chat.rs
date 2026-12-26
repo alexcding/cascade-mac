@@ -1,11 +1,12 @@
 //! The conversation: its messages in a list, laid out as Synara's timeline is and moving as Alma's
 //! iPhone app does (`motion.rs`). The Mac scrolls it itself (`Scroll::Own`); on the iPhone the app's
 //! scroll view does, for a finger's own physics, and tells it where it stands (`Scroll::Host`).
-use crate::{Metrics, Palette, motion::{self, Follow, Glide, Reveal, unfinished}, rail::{self, Jump, Mark, Rail, Touch}, view, view_user};
+use crate::{Act, Acts, Item, bar::bar, Kind, Metrics, Palette, item::{Look, Tick, act, sheen}, motion::{self, Follow, Glide, Reveal, unfinished}, rail::{self, Jump, Mark, Rail, Touch}, view, view_user};
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::{prelude::FluentBuilder as _, *};
-use std::{cell::Cell, collections::HashMap, rc::Rc, time::Instant};
+use std::{cell::Cell, collections::{HashMap, HashSet}, rc::Rc, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 
+/// A conversation of words alone: a bubble for the person, prose for the agent.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Message { pub user: bool, pub text: String }
 
@@ -21,8 +22,9 @@ pub struct Chat {
     /// Where the chat works, for the files an agent names by `[[note]]`.
     pub folder: Option<SharedString>,
     scroll: Scroll,
-    msgs: Vec<Message>,
-    states: HashMap<usize, Entity<TextViewState>>,
+    items: Vec<Item>,
+    /// The Markdown of those that have some, by their ids.
+    states: HashMap<String, Entity<TextViewState>>,
     list: ListState,
     live: Option<Live>,
     follow: Follow,
@@ -36,69 +38,144 @@ pub struct Chat {
     beat: Option<Instant>,
     /// Text came since the last beat, so there is one more to see what it asks for.
     woken: bool,
+    /// The scroll bar moved the page since the last frame.
+    dragged: Rc<Cell<bool>>,
     /// Past an end, as the host's scroll view has it.
     over: f32,
     /// What the host's own bars cover of the page, at its top and its foot.
     covered: (f32, f32),
+    /// The steps of the sheen gone by, and what steps them while a row moves by itself.
+    step: u32,
+    ticking: Option<Task<()>>,
     paints: Rc<Cell<u32>>,
     /// Told when text it was given has been read and wants drawing, for a host that runs the frames.
     pub on_change: Option<Rc<dyn Fn()>>,
+    /// Told when a clock or a sheen has moved on: one frame is enough.
+    pub on_tick: Option<Rc<dyn Fn()>>,
 }
 
 impl Chat {
     pub fn new(palette: Palette, metrics: Metrics, scroll: Scroll) -> Self {
-        Self { palette, metrics, folder: None, scroll, msgs: vec![], states: HashMap::new(), list: ListState::new(0, ListAlignment::Top, px(400.)), live: None,
-            follow: Follow::default(), glide: Glide::default(), rail: Rail::new(&metrics), rail_moves: false, jump: None, beat: None, woken: false, over: 0., covered: (0., 0.), paints: Default::default(), on_change: None }
+        Self { palette, metrics, folder: None, scroll, items: vec![], states: HashMap::new(), list: ListState::new(0, ListAlignment::Top, px(400.)), live: None,
+            follow: Follow::default(), glide: Glide::default(), rail: Rail::new(&metrics), rail_moves: false, jump: None, beat: None, woken: false, dragged: Default::default(), over: 0., covered: (0., 0.), step: 0, ticking: None, paints: Default::default(), on_change: None, on_tick: None }
     }
 
-    /// The conversation as it now is: `fresh` opens it at its end, else only what changed is swapped.
+    /// A conversation of words alone, as `set` takes one of everything.
     pub fn load(&mut self, msgs: Vec<Message>, live: bool, fresh: bool, cx: &mut Context<Self>) {
-        let same = if fresh { 0 } else { self.msgs.iter().zip(&msgs).take_while(|(a, b)| a == b).count() };
-        self.states.retain(|ix, _| *ix < same);
-        let old = self.msgs.len();
-        self.msgs = msgs;
-        self.mark();
-        self.jump = self.jump.filter(|j| !fresh && j.row < self.msgs.len());
-        self.woken = true;
-        let last = self.msgs.len().saturating_sub(1);
-        if self.live.as_ref().is_some_and(|l| l.ix >= same) { self.live = None }
-        if live && self.live.is_none() && self.msgs.last().is_some_and(|m| !m.user) {
-            self.states.remove(&last);
-            self.live = Some(self.live_at(last, !self.msgs[last].text.is_empty()));
+        // Under the bubble Synara keeps room for its buttons, 23 points or 33 where a finger presses them, and 16 more.
+        let under = if self.metrics.touch { 49.5 } else { 39.5 };
+        let last = msgs.len().saturating_sub(1);
+        self.set(msgs.into_iter().enumerate().map(|(i, m)| Item { id: i.to_string(), gap: if m.user { under } else { 24. }, kind:
+            if m.user { Kind::User { text: m.text, files: vec![], extras: 0, copy: None, time: None } } else { Kind::Text { text: m.text, live: live && i == last, muted: false, inset: 0 } } }).collect(), fresh, cx);
+    }
+    /// The conversation as it now is: `fresh` opens it at its end, else only what changed is drawn again, and what a reply
+    /// being written has more of comes out as it does when appended.
+    pub fn set(&mut self, items: Vec<Item>, fresh: bool, cx: &mut Context<Self>) {
+        let old = std::mem::replace(&mut self.items, items);
+        let new = &self.items;
+        let same = if fresh { 0 } else { old.iter().zip(new).take_while(|(a, b)| a == b).count() };
+        let tail = if fresh { 0 } else { old[same..].iter().rev().zip(new[same..].iter().rev()).take_while(|(a, b)| a == b).count() };
+        let (was, now) = (same..old.len() - tail, same..new.len() - tail);
+        // The words: kept where they are the same, added to where there are more, read again where they are others.
+        let before: HashMap<&str, &Item> = if fresh { HashMap::new() } else { old[was.clone()].iter().map(|i| (i.id.as_str(), i)).collect() };
+        let (mut more, mut rewritten) = (Vec::<(usize, usize)>::new(), HashSet::new());
+        if fresh { self.states.clear() }
+        for ix in now.clone() {
+            let Some(text) = new[ix].markdown() else { continue };
+            match before.get(new[ix].id.as_str()).and_then(|i| i.markdown()) {
+                Some(had) if had == text => {}
+                Some(had) if text.starts_with(had) => more.push((ix, had.len())),
+                _ => { rewritten.insert(ix); self.states.remove(&new[ix].id); }
+            }
         }
+        let ids: HashSet<&str> = new.iter().map(|i| i.id.as_str()).collect();
+        self.states.retain(|id, _| ids.contains(id.as_str()));
+        let writing = new.iter().rposition(Item::live);
+        let known = writing.is_some_and(|ix| fresh || before.contains_key(new[ix].id.as_str()));
+        // The rows: laid out again in place while they are the same ones, else changed for the new.
+        let still = was.len() == now.len() && old[was.clone()].iter().zip(&new[now.clone()]).all(|(a, b)| a.id == b.id);
+        let top = self.list.logical_scroll_top();
+        let stood = (!fresh).then(|| old.get(top.item_ix)).flatten().and_then(|i| new.iter().position(|n| n.id == i.id));
+        let count = new.len();
         if fresh {
             self.over = 0.;
             self.follow = Follow::default();
             self.glide.stop();
             // Opened from its end, so only what shows is laid out; a host's scroll view asks how tall all of it is.
-            let list = ListState::new(self.msgs.len(), ListAlignment::Top, px(400.));
+            let list = ListState::new(count, ListAlignment::Top, px(400.));
             self.list = if self.scroll == Scroll::Host { list.measure_all() } else { list };
             self.list.scroll_to_end();
-            if self.scroll == Scroll::Own { self.watch_wheel(cx) }
+            // Its size is told anew once laid out, for `reckon`.
+            if self.scroll == Scroll::Own { self.watch_wheel(cx); self.rail.resize(0., 0.); }
+        } else if still {
+            self.list.remeasure_items(now);
         } else {
-            self.list.splice(same..old, self.msgs.len() - same);
+            self.list.splice(was, now.len());
+            if let Some(item_ix) = stood { self.list.scroll_to(ListOffset { item_ix, ..top }) }
         }
+        // The reply being written: the one that was goes on, or has all come, or gives way to the next.
+        if let Some(mut live) = self.live.take() {
+            let at = old.get(live.ix).filter(|_| !fresh).and_then(|i| self.items.iter().position(|n| n.id == i.id)).filter(|ix| !rewritten.contains(ix));
+            if let Some(ix) = at { live.ix = ix; self.live = Some(live) }
+        }
+        if let Some(ix) = writing && self.live.as_ref().is_none_or(|l| l.ix != ix) {
+            self.hurry(cx);
+            let whole = known && !self.items[ix].markdown().unwrap_or("").is_empty();
+            if !whole { self.states.remove(&self.items[ix].id); }
+            let mut live = self.live_at(ix, whole);
+            live.reveal.arrived();
+            self.live = Some(live);
+            more.retain(|(i, _)| *i != ix || whole);
+        }
+        for (ix, from) in more {
+            let text = self.items[ix].markdown().unwrap_or("")[from..].to_string();
+            self.add(ix, &text, cx);
+        }
+        if writing.is_none() { self.finish(cx) }
+        self.jump = self.jump.filter(|j| !fresh && j.row < count);
+        self.mark();
+        self.woken = true;
+        self.tick(cx);
         cx.notify();
+    }
+    /// A reply still coming out is shown whole, for the next one to start.
+    fn hurry(&mut self, cx: &mut Context<Self>) {
+        let Some(live) = self.live.take() else { return };
+        let s = self.state(live.ix, cx);
+        s.update(cx, |s, cx| { if !live.held.is_empty() { s.push_str(&live.held, cx) } s.set_reveal(None) });
+        self.list.remeasure_items(live.ix..live.ix + 1);
     }
     fn live_at(&self, ix: usize, whole: bool) -> Live { Live { ix, reveal: Reveal::new(whole), held: String::new(), height: self.metrics.line() } }
 
-    /// More of the reply.
+    /// More of the reply, which is the last item.
     pub fn append(&mut self, text: &str, cx: &mut Context<Self>) {
-        let Some(ix) = self.msgs.len().checked_sub(1) else { return };
-        self.msgs[ix].text.push_str(text);
-        if self.live.as_ref().is_none_or(|l| l.ix != ix) { self.live = Some(self.live_at(ix, true)) }
-        let live = self.live.as_mut().unwrap();
-        live.reveal.arrived();
+        let Some(ix) = self.items.len().checked_sub(1) else { return };
+        let Kind::Text { text: all, live, .. } = &mut self.items[ix].kind else { return };
+        all.push_str(text);
+        *live = true;
+        if self.live.as_ref().is_none_or(|l| l.ix != ix) { self.hurry(cx); self.live = Some(self.live_at(ix, true)) }
+        self.add(ix, text, cx);
         self.woken = true;
+        cx.notify();
+    }
+    /// `text` more of item `ix`: through the reveal where that is the reply being written.
+    fn add(&mut self, ix: usize, text: &str, cx: &mut Context<Self>) {
+        let Some(live) = self.live.as_mut().filter(|l| l.ix == ix) else {
+            // Not read yet, it is read whole when it is drawn.
+            if let Some(s) = self.states.get(&self.items[ix].id) { s.update(cx, |s, cx| s.push_str(text, cx)) }
+            return;
+        };
+        live.reveal.arrived();
         let mut new = std::mem::take(&mut live.held) + text;
         live.held = new.split_off(unfinished(&new));
-        if !new.is_empty() { self.state(ix, cx).update(cx, |s, cx| s.push_str(&new, cx)) }
-        cx.notify();
+        if !new.is_empty() && let Some(s) = self.states.get(&self.items[ix].id) { s.update(cx, |s, cx| s.push_str(&new, cx)) }
+        else if !new.is_empty() { self.live.as_mut().unwrap().held.clear() }
     }
     /// The reply is all here.
     pub fn finish(&mut self, cx: &mut Context<Self>) {
         let Some(live) = self.live.as_mut() else { return };
         live.reveal.finish();
+        if let Kind::Text { live, .. } = &mut self.items[live.ix].kind { *live = false }
         self.mark();
         let live = self.live.as_mut().unwrap();
         self.woken = true;
@@ -113,19 +190,20 @@ impl Chat {
     pub fn near_end(&self) -> bool { self.follow.near_end }
 
     fn state(&mut self, ix: usize, cx: &mut Context<Self>) -> Entity<TextViewState> {
-        if let Some(s) = self.states.get(&ix) { return s.clone() }
-        let text = self.msgs[ix].text.clone();
+        if let Some(s) = self.states.get(&self.items[ix].id) { return s.clone() }
+        let text = self.items[ix].markdown().unwrap_or("").to_string();
+        let id = self.items[ix].id.clone();
         let ink = self.live.as_ref().filter(|l| l.ix == ix).map(|l| l.reveal.ink.into());
         let s = cx.new(|cx| { let mut s = TextViewState::markdown(&text, cx); s.set_reveal(ink); s });
-        let seen = Cell::new(usize::MAX);
+        let (seen, mine) = (Cell::new(usize::MAX), id.clone());
         cx.observe(&s, move |this, s, cx| {
             let now = s.read(cx).shown_revision();
-            if seen.replace(now) != now { this.list.remeasure_items(ix..ix + 1) }
+            if seen.replace(now) != now && let Some(ix) = this.items.iter().rposition(|i| i.id == mine) { this.list.remeasure_items(ix..ix + 1) }
             this.woken = true;
             if let Some(told) = &this.on_change { told() }
             cx.notify();
         }).detach();
-        self.states.insert(ix, s.clone());
+        self.states.insert(id, s.clone());
         s
     }
 
@@ -147,7 +225,7 @@ impl Chat {
     pub fn grew(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(ix) = self.live.as_ref().map(|l| l.ix) else { return false };
         if self.list.bounds_for_item(ix).is_none() { return false }
-        let Some(s) = self.states.get(&ix) else { return false };
+        let Some(s) = self.states.get(&self.items[ix].id) else { return false };
         let h = f32::from(s.read(cx).reveal_height()).max(self.metrics.line());
         let live = self.live.as_mut().unwrap();
         if (h - live.height).abs() < 0.1 { return false }
@@ -169,16 +247,25 @@ impl Chat {
         self.list.set_scroll_handler(move |_, _, cx| {
             // After the list is done with the wheel: it cannot be asked where it stands before.
             let this = this.clone();
-            cx.defer(move |cx| _ = this.update(cx, |this, cx| {
-                let (y, end) = this.place();
-                this.glide.stop();
-                this.jump = None;
-                this.follow.began();
-                this.follow.moved(y, end, false, false);
-                this.follow.ended(y, end);
-                cx.notify();
-            }));
+            cx.defer(move |cx| _ = this.update(cx, |this, cx| this.by_hand(cx)));
         });
+    }
+    /// The scroll bar counts a row not laid out yet as about as tall as the average one. The list forgets it with a new width.
+    fn reckon(&self) {
+        if self.scroll == Scroll::Host || self.items.is_empty() { return }
+        let line = self.metrics.line();
+        let all: f32 = self.items.iter().map(|i| i.gap + i.markdown().map_or(line, |t| t.lines().map(|l| (l.chars().count() as f32 / 95.).ceil().max(0.5)).sum::<f32>() * line * 1.15)).sum();
+        let _ = self.list.clone().with_uniform_item_height(px(all / self.items.len() as f32));
+    }
+    /// The person moved the page.
+    fn by_hand(&mut self, cx: &mut Context<Self>) {
+        let (y, end) = self.place();
+        self.glide.stop();
+        self.jump = None;
+        self.follow.began();
+        self.follow.moved(y, end, false, false);
+        self.follow.ended(y, end);
+        cx.notify();
     }
     /// After the end as the reply grows: a glide for a line or two, a jump for more than half the window.
     fn keep_up(&mut self, dt: f64, cx: &mut Context<Self>) {
@@ -208,9 +295,10 @@ impl Chat {
     /// A bar for each message the person sent, with how the last answer to it starts.
     fn mark(&mut self) {
         let mut marks: Vec<Mark> = vec![];
-        for (row, m) in self.msgs.iter().enumerate() {
-            let text = rail::preview(&m.text);
-            if m.user { marks.push(Mark { row, text: if text.is_empty() { "Attachment".into() } else { text }, reply: "".into() }) }
+        for (row, m) in self.items.iter().enumerate() {
+            if matches!(m.kind, Kind::Text { muted: true, .. }) { continue }
+            let Some(text) = m.markdown().map(rail::preview) else { continue };
+            if m.is_user() { marks.push(Mark { row, text: if text.is_empty() { "Attachment".into() } else { text }, reply: "".into() }) }
             else if !text.is_empty() && let Some(last) = marks.last_mut() { last.reply = text }
         }
         self.rail.set(marks);
@@ -222,8 +310,8 @@ impl Chat {
         if !self.rail.shown() || view.size.height <= px(0.) { return }
         let (above, below) = (view.top() + px(self.covered.0), view.bottom() - px(self.covered.1));
         let mut first = self.list.logical_scroll_top().item_ix;
-        while first + 1 < self.msgs.len() && self.list.bounds_for_item(first).is_some_and(|b| b.bottom() <= above) { first += 1 }
-        let shown = (first..self.msgs.len()).take_while(|row| self.list.bounds_for_item(*row).is_some_and(|b| b.top() < below)).count();
+        while first + 1 < self.items.len() && self.list.bounds_for_item(first).is_some_and(|b| b.bottom() <= above) { first += 1 }
+        let shown = (first..self.items.len()).take_while(|row| self.list.bounds_for_item(*row).is_some_and(|b| b.top() < below)).count();
         if self.rail.read(first..first + shown.max(1)) { self.rail_moves = true; self.wake() }
     }
     /// The rail and a jump, `dt` on.
@@ -353,7 +441,7 @@ impl Chat {
         if view == 0. { return 0. }
         let past = f32::from(self.list.max_offset_for_scrollbar().y);
         if past > 0. { return past + view }
-        let n = self.msgs.len();
+        let n = self.items.len();
         match (n > 0).then(|| self.list.bounds_for_item(0).zip(self.list.bounds_for_item(n - 1))).flatten() {
             Some((a, b)) => f32::from(b.bottom() - a.top()),
             None => view,
@@ -375,32 +463,81 @@ impl Chat {
     /// A light or dark page.
     pub fn paint_as(&mut self, palette: Palette, cx: &mut Context<Self>) { self.palette = palette; cx.notify() }
 
+    /// Text of another size: every row is as tall as that makes it, and the one at the top stays there.
+    pub fn resize(&mut self, metrics: Metrics, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.metrics, metrics) == metrics { return }
+        crate::install(&self.palette, &metrics, cx);
+        self.list.remeasure_items(0..self.items.len());
+        self.stir(cx);
+    }
+
     /// Frames drawn since it was last asked, for a benchmark.
     pub fn paints(&self) -> u32 { self.paints.replace(0) }
     /// The first row on screen, for a benchmark.
     pub fn first_row(&self) -> usize { self.list.logical_scroll_top().item_ix }
 
-    /// Synara's rows (`MessagesTimeline.tsx`): a bubble at the right for the person, the page's width for the agent.
+    // MARK: What moves by itself
+
+    /// Steps the clock of a turn at work and the sheen of what it is at, while there are any, and draws only when they show.
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        if self.ticking.is_some() || !self.items.iter().any(|i| i.ticks().is_some()) { return }
+        self.ticking = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(Some(wait)) = this.update(cx, |this, cx| this.ticked(cx)) else { break };
+                cx.background_executor().timer(wait).await;
+            }
+        }));
+    }
+    fn ticked(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
+        let Some(most) = self.items.iter().filter_map(Item::ticks).max() else { self.ticking = None; return None };
+        let view = self.list.viewport_bounds();
+        let seen = |ix: usize| self.list.bounds_for_item(ix).is_some_and(|b| b.bottom() > view.top() && b.top() < view.bottom());
+        let sheen = most == Tick::Sheen && !cx.reduce_motion();
+        let on = self.items.iter().enumerate().filter(|(_, i)| i.ticks().is_some_and(|t| sheen || t == Tick::Clock)).any(|(ix, _)| seen(ix));
+        if on {
+            self.step = (self.step + 1) % sheen::STEPS;
+            if let Some(told) = &self.on_tick { told() }
+            cx.notify();
+        }
+        Some(if sheen && on { sheen::STEP } else { Duration::from_secs(1) })
+    }
+
+    /// Synara's rows (`MessagesTimeline.tsx`): a bubble at the right for the person, the page's width for the agent and its work.
     fn row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let (p, m) = (self.palette, self.metrics);
         let u = |v: f32| px(v * m.unit);
         let side = u(16.);
-        let row = div().w_full().flex().justify_center();
+        let item = self.items[ix].clone();
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0., |d| d.as_secs_f64() * 1000.);
+        let look = Look { p: &p, m: &m, step: (!cx.reduce_motion()).then_some(self.step), now };
         // The Mac's page keeps ten points at the right for its scroll bar.
-        let column = div().w_full().max_w(u(768.)).pl(side).pr(side + px(if self.scroll == Scroll::Own { 10. } else { 0. })).when(ix == 0, |d| d.pt(u(12.)));
-        if self.msgs[ix].user {
-            let s = self.state(ix, cx);
-            // Under the bubble Synara keeps room for its buttons, 23 points or 33 where a finger presses them, and 16 more.
-            let bubble = div().max_w(relative(0.8)).bg(p.bubble).rounded(u(21.5625)).px(u(15.)).py(u(11.)).child(view_user(&s, &p, &m));
-            return row.child(column.pb(u(if m.touch { 49.5 } else { 39.5 })).child(div().flex().justify_end().child(bubble))).into_any_element()
-        }
-        let s = self.state(ix, cx);
-        let text = view(&s, self.folder.clone(), self.live.as_ref().is_some_and(|l| l.ix == ix), &p, &m);
-        let body = match self.live.as_ref().filter(|l| l.ix == ix) {
-            Some(live) => motion::cut(text, live.height),
-            None => div().w_full().child(text),
+        let column = div().w_full().max_w(u(768.)).pl(side).pr(side + px(if self.scroll == Scroll::Own { 10. } else { 0. })).when(ix == 0, |d| d.pt(u(12.))).pb(u(item.gap));
+        let said = |t: gpui_kit::base::text::TextView, cx: &App| if cx.has_global::<Acts>() { t.on_link_click(|url, _, _, cx| act(Act::Link(url.to_string()), cx)) } else { t };
+        let body = match &item.kind {
+            Kind::User { files, extras, copy, time, .. } => {
+                let words = item.markdown().is_some_and(|t| !t.trim().is_empty());
+                let bubble = words.then(|| { let s = self.state(ix, cx); div().max_w(relative(0.8)).bg(p.bubble).rounded(u(21.5625)).px(u(15.)).py(u(11.)).child(said(view_user(&s, &p, &m), cx)) });
+                let foot = (copy.is_some() || time.is_some()).then(|| look.foot(&item.id, copy, time, true, cx));
+                div().w_full().children(look.files_sent(files, *extras)).child(div().flex().justify_end().children(bubble)).children(foot).into_any_element()
+            }
+            Kind::Text { muted, inset, .. } => {
+                let s = self.state(ix, cx);
+                let quiet = Palette { fg: p.muted, ..p };
+                let text = said(view(&s, self.folder.clone(), self.live.as_ref().is_some_and(|l| l.ix == ix), if *muted { &quiet } else { &p }, &m), cx);
+                let body = match self.live.as_ref().filter(|l| l.ix == ix) {
+                    Some(live) => motion::cut(text, live.height),
+                    None => div().w_full().child(text),
+                };
+                div().w_full().pt(u(if ix == 0 { 14. } else { 2. })).pb(u(2.)).pl(u(20. * *inset as f32)).when(*muted, |d| d.text_color(p.muted)).child(body).into_any_element()
+            }
+            Kind::Plan { .. } => {
+                let s = self.state(ix, cx);
+                div().w_full().rounded(u(14.)).border_1().border_color(p.border).px(u(16.)).py(u(14.)).child(said(view(&s, self.folder.clone(), false, &p, &m), cx)).into_any_element()
+            }
+            Kind::Foot { copy, time } => look.foot(&item.id, copy, time, false, cx).into_any_element(),
+            _ => look.draw(&item),
         };
-        row.child(column.pt(u(if ix == 0 { 14. } else { 2. })).pb(u(26.)).child(body)).into_any_element()
+        div().id(SharedString::from(item.id)).w_full().flex().justify_center().child(column.child(body)).into_any_element()
     }
 }
 
@@ -426,18 +563,21 @@ fn beat(chat: Entity<Chat>, window: &Window) {
 impl Render for Chat {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         window.set_rem_size(self.metrics.rem());
+        if self.dragged.take() { self.by_hand(cx) }
         self.read_rail(cx);
         self.run(window, cx);
+        let bar = (self.scroll == Scroll::Own).then(|| bar(&self.list, &self.dragged, &self.palette, cx));
         let (paints, this, rail) = (self.paints.clone(), cx.weak_entity(), self.rail(cx));
         div().relative().size_full().overflow_hidden().bg(self.palette.surface).text_color(self.palette.fg)
             .font_family(".SystemUIFont").text_size(px(self.metrics.body)).line_height(px(self.metrics.line()))
             .child(div().absolute().left_0().top(px(-self.over)).size_full()
                 .child(list(self.list.clone(), cx.processor(|this, ix, _, cx| this.row(ix, cx))).size_full()))
             .children(rail)
+            .children(bar)
             // The rail stands by the page's size, known once it is laid out.
             .child(canvas(move |b, _, cx| {
                 let size = (f32::from(b.size.width), f32::from(b.size.height));
-                cx.defer(move |cx| _ = this.update(cx, |this, cx| if this.rail.resize(size.0, size.1) { this.stir(cx) }));
+                cx.defer(move |cx| _ = this.update(cx, |this, cx| if this.rail.resize(size.0, size.1) { this.reckon(); this.stir(cx) }));
             }, move |_, _, _, _| paints.set(paints.get() + 1)).absolute().top_0().left_0().size_full())
     }
 }

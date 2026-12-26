@@ -13,10 +13,13 @@ fn main() {
     let wait = num("WAIT", 1800.) as u64;
     let stream = env("STREAM").is_some();
     let folder = env("FOLDER");
+    let bar = num("BAR", 0.) as usize;
     let drag = env("DRAG").and_then(|v| v.parse::<f32>().ok());
     // TURNS=n asks n times, PICK=y holds the rail there, JUMP=row goes to a message.
     let (turns, pick, jump) = (num("TURNS", 1.) as usize, env("PICK").and_then(|v| v.parse::<f32>().ok()), env("JUMP").and_then(|v| v.parse::<usize>().ok()));
-    let text = std::fs::read_to_string(env("MD").expect("MD")).unwrap();
+    // ITEMS=a.json,b.json shows what `transcriptRows.ts` wrote, each a moment after the last, in place of MD.
+    let items: Vec<String> = env("ITEMS").into_iter().flat_map(|v| v.split(',').map(|f| std::fs::read_to_string(f).unwrap()).collect::<Vec<_>>()).collect();
+    let text = env("MD").map(|f| std::fs::read_to_string(f).unwrap()).unwrap_or_default();
     gpui_kit::application().with_assets(Assets).run(move |cx| {
         gpui_kit::component::init(cx);
         let p = Palette::new(dark);
@@ -26,6 +29,13 @@ fn main() {
             let handle = window.window_handle();
             let mut chat = Chat::new(p, m, scroll);
             chat.folder = folder.clone().map(Into::into);
+            if !items.is_empty() {
+                cx.spawn(async move |chat, cx| for (i, json) in items.into_iter().enumerate() {
+                    let _ = chat.update(cx, |c: &mut Chat, cx| c.set(Item::list(&json), i == 0, cx));
+                    cx.background_executor().timer(Duration::from_millis(400)).await;
+                }).detach();
+                return chat;
+            }
             let ask = Message { user: true, text: "Show me **everything** with `code` please".into() };
             // STREAM=1 writes it a few letters at a time, as an agent does.
             if stream {
@@ -46,6 +56,23 @@ fn main() {
             let more = (1..turns).flat_map(|i| [Message { user: true, text: format!("Question {}: how does the part about number {i} work, and what would you change in it if it had to last?", i + 1) }, Message { user: false, text: text.clone() }]);
             chat.load([ask, Message { user: false, text: text.clone() }].into_iter().chain(more).collect(), false, true, cx);
             if turns == 1 { chat.to_top(97. - top, cx) }
+            // BAR=1 turns the wheel, so the scroll bar shows; BAR=2 puts the pointer on it too; BAR=3 drags it to the page's middle.
+            if bar > 0 {
+                cx.spawn(async move |_, cx| {
+                    let at = |x: f32, y: f32| point(px(x), px(y));
+                    let send = |e: PlatformInput, cx: &mut AsyncApp| _ = handle.update(cx, |_, window, cx| window.dispatch_event(e, cx));
+                    let mv = |x: f32, y: f32, held: bool| PlatformInput::MouseMove(MouseMoveEvent { position: at(x, y), pressed_button: held.then_some(MouseButton::Left), ..Default::default() });
+                    let pause = |ms: u64, cx: &AsyncApp| cx.background_executor().timer(Duration::from_millis(ms));
+                    pause(wait - 900, cx).await;
+                    send(mv(w / 2., h / 2., false), cx);
+                    for _ in 0..4 { send(PlatformInput::Scroll(ScrollEvent { position: at(w / 2., h / 2.), delta: ScrollDelta::Pixels(point(px(0.), px(20.))), ..Default::default() }), cx); pause(30, cx).await; }
+                    if bar > 1 { for i in 0..4 { send(mv(w - 18. + i as f32 * 4., h - 60., false), cx); pause(30, cx).await; } }
+                    if bar > 2 {
+                        send(PlatformInput::MouseDown(MouseDownEvent { position: at(w - 6., h - 60.), button: MouseButton::Left, click_count: 1, ..Default::default() }), cx);
+                        for i in 1..=10 { send(mv(w - 6., h - 60. - (h / 2. - 60.) * i as f32 / 10., true), cx); pause(20, cx).await; }
+                    }
+                }).detach();
+            }
             if pick.is_some() || jump.is_some() {
                 cx.spawn(async move |chat, cx| {
                     cx.background_executor().timer(Duration::from_millis(500)).await;

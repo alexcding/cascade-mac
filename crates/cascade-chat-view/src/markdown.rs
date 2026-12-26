@@ -112,7 +112,7 @@ pub fn file_icon(path: &str) -> &'static str {
     }
     "code-brackets"
 }
-fn icon(name: &str, size: impl Into<Length> + Clone, color: Hsla) -> Svg { svg().path(format!("synara/{name}.svg")).size(size).flex_shrink_0().text_color(color) }
+pub(crate) fn icon(name: &str, size: impl Into<Length> + Clone, color: Hsla) -> Svg { svg().path(format!("synara/{name}.svg")).size(size).flex_shrink_0().text_color(color) }
 
 /// The icon before a link's words, the space after a file link, and the one before a task's words.
 struct Marks(&'static str);
@@ -156,10 +156,11 @@ fn button(id: impl Into<ElementId>, name: &str, p: &Palette, active: bool, on: i
         .child(icon(name, u(12.), if active { fg } else { p.muted }).group_hover("b", move |s| s.text_color(fg)))
         .on_click(move |_, w, cx| on(w, cx))
 }
-fn copy_button(id: &'static str, text: SharedString, p: &Palette, cx: &App) -> impl IntoElement {
+pub(crate) fn copy_button(id: &'static str, text: SharedString, p: &Palette, cx: &App) -> impl IntoElement {
     let done = cx.try_global::<Copied>().is_some_and(|c| c.0.as_ref() == Some(&text));
     button(id, if done { "check" } else { "md-copy" }, p, false, move |_, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+        crate::item::act(crate::Act::Copied, cx);
         cx.set_global(Copied(Some(text.clone())));
         cx.refresh_windows();
         cx.spawn(async move |cx| {

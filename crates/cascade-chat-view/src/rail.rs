@@ -1,7 +1,6 @@
-//! The rail at the conversation's right edge: a bar for each message the person sent. It looks and moves as Synara's does
-//! (`components/chat/MessageTrail.tsx`, `messageTrail.logic.ts`), which stands at the left. It is at the right as Alma's is,
-//! where a thumb reaches it, and a finger works it as it works Alma's (`src/ios-native/Alma/Chat/TurnRail.swift`): held a
-//! moment, slid along, let go on a message.
+//! The rail at the conversation's left edge: a bar for each message the person sent. It stands, looks and moves as Synara's
+//! does (`components/chat/MessageTrail.tsx`, `messageTrail.logic.ts`), and a finger works it as it works Alma's
+//! (`src/ios-native/Alma/Chat/TurnRail.swift`, at the right there): held a moment, slid along, let go on a message.
 //!
 //! What it does is worked out here from times and places alone; `view` draws it.
 use crate::{Metrics, Palette, motion::spring};
@@ -38,7 +37,7 @@ pub mod k {
     /// A finger rests this long, moving no further than this, to take the rail.
     pub const HOLD: f64 = 0.22;
     pub const SLOP: f64 = 14.;
-    /// This far to the left, and twice as far as along it, is a swipe and not the rail's.
+    /// This far to the right, and twice as far as along it, is a swipe and not the rail's.
     pub const SIDEWAYS: f32 = 14.;
     // Ours.
     /// A rail taller than its room moves within it, as a spring of 0.2 s does.
@@ -166,7 +165,7 @@ impl Rail {
         let past = if self.touch { 44f32.min(top) } else { 0. };
         // With no room of its own it keeps to the text's margin.
         let wide = if self.touch { k::TOUCH } else if self.roomy() { k::RAIL } else { 26. };
-        Some(Bounds::new(point(px(self.size.0 - wide), px(top - past)), size(px(wide), px(tall + 2. * past))))
+        Some(Bounds::new(point(px(0.), px(top - past)), size(px(wide), px(tall + 2. * past))))
     }
     /// A finger that has taken the rail, or a pointer that pressed it, at a place in the page. Gives the message to go to when it is let go on one.
     pub fn touch(&mut self, phase: Touch, x: f32, y: f32) -> Option<usize> {
@@ -175,7 +174,7 @@ impl Rail {
             Touch::Moved => {
                 if self.dropped { return None }
                 let (dx, dy) = (x - self.grabbed.0, y - self.grabbed.1);
-                if dx < -k::SIDEWAYS && dx.abs() > 2. * dy.abs() { self.dropped = true; self.let_go() } else { self.hover(y) }
+                if dx > k::SIDEWAYS && dx > 2. * dy.abs() { self.dropped = true; self.let_go() } else { self.hover(y) }
                 None
             }
             Touch::Ended | Touch::Cancelled => {
@@ -241,9 +240,9 @@ impl Rail {
     /// Everything it draws, over the whole page and taking no clicks.
     pub fn view(&self, p: &Palette, m: &Metrics) -> Option<AnyElement> {
         if !self.shown() { return None }
-        let (bars, ink, right) = (self.bars(), p.fg, self.size.0 - self.edge());
+        let (bars, ink, left) = (self.bars(), p.fg, self.edge());
         let drawn = canvas(|_, _, _| (), move |b, _, window, _| for (y, w, dark) in &bars {
-            let at = Bounds::new(b.origin + point(px(right - w), px(y - k::THICK / 2.)), size(px(*w), px(k::THICK)));
+            let at = Bounds::new(b.origin + point(px(left), px(y - k::THICK / 2.)), size(px(*w), px(k::THICK)));
             window.paint_quad(fill(at, ink.opacity(*dark)).corner_radii(px(k::THICK / 2.)));
         }).absolute().size_full();
         Some(div().absolute().top_0().left_0().size_full().child(drawn).children(self.card(p, m)).into_any_element())
@@ -253,8 +252,8 @@ impl Rail {
     fn card(&self, p: &Palette, m: &Metrics) -> Option<Div> {
         let i = self.pick?;
         let mark = self.marks.get(i)?;
-        let right = if self.roomy() { k::RAIL } else { k::NEAR_EDGE + k::WIDEST } + k::CARD_GAP;
-        let wide = (k::CARD * m.unit).min(self.size.0 - right - 8.);
+        let left = if self.roomy() { k::RAIL } else { k::NEAR_EDGE + k::WIDEST } + k::CARD_GAP;
+        let wide = (k::CARD * m.unit).min(self.size.0 - left - 8.);
         if wide < 80. { return None }
         let (top, tall) = self.room();
         // As tall as it was last drawn, to keep it on the page. It is held by its middle, so only an end shows a change.
@@ -271,7 +270,7 @@ impl Rail {
                 let tall = f32::from(b.size.height);
                 if (seen.replace(tall) - tall).abs() > 0.5 { window.request_animation_frame() }
             }, |_, _, _, _| ()).absolute().top_0().left_0().size_full());
-        Some(div().absolute().right(px(right)).top(px(y - 200.)).h(px(400.)).flex().items_center().child(card))
+        Some(div().absolute().left(px(left)).top(px(y - 200.)).h(px(400.)).flex().items_center().child(card))
     }
 }
 
@@ -365,15 +364,16 @@ mod tests {
     fn a_finger_picks_and_lets_go() {
         let mut r = rail(5, 400., &Metrics::PHONE);
         let y = |r: &Rail, i: usize| r.room().0 + r.y(i);
-        assert_eq!(r.touch(Touch::Began, 390., y(&r, 1)), None);
+        assert_eq!(r.touch(Touch::Began, 10., y(&r, 1)), None);
         assert_eq!(r.pick(), Some(1));
-        r.touch(Touch::Moved, 385., y(&r, 3));
-        assert_eq!(r.touch(Touch::Ended, 385., y(&r, 3)), Some(3));
+        r.touch(Touch::Moved, 15., y(&r, 3));
+        assert_eq!(r.touch(Touch::Ended, 15., y(&r, 3)), Some(3));
         assert_eq!(r.pick(), None);
+        assert_eq!(r.strip().unwrap().origin.x, gpui_kit::px(0.));
         // Sideways it was a swipe, and goes nowhere.
-        r.touch(Touch::Began, 390., 350.);
-        r.touch(Touch::Moved, 370., 352.);
-        assert_eq!((r.pick(), r.touch(Touch::Ended, 300., 352.)), (None, None));
+        r.touch(Touch::Began, 10., 350.);
+        r.touch(Touch::Moved, 30., 352.);
+        assert_eq!((r.pick(), r.touch(Touch::Ended, 100., 352.)), (None, None));
     }
     #[test]
     fn a_long_rail_keeps_the_message_in_view_and_a_finger_reaches_all_of_it() {
@@ -383,7 +383,7 @@ mod tests {
         assert!(near(r.y(150) - r.scroll, r.room().1 / 2.));
         let (top, tall) = r.room();
         assert!(near(tall, 560.));
-        for (y, i) in [(top, 0), (top + tall, 199)] { r.touch(Touch::Began, 390., y); assert_eq!(r.pick(), Some(i)); settle(&mut r); assert_eq!(r.pick(), Some(i)); r.let_go() }
+        for (y, i) in [(top, 0), (top + tall, 199)] { r.touch(Touch::Began, 10., y); assert_eq!(r.pick(), Some(i)); settle(&mut r); assert_eq!(r.pick(), Some(i)); r.let_go() }
     }
     #[test]
     fn a_drag_goes_on_past_the_rails_end() {
@@ -391,13 +391,13 @@ mod tests {
         r.read(0..2);
         settle(&mut r);
         let (top, tall) = r.room();
-        r.touch(Touch::Began, 990., top + 12.);
+        r.touch(Touch::Began, 10., top + 12.);
         assert_eq!(r.pick(), Some(0), "a press picks what is under it");
-        r.touch(Touch::Moved, 940., top + tall + 60.);
+        r.touch(Touch::Moved, 60., top + tall + 60.);
         assert_eq!(r.pick(), Some(61));
         settle(&mut r);
         assert!(near(r.y(61) - r.scroll, tall - k::PAD));
-        assert_eq!(r.touch(Touch::Ended, 940., top + tall + 60.), Some(61));
+        assert_eq!(r.touch(Touch::Ended, 60., top + tall + 60.), Some(61));
     }
     #[test]
     fn cuts_a_preview_as_synara_does() {

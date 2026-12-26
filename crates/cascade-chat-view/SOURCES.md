@@ -6,7 +6,7 @@ How it moves is Alma's.** This file says which part is from what, so either can 
 | | From | Version | Licence |
 |---|---|---|---|
 | Markdown: look, spacing, colours, icons, rules | [Synara](https://github.com/Emanuele-web04/synara) | 2.6.0, commit `5f6ef87843675327a740eafb743483983a1e2671` | MIT |
-| Message rail: look, animation, card | Synara's trail; at the right, and worked by a finger, as Alma's | as above | MIT |
+| Message rail: look, animation, card | Synara's trail; worked by a finger as Alma's | as above | MIT |
 | Motion: letters coming out, the page gliding after them, when it follows | Alma (`src/ios-native/Alma`) | 0.4.3078 | MIT |
 | Drawing and layout | GPUI 0.3.0, GPUI Kit 1.1.0 (patched, below) | | Apache-2.0 |
 | Maths | [RaTeX](https://github.com/erweixin/RaTeX), a Rust port of KaTeX, which Synara uses | 0.1.16 | MIT |
@@ -16,7 +16,13 @@ How it moves is Alma's.** This file says which part is from what, so either can 
 Synara's and Alma's licences are in `licenses/`, GPUI's and the Kit's beside their code in `vendor/`.
 
 The folders: `src/` is the view, `mac/` a window for it on a Mac (`chat-page`, `chat-bench`), `ios/` the library an
-iPhone app loads (`ios/build.sh`). **Neither app uses it yet.**
+iPhone app loads (`ios/build.sh` by itself, `ios/scripts/build-chat-view.sh` in the app's build). **Cascade's iPhone app
+uses it; the Mac app does not yet.** It needs the Rust that `rust-toolchain.toml` names, newer than the rest of Cascade does;
+rustup installs that one beside the others and leaves the default as it is.
+
+What to draw is a list of items (`item.rs`): each a kind, its words and the room under it. For a chat of Cascade's it is
+made by Synara's own code, so what a chat shows and how its work folds is decided in one place: `macos/web/chat/src/transcriptRows.ts`,
+built beside the chat page as `TranscriptRows.js` and run by the app in JavaScriptCore.
 
 ## File by file
 
@@ -31,6 +37,9 @@ Synara paths are under `apps/web/src`, vendored in this repository at `macos/web
 | `markdown.rs` `Marks`, `file_icon` | the icons of links and files, `lib/linkChips.ts` |
 | `diagram.rs` | `components/MermaidDiagram.tsx`, `MermaidDiagramViewer.tsx`; drawn by merman |
 | `icons.rs`, `icons/` | Synara's central icons (generated list) |
+| `icons/tool-*` | the icons of Synara's work rows, by the names `transcriptRows.ts` gives |
+| `item.rs`, the rows in `chat.rs` | `components/chat/MessagesTimeline.tsx`, `TimelineWorkEntryRow.tsx`: work rows, details, changed files, dividers |
+| `bar.rs` | macOS's own overlay scroll bar: 7 points, 11 with a track under the pointer, gone at rest; or always there where System Settings says so |
 | `math.rs` | `.katex` in `index.css`; laid out by RaTeX |
 | `chat.rs` `row` | `components/chat/MessagesTimeline.tsx`: bubble, column width, space between rows |
 | `chat.rs` `grew`, `keep_up`, `watch_wheel` | Alma `Chat/ChatCollectionView.swift` |
@@ -73,13 +82,14 @@ iPhone platform crates (0.3.0), is in `vendor/patches`; run `vendor/patches.sh` 
 ## What differs between the Mac and the iPhone
 
 Only `Metrics` (sizes, and `touch`) and `Scroll`. On the Mac the view scrolls itself. On the iPhone the app's own scroll
-view does, for a finger's fling and bounce, and tells the view where it stands. Copying goes through GPUI's clipboard on
+view does, for a finger's fling and bounce, and tells the view where it stands; so its scroll bar is iOS's own, and the Mac's is
+`bar.rs`, which counts a row not laid out yet as an average one. Copying goes through GPUI's clipboard on
 both; text is selected with the pointer on the Mac only.
 
 ## The rail
 
-A bar for each message the person sent. Synara has it at the left; here it is at the right, as Alma's phone app has it, so one
-rail serves both. On the Mac the pointer works it as in Synara: over it the bars swell and the card shows, a click goes to the
+A bar for each message the person sent. At the left, where Synara has it, on both; Alma's phone app has its own
+at the right. On the Mac the pointer works it as in Synara: over it the bars swell and the card shows, a click goes to the
 message; pressed, it is dragged as Alma's is, off to the side too, and goes to the message it is let go on. On the iPhone it is the same under a finger: the host gives
 it one that touches the bars at once, or one that has rested beside them, on `gpui_chat_rail`'s strip, for `HOLD` seconds
 (`gpui_chat_rail_touch`), and scrolls where it says; and it tells what its own bars cover (`gpui_chat_cover`), for the rail to stand between them. Ours alone: a rail taller than its room keeps the message being read in
