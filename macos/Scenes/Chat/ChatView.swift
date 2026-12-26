@@ -34,7 +34,7 @@ final class ChatPageSurfaceHost: NSView, NSMenuItemValidation {
     func show(_ webView: WKWebView?, transcript: ChatTranscript? = nil) {
         self.webView = webView
         if self.transcript !== transcript {
-            self.transcript?.onPlace = {}
+            // A page kept across chats goes to the next chat's host before this one lets go of it: what that one set stands.
             self.transcript = transcript
             if let webView { transcript?.setZoom(webView.pageZoom) }
         }

@@ -145,6 +145,9 @@ import AppKit
     /// The conversation's items after its first `keep`, which are as they were; another chat's opens at its end.
     func show(_ items: String, keep: Int, thread: String, folder: String) {
         let fresh = thread != self.thread
+        if fresh { atEnd = true }
+        // A page that starts over takes the reader to be at the end; the view is where it was.
+        if keep == 0 { tell(["kind": "atEnd", "atEnd": .bool(atEnd)]) }
         self.thread = thread
         if self.folder != folder {
             self.folder = folder

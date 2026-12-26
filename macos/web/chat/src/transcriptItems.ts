@@ -85,7 +85,8 @@ let threadShown: string | null = null;
 let cache: MessagesTimelineRowsCache | null = null;
 let stable: StableMessagesTimelineRowsState = { byId: new Map(), result: [] };
 
-const clip = (text: string) => (text.length > DETAIL_LIMIT ? `${text.slice(0, DETAIL_LIMIT)}\n…` : text);
+/** Never cut within a character: half of one is no JSON to the chat view. */
+const clip = (text: string) => (text.length > DETAIL_LIMIT ? `${text.slice(0, DETAIL_LIMIT).replace(/[\uD800-\uDBFF]$/, "")}\n…` : text);
 
 function detailItems(entry: WorkLogEntry, id: string, inset: number): Item[] {
   const box = (key: string, title: string | null, text: string, more: Record<string, unknown> = {}): Item => ({ id: `${id}:${key}`, kind: "detail", gap: 6, inset, title, text: clip(text), ...more });

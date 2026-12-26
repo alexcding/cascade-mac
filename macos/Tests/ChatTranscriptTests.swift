@@ -100,6 +100,15 @@ final class ChatTranscriptTests: XCTestCase {
         XCTAssertEqual(atEnd(), false)
         XCTAssertEqual(transcript.place?.over.count, 2, "the page shows its button, which keeps the pointer")
 
+        // A search is the page's to show; after it the conversation is where it was, and the button is there again.
+        page.find()
+        try await Self.until { transcript.place == nil }
+        XCTAssertTrue(view.isHidden)
+        _ = try await page.webView?.evaluateJavaScript("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); 1")
+        try await Self.until { transcript.place?.over.count == 2 }
+        XCTAssertEqual(transcript.place?.over.count, 2)
+        XCTAssertFalse(view.isHidden)
+
         try await Self.click(window, view, stride(from: CGFloat(150), to: 330, by: 9).map { NSPoint(x: foot.x + $0 / 2, y: foot.y + $0) })
         XCTAssertTrue(window.firstResponder === view, "a press in the conversation gives it the keyboard")
         if let folder = ProcessInfo.processInfo.environment["CASCADE_CHAT_SHOTS"] { try Self.picture(of: window, to: folder, "selected.png") }
@@ -160,7 +169,16 @@ final class ChatTranscriptTests: XCTestCase {
         off.retire()
         let again = chat("c")
         try await Self.until { again.transcript?.view != nil }
-        XCTAssertNotNil(again.transcript?.view)
+        // The next chat's host has the page before the last one's lets go of it, as SwiftUI does it.
+        let transcript2 = try XCTUnwrap(again.transcript), view = try XCTUnwrap(transcript2.view)
+        let last = ChatPageSurfaceHost(frame: NSRect(x: 0, y: 0, width: 600, height: 400)), next = ChatPageSurfaceHost(frame: last.frame)
+        last.show(host.webView, transcript: transcript2)
+        next.show(host.webView, transcript: transcript2)
+        last.show(nil)
+        transcript2.setPlace(ChatTranscript.Place(["x": 0, "y": 0, "width": 600, "height": 400]))
+        XCTAssertFalse(view.superview === next && !view.isHidden, "nothing shows before the chat's own conversation is there")
+        transcript2.show("[]", keep: 0, thread: "c", folder: "/tmp")
+        XCTAssertTrue(view.superview === next && !view.isHidden)
         again.retire()
     }
 

@@ -56,10 +56,13 @@ impl Global for Acts {}
 pub(crate) fn act(what: Act, cx: &App) { if let Some(acts) = cx.try_global::<Acts>() { (acts.0.clone())(what) } }
 
 impl Item {
-    /// The items of a JSON list; one this does not know is left out.
+    /// The items of a JSON list. One this does not know shows nothing and keeps its place, as what comes later is told by it.
     pub fn list(json: &str) -> Vec<Item> {
         let all: Vec<serde_json::Value> = serde_json::from_str(json).unwrap_or_default();
-        all.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect()
+        all.into_iter().map(|v| {
+            let id = v["id"].as_str().unwrap_or_default().to_string();
+            serde_json::from_value(v).unwrap_or(Item { id, gap: 0., kind: Kind::Note { text: String::new() } })
+        }).collect()
     }
     /// Its Markdown, for the kinds that are.
     pub fn markdown(&self) -> Option<&str> {
@@ -217,8 +220,9 @@ mod tests {
     fn reads_what_the_script_writes() {
         let items = Item::list(r#"[{"id":"a","kind":"user","gap":16,"text":"hi","copy":"hi","time":"9:41"},{"id":"b","kind":"line","gap":14,"inset":0,"icon":"tool-terminal","parts":[{"text":"Ran ls"},{"text":" · failed","failed":true}],"toggle":"b","open":false},
             {"id":"c","kind":"header","gap":8,"text":"Working for ","since":1791222517343,"rule":true},{"id":"d","kind":"from-later"},{"id":"e","kind":"rule","gap":12},{"id":"f","kind":"text","gap":14,"text":"Done.","live":true}]"#);
-        assert_eq!(items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["a", "b", "c", "e", "f"]);
-        assert!(items[0].is_user() && items[4].live());
+        assert_eq!(items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["a", "b", "c", "d", "e", "f"]);
+        assert!(items[0].is_user() && items[5].live());
+        assert!(matches!(&items[3].kind, Kind::Note { text } if text.is_empty()) && items[3].gap == 0.);
         assert_eq!(items[2].ticks(), Some(Tick::Clock));
         assert!(matches!(&items[1].kind, Kind::Line { parts, toggle: Some(_), .. } if parts[1].failed));
     }
