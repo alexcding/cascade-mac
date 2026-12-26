@@ -45,8 +45,7 @@ struct ChatReadState {
         }
         guard let entry = entries[session.id], let boundary = entry.completionStartedAt ?? entry.activity,
               turn.turnId?.isEmpty == false, let end = turn.completedAt,
-              let date = (try? Date(end, strategy: .iso8601.time(includingFractionalSeconds: true)))
-                    ?? (try? Date(end, strategy: .iso8601)),
+              let date = Date(mac: end),
               date.timeIntervalSince1970 >= boundary else { return nil }
         return receipt
     }

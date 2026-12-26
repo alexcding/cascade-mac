@@ -39,6 +39,7 @@ xcodebuild "${project[@]}" -configuration Release -destination 'generic/platform
     -archivePath "$archive" CODE_SIGNING_ALLOWED=NO archive
 app="$archive/Products/Applications/Cascade.app"
 [[ -x "$app/Cascade" ]] || fail "Missing device executable."
+[[ -f "$app/Frameworks/CascadeChatView.framework/CascadeChatView" ]] || fail "Missing chat view."
 bundle=$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")
 [[ "$bundle" == com.alexcding.cascades ]] || fail "Unexpected iOS bundle ID: $bundle"
 [[ $(plutil -extract DTPlatformName raw "$app/Info.plist") == iphoneos ]] || fail "Expected an iPhoneOS archive."

@@ -3,7 +3,14 @@ import SwiftUI
 @main
 struct CascadeApp: App {
     @UIApplicationDelegateAdaptor private var push: PushNotifications
-    private let container = AppContainer.live()
+    private let container = Self.container
+
+    private static var container: AppContainer {
+        #if DEBUG
+        if let file = ChatDemo.file { return ChatDemo.container(file) }
+        #endif
+        return .live()
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -16,6 +23,7 @@ private struct RootView: View {
     let container: AppContainer
     let push: PushNotifications
     @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("lastMacID") private var lastMacID = ""
     @AppStorage("notifications") private var notifications = false
     @State private var coordinator = AppCoordinator()
@@ -31,15 +39,19 @@ private struct RootView: View {
     var body: some View {
         Group {
             if let id = coordinator.macID, connections.mac(id) != nil {
-                TabView(selection: $coordinator.tab) {
-                    Tab("Tasks", systemImage: "bubble.left.and.bubble.right", value: AppCoordinator.Tab.sessions) {
-                        SessionsView(connections: connections, app: coordinator, container: container)
-                    }
-                    Tab("Settings", systemImage: "gearshape", value: AppCoordinator.Tab.settings) {
+                // Over the tasks, not in a sheet: pairing is a sheet of this view's, and opens from Settings.
+                ZStack {
+                    SessionsView(connections: connections, app: coordinator, container: container)
+                        .accessibilityHidden(coordinator.settings)
+                    if coordinator.settings {
                         SettingsView(connections: connections, coordinator: coordinator, push: push)
+                            .transition(reduceMotion ? .opacity : .move(edge: .bottom)).zIndex(1)
                     }
                 }
-                .tabViewStyle(.tabBarOnly)
+                .animation(.snappy(duration: 0.3), value: coordinator.settings)
+                .onChange(of: coordinator.settings) {
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                }
             } else if coordinator.restored || connections.error != nil {
                 devices
             } else {

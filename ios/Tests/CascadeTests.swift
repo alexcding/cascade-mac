@@ -329,11 +329,11 @@ actor Remote: RemoteServing {
         let current = try #require(directory.active)
         directory.select(session, on: current)
         current.workspace.conversation?.draft = "in progress"
-        app.tab = .settings
+        app.settings = true
         await devices.move(from: [0], to: 2)
         directory.sync(devices.macs)
         #expect(directory.hosts.map { $0.model.mac } == [other, mac])
-        #expect(directory.active === current && app.tab == .settings)
+        #expect(directory.active === current && app.settings)
         #expect(current.workspace.conversation?.draft == "in progress")
 
         let restored = container.connections()
@@ -358,7 +358,7 @@ actor Remote: RemoteServing {
         #expect(devices.error != nil && !devices.saving)
     }
 
-    @Test func launchRestoresLastMacAndRespectsSettingsTab() async throws {
+    @Test func launchRestoresLastMacAndLeavesSettingsOpen() async throws {
         let other = PairedMac(id: "other", name: "Mini", address: "mini.local:8000", token: "other")
         try await store.save([other, mac])
         let model = container.connections()
@@ -368,9 +368,9 @@ actor Remote: RemoteServing {
         await model.load()
         coordinator.restore(model, lastMacID: mac.id)
         #expect(coordinator.macID == mac.id)
-        coordinator.tab = .settings
+        coordinator.settings = true
         coordinator.restore(model, lastMacID: mac.id)
-        #expect(coordinator.tab == .settings)
+        #expect(coordinator.settings)
     }
 
     @Test func launchUsesMostRecentPairingUntilTheLastMacIsForgotten() async {
@@ -557,8 +557,10 @@ actor Remote: RemoteServing {
             let quiet = SessionState(live: live, busy: false, needsInput: false, runId: nil, said: nil, active: nil)
             #expect(SessionIndicator.status(quiet, fallbackCLI: "codex") == nil)
         }
-        let chat = try decoder.decode(ChatSummary.self, from: Data(#"{"id":"c","projectId":"p","title":"Work","modelSelection":{"provider":"claudeAgent"},"latestTurn":{"state":"running"}}"#.utf8))
+        let chat = try decoder.decode(ChatSummary.self, from: Data(#"{"id":"c","projectId":"p","title":"Work","modelSelection":{"provider":"claudeAgent"},"latestTurn":{"state":"running"},"updatedAt":"2026-10-05T10:00:00.000Z"}"#.utf8))
         #expect(SessionIndicator.status(chat.state, fallbackCLI: "") == .working(.claude))
+        let updated = try #require(chat.state.active)
+        #expect(chat.state.age(now: Date(timeIntervalSince1970: updated + 7_300)).hasPrefix("2"), "a chat tells its time too")
 
         for time in [100.0, 200.0] {
             await remote.setState(.init(live: true, busy: false, needsInput: false, runId: "live", said: "OK", active: time, done: true))
@@ -798,9 +800,9 @@ actor Remote: RemoteServing {
         await model.load()
         let coordinator = AppCoordinator()
         coordinator.restore(model, lastMacID: mac.id)
-        coordinator.tab = .settings
+        coordinator.settings = true
         coordinator.paired(other)
-        #expect(coordinator.tab == .sessions)
+        #expect(!coordinator.settings)
         #expect(coordinator.macID == other.id)
         await model.forget(other.id)
         coordinator.reconcile(model)
@@ -844,7 +846,7 @@ actor Remote: RemoteServing {
         #expect(first.workspace.conversation?.draft == "first draft")
         #expect(first.workspace.terminal?.draft == "first command")
         #expect(second.workspace.conversation == nil)
-        app.tab = .settings
+        app.settings = true
         #expect(!list.showsDetail(of: first))
         #expect(list.monitored.isEmpty)
     }

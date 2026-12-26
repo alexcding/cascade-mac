@@ -433,7 +433,9 @@ struct MessageComposer: View {
             await suggestions?.update(word, target: target)
         }
         .frame(maxWidth: 760)
-        .padding(.horizontal, 14).padding(.vertical, 8)
+        .padding(.horizontal, mode == .chat ? 16 : 14).padding(.top, 6)
+        // Over the home indicator there is room enough.
+        .padding(.bottom, focused || mode == .terminal ? 8 : 0)
     }
 
     /// Audio uploads and draft synchronization have independent lifetimes.
@@ -494,7 +496,7 @@ struct MessageComposer: View {
                 } else { ProgressView().frame(width: 44) }
             }
         }
-        .padding(6).glassEffect(.regular, in: .rect(cornerRadius: 25))
+        .padding(8).glassEffect(.regular, in: .rect(cornerRadius: 22))
     }
 
     @ViewBuilder private var writing: some View {
@@ -521,111 +523,128 @@ struct MessageComposer: View {
             }
             .glassEffect(.regular, in: .capsule).disabled(!enabled || !canSubmit || sending)
         }
+        if mode == .chat { card } else { line }
+    }
+
+    /// The terminal's: a line, with the keys a phone's keyboard lacks beside it.
+    private var line: some View {
         HStack(alignment: .bottom, spacing: 9) {
-            accessory
+            keys
             HStack(alignment: .bottom, spacing: 4) {
-                Group {
-                    if mode == .chat {
-                        TextField(placeholder, text: $draft, selection: $selection, axis: .vertical)
-                            .lineLimit(1...6)
-                    } else {
-                        TextField(placeholder, text: $draft, selection: $selection)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                            .onSubmit { if canSend { send() } }
-                    }
-                }
+                TextField(placeholder, text: $draft, selection: $selection)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .onSubmit { if canSend { send() } }
                 .textFieldStyle(.plain).font(.body)
                 .focused($focused).padding(.vertical, 8).padding(.leading, 11)
                 .frame(minHeight: 38)
                 // Keep the keyboard visible while the Mac acknowledges the send.
                 .disabled(!enabled)
-                Button {
-                    focused = false
-                    let original = draft
-                    let shared = sync.shares(target)
-                    voice.start { frame in
-                        var frame = frame
-                        frame.target = target
-                        if mode == .terminal {
-                            frame.shareTerminal = shared
-                            frame.wantsSend = frame.action == .finish && voice.shouldSend
-                        }
-                        let reply = try await dictate(frame)
-                        try Task.checkCancellation()
-                        return frame.action == .finish ? voice.finalTranscript(reply) : reply
-                    } insert: { text in
-                        guard enabled, canSubmit, !sending else { return }
-                        if voice.requiresReview { sync.reviewing = true }
-                        var submit = voice.shouldSend
-                        if submit && shared {
-                            do {
-                                if let changed = try await sync.checkBeforeSending(original, target: target, using: input) {
-                                    conflict = changed
-                                    submit = false
-                                }
-                            } catch {
-                                submit = false
-                                voice.failure = "Couldn’t verify the Mac draft. Review before sending."
-                            }
-                        }
-                        try Task.checkCancellation()
-                        if draft != original || shared != sync.shares(target) { submit = false }
-                        append((draft.isEmpty || draft.last?.isWhitespace == true ? "" : " ") + text)
-                        guard submit, conflict == nil else { return }
-                        if mode == .terminal {
-                            if let id = voice.recordingID { sendDictation?(id) }
-                        } else { send() }
-                    }
-                } label: {
-                    Image(systemName: "mic").frame(width: 38, height: 38)
-                }
-                .accessibilityLabel("Dictate with paired Mac")
-                .disabled(sending || pendingTool != nil || !enabled || !canSubmit || sync.reviewing || conflict != nil)
-                if focused && draft.isEmpty && mode == .chat {
-                    Button { focused = false } label: {
-                        Image(systemName: "keyboard.chevron.compact.down").frame(width: 38, height: 38)
-                    }
-                    .accessibilityLabel("Dismiss keyboard").foregroundStyle(.secondary)
-                } else {
-                    Button(action: send) {
-                        ZStack {
-                            Circle().fill(Color(uiColor: .label).opacity(canSend || sending ? 1 : 0.12))
-                            if sending {
-                                ProgressView().controlSize(.small).tint(Color(uiColor: .systemBackground))
-                            } else {
-                                Image(systemName: mode == .terminal ? "return" : "arrow.up")
-                                    .font(.system(size: 18, weight: .semibold))
-                                    .foregroundStyle(canSend ? Color(uiColor: .systemBackground) : .secondary)
-                            }
-                        }.frame(width: 38, height: 38)
-                    }
-                    .accessibilityLabel(mode == .chat ? "Send message" : "Enter")
-                    .disabled(!canSend)
-                }
+                microphone
+                submit
             }
             .buttonStyle(.plain).padding(6)
             .glassEffect(.regular, in: .rect(cornerRadius: 25))
         }
     }
 
-    @ViewBuilder private var accessory: some View {
-        if mode == .terminal {
-            Button {
-                withAnimation(.snappy) { showKeys.toggle() }
-            } label: {
-                Image(systemName: showKeys ? "chevron.down" : "keyboard")
-                    .frame(width: 50, height: 50).glassEffect(.regular.interactive(), in: .circle)
+    private var keys: some View {
+        Button {
+            withAnimation(.snappy) { showKeys.toggle() }
+        } label: {
+            Image(systemName: showKeys ? "chevron.down" : "keyboard")
+                .frame(width: 50, height: 50).glassEffect(.regular.interactive(), in: .circle)
+        }
+        .accessibilityLabel(showKeys ? "Hide terminal keys" : "Show terminal keys")
+        .buttonStyle(.plain)
+    }
+
+    private var canTalk: Bool { !sending && pendingTool == nil && enabled && canSubmit && !sync.reviewing && conflict == nil }
+
+    /// The chat's, as Alma's iPhone app has it: one card of glass, the words over a row of buttons.
+    private var card: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            TextField(placeholder, text: $draft, selection: $selection, axis: .vertical)
+                .lineLimit(1...6).textFieldStyle(.plain).font(.body).focused($focused)
+                .padding(.vertical, 7).padding(.leading, 12).padding(.trailing, 8).frame(minHeight: 36)
+                // Keep the keyboard visible while the Mac acknowledges the send.
+                .disabled(!enabled)
+            HStack(spacing: 4) {
+                Menu {
+                    ComposerTools(draft: draft, mode: mode, agent: suggestions != nil, select: apply)
+                } label: {
+                    Image(systemName: "plus").font(.system(size: 19)).frame(width: 38, height: 38).contentShape(.rect)
+                }
+                .accessibilityLabel("Message options").disabled(sending || pendingTool != nil || !enabled)
+                Spacer(minLength: 0)
+                microphone
+                if focused && draft.isEmpty {
+                    Button { focused = false } label: {
+                        Image(systemName: "keyboard.chevron.compact.down").frame(width: 38, height: 38)
+                    }
+                    .accessibilityLabel("Dismiss keyboard").foregroundStyle(.secondary)
+                } else { submit }
             }
-            .accessibilityLabel(showKeys ? "Hide terminal keys" : "Show terminal keys")
-            .buttonStyle(.plain)
-        } else {
-            Menu {
-                ComposerTools(draft: draft, mode: mode, agent: suggestions != nil, select: apply)
-            } label: {
-                Image(systemName: "plus").font(.title2.weight(.medium))
-                    .frame(width: 50, height: 50).glassEffect(.regular.interactive(), in: .circle)
+        }
+        .buttonStyle(.plain).padding(8)
+        .glassEffect(.regular, in: .rect(cornerRadius: 22))
+    }
+
+    private var microphone: some View {
+        Button(action: talk) { Image(systemName: "mic").frame(width: 38, height: 38).contentShape(.rect) }
+            .accessibilityLabel("Dictate with paired Mac").disabled(!canTalk)
+    }
+
+    private var submit: some View {
+        Button(action: send) {
+            ZStack {
+                Circle().fill(Color.composerButton.opacity(canSend || sending ? 1 : 0.35))
+                if sending {
+                    ProgressView().controlSize(.small).tint(Color.composerButtonInk)
+                } else {
+                    Image(systemName: mode == .terminal ? "return" : "arrow.up").font(.system(size: 15, weight: .bold)).foregroundStyle(Color.composerButtonInk)
+                }
+            }.frame(width: 38, height: 38)
+        }
+        .accessibilityLabel(mode == .chat ? "Send message" : "Enter").disabled(!canSend)
+    }
+
+    /// Talks to the paired Mac; what it hears goes into the box, and on to the agent when told to send.
+    private func talk() {
+        focused = false
+        let original = draft
+        let shared = sync.shares(target)
+        voice.start { frame in
+            var frame = frame
+            frame.target = target
+            if mode == .terminal {
+                frame.shareTerminal = shared
+                frame.wantsSend = frame.action == .finish && voice.shouldSend
             }
-            .accessibilityLabel("Message options").buttonStyle(.plain).disabled(sending || pendingTool != nil || !enabled)
+            let reply = try await dictate(frame)
+            try Task.checkCancellation()
+            return frame.action == .finish ? voice.finalTranscript(reply) : reply
+        } insert: { text in
+            guard enabled, canSubmit, !sending else { return }
+            if voice.requiresReview { sync.reviewing = true }
+            var submit = voice.shouldSend
+            if submit && shared {
+                do {
+                    if let changed = try await sync.checkBeforeSending(original, target: target, using: input) {
+                        conflict = changed
+                        submit = false
+                    }
+                } catch {
+                    submit = false
+                    voice.failure = "Couldn’t verify the Mac draft. Review before sending."
+                }
+            }
+            try Task.checkCancellation()
+            if draft != original || shared != sync.shares(target) { submit = false }
+            append((draft.isEmpty || draft.last?.isWhitespace == true ? "" : " ") + text)
+            guard submit, conflict == nil else { return }
+            if mode == .terminal {
+                if let id = voice.recordingID { sendDictation?(id) }
+            } else { send() }
         }
     }
 
@@ -633,4 +652,10 @@ struct MessageComposer: View {
         Button(label) { key(value) }.buttonStyle(.plain).font(.subheadline.weight(.medium))
             .frame(minWidth: 36, minHeight: 36)
     }
+}
+
+private extension Color {
+    /// Alma's send button, dark on light and light on dark.
+    static let composerButton = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 0.776, green: 0.784, blue: 0.808, alpha: 1) : UIColor(red: 0.271, green: 0.278, blue: 0.306, alpha: 1) })
+    static let composerButtonInk = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 0.09, green: 0.094, blue: 0.106, alpha: 1) : .white })
 }

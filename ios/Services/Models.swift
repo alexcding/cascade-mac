@@ -88,6 +88,15 @@ struct Transcript: Decodable, Sendable {
     var latestTurn: ChatSummary.Turn?
 }
 
+extension Date {
+    /// A time as a Mac writes it, with fractions of a second or none.
+    init?(mac text: String) {
+        guard let date = (try? Date(text, strategy: .iso8601.time(includingFractionalSeconds: true)))
+            ?? (try? Date(text, strategy: .iso8601)) else { return nil }
+        self = date
+    }
+}
+
 struct ChatSummary: Decodable, Sendable {
     let id: String
     let projectId: String
@@ -114,7 +123,8 @@ struct ChatSummary: Decodable, Sendable {
     var state: SessionState {
         let busy = latestTurn?.state == "running" || session?.status == "running" || session?.status == "starting"
         return SessionState(live: true, busy: busy, needsInput: hasPendingApprovals == true || hasPendingUserInput == true,
-                            runId: nil, said: nil, active: nil, cli: SessionAgent(provider: modelSelection?.provider)?.rawValue)
+                            runId: nil, said: nil, active: updatedAt.flatMap(Date.init(mac:))?.timeIntervalSince1970,
+                            cli: SessionAgent(provider: modelSelection?.provider)?.rawValue)
     }
 
     func listedSession(usingMacSidebar: Bool) -> Session? {

@@ -1,0 +1,100 @@
+#if DEBUG
+import SwiftUI
+
+/// The app with a Mac that is not there, for looking at a chat in the simulator: `CASCADE_CHAT_DEMO` names a file with a
+/// thread snapshot, read again when it changes, so that a script can write a reply into it.
+enum ChatDemo {
+    static var file: String? { ProcessInfo.processInfo.environment["CASCADE_CHAT_DEMO"] }
+
+    @MainActor static func container(_ file: String) -> AppContainer {
+        AppContainer(remote: Studio(file: file), store: Store(), discovery: Nobody(), reach: Reach(), makeTerminal: { TerminalService() },
+                     defaults: UserDefaults(suiteName: "chat-demo"))
+    }
+
+    private struct Nobody: Discovering { func browse() -> AsyncStream<[NearbyMac]> { AsyncStream { $0.finish() } } }
+    private actor Store: MacStoring {
+        func load() -> [PairedMac] { [PairedMac(id: "demo", name: "Studio", address: "studio.local:1", token: "")] }
+        func save(_ macs: [PairedMac]) {}
+    }
+    private actor Reach: ReachStoring {
+        func load() -> [String: MacReach] { [:] }
+        func save(_ reach: [String: MacReach]) {}
+        func unsilenced() -> [Unsilenced] { [] }
+        func save(unsilenced: [Unsilenced]) {}
+    }
+
+    private actor Studio: RemoteServing {
+        let file: String
+        private var draft = "", heard = 0
+        private static let words = "Run the login tests again and tell me what still fails".split(separator: " ")
+        init(file: String) { self.file = file }
+
+        private var absent: RemoteError { RemoteError(message: "There is no Mac in this demo.") }
+        func pair(address: String, code: String, label: String, held: [String: String]) throws -> PairedMac { throw absent }
+        func accept(_ link: PairingLink, label: String, replaces: String?) throws -> String { throw absent }
+        func offer(to mac: PairedMac) throws -> RemoteOffer { throw absent }
+        func join(_ mac: PairedMac, offer: RemoteOffer, answer: RemoteAnswer) throws { throw absent }
+        func redeem(_ mac: PairedMac, offer: RemoteOffer, answer: RemoteAnswer, label: String, replaces: String?) throws -> String { throw absent }
+        func abandon(_ offer: RemoteOffer) {}
+        func leave(_ id: String) {}
+        func check(_ mac: PairedMac) {}
+        func know(_ reach: [String: MacReach]) {}
+        func reach(_ mac: PairedMac) throws -> MacReach { throw absent }
+        func moved() {}
+        func notify(_ mac: PairedMac, wanted: Bool) {}
+        func report(_ drops: [ConnectionDrop], to mac: PairedMac) {}
+        func input(on mac: PairedMac, request: InputRequest) -> String {
+            if request.recording != nil {
+                if !request.consume { heard = min(Self.words.count, heard + 1) }
+                return Self.words.prefix(request.consume ? Self.words.count : heard / 2).joined(separator: " ")
+            }
+            if let next = request.replacement { draft = next }
+            return draft
+        }
+        func dictate(on mac: PairedMac, frame: DictationFrame) { if frame.action == .startAAC { heard = 0 } }
+        func sendDictation(on mac: PairedMac, delivery: DictationSend) {}
+        func sessions(on mac: PairedMac) -> SessionSnapshot {
+            SessionSnapshot(projects: [.init(id: "p", name: "Cascade")],
+                            tasks: [("demo", "Fix the login test"), ("asks", "Rename the settings of the notification service"), ("idle", "Speed up the first launch"),
+                                    ("old", "Move the release notes")].map {
+                                Session(id: $0.0, projectId: "p", name: $0.1, title: "", branch: $0.0, worktree: "/work/\($0.0)", cli: "claude")
+                            },
+                            states: states)
+        }
+        /// One at work, one that asks and two at rest.
+        private var states: [String: SessionState] {
+            func state(_ id: String, busy: Bool = false, asks: Bool = false, ago: Double) -> SessionState {
+                SessionState(live: true, busy: busy, needsInput: asks, runId: id, said: "All 48 tests pass", active: Date().timeIntervalSince1970 - ago)
+            }
+            return ["demo": state("demo", busy: true, ago: 5), "asks": state("asks", asks: true, ago: 90),
+                    "idle": state("idle", ago: 1_300), "old": state("old", ago: 200_000)]
+        }
+        func states(on mac: PairedMac) -> SessionReport { SessionReport(states: states) }
+        /// Tells of the file being written to, half a second later at most.
+        @MainActor func changes(on mac: PairedMac) -> RemoteFeed<RemoteChanges> {
+            let file = file
+            return RemoteFeed(values: AsyncThrowingStream { told in
+                let watch = Task {
+                    var seen: Date?
+                    while !Task.isCancelled {
+                        let now = (try? FileManager.default.attributesOfItem(atPath: file))?[.modificationDate] as? Date
+                        if seen == nil || now != seen { told.yield(RemoteChanges(full: true)); seen = now ?? .distantPast }
+                        try? await Task.sleep(for: .milliseconds(500))
+                    }
+                }
+                told.onTermination = { _ in watch.cancel() }
+            })
+        }
+        func command(on mac: PairedMac, _ command: SessionCommand) throws -> CommandReply { throw absent }
+        func browserFrame(on mac: PairedMac, _ request: RemoteBrowserRequest) throws -> RemoteBrowserFrame { throw absent }
+        func compose(on mac: PairedMac, request: ComposerRequest) throws -> ComposerReply { throw absent }
+        func chats(on mac: PairedMac) -> [ChatSummary] { [] }
+        func chat(on mac: PairedMac, thread: String, since: String?) throws -> Transcript { try transcript(on: mac, task: thread, since: since) }
+        func sendChat(on mac: PairedMac, target: InputTarget, text: String) { draft = "" }
+        func transcript(on mac: PairedMac, task: String, since: String?) throws -> Transcript {
+            let raw = try String(contentsOfFile: file, encoding: .utf8), revision = "\(raw.count)-\(raw.hashValue)"
+            return Transcript(revision: revision, snapshot: revision == since ? nil : raw)
+        }
+    }
+}
+#endif

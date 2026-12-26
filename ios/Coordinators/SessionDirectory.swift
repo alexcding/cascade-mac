@@ -36,12 +36,14 @@ final class SessionDirectory {
 
     var active: SessionHost? { hosts.first { $0.model.mac.id == app.macID } }
 
+    func openSettings() { app.settings = true }
+
     func showsDetail(of host: SessionHost) -> Bool {
-        app.tab == .sessions && active === host && !sidebar && form == nil && !host.workspace.showingActions
+        !app.settings && active === host && !sidebar && form == nil && !host.workspace.showingActions
     }
 
     var monitored: [SessionHost] {
-        guard app.tab == .sessions, app.macID != nil else { return [] }
+        guard !app.settings, app.macID != nil else { return [] }
         return sidebar ? hosts : [active].compactMap { $0 }
     }
 
@@ -108,7 +110,7 @@ final class SessionDirectory {
         guard let host = hosts.first(where: { $0.model.mac.id == wanted.mac }) else { app.wanted = nil; return }
         if active !== host { app.focus(host.model.mac) }
         guard active === host, let snapshot = host.model.snapshot else { return }
-        app.tab = .sessions
+        app.settings = false
         if let session = snapshot.tasks.first(where: { $0.id == wanted.task }) {
             select(session, on: host)
             return
@@ -134,7 +136,7 @@ final class SessionDirectory {
         let selected = original?.workspace.selected?.id
         Task {
             await host.model.refresh()
-            guard app.tab == .sessions, active === original, original?.workspace.selected?.id == selected,
+            guard !app.settings, active === original, original?.workspace.selected?.id == selected,
                   hosts.contains(where: { $0 === host }) else { return }
             if let id = reply.task, let session = host.model.snapshot?.tasks.first(where: { $0.id == id }) {
                 select(session, on: host)

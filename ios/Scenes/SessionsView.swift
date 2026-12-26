@@ -356,15 +356,14 @@ private struct SessionDetail: View {
 
     var body: some View {
         @Bindable var workspace = workspace
-        VStack(spacing: 0) {
-            header
-            if let error = model.problem {
-                HStack {
-                    Text(error).font(.footnote).lineLimit(3)
-                    Button("Try Again") { Task { await model.refresh() } }
-                }.padding(.horizontal)
+        Group {
+            if workspace.conversation != nil, !workspace.showingTerminal {
+                // A chat runs under its header, blurred as it passes.
+                detail.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .safeAreaBar(edge: .top, spacing: 0) { VStack(spacing: 6) { top; prompt } }
+            } else {
+                VStack(spacing: 0) { top; detail.frame(maxWidth: .infinity, maxHeight: .infinity) }
             }
-            VStack(spacing: 0) { detail }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .onChange(of: model.revision, initial: true) {
             if directory.active === host { workspace.reconcile(model) }
@@ -376,6 +375,29 @@ private struct SessionDetail: View {
 
     private func present(_ action: SessionAction) {
         directory.form = .init(host: host, action: action)
+    }
+
+    private var top: some View {
+        VStack(spacing: 0) {
+            header
+            if let error = model.problem {
+                HStack {
+                    Text(error).font(.footnote).lineLimit(3)
+                    Button("Try Again") { Task { await model.refresh() } }
+                }.padding(.horizontal)
+            }
+        }
+    }
+
+    /// What a stopped task, or one that waits on an answer, is asked for over its chat.
+    @ViewBuilder private var prompt: some View {
+        if let session = workspace.conversation?.session, session.chatID == nil {
+            if workspace.terminal == nil {
+                Button("Start Task", systemImage: "play") { present(.start(session)) }.buttonStyle(.glass)
+            } else if model.snapshot?.states[session.id]?.needsInput == true {
+                Button("Respond in Terminal", systemImage: "terminal") { workspace.showingTerminal = true }.buttonStyle(.glass)
+            }
+        }
     }
 
     private var header: some View {
@@ -398,7 +420,9 @@ private struct SessionDetail: View {
                     if workspace.selected?.chatID != nil { Text("· Read only") }
                     else if let state { Text("· \(state.status)") }
                 }.font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }.frame(maxWidth: .infinity)
+            }
+            .padding(.horizontal, 18).frame(minHeight: 44).glassEffect(.regular, in: .capsule)
+            .frame(maxWidth: .infinity)
             Button {
                 workspace.showingActions = true
             } label: {
@@ -415,15 +439,6 @@ private struct SessionDetail: View {
                 TerminalView(model: terminal, dictate: chat.dictate, input: chat.input, task: session.id, suggestions: session.cli.isEmpty ? nil : chat.suggestions)
                     .id(terminal.run)
             } else {
-                if session.chatID == nil {
-                    if workspace.terminal == nil {
-                        Button("Start Task", systemImage: "play") { present(.start(session)) }
-                            .buttonStyle(.glass)
-                    } else if model.snapshot?.states[session.id]?.needsInput == true {
-                        Button("Respond in Terminal", systemImage: "terminal") { workspace.showingTerminal = true }
-                            .buttonStyle(.glass)
-                    }
-                }
                 if !session.cli.isEmpty || session.chatID != nil {
                     ConversationView(model: chat, terminal: workspace.terminal, sessions: model,
                                      visible: directory.showsDetail(of: host)) {

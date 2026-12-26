@@ -275,8 +275,8 @@ private actor News: NewsCarrying {
         for _ in 0..<200 where await remote.feeds < 1 { try await Task.sleep(for: .milliseconds(10)) }
         #expect(await remote.feeds == 1, "asked twice, listened to once")
 
-        // Paired again from Settings: the tab comes up with another of its Mac.
-        app.tab = .settings
+        // Paired again from Settings: the tasks come up with another of its Mac.
+        app.settings = true
         directory.listen(true, connections: connections)
         let link = try #require(PairingLink(text().replacingOccurrences(of: id, with: String(repeating: "ef", count: 32))))
         try await connections.add(link.mac(token: "own"), reach: link.reach)

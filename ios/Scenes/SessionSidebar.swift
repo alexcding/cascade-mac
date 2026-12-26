@@ -88,9 +88,9 @@ struct SessionSidebar: View {
             HStack {
                 Text("Tasks").font(.title2.bold())
                 Spacer()
-                Button { directory.sidebar = false } label: {
-                    Image(systemName: "xmark").frame(width: 44, height: 44)
-                }.accessibilityLabel("Close sidebar")
+                Button(action: directory.openSettings) {
+                    Image(systemName: "gearshape").frame(width: 44, height: 44)
+                }.accessibilityLabel("Settings")
             }.padding(.leading, 8)
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -123,7 +123,7 @@ struct SessionSidebar: View {
 private struct HostSection: View {
     let directory: SessionDirectory
     let host: SessionHost
-    @AppStorage("sidebar.previews") private var previews = true
+    @AppStorage("sidebar.previews") private var previews = false
     @State private var collapsed = Set<String>()
     @State private var folded = false
     private var model: SessionsViewModel { host.model }
@@ -227,6 +227,8 @@ private struct HostSection: View {
     }
 }
 
+/// A session's name and, at its end, its status or how long ago it was active. With previews on in Settings,
+/// a second line says what it is at and has the status, and the time is always there.
 private struct SessionRow: View {
     let session: Session
     let state: SessionState?
@@ -241,11 +243,11 @@ private struct SessionRow: View {
                 if session.chatID != nil { Image(systemName: "bubble.left").font(.caption) }
                 Text(session.label).font(.body.weight(.medium)).lineLimit(1)
                 Spacer(minLength: 0)
-                if preview != nil, let state, state.active != nil {
+                if preview == nil, let indicator { StatusDot(indicator: indicator) } else if let state, state.active != nil {
                     TimelineView(.periodic(from: .now, by: 60)) { tick in
                         Text(state.age(now: tick.date)).font(.caption).foregroundStyle(.secondary)
                     }.fixedSize()
-                } else if preview == nil, let indicator { StatusDot(indicator: indicator) }
+                }
             }
             if let preview {
                 HStack {

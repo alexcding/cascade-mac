@@ -165,6 +165,8 @@ struct ConversationView: View {
     @State private var renderedRevision: String?
     @State private var away = false
     @State private var jumps = 0
+    @State private var undrawable = false
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.scenePhase) private var phase
 
     private var displayedReceipt: String? {
@@ -172,36 +174,17 @@ struct ConversationView: View {
         return model.displayedReceipt(renderedRevision: renderedRevision, sessions: sessions)
     }
 
+    /// Drawn by the view the Mac shares. VoiceOver reads only the web page, which also has whatever that view cannot draw.
+    private var drawn: Bool { !undrawable && !voiceOver && GPUIChat.shared != nil }
+
     var body: some View {
-        VStack(spacing: 0) {
-            if let error = model.error ?? model.renderError {
-                Text(error).font(.footnote).foregroundStyle(.secondary)
-                Button("Try Again") { model.renderError = nil; away = false; retry += 1 }
-            }
-            if let raw = model.snapshot, !raw.isEmpty, let revision = model.revision {
-                ChatTranscriptView(session: model.session, snapshot: raw, revision: revision,
-                                   failure: $model.renderError, renderedRevision: $renderedRevision, away: $away, jumps: jumps)
-                    .id(retry)
-                    .overlay(alignment: .bottom) { LatestMessageButton(shown: away) { jumps += 1 } }
-            } else if model.revision == nil && model.error == nil {
-                ProgressView().frame(maxHeight: .infinity)
+        Group {
+            if drawn {
+                // The chat has all of the screen, and passes behind the bars.
+                GeometryReader { space in transcript(space.safeAreaInsets).ignoresSafeArea() }
+                    .safeAreaBar(edge: .bottom, spacing: 0) { VStack(spacing: 0) { problem; composer } }
             } else {
-                ContentUnavailableView("No messages", systemImage: "bubble.left.and.bubble.right")
-            }
-            if let terminal {
-                if let error = model.sendError {
-                    VStack(spacing: 6) {
-                        Text(error).foregroundStyle(.secondary)
-                        Button("Open Terminal", systemImage: "terminal", action: openTerminal)
-                    }
-                    .font(.footnote).padding(.horizontal)
-                }
-                MessageComposer(mode: .chat, dictate: model.dictate, input: model.input, target: .init(task: model.session.id, run: terminal.run, mode: .chat),
-                            sync: model.delivery.sync, draft: $model.draft, tool: $model.composerTool, placeholder: "Message \(model.session.cli.capitalized)",
-                                suggestions: model.suggestions, sending: model.sending) {
-                    Task { await model.send(run: terminal.run) }
-                }
-                    .id(terminal.run)
+                VStack(spacing: 0) { problem; transcript(nil); composer }
             }
         }
         .onChange(of: displayedReceipt, initial: true) {
@@ -210,6 +193,52 @@ struct ConversationView: View {
         .task(id: phase == .active ? retry : nil) {
             guard phase == .active else { return }
             await model.watch(sessions)
+        }
+    }
+
+    @ViewBuilder private var problem: some View {
+        if let error = model.error ?? model.renderError {
+            Text(error).font(.footnote).foregroundStyle(.secondary)
+            Button("Try Again") { model.renderError = nil; away = false; retry += 1 }
+        }
+    }
+
+    /// `insets`: what the bars cover of it, where it runs under them.
+    @ViewBuilder private func transcript(_ insets: EdgeInsets?) -> some View {
+        if let raw = model.snapshot, !raw.isEmpty, let revision = model.revision {
+            if let insets {
+                ChatRowsView(thread: model.session.chatID ?? "transcript-\(model.session.id)", snapshot: raw, revision: revision, insets: insets,
+                             renderedRevision: $renderedRevision, away: $away, jumps: jumps) { undrawable = true }
+                    .id(retry)
+                    .overlay(alignment: .bottom) { LatestMessageButton(shown: away) { jumps += 1 }.padding(.bottom, insets.bottom) }
+            } else {
+                ChatTranscriptView(session: model.session, snapshot: raw, revision: revision,
+                                   failure: $model.renderError, renderedRevision: $renderedRevision, away: $away, jumps: jumps)
+                    .id(retry)
+                    .overlay(alignment: .bottom) { LatestMessageButton(shown: away) { jumps += 1 } }
+            }
+        } else if model.revision == nil && model.error == nil {
+            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ContentUnavailableView("No messages", systemImage: "bubble.left.and.bubble.right")
+        }
+    }
+
+    @ViewBuilder private var composer: some View {
+        if let terminal {
+            if let error = model.sendError {
+                VStack(spacing: 6) {
+                    Text(error).foregroundStyle(.secondary)
+                    Button("Open Terminal", systemImage: "terminal", action: openTerminal)
+                }
+                .font(.footnote).padding(.horizontal)
+            }
+            MessageComposer(mode: .chat, dictate: model.dictate, input: model.input, target: .init(task: model.session.id, run: terminal.run, mode: .chat),
+                            sync: model.delivery.sync, draft: $model.draft, tool: $model.composerTool, placeholder: "Message \(model.session.cli.capitalized)",
+                            suggestions: model.suggestions, sending: model.sending) {
+                Task { await model.send(run: terminal.run) }
+            }
+            .id(terminal.run)
         }
     }
 }

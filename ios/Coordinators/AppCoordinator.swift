@@ -2,9 +2,8 @@ import Observation
 
 @Observable @MainActor
 final class AppCoordinator {
-    enum Tab { case sessions, settings }
-
-    var tab: Tab = .sessions
+    /// Settings is over the tasks, opened from the top of the sidebar.
+    var settings = false
     private(set) var macID: String?
     private(set) var restored = false
     var pairing = false
@@ -35,7 +34,7 @@ final class AppCoordinator {
     func reconcile(_ connections: ConnectionsViewModel) {
         guard restored, !connections.saving, let macID, connections.mac(macID) == nil else { return }
         self.macID = connections.macs.first?.id
-        if self.macID == nil { tab = .sessions }
+        if self.macID == nil { settings = false }
     }
 
     func paired(_ mac: PairedMac) {
@@ -47,6 +46,6 @@ final class AppCoordinator {
         // Another Mac than a tapped notification's, which may not have answered yet: that one is given up.
         if let wanted, wanted.mac != mac.id { self.wanted = nil }
         macID = mac.id
-        tab = .sessions
+        settings = false
     }
 }

@@ -8,7 +8,7 @@ struct SettingsView: View {
     @AppStorage("chat.fontSize") private var fontSize = 20
     @AppStorage("browser.lowData") private var lowData = false
     @AppStorage("terminal.wrapLines") private var wrap = true
-    @AppStorage("sidebar.previews") private var previews = true
+    @AppStorage("sidebar.previews") private var previews = false
 
     var body: some View {
         NavigationStack {
@@ -54,6 +54,7 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Settings")
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done", systemImage: "checkmark") { coordinator.settings = false } } }
         }
     }
 }
