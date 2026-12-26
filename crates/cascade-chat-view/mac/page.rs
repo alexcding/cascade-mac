@@ -13,6 +13,8 @@ fn main() {
     let wait = num("WAIT", 1800.) as u64;
     let stream = env("STREAM").is_some();
     let folder = env("FOLDER");
+    // TURNS=n asks n times, PICK=y holds the rail there, JUMP=row goes to a message.
+    let (turns, pick, jump) = (num("TURNS", 1.) as usize, env("PICK").and_then(|v| v.parse::<f32>().ok()), env("JUMP").and_then(|v| v.parse::<usize>().ok()));
     let text = std::fs::read_to_string(env("MD").expect("MD")).unwrap();
     gpui_kit::application().with_assets(Assets).run(move |cx| {
         gpui_kit::component::init(cx);
@@ -39,8 +41,19 @@ fn main() {
                 }).detach();
                 return chat;
             }
-            chat.load(vec![ask, Message { user: false, text }], false, true, cx);
-            chat.to_top(97. - top, cx);
+            let more = (1..turns).flat_map(|i| [Message { user: true, text: format!("Question {}: how does the part about number {i} work, and what would you change in it if it had to last?", i + 1) }, Message { user: false, text: text.clone() }]);
+            chat.load([ask, Message { user: false, text: text.clone() }].into_iter().chain(more).collect(), false, true, cx);
+            if turns == 1 { chat.to_top(97. - top, cx) }
+            if pick.is_some() || jump.is_some() {
+                cx.spawn(async move |chat, cx| {
+                    cx.background_executor().timer(Duration::from_millis(500)).await;
+                    let _ = chat.update(cx, |c, cx| { if let Some(y) = pick { c.rail_hover(Some(y), cx) } if let Some(row) = jump { c.jump(row, cx) } });
+                    for _ in 0..12 {
+                        cx.background_executor().timer(Duration::from_millis(33)).await;
+                        if jump.is_some() { let _ = chat.update(cx, |c, _| println!("row {} at {:.1}", c.first_row(), c.offset())); }
+                    }
+                }).detach();
+            }
             chat
         })).detach_and_log_err(cx);
         if let Some(out) = out {

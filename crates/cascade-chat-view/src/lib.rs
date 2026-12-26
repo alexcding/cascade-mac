@@ -7,6 +7,7 @@ mod icons;
 mod markdown;
 mod math;
 pub mod motion;
+pub mod rail;
 pub use chat::*;
 pub use markdown::*;
 

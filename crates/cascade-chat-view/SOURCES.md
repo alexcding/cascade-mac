@@ -6,6 +6,7 @@ How it moves is Alma's.** This file says which part is from what, so either can 
 | | From | Version | Licence |
 |---|---|---|---|
 | Markdown: look, spacing, colours, icons, rules | [Synara](https://github.com/Emanuele-web04/synara) | 2.6.0, commit `5f6ef87843675327a740eafb743483983a1e2671` | MIT |
+| Message rail: look, animation, card | Synara's trail; at the right, and worked by a finger, as Alma's | as above | MIT |
 | Motion: letters coming out, the page gliding after them, when it follows | Alma (`src/ios-native/Alma`) | 0.4.3078 | MIT |
 | Drawing and layout | GPUI 0.3.0, GPUI Kit 1.1.0 (patched, below) | | Apache-2.0 |
 | Maths | [RaTeX](https://github.com/erweixin/RaTeX), a Rust port of KaTeX, which Synara uses | 0.1.16 | MIT |
@@ -34,6 +35,8 @@ Synara paths are under `apps/web/src`, vendored in this repository at `macos/web
 | `chat.rs` `row` | `components/chat/MessagesTimeline.tsx`: bubble, column width, space between rows |
 | `chat.rs` `grew`, `keep_up`, `watch_wheel` | Alma `Chat/ChatCollectionView.swift` |
 | `motion.rs` | Alma; each constant names its file (`k`) |
+| `rail.rs` | `components/chat/MessageTrail.tsx`, `messageTrail.logic.ts`: bars, swell, 90 ms turns, card, where a click lands |
+| `rail.rs` `touch`, `HOLD`, `SLOP`, `SIDEWAYS`, `TOUCH` | Alma `Chat/TurnRail.swift`: a finger holds, slides and lets go |
 
 ### Motion (`motion.rs`)
 
@@ -72,6 +75,15 @@ iPhone platform crates (0.3.0), is in `vendor/patches`; run `vendor/patches.sh` 
 Only `Metrics` (sizes, and `touch`) and `Scroll`. On the Mac the view scrolls itself. On the iPhone the app's own scroll
 view does, for a finger's fling and bounce, and tells the view where it stands. Copying goes through GPUI's clipboard on
 both; text is selected with the pointer on the Mac only.
+
+## The rail
+
+A bar for each message the person sent. Synara has it at the left; here it is at the right, as Alma's phone app has it, so one
+rail serves both. On the Mac the pointer works it as in Synara: over it the bars swell and the card shows, a click goes to the
+message. On the iPhone the host gives it a finger that has rested on `gpui_chat_rail`'s strip for `HOLD` seconds
+(`gpui_chat_rail_touch`), and scrolls where it says. Ours alone: a rail taller than its room keeps the message being read in
+view, a finger reaches all of it, and beside a narrow column it stands in the text's margin where Synara hides it. Left out:
+the bars moving with a microphone's level, and working it from the keyboard.
 
 ## Known differences from Synara
 

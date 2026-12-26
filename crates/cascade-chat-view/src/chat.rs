@@ -1,7 +1,7 @@
 //! The conversation: its messages in a list, laid out as Synara's timeline is and moving as Alma's
 //! iPhone app does (`motion.rs`). The Mac scrolls it itself (`Scroll::Own`); on the iPhone the app's
 //! scroll view does, for a finger's own physics, and tells it where it stands (`Scroll::Host`).
-use crate::{Metrics, Palette, motion::{self, Follow, Glide, Reveal, unfinished}, view, view_user};
+use crate::{Metrics, Palette, motion::{self, Follow, Glide, Reveal, unfinished}, rail::{self, Jump, Mark, Rail, Touch}, view, view_user};
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::{prelude::FluentBuilder as _, *};
 use std::{cell::Cell, collections::HashMap, rc::Rc, time::Instant};
@@ -27,6 +27,11 @@ pub struct Chat {
     live: Option<Live>,
     follow: Follow,
     glide: Glide,
+    rail: Rail,
+    /// Something of the rail is still moving.
+    rail_moves: bool,
+    /// A message the rail is taking the page to.
+    jump: Option<Jump>,
     /// The last beat, while there are beats.
     beat: Option<Instant>,
     /// Text came since the last beat, so there is one more to see what it asks for.
@@ -41,7 +46,7 @@ pub struct Chat {
 impl Chat {
     pub fn new(palette: Palette, metrics: Metrics, scroll: Scroll) -> Self {
         Self { palette, metrics, folder: None, scroll, msgs: vec![], states: HashMap::new(), list: ListState::new(0, ListAlignment::Top, px(400.)), live: None,
-            follow: Follow::default(), glide: Glide::default(), beat: None, woken: false, over: 0., paints: Default::default(), on_change: None }
+            follow: Follow::default(), glide: Glide::default(), rail: Rail::new(&metrics), rail_moves: false, jump: None, beat: None, woken: false, over: 0., paints: Default::default(), on_change: None }
     }
 
     /// The conversation as it now is: `fresh` opens it at its end, else only what changed is swapped.
@@ -50,6 +55,9 @@ impl Chat {
         self.states.retain(|ix, _| *ix < same);
         let old = self.msgs.len();
         self.msgs = msgs;
+        self.mark();
+        self.jump = self.jump.filter(|j| !fresh && j.row < self.msgs.len());
+        self.woken = true;
         let last = self.msgs.len().saturating_sub(1);
         if self.live.as_ref().is_some_and(|l| l.ix >= same) { self.live = None }
         if live && self.live.is_none() && self.msgs.last().is_some_and(|m| !m.user) {
@@ -89,14 +97,16 @@ impl Chat {
     pub fn finish(&mut self, cx: &mut Context<Self>) {
         let Some(live) = self.live.as_mut() else { return };
         live.reveal.finish();
+        self.mark();
+        let live = self.live.as_mut().unwrap();
         self.woken = true;
         let (ix, rest) = (live.ix, std::mem::take(&mut live.held));
         if !rest.is_empty() { self.state(ix, cx).update(cx, |s, cx| s.push_str(&rest, cx)) }
         cx.notify();
     }
     /// The "to the end" button.
-    pub fn to_end(&mut self, cx: &mut Context<Self>) { self.follow.to_end(); cx.notify() }
-    pub fn to_top(&mut self, past: f32, cx: &mut Context<Self>) { self.follow.on = false; self.glide.stop(); self.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(past) }); cx.notify() }
+    pub fn to_end(&mut self, cx: &mut Context<Self>) { self.jump = None; self.follow.to_end(); cx.notify() }
+    pub fn to_top(&mut self, past: f32, cx: &mut Context<Self>) { self.jump = None; self.follow.on = false; self.glide.stop(); self.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(past) }); cx.notify() }
     pub fn following(&self) -> bool { self.follow.on }
     pub fn near_end(&self) -> bool { self.follow.near_end }
 
@@ -144,7 +154,7 @@ impl Chat {
         cx.notify();
         true
     }
-    pub fn busy(&self) -> bool { self.glide.on || self.live.as_ref().is_some_and(|l| l.reveal.busy()) }
+    pub fn busy(&self) -> bool { self.glide.on || self.rail_moves || self.jump.is_some() || self.live.as_ref().is_some_and(|l| l.reveal.busy()) }
 
     // MARK: Its own scrolling (the Mac)
 
@@ -160,6 +170,7 @@ impl Chat {
             cx.defer(move |cx| _ = this.update(cx, |this, cx| {
                 let (y, end) = this.place();
                 this.glide.stop();
+                this.jump = None;
                 this.follow.began();
                 this.follow.moved(y, end, false, false);
                 this.follow.ended(y, end);
@@ -188,6 +199,113 @@ impl Chat {
         if !std::mem::take(&mut self.woken) && !self.busy() && !(self.follow.moves() && end - y > 0.5) { return }
         self.beat = Some(Instant::now());
         beat(cx.entity(), window);
+    }
+
+    // MARK: The rail
+
+    /// A bar for each message the person sent, with how the last answer to it starts.
+    fn mark(&mut self) {
+        let mut marks: Vec<Mark> = vec![];
+        for (row, m) in self.msgs.iter().enumerate() {
+            let text = rail::preview(&m.text);
+            if m.user { marks.push(Mark { row, text: if text.is_empty() { "Attachment".into() } else { text }, reply: "".into() }) }
+            else if !text.is_empty() && let Some(last) = marks.last_mut() { last.reply = text }
+        }
+        self.rail.set(marks);
+    }
+    /// Lights the tick of the message being read.
+    fn read_rail(&mut self, cx: &App) {
+        self.rail.still = cx.reduce_motion();
+        let view = self.list.viewport_bounds();
+        if !self.rail.shown() || view.size.height <= px(0.) { return }
+        let first = self.list.logical_scroll_top().item_ix;
+        let shown = (first..self.msgs.len()).take_while(|row| self.list.bounds_for_item(*row).is_some_and(|b| b.top() < view.bottom())).count();
+        if self.rail.read(first..first + shown.max(1)) { self.rail_moves = true; self.wake() }
+    }
+    /// The rail and a jump, `dt` on.
+    pub fn slide(&mut self, dt: f64, cx: &mut Context<Self>) {
+        if self.rail_moves { self.rail_moves = self.rail.step(dt); cx.notify() }
+        let Some(mut jump) = self.jump else { return };
+        let done = jump.step(dt);
+        self.stand(jump.row, (jump.from * (1. - done)) as f32 - self.rests(jump.row) * done as f32);
+        self.jump = (!jump.done()).then_some(jump);
+        let (y, end) = self.place();
+        self.follow.moved(y, end, true, false);
+        if self.jump.is_none() { self.follow.ended(y, end) }
+        cx.notify();
+    }
+    /// How far down the page a message gone to rests: Synara's `viewPosition: 0.2`.
+    fn rests(&self, row: usize) -> f32 {
+        let tall = self.heights(row..row + 1)[0].unwrap_or(0.);
+        ((f32::from(self.list.viewport_bounds().size.height) - tall) * rail::k::LANDS).max(0.)
+    }
+    /// How tall rows are, where that is known.
+    fn heights(&self, rows: std::ops::Range<usize>) -> Vec<Option<f32>> {
+        let was = self.list.logical_scroll_top();
+        self.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
+        let tall = rows.map(|row| self.list.bounds_for_item(row).map(|b| f32::from(b.size.height))).collect();
+        self.list.scroll_to(was);
+        tall
+    }
+    /// Puts the page's top `off` past the top of row `row`. Before it, it goes no further than the rows it knows the height of:
+    /// the list counts the others as nothing.
+    fn stand(&self, row: usize, off: f32) {
+        self.list.scroll_to(ListOffset { item_ix: row, offset_in_item: px(0.) });
+        if off >= 0. { self.list.scroll_by(px(off)); return }
+        let (mut at, mut left) = (row, -off);
+        for tall in self.heights(0..row).into_iter().rev() {
+            let Some(tall) = tall else { left = 0.; break };
+            at -= 1;
+            left -= tall;
+            if left <= 0. { break }
+        }
+        self.list.scroll_to(ListOffset { item_ix: at, offset_in_item: px((-left).max(0.)) });
+    }
+    /// Where the page's top is once row `row` is gone to, for a host that scrolls it.
+    pub fn landing(&self, row: usize) -> f32 {
+        (self.top(row) - self.rests(row)).clamp(0., f32::from(self.list.max_offset_for_scrollbar().y).max(0.))
+    }
+    /// Takes the page to row `row`; from far off, over the last few windows of the way.
+    pub fn jump(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.glide.stop();
+        self.follow.on = false;
+        let far = 3. * f64::from(f32::from(self.list.viewport_bounds().size.height));
+        let mut jump = Jump::new(row, (self.place().0 - f64::from(self.top(row))).clamp(-far, far));
+        if cx.reduce_motion() { jump.step(1.); }
+        self.jump = Some(jump);
+        self.wake();
+        cx.notify();
+    }
+    /// Where a finger takes the rail, and what one that has does: the row to go to when it lets go on one.
+    pub fn rail_strip(&self) -> Option<Bounds<Pixels>> { self.rail.strip() }
+    pub fn rail_touch(&mut self, phase: Touch, x: f32, y: f32, cx: &mut Context<Self>) -> Option<usize> {
+        let to = self.rail.touch(phase, x, y).map(|i| self.rail.marks()[i].row);
+        self.stir(cx);
+        to
+    }
+    /// Which message the finger is on, counted from 0, for the tick a phone's hand feels.
+    pub fn rail_pick(&self) -> Option<usize> { self.rail.pick() }
+    /// A pointer is over the rail at `y`, or has left it.
+    pub fn rail_hover(&mut self, y: Option<f32>, cx: &mut Context<Self>) {
+        match y { Some(y) => self.rail.hover(y), None => self.rail.let_go() }
+        self.stir(cx);
+    }
+    fn stir(&mut self, cx: &mut Context<Self>) { self.rail_moves = true; self.wake(); cx.notify() }
+    fn wake(&mut self) { self.woken = true; if let Some(told) = &self.on_change { told() } }
+
+    /// The rail over the page. A pointer is its finger on the Mac; on a phone the host tells of the finger.
+    fn rail(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let drawn = self.rail.view(&self.palette, &self.metrics)?;
+        let strip = self.rail.strip().filter(|_| !self.metrics.touch).map(|b| {
+            div().id("rail").absolute().left(b.origin.x).top(b.origin.y).w(b.size.width).h(b.size.height).cursor_pointer().block_mouse_except_scroll()
+                .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| { let y = f32::from(e.position.y - this.list.viewport_bounds().top()); this.rail_hover(Some(y), cx) }))
+                .on_hover(cx.listener(|this, over: &bool, _, cx| if !over { this.rail_hover(None, cx) }))
+                .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, window, cx| {
+                    if this.rail.wheel(f32::from(e.delta.pixel_delta(window.line_height()).y)) { cx.stop_propagation(); this.stir(cx) }
+                }))
+                .on_click(cx.listener(|this, _, _, cx| if let Some(row) = this.rail.pick().map(|i| this.rail.marks()[i].row) { this.jump(row, cx) }))
+        });
+        Some(div().absolute().top_0().left_0().size_full().child(drawn).children(strip))
     }
 
     // MARK: A host's scrolling (the iPhone)
@@ -263,6 +381,7 @@ fn beat(chat: Entity<Chat>, window: &Window) {
             let dt = now.duration_since(c.beat.replace(now).unwrap_or(now)).as_secs_f64();
             c.grew(cx);
             c.keep_up(dt, cx);
+            c.slide(dt, cx);
             c.flow(dt, cx);
             let (y, end) = c.place();
             let more = std::mem::take(&mut c.woken) || c.busy() || (c.follow.moves() && end - y > 0.5);
@@ -276,12 +395,18 @@ fn beat(chat: Entity<Chat>, window: &Window) {
 impl Render for Chat {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         window.set_rem_size(self.metrics.rem());
+        self.read_rail(cx);
         self.run(window, cx);
-        let paints = self.paints.clone();
+        let (paints, this, rail) = (self.paints.clone(), cx.weak_entity(), self.rail(cx));
         div().relative().size_full().overflow_hidden().bg(self.palette.surface).text_color(self.palette.fg)
             .font_family(".SystemUIFont").text_size(px(self.metrics.body)).line_height(px(self.metrics.line()))
             .child(div().absolute().left_0().top(px(-self.over)).size_full()
                 .child(list(self.list.clone(), cx.processor(|this, ix, _, cx| this.row(ix, cx))).size_full()))
-            .child(canvas(|_, _, _| (), move |_, _, _, _| paints.set(paints.get() + 1)).absolute().size(px(1.)))
+            .children(rail)
+            // The rail stands by the page's size, known once it is laid out.
+            .child(canvas(move |b, _, cx| {
+                let size = (f32::from(b.size.width), f32::from(b.size.height));
+                cx.defer(move |cx| _ = this.update(cx, |this, cx| if this.rail.resize(size.0, size.1) { this.stir(cx) }));
+            }, move |_, _, _, _| paints.set(paints.get() + 1)).absolute().top_0().left_0().size_full())
     }
 }

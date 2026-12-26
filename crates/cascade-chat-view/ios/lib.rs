@@ -1,7 +1,7 @@
 //! The shared chat view (`chat-view`) for an iPhone app: what its Swift calls, over a C ABI. The app's
 //! scroll view has the fingers and runs the frames; this draws where it is told.
 extern crate gpui_kit as gpui;
-use cascade_chat_view::{Assets, Chat, Message, Metrics, Palette, Scroll, install, motion};
+use cascade_chat_view::{Assets, Chat, Message, Metrics, Palette, Scroll, install, motion, rail::Touch};
 use gpui_kit::component::Root;
 use gpui_kit::*;
 use std::{cell::{Cell, RefCell}, ffi::c_void};
@@ -112,11 +112,29 @@ pub extern "C" fn gpui_chat_offset() -> f32 { chat(|c, _| c.offset()) }
 pub extern "C" fn gpui_chat_frame(dt: f32) -> bool {
     if dt > 0. {
         AWAKE.set(AWAKE.get().saturating_sub(1));
-        chat(|c, cx| { c.flow(dt as f64, cx); if c.shown() > 0 { SHOWN.set(c.shown()) } });
+        chat(|c, cx| { c.slide(dt as f64, cx); c.flow(dt as f64, cx); if c.shown() > 0 { SHOWN.set(c.shown()) } });
     }
     gpui_platform_ios::ios::embed::frame();
     if chat(|c, cx| c.grew(cx)) { gpui_platform_ios::ios::embed::frame() }
     AWAKE.get() > 0 || chat(|c, _| c.busy())
+}
+/// Where a finger takes the message rail, as x, y, width and height in the view; false when there is none. The host holds
+/// for `rail::k::HOLD` there before it takes the finger from its scroll view.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gpui_chat_rail(at: *mut f32) -> bool {
+    let Some(b) = chat(|c, _| c.rail_strip()) else { return false };
+    for (i, v) in [b.origin.x, b.origin.y, b.size.width, b.size.height].into_iter().enumerate() { unsafe { *at.add(i) = f32::from(v) } }
+    true
+}
+/// The finger on the rail: `phase` 0 took it, 1 moved, 2 let go, 3 was called off. Gives where to scroll to when it let go
+/// on a message, else -1. `pick` gets the message under it, counted from 0, or -1: a tick for the hand when it changes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gpui_chat_rail_touch(phase: u8, x: f32, y: f32, pick: *mut i32) -> f32 {
+    wake();
+    let phase = match phase { 0 => Touch::Began, 1 => Touch::Moved, 2 => Touch::Ended, _ => Touch::Cancelled };
+    let (row, on) = chat(|c, cx| (c.rail_touch(phase, x, y, cx).map(|row| c.landing(row)), c.rail_pick()));
+    unsafe { *pick = on.map_or(-1, |i| i as i32) };
+    row.unwrap_or(-1.)
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn gpui_chat_paints() -> u32 { chat(|c, _| c.paints()) }
