@@ -44,7 +44,7 @@ says how to run it): claude-agent-acp 0.119.2 with Claude Code 2.1.358, codex-ac
 | Our MCP server is reached, with its token | yes | yes |
 | Extra memory for the adapter, per running chat | 99 MB | 130 to 136 MB |
 
-**Not tested:** a real account and model, questions, subagents, compaction and a sign-in that expires.
+**Not tested:** more than one short turn on a real account, questions, subagents, compaction and a sign-in that expires.
 
 ## What is lost
 
@@ -88,7 +88,8 @@ What the adapter (codex-acp 2.18.0, Codex 0.180.0) taught us:
   cannot be shown is not allowed, and the chat says so; with today's driver it is shown and can be. To settle before ACP is the default.
 
 Tests: `tests/acp_adapter.rs`, on a recorded session. `live_chat_through_both_drivers` there runs the real programs
-on a fake model. Still open from phase 1: a turn on a real account.
+on a fake model. One short turn on a real account, from the built app, ran
+a command and answered (2026-12-26, 7.5 s).
 
 ## How it fits the code
 
