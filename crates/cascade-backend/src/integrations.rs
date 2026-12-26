@@ -450,13 +450,14 @@ pub async fn cli_tools() -> ApiResult<Value> {
             .is_ok_and(|list| lists_gh_webhook(&list))
     };
     let agents = futures_util::future::join_all(Agent::ALL.map(|agent| probe(agent.profile().command, None)));
-    let (agents, gh, acli, gh_webhook) = tokio::join!(
+    let (agents, gh, acli, codex_acp, gh_webhook) = tokio::join!(
         agents,
         probe("gh", Some(vec!["auth", "status"])),
         probe("acli", Some(vec!["jira", "auth", "status"])),
+        probe(cascade_chat::provider::acp::adapter::PROGRAM, None),
         gh_webhook
     );
-    let mut found = json!({"gh":gh,"acli":acli,"ghWebhook":{"present":gh_webhook}});
+    let mut found = json!({"gh":gh,"acli":acli,"codexAcp":codex_acp,"ghWebhook":{"present":gh_webhook}});
     // Each agent's CLI under its own name.
     for (agent, probed) in Agent::ALL.into_iter().zip(agents) {
         found[agent.profile().id] = probed;

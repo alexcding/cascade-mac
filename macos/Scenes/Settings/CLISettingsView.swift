@@ -181,3 +181,29 @@ struct CodexPermissionsSection: View {
         }
     }
 }
+
+/// Codex's chats over ACP, an open protocol for agents, through the `codex-acp` program. It needs that
+/// program only while it is on, so the two are read in one place.
+struct CodexChatSection: View {
+    let model: CodexChatSettingsViewModel
+    let clis: CLISettingsViewModel
+    var body: some View {
+        Section("Codex chats") {
+            SettingsRow(title: String(localized: "Use ACP for Codex chats"),
+                        caption: String(localized: "Experimental. Chats with Codex go through the codex-acp program. Plan mode, reviews and chats that ask before everything still use Codex directly. Applies the next time a chat’s agent starts; terminal sessions are not affected.")) {
+                Toggle("Use ACP for Codex chats", isOn: Binding(get: { model.usesACP ?? false },
+                                                                set: { value in Task { await model.setUsesACP(value) } }))
+                    .toggleStyle(.switch).labelsHidden()
+                    .disabled(model.usesACP == nil || model.saving)
+                    .accessibilityIdentifier("settings-codex-acp")
+            }
+            CLIStatusRow(model: clis, cli: .codexAcp)
+            if model.usesACP == true, clis.availability[ManagedCLI.codexAcp.rawValue]?.present == false {
+                Text("Install codex-acp, or Codex chats cannot start.").font(.caption).foregroundStyle(Theme.warn)
+            }
+            if let error = model.error {
+                Text(error).font(.caption).foregroundStyle(Theme.warn).textSelection(.enabled)
+            }
+        }
+    }
+}

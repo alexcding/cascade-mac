@@ -17,7 +17,7 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{atomic::AtomicBool, Arc},
     time::Duration,
 };
 
@@ -50,7 +50,7 @@ use crate::{
             attachment_relative_path, resolve_attachment_path_by_id, resolve_attachment_relative_path, StoredAttachment,
         },
         claude::ClaudeAdapter,
-        codex::CodexAdapter,
+        codex_driver::CodexDriver,
         process::Spawner,
     },
     text_generation::TextGeneration,
@@ -81,6 +81,8 @@ pub struct ChatEngineConfig {
     pub spawner: Arc<dyn Spawner>,
     /// The providers; `None` is Claude and Codex, reading attachments from `data_dir/attachments`.
     pub adapters: Option<Vec<Arc<dyn ProviderAdapter>>>,
+    /// Whether Codex's sessions start over ACP; read as each starts.
+    pub codex_over_acp: Arc<AtomicBool>,
     /// Hears every [`ChatEngineEvent`], on the engine's task: it must not block.
     pub publish: Arc<dyn Fn(ChatEngineEvent) + Send + Sync>,
     /// How checkpoints run git; `None` is the `git` on `PATH`.
@@ -99,6 +101,7 @@ impl ChatEngineConfig {
             data_dir: data_dir.into(),
             spawner: Arc::new(crate::provider::process::ProcessSpawner),
             adapters: None,
+            codex_over_acp: Default::default(),
             publish,
             git: None,
             text_generation: None,
@@ -206,7 +209,7 @@ impl ChatEngine {
         let adapters: Vec<Arc<dyn ProviderAdapter>> = config.adapters.unwrap_or_else(|| {
             vec![
                 Arc::new(ClaudeAdapter::new(attachments_dir.clone())) as Arc<dyn ProviderAdapter>,
-                Arc::new(CodexAdapter::with_attachments_dir(attachments_dir.clone())),
+                Arc::new(CodexDriver::new(attachments_dir.clone(), config.codex_over_acp.clone())),
             ]
         });
         let live_diff: HashSet<String> = adapters

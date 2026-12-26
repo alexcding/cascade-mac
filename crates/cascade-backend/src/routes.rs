@@ -43,6 +43,9 @@ pub async fn set_config(
     if object.get(crate::automation::PAUSED).is_some_and(|v| v == true || v == "true") {
         state.worker_stops.cancel_matching(None);
     }
+    if let Some(on) = object.get(crate::chat::CODEX_OVER_ACP) {
+        state.chat.set_codex_over_acp(on == true || on == "true");
+    }
     for key in object.keys() {
         if let Some(id) = key.strip_prefix("board_query_") {
             state.poller.invalidate(id).await;

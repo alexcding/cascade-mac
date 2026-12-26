@@ -19,7 +19,10 @@ use std::{
     collections::{HashMap, HashSet},
     io,
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, OnceLock,
+    },
     time::Duration,
 };
 
@@ -64,11 +67,13 @@ pub struct Chat {
     /// The engine's attachments root, `<data>/chat/attachments`, under which the agent gateway
     /// keeps inline visuals (`gateway/visuals/store.rs`).
     attachments: OnceLock<PathBuf>,
+    /// `CODEX_OVER_ACP`, as the engine reads it.
+    codex_over_acp: Arc<AtomicBool>,
 }
 
 impl Default for Chat {
     fn default() -> Self {
-        Self { engine: OnceLock::new(), statuses: flight::Flights::new(STATUS_TTL, 1), files: workspace::Index::default(), scratch: OnceLock::new(), attachments: OnceLock::new() }
+        Self { engine: OnceLock::new(), statuses: flight::Flights::new(STATUS_TTL, 1), files: workspace::Index::default(), scratch: OnceLock::new(), attachments: OnceLock::new(), codex_over_acp: Arc::default() }
     }
 }
 
@@ -87,6 +92,9 @@ const STATUS_TTL: Duration = Duration::from_secs(120);
 /// How long `--version` may take.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// The setting that has Codex's chats driven over ACP; "true" or anything else, which is off.
+pub(crate) const CODEX_OVER_ACP: &str = "chat_acp_codex";
+
 impl Chat {
     pub fn engine(&self) -> Option<&ChatEngine> {
         self.engine.get()
@@ -95,6 +103,11 @@ impl Chat {
     /// The engine's attachments root, once the engine has started.
     pub fn attachments_dir(&self) -> Option<PathBuf> {
         self.attachments.get().cloned()
+    }
+
+    /// Heard by the next session to start: a chat at work keeps the driver it has.
+    pub(crate) fn set_codex_over_acp(&self, on: bool) {
+        self.codex_over_acp.store(on, Ordering::Relaxed);
     }
 
     /// Stops every chat's CLI and saves what is unsaved. The engine refuses calls afterwards.
@@ -112,6 +125,7 @@ pub async fn start(state: &AppState, data_dir: &Path) {
         data_dir: data_dir.join("chat"),
         spawner: Arc::new(CliSpawner),
         adapters: None,
+        codex_over_acp: Default::default(),
         publish: publisher(state.events.clone()),
         git: Some(Arc::new(CliGit)),
         text_generation: Some(Arc::new(titles::CliTitles::new())),
@@ -127,6 +141,9 @@ pub(crate) async fn start_with(state: &AppState, mut config: ChatEngineConfig) -
     let scratch = config.data_dir.join(SCRATCH_FOLDER);
     let attachments = config.data_dir.join("attachments");
     config.publish = crate::device::service::releasing_devices(state, removing_visuals(attachments.clone(), config.publish));
+    let over_acp = state.db.config_value(CODEX_OVER_ACP).await?;
+    state.chat.set_codex_over_acp(over_acp.as_deref() == Some("true"));
+    config.codex_over_acp = state.chat.codex_over_acp.clone();
     let engine = ChatEngine::start(config).await?;
     if let Err(engine) = state.chat.engine.set(engine) {
         engine.shutdown().await;

@@ -2,7 +2,8 @@
 
 The plan for driving Cascade's own chats over the [Agent Client Protocol](https://agentclientprotocol.com)
 (ACP) instead of each CLI's private protocol. Written 2026-12-26 to be read cold. "ADC" in older notes
-means ACP. Nothing here is built yet; `docs/ACP-WORKERS.md` is a different feature that already uses it.
+means ACP. **Phase 1 is built and off by default** (see [Phase 1 as built](#phase-1-as-built)); the rest is a plan.
+`docs/ACP-WORKERS.md` is a different feature that also uses ACP.
 
 ## What changes, and what does not
 
@@ -43,8 +44,7 @@ says how to run it): claude-agent-acp 0.119.2 with Claude Code 2.1.358, codex-ac
 | Our MCP server is reached, with its token | yes | yes |
 | Extra memory for the adapter, per running chat | 99 MB | 130 to 136 MB |
 
-**Not tested:** a real account and model, questions, plan mode, images, subagents, compaction, a sign-in
-that expires, the adapter crashing mid-turn, and going back to today's driver after an ACP turn.
+**Not tested:** a real account and model, questions, subagents, compaction and a sign-in that expires.
 
 ## What is lost
 
@@ -54,6 +54,41 @@ that expires, the adapter crashing mid-turn, and going back to today's driver af
 | Changed files updating during a turn | Codex | Accept. The git checkpoint still gives them at the end |
 | Native `/review` by target | Codex | Send the adapter's `/review`, `/review-branch`, `/review-commit` |
 | One program per chat | both | Adapter needs Node 22+, or a standalone build (phase 4) |
+
+## Phase 1 as built
+
+Settings → Integrations → "Use ACP for Codex chats" (`chat_acp_codex`, off). `CodexDriver`
+(`provider/codex_driver.rs`) is the one adapter for Codex and holds both drivers. A session picks one when it is
+first sent something and keeps it until it ends; both keep the same cursor, `{threadId}`, so a chat changes
+driver whenever a session of it starts.
+
+| Over ACP | Today's driver, picked by itself |
+| --- | --- |
+| Messages, thinking, commands, file edits, approvals, Stop, a message mid-turn | Plan mode |
+| Model, effort, speed, pictures, files, forks, the session's knowledge, Cascade's tools, usage | `/review` |
+| `Auto` and `FullAccess` | Ask (`ApprovalRequired`) |
+
+Plan mode or a review asked of a running ACP session ends that session between turns and goes on, on the same
+conversation, with today's driver. A missing `codex-acp` is said in the chat, and nothing else is tried.
+
+What the adapter (codex-acp 2.18.0, Codex 0.180.0) taught us:
+
+- **Ask has no equal.** Codex refuses `untrusted` from its config, and the adapter's `read-only` asked 0 times where
+  today's driver asks 2. So Ask stays on today's driver; it is never the weaker mode.
+- **In `Auto` Codex reviews its own commands** and seldom asks the person, exactly as with today's driver.
+- **Never pick an option by its place or by `allow_always`.** `accept_execpolicy_amendment` and `allow_always` write a rule for
+  every later conversation. "Always allow" on a command lifts the questions for that chat alone, as today.
+- **Cascade's own tools ask when Codex asks**, as today; they are not allowed ahead of time.
+- **A prompt whose first block starts with `/` runs a command of the adapter's** (`/logout`). An empty first block stops it.
+- A wrong model or effort is -32602; a conversation that is gone is -32002, on resume and on fork.
+- A read, list or search is told by its title alone, with no output.
+- **A cancel reaches only a prompt's turn.** One Codex began by itself (a command it left running ended) goes on through it, so Stop
+  ends the agent there, and the next message opens the conversation again.
+- **A subagent's Cascade or MCP tool asks without its name or arguments.** The adapter tells a subagent's calls only to its own editor. What
+  cannot be shown is not allowed, and the chat says so; with today's driver it is shown and can be. To settle before ACP is the default.
+
+Tests: `tests/acp_adapter.rs`, on a recorded session. `live_chat_through_both_drivers` there runs the real programs
+on a fake model. Still open from phase 1: a turn on a real account.
 
 ## How it fits the code
 
@@ -73,7 +108,7 @@ session owns its process, takes commands and emits `ProviderRuntimeEvent`s. Copy
 - **Cursor:** both drivers name the same stored conversation. Codex keeps `{threadId}`; Claude keeps
   `{resume, …}`. Write the same fields and add `driver: "acp"`. Claude's `resumeSessionAt` must be dropped
   after an ACP turn, or today's driver would resume before it.
-- **Setting:** `chat_acp` in the backend's settings, read when a session starts, with values off, `codex`, `all`.
+- **Setting:** `chat_acp_codex` in the backend's settings, read when a session starts. Claude gets one of its own in phase 3.
 
 | ACP v1 | Runtime event or command |
 | --- | --- |
@@ -99,12 +134,11 @@ Codex in `agent`, whatever the chat was set to.
 | `FullAccess` | `bypassPermissions` | `agent-full-access` |
 | Plan | `plan` | `collaboration_mode` option |
 
-`Auto` and `FullAccess` match today's Codex settings exactly. **Ask does not:** today it is `untrusted` in a
-read-only sandbox, and the adapter's `read-only` is `on-request`, so Codex may run a harmless command without
-asking. Phase 1 looks for a way to pass `untrusted` (`CODEX_CONFIG`); if there is none, it is a choice for the person.
+`Auto` and `FullAccess` match today's Codex settings exactly. **Ask does not**, and there is no way to pass today's
+`untrusted`, so a Codex chat that asks stays on today's driver.
 
 An approval must still show everything it allows, or offer only decline (`MAX_APPROVAL_CHARS`,
-`activity_projection.rs`). Cascade's own MCP tools are allowed without asking, as today.
+`activity_projection.rs`).
 
 **References.** Synara's ACP layer, MIT, is the model for the hard parts: `apps/server/src/provider/acp/`
 `AcpSessionRuntime.ts`, `AcpCoreRuntimeEvents.ts`, `AcpLoadReplayGate.ts`, `AcpElicitationSupport.ts`, and
@@ -115,13 +149,12 @@ details come from the adapters' own docs. Both adapters are Apache 2.0; ship the
 
 Each ends with its tests green, a review, and a local commit. Nothing is pushed without a yes.
 
-**1. A Codex chat, text only.** Connection, session task, messages, tool calls, approvals, Stop, resume, the
+**1. A Codex chat, text only. Built 2026-12-26; pictures, files, forks, tools and usage came with it.** Connection, session task, messages, tool calls, approvals, Stop, resume, the
 setting. Record a wire log as a fixture and play it through a scripted `Spawner`, as `tests/codex_adapter.rs` does.
 *Gate:* with the setting off nothing changes; with it on, a new and an old Codex chat both work, and an old
 chat still works after switching back.
 
-**2. The rest of Codex.** Questions, plan mode, images and files, model, effort and speed, MCP tools, usage,
-compaction, fork, "Include what the session's agent knows", subagents, `/review`, a crash mid-turn.
+**2. The rest of Codex.** Questions, plan mode, compaction, subagents, `/review`.
 *Gate:* the checklist below on the Mac and the iPhone.
 
 **3. Claude.** The same adapter with Claude's differences: `resumeSessionAt`, slash commands sent bare, the

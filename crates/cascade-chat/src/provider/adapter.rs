@@ -94,6 +94,16 @@ impl ProviderSessionHandle {
         !self.commands.is_closed()
     }
 
+    /// Hands on a command made for another handle; one the session is gone for goes unanswered, which
+    /// its asker hears as that.
+    pub(crate) fn pass(&self, command: SessionCommand) {
+        let _ = self.commands.send(command);
+    }
+
+    pub(crate) async fn ended(&self) {
+        self.commands.closed().await;
+    }
+
     async fn ask<T>(&self, command: impl FnOnce(Reply<T>) -> SessionCommand) -> Result<T> {
         let (reply, answer) = oneshot::channel();
         self.commands

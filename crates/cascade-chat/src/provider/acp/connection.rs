@@ -1,0 +1,180 @@
+//! One agent process and the ACP connection over its pipes. What the agent says comes out of one
+//! channel in the order it said it, its permission requests among its updates.
+//!
+//! Messages stay JSON here, as the other adapters read them: an update of a kind this version does
+//! not know is then one more to pass over, never a connection that fails.
+
+use std::{future::Future, io, pin::Pin, sync::Arc, time::Duration};
+
+use agent_client_protocol::{
+    v1::{ConnectionTo, Responder},
+    Agent, ByteStreams, Client, Error, UntypedMessage,
+};
+use serde_json::{json, Value};
+use tokio::{
+    io::AsyncReadExt,
+    sync::{mpsc, oneshot},
+    task::JoinHandle,
+    time::timeout,
+};
+use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
+
+use crate::provider::process::{SpawnSpec, Spawner};
+
+/// How long an answer to anything but a prompt may take.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long what a process wrote before it ended is still read, and how long one told to go may take.
+const DRAIN: Duration = Duration::from_millis(250);
+const EXIT: Duration = Duration::from_secs(4);
+/// How long an agent that closed its pipe may take to be gone.
+const LAST_WORDS: Duration = Duration::from_secs(2);
+const STDERR_KEPT: usize = 4_000;
+
+pub enum AcpIncoming {
+    /// `session/update`'s params.
+    Update(Value),
+    /// `session/request_permission`: the agent waits until `responder` is answered.
+    Permission { params: Value, responder: Responder<Value> },
+    /// The last there is: why the connection ended.
+    Closed(String),
+}
+
+pub type Answer = Pin<Box<dyn Future<Output = Result<Value, Error>> + Send>>;
+
+pub struct AcpConnection {
+    cx: ConnectionTo<Agent>,
+    pub incoming: mpsc::UnboundedReceiver<AcpIncoming>,
+    /// Until it is told to end.
+    close: Option<oneshot::Sender<()>>,
+    ended: JoinHandle<()>,
+}
+
+impl AcpConnection {
+    pub async fn open(spawner: Arc<dyn Spawner>, spec: &SpawnSpec) -> io::Result<Self> {
+        let mut child = spawner.spawn(spec)?;
+        let (tell, incoming) = mpsc::unbounded_channel();
+        let (updates, requests) = (tell.clone(), tell.clone());
+        let (ready, connected) = oneshot::channel();
+        let (close, closing) = oneshot::channel::<()>();
+        let pipes = ByteStreams::new(child.stdin.compat_write(), child.stdout.compat());
+        let connection = Client
+            .v1()
+            .on_receive_notification(
+                async move |message: UntypedMessage, _cx| {
+                    if message.method == "session/update" {
+                        let _ = updates.send(AcpIncoming::Update(message.params));
+                    }
+                    Ok(())
+                },
+                agent_client_protocol::on_receive_notification!(),
+            )
+            .on_receive_request(
+                async move |message: UntypedMessage, responder: Responder<Value>, _cx| {
+                    if message.method != "session/request_permission" {
+                        // Files, terminals and forms: capabilities this client does not declare.
+                        return responder.respond_with_error(Error::method_not_found());
+                    }
+                    let _ = requests.send(AcpIncoming::Permission { params: message.params, responder });
+                    Ok(())
+                },
+                agent_client_protocol::on_receive_request!(),
+            )
+            .connect_with(pipes, async move |cx: ConnectionTo<Agent>| {
+                let _ = ready.send(cx);
+                let _ = closing.await;
+                Ok(())
+            });
+        let errors = child.stderr.take().map(|mut stderr| {
+            tokio::spawn(async move {
+                let (mut kept, mut buffer) = (Vec::new(), [0; 4096]);
+                while let Ok(read @ 1..) = stderr.read(&mut buffer).await {
+                    kept.extend_from_slice(&buffer[..read]);
+                    let over = kept.len().saturating_sub(STDERR_KEPT);
+                    kept.drain(..over);
+                }
+                String::from_utf8_lossy(&kept).into_owned()
+            })
+        });
+        let ended = tokio::spawn(async move {
+            let mut connection = Box::pin(connection);
+            let mut exited = child.exited;
+            let gone = tokio::select! {
+                _ = &mut connection => false,
+                _ = &mut exited => {
+                    let _ = timeout(DRAIN, &mut connection).await;
+                    true
+                }
+            };
+            (child.terminate)();
+            if !gone && timeout(EXIT, exited).await.is_err() {
+                tracing::error!("an ACP agent did not exit after it was told to");
+            }
+            let said = match errors {
+                Some(errors) => timeout(DRAIN, errors).await.ok().and_then(Result::ok).unwrap_or_default(),
+                None => String::new(),
+            };
+            let last = said.lines().map(str::trim).rfind(|line| !line.is_empty()).unwrap_or("it ended without a word");
+            let _ = tell.send(AcpIncoming::Closed(last.to_owned()));
+        });
+        // Dropped unanswered when the connection ends first, which is then the next thing heard.
+        let cx = connected.await.map_err(|_| io::Error::other("the agent ended before it could be spoken to"))?;
+        Ok(Self { cx, incoming, close: Some(close), ended })
+    }
+
+    /// Sends a request now; the answer may be waited for beside everything else.
+    pub fn send(&self, method: &str, params: Value) -> Answer {
+        match UntypedMessage::new(method, params) {
+            Ok(message) => Box::pin(self.cx.send_request(message).block_task()),
+            Err(error) => Box::pin(async move { Err(error) }),
+        }
+    }
+
+    pub async fn request(&self, method: &str, params: Value) -> Result<Value, Error> {
+        let late = || Error::internal_error().data(json!({ "details": format!("{method} was not answered in time.") }));
+        timeout(REQUEST_TIMEOUT, self.send(method, params)).await.unwrap_or_else(|_| Err(late()))
+    }
+
+    pub fn notify(&self, method: &str, params: Value) -> Result<(), Error> {
+        self.cx.send_notification(UntypedMessage::new(method, params)?)
+    }
+
+    /// Why the agent is gone, once a request has failed because it is: that failure says only that
+    /// the pipe closed, and may be heard first.
+    pub async fn last_words(&mut self) -> String {
+        let closed = async {
+            loop {
+                match self.incoming.recv().await {
+                    Some(AcpIncoming::Closed(why)) => return why,
+                    Some(_) => {}
+                    None => return "the connection ended".into(),
+                }
+            }
+        };
+        timeout(LAST_WORDS, closed).await.unwrap_or_else(|_| "it closed the connection".into())
+    }
+
+    /// Ends the agent and everything it started, and returns once it is gone: its conversation may
+    /// be opened by another process then.
+    pub async fn stop(&mut self) {
+        if let Some(close) = self.close.take() {
+            let _ = close.send(());
+            let _ = (&mut self.ended).await;
+        }
+    }
+}
+
+/// Whether a request failed because the agent is gone, rather than by the agent's answer.
+pub fn is_gone(error: &Error) -> bool {
+    agent_client_protocol::is_incoming_transport_closed(error) || agent_client_protocol::is_connection_terminated(error)
+}
+
+/// An error as a person can read it: adapters put the cause in `data.details`.
+pub fn describe(error: &Error) -> String {
+    let data = error.data.as_ref();
+    ["details", "message"]
+        .iter()
+        .find_map(|key| data?.get(*key)?.as_str())
+        .or_else(|| data?.as_str())
+        .unwrap_or(&error.message)
+        .to_owned()
+}
