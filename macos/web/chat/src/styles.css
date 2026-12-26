@@ -92,6 +92,21 @@ body {
 [data-native-composer-blur] > i:nth-child(3) { --blur: 16px; --from: 15%; --to: 45%; }
 [data-native-composer-blur] > i:nth-child(4) { --blur: 20px; --from: 45%; --to: 80%; }
 
+/* The same faintness over the app's own drawing of the conversation, which a mask here does not reach (nativeTranscript.tsx). */
+[data-native-transcript-fade] {
+  position: absolute;
+  inset: auto 0 0;
+  height: var(--native-composer-room, 0px);
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom,
+    transparent,
+    color-mix(in srgb, var(--surface, Canvas) 65%, transparent) 28px,
+    color-mix(in srgb, var(--surface, Canvas) 70%, transparent) calc(100% - 52px),
+    var(--surface, Canvas) calc(100% - 4px)
+  );
+}
+
 /* The Pull Requests page stands at the app's own pages' margins (ProjectsHomeView: 28pt in, 12pt under
    the toolbar), as its filter bar does (shims/web/components/githubInbox). Synara's are its window's. */
 .cascade-pull-requests section > .\@container\/list {

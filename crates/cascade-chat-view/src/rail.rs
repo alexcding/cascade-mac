@@ -36,7 +36,6 @@ pub mod k {
     pub const TOUCH: f32 = 30.;
     /// A finger rests this long, moving no further than this, to take the rail.
     pub const HOLD: f64 = 0.22;
-    pub const SLOP: f64 = 14.;
     /// This far to the right, and twice as far as along it, is a swipe and not the rail's.
     pub const SIDEWAYS: f32 = 14.;
     // Ours.

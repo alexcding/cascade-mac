@@ -1,7 +1,7 @@
 //! The shared chat view (`chat-view`) for an iPhone app: what its Swift calls, over a C ABI. The app's
 //! scroll view has the fingers and runs the frames; this draws where it is told.
 extern crate gpui_kit as gpui;
-use cascade_chat_view::{Act, Acts, Assets, Chat, Item, Message, Metrics, Palette, Scroll, install, motion, rail::Touch};
+use cascade_chat_view::{Act, Acts, Assets, Chat, Item, Metrics, Palette, Scroll, install, motion, rail::Touch};
 use gpui_kit::component::Root;
 use gpui_kit::*;
 use std::{cell::{Cell, RefCell}, ffi::c_void};
@@ -15,7 +15,6 @@ thread_local! {
     static PAGE: Cell<Option<(u32, u32)>> = const { Cell::new(None) };
     /// Who starts the display link again when something of the view's own wants drawing.
     static WAKER: Cell<Option<extern "C" fn()>> = const { Cell::new(None) };
-    static SHOWN: Cell<u32> = const { Cell::new(0) };
     /// Beats left before the host's display link may rest.
     static AWAKE: Cell<u32> = const { Cell::new(0) };
 }
@@ -66,14 +65,6 @@ pub extern "C" fn gpui_chat_start(ready: extern "C" fn(*mut c_void)) {
     });
     HOST.set(Some(Host { app, view: None }));
 }
-/// `[[isUser, "text"], …]`; `fresh` opens it at its end, else what changed is swapped in.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gpui_chat_load(p: *const u8, n: usize, live: bool, fresh: bool) {
-    let msgs: Vec<(bool, String)> = serde_json::from_str(unsafe { text(p, n) }).unwrap_or_default();
-    wake();
-    let msgs = msgs.into_iter().map(|(user, text)| Message { user, text }).collect();
-    chat(|c, cx| c.load(msgs, live, fresh, cx))
-}
 /// Everything of a chat, as `macos/web/chat/src/transcriptRows.ts` writes it; `fresh` opens it at its end, else what changed is drawn again.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gpui_chat_items(p: *const u8, n: usize, fresh: bool) {
@@ -98,15 +89,6 @@ pub extern "C" fn gpui_chat_on_wake(told: extern "C" fn()) { WAKER.set(Some(told
 /// The text's size, 20 at first; everything else goes with it.
 #[unsafe(no_mangle)]
 pub extern "C" fn gpui_chat_size(body: f32) { wake(); chat(|c, cx| c.resize(M.at(body), cx)) }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gpui_chat_append(p: *const u8, n: usize) {
-    let t = unsafe { text(p, n) };
-    wake();
-    chat(|c, cx| c.append(t, cx))
-}
-/// The reply is all here.
-#[unsafe(no_mangle)]
-pub extern "C" fn gpui_chat_finish() { wake(); chat(|c, cx| c.finish(cx)) }
 /// Where the host's scroll view is: `y` into the content, `over` past an end of it.
 #[unsafe(no_mangle)]
 pub extern "C" fn gpui_chat_scroll(y: f32, over: f32) {
@@ -136,10 +118,6 @@ pub unsafe extern "C" fn gpui_chat_spring(y: f64, v: *mut f64, to: f64, release:
     unsafe { *v = now };
     y
 }
-#[unsafe(no_mangle)]
-pub extern "C" fn gpui_chat_top(ix: usize) -> f32 { chat(|c, _| c.top(ix)) }
-#[unsafe(no_mangle)]
-pub extern "C" fn gpui_chat_shown() -> u32 { SHOWN.get() }
 /// How tall the content is; 0 until it has been laid out.
 #[unsafe(no_mangle)]
 pub extern "C" fn gpui_chat_content() -> f32 { chat(|c, _| c.content()) }
@@ -151,7 +129,7 @@ pub extern "C" fn gpui_chat_offset() -> f32 { chat(|c, _| c.offset()) }
 pub extern "C" fn gpui_chat_frame(dt: f32) -> bool {
     if dt > 0. {
         AWAKE.set(AWAKE.get().saturating_sub(1));
-        chat(|c, cx| { c.slide(dt as f64, cx); c.flow(dt as f64, cx); if c.shown() > 0 { SHOWN.set(c.shown()) } });
+        chat(|c, cx| { c.slide(dt as f64, cx); c.flow(dt as f64, cx); });
     }
     gpui_platform_ios::ios::embed::frame();
     if chat(|c, cx| c.grew(cx)) { gpui_platform_ios::ios::embed::frame() }
@@ -178,5 +156,3 @@ pub unsafe extern "C" fn gpui_chat_rail_touch(phase: u8, x: f32, y: f32, pick: *
     unsafe { *pick = on.map_or(-1, |i| i as i32) };
     row.unwrap_or(-1.)
 }
-#[unsafe(no_mangle)]
-pub extern "C" fn gpui_chat_paints() -> u32 { chat(|c, _| c.paints()) }

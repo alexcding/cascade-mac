@@ -15,14 +15,15 @@ How it moves is Alma's.** This file says which part is from what, so either can 
 
 Synara's and Alma's licences are in `licenses/`, GPUI's and the Kit's beside their code in `vendor/`.
 
-The folders: `src/` is the view, `mac/` a window for it on a Mac (`chat-page`, `chat-bench`), `ios/` the library an
+The folders: `src/` is the view; `mac/` the library the Mac app loads (`lib.rs`; `macos/scripts/build-chat-view.sh` in the
+app's build) and a window for it by itself (`chat-page`, `chat-bench`); `ios/` the library an
 iPhone app loads (`ios/build.sh` by itself, `ios/scripts/build-chat-view.sh` in the app's build). **Cascade's iPhone app
-uses it; the Mac app does not yet.** It needs the Rust that `rust-toolchain.toml` names, newer than the rest of Cascade does;
+uses it; the Mac app does with Settings → General → New chat view on, which it is not at first.** It needs the Rust that `rust-toolchain.toml` names, newer than the rest of Cascade does;
 rustup installs that one beside the others and leaves the default as it is.
 
 What to draw is a list of items (`item.rs`): each a kind, its words and the room under it. For a chat of Cascade's it is
-made by Synara's own code, so what a chat shows and how its work folds is decided in one place: `macos/web/chat/src/transcriptRows.ts`,
-built beside the chat page as `TranscriptRows.js` and run by the app in JavaScriptCore.
+made by Synara's own code, so what a chat shows and how its work folds is decided in one place: `macos/web/chat/src/transcriptItems.ts`.
+On the Mac the chat page runs it; for the iPhone it is built beside that page as `TranscriptRows.js` (`transcriptRows.ts`) and run by the app in JavaScriptCore.
 
 ## File by file
 
@@ -37,7 +38,7 @@ Synara paths are under `apps/web/src`, vendored in this repository at `macos/web
 | `markdown.rs` `Marks`, `file_icon` | the icons of links and files, `lib/linkChips.ts` |
 | `diagram.rs` | `components/MermaidDiagram.tsx`, `MermaidDiagramViewer.tsx`; drawn by merman |
 | `icons.rs`, `icons/` | Synara's central icons (generated list) |
-| `icons/tool-*` | the icons of Synara's work rows, by the names `transcriptRows.ts` gives |
+| `icons/tool-*` | the icons of Synara's work rows, by the names `transcriptItems.ts` gives |
 | `item.rs`, the rows in `chat.rs` | `components/chat/MessagesTimeline.tsx`, `TimelineWorkEntryRow.tsx`: work rows, details, changed files, dividers |
 | `bar.rs` | macOS's own overlay scroll bar: 7 points, 11 with a track under the pointer, gone at rest; or always there where System Settings says so |
 | `math.rs` | `.katex` in `index.css`; laid out by RaTeX |
@@ -45,7 +46,7 @@ Synara paths are under `apps/web/src`, vendored in this repository at `macos/web
 | `chat.rs` `grew`, `keep_up`, `watch_wheel` | Alma `Chat/ChatCollectionView.swift` |
 | `motion.rs` | Alma; each constant names its file (`k`) |
 | `rail.rs` | `components/chat/MessageTrail.tsx`, `messageTrail.logic.ts`: bars, swell, 90 ms turns, card, where a click lands |
-| `rail.rs` `touch`, `HOLD`, `SLOP`, `SIDEWAYS`, `TOUCH` | Alma `Chat/TurnRail.swift`: a finger holds, slides and lets go |
+| `rail.rs` `touch`, `HOLD`, `SIDEWAYS`, `TOUCH` | Alma `Chat/TurnRail.swift`: a finger holds, slides and lets go |
 
 ### Motion (`motion.rs`)
 
@@ -54,7 +55,7 @@ Synara paths are under `apps/web/src`, vendored in this repository at `macos/web
 | `GAP` `GAP_SHARE` `DUE` `LEAST` `EASE` `CATCH_UP` | `ProsePace`, `Markdown/ProseFlow.swift` |
 | `IDLE` `REVEAL_HZ` | `ProseFlow`, same file |
 | `TAIL` `SETTLE` | `ProseInk`, `Markdown/ProseLayout.swift` |
-| `GLIDE` `GLIDE_SHARE` `GLIDE_STEP` `NEAR_END` `AT_END` `HELD_TOP` `HELD_FOOT` | `Chat/ChatCollectionView.swift` |
+| `GLIDE` `GLIDE_SHARE` `GLIDE_STEP` `NEAR_END` `AT_END` | `Chat/ChatCollectionView.swift` |
 | `RELEASE` | same file: UIKit's 0.28 s spring there, a rate measured from the screen here |
 
 Two of its tests hold it to curves logged from Alma's own list.
@@ -78,6 +79,9 @@ iPhone platform crates (0.3.0), is in `vendor/patches`; run `vendor/patches.sh` 
 - `gpui_platform_apple/text_system.rs`: letter spacing (a made-up font feature, `TRAK`), and the medium weight, which
   the font matcher missed.
 - `gpui_platform_ios`: `embed.rs`, a GPUI view inside another app's own view, drawn when that app says.
+- `gpui_platform_macos`: `embed.rs`, the same on a Mac, where it draws by itself: GPUI's window is made and never shown, its
+  view goes into the app's window, and what GPUI asks of its window (screen, scale, key, covered or not, where the pointer
+  is) it asks of the one its view is in. It takes over no run loop, menu, delegate or tabbing of the app's.
 
 ## What differs between the Mac and the iPhone
 
@@ -85,6 +89,18 @@ Only `Metrics` (sizes, and `touch`) and `Scroll`. On the Mac the view scrolls it
 view does, for a finger's fling and bounce, and tells the view where it stands; so its scroll bar is iOS's own, and the Mac's is
 `bar.rs`, which counts a row not laid out yet as an average one. Copying goes through GPUI's clipboard on
 both; text is selected with the pointer on the Mac only.
+
+## In the Mac app
+
+The chat's page stays and keeps all of a chat but the drawing of the conversation: under it, seen through the gap it leaves, is a
+view of this library's (`macos/Scenes/Chat/ChatTranscriptView.swift`, `ChatPageSurfaceHost`; the page's side is
+`nativeTranscript.tsx`). The page says what the conversation is, where, and what covers it; clicks there are this view's
+unless something of the page's stands under the pointer. A chat this view cannot draw whole is drawn by the page (`nativeCanDraw`): one with a
+picture, a visual or a subagent, a subagent's own thread, one forked from another, and one whose last turn failed, for the buttons that go on from there;
+so is one being searched with ⌘F, and every chat with the setting off. A turn's changed files open the page's changes. Not in it yet: editing, reverting and forking from a message,
+undoing a turn's files, a file card's own menu, the app's blur behind the message box (the conversation only goes faint there), Select All, and VoiceOver.
+Text is selected with the pointer and copied with Edit → Copy (`cascade_chat_copy`; the app writes the clipboard). GPUI runs inside the app here, so the
+vendored `gpui-platform-macos` (`embed.rs`) leaves what is the whole app's alone: its menus, delegate, appearance, notifications, activation and quitting.
 
 ## The rail
 
@@ -113,6 +129,11 @@ the bars moving with a microphone's level, and working it from the keyboard.
 `tools/match.sh tools/one.md` (add `phone` for the iPhone's sizes) draws a message in Synara's own page and in this view,
 light and dark, on the second display, and prints how far each line is apart; the pictures are left in `tools/out`.
 `STREAM=1` has `chat-page` write the message as an agent does. `chat-bench` measures streaming, scrolling, switching, memory and idling.
+
+Read its processor use beside a run of an older build made at the same time: on a busy Mac both come out at up to twice as much. The memory
+it prints holds about 225 MB of the graphics driver's own on an M4 Max: any program that draws with Metal has it while it draws, and it is
+given back some two seconds after the last frame. In the Mac app a chat costs its page as well (WebKit's page and graphics processes), so
+compare the three together.
 
 ## Size
 

@@ -35,8 +35,8 @@ pub enum Kind {
     Banner { title: String, text: String },
     /// What a tool call was given or gave back.
     Detail { title: Option<String>, text: String, note: Option<String>, #[serde(default)] failed: bool, #[serde(default)] inset: u8 },
-    /// The files a turn changed.
-    Files { title: String, #[serde(default)] added: u32, #[serde(default)] removed: u32, files: Vec<File>, more: Option<String>, toggle: Option<String> },
+    /// The files a turn changed. With `review`, the app shows the changes: `[what it says, the key told]`, and a file's is `key:path`.
+    Files { title: String, #[serde(default)] added: u32, #[serde(default)] removed: u32, files: Vec<File>, more: Option<String>, toggle: Option<String>, review: Option<[String; 2]> },
     Plan { text: String },
     Note { text: String },
     /// Under a finished reply.
@@ -185,15 +185,17 @@ impl Look<'_> {
                     .child(div().font_family(MONO).text_size(px(self.m.code - self.m.unit)).line_height(px(self.m.code * 1.5)).text_color(if *failed { p.destructive } else { p.muted }).child(text.clone()))
                     .children(note.clone().map(|t| div().pt(self.u(4.)).text_size(self.small()).text_color(self.dim()).child(t))),
             ).into_any_element(),
-            Kind::Files { title, added, removed, files, more, toggle } => {
+            Kind::Files { title, added, removed, files, more, toggle, review } => {
                 let row = |d: Div| d.flex().items_center().gap(self.u(8.)).px(self.u(10.)).py(self.u(6.)).line_height(self.tight());
                 div().w_full().overflow_hidden().rounded(self.u(12.)).border_1().border_color(p.border)
                     .child(div().flex().items_center().gap(self.u(10.)).px(self.u(10.)).py(self.u(8.)).border_b_1().border_color(p.border).line_height(self.tight())
                         .child(div().size(self.u(32.)).flex().flex_shrink_0().items_center().justify_center().rounded(self.u(6.)).bg(p.fg.opacity(0.04)).child(self.icon("tool-changes", 16., p.muted)))
-                        .child(div().min_w_0().child(div().truncate().font_weight(FontWeight::MEDIUM).child(title.clone())).children(self.counts(*added, *removed))))
+                        .child(div().flex_1().min_w_0().child(div().truncate().font_weight(FontWeight::MEDIUM).child(title.clone())).children(self.counts(*added, *removed)))
+                        .children(review.as_ref().map(|[says, key]| self.press(&format!("{id}:review"), &Some(key.clone()), div().flex_shrink_0().text_color(p.muted).child(says.clone())))))
                     .children(files.iter().map(|f| {
                         let name = f.path.rsplit('/').next().unwrap_or(&f.path).to_string();
-                        row(div()).child(self.icon(crate::file_icon(&f.path), 14., p.muted)).child(div().flex_1().min_w_0().truncate().child(name)).children(self.counts(f.added, f.removed))
+                        let key = review.as_ref().map(|[_, key]| format!("{key}:{}", f.path));
+                        self.press(&format!("{id}:{}", f.path), &key, row(div())).child(self.icon(crate::file_icon(&f.path), 14., p.muted)).child(div().flex_1().min_w_0().truncate().child(name)).children(self.counts(f.added, f.removed))
                     }))
                     .children(more.clone().map(|text| self.press(id, toggle, row(div()).child(text))))
                     .into_any_element()

@@ -17,21 +17,21 @@ mod k {
 
 /// The list, telling when the bar moved it: that is the person's doing, as the wheel is.
 #[derive(Clone)]
-struct Grip { list: ListState, moved: Rc<Cell<bool>> }
+struct Grip { list: ListState, end: f32, moved: Rc<Cell<bool>> }
 impl ScrollbarHandle for Grip {
     fn viewport_bounds(&self) -> Bounds<Pixels> { self.list.viewport_bounds() }
     fn offset(&self) -> Point<Pixels> { self.list.scroll_px_offset_for_scrollbar() }
     fn set_offset(&self, to: Point<Pixels>) { self.list.set_offset_from_scrollbar(to); self.moved.set(true) }
-    fn content_size(&self) -> Size<Pixels> { self.viewport_bounds().size + self.list.max_offset_for_scrollbar().into() }
+    fn content_size(&self) -> Size<Pixels> { self.viewport_bounds().size + size(px(0.), px(self.end)) }
     fn start_drag(&self) { self.list.scrollbar_drag_started() }
     fn end_drag(&self) { self.list.scrollbar_drag_ended() }
 }
 
-pub(crate) fn bar(list: &ListState, moved: &Rc<Cell<bool>>, p: &Palette, cx: &App) -> Scrollbar {
+pub(crate) fn bar(list: &ListState, end: f32, moved: &Rc<Cell<bool>>, p: &Palette, cx: &App) -> Scrollbar {
     let ink = |a: f32| if p.dark { white().opacity(a) } else { black().opacity(a) };
     let (track, edge) = if p.dark { (rgba(0x2b2b2bcc), white().opacity(0.12)) } else { (rgba(0xfafafacc), black().opacity(0.08)) };
     let track: Hsla = track.into();
-    Scrollbar::vertical(&Grip { list: list.clone(), moved: moved.clone() }).id("page-scroll-bar")
+    Scrollbar::vertical(&Grip { list: list.clone(), end, moved: moved.clone() }).id("page-scroll-bar")
         .mode(if cx.should_auto_hide_scrollbars() { ScrollbarMode::Scrolling } else { ScrollbarMode::Always })
         .styles(|s| s
             .track(|t| t.width(px(k::TRACK)).bg(transparent_black()).border_color(transparent_black()))

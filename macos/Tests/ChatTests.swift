@@ -952,3 +952,26 @@ extension ChatPageAssets {
     // A subtitle shorter than the minimum shows whole when it fits.
     #expect(layout(110, 80, 20) == (80, 20))
 }
+
+// MARK: - The conversation drawn by the app
+
+@MainActor @Test func aPlaceTheAppDrawsInIsReadFromThePage() throws {
+    let place = try #require(ChatTranscript.Place(["threadId": "t", "x": 0, "y": 12, "width": 600, "height": 400, "foot": 120,
+                                                   "over": [[0, 300, 600, 112], [1, 2]], "covered": true]))
+    #expect(place.frame == CGRect(x: 0, y: 12, width: 600, height: 400))
+    #expect(place.foot == 120 && place.covered)
+    #expect(place.over == [CGRect(x: 0, y: 300, width: 600, height: 112)])
+    // The page draws the conversation itself, or has no room for it yet.
+    #expect(ChatTranscript.Place([:]) == nil)
+    #expect(ChatTranscript.Place(["x": 0, "y": 0, "width": 0, "height": 400]) == nil)
+}
+
+@MainActor @Test func aChatIsItsPagesToDrawUntilTheSettingIsOn() throws {
+    UserDefaults.standard.removeObject(forKey: ChatTranscript.settingKey)
+    #expect(ChatTranscript.make() == nil)
+    let host = ChatPageHost()
+    defer { host.close() }
+    #expect(host.transcript == nil)
+    let context = ChatPageContext(threadId: "t", projectId: "p", cwd: "/", projectName: "P")
+    #expect(try JSONValue.from(context)["nativeTranscript"] == nil)
+}

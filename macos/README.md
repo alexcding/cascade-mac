@@ -167,6 +167,12 @@ session. The session keeps its worktree, and the backend prepares a recap from
 the agents’ transcripts (`handoff.rs`). A returning agent resumes its own
 conversation with the turns it missed.
 
+A chat is drawn by its bundled page (`web/chat`). **Settings → General → New chat view**, off by default, has the
+conversation drawn by the view shared with the iPhone app instead, under the same page, which keeps the message box and
+the rest (`crates/cascade-chat-view`; its `SOURCES.md` lists what it does not do yet). It is a library of its own in
+`Contents/Frameworks`, built by `scripts/build-chat-view.sh` with a newer Rust that rustup installs beside yours, and
+loaded only with the setting on. A build without it is whole; the setting is then not offered.
+
 Each workspace retains its terminal and context panes as you switch tasks. Browser
 pages use WebKit with shared website storage, tabs, bookmarks, history, find, and
 navigation controls. Files open in native editor tabs. The session toolbar can

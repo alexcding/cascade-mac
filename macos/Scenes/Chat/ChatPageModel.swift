@@ -29,6 +29,8 @@ struct ChatPageContext: Encodable, Equatable, Sendable {
     /// it as its theme's surface and draws no ground of its own, so it reads as the native surface it
     /// stands on, the pane's, rather than Synara's darker one.
     var surface: String? = nil
+    /// The app draws the conversation, under the page (`ChatTranscript`).
+    var nativeTranscript: Bool? = nil
 
     /// What a terminal session's message box offers, which does not change while it is up; what does is
     /// `TerminalComposerState`.
@@ -132,6 +134,8 @@ enum ChatPageOutput: Equatable {
     @ObservationIgnored var onEvent: (ChatPageEvent) -> Void = { _ in }
     /// The page's web view; nil when a test takes the output instead.
     @ObservationIgnored private(set) var webView: WKWebView?
+    /// The conversation, where the app draws it under the page.
+    @ObservationIgnored private(set) var transcript: ChatTranscript?
     @ObservationIgnored private let backend: any ChatPageBackend
     @ObservationIgnored private let copy: (String) -> Void
     @ObservationIgnored private var output: (ChatPageOutput) -> Void = { _ in }
@@ -185,6 +189,12 @@ enum ChatPageOutput: Equatable {
             ownsPage = page == nil
             self.host = host
             webView = host.webView
+            host.followSetting()
+            transcript = host.transcript
+            if let transcript {
+                self.context.nativeTranscript = true
+                transcript.tell = { [weak self] note in self?.tellTranscript(note) }
+            }
             ChatPageZoom.attach(host.webView)
             // The page's attachment images are read through the same backend as its requests.
             host.attach(self, readingAttachments: { id in
@@ -297,6 +307,13 @@ enum ChatPageOutput: Equatable {
         case "composer":
             guard payload["threadId"]?.string == context.threadId else { return }
             composer.receive(payload["state"] ?? .null)
+        case "transcript":
+            guard payload["threadId"]?.string == context.threadId, let items = payload["items"]?.string else { return }
+            transcript?.show(items, keep: Int(payload["keep"]?.number ?? 0), thread: context.threadId, folder: context.cwd)
+        case "transcriptPlace":
+            transcript?.setPlace(ChatTranscript.Place(payload))
+        case "transcriptEnd":
+            transcript?.toEnd()
         case "composerThumbnail":
             guard let id = payload["id"]?.string, let image = payload["dataUrl"]?.string, image.utf8.count <= 4 << 20 else { return }
             composer.receiveThumbnail(id: id, dataURL: image)
@@ -449,7 +466,9 @@ enum ChatPageOutput: Equatable {
     /// Without a surface, the pane's colour in the plain light or dark appearance.
     func setAppearance(_ appearance: ChatPageContext.Appearance, surface: String? = nil) {
         let surface = surface ?? NSAppearance(named: appearance == .dark ? .darkAqua : .aqua).map(ChatPageContext.surface(in:))
-        guard !retired, context.appearance != appearance || context.surface != surface else { return }
+        guard !retired else { return }
+        transcript?.setLook(dark: appearance == .dark, surface: surface)
+        guard context.appearance != appearance || context.surface != surface else { return }
         context.appearance = appearance; context.surface = surface
         if stream != .down { send(.push(channel: "context", try! JSONValue.from(context))) }
     }
@@ -484,6 +503,12 @@ enum ChatPageOutput: Equatable {
     private func tellComposer(_ note: [String: JSONValue]) {
         guard !retired, stream != .down else { return }
         send(.push(channel: "composer", .object(note.merging(["threadId": .string(context.threadId)]) { $1 })))
+    }
+
+    /// What the reader did in the app's drawing of the conversation.
+    private func tellTranscript(_ note: JSONValue) {
+        guard !retired, stream != .down else { return }
+        send(.push(channel: "transcript", note))
     }
 
     /// The page's find bar, with the keyboard in it.
@@ -526,7 +551,7 @@ enum ChatPageOutput: Equatable {
     /// The page took a push: a failure shown before is over. Not for `files`, `composer` and
     /// `composerHeight`, which the person's own doing sends, and say nothing of whether the page recovered.
     fileprivate func delivered(_ value: ChatPageOutput) {
-        guard !retired, case .push(let channel, _) = value, channel != "files", channel != "composer", channel != "composerHeight", failure != nil else { return }
+        guard !retired, case .push(let channel, _) = value, channel != "files", channel != "composer", channel != "composerHeight", channel != "transcript", failure != nil else { return }
         failure = nil
     }
 
@@ -557,6 +582,7 @@ enum ChatPageOutput: Equatable {
         if ownsPage { host?.close() } else { host?.detach(self) }
         host = nil
         webView = nil
+        transcript = nil
     }
 }
 
@@ -582,7 +608,10 @@ enum ChatPageOutput: Equatable {
         let zoom = delta.map { min(3, max(0.5, webView.pageZoom + $0)) } ?? 1
         UserDefaults.standard.set(Double(zoom), forKey: key)
         size.value = zoom
-        for view in open.allObjects { view.pageZoom = zoom }
+        for view in open.allObjects {
+            view.pageZoom = zoom
+            (view.superview as? ChatPageSurfaceHost)?.transcript?.setZoom(zoom)
+        }
     }
 
     /// The open chat page that has the key window's keyboard, in it or in its message box.
@@ -598,7 +627,9 @@ enum ChatPageOutput: Equatable {
             }
             return nil
         }
-        return open.allObjects.first { responder.isDescendant(of: $0) }
+        return open.allObjects.first { page in
+            responder.isDescendant(of: page) || (page.superview as? ChatPageSurfaceHost)?.transcript?.view.map(responder.isDescendant(of:)) == true
+        }
     }
 }
 
@@ -760,6 +791,8 @@ private final class ChatPageWebView: WKWebView {
 @MainActor final class ChatPageHost: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     let webView: WKWebView
     fileprivate let assets: ChatPageAssets
+    /// The conversation under the page, with the setting on.
+    private(set) var transcript = ChatTranscript.make()
     /// The model whose chat is in the page, if one is.
     private(set) weak var owner: ChatPageModel?
     /// Where the page's load stands: not loaded (or failed), loading, loaded and booting Synara's
@@ -812,6 +845,13 @@ private final class ChatPageWebView: WKWebView {
         webView.setAccessibilityIdentifier("chat-page")
     }
 
+    /// A page kept across chats goes by the setting as it is when each opens.
+    fileprivate func followSetting() {
+        guard !closed, (transcript != nil) != ChatTranscript.enabled else { return }
+        transcript?.close()
+        transcript = ChatTranscript.make()
+    }
+
     /// Loads the page, unless it is loaded or on its way.
     func load() {
         guard state == .none, !closed else { return }
@@ -855,6 +895,7 @@ private final class ChatPageWebView: WKWebView {
         guard pageReady else { return }
         webView.evaluateJavaScript("window.nativeChat?.flush?.()")
         send(.push(channel: "context", .null))
+        transcript?.setPlace(nil)
     }
 
     /// Answered to the model that sent it: by the time the page has run it, the page may be
@@ -880,6 +921,7 @@ private final class ChatPageWebView: WKWebView {
         (webView as? ChatPageWebView)?.onFiles = { _ in }
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "chat")
         webView.removeFromSuperview()
+        transcript?.close()
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
@@ -898,6 +940,7 @@ private final class ChatPageWebView: WKWebView {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        transcript?.setPlace(nil)
         state = .none
         navigation = nil
         owner?.pageWentAway()

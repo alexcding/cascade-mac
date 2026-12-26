@@ -1,0 +1,773 @@
+--- gpui_platform_macos/src.orig/embed.rs	1969-12-31 19:00:00
++++ gpui_platform_macos/src/embed.rs	2026-12-26 00:23:08
+@@ -0,0 +1,27 @@
++//! GPUI inside another Mac app: its windows are never shown. The app takes a window's view (its raw window handle's
++//! `ns_view`), puts it among its own, and tells it when the window it is in changes.
++
++use objc2::runtime::AnyObject;
++use std::sync::atomic::{AtomicBool, Ordering};
++
++static EMBEDDED: AtomicBool = AtomicBool::new(false);
++
++/// Before the application is made.
++pub fn embed() {
++    EMBEDDED.store(true, Ordering::Relaxed);
++}
++
++pub(crate) fn embedded() -> bool {
++    EMBEDDED.load(Ordering::Relaxed)
++}
++
++/// The view was put in a window or taken out of one, or that window was covered, shown, made key or moved to another
++/// screen.
++///
++/// # Safety
++/// `view` is a live view of a window of GPUI's, on the main thread.
++pub unsafe fn host_changed(view: *mut AnyObject) {
++    if let Some(view) = unsafe { view.as_ref() } {
++        crate::window::host_changed(view);
++    }
++}
+--- gpui_platform_macos/src.orig/events.rs	2006-07-23 21:21:28
++++ gpui_platform_macos/src/events.rs	2026-12-26 00:22:50
+@@ -117,7 +117,7 @@
+ 
+ pub(crate) unsafe fn platform_input_from_native(
+     native_event: *mut AnyObject,
+-    window_height: Option<Pixels>,
++    corner: Option<gpui::Point<Pixels>>,
+ ) -> Option<PlatformInput> {
+     unsafe {
+         let native_event = native_event.cast::<NSEvent>().as_ref()?;
+@@ -163,13 +163,13 @@
+                     // Other mouse buttons aren't tracked currently
+                     _ => return None,
+                 };
+-                window_height.map(|window_height| {
++                corner.map(|corner| {
+                     PlatformInput::MouseDown(MouseDownEvent {
+                         button,
+                         position: point(
+-                            px(native_event.locationInWindow().x as f32),
++                            px(native_event.locationInWindow().x as f32) - corner.x,
+                             // MacOS screen coordinates are relative to bottom left
+-                            window_height - px(native_event.locationInWindow().y as f32),
++                            corner.y - px(native_event.locationInWindow().y as f32),
+                         ),
+                         modifiers: read_modifiers(native_event),
+                         click_count: native_event.clickCount() as usize,
+@@ -188,12 +188,12 @@
+                     _ => return None,
+                 };
+ 
+-                window_height.map(|window_height| {
++                corner.map(|corner| {
+                     PlatformInput::MouseUp(MouseUpEvent {
+                         button,
+                         position: point(
+-                            px(native_event.locationInWindow().x as f32),
+-                            window_height - px(native_event.locationInWindow().y as f32),
++                            px(native_event.locationInWindow().x as f32) - corner.x,
++                            corner.y - px(native_event.locationInWindow().y as f32),
+                         ),
+                         modifiers: read_modifiers(native_event),
+                         click_count: native_event.clickCount() as usize,
+@@ -204,7 +204,7 @@
+                 let stage = native_event.stage();
+                 let pressure = native_event.pressure();
+ 
+-                window_height.map(|window_height| {
++                corner.map(|corner| {
+                     PlatformInput::MousePressure(MousePressureEvent {
+                         stage: match stage {
+                             1 => PressureStage::Normal,
+@@ -214,8 +214,8 @@
+                         pressure,
+                         modifiers: read_modifiers(native_event),
+                         position: point(
+-                            px(native_event.locationInWindow().x as f32),
+-                            window_height - px(native_event.locationInWindow().y as f32),
++                            px(native_event.locationInWindow().x as f32) - corner.x,
++                            corner.y - px(native_event.locationInWindow().y as f32),
+                         ),
+                     })
+                 })
+@@ -232,12 +232,12 @@
+                 };
+ 
+                 match navigation_direction {
+-                    Some(direction) => window_height.map(|window_height| {
++                    Some(direction) => corner.map(|corner| {
+                         PlatformInput::MouseDown(MouseDownEvent {
+                             button: MouseButton::Navigate(direction),
+                             position: point(
+-                                px(native_event.locationInWindow().x as f32),
+-                                window_height - px(native_event.locationInWindow().y as f32),
++                                px(native_event.locationInWindow().x as f32) - corner.x,
++                                corner.y - px(native_event.locationInWindow().y as f32),
+                             ),
+                             modifiers: read_modifiers(native_event),
+                             click_count: 1,
+@@ -247,7 +247,7 @@
+                     _ => None,
+                 }
+             }
+-            NSEventType::Magnify => window_height.map(|window_height| {
++            NSEventType::Magnify => corner.map(|corner| {
+                 let phase = match native_event.phase() {
+                     NSEventPhase::MayBegin | NSEventPhase::Began => TouchPhase::Started,
+                     NSEventPhase::Ended => TouchPhase::Ended,
+@@ -258,15 +258,15 @@
+ 
+                 PlatformInput::Pinch(PinchEvent {
+                     position: point(
+-                        px(native_event.locationInWindow().x as f32),
+-                        window_height - px(native_event.locationInWindow().y as f32),
++                        px(native_event.locationInWindow().x as f32) - corner.x,
++                        corner.y - px(native_event.locationInWindow().y as f32),
+                     ),
+                     delta: magnification,
+                     modifiers: read_modifiers(native_event),
+                     phase,
+                 })
+             }),
+-            NSEventType::ScrollWheel => window_height.map(|window_height| {
++            NSEventType::ScrollWheel => corner.map(|corner| {
+                 let phase = match native_event.phase() {
+                     NSEventPhase::MayBegin | NSEventPhase::Began => TouchPhase::Started,
+                     NSEventPhase::Ended => TouchPhase::Ended,
+@@ -286,8 +286,8 @@
+ 
+                 PlatformInput::Scroll(ScrollEvent {
+                     position: point(
+-                        px(native_event.locationInWindow().x as f32),
+-                        window_height - px(native_event.locationInWindow().y as f32),
++                        px(native_event.locationInWindow().x as f32) - corner.x,
++                        corner.y - px(native_event.locationInWindow().y as f32),
+                     ),
+                     delta,
+                     touch_phase: phase,
+@@ -308,32 +308,32 @@
+                     _ => return None,
+                 };
+ 
+-                window_height.map(|window_height| {
++                corner.map(|corner| {
+                     PlatformInput::MouseMove(MouseMoveEvent {
+                         pressed_button: Some(pressed_button),
+                         position: point(
+-                            px(native_event.locationInWindow().x as f32),
+-                            window_height - px(native_event.locationInWindow().y as f32),
++                            px(native_event.locationInWindow().x as f32) - corner.x,
++                            corner.y - px(native_event.locationInWindow().y as f32),
+                         ),
+                         modifiers: read_modifiers(native_event),
+                     })
+                 })
+             }
+-            NSEventType::MouseMoved => window_height.map(|window_height| {
++            NSEventType::MouseMoved => corner.map(|corner| {
+                 PlatformInput::MouseMove(MouseMoveEvent {
+                     position: point(
+-                        px(native_event.locationInWindow().x as f32),
+-                        window_height - px(native_event.locationInWindow().y as f32),
++                        px(native_event.locationInWindow().x as f32) - corner.x,
++                        corner.y - px(native_event.locationInWindow().y as f32),
+                     ),
+                     pressed_button: None,
+                     modifiers: read_modifiers(native_event),
+                 })
+             }),
+-            NSEventType::MouseExited => window_height.map(|window_height| {
++            NSEventType::MouseExited => corner.map(|corner| {
+                 PlatformInput::MouseExited(MouseExitEvent {
+                     position: point(
+-                        px(native_event.locationInWindow().x as f32),
+-                        window_height - px(native_event.locationInWindow().y as f32),
++                        px(native_event.locationInWindow().x as f32) - corner.x,
++                        corner.y - px(native_event.locationInWindow().y as f32),
+                     ),
+ 
+                     pressed_button: None,
+--- gpui_platform_macos/src.orig/gpui_platform_macos.rs	2006-07-23 21:21:28
++++ gpui_platform_macos/src/gpui_platform_macos.rs	2026-12-26 00:22:50
+@@ -6,6 +6,7 @@
+ 
+ mod display;
+ mod display_link;
++pub mod embed;
+ mod events;
+ mod keyboard;
+ mod pasteboard;
+--- gpui_platform_macos/src.orig/platform.rs	2006-07-23 21:21:28
++++ gpui_platform_macos/src/platform.rs	2026-12-26 00:34:16
+@@ -487,7 +487,7 @@
+     // Before the app finishes launching there is no delegate yet;
+     // `did_finish_launching` registers the observers then.
+     fn ensure_system_power_observers(&self) {
+-        if self.0.lock().system_power_observers_registered {
++        if crate::embed::embedded() || self.0.lock().system_power_observers_registered {
+             return;
+         }
+ 
+@@ -528,6 +528,11 @@
+     }
+ 
+     fn run(&self, on_finish_launching: Box<dyn FnOnce()>) {
++        // Inside another app, which has its own run loop and delegate.
++        if crate::embed::embedded() {
++            on_finish_launching();
++            return;
++        }
+         let mut state = self.0.lock();
+         if state.headless {
+             drop(state);
+@@ -579,6 +584,10 @@
+     }
+ 
+     fn quit(&self) {
++        // The app's own.
++        if crate::embed::embedded() {
++            return;
++        }
+         // Quitting the app causes us to close windows, which invokes `Window::on_close` callbacks
+         // synchronously before this method terminates. If we call `Platform::quit` while holding a
+         // borrow of the app state (which most of the time we will do), we will end up
+@@ -648,6 +657,10 @@
+ 
+     #[allow(deprecated)]
+     fn activate(&self, ignoring_other_apps: bool) {
++        // The app's own.
++        if crate::embed::embedded() {
++            return;
++        }
+         let app = NSApplication::sharedApplication(self.1);
+         app.activateIgnoringOtherApps(ignoring_other_apps);
+     }
+@@ -695,14 +708,26 @@
+     }
+ 
+     fn hide(&self) {
++        // The app's own.
++        if crate::embed::embedded() {
++            return;
++        }
+         NSApplication::sharedApplication(self.1).hide(None);
+     }
+ 
+     fn hide_other_apps(&self) {
++        // The app's own.
++        if crate::embed::embedded() {
++            return;
++        }
+         NSApplication::sharedApplication(self.1).hideOtherApplications(None);
+     }
+ 
+     fn unhide_other_apps(&self) {
++        // The app's own.
++        if crate::embed::embedded() {
++            return;
++        }
+         NSApplication::sharedApplication(self.1).unhideAllApplications(None);
+     }
+ 
+@@ -788,6 +813,10 @@
+     }
+ 
+     fn set_window_appearance(&self, appearance: Option<WindowAppearance>) {
++        // The app's own.
++        if crate::embed::embedded() {
++            return;
++        }
+         unsafe {
+             let app: *mut AnyObject = msg_send![APP_CLASS, sharedApplication];
+             // `None` clears the override by setting a nil appearance, so the app
+@@ -1178,6 +1207,10 @@
+     }
+ 
+     fn set_menus(&self, menus: Vec<Menu>, keymap: &Keymap) {
++        // The app's own.
++        if crate::embed::embedded() {
++            return;
++        }
+         unsafe {
+             let app: *mut AnyObject = msg_send![APP_CLASS, sharedApplication];
+             let mut state = self.0.lock();
+@@ -1195,6 +1228,10 @@
+     }
+ 
+     fn set_dock_menu(&self, menu: Vec<MenuItem>, keymap: &Keymap) {
++        // The app's own.
++        if crate::embed::embedded() {
++            return;
++        }
+         unsafe {
+             let app: *mut AnyObject = msg_send![APP_CLASS, sharedApplication];
+             let mut state = self.0.lock();
+--- gpui_platform_macos/src.orig/system_notifications.rs	2006-07-23 21:21:28
++++ gpui_platform_macos/src/system_notifications.rs	2026-12-26 00:34:16
+@@ -101,6 +101,11 @@
+         }
+         self.initialized = true;
+ 
++        // The notifications are the app's, and so is their delegate.
++        if crate::embed::embedded() {
++            return;
++        }
++
+         // UserNotifications aborts outside an app bundle. Checking the bundle
+         // does not contact the notification service.
+         if NSBundle::mainBundle().bundleIdentifier().is_none() {
+--- gpui_platform_macos/src.orig/window/native_views.rs	2006-07-23 21:21:28
++++ gpui_platform_macos/src/window/native_views.rs	2026-12-26 00:23:08
+@@ -806,7 +806,7 @@
+     if !lock.native_views.is_showing_any() || lock.native_views.delivering_press_kept_by_gpui {
+         return None;
+     }
+-    let position = convert_mouse_position(position_in_window, lock.content_size().height);
++    let position = convert_mouse_position(position_in_window, lock.corner());
+     let mut callback = lock.native_views.hit_test_callback.take()?;
+     drop(lock);
+     let id = callback(position);
+@@ -919,10 +919,10 @@
+                     let mut lock = window_state.try_lock()?;
+                     lock.native_views
+                         .take_button_pressed_in_view(button)
+-                        .then(|| lock.content_size().height)
++                        .then(|| lock.corner())
+                 })
+                 .flatten()
+-                .and_then(|window_height| platform_input_from_native(event, Some(window_height)));
++                .and_then(|corner| platform_input_from_native(event, Some(corner)));
+             let _: () = msg_send![super(this, superclass), sendEvent: event];
+             if let Some(release) = release {
+                 pass_input_to_gpui(&window_state, release);
+@@ -930,14 +930,14 @@
+             return;
+         }
+         let button: isize = msg_send![event, buttonNumber];
+-        let window_height = {
++        let corner = {
+             let mut lock = window_state.lock();
+             lock.native_views.clicked = clicked;
+-            lock.content_size().height
++            lock.corner()
+         };
+         // GPUI goes first, so that focus it moves in response, such as a dismissed
+         // popover restoring focus, doesn't take keyboard input back from the view.
+-        let kept_by_gpui = platform_input_from_native(event, Some(window_height))
++        let kept_by_gpui = platform_input_from_native(event, Some(corner))
+             .is_some_and(|mouse_down| gpui_keeps_press(&window_state, mouse_down));
+         {
+             let mut lock = window_state.lock();
+@@ -1157,9 +1157,9 @@
+         }
+         let first_responder: *mut AnyObject = msg_send![window, firstResponder];
+         lock.native_views.containing(first_responder)?;
+-        let window_height = lock.content_size().height;
++        let corner = lock.corner();
+         drop(lock);
+-        match platform_input_from_native(event, Some(window_height))? {
++        match platform_input_from_native(event, Some(corner))? {
+             PlatformInput::KeyDown(key_down) => Some(key_down),
+             _ => None,
+         }
+--- gpui_platform_macos/src.orig/window.rs	2006-07-23 21:21:28
++++ gpui_platform_macos/src/window.rs	2026-12-26 00:54:25
+@@ -259,6 +259,10 @@
+             );
+ 
+             decl.add_method(
++                sel!(acceptsFirstResponder),
++                accepts_first_responder as extern "C" fn(_, Sel) -> Bool,
++            );
++            decl.add_method(
+                 sel!(acceptsFirstMouse:),
+                 accepts_first_mouse as extern "C" fn(_, Sel, *mut AnyObject) -> Bool,
+             );
+@@ -367,11 +371,11 @@
+     }
+ }
+ 
+-pub(crate) fn convert_mouse_position(position: NSPoint, window_height: Pixels) -> Point<Pixels> {
++pub(crate) fn convert_mouse_position(position: NSPoint, corner: Point<Pixels>) -> Point<Pixels> {
+     point(
+-        px(position.x as f32),
++        px(position.x as f32) - corner.x,
+         // macOS screen coordinates are relative to bottom left
+-        window_height - px(position.y as f32),
++        corner.y - px(position.y as f32),
+     )
+ }
+ 
+@@ -388,6 +392,24 @@
+     unsafe {
+         let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+         let key_window: *mut AnyObject = msg_send![app, keyWindow];
++        if crate::embed::embedded() {
++            // The view of ours under the pointer, in whichever of the app's windows is key.
++            let view = under_pointer(key_window);
++            let Some(state) = view.as_ref().filter(|view| view.class() == &*VIEW_CLASS) else {
++                return;
++            };
++            let Some(state) = window_state_if_set(state) else {
++                return;
++            };
++            let Some(mut state) = state.try_lock() else {
++                return;
++            };
++            if state.cursor_style != style {
++                state.cursor_style = style;
++                let _: () = msg_send![key_window, invalidateCursorRectsForView: view];
++            }
++            return;
++        }
+         let main_window: *mut AnyObject = msg_send![app, mainWindow];
+         let active_window = if !key_window.is_null() && is_gpui_window(key_window) {
+             Some(key_window)
+@@ -413,6 +435,20 @@
+     }
+ }
+ 
++/// The view a click where the pointer is would go to.
++unsafe fn under_pointer(window: *mut AnyObject) -> *mut AnyObject {
++    if window.is_null() {
++        return ptr::null_mut();
++    }
++    unsafe {
++        let content: *mut AnyObject = msg_send![window, contentView];
++        let around: *mut AnyObject = msg_send![content, superview];
++        let at: NSPoint = msg_send![window, mouseLocationOutsideOfEventStream];
++        let at: NSPoint = msg_send![around, convertPoint: at, fromView: ptr::null_mut::<AnyObject>()];
++        msg_send![content, hitTest: at]
++    }
++}
++
+ unsafe fn build_window_class(name: &CStr, superclass: &AnyClass) -> *const AnyClass {
+     unsafe {
+         let mut decl = ClassBuilder::new(name, superclass).unwrap();
+@@ -835,13 +871,43 @@
+         })
+     }
+ 
++    /// The window the view is in: the app's own, once it has put the view there (`embed`).
++    fn host(&self) -> *mut AnyObject {
++        if crate::embed::embedded() {
++            let window: *mut AnyObject = unsafe { msg_send![self.native_view.as_ptr(), window] };
++            if !window.is_null() {
++                return window;
++            }
++        }
++        self.native_window
++    }
++
++    /// The view's top left corner in its window, as `events` measures from it.
++    fn corner(&self) -> Point<Pixels> {
++        if !crate::embed::embedded() {
++            return point(px(0.), self.content_size().height);
++        }
++        let rect: NSRect = unsafe {
++            let view = self.native_view.as_ptr();
++            let bounds: NSRect = msg_send![view, bounds];
++            msg_send![view, convertRect: bounds, toView: ptr::null_mut::<AnyObject>()]
++        };
++        point(
++            px(rect.origin.x as f32),
++            px((rect.origin.y + rect.size.height) as f32),
++        )
++    }
++
+     fn native_window(&self) -> &NSWindow {
+         // SAFETY: `MacWindow::open` initializes this pointer with an `NSWindow` or `NSPanel` instance.
+         // Both types can be borrowed as `NSWindow`.
+-        unsafe { &*self.native_window.cast::<NSWindow>() }
++        unsafe { &*self.host().cast::<NSWindow>() }
+     }
+ 
+     fn traffic_light_buttons(&self) -> Option<TrafficLightButtons> {
++        if crate::embed::embedded() {
++            return None;
++        }
+         let window = self.native_window();
+         Some(TrafficLightButtons {
+             close: window.standardWindowButton(NSWindowButton::CloseButton)?,
+@@ -889,13 +955,14 @@
+             self.stop_display_link();
+             return;
+         }
++        let host = self.host();
+         match &mut self.frame_source {
+             FrameSource::View(frames) => frames.resume(),
+             FrameSource::DisplayLink(frame_source) => {
+                 if let Some(existing) = frame_source.as_mut() {
+                     existing.stop();
+                 }
+-                let screen: *mut AnyObject = unsafe { msg_send![self.native_window, screen] };
++                let screen: *mut AnyObject = unsafe { msg_send![host, screen] };
+                 let Some(display_id) = display_id_for_screen(screen) else {
+                     // AppKit can temporarily report no screen while displays are being reconfigured.
+                     return;
+@@ -985,6 +1052,10 @@
+     }
+ 
+     fn content_size(&self) -> Size<Pixels> {
++        if crate::embed::embedded() {
++            let frame: NSRect = unsafe { msg_send![self.native_view.as_ptr(), frame] };
++            return size(px(frame.size.width as f32), px(frame.size.height as f32));
++        }
+         let NSSize { width, height } = self
+             .native_window()
+             .contentView()
+@@ -993,7 +1064,7 @@
+     }
+ 
+     fn scale_factor(&self) -> f32 {
+-        get_scale_factor(self.native_window)
++        get_scale_factor(self.host())
+     }
+ 
+     fn window_bounds(&self) -> WindowBounds {
+@@ -1043,7 +1114,9 @@
+         autoreleasepool(|_| unsafe {
+             let renderer = renderer::new_renderer(renderer_context, false, use_display_p3)?;
+             let allows_automatic_window_tabbing = tabbing_identifier.is_some();
+-            if allows_automatic_window_tabbing {
++            // It is the whole app's, so another app's is left as it is.
++            if crate::embed::embedded() {
++            } else if allows_automatic_window_tabbing {
+                 let () = msg_send![class!(NSWindow), setAllowsAutomaticWindowTabbing: Bool::YES];
+             } else {
+                 let () = msg_send![class!(NSWindow), setAllowsAutomaticWindowTabbing: Bool::NO];
+@@ -1284,7 +1357,10 @@
+             setLayerContentsRedrawPolicy: NSViewLayerContentsRedrawPolicy::DuringViewResize
+             ];
+ 
+-            let native_view: *mut AnyObject = msg_send![native_view, autorelease];
++            // The app takes the view out of this window, and may let go of it first: it is held until this window has gone.
++            if !crate::embed::embedded() {
++                let _: *mut AnyObject = msg_send![native_view, autorelease];
++            }
+             let _: () = msg_send![content_view, addSubview: native_view];
+             let _: Bool = msg_send![native_window, makeFirstResponder: native_view];
+ 
+@@ -1376,7 +1452,9 @@
+                 }
+             }
+ 
+-            if focus && show {
++            if crate::embed::embedded() {
++                // Its view is shown in a window of the app's.
++            } else if focus && show {
+                 let _: () =
+                     msg_send![native_window, makeKeyAndOrderFront: ptr::null_mut::<AnyObject>()];
+             } else if show {
+@@ -1488,6 +1566,7 @@
+         // A delivery task queued by `report_visibility` may still run after the
+         // GPUI window is gone; without a callback it has nothing to notify.
+         this.visibility_callback.take();
++        let view = crate::embed::embedded().then_some(this.native_view.as_ptr());
+         this.foreground_executor
+             .spawn(async move {
+                 unsafe {
+@@ -1496,6 +1575,9 @@
+                     }
+                     let _: () = msg_send![window, close];
+                     let _: *mut AnyObject = msg_send![window, autorelease];
++                    if let Some(view) = view {
++                        let _: *mut AnyObject = msg_send![view.cast::<AnyObject>(), autorelease];
++                    }
+                 }
+             })
+             .detach();
+@@ -1614,7 +1696,9 @@
+         let native_window = self.0.lock().native_window;
+         unsafe {
+             let allows_automatic_window_tabbing = tabbing_identifier.is_some();
+-            if allows_automatic_window_tabbing {
++            // It is the whole app's, so another app's is left as it is.
++            if crate::embed::embedded() {
++            } else if allows_automatic_window_tabbing {
+                 let () = msg_send![class!(NSWindow), setAllowsAutomaticWindowTabbing: Bool::YES];
+             } else {
+                 let () = msg_send![class!(NSWindow), setAllowsAutomaticWindowTabbing: Bool::NO];
+@@ -1767,13 +1851,13 @@
+     fn appearance(&self) -> WindowAppearance {
+         unsafe {
+             let appearance: Option<Retained<NSAppearance>> =
+-                msg_send![self.0.lock().native_window, effectiveAppearance];
++                msg_send![self.0.lock().host(), effectiveAppearance];
+             crate::window_appearance::window_appearance_from_native(appearance.as_deref())
+         }
+     }
+ 
+     fn display(&self) -> Option<Rc<dyn PlatformDisplay>> {
+-        let screen: *mut AnyObject = unsafe { msg_send![self.0.lock().native_window, screen] };
++        let screen: *mut AnyObject = unsafe { msg_send![self.0.lock().host(), screen] };
+         let display_id = display_id_for_screen(screen)?;
+         Some(Rc::new(MacDisplay(display_id)))
+     }
+@@ -1784,7 +1868,8 @@
+             .lock()
+             .native_window()
+             .mouseLocationOutsideOfEventStream();
+-        convert_mouse_position(position, self.content_size().height)
++        let corner = self.0.lock().corner();
++        convert_mouse_position(position, corner)
+     }
+ 
+     fn modifiers(&self) -> Modifiers {
+@@ -2605,6 +2690,10 @@
+     }
+ 
+     fn a11y_init(&self, callbacks: gpui::A11yCallbacks) {
++        // It reads through the window's own content view, which another app's window is not given over for.
++        if crate::embed::embedded() {
++            return;
++        }
+         let mut lock = self.0.lock();
+ 
+         let activation_handler = A11yActivationHandler {
+@@ -2896,6 +2985,16 @@
+     if native_views::is_routing_key_equivalent(&unsafe { get_window_state(this) }) {
+         return Bool::NO;
+     }
++    // AppKit asks every view of a window; the keys are the app's while its own view has the keyboard.
++    if crate::embed::embedded() {
++        let responder: *mut AnyObject = unsafe {
++            let window: *mut AnyObject = msg_send![this, window];
++            msg_send![window, firstResponder]
++        };
++        if !ptr::eq(responder, this) {
++            return Bool::NO;
++        }
++    }
+     let handled = handle_key_event(this, native_event, true);
+     // A handled key equivalent never reaches `keyDown:`, so draw for it here.
+     if handled.as_bool() {
+@@ -2985,8 +3084,8 @@
+     let window_state = unsafe { get_window_state(this) };
+     let mut lock = window_state.as_ref().lock();
+ 
+-    let window_height = lock.content_size().height;
+-    let event = unsafe { platform_input_from_native(native_event, Some(window_height)) };
++    let corner = lock.corner();
++    let event = unsafe { platform_input_from_native(native_event, Some(corner)) };
+ 
+     let Some(event) = event else {
+         return Bool::NO;
+@@ -3131,10 +3230,14 @@
+ }
+ 
+ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut AnyObject) {
++    // A tracking area hears of the pointer under the app's own views too: over one of those it has left ours.
++    let elsewhere = crate::embed::embedded()
++        && NSEventType::MouseMoved == unsafe { msg_send![native_event, type] }
++        && !ptr::eq(unsafe { under_pointer(msg_send![this, window]) }, this);
+     let window_state = unsafe { get_window_state(this) };
+     let weak_window_state = Rc::downgrade(&window_state);
+     let mut lock = window_state.as_ref().lock();
+-    let window_height = lock.content_size().height;
++    let corner = lock.corner();
+     let native_event_type: NSEventType = unsafe { msg_send![native_event, type] };
+     match native_event_type {
+         NSEventType::LeftMouseDown => {
+@@ -3150,9 +3253,16 @@
+     if lock.native_views.is_delivering_press_kept_by_gpui() {
+         return;
+     }
+-    let event = unsafe { platform_input_from_native(native_event, Some(window_height)) };
++    let event = unsafe { platform_input_from_native(native_event, Some(corner)) };
+ 
+     if let Some(mut event) = event {
++        if elsewhere && let PlatformInput::MouseMove(moved) = &event {
++            event = PlatformInput::MouseExited(gpui::MouseExitEvent {
++                position: moved.position,
++                pressed_button: moved.pressed_button,
++                modifiers: moved.modifiers,
++            });
++        }
+         // AppKit unhides the cursor on the next mouse movement; mirror that here.
+         if matches!(
+             event,
+@@ -3307,6 +3417,28 @@
+     }
+ }
+ 
++/// The app's window came forward, was covered, took or lost the keyboard, moved to another screen, or is another one.
++pub(crate) fn host_changed(view: &AnyObject) {
++    let Some(window_state) = (unsafe { window_state_if_set(view) }) else {
++        return;
++    };
++    occlusion_changed(&window_state);
++    update_window_scale_factor(&window_state);
++    let state = window_state.lock();
++    let is_active = state.native_window().isKeyWindow();
++    let executor = state.foreground_executor.clone();
++    drop(state);
++    executor
++        .spawn(async move {
++            let callback = window_state.lock().activate_callback.take();
++            if let Some(mut callback) = callback {
++                callback(is_active);
++                window_state.lock().activate_callback = Some(callback);
++            }
++        })
++        .detach();
++}
++
+ fn visibility(state: &MacWindowState) -> WindowVisibility {
+     let is_visible = state
+         .native_window()
+@@ -3336,6 +3468,10 @@
+             let window_state = window_state.clone();
+             async move {
+                 let mut state = window_state.lock();
++                // The window has gone, and its view may have too.
++                if state.visibility_callback.is_none() {
++                    return;
++                }
+                 let visibility = visibility(&state);
+                 if state.last_visibility == Some(visibility) {
+                     return;
+@@ -3352,7 +3488,10 @@
+ }
+ 
+ extern "C" fn window_did_change_occlusion_state(this: &AnyObject, _: Sel, _: *mut AnyObject) {
+-    let window_state = unsafe { get_window_state(this) };
++    occlusion_changed(&unsafe { get_window_state(this) });
++}
++
++fn occlusion_changed(window_state: &Rc<Mutex<MacWindowState>>) {
+     let mut lock = window_state.lock();
+     if lock
+         .native_window()
+@@ -3375,7 +3514,7 @@
+     drop(lock);
+     // The only visibility source: AppKit posts this for covering, minimizing,
+     // hiding, Space switches, and display sleep alike.
+-    report_visibility(&window_state);
++    report_visibility(window_state);
+ }
+ 
+ /// Replaces the view's `CADisplayLink` when its window becomes visible.
+@@ -3997,6 +4136,11 @@
+     }
+ }
+ 
++/// In an app's own window a press gives the view the keyboard, as it does any view with text to select.
++extern "C" fn accepts_first_responder(_: &AnyObject, _: Sel) -> Bool {
++    crate::embed::embedded().to_objc()
++}
++
+ extern "C" fn accepts_first_mouse(this: &AnyObject, _: Sel, _: *mut AnyObject) -> Bool {
+     let window_state = unsafe { get_window_state(this) };
+     let mut lock = window_state.as_ref().lock();
+@@ -4239,7 +4383,7 @@
+     dragging_info: *mut AnyObject,
+ ) -> Point<Pixels> {
+     let drag_location: NSPoint = unsafe { msg_send![dragging_info, draggingLocation] };
+-    convert_mouse_position(drag_location, window_state.lock().content_size().height)
++    convert_mouse_position(drag_location, window_state.lock().corner())
+ }
+ 
+ fn with_input_handler<F, R>(window: &AnyObject, f: F) -> Option<R>

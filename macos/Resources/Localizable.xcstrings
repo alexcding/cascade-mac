@@ -157991,6 +157991,158 @@
           }
         }
       }
+    },
+    "New chat view" : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "নতুন চ্যাট ভিউ"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nueva vista de chat"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nouvelle vue de discussion"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "नया चैट व्यू"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nuova vista chat"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しいチャット表示"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "새 채팅 보기"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nova visualização de chat"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Новый вид чата"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ny chattvy"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新聊天视图"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新聊天檢視"
+          }
+        }
+      }
+    },
+    "Draws conversations natively, for smoother scrolling. You cannot edit, revert or fork from a message in it yet, and VoiceOver cannot read it. Applies to chats you open from now on." : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "আরও মসৃণ স্ক্রোলিংয়ের জন্য কথোপকথন নেটিভভাবে আঁকে। এতে এখনও কোনো বার্তা সম্পাদনা, পূর্বাবস্থায় ফেরানো বা সেখান থেকে ফর্ক করা যায় না, এবং VoiceOver এটি পড়তে পারে না। এখন থেকে খোলা চ্যাটে প্রযোজ্য।"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dibuja las conversaciones de forma nativa, para un desplazamiento más fluido. Aún no permite editar, revertir ni bifurcar desde un mensaje, y VoiceOver no puede leerla. Se aplica a los chats que abras a partir de ahora."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Affiche les conversations de façon native, pour un défilement plus fluide. Il n’est pas encore possible d’y modifier un message, d’y revenir ou de créer une branche à partir de celui-ci, et VoiceOver ne peut pas la lire. S’applique aux discussions ouvertes à partir de maintenant."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "स्मूद स्क्रोलिंग के लिए बातचीत को नेटिव रूप से दिखाता है। इसमें अभी किसी संदेश को संपादित, पूर्ववत या उससे फ़ोर्क नहीं किया जा सकता, और VoiceOver इसे नहीं पढ़ सकता। अब से खोली गई चैट पर लागू होता है।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Disegna le conversazioni in modo nativo, per uno scorrimento più fluido. Non è ancora possibile modificare, ripristinare o creare un fork da un messaggio, e VoiceOver non può leggerla. Si applica alle chat aperte da ora in poi."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会話をネイティブに描画し、スクロールをより滑らかにします。メッセージの編集、巻き戻し、フォークはまだできず、VoiceOverでは読み上げられません。これから開くチャットに適用されます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "대화를 네이티브로 그려 더 부드럽게 스크롤합니다. 아직 메시지를 편집하거나 되돌리거나 메시지에서 포크할 수 없으며 VoiceOver로 읽을 수 없습니다. 지금부터 여는 채팅에 적용됩니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desenha as conversas de forma nativa, para uma rolagem mais suave. Ainda não é possível editar, reverter ou bifurcar a partir de uma mensagem, e o VoiceOver não consegue lê-la. Vale para os chats abertos a partir de agora."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Отображает беседы нативно, чтобы прокрутка была плавнее. Пока в нём нельзя изменить сообщение, вернуться к нему или создать от него ветку, а VoiceOver не может его прочитать. Применяется к чатам, открытым с этого момента."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ritar konversationer inbyggt för mjukare rullning. Det går ännu inte att redigera, återställa eller förgrena från ett meddelande i den, och VoiceOver kan inte läsa den. Gäller chattar du öppnar från och med nu."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "以原生方式绘制对话，滚动更流畅。目前还不能在其中编辑、还原消息或从消息分叉，旁白也无法朗读。适用于此后打开的聊天。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "以原生方式繪製對話，捲動更流暢。目前還不能在其中編輯、還原訊息或從訊息分支，旁白也無法朗讀。適用於此後開啟的聊天。"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

@@ -18,7 +18,7 @@ struct ChatPageView: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             if let webView = page.webView {
-                ChatPageSurface(webView: webView)
+                ChatPageSurface(webView: webView, transcript: page.transcript)
                 if page.context.hasComposer {
                     let zoom = ChatPageZoom.current
                     ChatPageComposerView(composer: page.composer, terminal: terminal, find: { page.find() })

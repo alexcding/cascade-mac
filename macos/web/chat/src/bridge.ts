@@ -28,6 +28,13 @@
 //       composerModelPanel { threadId }      open the model panel ("Change model" on a failed turn)
 //       scrollToEnd { visible }              the reader is away from the latest message, or back at it: for
 //                                            the app's own button (the context's `nativeScrollButton`)
+//       transcript { threadId, items }       the conversation as the chat view's items, JSON in a string
+//                                            (transcriptItems.ts), where the app draws it (`nativeTranscript`)
+//       transcriptPlace { threadId, x, y, width, height, foot, over, covered }  where it is on the page: `foot`
+//                                            is what the message box covers of it, `over` the page's own things
+//                                            on it ([x, y, width, height] each), `covered` while a panel or a
+//                                            menu has the clicks. {} while the page draws the conversation
+//       transcriptEnd { threadId }           the button that goes back to the latest message was pressed
 //       log     { level, message }           diagnostics (an RPC the app does not serve, a
 //                                            push that does not decode with Synara's schema)
 //
@@ -93,6 +100,7 @@
 //                                         message box: `edit` with the whole text, `key`, `send`, …
 //       "composerHeight"  number: how much of the page's foot that box covers, in CSS pixels
 //       "scrollToEnd" {}                  the app's own button was pressed: go to the latest message
+//       "transcript" TranscriptNote (nativeTranscript.tsx): what the reader did in the app's drawing of it
 //       "terminal"   TerminalComposerState (terminalComposer.tsx): what the composer of a terminal
 //                    session's transcript shows, whole each time
 //
@@ -172,10 +180,12 @@ export interface ChatContext {
   /** The app draws the button that goes back to the latest message (the iPhone's), in place of Synara's:
    *  told on the `scrollToEnd` event, pressed on the `scrollToEnd` channel. */
   nativeScrollButton?: boolean;
+  /** The app draws the conversation, under this page (nativeTranscript.tsx). */
+  nativeTranscript?: boolean;
 }
 
 type Reply = { ok: true; result: unknown } | { ok: false; error: { message: string; code?: string } };
-type PushChannel = "context" | "providers" | "thread" | "files" | "device" | "pullRequests" | "terminal" | "composer" | "composerHeight" | "scrollToEnd";
+type PushChannel = "context" | "providers" | "thread" | "files" | "device" | "pullRequests" | "terminal" | "composer" | "composerHeight" | "scrollToEnd" | "transcript";
 
 declare global {
   interface Window {

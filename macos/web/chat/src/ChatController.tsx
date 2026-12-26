@@ -246,6 +246,7 @@ import {
   type NativeComposerHandlers,
   type NativeComposerState,
 } from "./nativeComposer";
+import { NativeTranscript, nativeCanDraw } from "./nativeTranscript";
 import { askTerminal, terminalMenuItems, useTerminalComposerState } from "./terminalComposer";
 import { TurnDiffPanel, type TurnDiffSelection } from "./TurnDiffPanel";
 
@@ -2653,6 +2654,23 @@ export function ChatController({ context }: { context: ChatContext }) {
     observedBudget: observedClaudeContextBudget,
   });
 
+  const workingLabel = resolveWorkingLabel({
+    isSettlingTurnDispatch,
+    isSendBusy,
+    turnTakenOver,
+    isConnecting,
+    providerName: PROVIDER_DISPLAY_NAMES[activeThread.session?.provider ?? selectedProvider],
+    awaitingApproval: activePendingApproval !== null,
+    awaitingUserInput: pendingUserInputs.length > 0,
+  });
+  const onDismissThreadError = () => {
+    setThreadError(activeThread.id, null);
+    if (terminal) askTerminal("terminal.dismissError");
+  };
+  // The app's drawing has no find and no subagent's page, nor all that a chat may hold (nativeCanDraw): such a chat is the page's to draw.
+  const nativeDraws =
+    context.nativeTranscript === true && !threadFindOpen && !openAgentActivityDetail && !subagentThread && nativeCanDraw(timelineEntries, Boolean(activeThread.forkSourceThreadId));
+
   const transcript = (
     <ChatTranscriptPane
       // The timeline memoizes its rows on what Synara changes while a thread is open; the
@@ -2666,15 +2684,7 @@ export function ChatController({ context }: { context: ChatContext }) {
       agentActivityDetail={openAgentActivityDetail}
       hasMessages={timelineEntries.length > 0}
       isWorking={isWorking}
-      workingLabel={resolveWorkingLabel({
-        isSettlingTurnDispatch,
-        isSendBusy,
-        turnTakenOver,
-        isConnecting,
-        providerName: PROVIDER_DISPLAY_NAMES[activeThread.session?.provider ?? selectedProvider],
-        awaitingApproval: activePendingApproval !== null,
-        awaitingUserInput: pendingUserInputs.length > 0,
-      })}
+      workingLabel={workingLabel}
       worktreeSetup={null}
       activeTurnInProgress={activeTurnInProgress}
       liveSubagentRunEntryIds={subagentCardScan.liveCardEntryIds}
@@ -2704,10 +2714,7 @@ export function ChatController({ context }: { context: ChatContext }) {
             onContinueFailedTurn,
             onChangeRecoveryModel: () => emit("composerModelPanel", { threadId }),
           })}
-      onDismissThreadError={() => {
-        setThreadError(activeThread.id, null);
-        if (terminal) askTerminal("terminal.dismissError");
-      }}
+      onDismissThreadError={onDismissThreadError}
       onOpenTurnDiff={(turnId, filePath) => setTurnDiffSelection({ turnId, filePath: filePath ?? null })}
       onOpenThread={openThread}
       revertTurnCountByUserMessageId={revertTurnCountByUserMessageId}
@@ -3153,7 +3160,29 @@ export function ChatController({ context }: { context: ChatContext }) {
               onDrop: onComposerDrop,
             })}
       >
-        {transcript}
+        {nativeDraws ? (
+          <NativeTranscript
+            thread={activeThread}
+            page={{
+              messages: timelineMessages,
+              isWorking,
+              activeTurnInProgress,
+              activeTurnId: activeTurnIdForTranscript,
+              activeTurnStartedAt: activeWorkStartedAt,
+              workingLabel,
+            }}
+            foot={composerTranscriptInsetPx}
+            covered={turnDiffSelection !== null || expandedImage !== null}
+            surface={context.surface}
+            error={(terminal ? terminalState.error : undefined) ?? activeThread.error ?? null}
+            onDismissError={onDismissThreadError}
+            onOpenFile={(path) => fileOpener.openFile(path)}
+            onReview={(turnId, filePath) => setTurnDiffSelection({ turnId: turnId as TurnId, filePath: filePath ?? null })}
+            cwd={threadWorkspaceCwd ?? undefined}
+          />
+        ) : (
+          transcript
+        )}
         {/* As Synara's ChatView lays it out: what stands over the box floats at the top of an in-flow
             dock (`bottom-full`), which here has no height: the box itself is the app's. */}
         <div className="relative z-10 w-full shrink-0" data-chat-composer-dock="">

@@ -22,7 +22,7 @@ pub struct Chat {
     /// Where the chat works, for the files an agent names by `[[note]]`.
     pub folder: Option<SharedString>,
     scroll: Scroll,
-    items: Vec<Item>,
+    items: Vec<Rc<Item>>,
     /// The Markdown of those that have some, by their ids.
     states: HashMap<String, Entity<TextViewState>>,
     list: ListState,
@@ -70,14 +70,17 @@ impl Chat {
     }
     /// The conversation as it now is: `fresh` opens it at its end, else only what changed is drawn again, and what a reply
     /// being written has more of comes out as it does when appended.
-    pub fn set(&mut self, items: Vec<Item>, fresh: bool, cx: &mut Context<Self>) {
+    pub fn set(&mut self, items: Vec<Item>, fresh: bool, cx: &mut Context<Self>) { self.set_after(0, items, fresh, cx) }
+    /// The same, with the first `keep` items as they are.
+    pub fn set_after(&mut self, keep: usize, items: Vec<Item>, fresh: bool, cx: &mut Context<Self>) {
+        let items = self.items.iter().take(keep).cloned().chain(items.into_iter().map(Rc::new)).collect();
         let old = std::mem::replace(&mut self.items, items);
         let new = &self.items;
-        let same = if fresh { 0 } else { old.iter().zip(new).take_while(|(a, b)| a == b).count() };
-        let tail = if fresh { 0 } else { old[same..].iter().rev().zip(new[same..].iter().rev()).take_while(|(a, b)| a == b).count() };
+        let same = if fresh { 0 } else { old.iter().zip(new).take_while(|(a, b)| Rc::ptr_eq(a, b) || a == b).count() };
+        let tail = if fresh { 0 } else { old[same..].iter().rev().zip(new[same..].iter().rev()).take_while(|(a, b)| Rc::ptr_eq(a, b) || a == b).count() };
         let (was, now) = (same..old.len() - tail, same..new.len() - tail);
         // The words: kept where they are the same, added to where there are more, read again where they are others.
-        let before: HashMap<&str, &Item> = if fresh { HashMap::new() } else { old[was.clone()].iter().map(|i| (i.id.as_str(), i)).collect() };
+        let before: HashMap<&str, &Item> = if fresh { HashMap::new() } else { old[was.clone()].iter().map(|i| (i.id.as_str(), &**i)).collect() };
         let (mut more, mut rewritten) = (Vec::<(usize, usize)>::new(), HashSet::new());
         if fresh { self.states.clear() }
         for ix in now.clone() {
@@ -90,7 +93,11 @@ impl Chat {
         }
         let ids: HashSet<&str> = new.iter().map(|i| i.id.as_str()).collect();
         self.states.retain(|id, _| ids.contains(id.as_str()));
-        let writing = new.iter().rposition(Item::live);
+        let writing = new.iter().rposition(|i| i.live());
+        // A message sent is gone to; a host that scrolls the page sees to that itself.
+        let asks = |items: &[Rc<Item>]| items.iter().filter(|i| matches!(i.kind, Kind::User { .. })).count();
+        let sent = self.scroll == Scroll::Own && !fresh && asks(&new) > asks(&old)
+            && new.iter().rev().find(|i| matches!(i.kind, Kind::User { .. })).is_some_and(|i| old.iter().all(|o| o.id != i.id));
         let known = writing.is_some_and(|ix| fresh || before.contains_key(new[ix].id.as_str()));
         // The rows: laid out again in place while they are the same ones, else changed for the new.
         let still = was.len() == now.len() && old[was.clone()].iter().zip(&new[now.clone()]).all(|(a, b)| a.id == b.id);
@@ -132,7 +139,8 @@ impl Chat {
             self.add(ix, &text, cx);
         }
         if writing.is_none() { self.finish(cx) }
-        self.jump = self.jump.filter(|j| !fresh && j.row < count);
+        self.jump = self.jump.filter(|j| !sent && !fresh && j.row < count);
+        if sent { self.follow.to_end() }
         self.mark();
         self.woken = true;
         self.tick(cx);
@@ -150,7 +158,7 @@ impl Chat {
     /// More of the reply, which is the last item.
     pub fn append(&mut self, text: &str, cx: &mut Context<Self>) {
         let Some(ix) = self.items.len().checked_sub(1) else { return };
-        let Kind::Text { text: all, live, .. } = &mut self.items[ix].kind else { return };
+        let Kind::Text { text: all, live, .. } = &mut Rc::make_mut(&mut self.items[ix]).kind else { return };
         all.push_str(text);
         *live = true;
         if self.live.as_ref().is_none_or(|l| l.ix != ix) { self.hurry(cx); self.live = Some(self.live_at(ix, true)) }
@@ -175,7 +183,7 @@ impl Chat {
     pub fn finish(&mut self, cx: &mut Context<Self>) {
         let Some(live) = self.live.as_mut() else { return };
         live.reveal.finish();
-        if let Kind::Text { live, .. } = &mut self.items[live.ix].kind { *live = false }
+        if let Kind::Text { live, .. } = &mut Rc::make_mut(&mut self.items[live.ix]).kind { *live = false }
         self.mark();
         let live = self.live.as_mut().unwrap();
         self.woken = true;
@@ -239,7 +247,15 @@ impl Chat {
     // MARK: Its own scrolling (the Mac)
 
     fn place(&self) -> (f64, f64) {
-        (-f64::from(f32::from(self.list.scroll_px_offset_for_scrollbar().y)), f64::from(f32::from(self.list.max_offset_for_scrollbar().y)))
+        (-f64::from(f32::from(self.list.scroll_px_offset_for_scrollbar().y)), f64::from(self.end()))
+    }
+    /// The room its own list keeps at its foot: what is covered, and Synara's space after the last row (`BOTTOM_CONTENT_INSET_PX`).
+    fn foot(&self) -> f32 { if self.covered.1 > 0. { self.covered.1 + 64. * self.metrics.body / Metrics::MAC.body } else { 0. } }
+    /// How far down its last end is. The list leaves the room at its head and foot out of what it says.
+    fn end(&self) -> f32 {
+        let view = f32::from(self.list.viewport_bounds().size.height);
+        let room = if self.scroll == Scroll::Own { self.covered.0 + self.foot() } else { 0. };
+        (self.content() + room - view).max(0.)
     }
     /// The wheel or trackpad lets go of the end at once, and takes it up again there.
     fn watch_wheel(&self, cx: &mut Context<Self>) {
@@ -281,10 +297,20 @@ impl Chat {
         }
         cx.notify();
     }
+    /// Whether the end is as good as in view, for the button that goes there.
+    fn near(&mut self, y: f64, end: f64, cx: &mut Context<Self>) {
+        let near = end - y <= crate::motion::k::NEAR_END || self.glide.on;
+        if std::mem::replace(&mut self.follow.near_end, near) != near {
+            // Told once this frame is made.
+            let this = cx.weak_entity();
+            cx.defer(move |cx| _ = this.update(cx, |_, cx| cx.notify()));
+        }
+    }
     /// Asks for the next frame while something moves, and for none when nothing does.
     fn run(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.scroll == Scroll::Host || self.beat.is_some() { return }
         let (y, end) = self.place();
+        self.near(y, end, cx);
         if !std::mem::take(&mut self.woken) && !self.busy() && !(self.follow.moves() && end - y > 0.5) { return }
         self.beat = Some(Instant::now());
         beat(cx.entity(), window);
@@ -358,11 +384,14 @@ impl Chat {
     pub fn cover(&mut self, top: f32, bottom: f32, cx: &mut Context<Self>) {
         if std::mem::replace(&mut self.covered, (top, bottom)) == (top, bottom) { return }
         self.rail.cover(top, bottom);
+        // Its own list has that much room at its foot; one at its end stays there.
+        if self.scroll == Scroll::Own && self.follow.on { self.list.scroll_to_end() }
         self.stir(cx);
+        cx.notify();
     }
     /// Where the page's top is once row `row` is gone to, for a host that scrolls it.
     pub fn landing(&self, row: usize) -> f32 {
-        (self.top(row) - self.rests(row)).clamp(0., f32::from(self.list.max_offset_for_scrollbar().y).max(0.))
+        (self.top(row) - self.rests(row)).clamp(0., self.end())
     }
     /// Takes the page to row `row`; from far off, over the last few windows of the way.
     pub fn jump(&mut self, row: usize, cx: &mut Context<Self>) {
@@ -441,9 +470,10 @@ impl Chat {
         if view == 0. { return 0. }
         let past = f32::from(self.list.max_offset_for_scrollbar().y);
         if past > 0. { return past + view }
-        let n = self.items.len();
-        match (n > 0).then(|| self.list.bounds_for_item(0).zip(self.list.bounds_for_item(n - 1))).flatten() {
-            Some((a, b)) => f32::from(b.bottom() - a.top()),
+        // All of it fits the window: the last row is near enough to be asked.
+        let y = -f32::from(self.list.scroll_px_offset_for_scrollbar().y);
+        match self.items.len().checked_sub(1).and_then(|last| self.list.bounds_for_item(last)) {
+            Some(last) => y + f32::from(last.bottom() - self.list.viewport_bounds().top()),
             None => view,
         }
     }
@@ -458,8 +488,6 @@ impl Chat {
 
     /// The host's scroll view, as this has it.
     pub fn offset(&self) -> f32 { self.place().0 as f32 }
-    /// Letters of the reply showing.
-    pub fn shown(&self) -> u32 { self.live.as_ref().map_or(0, |l| l.reveal.ink.front as u32) }
     /// A light or dark page.
     pub fn paint_as(&mut self, palette: Palette, cx: &mut Context<Self>) { self.palette = palette; cx.notify() }
 
@@ -489,7 +517,7 @@ impl Chat {
         }));
     }
     fn ticked(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
-        let Some(most) = self.items.iter().filter_map(Item::ticks).max() else { self.ticking = None; return None };
+        let Some(most) = self.items.iter().filter_map(|i| i.ticks()).max() else { self.ticking = None; return None };
         let view = self.list.viewport_bounds();
         let seen = |ix: usize| self.list.bounds_for_item(ix).is_some_and(|b| b.bottom() > view.top() && b.top() < view.bottom());
         let sheen = most == Tick::Sheen && !cx.reduce_motion();
@@ -537,7 +565,7 @@ impl Chat {
             Kind::Foot { copy, time } => look.foot(&item.id, copy, time, false, cx).into_any_element(),
             _ => look.draw(&item),
         };
-        div().id(SharedString::from(item.id)).w_full().flex().justify_center().child(column.child(body)).into_any_element()
+        div().id(SharedString::from(item.id.clone())).w_full().flex().justify_center().child(column.child(body)).into_any_element()
     }
 }
 
@@ -552,6 +580,7 @@ fn beat(chat: Entity<Chat>, window: &Window) {
             c.slide(dt, cx);
             c.flow(dt, cx);
             let (y, end) = c.place();
+            c.near(y, end, cx);
             let more = std::mem::take(&mut c.woken) || c.busy() || (c.follow.moves() && end - y > 0.5);
             if !more { c.beat = None }
             more
@@ -566,12 +595,12 @@ impl Render for Chat {
         if self.dragged.take() { self.by_hand(cx) }
         self.read_rail(cx);
         self.run(window, cx);
-        let bar = (self.scroll == Scroll::Own).then(|| bar(&self.list, &self.dragged, &self.palette, cx));
+        let bar = (self.scroll == Scroll::Own).then(|| bar(&self.list, self.end(), &self.dragged, &self.palette, cx));
         let (paints, this, rail) = (self.paints.clone(), cx.weak_entity(), self.rail(cx));
         div().relative().size_full().overflow_hidden().bg(self.palette.surface).text_color(self.palette.fg)
             .font_family(".SystemUIFont").text_size(px(self.metrics.body)).line_height(px(self.metrics.line()))
             .child(div().absolute().left_0().top(px(-self.over)).size_full()
-                .child(list(self.list.clone(), cx.processor(|this, ix, _, cx| this.row(ix, cx))).size_full()))
+                .child(list(self.list.clone(), cx.processor(|this, ix, _, cx| this.row(ix, cx))).size_full().when(self.scroll == Scroll::Own, |l| l.pt(px(self.covered.0)).pb(px(self.foot())))))
             .children(rail)
             .children(bar)
             // The rail stands by the page's size, known once it is laid out.

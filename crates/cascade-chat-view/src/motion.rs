@@ -41,10 +41,6 @@ pub mod k {
     pub const NEAR_END: f64 = 48.;
     /// A scroll that ends this near follows again (`atVeryEndSlack`).
     pub const AT_END: f64 = 4.;
-    /// A question just sent rests this far under the top (`activeTargetY`).
-    pub const HELD_TOP: f64 = 8.;
-    /// Room kept under a held exchange (`updateHoldInsetIfNeeded`).
-    pub const HELD_FOOT: f64 = 16.;
     /// The spring that lets it go: UIKit's 0.28 s one with damping 1
     /// (`syncBottomContentInset`), as this rate measured from the screen.
     pub const RELEASE: f64 = 35.;
