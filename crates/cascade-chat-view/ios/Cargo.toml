@@ -18,6 +18,18 @@ serde_json = "1"
 [profile.release]
 opt-level = 3
 debug = false
+# What an app is given: as small as it goes without slowing the drawing. Diagrams are drawn once each, so theirs is all size.
+[profile.ship]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+incremental = false
+strip = "symbols"
+[profile.ship.package]
+merman = { opt-level = "z" }
+merman-core = { opt-level = "z" }
+merman-render = { opt-level = "z" }
+merman-model = { opt-level = "z" }
 [patch.crates-io]
 gpui-base = { path = "../vendor/gpui-kit/crates/base" }
 gpui-component = { path = "../vendor/gpui-kit/crates/component" }

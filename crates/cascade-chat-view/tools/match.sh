@@ -5,7 +5,7 @@
 set -e
 T=${0:a:h}; W=$T/../../../macos/web/chat; P=$T/../../../macos/Resources/ChatPage; MD=${1:a}; N=${MD:t:r}; O=$T/out; mkdir -p $O; cd $T
 for s in shoot cmp; do [ $O/$s -nt $s.swift ] || swiftc -O $s.swift -o $O/$s; done
-B=${CARGO_TARGET_DIR:-$T/../mac/target}/release; (cd ../mac && cargo build --release -q 2>&1 | { grep -A12 "^error" || true; })
+B=${CARGO_TARGET_DIR:-$T/../mac/target}/release; (cd ../mac && cargo build --release -q 2> $O/build.txt) || { grep -A12 "^error" $O/build.txt; exit 1; }
 export W_=620 H=1240 JS=mac.js; [ "$2" = phone ] && { export PHONE=1 W_=402 JS=phone.js; N=$N-phone; }
 for m in light dark; do
   F=$O/$N-$m; [ $m = dark ] && export DARK=1 || unset DARK

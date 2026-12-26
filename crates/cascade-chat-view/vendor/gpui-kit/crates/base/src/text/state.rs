@@ -137,6 +137,7 @@ pub struct TextViewState {
     pub(super) clamped: bool,
     pub(super) text_view_style: Arc<TextViewStyle>,
     pub(super) code_block_actions: Option<std::sync::Arc<CodeBlockActionsFn>>,
+    pub(super) code_block_body: Option<std::sync::Arc<super::text_view::CodeBlockBodyFn>>,
     pub(super) code_block_highlighter: Option<std::sync::Arc<CodeBlockHighlighterFn>>,
     pub(super) table_actions: Option<std::sync::Arc<TableActionsFn>>,
     pub(super) image_source: Option<std::sync::Arc<ImageSourceFn>>,
@@ -253,6 +254,7 @@ impl TextViewState {
             list_state: ListState::new(0, gpui::ListAlignment::Top, px(1000.)).measure_all(),
             text_view_style: Arc::default(),
             code_block_actions: None,
+            code_block_body: None,
             code_block_highlighter: None,
             table_actions: None,
             link_click_handler: None,
@@ -1513,6 +1515,7 @@ impl Render for TextViewState {
         let mut node_cx = DocumentRenderConfig {
             style: self.text_view_style.clone(),
             code_block_actions: self.code_block_actions.clone(),
+            code_block_body: self.code_block_body.clone(),
             code_block_highlighter: self.code_block_highlighter.clone(),
             table_actions: self.table_actions.clone(),
             image_source: self.image_source.clone(),

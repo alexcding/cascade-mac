@@ -1,5 +1,5 @@
 //! Synara's chat markdown (`.chat-markdown`), drawn by GPUI.
-use crate::{Metrics, icons::{BY_EXT, BY_NAME, ICONS}};
+use crate::{Metrics, diagram, icons::{BY_EXT, BY_NAME, ICONS}};
 use gpui_kit::base::text::{CodeBlock, CodeWrap, InlineElement, InlineRenderContext, MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, Rules, TableData, TextView, TextViewState, markdown_ast};
 use gpui_kit::base::TextViewStyle;
 use gpui_kit::component::highlighter::HighlightTheme;
@@ -185,7 +185,7 @@ fn fence(info: &str) -> Fence {
     Fence { file: None, language: if info.is_empty() { "text".into() } else if info == "gitignore" { "ini".into() } else { info.into() } }
 }
 
-fn code_header(block: &CodeBlock, p: &Palette, cx: &mut App) -> AnyElement {
+fn code_header(block: &CodeBlock, diagrams: bool, p: &Palette, cx: &mut App) -> AnyElement {
     let info = fence(&block.lang().unwrap_or_default());
     let text = |s: String, color: Hsla| div().font_family(MONO).text_size(u(11.52)).line_height(u(16.128)).text_color(color).whitespace_nowrap().child(s);
     let title = match info.file {
@@ -199,11 +199,11 @@ fn code_header(block: &CodeBlock, p: &Palette, cx: &mut App) -> AnyElement {
     let wrapped = cx.global::<CodeWrap>().0.contains(&key);
     div().size_full().flex().items_center().justify_between().gap(u(8.)).pl(u(9.6)).pr(u(6.4)).child(title)
         .child(div().flex().flex_shrink_0().items_center().gap(u(2.))
-            .child(button("wrap", "md-wrap", p, wrapped, move |_, cx| {
+            .when(!(diagrams && diagram::is_diagram(block.lang().as_deref())), |d| d.child(button("wrap", "md-wrap", p, wrapped, move |_, cx| {
                 let wrap = &mut cx.global_mut::<CodeWrap>().0;
                 if !wrap.remove(&key) { wrap.insert(key); }
                 cx.refresh_windows();
-            }))
+            })))
             .child(copy_button("copy", block.code(), p, cx)))
         .into_any_element()
 }
@@ -218,7 +218,7 @@ pub fn view_user(state: &Entity<TextViewState>, p: &Palette, m: &Metrics) -> Tex
     let own = *p;
     TextView::new(state).selectable(!m.touch).style(look)
         .markdown_extensions(MarkdownExtensions::default().raw_html(false).rules(Rules::User).plugin(Marks("link-icon")).plugin(Marks("link-tail")).plugin(Marks("task-gap")))
-        .code_block_actions(move |block, _, cx| code_header(block, &own, cx))
+        .code_block_actions(move |block, _, cx| code_header(block, false, &own, cx))
 }
 
 /// Where a picture is read from: the message itself, or a file, by its full path or in the chat's folder. One on the web
@@ -237,15 +237,16 @@ fn picture(url: &str, folder: Option<&str>) -> Option<std::path::PathBuf> {
     if path.starts_with('/') { Some(path.into()) } else { Some(std::path::Path::new(folder?).join(path.trim_start_matches("./"))) }
 }
 
-/// An agent's message. `folder` is where the chat works: a `[[note]]` is a file in it.
-pub fn view(state: &Entity<TextViewState>, folder: Option<SharedString>, p: &Palette, m: &Metrics) -> TextView {
+/// An agent's message. `folder` is where the chat works: a `[[note]]` is a file in it. While it is `live`, being written,
+/// a diagram is still its code.
+pub fn view(state: &Entity<TextViewState>, folder: Option<SharedString>, live: bool, p: &Palette, m: &Metrics) -> TextView {
     let near = folder.clone();
     let mut ext = MarkdownExtensions::default().raw_html(false).rules(Rules::Agent { root: folder }).plugin(Marks("link-icon")).plugin(Marks("link-tail")).plugin(Marks("task-gap"))
         .plugin(crate::math::InlineMath).plugin(crate::math::BlockMath { body: m.body, unit: m.unit, color: p.fg });
     for (name, title, color) in [("note", "Note", p.info), ("tip", "Tip", p.success), ("important", "Important", p.merged), ("warning", "Warning", p.warning), ("caution", "Caution", p.destructive)] {
         ext = alert(ext, name, title, color, p.fg, m.body);
     }
-    let (a, b, touch) = (*p, *p, m.touch);
+    let (a, b, touch, look) = (*p, *p, m.touch, *m);
     TextView::new(state).selectable(!m.touch).style(style(p, m)).markdown_extensions(ext)
         .image_source(move |url| {
             if url.starts_with("data:") { return url.clone().into(); }
@@ -254,7 +255,8 @@ pub fn view(state: &Entity<TextViewState>, folder: Option<SharedString>, p: &Pal
                 None => ImageSource::Resource(Resource::Embedded("no-picture".into())),
             }
         })
-        .code_block_actions(move |block, _, cx| code_header(block, &a, cx))
+        .code_block_actions(move |block, _, cx| code_header(block, !live, &a, cx))
+        .code_block_body(move |block, _, cx| (!live && diagram::is_diagram(block.lang().as_deref())).then(|| diagram::view(block.code(), &a, &look, cx)).flatten())
         .table_actions(move |table: &TableData, _, cx| {
             div().w_full().flex().justify_end().when(!touch, |d| d.invisible().group_hover("md-table", |s| s.visible())).child(copy_button("copy-table", table.markdown.clone().into(), &b, cx)).into_any_element()
         })

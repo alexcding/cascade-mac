@@ -246,7 +246,7 @@ impl Chat {
             return row.child(column.pb(u(if m.touch { 49.5 } else { 39.5 })).child(div().flex().justify_end().child(bubble))).into_any_element()
         }
         let s = self.state(ix, cx);
-        let text = view(&s, self.folder.clone(), &p, &m);
+        let text = view(&s, self.folder.clone(), self.live.as_ref().is_some_and(|l| l.ix == ix), &p, &m);
         let body = match self.live.as_ref().filter(|l| l.ix == ix) {
             Some(live) => motion::cut(text, live.height),
             None => div().w_full().child(text),

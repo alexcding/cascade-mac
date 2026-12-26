@@ -10,6 +10,8 @@ fn main() {
     let (w, h, dark, out) = (num("W", 620.), num("H", 1240.), env("DARK").is_some(), env("OUT"));
     let (x, y, top) = (num("X", 316.), num("Y", -770.), num("TOP", 97.));
     let (m, scroll) = if env("PHONE").is_some() { (Metrics::PHONE, Scroll::Host) } else { (Metrics::MAC, Scroll::Own) };
+    let wait = num("WAIT", 1800.) as u64;
+    let stream = env("STREAM").is_some();
     let folder = env("FOLDER");
     let text = std::fs::read_to_string(env("MD").expect("MD")).unwrap();
     gpui_kit::application().with_assets(Assets).run(move |cx| {
@@ -20,13 +22,30 @@ fn main() {
         gpui_kit::open_window(opts, cx, move |_, cx| cx.new(|cx| {
             let mut chat = Chat::new(p, m, scroll);
             chat.folder = folder.clone().map(Into::into);
-            chat.load(vec![Message { user: true, text: "Show me **everything** with `code` please".into() }, Message { user: false, text }], false, true, cx);
+            let ask = Message { user: true, text: "Show me **everything** with `code` please".into() };
+            // STREAM=1 writes it a few letters at a time, as an agent does.
+            if stream {
+                chat.load(vec![ask, Message { user: false, text: String::new() }], true, true, cx);
+                cx.spawn(async move |chat, cx| {
+                    let mut rest = text.as_str();
+                    while !rest.is_empty() {
+                        let cut = rest.char_indices().nth(12).map_or(rest.len(), |(i, _)| i);
+                        let (now, then) = rest.split_at(cut);
+                        let _ = chat.update(cx, |c, cx| c.append(now, cx));
+                        rest = then;
+                        cx.background_executor().timer(Duration::from_millis(16)).await;
+                    }
+                    let _ = chat.update(cx, |c, cx| c.finish(cx));
+                }).detach();
+                return chat;
+            }
+            chat.load(vec![ask, Message { user: false, text }], false, true, cx);
             chat.to_top(97. - top, cx);
             chat
         })).detach_and_log_err(cx);
         if let Some(out) = out {
             cx.spawn(async move |cx| {
-                cx.background_executor().timer(Duration::from_millis(1800)).await;
+                cx.background_executor().timer(Duration::from_millis(wait)).await;
                 cx.update(|cx| { println!("saved {}", shot::save(&out)); cx.quit(); });
             }).detach();
         }

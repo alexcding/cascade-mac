@@ -2,6 +2,7 @@
 //! A host gives it a [`Metrics`] and a [`Palette`]; everything else is the same on both.
 extern crate gpui_kit as gpui;
 mod chat;
+mod diagram;
 mod icons;
 mod markdown;
 mod math;

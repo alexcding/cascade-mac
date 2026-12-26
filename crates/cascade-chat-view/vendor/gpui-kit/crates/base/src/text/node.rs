@@ -3133,7 +3133,10 @@ impl CodeBlock {
         // The id scopes the caller's action ids per code block, so plain ids
         // like `"copy"` don't collide across blocks.
         let id = block_element_id("codeblock", self.span, options.ix);
-        let block = if scroll_x || scroll_y {
+        let body = node_cx.render.code_block_body.clone().and_then(|body| body(self, window, cx));
+        let block = if let Some(body) = body {
+            body
+        } else if scroll_x || scroll_y {
             let scroll_handle = scroll_handle_for(
                 block_element_id("codeblock-scroll", self.span, options.ix),
                 node_cx,
@@ -3216,6 +3219,7 @@ pub(crate) struct DocumentRenderConfig {
     /// Measurement substitutes a hook that draws nothing, keeping the corner
     /// reserved without running the application's renderer.
     pub(crate) code_block_actions: Option<Arc<CodeBlockActionsFn>>,
+    pub(crate) code_block_body: Option<Arc<super::text_view::CodeBlockBodyFn>>,
     pub(crate) code_block_highlighter: Option<Arc<CodeBlockHighlighterFn>>,
     /// Draws the action row below each table. That row is part of the
     /// layout, so synchronous measurement runs it too.

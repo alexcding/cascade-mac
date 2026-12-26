@@ -26,6 +26,10 @@ use crate::{GlobalState, TextSelection, text::TextViewStyle};
 pub(crate) type CodeBlockActionsFn =
     dyn Fn(&CodeBlock, &mut Window, &mut App) -> AnyElement + Send + Sync;
 
+/// Draws a code block's inside instead of its code, where it gives something.
+pub(crate) type CodeBlockBodyFn =
+    dyn Fn(&CodeBlock, &mut Window, &mut App) -> Option<AnyElement> + Send + Sync;
+
 pub(crate) type CodeBlockHighlighterFn =
     dyn Fn(&CodeBlock) -> Vec<(Range<usize>, gpui::HighlightStyle)> + Send + Sync;
 
@@ -319,6 +323,7 @@ pub struct TextView {
     scrollable: bool,
     max_lines: Option<usize>,
     code_block_actions: Option<Arc<CodeBlockActionsFn>>,
+    code_block_body: Option<Arc<CodeBlockBodyFn>>,
     code_block_highlighter: Option<Arc<CodeBlockHighlighterFn>>,
     table_actions: Option<Arc<TableActionsFn>>,
     link_click_handler: Option<Arc<LinkClickHandlerFn>>,
@@ -475,6 +480,7 @@ impl TextView {
                     .code_block_actions
                     .clone()
                     .map(|_| reserved_code_block_actions()),
+                code_block_body: self.code_block_body.clone(),
                 code_block_highlighter,
                 // Table actions determine row height, so measure them too.
                 table_actions: self.table_actions.clone(),
@@ -501,6 +507,7 @@ impl TextView {
             scrollable: false,
             max_lines: None,
             code_block_actions: None,
+            code_block_body: None,
             code_block_highlighter: None,
             table_actions: None,
             link_click_handler: None,
@@ -533,6 +540,7 @@ impl TextView {
             scrollable: false,
             max_lines: None,
             code_block_actions: None,
+            code_block_body: None,
             code_block_highlighter: None,
             table_actions: None,
             link_click_handler: None,
@@ -565,6 +573,7 @@ impl TextView {
             scrollable: false,
             max_lines: None,
             code_block_actions: None,
+            code_block_body: None,
             code_block_highlighter: None,
             table_actions: None,
             link_click_handler: None,
@@ -707,6 +716,15 @@ impl TextView {
         self.code_block_actions = Some(Arc::new(move |code_block, window, cx| {
             f(&code_block, window, cx).into_any_element()
         }));
+        self
+    }
+
+    /// Draws a code block's inside as something else than its code, such as a diagram, where `f` gives it.
+    pub fn code_block_body<F>(mut self, f: F) -> Self
+    where
+        F: Fn(&CodeBlock, &mut Window, &mut App) -> Option<AnyElement> + Send + Sync + 'static,
+    {
+        self.code_block_body = Some(Arc::new(f));
         self
     }
 
@@ -1112,6 +1130,7 @@ impl Element for TextView {
                 state.preserve_selection_for_reflow();
             }
             state.code_block_actions = self.code_block_actions.clone();
+            state.code_block_body = self.code_block_body.clone();
             state.code_block_highlighter = code_block_highlighter;
             state.table_actions = self.table_actions.clone();
             state.link_click_handler = self.link_click_handler.clone();

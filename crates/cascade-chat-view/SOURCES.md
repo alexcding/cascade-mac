@@ -9,6 +9,7 @@ How it moves is Alma's.** This file says which part is from what, so either can 
 | Motion: letters coming out, the page gliding after them, when it follows | Alma (`src/ios-native/Alma`) | 0.4.3078 | MIT |
 | Drawing and layout | GPUI 0.3.0, GPUI Kit 1.1.0 (patched, below) | | Apache-2.0 |
 | Maths | [RaTeX](https://github.com/erweixin/RaTeX), a Rust port of KaTeX, which Synara uses | 0.1.16 | MIT |
+| Diagrams | [merman](https://github.com/Latias94/merman), which redoes Mermaid 12.4.1, the release Synara uses | 0.14.0 | MIT or Apache-2.0; its ELK layout EPL-2.0 |
 | Code colours | tree-sitter, with the GitHub light and dark palettes Synara's highlighter (Shiki) uses | | MIT |
 
 Synara's and Alma's licences are in `licenses/`, GPUI's and the Kit's beside their code in `vendor/`.
@@ -27,6 +28,7 @@ Synara paths are under `apps/web/src`, vendored in this repository at `macos/web
 | `markdown.rs` `fence`, `code_header` | `lib/codeFence.ts`, and the code block in `components/ChatMarkdown.tsx` |
 | `markdown.rs` `alert` | GitHub alerts in `components/ChatMarkdown.tsx` |
 | `markdown.rs` `Marks`, `file_icon` | the icons of links and files, `lib/linkChips.ts` |
+| `diagram.rs` | `components/MermaidDiagram.tsx`, `MermaidDiagramViewer.tsx`; drawn by merman |
 | `icons.rs`, `icons/` | Synara's central icons (generated list) |
 | `math.rs` | `.katex` in `index.css`; laid out by RaTeX |
 | `chat.rs` `row` | `components/chat/MessagesTimeline.tsx`: bubble, column width, space between rows |
@@ -59,6 +61,7 @@ iPhone platform crates (0.3.0), is in `vendor/patches`; run `vendor/patches.sh` 
   `lib/markdownTableRepair.ts`, `remarkWikiLinks.ts`, `remarkHtmlBreaks.ts` and `remarkImageRows.ts`; and the person's
   line breaks (`remark-breaks`). The repair keeps the text's length, so a selection still finds its place in the source.
 - `text/{state,inline,stream_fade}.rs`: a reveal the host drives (`set_reveal`), which `motion.rs` moves.
+- `text/{node,text_view,state}.rs`: `code_block_body`, which puts a diagram where a block's code would be.
 - `component/input/search.rs`: one icon the released `gpui-kit-assets` does not have yet; nothing here shows it.
 - `gpui_platform_apple/text_system.rs`: letter spacing (a made-up font feature, `TRAK`), and the medium weight, which
   the font matcher missed.
@@ -78,10 +81,17 @@ both; text is selected with the pointer on the Mac only.
   fetched, as in the app's own chat page.
 - The right edge always leaves the scroller its 10 points; Synara's page takes them back when it does not scroll.
 - A dashed table row is repaired only where the new one fits in as many characters: a head of up to twice its cells.
-- Not here yet: Mermaid diagrams, skill and mention chips, right-to-left text.
+- Diagrams: merman measures words a little differently, so boxes can be a few points off; there is no full-screen button, a
+  zoomed one is dragged with the pointer only, and the rarest kinds (C4's and architecture's icons, Wardley, …) stay code.
+- Not here yet: skill and mention chips, right-to-left text.
 
 ## Checking it
 
 `tools/match.sh tools/one.md` (add `phone` for the iPhone's sizes) draws a message in Synara's own page and in this view,
 light and dark, on the second display, and prints how far each line is apart; the pictures are left in `tools/out`.
-`chat-bench` measures streaming, scrolling, switching, memory and idling.
+`STREAM=1` has `chat-page` write the message as an agent does. `chat-bench` measures streaming, scrolling, switching, memory and idling.
+
+## Size
+
+The iPhone's library, as `ios/build.sh` makes it, is 72 MB, 19.5 MB zipped. About 39 MB of it is the grammars that colour
+code (Kotlin, C#, Swift, Scala and C++ are half of that; each is a feature of `gpui-component`), and about 8 MB merman.
