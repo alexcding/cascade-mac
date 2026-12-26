@@ -13,6 +13,7 @@ fn main() {
     let wait = num("WAIT", 1800.) as u64;
     let stream = env("STREAM").is_some();
     let folder = env("FOLDER");
+    let drag = env("DRAG").and_then(|v| v.parse::<f32>().ok());
     // TURNS=n asks n times, PICK=y holds the rail there, JUMP=row goes to a message.
     let (turns, pick, jump) = (num("TURNS", 1.) as usize, env("PICK").and_then(|v| v.parse::<f32>().ok()), env("JUMP").and_then(|v| v.parse::<usize>().ok()));
     let text = std::fs::read_to_string(env("MD").expect("MD")).unwrap();
@@ -21,7 +22,8 @@ fn main() {
         let p = Palette::new(dark);
         install(&p, &m, cx);
         let opts = WindowOptions { window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(x), px(y)), size(px(w), px(h))))), titlebar: None, focus: false, show: true, inactive_frame_interval: None, ..Default::default() };
-        gpui_kit::open_window(opts, cx, move |_, cx| cx.new(|cx| {
+        gpui_kit::open_window(opts, cx, move |window, cx| cx.new(|cx| {
+            let handle = window.window_handle();
             let mut chat = Chat::new(p, m, scroll);
             chat.folder = folder.clone().map(Into::into);
             let ask = Message { user: true, text: "Show me **everything** with `code` please".into() };
@@ -48,9 +50,23 @@ fn main() {
                 cx.spawn(async move |chat, cx| {
                     cx.background_executor().timer(Duration::from_millis(500)).await;
                     let _ = chat.update(cx, |c, cx| { if let Some(y) = pick { c.rail_hover(Some(y), cx) } if let Some(row) = jump { c.jump(row, cx) } });
+                    // DRAG=y presses the rail at PICK, drags to y, well off to the side, and lets go there.
+                    if let (Some(from), Some(to)) = (pick, drag) {
+                        for step in 0..=11 {
+                            let position = point(px(w - 10. - step.min(10) as f32 * 4.), px(from + (to - from) * step.min(10) as f32 / 10.));
+                            let left = MouseButton::Left;
+                            let _ = handle.update(cx, |_, window, cx| window.dispatch_event(match step {
+                                0 => PlatformInput::MouseDown(MouseDownEvent { position, button: left, click_count: 1, ..Default::default() }),
+                                11 => PlatformInput::MouseUp(MouseUpEvent { position, button: left, click_count: 1, ..Default::default() }),
+                                _ => PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: Some(left), ..Default::default() }),
+                            }, cx));
+                            println!("on {:?}", chat.update(cx, |c, _| c.rail_pick()));
+                            cx.background_executor().timer(Duration::from_millis(33)).await;
+                        }
+                    }
                     for _ in 0..12 {
                         cx.background_executor().timer(Duration::from_millis(33)).await;
-                        if jump.is_some() { let _ = chat.update(cx, |c, _| println!("row {} at {:.1}", c.first_row(), c.offset())); }
+                        if jump.or(drag.map(|_| 0)).is_some() { let _ = chat.update(cx, |c, _| println!("row {} at {:.1}", c.first_row(), c.offset())); }
                     }
                 }).detach();
             }

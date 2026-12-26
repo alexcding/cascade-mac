@@ -298,15 +298,35 @@ impl Chat {
         let drawn = self.rail.view(&self.palette, &self.metrics)?;
         let strip = self.rail.strip().filter(|_| !self.metrics.touch).map(|b| {
             div().id("rail").absolute().left(b.origin.x).top(b.origin.y).w(b.size.width).h(b.size.height).cursor_pointer().block_mouse_except_scroll()
-                .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| { let y = f32::from(e.position.y - this.list.viewport_bounds().top()); this.rail_hover(Some(y), cx) }))
-                .on_hover(cx.listener(|this, over: &bool, _, cx| if !over { this.rail_hover(None, cx) }))
+                .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| if !this.rail.dragged { let y = this.on_page(e.position).1; this.rail_hover(Some(y), cx) }))
+                .on_hover(cx.listener(|this, over: &bool, _, cx| if !over && !this.rail.dragged { this.rail_hover(None, cx) }))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, cx| { let (x, y) = this.on_page(e.position); this.rail_touch(Touch::Began, x, y, cx); }))
                 .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, window, cx| {
                     if this.rail.wheel(f32::from(e.delta.pixel_delta(window.line_height()).y)) { cx.stop_propagation(); this.stir(cx) }
                 }))
-                .on_click(cx.listener(|this, _, _, cx| if let Some(row) = this.rail.pick().map(|i| this.rail.marks()[i].row) { this.jump(row, cx) }))
         });
-        Some(div().absolute().top_0().left_0().size_full().child(drawn).children(strip))
+        // Pressed, it is dragged wherever the pointer goes; let go on a message, the page goes there.
+        let this = cx.entity();
+        let drag = self.rail.dragged.then(|| canvas(|_, _, _| (), move |_, _, window, _| {
+            let moved = this.clone();
+            window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| if phase == DispatchPhase::Capture {
+                moved.update(cx, |this, cx| {
+                    let (x, y) = this.on_page(e.position);
+                    let held = e.pressed_button == Some(MouseButton::Left);
+                    this.rail_touch(if held { Touch::Moved } else { Touch::Cancelled }, x, y, cx);
+                });
+                cx.stop_propagation();
+            });
+            window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| if phase == DispatchPhase::Capture && e.button == MouseButton::Left {
+                this.update(cx, |this, cx| {
+                    let (x, y) = this.on_page(e.position);
+                    if let Some(row) = this.rail_touch(Touch::Ended, x, y, cx) { this.jump(row, cx) }
+                });
+            });
+        }).absolute().size_full());
+        Some(div().absolute().top_0().left_0().size_full().child(drawn).children(strip).children(drag))
     }
+    fn on_page(&self, at: Point<Pixels>) -> (f32, f32) { let page = self.list.viewport_bounds(); (f32::from(at.x - page.left()), f32::from(at.y - page.top())) }
 
     // MARK: A host's scrolling (the iPhone)
 

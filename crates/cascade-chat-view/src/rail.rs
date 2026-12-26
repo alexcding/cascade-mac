@@ -85,6 +85,8 @@ pub struct Rail {
     finger: bool,
     pick: Option<usize>,
     grabbed: (f32, f32),
+    /// A finger or a pressed pointer has it.
+    pub dragged: bool,
     dropped: bool,
     /// Each bar's width and darkness.
     ticks: Vec<(Turn, Turn)>,
@@ -139,7 +141,8 @@ impl Rail {
         let (top, tall) = self.room();
         match self.at {
             Some(at) if self.finger => self.end() * ((at - top) / tall).clamp(0., 1.),
-            Some(_) => self.scroll,
+            // Dragged past an end, the pointer takes the rail with it.
+            Some(_) => match self.pick.filter(|_| self.dragged) { Some(i) => self.scroll.clamp((self.y(i) + k::PAD - tall).max(0.), (self.y(i) - k::PAD).max(0.)), None => self.scroll },
             None => self.current.map_or(0., |i| self.y(i) - tall / 2.),
         }.clamp(0., self.end().max(0.))
     }
@@ -161,10 +164,10 @@ impl Rail {
         let wide = if self.touch { k::TOUCH } else if self.roomy() { k::RAIL } else { 26. };
         Some(Bounds::new(point(px(self.size.0 - wide), px(top - past)), size(px(wide), px(tall + 2. * past))))
     }
-    /// A finger that has taken the rail, at a place in the page. Gives the message to go to when it is let go on one.
+    /// A finger that has taken the rail, or a pointer that pressed it, at a place in the page. Gives the message to go to when it is let go on one.
     pub fn touch(&mut self, phase: Touch, x: f32, y: f32) -> Option<usize> {
         match phase {
-            Touch::Began => { self.dropped = false; self.grabbed = (x, y); self.finger = true; self.hover(y); None }
+            Touch::Began => { self.dropped = false; self.dragged = true; self.grabbed = (x, y); self.finger = self.touch; self.hover(y); None }
             Touch::Moved => {
                 if self.dropped { return None }
                 let (dx, dy) = (x - self.grabbed.0, y - self.grabbed.1);
@@ -174,17 +177,19 @@ impl Rail {
             Touch::Ended | Touch::Cancelled => {
                 let to = self.pick.filter(|_| phase == Touch::Ended && !self.dropped);
                 self.dropped = false;
+                self.dragged = false;
                 self.let_go();
                 to
             }
         }
     }
+    /// The pointer or finger is here, down the page.
     pub fn hover(&mut self, y: f32) { if self.shown() { self.at = Some(y); self.point() } }
     pub fn let_go(&mut self) { self.at = None; self.finger = false; self.pick = None }
     fn point(&mut self) {
         let Some(at) = self.at else { return };
         // By where the rail is going, so a finger's message does not change as the rail gets there.
-        let y = at - self.room().0 + self.goal();
+        let y = at - self.room().0 + if self.finger { self.goal() } else { self.scroll };
         self.pick = Some((((y - k::PAD) / self.gap()).round().max(0.) as usize).min(self.marks.len().saturating_sub(1)));
     }
 
@@ -369,6 +374,20 @@ mod tests {
         let (top, tall) = r.room();
         assert!(near(tall, 560.));
         for (y, i) in [(top, 0), (top + tall, 199)] { r.touch(Touch::Began, 390., y); assert_eq!(r.pick(), Some(i)); settle(&mut r); assert_eq!(r.pick(), Some(i)); r.let_go() }
+    }
+    #[test]
+    fn a_drag_goes_on_past_the_rails_end() {
+        let mut r = rail(200, 1000., &Metrics::MAC);
+        r.read(0..2);
+        settle(&mut r);
+        let (top, tall) = r.room();
+        r.touch(Touch::Began, 990., top + 12.);
+        assert_eq!(r.pick(), Some(0), "a press picks what is under it");
+        r.touch(Touch::Moved, 940., top + tall + 60.);
+        assert_eq!(r.pick(), Some(61));
+        settle(&mut r);
+        assert!(near(r.y(61) - r.scroll, tall - k::PAD));
+        assert_eq!(r.touch(Touch::Ended, 940., top + tall + 60.), Some(61));
     }
     #[test]
     fn cuts_a_preview_as_synara_does() {
