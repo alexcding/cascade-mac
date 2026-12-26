@@ -78,6 +78,8 @@ def sign_app(app, identity, local, app_entitlements=CONFIG / "Cascade.entitlemen
         entitlements = []
         if binary == app / "Contents/MacOS/Cascade":
             entitlements = ["--entitlements", app_entitlements]
+        elif binary == app / "Contents/Helpers/codex-acp":
+            entitlements = ["--entitlements", CONFIG / "CodexACP.entitlements"]
         elif "Frameworks" in binary.parts:
             entitlements = ["--preserve-metadata=entitlements"]
         run(*common, *entitlements, binary)
@@ -158,13 +160,21 @@ def main():
     if not args.local and info.get("CascadeBuildConfiguration") != "Release":
         parser.error("Build the Release configuration before preparing a distribution")
     # The backend is linked into the app binary (crates/cascade-backend/src/ffi.rs);
-    # only the PTY helper ships as a separate executable.
-    for relative in ["Contents/Helpers/cascade-ptyd"]:
+    # only the PTY helper and the program Codex's chats go through ship as separate executables.
+    for relative in ["Contents/Helpers/cascade-ptyd", "Contents/Helpers/codex-acp"]:
         if not (app / relative).is_file():
             parser.error("Run bundle-backend.sh before packaging: missing " + relative)
     # Loaded when a chat is first shown, so nothing else would miss it: every chat would be blank.
     if not (app / "Contents/Frameworks/libCascadeChatView.dylib").is_file():
         parser.error("The shared chat view was not built (build-chat-view.sh): missing Contents/Frameworks/libCascadeChatView.dylib")
+    # The library is one kept from an earlier build when its source is the same; say so again before it is given to anyone.
+    stamp = app / "Contents/Resources/ChatView.fingerprint"
+    profile = "ship" if info.get("CascadeBuildConfiguration") == "Release" else "release"
+    script = Path(__file__).resolve().parents[2] / "crates/cascade-chat-view/library.sh"
+    source = subprocess.run([str(script), "mac", profile, "--fingerprint"], check=True, capture_output=True, text=True).stdout
+    # The part before the dash is the source; the rest is the Xcode, and the one chosen here may not be the one that built it.
+    if not stamp.is_file() or stamp.read_text().strip().split("-")[0] != source.strip().split("-")[0]:
+        parser.error("The chat view in the app was not built from this source; build the app again")
     if (app / "Contents/Helpers/cascade-backend").exists():
         parser.error("Stale helper remains; rerun bundle-backend.sh: Contents/Helpers/cascade-backend")
     for relative in ["Contents/Helpers/cascade-node", "Contents/Resources/backend"]:

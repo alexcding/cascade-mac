@@ -75,6 +75,8 @@ enum CodexMenu {
             || compactFooter(last, after: index, in: rows) {
             continuation.removeLast()
         }
+        // Codex 0.180 has a rule over its box and one under it.
+        if continuation.last.map(isRule) == true { continuation.removeLast() }
         return ([text(String(rows[index].dropFirst()))] + continuation).joined(separator: "\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -83,7 +85,7 @@ enum CodexMenu {
     /// separating the footer from the input so a model name in a draft stays text.
     private static func compactFooter(_ last: String, after prompt: Int, in rows: [String]) -> Bool {
         guard let end = rows.lastIndex(where: { text($0) == last }), end > prompt + 1,
-              text(rows[end - 1]).isEmpty else { return false }
+              text(rows[end - 1]).isEmpty || isRule(text(rows[end - 1])) else { return false }
         return last.wholeMatch(of: /GPT-[0-9.]+(?: [A-Za-z0-9-]+)? (?:low|medium|high|xhigh)/) != nil
     }
 
@@ -99,6 +101,7 @@ enum CodexMenu {
         return shown.contains { $0.contains("esc to interrupt") } ? .working : .idle
     }
 
+    private static func isRule(_ row: String) -> Bool { row.count >= 10 && row.allSatisfy { $0 == "─" } }
     private static func text(_ row: String) -> String { row.trimmingCharacters(in: .whitespaces) }
     /// What Codex writes in an empty field.
     private static func isPlaceholder(_ text: String) -> Bool { text.hasPrefix("Type ") }

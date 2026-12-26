@@ -168,6 +168,7 @@ async fn simulate(case: Scenario) -> (Result<()>, Trace, usize) {
     let agent = tokio::spawn(async move {
         let mut child = server.next().await;
         assert_eq!(child.spec.program, "codex-acp");
+        assert_eq!(child.spec.env, [("CODEX_PATH".to_owned(), "codex".to_owned())]);
         assert_eq!(child.spec.cwd.unwrap().to_str(), Some(path.as_str()));
         let mut lines = BufReader::new(child.stdin).lines();
         let mut prompts = 0;

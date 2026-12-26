@@ -13,7 +13,7 @@
     <key>CascadeCloudContainer</key>
     <string>$(CASCADE_ICLOUD_CONTAINER)</string>
     <key>NSCameraUsageDescription</key>
-    <string>Cascade reads the QR code your Mac shows to pair with it.</string>
+    <string>Cascade takes the photos you add to a message, and reads the QR code your Mac shows to pair with it.</string>
     <!-- A Mac's QR code (PairingLink). -->
     <key>CFBundleURLTypes</key>
     <array>

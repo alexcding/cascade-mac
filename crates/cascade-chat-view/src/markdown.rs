@@ -170,14 +170,21 @@ impl Global for Copied {}
 pub fn on_copied(cx: &mut App, then: impl Fn() + 'static) { cx.observe_global::<Copied>(move |_| then()).detach() }
 
 fn button(id: impl Into<ElementId>, name: &str, size: f32, p: &Palette, active: bool, on: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
+    icon_button(id, icon(name, u(size / 2.), if active { p.fg } else { p.muted }), size, p, on)
+}
+pub(crate) fn icon_button(id: impl Into<ElementId>, icon: Svg, size: f32, p: &Palette, on: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<Div> {
     let (fg, hover) = (p.fg, p.hover);
     div().id(id).group("b").size(u(size)).flex_shrink_0().rounded_full().flex().items_center().justify_center().hover(move |s| s.bg(hover))
-        .child(icon(name, u(size / 2.), if active { fg } else { p.muted }).group_hover("b", move |s| s.text_color(fg)))
+        .child(icon.group_hover("b", move |s| s.text_color(fg)))
         .on_click(move |_, w, cx| on(w, cx))
 }
 pub(crate) fn copy_button(id: &'static str, text: SharedString, size: f32, p: &Palette, cx: &App) -> impl IntoElement {
+    copying(id, text, "md-copy", size, size / 2., p, cx)
+}
+/// The same with an icon of its own, `glyph` large.
+pub(crate) fn copying(id: &'static str, text: SharedString, name: &str, size: f32, glyph: f32, p: &Palette, cx: &App) -> Stateful<Div> {
     let done = cx.try_global::<Copied>().is_some_and(|c| c.0.as_ref() == Some(&text));
-    button(id, if done { "check" } else { "md-copy" }, size, p, false, move |_, cx| {
+    icon_button(id, icon(if done { "check" } else { name }, u(glyph), p.muted), size, p, move |_, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
         crate::item::act(crate::Act::Copied, cx);
         cx.set_global(Copied(Some(text.clone())));

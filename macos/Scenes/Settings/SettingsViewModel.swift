@@ -25,6 +25,8 @@ import Observation
     }
     let clis: CLISettingsViewModel
     let webhooks: WebhookForwardingViewModel
+    let claudeChat: ChatACPSettingsViewModel
+    let codexChat: ChatACPSettingsViewModel
     let worktrees: WorktreeListViewModel
     let remote: RemoteSettingsViewModel
     let diagnostics: DiagnosticsViewModel
@@ -61,9 +63,10 @@ import Observation
     init(clis: CLISettingsViewModel, diagnostics: DiagnosticsViewModel, loginItem: LoginItemViewModel, fonts: FontSettingsViewModel,
          resources: ResourceUsageViewModel, adBlock: BrowserSettingsViewModel, fileIcons: FileIconSettingsViewModel, microphone: MicrophoneAccessViewModel,
          webhooks: WebhookForwardingViewModel = WebhookForwardingViewModel(),
+         claudeChat: ChatACPSettingsViewModel = ChatACPSettingsViewModel(.claude), codexChat: ChatACPSettingsViewModel = ChatACPSettingsViewModel(.codex),
          worktrees: WorktreeListViewModel = WorktreeListViewModel(),
          remote: RemoteSettingsViewModel = RemoteSettingsViewModel()) {
-        self.clis = clis; self.webhooks = webhooks; self.worktrees = worktrees; self.remote = remote; self.diagnostics = diagnostics; self.loginItem = loginItem; self.microphone = microphone
+        self.clis = clis; self.webhooks = webhooks; self.claudeChat = claudeChat; self.codexChat = codexChat; self.worktrees = worktrees; self.remote = remote; self.diagnostics = diagnostics; self.loginItem = loginItem; self.microphone = microphone
         self.fonts = fonts
         self.resources = resources; self.adBlock = adBlock; self.fileIcons = fileIcons
     }
@@ -104,7 +107,7 @@ import Observation
         // The app may have been installed or removed since the last look.
         if active && section == .browser { adBlock.refresh() }
         if active && section == .editor { Task { await fileIcons.refresh() } }
-        if active && section == .clis { clis.refresh(); webhooks.refresh() } else { clis.cancelReads() }
+        if active && section == .clis { clis.refresh(); webhooks.refresh(); claudeChat.refresh(); codexChat.refresh() } else { clis.cancelReads() }
         // Sessions come and go, and a folder can be deleted from under its worktree, so read each time.
         if active && section == .worktrees { worktrees.refresh() }
         if active && section == .shortcuts { refreshAgentCatalogs() }
@@ -194,12 +197,14 @@ import Observation
         connection = UUID(); cancelRead(); service = nil
     }
     private func cancelRead() { readGeneration = UUID(); task?.cancel(); task = nil; loading = false }
-    func retire() { active = false; retired = true; onAction = { _ in }; clis.retire(); webhooks.retire(); worktrees.retire(); remote.retire(); loginItem.retire(); microphone.retire(); adBlock.retire(); fileIcons.retire(); disconnect() }
+    func retire() { active = false; retired = true; onAction = { _ in }; clis.retire(); webhooks.retire(); claudeChat.retire(); codexChat.retire(); worktrees.retire(); remote.retire(); loginItem.retire(); microphone.retire(); adBlock.retire(); fileIcons.retire(); disconnect() }
     func stop() async {
         let read = task; active = false; disconnect(); diagnostics.stop()
         resources.stop()
         let cliReads = clis.disconnect()
         webhooks.disconnect()
+        claudeChat.disconnect()
+        codexChat.disconnect()
         worktrees.disconnect()
         remote.disconnect()
         microphone.setActive(false)

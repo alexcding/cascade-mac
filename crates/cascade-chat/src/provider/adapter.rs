@@ -73,6 +73,8 @@ pub enum SessionCommand {
     RespondToRequest { request_id: ApprovalRequestId, decision: ProviderApprovalDecision, reply: Reply<()> },
     RespondToUserInput { request_id: ApprovalRequestId, answers: ProviderUserInputAnswers, reply: Reply<()> },
     SetRuntimeMode { mode: RuntimeMode, reply: Reply<()> },
+    /// Whether the agent is at nothing, a command it left running included, so that ending it loses nothing.
+    IsIdle { reply: Reply<bool> },
     /// Ends the CLI. The session emits `session.exited` and its task finishes.
     Stop { reply: Reply<()> },
 }
@@ -83,11 +85,21 @@ pub enum SessionCommand {
 pub struct ProviderSessionHandle {
     pub thread_id: ThreadId,
     commands: mpsc::UnboundedSender<SessionCommand>,
+    over_acp: bool,
 }
 
 impl ProviderSessionHandle {
     pub fn new(thread_id: ThreadId, commands: mpsc::UnboundedSender<SessionCommand>) -> Self {
-        Self { thread_id, commands }
+        Self { thread_id, commands, over_acp: false }
+    }
+
+    /// One driven over ACP, which takes commands the CLI's own protocol does not.
+    pub fn new_over_acp(thread_id: ThreadId, commands: mpsc::UnboundedSender<SessionCommand>) -> Self {
+        Self { over_acp: true, ..Self::new(thread_id, commands) }
+    }
+
+    pub fn is_over_acp(&self) -> bool {
+        self.over_acp
     }
 
     pub fn is_alive(&self) -> bool {
@@ -100,6 +112,10 @@ impl ProviderSessionHandle {
             .send(command(reply))
             .map_err(|_| anyhow!("the provider session has ended"))?;
         answer.await.map_err(|_| anyhow!("the provider session ended before it answered"))?
+    }
+
+    pub async fn is_idle(&self) -> Result<bool> {
+        self.ask(|reply| SessionCommand::IsIdle { reply }).await
     }
 
     pub async fn send_turn(&self, input: ProviderSendTurnInput) -> Result<ProviderTurnStartResult> {

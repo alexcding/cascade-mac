@@ -35,7 +35,7 @@ struct ConnectionsView: View {
                                     Spacer(minLength: 8)
                                     if let link { MacLinkTag(link: link) }
                                 }
-                            } icon: { Image(systemName: "desktopcomputer") }
+                            } icon: { Image(systemName: model.roads.symbol(mac)) }
                             .swipeActions {
                                 Button("Forget", role: .destructive) { removing = mac }
                             }
@@ -142,9 +142,9 @@ private struct WelcomeView: View {
         }
         .safeAreaInset(edge: .bottom) {
             Button(action: pair) {
-                Text("Pair a Mac").font(.headline).frame(maxWidth: 380).frame(height: 36)
+                Text("Pair a Mac").font(.headline).foregroundStyle(Color.onComposerButton).frame(maxWidth: 380).frame(height: 36)
             }
-            .buttonStyle(.glassProminent).controlSize(.large)
+            .buttonStyle(.glassProminent).tint(.composerButton).controlSize(.large)
             .padding(.horizontal, 24).padding(.vertical, 12)
         }
     }

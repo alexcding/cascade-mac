@@ -116,6 +116,8 @@ struct DictationWave: Equatable {
     static let rate = 20.0
     private static let samplesPerBar = 800, kept = 400
     private(set) var bars: [Float] = []
+    /// How many there were in all: only the last are kept.
+    private(set) var said = 0
     /// How many bars the last piece of sound brought, and when: they are drawn as they were said, not at once.
     private(set) var arrived = 0
     private(set) var at = Date.distantPast
@@ -134,6 +136,7 @@ struct DictationWave: Equatable {
                 guard count == Self.samplesPerBar else { continue }
                 bars.append(Self.level(rms: (sum / Float(count)).squareRoot()))
                 arrived += 1
+                said += 1
                 (sum, count) = (0, 0)
             }
         }
@@ -310,6 +313,8 @@ private final class DictationTap: @unchecked Sendable {
     private let microphone: any DictationMicrophone
     @ObservationIgnored private var limit: Task<Void, Never>?
     private static weak var current: DictationCapture?
+    /// What must be silent while the microphone is on, or its words are taken for the person's.
+    static var starts: @MainActor () -> Void = {}
 
     init(microphone: (any DictationMicrophone)? = nil) {
         self.microphone = microphone ?? SystemDictationMicrophone()
@@ -318,6 +323,7 @@ private final class DictationTap: @unchecked Sendable {
     func start(exchange: @escaping Exchange, prepare: @escaping @MainActor () async throws -> Void = {},
                insert: @escaping @MainActor (String) async throws -> Void) {
         guard !active else { return }
+        Self.starts()
         Self.current?.cancel()
         Self.current = self
         failure = nil

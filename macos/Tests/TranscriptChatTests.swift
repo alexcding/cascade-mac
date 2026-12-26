@@ -115,6 +115,11 @@ import Testing
         #expect(CodexMenu.composerText(["› hello", "", footer]) == "hello")
         #expect(CodexMenu.hasDraft(["› ", footer]))
         #expect(CodexMenu.hasDraft(["› ", "  my draft", "", footer]))
+        // Codex 0.180 has rules about its box, and says two things under it when it is empty.
+        let rule = String(repeating: "─", count: 100), foot = ["  gpt-6.3 default · /private/tmp/work", "  ← for agents · ? for shortcuts"]
+        #expect(CodexMenu.promptLine([rule, "› Ask Codex to do anything", rule] + foot) == .idle)
+        #expect(!CodexMenu.hasDraft([rule, "› Ask Codex to do anything", rule] + foot))
+        #expect(CodexMenu.composerText([rule, "› hello", "  there", rule, foot[0]]) == "hello\nthere")
     }
 
     @Test func onlyTheSyncedDraftCanBeSentOnce() async throws {
@@ -124,7 +129,7 @@ import Testing
             try await input.sendChat("stale") { _ in Issue.record("Stale draft was submitted") }
         }
         let chat = ChatFixture().model()
-        var checked: [String?] = []
+        var checked: [RemoteAgentPrompt.Pasted?] = []
         try await input.sendChat("from phone") { _ in
             try await TranscriptChatModel.sendShared(input.text, in: chat) { text, files, key, check in
                 try await check()
@@ -136,8 +141,20 @@ import Testing
                 try await check()
             } check: { checked.append($0) }
         }
-        #expect(checked == [nil, "from phone"])
+        #expect(checked.map { $0?.text } == [nil, "from phone"])
         #expect(input.text.isEmpty && !chat.sending && chat.pendingPrompts == ["from phone"])
+    }
+
+    /// At each look the agent's box holds what was pasted by then: the files first, but after a command.
+    @Test(arguments: [("look", [nil, "|/a.jpg", "look|/a.jpg"]), ("", [nil, "|/a.jpg"]), ("/review", [nil, "/review|", "/review|/a.jpg"])] as [(String, [String?])])
+    func filesOfAPhonesMessageAreLookedForToo(text: String, looks: [String?]) async throws {
+        let chat = ChatFixture().model(), file = ChatAttachment(path: "/a.jpg", name: "a.jpg")
+        var checked: [String?] = []
+        try await TranscriptChatModel.sendShared(text, files: [file], in: chat) { _, files, _, check in
+            #expect(files == [file])
+            for _ in looks { try await check() }
+        } check: { checked.append($0.map { "\($0.text)|\($0.files.joined())" }) }
+        #expect(checked == looks && chat.pendingPrompts == [TranscriptChatModel.shown(text, with: [file])])
     }
 
     @Test func rejectedSendKeepsOneDraftAndSuccessKeepsNewEdits() async throws {

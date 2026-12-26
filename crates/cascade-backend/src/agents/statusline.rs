@@ -203,9 +203,9 @@ mod tests {
         let script = home.join(SCRIPT_NAME);
         fs::write(&script, SCRIPT).unwrap();
         // Drawn for a task at a given width and locale, its colours taken out.
-        let draw_in = |task: &str, input: &Value, columns: usize, locale: &str| {
+        let draw_at = |task: &str, input: &Value, columns: usize, locale: &str, run: &str| {
             let mut child = Command::new("/bin/sh").arg(&script).arg(task).env("HOME", &home)
-                .env("COLUMNS", columns.to_string()).env("LC_ALL", locale)
+                .env("COLUMNS", columns.to_string()).env("LC_ALL", locale).env("CASCADE_RUN_ID", run)
                 .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
             child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
             let raw = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
@@ -216,6 +216,7 @@ mod tests {
             }
             plain
         };
+        let draw_in = |task: &str, input: &Value, columns: usize, locale: &str| draw_at(task, input, columns, locale, "");
         let draw = |input: &Value, columns: usize| draw_in("task-1", input, columns, "en_US.UTF-8");
         let full = json!({"model":{"id":"claude-opus-4-7","display_name":"Opus 4.7"},"effort":{"level":"high"},
             "context_window":{"context_window_size":200_000,
@@ -230,6 +231,9 @@ mod tests {
             "seven_day":{"used_percentage":48}});
         // Right-aligned to the edge, 4 columns kept for Claude Code's indent.
         let wide = draw(&spent, 140);
+        // In Cascade's own terminal it ends six columns sooner, clear of the dictation mic.
+        let beside_mic = draw_at("task-mic", &spent, 140, "en_US.UTF-8", "pty1-2");
+        assert_eq!(beside_mic.chars().count() + 6, wide.chars().count(), "{beside_mic}");
         assert!(wide.starts_with("Opus 4.7 · high · 84k / 200k (42%) · $8.50  "), "{wide}");
         assert!(wide.ends_with("  session 98% left (2h11m) · week 52% left\n"), "{wide}");
         assert_eq!(wide.trim_end().chars().count(), 136, "{wide}");

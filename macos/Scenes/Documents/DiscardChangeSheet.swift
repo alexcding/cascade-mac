@@ -5,8 +5,8 @@ struct DiscardChangeSheet: View {
     let proposal: DiscardProposal
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(String(localized: "Discard this change block?")).font(.title2.weight(.semibold))
-            Text(proposal.path).font(.headline).textSelection(.enabled)
+            Text(String(localized: "Discard this change block?")).font(Theme.Typography.dialogTitle)
+            Text(proposal.path).fontWeight(.medium).textSelection(.enabled)
             Text(String(localized: "This rewrites the selected block on disk and cannot be undone. Other change blocks remain."))
             ScrollView([.horizontal, .vertical]) {
                 Text(proposal.patch).font(.system(.caption, design: .monospaced)).textSelection(.enabled)

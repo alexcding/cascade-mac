@@ -17,8 +17,10 @@ cp "$ROOT/crates/cascade-ptyd/target/release/cascade-ptyd" "$APP/Contents/Helper
 # The backend is linked into the app binary now; drop a helper left by an older bundle.
 rm -f "$APP/Contents/Helpers/cascade-backend" "$APP/Contents/Helpers/cascade-node" "$APP/Contents/Resources/Licenses/Node-LICENSE"
 
+"$ROOT/macos/scripts/build-codex-acp.sh" "$APP"
+
 # The native toolbar's provider artwork. The app is native Swift over the Rust
-# backend: no JavaScript runtime ships with it, only the bundled pages' own scripts.
+# backend: the one JavaScript runtime with it is inside codex-acp, beside the bundled pages' own scripts.
 rm -rf "$APP/Contents/Resources/CascadeImages" "$APP/Contents/Resources/backend"
 mkdir -p "$APP/Contents/Resources/CascadeImages"
 cp -R "$ROOT/macos/Resources/ProviderImages/." "$APP/Contents/Resources/CascadeImages/"

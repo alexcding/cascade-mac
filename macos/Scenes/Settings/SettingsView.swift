@@ -151,6 +151,8 @@ struct SettingsView: View {
             WorkflowHooksSection(model: model.clis)
             AgentStatusLineSection(model: model.clis)
             CodexPermissionsSection()
+            ChatACPSection(model: model.claudeChat, clis: model.clis)
+            ChatACPSection(model: model.codexChat, clis: model.clis)
             Section("Polling") {
                 Text("Choose how often Cascade checks GitHub and Jira for updates.")
                     .font(.caption).foregroundStyle(Theme.textSecondary)

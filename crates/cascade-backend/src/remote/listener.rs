@@ -171,7 +171,9 @@ pub(crate) fn router(state: AppState, pairing: Pairing) -> Router {
         .route("/api/session-input", post(session_input).layer(DefaultBodyLimit::max(160 * 1024)))
         .route("/api/session-input/compose", post(compose).layer(DefaultBodyLimit::max(160 * 1024)))
         .route("/api/session-input/send", post(send_chat).layer(DefaultBodyLimit::max(160 * 1024)))
+        .route("/api/session-input/file", post(send_file))
         .route("/api/dictation/send", post(send_dictation).layer(DefaultBodyLimit::max(160 * 1024)))
+        .route("/api/speech", post(speech).layer(DefaultBodyLimit::max(96 * 1024)))
         .route("/api/dictation", post(dictation).layer(DefaultBodyLimit::max(48 * 1024)))
         // Decode authenticated requests before JSON extraction. Pairing and streams stay separate.
         // A device packs any body worth it, so every route that takes one goes above this.
@@ -399,10 +401,27 @@ async fn send_chat(State(state): State<AppState>, Extension(Client(id)): Extensi
     Ok(Json(json!(true)))
 }
 
+/// Part of a file that goes with a message, kept by the app until the message names it.
+async fn send_file(State(state): State<AppState>, Extension(Client(id)): Extension<Client>, Json(file): Json<Value>) -> Result<Json<Value>, ApiError> {
+    let bytes = json!({ "file": file }).to_string();
+    let _ = super::dictation::exchange(&state.remote.dictation, &id, bytes.as_bytes()).await?;
+    Ok(Json(json!(true)))
+}
+
 async fn send_dictation(State(state): State<AppState>, Extension(Client(id)): Extension<Client>, Json(delivery): Json<Value>) -> Result<Json<Value>, ApiError> {
     let bytes = json!({ "delivery": delivery }).to_string();
     let _ = super::dictation::exchange(&state.remote.dictation, &id, bytes.as_bytes()).await?;
     Ok(Json(json!(true)))
+}
+
+/// A reply read aloud on the device: this Mac's Codex answers the device's own audio connection, and the sound goes straight to it.
+async fn speech(State(state): State<AppState>, Extension(Client(id)): Extension<Client>, Json(request): Json<crate::voice::SpeechRequest>) -> Result<Json<Value>, ApiError> {
+    // Listening before looking again, as `stream` does: one removed while a reply is read to it hears no more.
+    let revocations = state.remote.revocations();
+    if !store::client_exists(&state.db, &id).await? {
+        return Err(ApiError::status(StatusCode::UNAUTHORIZED, "unauthorized"));
+    }
+    crate::voice::read_to(&state, &id, request, revoked(state.db.clone(), id.clone(), revocations)).await.map(Json)
 }
 
 async fn dictation(State(state): State<AppState>, Extension(Client(id)): Extension<Client>, Json(frame): Json<Value>) -> Result<Json<Value>, ApiError> {
@@ -521,7 +540,8 @@ struct SessionAgent {
     models: bool,
 }
 
-/// What a session's agent runs on, how full its conversation is and what is used of its plan: `{status, busy, limits, models}`.
+/// What a session's agent runs on, how full its conversation is and what is used of its plan: `{status, busy, limits, models, stops}`.
+/// `stops`: this Mac takes `interrupt`, which an older one refuses.
 /// Read from the agent's own files, for the one session a device shows.
 async fn session_agent(State(state): State<AppState>, Query(asked): Query<SessionAgent>) -> Result<Json<Value>, ApiError> {
     let session = match state.db.task(&asked.task).await? {
@@ -533,7 +553,7 @@ async fn session_agent(State(state): State<AppState>, Query(asked): Query<Sessio
         report.sessions.get(&session.id).is_none_or(|told| told["live"] != true || told["busy"] == true || told["needsInput"] == true)
     };
     let limits = crate::usage::get(State(state.clone())).await.0["agents"][&session.cli]["limits"].take();
-    let mut answer = json!({ "busy": busy, "limits": limits });
+    let mut answer = json!({ "busy": busy, "limits": limits, "stops": true });
     if asked.models {
         answer["models"] = crate::agents::models(&session.cli).await;
     }

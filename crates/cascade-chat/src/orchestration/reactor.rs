@@ -15,6 +15,7 @@
 use std::{path::PathBuf, time::Duration};
 
 use serde_json::{json, Value};
+use tokio::time::Instant;
 
 use crate::{
     checkpointing::store::{
@@ -29,7 +30,7 @@ use crate::{
         provider_runtime::{ProviderRuntimeEvent, ProviderRuntimeEventBody, RuntimeTurnState},
     },
     persistence::store::ProviderSessionRecord,
-    provider::{adapter::ProviderSessionHandle, claude::adapter::is_claude_native_slash_command},
+    provider::{acp::adapter::{COMPACT, GONE}, adapter::ProviderSessionHandle, claude::adapter::is_claude_native_slash_command},
     text_generation::{
         is_generic_chat_thread_title, is_usable_generated_thread_title,
         sanitize_generated_thread_title, title_words, truncate_chat_thread_title, ThreadTitleGenerationInput,
@@ -122,6 +123,8 @@ struct EnsureOptions {
     model_selection: Option<ModelSelection>,
     provider_options: Option<ProviderStartOptions>,
     runtime_mode: Option<RuntimeMode>,
+    /// No message comes with it.
+    at_rest: bool,
 }
 
 /// Why a session could not be had. `reconfigure` is Synara's `session/reconfigure` validation
@@ -375,6 +378,19 @@ impl Actor {
         });
     }
 
+    /// Ends an agent that is at nothing, unless something came since it was asked. Its conversation stays
+    /// the chat's, and the chat shows nothing of it: what the session still says is a gone one's.
+    fn end_idle_agent(&mut self, ctx: &mut Ctx, generation: &str, heard: Instant) {
+        let same = self.sessions.get(&ctx.thread_id).is_some_and(|live| live.generation == generation && live.heard == heard);
+        if !same || !self.at_rest(&ctx.thread_id) {
+            return;
+        }
+        let Some(live) = self.sessions.remove(&ctx.thread_id) else { return };
+        tracing::info!(thread = %ctx.thread_id, "chat: an agent at rest was ended; the next message resumes its conversation");
+        self.generations.insert(ctx.thread_id.clone(), uuid::Uuid::new_v4().to_string());
+        self.stop_in_background(&ctx.thread_id, live.handle, false, None);
+    }
+
     /// Synara `clearSessionResumeCursor` (PS:4560): stop the CLI and forget its conversation, so
     /// the next turn starts a fresh one. Also how a rollback reaches a provider here: Claude's
     /// rollback is this in Synara, and the session handle has no native Codex rollback.
@@ -453,7 +469,8 @@ impl Actor {
             let provider_changed = live.provider != desired_provider;
             let workspace_changed = live.cwd != cwd;
             let options_changed = live.provider_options != provider_options;
-            let profile_changed = claude_selection_requires_restart(&live.model_selection, &desired_selection);
+            let over_acp = live.handle.is_over_acp();
+            let profile_changed = claude_selection_requires_restart(&live.model_selection, &desired_selection, over_acp);
             if !(runtime_changed || provider_changed || workspace_changed || options_changed || profile_changed) {
                 // Both providers switch models in session: the next turn carries the model.
                 let live = self.sessions.get_mut(&thread_id).expect("checked live");
@@ -534,11 +551,14 @@ impl Actor {
                 model_selection: desired_selection.clone(),
                 provider_options,
                 lacks_history,
+                heard: Instant::now(),
             },
         );
-        // Synara `bindSessionToThread`: a session that is connecting shows as starting.
+        // Synara `bindSessionToThread`: a session that is connecting shows as starting. One over ACP connects with
+        // its first message.
         let current = thread.session.as_ref().map(|s| s.status);
-        if current != Some(OrchestrationSessionStatus::Starting) {
+        let connects = !(options.at_rest && handle.is_over_acp());
+        if connects && current != Some(OrchestrationSessionStatus::Starting) {
             let now = now_iso();
             if let Some(session) = self.session_with(&thread_id, |session| {
                 session.status = OrchestrationSessionStatus::Starting;
@@ -652,11 +672,14 @@ impl Actor {
                 !matches!(s.status, OrchestrationSessionStatus::Stopped | OrchestrationSessionStatus::Starting)
                     && s.active_turn_id.is_none()
             });
-        if !idle || self.live_session(&ctx.thread_id).is_none() {
-            return;
-        }
-        if let Err(error) = self.ensure_session(ctx, options) {
-            tracing::warn!(thread = %ctx.thread_id, "chat: could not reconcile the session: {}", error.detail);
+        let Some(before) = self.live_session(&ctx.thread_id).filter(|_| idle).map(|live| live.generation.clone()) else { return };
+        match self.ensure_session(ctx, EnsureOptions { at_rest: true, ..options }) {
+            Ok(ensured) if ensured.generation != before && ensured.handle.is_over_acp() => {
+                // Nothing runs yet, and the next message starts one with the settings of then.
+                self.sessions.remove(&ctx.thread_id);
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(thread = %ctx.thread_id, "chat: could not reconcile the session: {}", error.detail),
         }
     }
 
@@ -811,12 +834,18 @@ impl Actor {
             return;
         }
         let options = EnsureOptions {
+            at_rest: false,
             model_selection: payload.model_selection.clone(),
             provider_options: payload.provider_options.clone(),
             runtime_mode: Some(payload.runtime_mode),
         };
         let session = match self.ensure_session(ctx, options) {
-            Ok(session) => session,
+            Ok(session) => {
+                if let Some(live) = self.sessions.get_mut(&ctx.thread_id) {
+                    live.heard = Instant::now();
+                }
+                session
+            }
             Err(error) => {
                 self.turn_start_failed(ctx, &payload, &error.detail, error.reconfigure);
                 return;
@@ -832,8 +861,14 @@ impl Actor {
         if payload.review_target.is_none() && !native_steer {
             let provider = model_selection_provider(&session.model_selection);
             let lacks_history = self.sessions.get(&ctx.thread_id).is_some_and(|live| live.lacks_history.is_some());
-            // A native command must reach Claude bare: the turn after it carries the recap.
-            let command = provider == ProviderKind::ClaudeAgent && is_claude_native_slash_command(Some(&message.text), None);
+            // A native command must reach Claude bare, and so must the one Codex's adapter has: the turn
+            // after it carries the recap.
+            let over_acp = self.sessions.get(&ctx.thread_id).is_some_and(|live| live.handle.is_over_acp());
+            let command = match provider {
+                ProviderKind::ClaudeAgent => is_claude_native_slash_command(Some(&message.text), None),
+                ProviderKind::Codex => over_acp && message.text == COMPACT,
+                _ => false,
+            };
             if let Some(knowledge) = self.knowledge_recap(ctx, provider) {
                 input.input = Some(with_handoff_context(&knowledge, &message.text));
                 nothing_to_tell = true;
@@ -1023,7 +1058,7 @@ impl Actor {
                     self.drain_queued_turns(ctx);
                 }
             }
-            Err(detail) if !retried && is_stale_claude_resume_error(&detail) => {
+            Err(detail) if !retried && (detail.contains(GONE) || is_stale_claude_resume_error(&detail)) => {
                 // Synara's stale-resume retry (PCR:3591): forget the conversation and send again.
                 self.reset_provider_conversation(ctx);
                 let message = self
@@ -2140,6 +2175,7 @@ impl Actor {
             Internal::TurnSent { generation, payload, native_steer, retried, recap, result, .. } => {
                 self.on_turn_sent(ctx, generation, payload, native_steer, retried, recap, result)
             }
+            Internal::AgentIdle { generation, heard, .. } => self.end_idle_agent(ctx, &generation, heard),
             Internal::Interrupted { turn_id, generation, latest_turn, outcome, .. } => {
                 self.on_interrupted(ctx, turn_id, generation, latest_turn, outcome)
             }
@@ -2239,7 +2275,7 @@ async fn take_back_ranges(
 
 /// Synara `claudeSelectionRequiresRestart` (shared/model.ts:931): a Claude session is spawned
 /// with its maximum effort and its auto-compact window, so a change to either restarts it.
-fn claude_selection_requires_restart(previous: &ModelSelection, next: &ModelSelection) -> bool {
+fn claude_selection_requires_restart(previous: &ModelSelection, next: &ModelSelection, over_acp: bool) -> bool {
     let ModelSelection::ClaudeAgent(next) = next else { return false };
     let ModelSelection::ClaudeAgent(previous) = previous else { return true };
     let profile = |selection: &ClaudeModelSelection| {
@@ -2247,6 +2283,8 @@ fn claude_selection_requires_restart(previous: &ModelSelection, next: &ModelSele
         (
             options.and_then(|o| o.effort) == Some(crate::contracts::model::ClaudeCodeEffort::Max),
             options.and_then(|o| o.auto_compact_window.clone().or_else(|| o.context_window.clone())),
+            // ACP has no option for it: it is said as the session starts.
+            options.and_then(|o| o.thinking).filter(|_| over_acp),
         )
     };
     profile(previous) != profile(next)

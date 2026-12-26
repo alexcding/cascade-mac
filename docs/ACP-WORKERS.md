@@ -10,12 +10,12 @@ automation. The schedule switch controls automatic starts. Turning it off also s
 
 ## Set up an adapter
 
-The adapter is a separate executable from the interactive CLI. Install the one you intend to use on the login PATH, then restart Cascade. These are the versions used for the ACP v1 handshake checks.
+The adapter is a separate executable from the interactive CLI. The app brings Codex's own, and uses it before any other. For Claude Code install its adapter on the login PATH, then restart Cascade. These are the versions used for the ACP v1 handshake checks.
 
 | Agent | Adapter command | Installation with npm |
 | --- | --- | --- |
 | Claude Code | `claude-agent-acp` | `npm install -g @agentclientprotocol/claude-agent-acp@0.119.2` |
-| Codex | `codex-acp` | `npm install -g @agentclientprotocol/codex-acp@2.18.0` |
+| Codex | `codex-acp` | Comes with the app. For a backend that runs by itself: `npm install -g @agentclientprotocol/codex-acp@2.18.0` |
 
 Sign in with your provider before starting a run. Cascade checks for the executable before creating the worktree. It never downloads an adapter or silently switches to the terminal.
 

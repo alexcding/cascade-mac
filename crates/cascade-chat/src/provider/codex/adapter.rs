@@ -248,6 +248,10 @@ impl CodexAdapter {
             SessionCommand::SetRuntimeMode { mode, reply } => {
                 let _ = reply.send(manager.set_runtime_mode(mode));
             }
+            // Asked only of an agent driven over ACP.
+            SessionCommand::IsIdle { reply } => {
+                let _ = reply.send(Ok(false));
+            }
             SessionCommand::Stop { reply } => {
                 manager.stop_session().await;
                 let _ = reply.send(Ok(()));
@@ -308,16 +312,16 @@ fn compose_codex_input_with_file_attachments(
     append_file_attachments_prompt_block(text, Some(attachments), attachments_dir, ProjectedAttachments::AllFiles, None)
 }
 
-struct CodexModelSelectionOverrides {
-    model: Option<String>,
-    effort: Option<String>,
-    service_tier: Option<String>,
+pub(crate) struct CodexModelSelectionOverrides {
+    pub(crate) model: Option<String>,
+    pub(crate) effort: Option<String>,
+    pub(crate) service_tier: Option<String>,
 }
 
 /// Synara `codexModelSelectionOverrides` (CodexAdapter.ts:196), with `resolveCodexServiceTier`
 /// (codexServiceTier.ts:3, f24f9eaef): Ultrafast is its own tier, Fast mode is the `fast` tier,
 /// and neither keeps Codex's current speed.
-fn codex_model_selection_overrides(model_selection: Option<&ModelSelection>) -> CodexModelSelectionOverrides {
+pub(crate) fn codex_model_selection_overrides(model_selection: Option<&ModelSelection>) -> CodexModelSelectionOverrides {
     let Some(ModelSelection::Codex(selection)) = model_selection else {
         return CodexModelSelectionOverrides { model: None, effort: None, service_tier: None };
     };

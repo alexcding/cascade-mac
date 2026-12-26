@@ -175,6 +175,12 @@ enum Theme {
         static let emptyTitle = Font.system(size: 13, weight: .semibold)
         /// 12 — `.pane-empty-s`.
         static let emptyHint = Font.system(size: 12)
+        /// All of a dialog's text is the system's default body font, as its alerts draw theirs: weight
+        /// and colour set the title, labels and hints apart, never size.
+        static let dialogText = Font.body
+        static let dialogTitle = Font.body.bold()
+        static let dialogLabel = Font.body.weight(.semibold)
+        static let dialogCode = Font.body.monospaced()
     }
 
     /// The colour of Start's send button: black on a light

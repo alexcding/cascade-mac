@@ -171,6 +171,9 @@ import AppKit
         completion.hide()
     }
 
+    /// Something asked of the conversation could not be done.
+    func failed(_ why: String) { if !closed { session.failed(why) } }
+
     private func stop() {
         Task { do { try await session.stop() } catch { if !closed { session.failed(error.localizedDescription) } } }
     }

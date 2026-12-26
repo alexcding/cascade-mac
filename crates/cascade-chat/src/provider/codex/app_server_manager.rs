@@ -86,7 +86,7 @@ const RECOVERABLE_THREAD_RESUME_ERROR_SNIPPETS: &[&str] = &[
     "unknown thread",
     "does not exist",
 ];
-const CODEX_SPARK_MODEL: &str = "gpt-5.3-codex-spark";
+pub(crate) const CODEX_SPARK_MODEL: &str = "gpt-5.3-codex-spark";
 const CODEX_SPARK_DISABLED_PLAN_TYPES: &[&str] = &["free", "go", "plus"];
 /// Synara's fallback for a collaboration mode when no model is known
 /// (`buildCodexCollaborationMode`, codexAppServerManager.ts:913).

@@ -246,7 +246,7 @@ impl Drop for SignalsUnblocked {
 /// environment would race with every other thread in the host app.
 pub(crate) fn command(program: &str) -> Command {
     // Resolved here rather than by the spawn: see `resolve`.
-    let mut command = Command::new(resolve(program, search_path()));
+    let mut command = Command::new(locate(program));
     // The child still gets the same PATH, for the programs IT starts (`npx` runs `node`).
     command.env("PATH", search_path());
     // The agent socket the user's terminal has. A Finder launch inherits Apple's ssh-agent,
@@ -272,12 +272,30 @@ pub(crate) fn launch(program: &str) -> (String, Vec<(String, String)>) {
     if let Some(socket) = shell_ssh_auth_sock() {
         env.push(("SSH_AUTH_SOCK".to_owned(), socket.to_owned()));
     }
-    (resolve(program, search_path()).to_string_lossy().into_owned(), env)
+    (locate(program).to_string_lossy().into_owned(), env)
 }
 
-/// Where `program` is installed on the search path, or None when it is not.
+/// The app's own copy of `program` when it brings one, which is the one it was tested with, whatever else is
+/// installed; else as `resolve` finds it on the search path.
+fn locate(program: &str) -> OsString {
+    bundled(program).map_or_else(|| resolve(program, search_path()), PathBuf::into_os_string)
+}
+
+/// A program the app brings with it, in `Contents/Helpers`, when this backend runs inside the app.
+pub(crate) fn bundled(program: &str) -> Option<PathBuf> {
+    static HELPERS: OnceLock<Option<PathBuf>> = OnceLock::new();
+    let helpers = HELPERS.get_or_init(|| helpers_of(&std::env::current_exe().ok()?)).as_ref()?;
+    Some(helpers.join(program)).filter(|path| is_executable(path))
+}
+
+fn helpers_of(executable: &Path) -> Option<PathBuf> {
+    let folder = executable.parent()?;
+    folder.ends_with("Contents/MacOS").then(|| folder.with_file_name("Helpers"))
+}
+
+/// Where `program` is, the app's own or one installed on the search path, or None when it is neither.
 pub(crate) fn find(program: &str) -> Option<PathBuf> {
-    let path = PathBuf::from(resolve(program, search_path()));
+    let path = PathBuf::from(locate(program));
     is_executable(&path).then_some(path)
 }
 
@@ -1035,6 +1053,17 @@ mod tests {
             let result = tokio::time::timeout(Duration::from_secs(3), run(script)).await.unwrap();
             assert!(result.unwrap_err().root_cause().to_string().contains("output exceeded"));
         }
+    }
+
+    /// The app's own programs are beside its executable; a backend that runs by itself has none, and a
+    /// program is then found as before.
+    #[test]
+    fn a_program_is_the_apps_own_only_inside_the_app() {
+        let app = Path::new("/Applications/Cascade.app/Contents");
+        assert_eq!(helpers_of(&app.join("MacOS/Cascade")), Some(app.join("Helpers")));
+        assert_eq!(helpers_of(Path::new("/usr/local/bin/cascade-backend")), None);
+        assert_eq!(bundled("codex-acp"), None);
+        assert_eq!(find("sh"), Some(PathBuf::from(resolve("sh", search_path()))));
     }
 
     /// The signals blocked on the calling thread, by number.

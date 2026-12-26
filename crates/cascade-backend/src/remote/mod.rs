@@ -310,7 +310,31 @@ fn host_name() -> Option<String> {
 /// Every way to this Mac a paired device may keep.
 pub(crate) async fn reach(state: &AppState) -> Result<Value> {
     let port = state.remote.running.lock().await.as_ref().map(|running| running.port);
-    Ok(json!({ "addresses": port.map(addresses).unwrap_or_default() }))
+    Ok(json!({ "addresses": port.map(addresses).unwrap_or_default(), "model": model() }))
+}
+
+/// What this Mac is, as macOS names it (`Mac Studio (2025)`), for a device to draw it by.
+fn model() -> Option<String> {
+    #[link(name = "IOKit", kind = "framework")]
+    unsafe extern "C" {
+        fn IORegistryEntryFromPath(port: u32, path: *const libc::c_char) -> u32;
+        fn IORegistryEntryGetProperty(entry: u32, name: *const libc::c_char, value: *mut u8, size: *mut u32) -> i32;
+        fn IOObjectRelease(object: u32) -> i32;
+    }
+    // `IORegistryEntryGetProperty` writes up to an `io_struct_inband_t`, and `size` says how much that was.
+    let mut value = [0u8; 4096];
+    let mut size = value.len() as u32;
+    let found = unsafe {
+        let entry = IORegistryEntryFromPath(0, c"IODeviceTree:/product".as_ptr());
+        if entry == 0 {
+            return None;
+        }
+        let found = IORegistryEntryGetProperty(entry, c"product-name".as_ptr(), value.as_mut_ptr(), &mut size);
+        IOObjectRelease(entry);
+        found == 0
+    };
+    let name = value[..size as usize].split(|byte| *byte == 0).next().unwrap_or_default();
+    (found && !name.is_empty()).then(|| String::from_utf8_lossy(name).into_owned())
 }
 
 pub async fn enable(state: &AppState) -> Result<Status> {

@@ -25,12 +25,14 @@ struct DictationTranscript {
     private var sessions: [String: Recognition] = [:]
 
     var resolve: (InputTarget) -> SessionInput? = { _ in nil }
-    var sendChat: (InputTarget, String) async throws -> Void = { _, _ in throw PtyError.closed }
+    var sendChat: (InputTarget, String, [ChatAttachment]) async throws -> Void = { _, _, _ in throw PtyError.closed }
     var compose: (ComposerRequest) async throws -> ComposerReply = { _ in throw PtyError.closed }
 
     private struct ChatSend: Decodable {
         let target: InputTarget
         let text: String
+        /// Sent before it, piece by piece.
+        let files: [UUID]?
     }
 
     private struct Envelope: Decodable {
@@ -39,6 +41,7 @@ struct DictationTranscript {
         let delivery: DictationSend?
         let chat: ChatSend?
         let compose: ComposerRequest?
+        let file: FilePiece?
     }
 
     func deliver(_ request: DictationSend, client: String) async throws {
@@ -94,7 +97,10 @@ struct DictationTranscript {
                         let result = try await DictationService.shared.compose(request)
                         text = String(decoding: try JSONEncoder().encode(result), as: UTF8.self)
                     } else if let chat = envelope.chat {
-                        try await DictationService.shared.sendChat(chat.target, chat.text)
+                        try await DictationService.shared.sendChat(chat.target, chat.text, RemoteFiles.shared.attachments(chat.files ?? [], client: owner))
+                        text = ""
+                    } else if let piece = envelope.file {
+                        try RemoteFiles.shared.take(piece, client: owner)
                         text = ""
                     } else if let delivery = envelope.delivery {
                         try await DictationService.shared.deliver(delivery, client: owner)

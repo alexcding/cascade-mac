@@ -194,17 +194,23 @@ extension AppViewModel {
     }
 
     /// Submit the synchronized draft through the Mac chat, even when its tab isn't mounted.
-    func sendRemoteChat(_ target: InputTarget, text: String) async throws {
+    func sendRemoteChat(_ target: InputTarget, text: String, files: [ChatAttachment] = []) async throws {
         let key = "task:\(target.task)"
         guard target.mode == .chat, let terminal = terminals[key], terminal.termID == target.run,
               let group = terminal.launchedAgentForeground?.pgid, group > 0 else { throw PtyError.closed }
         let revision = terminal.agentTurns.revision
         let chat = viewer.contexts[key].flatMap { coordinator.workspaceCoordinator(for: $0)?.model.chat }
         let deliver = TranscriptChatModel.typing(into: { terminal }, agentPgid: group)
-        try await terminal.chatInput.sendChat(text) { version in
+        try await terminal.chatInput.sendChat(text, withFiles: !files.isEmpty) { version in
             var initial: RemoteAgentPrompt.Status?
-            try await TranscriptChatModel.sendShared(text, in: chat, deliver: deliver) { [self] pasted in
-                let prompt = try await remoteAgentPrompt(task: target.task, run: target.run, pasted: pasted)
+            try await TranscriptChatModel.sendShared(text, files: files, in: chat, deliver: deliver) { [self] pasted in
+                var prompt = try await remoteAgentPrompt(task: target.task, run: target.run, pasted: pasted?.text, files: pasted?.files ?? [])
+                // An agent reads a picture before it shows it. The terminal is held for the Return five seconds.
+                let patience = ContinuousClock.now.advanced(by: .seconds(3))
+                while !prompt.ready, pasted?.files.isEmpty == false, .now < patience {
+                    try await Task.sleep(for: .milliseconds(150))
+                    prompt = try await remoteAgentPrompt(task: target.task, run: target.run, pasted: pasted?.text, files: pasted?.files ?? [])
+                }
                 guard terminals[key] === terminal, terminal.launchedAgentForeground?.pgid == group,
                       terminal.agentTurns.revision == revision else { throw PtyError.closed }
                 if pasted == nil {
@@ -252,9 +258,22 @@ extension AppViewModel {
         }
     }
 
+    /// Stops a session's agent's turn for a paired device, as Stop in its Chat here does. The key that does it also
+    /// answers what an agent asks, so none is pressed while it may be asking, nor once its turn is over.
+    func interruptRemoteAgent(task: String, run: String) async throws {
+        let prompt = try await remoteAgentPrompt(task: task, run: run, pasted: nil)
+        guard !prompt.atPrompt else { return }
+        guard !prompt.asking || prompt.screenWorking else { throw BackendError.operation(String(localized: "Answer it in the terminal.")) }
+        guard let terminal = terminals["task:\(task)"], terminal.termID == run,
+              String(terminal.agentTurns.revision) == prompt.revision, !terminal.agentTurns.needsInput else {
+            throw BackendError.operation(String(localized: "The task changed. Reopen it from the task list."))
+        }
+        try await TranscriptChatModel.interrupting { terminal }()
+    }
+
     /// Read the same screen and driver as Mac chat. Only the verdict and the
     /// identity of the running turn go back to the requesting device.
-    func remoteAgentPrompt(task: String, run: String, pasted: String?) async throws -> RemoteAgentPrompt.Status {
+    func remoteAgentPrompt(task: String, run: String, pasted: String?, files: [String] = []) async throws -> RemoteAgentPrompt.Status {
         let key = "task:\(task)"
         guard let record = sessions.first(where: { $0.id == task }),
               let terminal = terminals[key], terminal.termID == run, terminal.isLive, terminal.ready,
@@ -275,14 +294,17 @@ extension AppViewModel {
             throw BackendError.operation(String(localized: "The task changed. Reopen it from the task list."))
         }
         let ready = try RemoteAgentPrompt.ready(driver: driver, turns: turns, screen: screen,
-                                                transcriptAsking: transcript.asking == true, pasted: pasted)
+                                                transcriptAsking: transcript.asking == true, pasted: pasted, files: files)
         // The empty prompt can show work before the first hook arrives.
         // Keep it separate from hook state: the paste hides that prompt.
         let rows = screen?.components(separatedBy: "\n") ?? []
         let working = driver.promptLine(rows) == .working
         return .init(runId: run, agentPgid: pid, ready: ready, screenWorking: working,
                      draft: pasted == nil && driver.hasPromptDraft(rows), revision: String(revision),
-                     busy: turns.busy, asking: turns.mayBeAsking)
+                     busy: turns.busy, asking: turns.mayBeAsking,
+                     atPrompt: turns.idle || !turns.busy && !working || TranscriptTurn.parse(transcript.atPrompt).map { ended in
+                         turns.turnStarted.map { ended > $0 } ?? true
+                     } ?? false)
     }
 
     /// A device invited to this Mac asks to be let in: the person here decides, wherever in the app they are.

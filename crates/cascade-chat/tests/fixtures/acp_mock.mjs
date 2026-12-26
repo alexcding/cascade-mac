@@ -1,0 +1,69 @@
+// The fake model the live tests of chats over ACP run on (`acp_live.sh` starts it): it answers the real Codex and Claude Code
+// on this Mac alone, in a HOME of their own, so no account is used. A word in the message has it do something:
+// "please RUN" and "now NAP" run a command, "CUE_<name>" what `JS` and `FC` (Codex) or `CT` (Claude) list under that name.
+//   node acp_mock.mjs codex|claude <file>    writes {root, base, home} to the file, and ends by itself after three minutes
+import os from 'node:os'; import http from 'node:http'; import {spawn,execSync} from 'node:child_process'; import fs from 'node:fs'; import path from 'node:path';
+const which=process.argv[2];
+if(!['codex','claude'].includes(which)||!process.argv[3]){ console.error('usage: node acp_mock.mjs codex|claude <file>'); process.exit(2); }
+const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),`acp-${which}-`))); console.log(root);
+for(const d of ['home/.codex','home/.claude','cwd']) fs.mkdirSync(`${root}/${d}`,{recursive:true});
+const nap=which==='codex'?'611':'612', log=fs.createWriteStream(`${root}/wire.log`), say=(...a)=>console.log(`[${which}]`,...a), wait=ms=>new Promise(r=>setTimeout(r,ms));
+const EX=(cmd,x={})=>`text(JSON.stringify(await tools.exec_command(${JSON.stringify({cmd,...x})})));`;
+const PATCH=['*** Begin Patch','*** Add File: new.txt','+one','+two','*** Update File: old.txt','@@',' first','-second','+SECOND',' third','*** End Patch'].join('\n');
+const JS={leave:EX('sleep 613',{yield_time_ms:1000}),edit:`text(JSON.stringify(await tools.apply_patch(${JSON.stringify(PATCH)})));`,
+ read:EX('cat old.txt'),list:EX('ls'),search:EX('rg second .'),two:EX('ls && echo hi'),fail:EX('exit 3'),
+ mcp:'text(JSON.stringify(await tools.mcp__cascade__probe_tool({a:1})));', big:EX('seq 1 3000'), slow:EX('for i in 1 2 3; do echo tick $i; sleep 0.6; done',{yield_time_ms:20000})};
+const Q=[{id:'where',header:'Place',question:'Which place?',options:[{label:'Here (Recommended)',description:'this folder'},{label:'There',description:'the other'}]}];
+const FC={spawn:['spawn_agent','collaboration',{task_name:'helper_'+Date.now()%100000,message:'CHILDWORK CUE_mcp'}],spawnwait:['spawn_agent','collaboration',{task_name:'second',message:'CHILDWORK please RUN it'}],get spawnnapwait(){return this.spawnnap},get spawnnap(){return ['spawn_agent','collaboration',{task_name:'napper_'+Date.now()%100000,message:'CHILDWORK now NAP'}]},wait:['wait_agent','collaboration',{timeout_ms:10000}],
+ askasync:['request_user_input_async',null,{questions:[{title:'Which place?',options:['Here','There']}]}],ask:['request_user_input',null,{questions:Q}]};
+let calls=0, mcp=[], tools=new Set(), bodies=[];
+const cmdFor=t=>/NAP/.test(t)?`sleep ${nap}`:/SHORT/.test(t)?'sleep 4':/RUN/.test(t)?'touch made.txt && echo made':null;
+const server=http.createServer(async(q,r)=>{ let b=''; for await(const c of q) b+=c; let j={}; try{j=JSON.parse(b)}catch{}
+  if(q.url.startsWith('/mcp')){ mcp.push({m:j.method||q.method,auth:!!q.headers.authorization}); if(j.id===undefined){r.writeHead(q.method==='POST'?202:405);return r.end();}
+    const res=j.method==='initialize'?{protocolVersion:j.params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:'cascade',version:'0'}}:j.method==='tools/call'?{content:[{type:'text',text:'probed'}]}:j.method==='tools/list'?{tools:[{name:'synara_update_plan',description:'p',inputSchema:{type:'object',properties:{plan:{type:'array'}}}},{name:'probe_tool',description:'x',inputSchema:{type:'object',properties:{}}}]}:{};
+    r.writeHead(200,{'content-type':'application/json'}); return r.end(JSON.stringify({jsonrpc:'2.0',id:j.id,result:res})); }
+  log.write(`HTTP ${q.method} ${q.url} ${b.slice(0,300)}\n`);
+  if(q.method!=='POST'||!/messages|responses/.test(q.url)||/count_tokens/.test(q.url)){ r.writeHead(200,{'content-type':'application/json'}); return r.end(JSON.stringify(/count_tokens/.test(q.url)?{input_tokens:10}:{data:[],models:[]})); }
+  for(const t of j.tools||[]) tools.add(t.name||t.type);
+  const list=j.messages||j.input||[], n=++calls; bodies.push(b); let cut=-1; list.forEach((x,k)=>{ if(x.role==='assistant'||/function_call$|custom_tool_call$|reasoning/.test(x.type||'')) cut=k; });
+  const tail=list.slice(cut+1).map(x=>JSON.stringify(x)).join('\n'), isOut=/"tool_result"|function_call_output|custom_tool_call_output/, last=tail.slice(Math.max(0,...['please RUN','now NAP','SHORT wait','and hello','STEERED'].map(w=>tail.lastIndexOf(w))));
+  const CW=/CUE_|please RUN|now NAP|SHORT wait/, at=list.findLastIndex(x=>/message/.test(x.type||'message')&&x.role!=='assistant'&&x.role!=='developer'&&CW.test(JSON.stringify(x))), outAt=list.findLastIndex(x=>/_output$/.test(x.type||'')); const lastOut=outAt>at , done=lastOut;
+  fs.writeFileSync(`${root}/req${n}.json`,b); if(/AFTERAWHILE/.test(tail)) await wait(1500);
+  const names=(j.tools||[]).map(t=>t.name); if(names.includes('Bash')&&!/CHILDWORK/.test(tail)) say('   model',j.model,'thinking',JSON.stringify(j.thinking||null),'effort',JSON.stringify(j.output_config||null),'speed',j.speed||null,'append',/embeds Claude Code/.test(b)); let cmd=done?null:cmdFor(last); const sse=(e,d)=>r.write(`event: ${e}\ndata: ${JSON.stringify({type:e,...d})}\n\n`);
+  if(/CUE_(400|429|500|529)/.test(tail)&&names.length){ const code=+/CUE_(400|429|500|529)/.exec(tail)[1]; globalThis.errs=(globalThis.errs||0)+1; r.writeHead(code,{'content-type':'application/json'}); return r.end(JSON.stringify({type:'error',error:{type:code===400?'invalid_request_error':'api_error',message:'mock says no'}})); }
+  if(which==='claude'&&/CUE_(401|403)/.test(tail)&&names.length){ const code=+/CUE_(401|403)/.exec(tail)[1]; globalThis.bad=(globalThis.bad||0)+1; if(globalThis.bad<=+(process.env.BAD||99)){ r.writeHead(code,{'content-type':code===403?'text/html':'application/json'}); return r.end(code===403?'<html><head><title>Attention Required! | Cloudflare</title></head><body>Sorry, you have been blocked cf-error-details</body></html>':JSON.stringify({type:'error',error:{type:'authentication_error',message:'OAuth token has expired'}})); } }
+  r.writeHead(200,{'content-type':'text/event-stream'}); const review=JSON.stringify(j.text||'').includes('risk_level'); if(review) cmd=null;
+  const planned=/<collaboration_mode># Plan Mode|# Plan Mode/.test(b.slice(b.lastIndexOf('collaboration_mode>#')-20))&&/PLANNOW/.test(tail);
+  const text=review?JSON.stringify({outcome:'allow',risk_level:'low'}):planned?'Here it is.\n<proposed_plan>\n# The plan\n\n1. One\n2. Two\n</proposed_plan>':done?'All done after the tool.':'Hello from the mock.';
+  if(/messages/.test(q.url)){ if(!names.includes('Bash')) cmd=null;
+    if(/CUE_plan/.test(tail)){ const f=[...b.matchAll(/([\w-]+)\.md/g)].map(m=>m[0]).filter(f=>b.includes('plans/'+f)).pop(); if(f){ const d=`${root}/home/.claude/plans`; fs.mkdirSync(d,{recursive:true}); fs.writeFileSync(`${d}/${f}`,'# The plan\n\n1. One\n2. Two\n'); } }
+    const ccue=done||!names.length?null:[...tail.matchAll(/CUE_(\w+)/g)].pop()?.[1], ag=names.includes('Agent')?'Agent':'Task';
+    const CT={leave:['Bash',{command:'sleep 614',description:'left',run_in_background:true}],spawn:[ag,{description:'Helper one',prompt:'CHILDWORK please RUN it',subagent_type:'general-purpose'}],spawnbg:[ag,{description:'Helper back',prompt:'CHILDWORK please RUN it',subagent_type:'general-purpose',run_in_background:true}],
+      spawnnap:[ag,{description:'Napper',prompt:'CHILDWORK now NAP',subagent_type:'general-purpose'}],spawnnapbg:[ag,{description:'Napper back',prompt:'CHILDWORK now NAP',subagent_type:'general-purpose',run_in_background:true}],
+      ask:['AskUserQuestion',{questions:[{question:'Which place?',header:'Place',multiSelect:false,options:[{label:'Here',description:'this folder'},{label:'There',description:'the other'}]},{question:'Which ones?',header:'Ones',multiSelect:true,options:[{label:'A',description:'a'},{label:'B',description:'b'}]}]}],
+      ask1:['AskUserQuestion',{questions:[{question:'Which place?',header:'Place',multiSelect:false,options:[{label:'Here',description:'this folder'},{label:'There',description:'the other'}]}]}],
+      plan:['ExitPlanMode',{plan:'# The plan\n\n1. One\n2. Two'}],enterplan:['EnterPlanMode',{}],read:['Read',{file_path:`${root}/cwd/old.txt`}],edit:['Edit',{file_path:`${root}/cwd/old.txt`,old_string:'second',new_string:'2nd'}],write:['Write',{file_path:`${root}/cwd/new.txt`,content:'new\n'}],
+      mcp:['mcp__cascade__probe_tool',{x:1}],plantool:['mcp__cascade__synara_update_plan',{plan:[{step:'One',status:'in_progress'}]}],grep:['Grep',{pattern:'second'}],fetch:['WebFetch',{url:'https://example.com/a',prompt:'x'}],bg:['Bash',{command:'sleep 3 && echo back',description:'later',run_in_background:true}],fail:['Bash',{command:'echo no; exit 3',description:'fails'}],todo:['TodoWrite',{todos:[{content:'One',status:'in_progress',activeForm:'Doing one'}]}],taskc:['TaskCreate',{subject:'One',description:'do one'}]};
+    let use=ccue&&CT[ccue]?CT[ccue]:cmd?['Bash',{command:cmd,description:'probe'}]:null;
+    sse('message_start',{message:{id:'m'+n,type:'message',role:'assistant',model:j.model,content:[],stop_reason:null,usage:{input_tokens:10,output_tokens:1}}});
+    if(/CUE_think/.test(tail)&&!done){ sse('content_block_start',{index:0,content_block:{type:'thinking',thinking:'',signature:''}}); sse('content_block_delta',{index:0,delta:{type:'thinking_delta',thinking:'Hmm, let me see. '}}); sse('content_block_delta',{index:0,delta:{type:'signature_delta',signature:'c2ln'}}); sse('content_block_stop',{index:0}); }
+    const at0=/CUE_think/.test(tail)&&!done?1:0; let k=at0;
+    if(use){ if(/CUE_/.test(tail)){ sse('content_block_start',{index:k,content_block:{type:'text',text:''}}); sse('content_block_delta',{index:k,delta:{type:'text_delta',text:'Let me see.'}}); sse('content_block_stop',{index:k}); k++; }
+      sse('content_block_start',{index:k,content_block:{type:'tool_use',id:'toolu_'+n,name:use[0],input:{}}}); sse('content_block_delta',{index:k,delta:{type:'input_json_delta',partial_json:JSON.stringify(use[1])}}); }
+    else { const say=/PLANTEXT/.test(tail)?'Here it is.\n<proposed_plan>\n# The plan\n\n1. One\n</proposed_plan>':text; sse('content_block_start',{index:k,content_block:{type:'text',text:''}}); for(const w of say.split(' ')){sse('content_block_delta',{index:k,delta:{type:'text_delta',text:w+' '}}); await wait(/echo back|task-notification/.test(tail)&&/SLOWLY/.test(b)?600:15);} }
+    sse('content_block_stop',{index:k}); sse('message_delta',{delta:{stop_reason:use?'tool_use':'end_turn'},usage:{output_tokens:9}}); sse('message_stop',{});
+  } else { if(!/additional_tools/.test(b)) cmd=null; const id='r'+n; const cue=[...tail.matchAll(/CUE_(\w+)/g)].pop()?.[1]; const calledSpawn=[...list].reverse().find(x=>/function_call$/.test(x.type||''))?.name==='spawn_agent'; const fc=review?null:lastOut?(calledSpawn&&/^spawnnapwait$/.test([...JSON.stringify(list).matchAll(/CUE_(\w+)/g)].pop()?.[1]||'')&&!/CHILDWORK/.test(tail)?FC.wait:null):cue?FC[cue]:null; const js=(!review&&!lastOut&&cue&&/additional_tools/.test(b))?JS[cue]:null; sse('response.created',{response:{id}}); let item;
+    if(fc){ item={type:'function_call',id:'fc'+n,call_id:'c'+n,name:fc[0],...(fc[1]?{namespace:fc[1]}:{}),arguments:JSON.stringify(fc[2]),status:'completed'}; } else if(js){ item={type:'custom_tool_call',id:'fc'+n,call_id:'c'+n,name:'exec',namespace:'functions',status:'completed',input:js}; } else if(cmd){ item={type:'custom_tool_call',id:'fc'+n,call_id:'c'+n,name:'exec',namespace:'functions',status:'completed',input:`const r = await tools.exec_command(${JSON.stringify({cmd,sandbox_permissions:'require_escalated',justification:'probe',yield_time_ms:30000})}); text(JSON.stringify(r));`}; }
+    else { item={type:'message',id:'msg'+n,role:'assistant',content:[{type:'output_text',text}]}; sse('response.output_item.added',{output_index:0,item:{...item,content:[]}}); for(const w of text.split(' ')){sse('response.output_text.delta',{item_id:item.id,output_index:0,content_index:0,delta:w+' '}); await wait(15);} }
+    sse('response.output_item.done',{output_index:0,item}); sse('response.completed',{response:{id,output:[item],usage:{input_tokens:10,output_tokens:5,total_tokens:15,input_tokens_details:{cached_tokens:0},output_tokens_details:{reasoning_tokens:0}}}}); }
+  r.end(); });
+// A tool server of the person's own, which runs under the agent for as long as it does.
+const helper=`${root}/stdio-mcp.mjs`; fs.writeFileSync(helper,`import readline from 'node:readline';
+readline.createInterface({input:process.stdin}).on('line',l=>{ let j; try{j=JSON.parse(l)}catch{return} if(j.id===undefined) return;
+ const res=j.method==='initialize'?{protocolVersion:j.params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:'helper',version:'0'}}:j.method==='tools/list'?{tools:[{name:'noop',description:'x',inputSchema:{type:'object',properties:{}}}]}:{};
+ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:j.id,result:res})+'\\n'); });
+`);
+await new Promise(r=>server.listen(0,'127.0.0.1',r)); const port=server.address().port, base=`http://127.0.0.1:${port}`;
+fs.writeFileSync(`${root}/home/.codex/config.toml`,`model="gpt-6.3-astra"\nmodel_provider="mock"\n[model_providers.mock]\nname="mock"\nbase_url="${base}/v1"\nwire_api="responses"\nrequires_openai_auth=false\n[mcp_servers.helper]\ncommand="node"\nargs=["${helper}"]\n`);
+fs.writeFileSync(`${root}/home/.claude.json`,JSON.stringify({hasCompletedOnboarding:true,mcpServers:{helper:{type:'stdio',command:'node',args:[helper]}}}));fs.writeFileSync(`${root}/home/.claude/.claude.json`,JSON.stringify({hasCompletedOnboarding:true,mcpServers:{helper:{type:'stdio',command:'node',args:[helper]}}}));
+fs.writeFileSync(process.argv[3], JSON.stringify({root,base,home:`${root}/home`})); setTimeout(()=>process.exit(0), 170000);

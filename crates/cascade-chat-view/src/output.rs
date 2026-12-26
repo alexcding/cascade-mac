@@ -45,7 +45,9 @@ impl Event {
 
 /// A message on its way, which the thread does not have yet: it shows at once, until the thread has it.
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]
-pub struct Sent { pub id: String, pub text: String, #[serde(default)] pub had: Option<usize> }
+pub struct Sent { pub id: String, pub text: String, #[serde(default)] pub had: Option<usize>,
+    /// The names of the files with it, which its agent writes as `[Image #1]` or their paths.
+    #[serde(default)] pub files: Vec<String> }
 /// One of those, and how many of the same words the thread had when it was sent: with more, it is there.
 struct Pending { sent: Sent, had: usize, there: bool }
 
@@ -203,24 +205,25 @@ impl Output {
             *self = Self { id: id.into(), pending, ..Self::default() }
         }
         self.take(thread);
-        for i in 0..self.pending.len() { self.pending[i].there |= self.said(&self.pending[i].sent.text) > self.pending[i].had }
+        for i in 0..self.pending.len() { self.pending[i].there |= self.said(&self.pending[i].sent) > self.pending[i].had }
         true
     }
     /// The messages on their way now.
     pub fn sending(&mut self, all: Vec<Sent>) {
         let mut were = std::mem::take(&mut self.pending);
         for sent in all {
-            let had = self.said(&sent.text) + self.pending.iter().filter(|p| !p.there && one_line(&p.sent.text) == one_line(&sent.text)).count();
+            let had = self.said(&sent) + self.pending.iter().filter(|p| !p.there && one_line(&p.sent.text) == one_line(&sent.text)).count();
             self.pending.push(match were.iter().position(|p| p.sent.id == sent.id) { Some(i) => were.swap_remove(i), None => {
                 let had = sent.had.unwrap_or(had);
-                Pending { there: self.said(&sent.text) > had, sent, had }
+                Pending { there: self.said(&sent) > had, sent, had }
             } });
         }
     }
-    /// How often the person said `text`.
-    fn said(&self, text: &str) -> usize {
-        let text = one_line(text);
-        self.events.iter().filter(|e| matches!(&e.what, What::User { text: t, .. } if one_line(t) == text)).count()
+    /// How often the person said what `sent` does.
+    fn said(&self, sent: &Sent) -> usize {
+        let text = one_line(&sent.text);
+        let with = |t: &str| sent.files.iter().all(|f| t.contains(f.as_str()) || t.contains("[Image #")) && t.contains(&text);
+        self.events.iter().filter(|e| matches!(&e.what, What::User { text: t, .. } if one_line(t) == text || !sent.files.is_empty() && with(&one_line(t)))).count()
     }
     /// Opens what `key` names, or closes it.
     pub fn toggle(&mut self, key: &str) { if !self.opened.remove(key) { self.opened.insert(key.into()); } }
@@ -333,7 +336,7 @@ impl Output {
     pub fn items(&self, day: impl Fn(f64) -> String) -> Vec<Item> {
         let folder = self.folder.as_str();
         let sent = self.pending.iter().filter(|p| !p.there).map(|p| Event {
-            id: format!("{SENDING}{}", p.sent.id), at: f64::MAX, turn: None, what: What::User { text: p.sent.text.clone(), files: vec![], sending: true, joins: self.working.is_some() },
+            id: format!("{SENDING}{}", p.sent.id), at: f64::MAX, turn: None, what: What::User { text: p.sent.text.clone(), files: p.sent.files.clone(), sending: true, joins: self.working.is_some() },
         });
         let events: Vec<Event> = self.events.iter().cloned().chain(sent).collect();
         let starts = |e: &Event| matches!(e.what, What::User { joins: false, .. });
@@ -658,7 +661,7 @@ mod tests {
 
     #[test]
     fn a_message_sent_shows_until_the_thread_has_it() {
-        let sent = |id: &str| Sent { id: id.into(), text: "Again".into(), had: None };
+        let sent = |id: &str| Sent { id: id.into(), text: "Again".into(), had: None, files: vec![] };
         let mut o = Output::default();
         o.read(&thread(false, &["Again"]));
         // The same words said before are not it.
@@ -684,6 +687,23 @@ mod tests {
         assert_eq!(ids(&o).last().unwrap(), "sending:1");
         o.read(&thread(false, &["Hello", "Again"]));
         assert!(!ids(&o).iter().any(|i| i.starts_with(SENDING)));
+    }
+
+    #[test]
+    fn a_message_with_files_is_there_as_its_agent_writes_it() {
+        let sent = |text: &str| vec![Sent { id: "1".into(), text: text.into(), had: None, files: vec!["Photo.jpg".into(), "Report.pdf".into()] }];
+        let gone = |text: &str, said: &str| {
+            let mut o = Output::default();
+            o.read(&thread(false, &["Look at these"]));
+            o.sending(sent(text));
+            assert_eq!(ids(&o).last().unwrap(), "sending:1");
+            o.read(&thread(false, &["Look at these", said]));
+            !ids(&o).iter().any(|i| i.starts_with(SENDING))
+        };
+        assert!(gone("Look at these", "[Image #1] /tmp/1/Report.pdf Look at these"));
+        assert!(gone("", "[Image #1] /tmp/1/Report.pdf"));
+        assert!(!gone("Look at these", "[Image #1] Something else"));
+        assert!(!gone("", "Something else"));
     }
 
     #[test]

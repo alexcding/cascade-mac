@@ -83,6 +83,12 @@ impl Mac {
             StatusCode::NOT_FOUND if matches!(path, "/api/dictation" | "/api/dictation/send") => {
                 bail!("Update Cascade on your Mac to use dictation.")
             }
+            StatusCode::NOT_FOUND if path == "/api/speech" => {
+                bail!("Update Cascade on your Mac to have replies read aloud.")
+            }
+            StatusCode::NOT_FOUND if path == "/api/session-input/file" => {
+                bail!("Update Cascade on your Mac to send files.")
+            }
             StatusCode::NOT_FOUND if path.starts_with("/api/session-input") => {
                 bail!("Update Cascade on your Mac to use the shared composer.")
             }
@@ -145,8 +151,12 @@ enum Request {
     /// Tells the Mac of connections lost, for its log.
     Drops { mac: Mac, drops: Value },
     Dictation { mac: Mac, frame: Value },
+    /// Has a reply read aloud: the audio connection's offer, a piece to say, or the end of it.
+    Speech { mac: Mac, speech: Value },
     SessionInput { mac: Mac, input: Value },
     SendChat { mac: Mac, chat: Value },
+    /// Part of a file that goes with a message.
+    SendFile { mac: Mac, file: Value },
     Sessions {
         mac: Mac,
     },
@@ -327,6 +337,12 @@ async fn perform(request: Request) -> Result<Value> {
         Request::SendChat { mac, chat } => {
             // The Mac owns submission. What it did not acknowledge is never sent again.
             mac.request(Method::POST, "/api/session-input/send", Some(&chat)).await
+        }
+        Request::SendFile { mac, file } => {
+            mac.request(Method::POST, "/api/session-input/file", Some(&file)).await
+        }
+        Request::Speech { mac, speech } => {
+            mac.request(Method::POST, "/api/speech", Some(&speech)).await
         }
         Request::Dictation { mac, frame } => {
             mac.request(Method::POST, "/api/dictation", Some(&frame)).await

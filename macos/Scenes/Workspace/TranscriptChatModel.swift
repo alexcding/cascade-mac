@@ -691,10 +691,10 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
 
     /// The paired device keeps the draft until acknowledgement. Use the same delivery and
     /// pending-message handling as a local send, without returning another copy on failure.
-    static func sendShared(_ draft: String, in chat: TranscriptChatModel?, deliver: Deliver,
-                           check: @escaping @MainActor (String?) async throws -> Void) async throws {
+    static func sendShared(_ draft: String, files: [ChatAttachment] = [], in chat: TranscriptChatModel?, deliver: Deliver,
+                           check: @escaping @MainActor (RemoteAgentPrompt.Pasted?) async throws -> Void) async throws {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let message = Message(text: text, files: [])
+        let message = Message(text: text, files: files)
         if let chat {
             guard !chat.retired, !chat.sending, chat.permission == nil, chat.returned == nil else { throw PtyError.inputBusy }
             chat.sharedSend = text
@@ -706,11 +706,16 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
             chat?.sharedSend = nil
             if chat?.outgoing?.id == message.id { chat?.outgoing = nil }
         }
-        var pasted: String?
-        try await deliver(text, [], "\r") {
-            try await check(pasted)
+        // What the agent's box should hold at each look: nothing, then what `typing` pastes first, then all of it.
+        let all = RemoteAgentPrompt.Pasted(text: text, files: files.map(\.path))
+        var looks: [RemoteAgentPrompt.Pasted?] = [nil, all]
+        if !files.isEmpty, !text.isEmpty {
+            looks.insert(text.hasPrefix("/") ? .init(text: text, files: []) : .init(text: "", files: all.files), at: 1)
+        }
+        try await deliver(text, files, "\r") {
+            try await check(looks[0])
             if let chat, chat.retired || chat.stopTyping || chat.permission != nil { throw PtyError.inputBusy }
-            pasted = text
+            if looks.count > 1 { looks.removeFirst() }
         }
         if let chat, !chat.retired { chat.sent(message) }
     }
@@ -880,34 +885,40 @@ extension TranscriptChatModel {
             // other message has them go first, pasted as a drop onto the terminal pastes
             // them, so the agent attaches them before the message is typed after them.
             let command = text.hasPrefix("/")
-            let joined = files.map(\.path).joined(separator: " ")
             // Everything is checked before anything is typed, so a message the terminal
             // refuses leaves nothing half-written in the agent's prompt.
-            let paths = try files.isEmpty ? nil : TerminalSession.paste(command ? " " + joined : joined + " ")
+            // Each in a paste of its own: Codex takes a picture only from a paste that is its path alone.
+            let paths = try files.map { try TerminalSession.paste(command ? " " + $0.path : $0.path + " ") }
             let pasted = try text.isEmpty ? nil : TerminalSession.paste(text)
             let multiline = text.contains("\n")
-            if let paths, !command {
-                try await ready()
-                try await terminal.writeAgentInput(paths)
-                try await Task.sleep(for: .milliseconds(600))
-            }
             // Pasted, one line too: typed at this speed, Codex takes the Enter as a line break
             // (`TerminalSession.paste`). Claude Code takes an Enter that follows a paste of
             // several lines closely as part of it, so that Enter waits longer.
             var reservedRun: String?
+            // A paste holds the terminal for its Return: the next one of the message takes its place.
+            let paste = { @MainActor (data: String) in
+                if let run = reservedRun { await terminal.releaseAgentReservation(run: run) }
+                let run = terminal.termID
+                try await terminal.writeAgentInput(data, agentPgid: agentPgid)
+                if agentPgid != nil { reservedRun = run }
+            }
+            let attach = { @MainActor in
+                guard !paths.isEmpty else { return }
+                try await ready()
+                for (index, path) in paths.enumerated() {
+                    if index > 0 { try await Task.sleep(for: .milliseconds(250)) }
+                    try await paste(path)
+                }
+                try await Task.sleep(for: .milliseconds(600))
+            }
             do {
+                if !command { try await attach() }
                 if let pasted {
                     try await ready()
-                    let run = terminal.termID
-                    try await terminal.writeAgentInput(pasted, agentPgid: agentPgid)
-                    if agentPgid != nil { reservedRun = run }
+                    try await paste(pasted)
                     try await Task.sleep(for: multiline ? .milliseconds(600) : TerminalSession.linePasteSettles)
                 }
-                if let paths, command {
-                    try await ready()
-                    try await terminal.writeAgentInput(paths)
-                    try await Task.sleep(for: .milliseconds(600))
-                }
+                if command { try await attach() }
                 try await ready()
                 try await terminal.writeAgentInput(submit, agentPgid: agentPgid)
             } catch {

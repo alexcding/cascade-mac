@@ -226,6 +226,19 @@ import XCTest
         chat.zoom(0.1)
         XCTAssertEqual(ChatPageZoom.current, 1.1, accuracy: 0.001)
         chat.zoom(nil)
+        // The conversation alone is zoomed: the box keeps its width, its height and its text's size.
+        let scroll = try XCTUnwrap(field.enclosingScrollView)
+        func box() -> (CGRect, CGFloat?) { (scroll.convert(scroll.bounds, to: nil), field.font?.pointSize) }
+        try await events(for: .milliseconds(100))
+        let before = box()
+        defer { chat.zoom(nil) }
+        for step in [1.0, -1.5] {
+            chat.zoom(step)
+            try await events(for: .milliseconds(200))
+            XCTAssertEqual(box().0, before.0, "at \(ChatPageZoom.current)")
+            XCTAssertEqual(box().1, before.1)
+        }
+        chat.zoom(nil)
         if let folder = ProcessInfo.processInfo.environment["CASCADE_CHAT_SHOTS"] { try await shoot(window, to: folder, "terminal-chat") }
     }
 

@@ -17,7 +17,7 @@ The app and backend have two main languages:
 - **Rust** (`crates/`) — the API, poller, CLI integrations and SQLite stores, linked
   **into the app** as a static library and called over a C ABI.
 
-There is no Node or Tauri app host. The only bundled application JavaScript is two
+There is no Node or Tauri app host. Beside `codex-acp`, a helper program with a runtime of its own, the only bundled application JavaScript is two
 pages, the Simulator tab's device panel and Pull Requests
 (`macos/Resources/ChatPage/`, built from `macos/web/chat/`), plus one script built
 beside them that the app runs in JavaScriptCore for the chat's model list
@@ -131,7 +131,8 @@ unexpected app exit; explicit Quit and update restart stop them.
 **Chat view** (`crates/cascade-chat-view`): every chat's conversation, drawn with GPUI by one view for the Mac and the iPhone,
 with Alma's motion and one style for both apps, which need not match Synara's. The Mac's Changes diff ("The Changes diff") and an open pull request ("The Pull Requests page") are in it too. It reads a thread itself and lays its work out as Alma does
 (`src/output.rs`); both apps give it one through `Services/Chat/ChatRows.swift`. There is no web page behind a chat, and none to fall back
-to. `SOURCES.md` there says what is from where and how the vendored GPUI Kit is patched. See "The chat screen".
+to. `SOURCES.md` there says what is from where and how the vendored GPUI Kit is patched. Built, it is kept on the
+Mac that built it under a fingerprint of its source (`library.sh`), so a build that finds the same source takes it from there. See "The chat screen".
 
 **App** (`macos/`): see the native architecture sections below. In short — `App/`
 entry and lifetime, `Scenes/` view+view-model pairs, `Coordinators/` presentation
@@ -513,6 +514,17 @@ its `parentThreadId`: lists leave it out (`ChatListStore.visible`), its row in t
 it shows read-only. To take Synara's newer code, port the mapped Rust
 files' upstream diffs by hand.
 
+Chats have a second driver, on by default for Codex where the app brings its program (`chat.rs` `over_acp_unasked`) and off for Claude: ACP, through the `codex-acp` and `claude-agent-acp` programs (`provider/acp/`,
+ours, not Synara's; Settings → Integrations → "Use ACP for Codex chats" and "Use ACP for Claude chats", `chat_acp_codex`, `chat_acp_claude`). `CodexDriver`
+and `ClaudeDriver` (`provider/codex_driver.rs`, `claude_driver.rs`) pick one as a session starts; both name a conversation the same way, so a chat
+moves between them. Codex's Ask mode always takes today's driver, as ACP has no equal of
+it: never let one fall to a mode that asks less. An approval is answered by what an option is, never by
+its place, and never with one that writes a rule for later conversations. `codex-acp` comes with the app
+(`Contents/Helpers`, pinned in `macos/scripts/build-codex-acp.sh`; `cli.rs` `locate` takes the app's own copy of a program first); Claude's adapter
+is the person's to install, since its licence does not let us pass it on. `docs/ACP-CHAT.md` has the plan, what to do next and how to
+test it on the real programs (`acp_live.sh`). An agent over ACP at rest ten minutes is ended and
+resumed by the next message, never while a command it left runs (`engine.rs` `ask_idle_agents`).
+
 A session's pane has Chat tabs too (`PaneChatModel`, `PaneChatView`): each starts a chat from its
 own new-chat form (`PaneNewChatForm`), a regular chat with a history of its own that works in the
 session's worktree and is tagged with it (`worktreePath`), which keeps it, and the forks made from
@@ -751,6 +763,10 @@ resumes if left on and sends each phrase to GPT-6.3 Astra through the Codex CLI.
   The pointer speaker uses the same WebRTC transport with a disabled
   outgoing audio track and `thread/realtime/appendSpeech`. Only one is active at a time.
   All use Codex's ChatGPT login. The direct WebSocket transport requires an API key.
+- **A reply is read aloud over a call of its own** (`Services/Voice/ReplyReader.swift`, shared with the iPhone app). The speaker
+  under a reply starts it; the backend keeps it apart from the live call, one for this Mac and one for each paired device
+  (`voice/intent/call.rs` `Calls`), so reading ends no call and no other device's reading. A phone may ask for a reading call and
+  nothing more (`/api/speech`, `voice::read_to`), and connects to Codex itself: the Mac carries none of its sound.
 - **A click on the waveform starts voice control and the red phone ends a call; a right click does nothing.** Its card (`VoiceCard`)
   opens by itself when a permission is missing or the shared screen fails: Liquid
   Glass over the sidebar's foot, never wider than the sidebar, that grows out of the button and goes back into it.

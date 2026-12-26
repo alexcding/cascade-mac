@@ -35,6 +35,7 @@ final class SessionsViewModel {
     }
 
     private let roads: MacRoads?
+    var symbol: String { roads?.symbol(mac) ?? MacReach.symbol(nil, name: mac.name) }
     private let tunnel: (any Tunnelling)?
     /// None of the Mac's addresses answers; it is met through iCloud, and why the last try of that failed.
     private(set) var unreachable = false
@@ -360,7 +361,6 @@ struct SessionsView: View {
     let app: AppCoordinator
     @State private var directory: SessionDirectory
     @Environment(\.scenePhase) private var phase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(connections: ConnectionsViewModel, app: AppCoordinator, container: AppContainer) {
         self.connections = connections
@@ -370,40 +370,9 @@ struct SessionsView: View {
 
     var body: some View {
         @Bindable var directory = directory
-        GeometryReader { frame in
-            let width = min(frame.size.width * 0.86, 364)
-            ZStack(alignment: .leading) {
-                if directory.sidebar {
-                    SessionSidebar(directory: directory)
-                        .frame(width: width)
-                        .transition(.move(edge: .leading))
-                }
-                if let host = directory.active {
-                    SessionDetail(host: host, directory: directory)
-                        // Under Settings it reads and sends nothing, as when the app is away.
-                        .environment(\.scenePhase, app.settings ? .background : phase)
-                        .id(host.id)
-                        .transition(.identity)
-                        .background(Color(uiColor: .systemBackground))
-                        .disabled(directory.sidebar)
-                        .accessibilityHidden(directory.sidebar)
-                        .overlay {
-                            if directory.sidebar {
-                                Color.black.opacity(0.18).ignoresSafeArea()
-                                    .onTapGesture { directory.sidebar = false }
-                            }
-                        }
-                        .offset(x: directory.sidebar ? width : 0)
-                }
-            }
-            .simultaneousGesture(DragGesture(minimumDistance: 22).onEnded { drag in
-                let dx = drag.translation.width
-                guard abs(dx) > abs(drag.translation.height) * 1.5 else { return }
-                if directory.sidebar && dx < -52 { directory.sidebar = false }
-                else if drag.startLocation.x < 28 && dx > 52 { directory.sidebar = true }
-            })
-            .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: directory.sidebar)
-        }
+        SidebarStage(open: $directory.sidebar, listed: directory.active?.model.snapshot != nil, chat: shown,
+                     list: SessionSidebar(directory: directory), bar: SidebarBar(directory: directory))
+        .ignoresSafeArea()
         .onChange(of: connections.macs, initial: true) { _, macs in directory.sync(macs) }
         .onChange(of: app.macID) {
             directory.sidebar = false
@@ -411,9 +380,6 @@ struct SessionsView: View {
         }
         .onChange(of: app.wanted, initial: true) { directory.showWanted() }
         .onChange(of: directory.active.map { "\($0.id) \($0.model.revision)" }) { directory.showWanted() }
-        .onChange(of: directory.sidebar) { _, visible in
-            if visible { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
-        }
         // By what is on screen, not by a view's own task: a screen that came up as its Mac was paired had that
         // task ended at once, and never started again.
         .onChange(of: phase == .active ? directory.monitored.map(\.id) : [], initial: true) { listen() }
@@ -431,6 +397,16 @@ struct SessionsView: View {
                                               set: { if !$0 { directory.notice = nil } })) {
             Button("OK") { directory.notice = nil }
         } message: { Text(directory.notice ?? "") }
+    }
+
+    private var shown: some View {
+        ZStack {
+            if let host = directory.active {
+                SessionDetail(host: host, directory: directory).id(host.id).transition(.identity)
+            }
+        }
+        // Under Settings it reads and sends nothing, as when the app is away.
+        .environment(\.scenePhase, app.settings ? .background : phase)
     }
 
     private func listen() { directory.listen(phase == .active, connections: connections) }
@@ -491,13 +467,15 @@ private struct SessionDetail: View {
         }
     }
 
+    /// ChatGPT's menu button. An image, as glass gives symbols and images their full colour and makes shapes grey.
+    private static let lines = Image(size: CGSize(width: 20, height: 9)) { page in
+        for (y, width) in [(0.0, 20.0), (7, 13)] { page.fill(Path(roundedRect: CGRect(x: 0, y: y, width: width, height: 2), cornerRadius: 1), with: .color(.black)) }
+    }
+
     private var header: some View {
         HStack(spacing: 12) {
             Button { directory.sidebar.toggle() } label: {
-                VStack(alignment: .leading, spacing: 5) {
-                    Capsule().fill(Color.primary).frame(width: 20, height: 2)
-                    Capsule().fill(Color.primary).frame(width: 13, height: 2)
-                }.frame(width: 44, height: 44).glassEffect(.regular.interactive(), in: .circle)
+                Self.lines.renderingMode(.template).frame(width: 44, height: 44).glassEffect(.regular.interactive(), in: .circle)
             }.accessibilityLabel("Show tasks").accessibilityValue(workspace.selected?.label ?? "")
             Spacer()
             HStack(spacing: 0) {

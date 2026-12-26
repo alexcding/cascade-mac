@@ -183,7 +183,6 @@ struct NewProjectSheet: View {
                 .accessibilityIdentifier("project-workspace")
                 .onSubmit { Task { await model.detectRepository() } }
             Button("Choose…") { Task { await model.chooseWorkspace() } }
-                .controlSize(.small)
         }
         SheetHint(model.draft.repo.isEmpty
             ? Text("Sets the terminal's working directory; the GitHub repo is auto-detected from its \(sheetCode("git")) origin.")
@@ -203,7 +202,6 @@ struct NewProjectSheet: View {
                 .accessibilityLabel("Location")
                 .accessibilityIdentifier("project-location")
             Button("Choose…") { Task { await model.pickLocation() } }
-                .controlSize(.small)
         }
         if let folder = model.newFolder {
             SheetHint(Text("Creates \(sheetCode(model.abbreviate(folder))) as a git repository with a first commit."))

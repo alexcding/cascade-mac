@@ -3,6 +3,8 @@ import SwiftUI
 @Observable @MainActor
 final class ChatDraft {
     var text = ""
+    /// What goes with it, on its way to the Mac from when it was picked.
+    var files: [DraftFile] = []
     var sync = DraftSync()
     var sending = false
     var error: String?
@@ -16,6 +18,8 @@ final class ConversationViewModel {
     private(set) var snapshot: String?
     private(set) var revision: String?
     private var loadedTurn: ChatSummary.Turn?
+    /// Whether the conversation is in a turn, which an interrupt ends here though the agent's hooks do not tell of one.
+    var inTurn: Bool { loadedTurn?.state == "running" }
     private(set) var error: String?
     var delivery = ChatDraft()
     var sending: Bool { delivery.sending }
@@ -25,6 +29,7 @@ final class ConversationViewModel {
         get { delivery.text }
         set { delivery.text = newValue }
     }
+    var files: [DraftFile] { delivery.files }
     /// Picked outside the message box, for it to do.
     var composerTool: ComposerTool?
     /// Sent from here and not in the Mac's transcript yet; the chat shows each until it is.
@@ -32,17 +37,25 @@ final class ConversationViewModel {
     /// How many were sent from here: the chat goes to its end with each.
     private(set) var sends = 0
 
+    /// Reads a reply aloud, on this iPhone, by the Mac's Codex.
+    let reader: ReplyReader
+    /// Why it did not.
+    var unread: String?
+
     private let kept: KeptAnswers?
     private let pairing: Int
     /// The revision `kept` has.
     private var keptRevision: String?
 
-    init(mac: PairedMac, session: Session, remote: any RemoteServing, kept: KeptAnswers? = nil) {
+    init(mac: PairedMac, session: Session, remote: any RemoteServing, kept: KeptAnswers? = nil,
+         makePeer: @escaping ReplyReader.MakePeer = PlaybackDevice.peer) {
+        reader = ReplyReader(call: { [remote, mac] in try await remote.speech(on: mac, $0) }, makePeer: makePeer)
         self.kept = kept
         pairing = kept?.pairing(mac.id) ?? 0
         self.mac = mac
         self.session = session
         self.remote = remote
+        reader.failed = { [weak self] in self?.unread = $1 }
     }
 
     @ObservationIgnored private var wake: AsyncStream<Void>.Continuation?
@@ -149,23 +162,38 @@ final class ConversationViewModel {
         }
     }
 
+    static let mostFiles = 10
+    func attach(_ files: [DraftFile]) {
+        for file in files.prefix(Self.mostFiles - delivery.files.count) {
+            delivery.files.append(file)
+            file.send(to: mac, through: remote)
+        }
+    }
+    func retry(_ file: DraftFile) { file.send(to: mac, through: remote) }
+    func remove(_ file: DraftFile) {
+        file.cancel()
+        delivery.files.removeAll { $0.id == file.id }
+    }
+
     func send(run: String) async {
-        let text = draft
-        guard !sending, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let text = draft, files = files
+        guard !sending, !files.isEmpty || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let target = InputTarget(task: session.id, run: run, mode: .chat)
         let delivery = self.delivery
         delivery.sync.select(run)
         delivery.sending = true
         delivery.error = nil
         // It is in the chat at once, and out of the box. A slash command is never in the transcript as it was typed.
-        let message = SentMessage(text: text, had: snapshot?.isEmpty == true ? 0 : nil)
+        let message = SentMessage(text: text, had: snapshot?.isEmpty == true ? 0 : nil, files: files.isEmpty ? nil : files.map { FilePiece.kept($0.name) })
         if !text.hasPrefix("/") { sent.append(message) }
         sends += 1
         delivery.text = ""
+        delivery.files = []
         defer { delivery.sending = false }
         do {
+            for file in files { try await file.arrives() }
             try await delivery.sync.flushChat(text, target: target, using: remote.draft(on: mac))
-            try await remote.sendChat(on: mac, target: target, text: text)
+            try await remote.sendChat(on: mac, target: target, text: text, files: files.map(\.id))
             wake?.yield(())
             // The web page, which VoiceOver reads, shows it only once the Mac has it.
             AccessibilityNotification.Announcement("Message sent").post()
@@ -176,7 +204,8 @@ final class ConversationViewModel {
             delivery.error = error.localizedDescription
             sent.removeAll { $0.id == message.id }
             // Back in the box, before what was typed since.
-            delivery.text = delivery.text.isEmpty ? text : text + "\n" + delivery.text
+            delivery.text = text.isEmpty || delivery.text.isEmpty ? text + delivery.text : text + "\n" + delivery.text
+            delivery.files = files + delivery.files
         }
     }
 
@@ -217,6 +246,9 @@ struct ConversationView: View {
             }
             // What could not be drawn may be, once it is another.
             .onChange(of: model.revision) { model.renderError = nil }
+            // Nothing is heard of an app that is away.
+            .onChange(of: phase) { if phase == .background { model.reader.stop() } }
+            .alert("Couldn’t read the reply aloud", isPresented: Binding(get: { model.unread != nil }, set: { if !$0 { model.unread = nil } })) {} message: { Text(model.unread ?? "") }
             .task(id: phase == .active ? Watch(chat: ObjectIdentifier(model), retry: retry) : nil) {
                 guard phase == .active else { return }
                 await model.watch(sessions)
@@ -242,10 +274,10 @@ struct ConversationView: View {
     @ViewBuilder private func transcript(_ insets: EdgeInsets) -> some View {
         if model.renderError == nil, GPUIChat.shared != nil {
             // One view for every chat: switching to another changes what it shows.
-            ChatRowsView(thread: thread, snapshot: rows, revision: model.revision ?? "", sending: model.sent, sends: model.sends,
+            ChatRowsView(reader: model.reader, spoken: model.reader.reply, thread: thread, snapshot: rows, revision: model.revision ?? "", sending: model.sent, sends: model.sends,
                          insets: insets, renderedRevision: $renderedRevision, away: $away, jumps: jumps) { model.renderError = Self.undrawn }
                 .overlay { if empty { nothing.padding(insets) } }
-                .overlay(alignment: .bottom) { LatestMessageButton(shown: away) { jumps += 1 }.padding(.bottom, insets.bottom) }
+                .overlay(alignment: .bottomTrailing) { LatestMessageButton(shown: away) { jumps += 1 }.padding(.bottom, insets.bottom) }
         } else { Color.clear }
     }
     private static let undrawn = "Couldn’t show this conversation."
@@ -258,12 +290,18 @@ struct ConversationView: View {
         }
     }
 
+    /// In a turn that can be stopped: while it asks something, that is for the Mac.
+    private var working: Bool {
+        let state = sessions.state(for: model.session)
+        return state?.busy == true && state?.needsInput != true && model.inTurn
+    }
+
     @ViewBuilder private var messageBox: some View {
         if let composer {
             if let error = model.sendError {
                 Text(error).font(.footnote).foregroundStyle(.secondary).padding(.horizontal)
             }
-            MessageComposer(model: composer, placeholder: "Message \(model.session.cli.capitalized)")
+            MessageComposer(model: composer, working: working)
                 .id(composer.target.run)
         }
     }
@@ -281,8 +319,8 @@ private struct Waiting: View {
     }
 }
 
-/// Back to the latest message, as the Mac's chat has it: shown while the reader is away from it.
-struct LatestMessageButton: View {
+/// Back to the latest message, over the message box's right corner, as Alma's is.
+private struct LatestMessageButton: View {
     let shown: Bool
     let action: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -291,15 +329,18 @@ struct LatestMessageButton: View {
         ZStack {
             if shown {
                 Button(action: action) {
-                    Image(systemName: "arrow.down").font(.system(size: 17, weight: .semibold))
-                        .frame(width: 44, height: 44).contentShape(Circle())
+                    Image(systemName: "arrow.down").font(.footnote.weight(.semibold))
+                        .frame(width: 36, height: 36).glassEffect(.regular.interactive(), in: .circle)
+                        // A finger has more of it than is seen.
+                        .padding(4).contentShape(Circle())
                 }
-                .buttonStyle(.plain).glassEffect(.regular.interactive(), in: .circle)
+                .buttonStyle(.plain)
                 .accessibilityLabel("Scroll to latest message")
-                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.8)))
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.6)))
             }
         }
-        .padding(.bottom, 12)
+        // 16 from the edge and 8 over the box, as it is seen: the box has 6 of its own above it.
+        .padding(.trailing, 12).padding(.bottom, -2)
         .animation(.snappy(duration: 0.2), value: shown)
     }
 }

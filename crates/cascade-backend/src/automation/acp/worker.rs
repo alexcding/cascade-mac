@@ -33,9 +33,8 @@ pub(super) async fn drive(
     prompt: String,
     check: &str,
 ) -> Result<()> {
-    let program = crate::agents::Agent::of(&run.automation.schedule.cli)
-        .context("Unknown worker")?
-        .acp_program();
+    let worker = crate::agents::Agent::of(&run.automation.schedule.cli).context("Unknown worker")?;
+    let program = worker.acp_program();
     let cwd = PathBuf::from(&run.task.worktree);
     ensure!(
         cwd.is_absolute() && cwd.is_dir() && cwd != std::path::Path::new(&run.task.workspace),
@@ -46,6 +45,7 @@ pub(super) async fn drive(
         .spawn(&SpawnSpec {
             program: program.into(),
             cwd: Some(cwd.clone()),
+            env: worker.acp_env(),
             ..Default::default()
         })
         .with_context(|| format!("Could not start {program}."))?;

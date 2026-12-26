@@ -181,3 +181,41 @@ struct CodexPermissionsSection: View {
         }
     }
 }
+
+/// An agent's chats over ACP, an open protocol for agents, through a program its makers publish. It needs
+/// that program only while it is on, so the two are read in one place.
+struct ChatACPSection: View {
+    let model: ChatACPSettingsViewModel
+    let clis: CLISettingsViewModel
+    private var words: (section: LocalizedStringResource, title: LocalizedStringResource, caption: LocalizedStringResource, missing: LocalizedStringResource) {
+        switch model.agent {
+        case .claude:
+            ("Claude chats", "Use ACP for Claude chats",
+             "Experimental. Chats with Claude go through the claude-agent-acp program. Applies the next time a chat’s agent starts; terminal sessions are not affected.",
+             "Install claude-agent-acp, or Claude chats cannot start.")
+        case .codex:
+            ("Codex chats", "Use ACP for Codex chats",
+             "Chats with Codex go through the codex-acp program. Chats that ask before everything still use Codex directly. Applies the next time a chat’s agent starts; terminal sessions are not affected.",
+             "Install codex-acp, or Codex chats cannot start.")
+        }
+    }
+    var body: some View {
+        let words = words
+        Section(String(localized: words.section)) {
+            SettingsRow(title: String(localized: words.title), caption: String(localized: words.caption)) {
+                Toggle(String(localized: words.title), isOn: Binding(get: { model.usesACP ?? false },
+                                                                    set: { value in Task { await model.setUsesACP(value) } }))
+                    .toggleStyle(.switch).labelsHidden()
+                    .disabled(model.usesACP == nil || model.saving)
+                    .accessibilityIdentifier(model.agent == .claude ? "settings-claude-acp" : "settings-codex-acp")
+            }
+            CLIStatusRow(model: clis, cli: model.program)
+            if model.usesACP == true, clis.availability[model.program.rawValue]?.present == false {
+                Text(words.missing).font(.caption).foregroundStyle(Theme.warn)
+            }
+            if let error = model.error {
+                Text(error).font(.caption).foregroundStyle(Theme.warn).textSelection(.enabled)
+            }
+        }
+    }
+}

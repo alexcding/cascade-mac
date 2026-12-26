@@ -29,7 +29,14 @@ pub async fn health(State(state): State<AppState>) -> impl IntoResponse {
 }
 
 pub async fn get_config(State(state): State<AppState>) -> ApiResult<Value> {
-    Ok(Json(state.db.config().await?))
+    let mut config = state.db.config().await?;
+    // Said as it is, so the app has no default of its own for it.
+    for (setting, agent) in crate::chat::OVER_ACP {
+        if config.get(setting).is_none() && crate::chat::over_acp_unasked(agent) {
+            config[setting] = json!("true");
+        }
+    }
+    Ok(Json(config))
 }
 
 pub async fn set_config(
@@ -42,6 +49,11 @@ pub async fn set_config(
     state.db.set_config(object).await?;
     if object.get(crate::automation::PAUSED).is_some_and(|v| v == true || v == "true") {
         state.worker_stops.cancel_matching(None);
+    }
+    for (setting, agent) in crate::chat::OVER_ACP {
+        if let Some(on) = object.get(setting) {
+            state.chat.set_over_acp(agent, on == true || on == "true");
+        }
     }
     for key in object.keys() {
         if let Some(id) = key.strip_prefix("board_query_") {

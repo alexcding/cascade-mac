@@ -6,6 +6,8 @@ struct SentMessage: Codable, Equatable, Identifiable {
     let text: String
     /// How often the chat had the same words before, where that is known: 0 for its first message.
     var had: Int?
+    /// The names of the files that go with it.
+    var files: [String]?
 }
 
 /// Chats as the rows the chat view draws, made by that view's own code (`crates/cascade-chat-view/src/output.rs`) off the

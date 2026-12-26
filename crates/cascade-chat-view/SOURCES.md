@@ -20,7 +20,8 @@ The folders: `src/` is the view; `mac/` the library the Mac app loads (`lib.rs`;
 app's build) and a window for it by itself (`chat-page`, `chat-bench`); `ios/` the library an
 iPhone app loads (`ios/build.sh` by itself, `ios/scripts/build-chat-view.sh` in the app's build). **Both of Cascade's
 apps draw every chat with it.** It needs the Rust that `rust-toolchain.toml` names, newer than the rest of Cascade does;
-rustup installs that one beside the others and leaves the default as it is.
+rustup installs that one beside the others and leaves the default as it is. Both apps get the library from `library.sh`, which keeps
+each one it builds under a fingerprint of all that went into it and builds only what it has not kept; `library-test.sh` checks that.
 
 What to draw is a list of items (`item.rs`): each a kind, its words and the room under it. `output.rs` makes it from a
 thread as Cascade's backend gives it, laid out as Alma lays out an agent's work (`Agents/AgentChatItems.swift`): a run of tool
@@ -42,6 +43,7 @@ Synara paths are under `apps/web/src`, vendored in this repository at `macos/web
 | `diagram.rs` | `components/MermaidDiagram.tsx`, `MermaidDiagramViewer.tsx`; drawn by merman |
 | `icons.rs`, `icons/` | Synara's central icons (generated list) |
 | `icons/tool-*` | the icons of Synara's work rows, by the names `output.rs` gives |
+| `icons/reply-*` | our own drawings of the buttons under a reply, to the sizes of ChatGPT's iPhone app (`item.rs` `BUTTON`) |
 | `item.rs`, the rows in `chat.rs` | `components/chat/MessagesTimeline.tsx`, `TimelineWorkEntryRow.tsx`: work rows, details, changed files, dividers |
 | `bar.rs` | macOS's own overlay scroll bar: 7 points, 11 with a track under the pointer, gone at rest; or always there where System Settings says so |
 | `math.rs` | KaTeX's 1.21 times the text; laid out by RaTeX |

@@ -11,8 +11,8 @@ struct ProjectCoordinatorView: View {
                 if value == nil, let request = coordinator.deletionConfirmation { coordinator.cancelDeletion(id: request.id) }
             })) { request in
                 VStack(alignment: .leading, spacing: 16) {
-                    Text("Delete this project?").font(.title2.weight(.semibold))
-                    Text(request.name).font(.headline)
+                    Text("Delete this project?").font(Theme.Typography.dialogTitle)
+                    Text(request.name).fontWeight(.medium)
                     Text("This removes the project configuration and PR/Jira links. The project folder is kept.")
                     let sessions = coordinator.model.composer.sessions.count
                     if sessions > 0 {

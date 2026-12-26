@@ -4,6 +4,7 @@
 //! side from a recorded fixture.
 
 use std::{
+    collections::HashMap,
     future::Future,
     io,
     path::PathBuf,
@@ -13,7 +14,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex, OnceLock,
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use tokio::{
@@ -42,6 +43,56 @@ pub struct ChildProcess {
     pub exited: ExitFuture,
     /// Ends the process and everything it started. Safe to call more than once.
     pub terminate: Box<dyn FnMut() + Send>,
+    /// `None` for one that is no process.
+    pub pid: Option<libc::pid_t>,
+}
+
+/// A program that leads a process group of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupLeader {
+    pub pid: libc::pid_t,
+    pub name: String,
+    pub started: SystemTime,
+}
+
+/// What runs under `root` as the leader of a process group of its own, as every command an agent runs
+/// does, in front or left running. `None` when it cannot be told.
+#[cfg(target_os = "macos")]
+pub fn group_leaders_under(root: libc::pid_t) -> Option<Vec<GroupLeader>> {
+    // SAFETY: with no buffer it only counts; then it writes no more than the size it is given.
+    let mut pids = vec![0; usize::try_from(unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) }).ok()? + 64];
+    let size = libc::c_int::try_from(std::mem::size_of_val(&pids[..])).ok()?;
+    let count = usize::try_from(unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), size) }).ok().filter(|count| *count > 0)?;
+    pids.truncate(count);
+    let mut children: HashMap<libc::pid_t, Vec<(libc::pid_t, Option<GroupLeader>)>> = HashMap::new();
+    for pid in pids {
+        // SAFETY: plain numbers, for which zeroes are a value, written up to the size given. One that is
+        // another person's or has just ended is not told, and is not the agent's.
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        let read = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
+        if read == size {
+            let leads = (info.pbi_pgid as libc::pid_t == pid).then(|| GroupLeader {
+                pid,
+                name: info.pbi_name.iter().take_while(|byte| **byte != 0).map(|byte| *byte as u8 as char).collect(),
+                started: UNIX_EPOCH + Duration::from_secs(info.pbi_start_tvsec) + Duration::from_micros(info.pbi_start_tvusec),
+            });
+            children.entry(info.pbi_ppid as libc::pid_t).or_default().push((pid, leads));
+        }
+    }
+    let (mut leaders, mut next) = (Vec::new(), vec![root]);
+    while let Some(parent) = next.pop() {
+        for (pid, leads) in children.remove(&parent).unwrap_or_default() {
+            next.push(pid);
+            leaders.extend(leads);
+        }
+    }
+    Some(leaders)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn group_leaders_under(_root: libc::pid_t) -> Option<Vec<GroupLeader>> {
+    None
 }
 
 pub trait Spawner: Send + Sync {
@@ -108,6 +159,7 @@ impl Spawner for ProcessSpawner {
                     guard.terminate();
                 }
             }),
+            pid,
         })
     }
 }
@@ -140,9 +192,9 @@ fn end_group_once(pid: libc::pid_t, ended: &AtomicBool) {
 }
 
 /// Asks the group to stop, and kills what is still there a moment later.
-fn terminate_group(pid: libc::pid_t) {
-    // SAFETY: signalling the process group we created, at most once and no later than its
-    // leader's exit; a group already gone only fails with ESRCH.
+pub(crate) fn terminate_group(pid: libc::pid_t) {
+    // SAFETY: signalling a process group we created, or one just found under an agent of ours, at most once and no
+    // later than its leader's exit; a group already gone only fails with ESRCH.
     unsafe { libc::killpg(pid, libc::SIGTERM) };
     schedule(PendingKill { pid, armed: true });
 }
@@ -268,6 +320,7 @@ impl Spawner for ScriptedSpawner {
             stderr: Some(Box::pin(adapter_stderr)),
             exited: Box::pin(async move { exited.await.unwrap_or(None) }),
             terminate: Box::new(|| {}),
+            pid: None,
         })
     }
 }
@@ -293,6 +346,28 @@ mod tests {
             let Err(error) = ProcessSpawner.spawn(&spec) else { panic!("spawned into {}", cwd.display()) };
             assert_eq!(error.to_string(), format!("Working directory not found: {}", cwd.display()));
         }
+    }
+
+    /// What tells a command an agent left running from the helpers it runs in its own group.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn only_what_leads_a_group_of_its_own_is_found_under_a_process() {
+        let spec = SpawnSpec {
+            program: "/bin/bash".into(),
+            args: vec!["-c".into(), "/bin/sleep 31 & set -m; (/bin/sleep 32; true) & echo $!; wait".into()],
+            ..SpawnSpec::default()
+        };
+        let mut child = ProcessSpawner.spawn(&spec).unwrap();
+        let mut lines = tokio::io::BufReader::new(child.stdout).lines();
+        let left: libc::pid_t = lines.next_line().await.unwrap().unwrap().trim().parse().unwrap();
+        let found = group_leaders_under(child.pid.unwrap()).unwrap();
+        assert_eq!(found.iter().map(|leader| (leader.pid, leader.name.as_str())).collect::<Vec<_>>(), [(left, "bash")]);
+        assert!(found[0].started.elapsed().unwrap() < Duration::from_secs(60));
+        // SAFETY: both groups are this test's own.
+        unsafe { libc::killpg(left, libc::SIGKILL) };
+        (child.terminate)();
+        child.exited.await;
+        assert_eq!(group_leaders_under(child.pid.unwrap()), Some(Vec::new()));
     }
 
     #[tokio::test]

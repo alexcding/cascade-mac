@@ -11,7 +11,7 @@ struct LogsCoordinatorView: View {
                 if value == nil, let request = coordinator.confirmation { coordinator.cancel(id: request.id) }
             })) { request in
                 VStack(alignment: .leading, spacing: 16) {
-                    Text("Clear Logs?").font(.title2.weight(.semibold))
+                    Text("Clear Logs?").font(Theme.Typography.dialogTitle)
                     LabeledContent("Category", value: request.label)
                     if request.category == "all" {
                         Text("This deletes all logs, including entries hidden by search or Errors only.")

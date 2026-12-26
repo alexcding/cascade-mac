@@ -21,6 +21,22 @@ struct ComposerReply: Codable, Sendable {
     var caret: Int?
 }
 
+/// Part of a file a paired device adds to a message, in order; the Mac has the file once it has `size` bytes of it.
+struct FilePiece: Codable, Sendable {
+    let id: UUID
+    let name: String
+    let offset, size: Int
+    let data: Data
+
+    /// `name` with nothing in it a shell or a path reads as more than a name: as the Mac keeps the file, and so as the agent's transcript names it.
+    static func kept(_ name: String) -> String {
+        let safe = String(name.map { $0.isLetter || $0.isNumber || "._-".contains($0) ? $0 : "-" }).drop { ".-".contains($0) }
+        let parts = safe.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count > 1, let kind = parts.last, kind.count <= 12 else { return safe.isEmpty ? "file" : String(safe.prefix(80)) }
+        return "\(safe.dropLast(kind.count + 1).prefix(80)).\(kind)"
+    }
+}
+
 enum ComposerTool: String, Codable, CaseIterable, Sendable {
     case commands, mention, code, clear
 

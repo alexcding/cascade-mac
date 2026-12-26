@@ -84,11 +84,11 @@ const PROVIDER: ProviderKind = ProviderKind::ClaudeAgent;
 
 /// Synara `ClaudeResumeState` (ClaudeAdapter.ts:214), without the cache and tracked tasks.
 #[derive(Clone, Debug, Default, PartialEq)]
-struct ClaudeResumeState {
+pub(crate) struct ClaudeResumeState {
     thread_id: Option<ThreadId>,
-    resume: Option<String>,
+    pub(crate) resume: Option<String>,
     resume_session_at: Option<String>,
-    turn_count: Option<u64>,
+    pub(crate) turn_count: Option<u64>,
     processed_token_total: Option<u64>,
 }
 
@@ -344,7 +344,7 @@ pub fn claude_permission_mode(runtime_mode: RuntimeMode, configured: Option<&str
 }
 
 /// Synara `readClaudeResumeState` (ClaudeAdapter.ts:1069)
-fn read_claude_resume_state(resume_cursor: Option<&Value>) -> Option<ClaudeResumeState> {
+pub(crate) fn read_claude_resume_state(resume_cursor: Option<&Value>) -> Option<ClaudeResumeState> {
     let cursor = resume_cursor?.as_object()?;
     let thread_id = cursor
         .get("threadId")
@@ -435,7 +435,7 @@ fn truncate_chars(value: &str, max: usize) -> &str {
 }
 
 /// Synara `summarizeToolRequest` (ClaudeAdapter.ts:1261)
-fn summarize_tool_request(tool_name: &str, input: &Map<String, Value>, serialized_input: Option<&str>) -> String {
+pub(crate) fn summarize_tool_request(tool_name: &str, input: &Map<String, Value>, serialized_input: Option<&str>) -> String {
     let command = input.get("command").or_else(|| input.get("cmd")).and_then(Value::as_str);
     if let Some(command) = command.filter(|c| !c.trim().is_empty()) {
         return format!("{tool_name}: {}", truncate_chars(command.trim(), 400).trim_end());
@@ -449,7 +449,7 @@ fn summarize_tool_request(tool_name: &str, input: &Map<String, Value>, serialize
 
 /// What an approval asks for, all of it: the person allows what is shown. Not Synara's, which cuts it at 400 characters and
 /// does not say so. A command goes as its words where the rest of its input is no more than how it is run.
-fn approval_detail(tool_name: &str, input: &Map<String, Value>, redacted: &Value) -> String {
+pub(crate) fn approval_detail(tool_name: &str, input: &Map<String, Value>, redacted: &Value) -> String {
     let plain = input.keys().all(|key| matches!(key.as_str(), "command" | "cmd" | "description" | "timeout" | "run_in_background"));
     let command = input.get("command").or_else(|| input.get("cmd")).and_then(Value::as_str).map(str::trim);
     match command.filter(|command| plain && !command.is_empty()) {
@@ -460,7 +460,7 @@ fn approval_detail(tool_name: &str, input: &Map<String, Value>, redacted: &Value
 
 /// Synara `isClientSurfacedClaudeTool` (ClaudeAdapter.ts:1283): AskUserQuestion and ExitPlanMode
 /// have their own runtime channels and no generic tool item.
-fn is_client_surfaced_claude_tool(tool_name: &str) -> bool {
+pub(crate) fn is_client_surfaced_claude_tool(tool_name: &str) -> bool {
     tool_name == "AskUserQuestion" || tool_name == "ExitPlanMode"
 }
 
@@ -507,7 +507,7 @@ fn tool_lifecycle_event_data(tool: &ToolInFlight, extra: Option<Map<String, Valu
     data.insert("toolName".into(), json!(tool.tool_name));
     data.insert("input".into(), Value::Object(tool.input.clone()));
     if tool.tool_name == "Task" || tool.tool_name == "Agent" {
-        data.extend(subagent_receiver_data(tool));
+        data.extend(subagent_receiver_data(&tool.item_id, &tool.input));
     }
     if let Some(extra) = extra {
         data.extend(extra);
@@ -516,22 +516,22 @@ fn tool_lifecycle_event_data(tool: &ToolInFlight, extra: Option<Map<String, Valu
 }
 
 /// Synara `subagentReceiverData` (ClaudeAdapter.ts:1307), without the worker effort tiers.
-fn subagent_receiver_data(tool: &ToolInFlight) -> Map<String, Value> {
+pub(crate) fn subagent_receiver_data(tool_use_id: &str, input: &Map<String, Value>) -> Map<String, Value> {
     let mut data = Map::new();
-    data.insert("receiverThreadId".into(), json!(tool.item_id));
+    data.insert("receiverThreadId".into(), json!(tool_use_id));
     for (from, to) in [("subagent_type", "agentType"), ("description", "nickname"), ("prompt", "prompt"), ("model", "model")] {
-        if let Some(value) = tool.input.get(from).and_then(Value::as_str) {
+        if let Some(value) = input.get(from).and_then(Value::as_str) {
             data.insert(to.into(), json!(value));
         }
     }
-    if tool.input.get("run_in_background").and_then(Value::as_bool) == Some(true) {
+    if input.get("run_in_background").and_then(Value::as_bool) == Some(true) {
         data.insert("background".into(), json!(true));
     }
     data
 }
 
 /// Synara `titleForTool` (ClaudeAdapter.ts:1330)
-fn title_for_tool(item_type: CanonicalItemType) -> &'static str {
+pub(crate) fn title_for_tool(item_type: CanonicalItemType) -> &'static str {
     match item_type {
         CanonicalItemType::Plan => "Plan",
         CanonicalItemType::CommandExecution => "Command run",
@@ -553,7 +553,7 @@ const CLAUDE_INTERRUPT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Synara `buildEmbeddedClaudeSystemPromptAppend` (ClaudeAdapter.ts:1368), the host-neutral
 /// lines; the harness policy and subagent tiers are Synara's own.
-const EMBEDDED_CLAUDE_SYSTEM_PROMPT_APPEND: &str = "You are running inside Cascade, a coding app that embeds Claude Code.\n\
+pub(crate) const EMBEDDED_CLAUDE_SYSTEM_PROMPT_APPEND: &str = "You are running inside Cascade, a coding app that embeds Claude Code.\n\
 Do not present the host app as Claude Code unless the user is explicitly asking about Claude Code.\n\
 Treat the current working directory as the active workspace for the task.\n\
 When the user asks about the current project, codebase, or repository, proactively inspect files in the current working directory before asking the user where to look.";
@@ -581,7 +581,7 @@ fn with_provider_plan_mode_prompt(text: &str, interaction_mode: Option<ProviderI
 }
 
 /// Synara `extractProposedPlanMarkdown` (planMode.ts:36)
-fn extract_proposed_plan_markdown(text: &str) -> Option<String> {
+pub(crate) fn extract_proposed_plan_markdown(text: &str) -> Option<String> {
     let lower = text.to_ascii_lowercase(); // length-preserving: offsets index `text`
     let start = lower.find("<proposed_plan>")? + "<proposed_plan>".len();
     let end = start + lower[start..].find("</proposed_plan>")?;
@@ -599,7 +599,7 @@ fn apply_claude_prompt_effort_prefix(text: &str, effort: Option<ClaudeCodeEffort
 }
 
 /// Synara `isClaudeCompactionCommand` (ClaudeAdapter.ts:1435)
-fn is_claude_compaction_command(text: Option<&str>) -> bool {
+pub(crate) fn is_claude_compaction_command(text: Option<&str>) -> bool {
     let text = text.unwrap_or_default().trim();
     text == "/compact" || text.strip_prefix("/compact").is_some_and(|rest| rest.starts_with(char::is_whitespace))
 }
@@ -624,7 +624,7 @@ pub(crate) fn is_claude_native_slash_command(text: Option<&str>, native_command_
     }
 }
 
-fn claude_selection(selection: Option<&ModelSelection>) -> Option<&ClaudeModelSelection> {
+pub(crate) fn claude_selection(selection: Option<&ModelSelection>) -> Option<&ClaudeModelSelection> {
     match selection? {
         ModelSelection::ClaudeAgent(selection) => Some(selection),
         ModelSelection::Codex(_) => None,
@@ -650,7 +650,7 @@ fn build_claude_image_content_block(mime_type: &str, bytes: &[u8]) -> Value {
     })
 }
 
-fn base64_encode(bytes: &[u8]) -> String {
+pub(crate) fn base64_encode(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
@@ -666,7 +666,7 @@ fn base64_encode(bytes: &[u8]) -> String {
 
 /// Synara `buildUserMessageEffect` (ClaudeAdapter.ts:1508): the prompt text, the supported
 /// images as base64 blocks read from disk, and a path block for every other file.
-fn build_user_message(
+pub(crate) fn build_user_message(
     input: &ProviderSendTurnInput,
     attachments_dir: &Path,
     native_command_names: Option<&HashSet<String>>,
@@ -921,7 +921,7 @@ impl ClaudeLoginRefresh {
                 return;
             }
             match spawner.spawn(&spec) {
-                Ok(ChildProcess { stdin, stdout, stderr, exited, terminate }) => {
+                Ok(ChildProcess { stdin, stdout, stderr, exited, terminate, .. }) => {
                     drop(stdin);
                     match tokio::time::timeout(CLAUDE_AUTH_REFRESH_LIMIT, exited).await {
                         Ok(Some(0)) => {}
@@ -939,7 +939,7 @@ impl ClaudeLoginRefresh {
 }
 
 /// Synara `claudeAssistantErrorMessage` (ClaudeAdapter.ts:1686)
-fn claude_assistant_error_message(error: &str) -> &'static str {
+pub(crate) fn claude_assistant_error_message(error: &str) -> &'static str {
     match error {
         "authentication_failed" => "Claude is not authenticated. Run `claude auth login --claudeai`, then retry.",
         "oauth_org_not_allowed" => "Claude authentication succeeded, but this organization does not allow Claude Code.",
@@ -969,7 +969,7 @@ fn extract_content_block_text(block: &Value) -> String {
 }
 
 /// Synara `extractTextContent` (ClaudeAdapter.ts:1733)
-fn extract_text_content(value: &Value) -> String {
+pub(crate) fn extract_text_content(value: &Value) -> String {
     match value {
         Value::String(text) => sanitize_claude_display_text(text),
         Value::Array(entries) => entries.iter().map(extract_text_content).collect(),
@@ -1010,7 +1010,7 @@ fn try_parse_complete_json_record(value: &str) -> Option<(Map<String, Value>, St
 }
 
 /// Synara `toolResultStreamKind` (ClaudeAdapter.ts:1811)
-fn tool_result_stream_kind(item_type: CanonicalItemType) -> Option<RuntimeContentStreamKind> {
+pub(crate) fn tool_result_stream_kind(item_type: CanonicalItemType) -> Option<RuntimeContentStreamKind> {
     match item_type {
         CanonicalItemType::CommandExecution => Some(RuntimeContentStreamKind::CommandOutput),
         CanonicalItemType::FileChange => Some(RuntimeContentStreamKind::FileChangeOutput),
@@ -1254,7 +1254,7 @@ fn resolve_claude_api_model_id_context_window_max_tokens(api_model_id: Option<&s
 }
 
 /// Synara `stripClaudeContextWindowSuffix` (packages/shared/src/model.ts)
-fn strip_claude_context_window_suffix(model: &str) -> &str {
+pub(crate) fn strip_claude_context_window_suffix(model: &str) -> &str {
     match model.rfind('[') {
         Some(index) if model.ends_with(']') => &model[..index],
         _ => model,
@@ -1262,7 +1262,7 @@ fn strip_claude_context_window_suffix(model: &str) -> &str {
 }
 
 /// Synara `resolveApiModelId` (packages/shared/src/model.ts:883)
-fn resolve_api_model_id(selection: &ClaudeModelSelection) -> String {
+pub(crate) fn resolve_api_model_id(selection: &ClaudeModelSelection) -> String {
     let window = selection
         .options
         .as_ref()
@@ -1274,7 +1274,7 @@ fn resolve_api_model_id(selection: &ClaudeModelSelection) -> String {
 }
 
 /// Synara `getEffectiveClaudeCodeEffort` (packages/shared/src/model.ts:900)
-fn get_effective_claude_code_effort(effort: Option<ClaudeCodeEffort>) -> Option<&'static str> {
+pub(crate) fn get_effective_claude_code_effort(effort: Option<ClaudeCodeEffort>) -> Option<&'static str> {
     Some(match effort? {
         ClaudeCodeEffort::Ultrathink => return None,
         ClaudeCodeEffort::Ultracode | ClaudeCodeEffort::Xhigh => "xhigh",
@@ -1286,7 +1286,7 @@ fn get_effective_claude_code_effort(effort: Option<ClaudeCodeEffort>) -> Option<
 }
 
 /// Synara `resolveSelectedClaudeAutoCompactWindow`: the token count of a window option.
-fn auto_compact_window_tokens(selection: Option<&ClaudeModelSelection>) -> Option<u64> {
+pub(crate) fn auto_compact_window_tokens(selection: Option<&ClaudeModelSelection>) -> Option<u64> {
     match selection?.options.as_ref()?.auto_compact_window.as_deref()? {
         "200k" => Some(200_000),
         "1m" => Some(1_000_000),
@@ -1371,7 +1371,7 @@ fn claude_turn_result_usage(result: &Value, previous: Option<&Value>) -> (Map<St
 
 /// Synara `redactSensitiveJsonFields` (sensitiveKeys.ts:108), reduced to the obvious credential
 /// names: the approval detail is persisted with the card.
-fn redact_sensitive_json_fields(value: &Value) -> Value {
+pub(crate) fn redact_sensitive_json_fields(value: &Value) -> Value {
     fn sensitive(key: &str) -> bool {
         let k = key.to_lowercase().replace(['-', '_'], "");
         ["password", "passwd", "secret", "token", "apikey", "authorization", "credential", "privatekey", "cookie"]
@@ -1885,7 +1885,7 @@ async fn run_session(
             return;
         }
     };
-    let ChildProcess { stdin, stdout, stderr, exited, terminate } = child;
+    let ChildProcess { stdin, stdout, stderr, exited, terminate, .. } = child;
     let stderr_tail = Arc::new(Mutex::new(VecDeque::new()));
     if let Some(stderr) = stderr {
         tokio::spawn(collect_stderr(stderr, stderr_tail.clone()));
@@ -2467,6 +2467,10 @@ impl ClaudeSessionContext {
             }
             SessionCommand::SetRuntimeMode { mode, reply } => {
                 let _ = reply.send(self.set_runtime_mode(mode).await);
+            }
+            // Asked only of an agent driven over ACP.
+            SessionCommand::IsIdle { reply } => {
+                let _ = reply.send(Ok(false));
             }
             SessionCommand::Stop { reply } => {
                 self.stop_session_internal(true, None).await;

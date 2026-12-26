@@ -48,9 +48,10 @@ final class ComposerViewModel {
     var requestedTool: ComposerTool? { conversation.composerTool }
 
     private var settled: Bool { !sync.reviewing && conflict == nil }
-    var canSend: Bool {
-        canDictate && !voice.active && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
+    var files: [DraftFile] { conversation.files }
+    /// Whether the draft has words, or a file, to send.
+    var written: Bool { !files.isEmpty || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var canSend: Bool { canDictate && !voice.active && written }
     var canDictate: Bool { syncs && pendingTool == nil }
     /// Whether the draft and the Mac's are kept the same now.
     var syncs: Bool { !sending && settled }
@@ -87,11 +88,32 @@ final class ComposerViewModel {
         Task { await conversation.send(run: target.run) }
     }
 
+    /// The agent was told to stop, and the Mac has not said it was.
+    private(set) var stopping = false
+    /// Stops the agent's turn, as Stop on the Mac does.
+    func stop() {
+        guard !stopping else { return }
+        stopping = true
+        Task {
+            defer { stopping = false }
+            do { _ = try await remote.command(on: mac, .init(op: .interrupt, task: target.task, args: .init(runId: target.run))) } catch {
+                voice.failure = error.localizedDescription
+            }
+        }
+    }
+
     func switchAgent(to selection: AgentSelection) {
         Task {
             do { try await agent.change(to: selection) } catch { voice.failure = error.localizedDescription }
         }
     }
+
+    // MARK: Files
+
+    var filesLeft: Int { ConversationViewModel.mostFiles - files.count }
+    func attach(_ files: [DraftFile]) { conversation.attach(files) }
+    func retry(_ file: DraftFile) { conversation.retry(file) }
+    func remove(_ file: DraftFile) { conversation.remove(file) }
 
     // MARK: Tools
 
@@ -209,6 +231,9 @@ final class ComposerViewModel {
         return voice.preview.isEmpty ? (draft, place ?? draft.utf16.count) : DictationCapture.inserting(voice.preview, into: draft, at: place)
     }
 
+    /// Where the words heard end in what the box shows, in UTF-16 units.
+    var spokenEnd: Int { spoken.caret }
+
     /// What the box shows. While it listens only the words heard can be edited.
     var text: String {
         get { voice.active ? spoken.text : draft }
@@ -251,6 +276,7 @@ final class ComposerViewModel {
 
     func dictate() {
         guard canDictate else { return }
+        conversation.reader.stop()
         dictatesInline = focused
         let original = draft
         var place: Int?
