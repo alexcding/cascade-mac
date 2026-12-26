@@ -208,6 +208,27 @@ for (const [source, name] of workers) {
 // (ChatModelCatalog in the app; src/modelCatalog.ts): no page loads it.
 await build({ ...common, entryPoints: [join(here, "src/modelCatalog.ts")], outfile: join(out, "ChatModelCatalog.js"), format: "iife" });
 
+// A chat as the items the GPUI chat view draws, run in JavaScriptCore as well (TranscriptRows in the app; src/transcriptRows.ts).
+// A line's words and icon are in the files that also draw it, so what those draw with is left out: nothing is drawn here.
+const undrawn = {
+  name: "undrawn",
+  setup(pluginBuild) {
+    pluginBuild.onResolve({ filter: /.*/ }, async (args) => {
+      if (args.pluginData?.asked) return undefined;
+      // Nor is there an app to ask from here: the script is handed all it reads.
+      if (/(^|\/)bridge$/.test(args.path)) return { path: args.path, namespace: "undrawn" };
+      if (!/[\\/]components[\\/]chat[\\/](TimelineWorkEntryRow|ToolCallGroupSummaryRow)\.tsx$/.test(args.importer)) return undefined;
+      const found = await pluginBuild.resolve(args.path, { importer: args.importer, resolveDir: args.resolveDir, kind: args.kind, pluginData: { asked: true } });
+      return /\.tsx$/.test(found.path) && !/[\\/](TimelineWorkEntryRow|icons)\.tsx$/.test(found.path) ? { path: found.path, namespace: "undrawn" } : undefined;
+    });
+    // As the prototype: esbuild copies a module's own names for an import, and a proxy has none to copy.
+    pluginBuild.onLoad({ filter: /.*/, namespace: "undrawn" }, () => ({ contents: "module.exports = Object.create(new Proxy({}, { get: () => () => null }));", loader: "js" }));
+  },
+};
+const rowsBuild = await build({ ...common, plugins: [undrawn, ...common.plugins], entryPoints: [join(here, "src/transcriptRows.ts")], outfile: join(out, "TranscriptRows.js"), format: "iife", metafile: true });
+rmSync(join(out, "TranscriptRows.css"), { force: true });
+if (process.env.CHAT_METAFILE) writeFileSync(`${process.env.CHAT_METAFILE}.rows`, JSON.stringify(rowsBuild.metafile));
+
 // Tailwind compiles Synara's theme and utilities; the CSS the bundle imports (KaTeX) follows.
 const tailwindOut = join(temp, "tailwind.css");
 execFileSync(join(here, "node_modules/.bin/tailwindcss"), ["-i", join(here, "src/styles.css"), "-o", tailwindOut, "--minify"], {

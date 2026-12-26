@@ -78,6 +78,12 @@ what the CLI reported (`mergeDynamicModelOptions`), behind one global, `cascadeM
 app runs it in JavaScriptCore (`Services/Chat/ChatModelCatalog.swift`) so a new chat's form lists
 models as the chat's composer does; no page loads it, and it reaches nothing.
 
+`src/transcriptRows.ts` is built beside the page too, as `TranscriptRows.js`: a thread snapshot in, and the rows Synara's
+page would draw for it out, as JSON, for the native chat view (`crates/cascade-chat-view`). The store, the work log, the
+timeline's rows and their words are Synara's; the drawing files are left out of the build (`undrawn` in `build.mjs`), and
+what those drew is said as items here. Check it against `MessagesTimeline.tsx` and `TimelineWorkEntryRow.tsx` after taking
+newer code. The iPhone app runs it in JavaScriptCore (`ios/Services/ChatRows.swift`).
+
 ## Shims
 
 A shim lives at `src/shims/<area>/<path>` and replaces `<area>`'s module at that path wherever
