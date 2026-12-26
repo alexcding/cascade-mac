@@ -388,6 +388,82 @@
         }
       }
     },
+    "It is too long to show whole, so it cannot be allowed here." : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "পুরোটা দেখানোর পক্ষে এটি খুব দীর্ঘ, তাই এখানে অনুমতি দেওয়া যাবে না।"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Es demasiado largo para mostrarlo entero, así que no se puede permitir aquí."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "C’est trop long pour être affiché en entier : impossible de l’autoriser ici."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "यह पूरा दिखाने के लिए बहुत लंबा है, इसलिए इसे यहाँ अनुमति नहीं दी जा सकती।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "È troppo lungo per essere mostrato per intero, quindi non può essere consentito qui."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "長すぎて全体を表示できないため、ここでは許可できません。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "너무 길어 전체를 표시할 수 없으므로 여기에서 허용할 수 없습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "É longo demais para ser mostrado por inteiro, então não pode ser permitido aqui."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Текст слишком длинный, чтобы показать его целиком, поэтому разрешить это здесь нельзя."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Det är för långt för att visas i sin helhet och kan därför inte tillåtas här."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "内容过长，无法完整显示，因此不能在此允许。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "內容過長，無法完整顯示，因此無法在此允許。"
+          }
+        }
+      }
+    },
     "New from %@" : {
       "comment" : "The branch button in New Task: a new branch forked from the named one.",
       "extractionState" : "manual",

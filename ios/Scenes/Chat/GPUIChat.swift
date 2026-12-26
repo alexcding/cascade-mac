@@ -1,7 +1,7 @@
 import UIKit
 
 /// The chat view the Mac and the iPhone share, drawn by GPUI (`crates/cascade-chat-view`, its C functions in `ios/lib.rs`).
-/// It is a framework the app loads when a chat is first shown; without it the chat is Synara's page in a web view.
+/// It is a framework the app loads when a chat is first shown; without it a chat has nothing to show.
 /// There is one view of it, and the chat on screen has it.
 @MainActor
 final class GPUIChat {

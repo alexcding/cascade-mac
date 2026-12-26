@@ -134,6 +134,33 @@ private func activity(_ kind: String, _ payload: JSONValue) -> JSONValue { ["id"
         #expect(live.permission == nil, "not asked again before the thread says it is answered")
     }
 
+    /// What is allowed is what was shown: all of it, or it is not allowed.
+    @Test func anApprovalShowsAllItAsksFor() async throws {
+        func prompt(_ more: [String: JSONValue]) throws -> AgentPermissionPrompt {
+            let payload = more.merging(["requestId": "r"]) { $1 }
+            return try #require(ChatThread(snapshot: ["thread": ["id": "t", "activities": [activity("approval.requested", .object(payload))]]])?.requests.first?.prompt)
+        }
+        let more = try prompt(["requestKind": "permissions", "detail": "To build", "permissionProfile": ["network": ["enabled": true], "fileSystem": ["write": ["/etc"]]]])
+        #expect(more.detail.hasPrefix("To build\n") && more.detail.contains("\"/etc\"") && more.detail.contains("\"enabled\" : true"))
+        let tool = try prompt(["requestKind": "tool", "toolName": "send", "detail": "Allow?", "toolParamsDisplay": [["name": "to", "display_name": "To", "value": "all"], ["name": "body", "value": "Hello"]]])
+        #expect(tool.detail == "Allow?\nTo: all\nbody: Hello")
+        let edit = try prompt(["requestKind": "file-change", "detail": #"Edit: {"file_path":"/a.swift","new_string":"two\nthree","old_string":"one","replace_all":true}"#])
+        #expect(edit.detail == "/a.swift\nreplace_all: true" && edit.old == "one" && edit.new == "two\nthree")
+        let command = try prompt(["requestKind": "command", "detail": "Bash: echo ': {' && ls"])
+        #expect(command.detail == "Bash: echo ': {' && ls" && !command.truncated)
+
+        let backend = ThreadBackend()
+        backend.thread["activities"] = [activity("approval.requested", ["requestId": "r1", "requestKind": "command", "detail": "a", "truncated": true])]
+        let live = try await open(backend)
+        defer { live.retire() }
+        let long = try #require(live.permission)
+        try await live.decide(long, "accept")
+        try await live.decide(long, "acceptForSession")
+        #expect(backend.command("thread.approval.respond") == nil && live.permission != nil && !live.hasTerminal)
+        try await live.decide(long, "decline")
+        #expect(backend.command("thread.approval.respond")?["decision"] == "decline")
+    }
+
     @Test func questionsAreAnsweredByTheValueOfWhatIsPicked() async throws {
         let backend = ThreadBackend()
         backend.thread["activities"] = [activity("user-input.requested", ["requestId": "q", "questions": [

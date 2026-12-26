@@ -4,6 +4,8 @@ import SwiftUI
 @MainActor protocol ChatAsking: AnyObject {
     var agentName: String { get }
     var permission: AgentPermissionPrompt? { get }
+    /// Its agent runs in a terminal, which asks there what is passed on.
+    var hasTerminal: Bool { get }
     /// `accept`, `acceptForSession` or `decline`.
     func decide(_ prompt: AgentPermissionPrompt, _ decision: String) async throws
     func reply(to prompt: AgentPermissionPrompt, answers: [String: [String]]) async throws
@@ -67,8 +69,12 @@ struct AgentPromptPanel: View {
                     .frame(height: min(detailHeight, 220)).scrollBounceBehavior(.basedOnSize)
                 .background(Theme.composerFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
+            if !whole, !session.hasTerminal {
+                Text(String(localized: "It is too long to show whole, so it cannot be allowed here."))
+                    .font(.system(size: 12)).foregroundStyle(Theme.warn).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 10)
+            }
             HStack(spacing: 8) {
-                if !whole { Button(String(localized: "Open Terminal")) { answer { try await session.decide(prompt, "accept") } } }
+                if !whole, session.hasTerminal { Button(String(localized: "Open Terminal")) { answer { try await session.decide(prompt, "accept") } } }
                 Spacer(minLength: 0)
                 Button(String(localized: "Decline")) { answer { try await session.decide(prompt, "decline") } }
                     .accessibilityIdentifier("agent-prompt-decline")

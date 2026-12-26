@@ -368,6 +368,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     }
 
     func dismissError() { sendError = nil; readError = nil }
+    var hasTerminal: Bool { true }
 
     /// Tells the chat of the messages sent, and whether the agent works.
     private func tellNative() {

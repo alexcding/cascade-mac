@@ -12,7 +12,7 @@ struct ChatRowsView: UIViewControllerRepresentable {
     let sending: [SentMessage], sends: Int
     /// What the page's bars and the keyboard cover.
     let insets: EdgeInsets
-    /// It cannot be drawn: the web page has it instead.
+    /// It cannot be drawn.
     let failed: () -> Void
     @Binding var renderedRevision: String?
     @Binding var away: Bool

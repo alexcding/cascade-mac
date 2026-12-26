@@ -125,7 +125,11 @@ import Observation
     var permission: AgentPermissionPrompt? { context.remote ? nil : asked?.prompt }
     var agentName: String { AgentDrivers.of(chatProvider: selection?.provider)?.shortName ?? String(localized: "The agent") }
 
+    var hasTerminal: Bool { false }
+
     func decide(_ prompt: AgentPermissionPrompt, _ decision: String) async throws {
+        // Nobody has seen all of it.
+        guard !prompt.truncated || decision == "decline" else { return }
         try await answer(prompt, "thread.approval.respond", ["decision": .string(decision)])
     }
     func reply(to prompt: AgentPermissionPrompt, answers: [String: [String]]) async throws {

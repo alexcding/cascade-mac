@@ -447,6 +447,17 @@ fn summarize_tool_request(tool_name: &str, input: &Map<String, Value>, serialize
     format!("{tool_name}: {}...", truncate_chars(&serialized, 397))
 }
 
+/// What an approval asks for, all of it: the person allows what is shown. Not Synara's, which cuts it at 400 characters and
+/// does not say so. A command goes as its words where the rest of its input is no more than how it is run.
+fn approval_detail(tool_name: &str, input: &Map<String, Value>, redacted: &Value) -> String {
+    let plain = input.keys().all(|key| matches!(key.as_str(), "command" | "cmd" | "description" | "timeout" | "run_in_background"));
+    let command = input.get("command").or_else(|| input.get("cmd")).and_then(Value::as_str).map(str::trim);
+    match command.filter(|command| plain && !command.is_empty()) {
+        Some(command) => format!("{tool_name}: {command}"),
+        None => format!("{tool_name}: {redacted}"),
+    }
+}
+
 /// Synara `isClientSurfacedClaudeTool` (ClaudeAdapter.ts:1283): AskUserQuestion and ExitPlanMode
 /// have their own runtime channels and no generic tool item.
 fn is_client_surfaced_claude_tool(tool_name: &str) -> bool {
@@ -4459,8 +4470,7 @@ impl ClaudeSessionContext {
             .or_else(|| request.agent_id.as_ref().and(self.last_turn_id.clone()));
         let request_id = new_id();
         let request_type = classify_request_type(&request.tool_name);
-        let redacted = redact_sensitive_json_fields(&tool_input).to_string();
-        let detail = summarize_tool_request(&request.tool_name, &request.input, Some(&redacted));
+        let detail = approval_detail(&request.tool_name, &request.input, &redact_sensitive_json_fields(&tool_input));
         let mut args = json!({
             "toolName": request.tool_name,
             "input": tool_input,
@@ -5126,6 +5136,11 @@ mod tests {
         let mut input = Map::new();
         input.insert("command".into(), json!("  ls -la  "));
         assert_eq!(summarize_tool_request("Bash", &input, None), "Bash: ls -la");
+        // What is allowed is shown whole, however long, and with what is no part of the command.
+        let long = format!("echo {} && rm -rf build", "a".repeat(900));
+        let asked = |input: Value| approval_detail("Bash", input.as_object().unwrap(), &input);
+        assert_eq!(asked(json!({ "command": long, "description": "Clean" })), format!("Bash: {long}"));
+        assert_eq!(asked(json!({ "command": "ls", "dangerouslyDisableSandbox": true })), r#"Bash: {"command":"ls","dangerouslyDisableSandbox":true}"#);
         let questions = vec![UserInputQuestion {
             id: "Color".into(),
             header: "Color".into(),

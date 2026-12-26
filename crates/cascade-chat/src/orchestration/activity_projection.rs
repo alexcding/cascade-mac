@@ -24,6 +24,8 @@ use crate::contracts::provider_runtime::{
 
 const MAX_ACTIVITY_DATA_JSON_CHARS: usize = 16_000;
 pub(crate) const MAX_ACTIVITY_DATA_STRING_CHARS: usize = 2_000;
+/// What an approval asks for is shown whole up to here; over it the payload says `truncated`, and it cannot be allowed.
+const MAX_APPROVAL_CHARS: usize = 60_000;
 const MAX_REASONING_DETAIL_CHARS: usize = 8_000;
 const MAX_ACTIVITY_DATA_ARRAY_ITEMS: usize = 24;
 const MAX_ACTIVITY_DATA_OBJECT_KEYS: usize = 64;
@@ -585,6 +587,7 @@ fn request_kind_from_canonical_request_type(request_type: CanonicalRequestType) 
     }
 }
 
+/// The permissions asked for, whole where they fit an approval.
 fn requested_permission_profile(payload: &RequestOpenedPayload) -> Option<Value> {
     if payload.request_type != CanonicalRequestType::PermissionsApproval {
         return None;
@@ -592,7 +595,8 @@ fn requested_permission_profile(payload: &RequestOpenedPayload) -> Option<Value>
     let permissions = as_object(payload.args.as_ref())
         .and_then(|args| args.get("permissions"))
         .and_then(Value::as_object)?;
-    (!permissions.is_empty()).then(|| bound_activity_data(&Value::Object(permissions.clone())))
+    let profile = Value::Object(permissions.clone());
+    (!permissions.is_empty()).then(|| if js_len(&stringify_json_like(&profile)) > MAX_APPROVAL_CHARS { bound_activity_data(&profile) } else { profile })
 }
 
 fn session_approval_available(payload: &RequestOpenedPayload) -> Option<bool> {
@@ -662,10 +666,14 @@ fn requested_mcp_tool_call_presentation(payload: &RequestOpenedPayload) -> Map<S
         Some(Value::Array(items)) => Some(items.clone()),
         _ => tool_params_display_from_tool_input(args.and_then(|a| a.get("input")).and_then(Value::as_object)),
     };
+    // Those a server names itself are all there is to show, so they are whole; an input's are in the detail as well.
+    let named = metadata.and_then(|m| m.get("tool_params_display")).is_some_and(Value::is_array);
+    let (most, longest) = if named { (MAX_ACTIVITY_DATA_OBJECT_KEYS, MAX_APPROVAL_CHARS) } else { (12, 900) };
+    let mut cut = named && raw_params.as_ref().is_some_and(|params| params.len() > most);
     let tool_params_display = raw_params.map(|params| {
         params
             .iter()
-            .take(12)
+            .take(most)
             .map(|entry| {
                 let row = entry.as_object();
                 let name = as_str(row.and_then(|r| r.get("name")));
@@ -675,13 +683,9 @@ fn requested_mcp_tool_call_presentation(payload: &RequestOpenedPayload) -> Map<S
                     out.insert("display_name".into(), json!(truncate_json_string(display_name, 128)));
                 }
                 out.insert("name".into(), json!(truncate_json_string(name.unwrap_or("argument"), 128)));
-                out.insert(
-                    "value".into(),
-                    json!(truncate_json_string(
-                        &tool_param_display_value(&[name, display_name], row.and_then(|r| r.get("value"))),
-                        900
-                    )),
-                );
+                let value = tool_param_display_value(&[name, display_name], row.and_then(|r| r.get("value")));
+                cut |= named && js_len(&value) > longest;
+                out.insert("value".into(), json!(truncate_json_string(&value, longest)));
                 Value::Object(out)
             })
             .collect::<Vec<_>>()
@@ -694,6 +698,9 @@ fn requested_mcp_tool_call_presentation(payload: &RequestOpenedPayload) -> Map<S
     }
     if let Some(display) = tool_params_display {
         out.insert("toolParamsDisplay".into(), Value::Array(display));
+    }
+    if cut {
+        out.insert("truncated".into(), json!(true));
     }
     out
 }
@@ -828,9 +835,15 @@ pub fn project_provider_runtime_activities(
             out.insert("requestType".into(), json!(wire(&request_type)));
             if let Some(opened) = opened {
                 if let Some(detail) = opened.detail.as_deref().filter(|d| !d.is_empty()) {
-                    out.insert("detail".into(), json!(truncate_detail(detail, MAX_ACTIVITY_DATA_STRING_CHARS)));
+                    out.insert("detail".into(), json!(truncate_detail(detail, MAX_APPROVAL_CHARS)));
+                    if js_len(detail) > MAX_APPROVAL_CHARS {
+                        out.insert("truncated".into(), json!(true));
+                    }
                 }
                 if let Some(profile) = requested_permission_profile(opened) {
+                    if profile.get(ACTIVITY_DATA_TRUNCATION_MARKER).is_some() {
+                        out.insert("truncated".into(), json!(true));
+                    }
                     out.insert("permissionProfile".into(), profile);
                 }
                 out.extend(requested_mcp_tool_call_presentation(opened));
@@ -1723,6 +1736,29 @@ mod tests {
 
         let user_input = base("request.opened", json!({ "requestType": "tool_user_input" }));
         assert!(project_provider_runtime_activities(&event(user_input), None).is_empty());
+    }
+
+    /// Cascade's: nothing is allowed that was not shown whole.
+    #[test]
+    fn an_approval_is_whole_or_says_it_is_not() {
+        let asked = |kind: &str, detail: &str, args: Value| {
+            let mut opened = base("request.opened", json!({ "requestType": kind, "detail": detail, "args": args }));
+            opened["requestId"] = json!("r");
+            project_provider_runtime_activities(&event(opened), None)[0].payload.clone()
+        };
+        let long = format!("echo {} && rm -rf build", "a".repeat(5_000));
+        let command = asked("command_execution_approval", &long, json!({}));
+        assert_eq!((&command["detail"], &command["truncated"]), (&json!(long), &Value::Null));
+        assert_eq!(asked("command_execution_approval", &"a".repeat(60_001), json!({}))["truncated"], true);
+
+        let paths: Vec<String> = (0..400).map(|n| format!("/work/a/long/enough/name/{n}")).collect();
+        let permissions = json!({ "fileSystem": { "write": paths }, "network": { "enabled": true } });
+        let more = asked("permissions_approval", "To build", json!({ "permissions": permissions }));
+        assert_eq!((&more["permissionProfile"], &more["truncated"]), (&permissions, &Value::Null));
+
+        let named = |value: String| asked("tool_approval", "Allow?", json!({ "_meta": { "tool_name": "send", "tool_params_display": [{ "name": "body", "value": value }] } }));
+        assert_eq!(named("b".repeat(5_000))["toolParamsDisplay"][0]["value"], json!("b".repeat(5_000)));
+        assert_eq!(named("b".repeat(60_001))["truncated"], true);
     }
 
     #[test]

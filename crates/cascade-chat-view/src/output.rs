@@ -139,7 +139,7 @@ impl Tool {
     fn about(&self, folder: &str) -> String {
         if let Some(says) = self.input["description"].as_str().filter(|s| !s.trim().is_empty()) { return one_line(says) }
         if let Some(command) = self.command() { return one_line(&command) }
-        if let Some(path) = self.path() { return path.strip_prefix(folder).map(|p| p.trim_start_matches('/')).filter(|p| !p.is_empty()).unwrap_or(path).to_string() }
+        if let Some(path) = self.path() { return path.strip_prefix(folder).filter(|_| !folder.is_empty()).and_then(|p| if folder.ends_with('/') { Some(p) } else { p.strip_prefix('/') }).filter(|p| !p.is_empty()).unwrap_or(path).to_string() }
         ["pattern", "query", "url", "prompt", "subject", "skill"].iter().find_map(|k| self.input[*k].as_str()).map(|s| one_line(s).chars().take(200).collect()).unwrap_or_default()
     }
     /// The two sides of each change it makes, by file.
@@ -593,6 +593,14 @@ mod tests {
         assert_eq!(chat(&[("u", 1), ("v", 5), ("w", 20)], &[("a", 8, "B")], Some(("C", 21))), ["u", "v", "a", "a:foot", "w", "working"]);
         // One of two that waited is at work, and has said nothing.
         assert_eq!(chat(&[("u", 1), ("v", 5), ("w", 6)], &[("a", 3, "A"), ("b", 9, "A")], Some(("B", 5))), ["u", "a", "b", "b:foot", "v", "w", "working"]);
+    }
+
+    #[test]
+    fn a_file_is_named_from_the_chats_folder_and_no_other() {
+        let about = |path: &str, folder: &str| Tool { name: "Read".into(), input: json!({"file_path": path}), result: None, failed: false, done: true, stopped: false, thread: None }.about(folder);
+        assert_eq!(about("/work/app/src/a.rs", "/work/app"), "src/a.rs");
+        assert_eq!(about("/work/app-2/a.rs", "/work/app"), "/work/app-2/a.rs");
+        assert_eq!(about("/Users/x/a.rs", ""), "/Users/x/a.rs");
     }
 
     #[test]

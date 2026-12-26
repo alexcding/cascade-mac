@@ -132,12 +132,16 @@ async fn serve(state: AppState, client: &str, task: &str, device: Option<(Device
                 Told::Envelope(record) => Bytes::copy_from_slice(frames::envelope(&record)),
             })));
             let mut events = manager.subscribe();
-            let watched = udid.clone();
+            let (watched, devices) = (udid.clone(), manager.clone());
             let replaced = async move {
+                // Asked once it is listened to, and again when some of what was told is lost: it may have been this.
+                let mut unsure = true;
                 loop {
+                    if std::mem::take(&mut unsure) && devices.owner_state(&owner).await.attached_device_udid.as_deref() != Some(&watched) { return }
                     match events.recv().await {
                         Ok(DeviceEvent::State { owner: whose, state }) if whose == owner && state.attached_device_udid.as_deref() != Some(&watched) => return,
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => unsure = true,
                         _ => {}
                     }
                 }

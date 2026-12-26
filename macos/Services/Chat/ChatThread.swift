@@ -135,8 +135,47 @@ struct ChatThread: Equatable, Sendable {
         }
         var choices = [AgentPrompt.Choice(id: "allow", role: "allow"), AgentPrompt.Choice(id: "deny", role: "deny")]
         if payload["sessionApprovalAvailable"]?.bool != false { choices.append(.init(id: "allow-always", role: "allow", sessionOnly: true)) }
-        return AgentPermissionPrompt(id: id, details: .init(tool: tool, detail: payload["detail"]?.string ?? "", reason: "",
+        let asked = asked(payload)
+        return AgentPermissionPrompt(id: id, details: .init(tool: tool, detail: asked.detail, reason: "", old: asked.old, new: asked.new,
+                                                            truncated: payload["truncated"]?.bool,
                                                             prompt: AgentPrompt(kind: "approval", choices: choices)))
+    }
+
+    /// All that is asked for, since it is what the person allows: a tool's input by its names, a change by its two sides, and
+    /// the permissions or the parameters that come beside the words.
+    private static func asked(_ payload: JSONValue) -> (detail: String, old: String?, new: String?) {
+        let words = payload["detail"]?.string ?? ""
+        var lines: [String] = [], old: String?, new: String?
+        // Claude's: the tool's name, then its input.
+        if let brace = words.range(of: ": {"), !words[..<brace.lowerBound].contains(where: \.isWhitespace),
+           case .object(var input)? = try? JSONDecoder().decode(JSONValue.self, from: Data(words[words.index(before: brace.upperBound)...].utf8)) {
+            if let path = input["file_path"]?.string {
+                if let was = input["old_string"]?.string, let now = input["new_string"]?.string {
+                    (old, new) = (was, now)
+                    input["old_string"] = nil; input["new_string"] = nil
+                } else if let content = input["content"]?.string {
+                    new = content
+                    input["content"] = nil
+                }
+                lines.append(path)
+                input["file_path"] = nil
+            }
+            lines += input.sorted { $0.key < $1.key }.map { named($0.key, $0.value) }
+        } else {
+            if !words.isEmpty { lines.append(words) }
+            lines += (payload["toolParamsDisplay"]?.array ?? []).map { named($0["display_name"]?.string ?? $0["name"]?.string ?? "", $0["value"] ?? .null) }
+        }
+        if let profile = payload["permissionProfile"], case .object = profile { lines.append(readable(profile)) }
+        return (lines.joined(separator: "\n"), old, new)
+    }
+    private static func named(_ name: String, _ value: JSONValue) -> String {
+        let text = value.string ?? readable(value)
+        return text.contains("\n") ? "\(name):\n\(text)" : "\(name): \(text)"
+    }
+    private static func readable(_ value: JSONValue) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        return (try? encoder.encode(value)).map { String(decoding: $0, as: UTF8.self) } ?? ""
     }
 
     private static func questions(_ payload: JSONValue) -> [AgentPrompt.Question] {

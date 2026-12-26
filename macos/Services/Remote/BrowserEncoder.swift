@@ -65,14 +65,16 @@ actor BrowserEncoder {
         // space take ten, and scaled on the CPU twenty.
         let space = image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpaceCreateDeviceRGB()
         let scale = Double(width) / Double(image.width)
-        if scale < 0.99 {
+        // At its own size, but for an odd last row or column.
+        let own = image.width - width <= 1 && image.height - height <= 1
+        if !own {
             Self.scaling.render(CIImage(cgImage: image).transformed(by: .init(scaleX: scale, y: Double(height) / Double(image.height)), highQualityDownsample: true),
                                 to: buffer, bounds: CGRect(x: 0, y: 0, width: width, height: height), colorSpace: space)
         }
         do {
             guard CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess else { throw Self.failed }
             defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
-            if scale >= 0.99 {
+            if own {
                 guard let context = CGContext(data: CVPixelBufferGetBaseAddress(buffer), width: width, height: height,
                         bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: space,
                         bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
