@@ -2,69 +2,60 @@ import AppKit
 import SwiftUI
 import WebKit
 
-/// Attaches the model's pages: Synara's, and under it GitHub's own, the one shown in the gap the open
-/// pull request's tab leaves. Ours draws no ground, so GitHub's shows through it, and a menu of ours
-/// opens over both.
+/// Attaches the model's page, Synara's, and under it the open pull request (`PullRequestPage`), in the gap its tab leaves.
+/// Synara's draws no ground there, so it shows through, and a menu of Synara's opens over it.
 @MainActor struct PullRequestsSurface: NSViewRepresentable {
     let page: WKWebView?
-    /// GitHub's page in the gap, and every one kept, itself included.
-    let gitHub: WKWebView?
-    let kept: [WKWebView]
+    let pull: PullRequestPage?
     let gap: PullRequestsViewModel.Gap?
 
     func makeNSView(context: Context) -> PullRequestsPagesView {
         let view = PullRequestsPagesView()
-        view.show(page: page, gitHub: gitHub, kept: kept, gap: gap)
+        view.show(page: page, pull: pull, gap: gap)
         return view
     }
 
     func updateNSView(_ view: PullRequestsPagesView, context: Context) {
-        view.show(page: page, gitHub: gitHub, kept: kept, gap: gap)
+        view.show(page: page, pull: pull, gap: gap)
     }
 }
 
 final class PullRequestsPagesView: NSView {
     private weak var page: WKWebView?
-    private weak var gitHub: WKWebView?
+    /// Where the open pull request is, while one is.
+    let pull = ChatSurfaceHost()
     private var gap: PullRequestsViewModel.Gap?
 
     /// The page says where the gap is from its top left.
     override var isFlipped: Bool { true }
 
-    func show(page: WKWebView?, gitHub: WKWebView?, kept: [WKWebView], gap: PullRequestsViewModel.Gap?) {
+    func show(page: WKWebView?, pull: PullRequestPage?, gap: PullRequestsViewModel.Gap?) {
         self.gap = gap
         self.page = page
-        self.gitHub = gitHub
-        for view in subviews where view !== page && !kept.contains(where: { $0 === view }) { view.removeFromSuperview() }
+        for view in subviews where view !== page && view !== self.pull { view.removeFromSuperview() }
         if let page, page.superview !== self {
             page.translatesAutoresizingMaskIntoConstraints = true
             addSubview(page, positioned: .above, relativeTo: nil)
         }
-        for view in kept where view.superview !== self {
-            view.translatesAutoresizingMaskIntoConstraints = true
-            view.isHidden = true
-            addSubview(view, positioned: .below, relativeTo: page)
-        }
+        if self.pull.superview !== self { addSubview(self.pull, positioned: .below, relativeTo: page) }
         needsLayout = true
         layoutSubtreeIfNeeded()
+        // With no pull request open it is in no window, and draws nothing.
+        let shown = gap == nil ? nil : pull
+        if self.pull.transcript !== shown { self.pull.show(shown) }
     }
 
     override func layout() {
         super.layout()
         if let page, page.frame != bounds { page.frame = bounds }
-        for view in subviews where view !== page {
-            // One not on screen is laid out at the size it will have, or about that before any was.
-            let frame = gap?.frame ?? (view.frame.isEmpty ? bounds : view.frame)
-            if view.frame != frame { view.frame = frame }
-            view.isHidden = gap == nil || view !== gitHub
-        }
+        if let gap, pull.frame != gap.frame { pull.frame = gap.frame }
+        pull.isHidden = gap == nil
     }
 
-    /// Over the gap the pointer is GitHub's, unless something of ours is open over it.
+    /// Over the gap the pointer is the pull request's, unless something of Synara's page is open over it.
     override func hitTest(_ point: NSPoint) -> NSView? {
-        if let gitHub, let gap, !gap.covered, !gitHub.isHidden, gap.frame.contains(convert(point, from: superview)) {
-            return gitHub.hitTest(convert(point, from: superview))
-        }
+        let inside = convert(point, from: superview)
+        if let gap, !gap.covered, gap.frame.contains(inside), !pull.isHidden { return pull.hitTest(inside) }
         return super.hitTest(point)
     }
 }

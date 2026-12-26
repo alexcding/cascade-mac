@@ -1,4 +1,4 @@
-// Builds the app's three pages (Simulator, Pull Requests, Changes) and the chat's model catalogue into
+// Builds the app's two pages (Simulator, Pull Requests) and the chat's model catalogue into
 // macos/Resources/ChatPage.
 //
 // The pages are parts of Synara's web client (vendor/synara, copied verbatim by
@@ -10,7 +10,7 @@
 // patches them (vendor/synara/patches), from a copy: node_modules is left as npm installed it.
 //
 // The app serves only flat html/css/js files from this folder, on its own scheme, with no
-// network: icons are inlined, KaTeX's fonts are data: URLs, and a worker Synara loads with
+// network: icons are inlined, and a worker Synara loads with
 // `new URL("./x.worker.ts", import.meta.url)` is emitted as its own x.worker.js beside the page.
 import { build } from "esbuild";
 import { execFileSync } from "node:child_process";
@@ -185,21 +185,13 @@ const common = {
 
 const result = await build({
   ...common,
-  entryPoints: { DevicePage: join(here, "src/device/main.tsx"), PullRequestsPage: join(here, "src/pullRequests/main.tsx"), DiffPage: join(here, "src/diff/main.tsx") },
+  entryPoints: { DevicePage: join(here, "src/device/main.tsx"), PullRequestsPage: join(here, "src/pullRequests/main.tsx") },
   outdir: out,
   splitting: true,
   format: "esm",
   chunkNames: "chunk-[hash]",
   metafile: true,
 });
-
-// KaTeX's class names change between versions, so markup from one is drawn wrong by another's
-// stylesheet (package.json's `overrides` keep the Markdown plugins on the page's, as Synara's do).
-const katex = new Set(Object.keys(result.metafile.inputs).flatMap((path) => path.match(/^.*node_modules\/katex(?=\/)/) ?? []));
-if (katex.size > 1) {
-  console.error(`More than one KaTeX is bundled:\n  ${[...katex].join("\n  ")}`);
-  process.exit(1);
-}
 
 for (const [source, name] of workers) {
   await build({ ...common, entryPoints: [source], outfile: join(out, name), format: "esm" });
@@ -209,14 +201,14 @@ for (const [source, name] of workers) {
 // (ChatModelCatalog in the app; src/modelCatalog.ts): no page loads it.
 await build({ ...common, entryPoints: [join(here, "src/modelCatalog.ts")], outfile: join(out, "ChatModelCatalog.js"), format: "iife" });
 
-// Tailwind compiles Synara's theme and utilities; the CSS the bundle imports (KaTeX) follows.
+// Tailwind compiles Synara's theme and utilities; any CSS the bundle imports follows.
 const tailwindOut = join(temp, "tailwind.css");
 execFileSync(join(here, "node_modules/.bin/tailwindcss"), ["-i", join(here, "src/styles.css"), "-o", tailwindOut, "--minify"], {
   cwd: here,
   stdio: ["ignore", "ignore", "inherit"],
 });
 const tailwindCss = readFileSync(tailwindOut, "utf8");
-for (const page of ["DevicePage", "PullRequestsPage", "DiffPage"]) {
+for (const page of ["DevicePage", "PullRequestsPage"]) {
   const bundledCss = existsSync(join(out, `${page}.css`)) ? readFileSync(join(out, `${page}.css`), "utf8") : "";
   writeFileSync(join(out, `${page}.css`), `${tailwindCss}\n${bundledCss}`);
 }
@@ -239,7 +231,6 @@ const pageHtml = ({ title, script, css, connect, images = "" }) => `<!doctype ht
 `;
 writeFileSync(join(out, "DevicePage.html"), pageHtml({ title: "Simulator", script: "DevicePage.js", css: "DevicePage.css", connect: "ws://127.0.0.1:*" }));
 writeFileSync(join(out, "PullRequestsPage.html"), pageHtml({ title: "Pull Requests", script: "PullRequestsPage.js", css: "PullRequestsPage.css", connect: "'none'", images: " https://avatars.githubusercontent.com" }));
-writeFileSync(join(out, "DiffPage.html"), pageHtml({ title: "Changes", script: "DiffPage.js", css: "DiffPage.css", connect: "'none'" }));
 rmSync(temp, { recursive: true, force: true });
 
 const files = readdirSync(out).sort();
@@ -247,7 +238,7 @@ const size = (name) => statSync(join(out, name)).size;
 const total = files.reduce((sum, name) => sum + size(name), 0);
 const kb = (bytes) => `${(bytes / 1024).toFixed(0)} KB`;
 console.log(`${files.length} files, ${kb(total)} in ${relative(process.cwd(), out) || out}`);
-for (const name of ["DevicePage.js", "DevicePage.css", "PullRequestsPage.js", "PullRequestsPage.css", "DiffPage.js", "DiffPage.css", ...files.filter((f) => f.endsWith(".worker.js"))]) {
+for (const name of ["DevicePage.js", "DevicePage.css", "PullRequestsPage.js", "PullRequestsPage.css", ...files.filter((f) => f.endsWith(".worker.js"))]) {
   if (files.includes(name)) console.log(`  ${name} ${kb(size(name))}`);
 }
 const chunks = files.filter((name) => name.startsWith("chunk-"));

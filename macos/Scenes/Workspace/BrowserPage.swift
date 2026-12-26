@@ -109,17 +109,36 @@ final class BrowserWebView: WKWebView {
     let dialogs = BrowserDialogViewModel()
     @ObservationIgnored var isOwned: () -> Bool = { false }
     @ObservationIgnored var changed: () -> Void = {}
-    /// A page has loaded whole, the same one loaded again included, which `changed` says nothing of.
-    @ObservationIgnored var finished: () -> Void = {}
     /// `openedLink` is true where the user opened a link — a click on a target=_blank link, or the
     /// page menu's Open Link in New Window — and false for a scripted `window.open` or a popup that
     /// asked for window features, both of which need the child web view back for their opener.
     @ObservationIgnored var openPopup: ((URL, WKWebViewConfiguration, _ openedLink: Bool) -> WKWebView?)?
     /// Set by the page factory: attaches the shared web-extension controller (ad blocking).
     @ObservationIgnored var configureWebView: (WKWebViewConfiguration) -> Void = { _ in }
-    /// Asked before the page itself goes somewhere, with whether a link was clicked: false keeps it where it is.
-    @ObservationIgnored var mayGo: (URL, _ link: Bool) -> Bool = { _, _ in true }
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
+    /// The page was let go while nobody saw it (`PageSleeper`), and loads again when it is shown.
+    private(set) var asleep = false
+    /// Its history, where each page of it was scrolled to, its session storage and its zoom, kept while it sleeps.
+    @ObservationIgnored private var slept: (state: Any?, storage: Data?, zoom: CGFloat)?
+    /// On screen, here or on a paired device. A page shown wakes; one hidden is told, for it may sleep.
+    @ObservationIgnored var shown = false {
+        didSet {
+            if shown, asleep { materialize() }
+            guard shown != oldValue else { return }
+            seen = .now
+            if !shown, webView != nil { hidden() }
+        }
+    }
+    @ObservationIgnored var hidden: () -> Void = {}
+    /// When it was last on screen, or was loaded.
+    @ObservationIgnored private(set) var seen = ContinuousClock.now
+    /// The page whose script opened this one and may be waiting for its word, as a sign-in does.
+    @ObservationIgnored weak var opener: BrowserPage?
+    /// The document answered a form: loading it again would send the form again.
+    @ObservationIgnored private var answersForm = false
+    /// The same of the page being gone to, until it takes this one's place: a download or a link within the page never does.
+    @ObservationIgnored private var sendsForm = false
+    @ObservationIgnored private var frameEdited = false
     @ObservationIgnored lazy var controls = BrowserControlsViewModel(page: self)
 
     init(_ record: WebPageRecord) {
@@ -131,14 +150,16 @@ final class BrowserWebView: WKWebView {
     @discardableResult func materialize(configuration: WKWebViewConfiguration? = nil, load: Bool = true) -> WKWebView {
         if let webView { return webView }
         hasPopupDocument = configuration != nil
+        let popup = configuration != nil
         let configuration = configuration ?? WKWebViewConfiguration()
+        if !popup { PageEdits.watch(configuration) }
         configuration.websiteDataStore = .default()
         // WebKit's bare default UA has no "Version/x Safari/x" suffix, so sites such as Google
         // treat it as an unknown browser and serve their legacy layout. Present as Safari.
         configuration.applicationNameForUserAgent = Self.safariApplicationName
         configureWebView(configuration)
         // Remote pages never receive a document bridge, local file read access,
-        // terminal handlers, or injected app scripts.
+        // terminal handlers, or app scripts they could see (`PageEdits` has a world of its own).
         PageMenuTracking.observe()
         let view = BrowserWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = self
@@ -156,7 +177,20 @@ final class BrowserWebView: WKWebView {
         }, view.observe(\.isLoading, options: [.new]) { [weak self] _, _ in
             Task { @MainActor in self?.update() }
         }]
-        if load, view.backForwardList.currentItem?.url.absoluteString != url, let address = safeWebURL(url) {
+        seen = .now; asleep = false
+        Self.loaded.add(self)
+        // Loaded behind a shut panel, it is hidden from the start.
+        if !shown { hidden() }
+        if let slept {
+            self.slept = nil
+            view.pageZoom = slept.zoom
+            // First what the site keeps for the tab, such as a sign-in, then the page it was on, scrolled to where
+            // it was, with its Back and Forward.
+            if load, let storage = slept.storage { view.restoreData(storage) { _ in } }
+            if load, let state = slept.state { view.interactionState = state }
+            if view.backForwardList.currentItem != nil { return view }
+        }
+        if load, view.backForwardList.currentItem?.url.absoluteString != url, let address = safeWebURL(record.url) {
             view.load(URLRequest(url: address))
         }
         return view
@@ -169,6 +203,9 @@ final class BrowserWebView: WKWebView {
         return "Version/\(major).0 Safari/605.1.15"
     }()
 
+    /// Website data was cleared: what the site kept for a sleeping tab, such as a sign-in, goes too.
+    func forgetStorage() { slept?.storage = nil }
+
     /// Closes the page's web view for good: nothing it was showing is kept.
     func evict() {
         remoteViewport?.end()
@@ -177,6 +214,50 @@ final class BrowserWebView: WKWebView {
         for download in downloads { download.cancel() }
         downloads.removeAll()
         update()
+        slept = nil; asleep = false
+        release()
+    }
+
+    /// What keeps this page awake while nobody sees it, but for text typed in it, which only the page can tell.
+    var hold: PageSleeper.Hold {
+        guard let webView, safeWebURL(record.url) != nil else { return .awake }
+        if playingAudio || remoteViewport != nil || dialogs.request != nil || answersForm || frameEdited
+            || downloads.contains(where: \.running)
+            || webView.cameraCaptureState != .none || webView.microphoneCaptureState != .none
+            || webView.fullscreenState != .notInFullscreen || Self.inPictureInPicture(webView) { return .awake }
+        return webView.isLoading ? .count : .none
+    }
+    private static func inPictureInPicture(_ view: WKWebView) -> Bool {
+        let active = "_isPictureInPictureActive"
+        return view.responds(to: NSSelectorFromString(active)) && view.value(forKey: active) as? Bool == true
+    }
+
+    /// Lets the page go unless something typed in it was not sent, or it was shown or taken up meanwhile.
+    /// `done` hears whether it sleeps.
+    func sleepUnlessEdited(done: @escaping @MainActor (Bool) -> Void = { _ in }) {
+        guard let webView else { return }
+        PageEdits.holdsText(webView) { [weak self, weak webView] edited in
+            guard let self, let webView, self.webView === webView, !shown else { return }
+            guard !edited, hold != .awake else { return done(false) }
+            webView.fetchData(of: .sessionStorage) { [weak self, weak webView] storage, _ in
+                guard let self, let webView, self.webView === webView, !shown else { return }
+                guard hold != .awake else { return done(false) }
+                sleep(webView, storage: storage)
+                done(true)
+            }
+        }
+    }
+    private func sleep(_ webView: WKWebView, storage: Data?) {
+        update()
+        slept = (webView.interactionState, storage, webView.pageZoom)
+        asleep = true
+        error = nil; found = nil
+        release()
+    }
+    func editedInFrame() { frameEdited = true }
+
+    /// Drops the web view and gives its process's memory back.
+    private func release() {
         observations.removeAll()
         if let webView {
             stopObservingAudio(on: webView)
@@ -192,8 +273,9 @@ final class BrowserWebView: WKWebView {
             Self.releaseWebContentProcess(of: webView)
         }
         webView = nil
-        loading = false; playingAudio = false
+        loading = false; playingAudio = false; hasPopupDocument = false
         canGoBack = false; canGoForward = false
+        answersForm = false; sendsForm = false; frameEdited = false
     }
 
     // MARK: Sound
@@ -284,9 +366,22 @@ final class BrowserWebView: WKWebView {
     /// WebKit keeps a closed page's web content process in a cache for reuse, so its memory
     /// survives the view. Terminating the process returns it now. The selector is private, so
     /// it is looked up at runtime and skipped when absent; the view is released either way.
+    /// A popup runs in the process of the page that opened it: one another tab still uses is left.
     private static func releaseWebContentProcess(of webView: WKWebView) {
+        let process = processID(of: webView)
+        guard process == 0 || !loaded.allObjects.contains(where: { page in
+            page.webView.map { $0 !== webView && processID(of: $0) == process } == true
+        }) else { return }
         let kill = NSSelectorFromString("_killWebContentProcessAndResetState")
         if webView.responds(to: kill) { _ = webView.perform(kill) }
+    }
+
+    /// Every page with a web view, to know whose process is whose.
+    private static let loaded = NSHashTable<BrowserPage>.weakObjects()
+    static func processID(of webView: WKWebView) -> pid_t {
+        let process = "_webProcessIdentifier"
+        guard webView.responds(to: NSSelectorFromString(process)) else { return 0 }
+        return (webView.value(forKey: process) as? NSNumber)?.int32Value ?? 0
     }
 
     func navigate(_ address: String) {
@@ -357,7 +452,12 @@ final class BrowserWebView: WKWebView {
         remoteViewport?.navigationStarted()
         dialogs.cancel(); error = nil; update()
     }
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { error = nil; update(); finished() }
+    /// Another document takes this one's place.
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        guard self.webView === webView else { return }
+        answersForm = sendsForm; frameEdited = false
+    }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { error = nil; update() }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(error) }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { failed(error) }
     private func failed(_ error: Error) {
@@ -388,8 +488,8 @@ final class BrowserWebView: WKWebView {
         let allowed = safeWebURL(raw) != nil || raw == "about:blank"
             || (subframe && ["about", "data", "blob"].contains(scheme))
         if !allowed { error = String(localized: "This page tried to open an unsupported address.") }
-        if allowed, action.targetFrame?.isMainFrame == true, let target = action.request.url,
-           !mayGo(target, action.navigationType == .linkActivated) { decisionHandler(.cancel); return }
+        // Asked again for each redirect, so a form answered by sending the page elsewhere does not count.
+        else if action.targetFrame?.isMainFrame == true { sendsForm = action.request.httpMethod == "POST" }
         decisionHandler(allowed ? .allow : .cancel)
     }
     /// A response the page cannot display, or one the server marked as an attachment, is saved.

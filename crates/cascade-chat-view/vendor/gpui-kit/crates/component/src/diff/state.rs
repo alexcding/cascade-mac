@@ -30,6 +30,8 @@ pub(crate) enum DisplayRow {
     File(usize),
     /// Binary, metadata-only or empty file summary, for a file without source rows.
     Notice(usize),
+    /// The end of a file, for a [`DiffSheet`](super::DiffSheet).
+    Foot(usize),
     Hunk {
         file: usize,
         hunk: usize,
@@ -56,7 +58,7 @@ pub(crate) enum DisplayRow {
 impl DisplayRow {
     pub(crate) fn file(&self) -> usize {
         match self {
-            Self::File(file) | Self::Notice(file) => *file,
+            Self::File(file) | Self::Notice(file) | Self::Foot(file) => *file,
             Self::Hunk { file, .. }
             | Self::Fold { file, .. }
             | Self::Conflict { file, .. }
@@ -85,6 +87,8 @@ pub enum DiffEvent {
     SelectionChanged(Option<DiffLineRange>),
     /// A selection gesture finished; the range is ready to act on.
     SelectionEnded(DiffLineRange),
+    /// Lines were picked with the add-annotation button of a sheet.
+    AnnotationRequested(DiffLineRange),
     /// The user expanded a collapsed file from its header.
     FileExpanded(SharedString),
     /// The user collapsed a file from its header.
@@ -240,6 +244,10 @@ pub struct DiffState {
     selection_anchor: Option<DiffLinePosition>,
     selection_cursor: Option<DiffLinePosition>,
     selecting: bool,
+    /// The selection under way is for an annotation.
+    annotating: bool,
+    /// Each file ends with a row of its own.
+    feet: bool,
     presentation_options: PresentationOptions,
     syntax_highlighter: Option<DiffSyntaxHighlighter>,
     presentations: Vec<Option<Arc<FilePresentation>>>,
@@ -401,6 +409,8 @@ impl DiffState {
             selection_anchor: None,
             selection_cursor: None,
             selecting: false,
+            annotating: false,
+            feet: false,
             presentation_options: PresentationOptions {
                 inline_unit: Some(DiffInlineUnit::Word),
                 inline_max_line_length: 1000,
@@ -435,6 +445,12 @@ impl DiffState {
 
     /// Sets the initial unchanged context around each change. Default is
     /// `Some(3)`; `None` shows every supplied patch line.
+    /// Ends each file with a row of its own, which a [`DiffSheet`](super::DiffSheet) draws.
+    pub fn with_feet(mut self) -> Self {
+        self.feet = true;
+        self.rebuild(true);
+        self
+    }
     pub fn with_context_lines(mut self, lines: Option<usize>) -> Self {
         self.context_lines = lines;
         self.rebuild(true);
@@ -604,6 +620,10 @@ impl DiffState {
         self.selected_lines.clone()
     }
     /// Whether the file at `path` shows only its header.
+    /// The file at the top of the viewport.
+    pub fn top_file(&self) -> Option<usize> {
+        self.rows.get(self.list.logical_scroll_top().item_ix).map(DisplayRow::file)
+    }
     pub fn is_file_collapsed(&self, path: &str) -> bool {
         self.collapsed.contains(path)
     }
@@ -694,18 +714,102 @@ impl DiffState {
     /// Replaces the files and resets expansion, selection and viewport.
     /// Collapsed files stay collapsed when their path is still present.
     pub fn set_files(&mut self, files: impl IntoIterator<Item = DiffFile>, cx: &mut Context<Self>) {
+        self.replace_files(files.into_iter().collect(), Vec::new(), cx);
+    }
+
+    /// Replaces the files with a later reading of the same changes. The line
+    /// at the top stays there, or the nearest one left of its file, and a file
+    /// that did not change keeps its colors.
+    pub fn refresh_files(
+        &mut self,
+        files: impl IntoIterator<Item = DiffFile>,
+        cx: &mut Context<Self>,
+    ) {
+        let files: Vec<DiffFile> = files.into_iter().collect();
+        let top = self.list.logical_scroll_top();
+        let at_top = top.item_ix == 0 && top.offset_in_item <= px(0.);
+        let anchor = self.rows.get(top.item_ix).filter(|_| !at_top).map(|row| {
+            let file = row.file();
+            let line = matches!(row, DisplayRow::Code { .. })
+                .then(|| self.row_position(top.item_ix))
+                .flatten();
+            let past_header = top.item_ix - self.header_rows[file];
+            let notice = matches!(row, DisplayRow::Notice(_));
+            (file, self.files[file].path().clone(), line, past_header, notice)
+        });
+        let presentations = files
+            .iter()
+            .map(|file| {
+                let before = self.file_ix(file.path())?;
+                self.files[before]
+                    .has_same_lines(file)
+                    .then(|| self.presentations[before].clone())
+                    .flatten()
+            })
+            .collect();
+        self.replace_files(files, presentations, cx);
+        let Some((file, path, line, past_header, notice)) = anchor else {
+            return;
+        };
+        let (item_ix, offset_in_item) = match self.file_ix(&path) {
+            Some(file) => {
+                let header = self.header_rows[file];
+                let end = self.header_rows.get(file + 1).copied().unwrap_or(self.rows.len());
+                let exact = line.as_ref().and_then(|line| self.source_row(line));
+                let near = || {
+                    let line = line.as_ref()?;
+                    (header..end).find(|ix| {
+                        self.row_position(*ix)
+                            .is_some_and(|at| at.side() == line.side() && at.line() >= line.line())
+                    })
+                };
+                match exact {
+                    Some(row) => (row, top.offset_in_item),
+                    None if past_header == 0 => (header, top.offset_in_item),
+                    None => match near() {
+                        Some(row) => (row, px(0.)),
+                        None => {
+                            let row = (header + past_header).min(end - 1);
+                            // A notice is one row, however tall.
+                            let same = notice && matches!(self.rows[row], DisplayRow::Notice(_));
+                            (row, if same { top.offset_in_item } else { px(0.) })
+                        }
+                    },
+                }
+            }
+            // The file is gone: the one that took its place.
+            None => match self.header_rows.get(file).or(self.header_rows.last()) {
+                Some(header) => (*header, px(0.)),
+                None => return,
+            },
+        };
+        self.list.scroll_to(ListOffset {
+            item_ix,
+            offset_in_item,
+        });
+    }
+
+    fn replace_files(
+        &mut self,
+        files: Vec<DiffFile>,
+        presentations: Vec<Option<Arc<FilePresentation>>>,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(window) = self.window
             && self.selection_is_local(cx)
         {
             TextSelection::clear_for_window(window, cx);
         }
-        self.files = files.into_iter().collect();
+        self.files = files;
         self.file_ixs = file_ixs(&self.files);
         self.collapsed
             .retain(|path| self.file_ixs.contains_key(path));
         self.resolutions.clear();
         self.expanded = vec![Vec::new(); self.files.len()];
         self.reset_presentation();
+        if presentations.len() == self.files.len() {
+            self.presentations = presentations;
+        }
         self.layout = None;
         self.annotations.clear();
         self.selection.set_local_selection(false, cx);
@@ -1074,6 +1178,23 @@ impl DiffState {
         cx.notify();
     }
 
+    /// Scrolls to `offset` below the header of the file at `path`, in what
+    /// [`super::Diff::notice`] draws for a file without rows.
+    pub fn scroll_to_notice(&mut self, path: &str, offset: Pixels, cx: &mut Context<Self>) {
+        let Some(header) = self
+            .file_ix(path)
+            .and_then(|file| self.header_rows.get(file).copied())
+        else {
+            return;
+        };
+        self.list.scroll_to(ListOffset {
+            item_ix: header + 1,
+            offset_in_item: offset,
+        });
+        self.clear_pinned_header();
+        cx.notify();
+    }
+
     /// Moves to the next changed group after the current viewport, across files,
     /// wrapping to the first once the list is scrolled to its end.
     pub fn next_change(&mut self, cx: &mut Context<Self>) {
@@ -1119,7 +1240,9 @@ impl DiffState {
     }
 
     /// Toggles a file from its header and reports the user's change.
-    pub(crate) fn toggle_file_collapsed(&mut self, file: usize, cx: &mut Context<Self>) {
+    /// Collapses or expands the file at `file` in [`Self::files`] as its
+    /// header's own button does.
+    pub fn toggle_file_collapsed(&mut self, file: usize, cx: &mut Context<Self>) {
         let path = self.files[file].path().clone();
         let collapsed = !self.collapsed.contains(&path);
         self.set_file_collapsed(&path, collapsed, cx);
@@ -1196,6 +1319,34 @@ impl DiffState {
         self.select_user_range(anchor, position, cx);
     }
 
+    /// Begins picking lines for an annotation: from the lines selected when the
+    /// button is at their end, else from its own line.
+    pub(crate) fn begin_annotation(
+        &mut self,
+        position: DiffLinePosition,
+        extend: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let held = self.selected_span().is_some_and(|span| {
+            self.file_ix(position.path())
+                .zip(self.line_index(&position))
+                .is_some_and(|(file, ix)| span.contains(&self.files, file, position.side(), ix))
+        });
+        if held && !extend {
+            self.selecting = true;
+        } else {
+            self.begin_line_selection(position, extend, window, cx);
+        }
+        self.annotating = self.selecting;
+    }
+
+    pub(crate) fn drag_annotation(&mut self, position: DiffLinePosition, cx: &mut Context<Self>) {
+        if self.annotating {
+            self.drag_line_selection(position, cx);
+        }
+    }
+
     /// Whether a selection anchored at `anchor` may extend to `position`:
     /// within one file, and across sides only in Unified mode, whose rows
     /// follow patch order.
@@ -1209,8 +1360,13 @@ impl DiffState {
         if !std::mem::take(&mut self.selecting) {
             return;
         }
+        let annotating = std::mem::take(&mut self.annotating);
         if let Some(range) = self.selected_lines.clone() {
-            cx.emit(DiffEvent::SelectionEnded(range));
+            cx.emit(if annotating {
+                DiffEvent::AnnotationRequested(range)
+            } else {
+                DiffEvent::SelectionEnded(range)
+            });
         }
     }
 
@@ -1528,6 +1684,7 @@ impl DiffState {
                 .and_then(|pair| pair_position(pair.original(), pair.modified())),
             DisplayRow::File(_)
             | DisplayRow::Notice(_)
+            | DisplayRow::Foot(_)
             | DisplayRow::Hunk { .. }
             | DisplayRow::Conflict { .. } => self
                 .rows
@@ -1599,6 +1756,9 @@ impl DiffState {
         for (ix, file) in self.files.iter().enumerate() {
             rows.push(DisplayRow::File(ix));
             if self.collapsed.contains(file.path()) {
+                if self.feet {
+                    rows.push(DisplayRow::Foot(ix));
+                }
                 continue;
             }
             if file.pairs().is_empty() {
@@ -1635,6 +1795,9 @@ impl DiffState {
                     self.min_collapsed_lines,
                     &self.expanded[ix],
                 );
+            }
+            if self.feet {
+                rows.push(DisplayRow::Foot(ix));
             }
         }
         rows
@@ -1795,6 +1958,7 @@ fn source_rows(files: &[DiffFile], rows: &[DisplayRow]) -> Vec<FileRows> {
             }
             DisplayRow::File(_)
             | DisplayRow::Notice(_)
+            | DisplayRow::Foot(_)
             | DisplayRow::Hunk { .. }
             | DisplayRow::Conflict { .. } => {}
         }

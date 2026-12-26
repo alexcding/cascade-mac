@@ -32,24 +32,24 @@ struct LiveChatView: View {
 
 /// Puts the conversation on screen. It never makes it: the model owns it, so it survives the view being rebuilt.
 struct ChatSurface: NSViewRepresentable {
-    let transcript: ChatTranscript
+    let transcript: SharedView
     var zoom: CGFloat = 1
 
     func makeNSView(context: Context) -> ChatSurfaceHost { ChatSurfaceHost() }
     func updateNSView(_ host: ChatSurfaceHost, context: Context) {
         host.show(transcript)
-        transcript.setZoom(zoom)
+        (transcript as? ChatTranscript)?.setZoom(zoom)
     }
     static func dismantleNSView(_ host: ChatSurfaceHost, coordinator: ()) { host.show(nil) }
 }
 
 final class ChatSurfaceHost: NSView, NSMenuItemValidation {
-    private(set) weak var transcript: ChatTranscript?
+    private(set) weak var transcript: SharedView?
     private var watched: [any NSObjectProtocol] = []
 
     override var isFlipped: Bool { true }
 
-    func show(_ transcript: ChatTranscript?) {
+    func show(_ transcript: SharedView?) {
         self.transcript = transcript
         for view in subviews where view !== transcript?.view { view.removeFromSuperview() }
         transcript?.onPlace = { [weak self] in self?.place() }
@@ -79,8 +79,19 @@ final class ChatSurfaceHost: NSView, NSMenuItemValidation {
     }
 
     /// The conversation's view answers no menu of the app's: what is asked of it comes here next.
-    @objc func copy(_ sender: Any?) { transcript?.copySelection() }
-    func validateMenuItem(_ item: NSMenuItem) -> Bool { item.action != #selector(copy(_:)) || transcript?.hasSelection == true }
+    @objc func copy(_ sender: Any?) { if transcript?.edit(.copy) != true { transcript?.copySelection() } }
+    @objc func cut(_ sender: Any?) { _ = transcript?.edit(.cut) }
+    @objc func paste(_ sender: Any?) { _ = transcript?.edit(.paste) }
+    @objc override func selectAll(_ sender: Any?) { _ = transcript?.edit(.selectAll) }
+    @objc func undo(_ sender: Any?) { _ = transcript?.edit(.undo) }
+    @objc func redo(_ sender: Any?) { _ = transcript?.edit(.redo) }
+    /// A view nothing is written in copies what is selected; the rest is for whoever comes after it.
+    private static let edits: Set<Selector> = [#selector(cut(_:)), #selector(paste(_:)), #selector(selectAll(_:)), #selector(undo(_:)), #selector(redo(_:))]
+    override func responds(to selector: Selector!) -> Bool {
+        if let selector, Self.edits.contains(selector) { return transcript?.isEditable == true }
+        return super.responds(to: selector)
+    }
+    func validateMenuItem(_ item: NSMenuItem) -> Bool { item.action != #selector(copy(_:)) || transcript?.isEditable == true || transcript?.hasSelection == true }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()

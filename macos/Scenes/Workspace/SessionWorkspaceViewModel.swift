@@ -376,6 +376,7 @@ extension WorkspaceServing {
             let activePage = page === shownPage || page.id == streamed
             page.controls.active = activePage
             page.dialogs.active = activePage
+            page.shown = activePage
         }
         for document in context?.documents ?? [] {
             document.presentation = .init(active: document === shownDocument || document.id == streamed,

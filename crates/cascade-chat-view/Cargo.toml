@@ -13,6 +13,8 @@ gpui-kit = "=1.1.0"
 gpui-component = { version = "=1.1.0", features = ["tree-sitter-languages"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# A line's address on GitHub.
+sha2 = "0.11"
 # Mermaid 12.4.1's drawings; its ELK layout is EPL-2.0. The diagrams people write, without the rarest kinds.
 merman = { version = "=0.14.0", default-features = false, features = ["core-diagrams", "diagram-git-graph", "diagram-timeline", "diagram-journey", "diagram-quadrant-chart", "diagram-sankey", "diagram-requirement", "diagram-kanban", "svg", "parity-svg", "layout-mermaid-legacy"] }
 ratex-parser = "=0.1.16"
@@ -22,8 +24,10 @@ ratex-svg = { version = "=0.1.16", features = ["embed-fonts"] }
 # As GPUI has it.
 usvg = "=0.49.0"
 
-# For the tests of the rules that live in the kit.
 [dev-dependencies]
+# A window no one sees, for the review's tests.
+gpui-kit = { version = "=1.1.0", features = ["test-support"] }
+# For the tests of the rules that live in the kit.
 markdown = { version = "1.0.0", features = ["serde"] }
 
 [patch.crates-io]

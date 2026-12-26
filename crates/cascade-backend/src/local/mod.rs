@@ -118,10 +118,17 @@ pub(crate) async fn git(dir: &str, args: Vec<String>, timeout: u64) -> anyhow::R
     cli::run("git", all, Duration::from_secs(timeout)).await
 }
 
+/// A patch is written git's usual way, whatever the person's own settings make of it: what reads one, the diff on screen
+/// and a Discard, goes by `a/` and `b/` and by the space before a line that did not change, a blank one's too.
+const PLAIN_PATCH: [&str; 10] = [
+    "-c", "diff.suppressBlankEmpty=false", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false",
+    "-c", "diff.srcPrefix=a/", "-c", "diff.dstPrefix=b/",
+];
+
 /// A patch as git printed it. `git` trims what it reads, and a trim takes the blank lines, the
 /// spaces and the CR off a patch's end, which are its last file's.
 async fn git_patch(dir: &str, args: &[&str]) -> anyhow::Result<String> {
-    let all = ["--no-optional-locks", "-C", dir].into_iter().chain(args.iter().copied());
+    let all = ["--no-optional-locks", "-C", dir].into_iter().chain(PLAIN_PATCH).chain(args.iter().copied());
     let printed = cli::run_raw("git", all, Duration::from_secs(30), None, &[]).await?;
     Ok(String::from_utf8_lossy(&printed).into_owned())
 }

@@ -1,9 +1,10 @@
-//! The chat's conversation, drawn by GPUI: one view for the Mac and the iPhone.
+//! The chat's conversation, drawn by GPUI: one view for the Mac and the iPhone; and the Mac's Changes diff (`diff.rs`).
 //! A host gives it a [`Metrics`] and a [`Palette`]; everything else is the same on both.
 extern crate gpui_kit as gpui;
 mod bar;
 mod chat;
 mod diagram;
+pub mod diff;
 mod icons;
 mod item;
 mod markdown;
@@ -12,6 +13,7 @@ pub mod motion;
 pub mod output;
 pub use output::{Output, Sent};
 pub mod rail;
+pub mod review;
 pub mod thread;
 #[doc(hidden)]
 pub use serde_json;

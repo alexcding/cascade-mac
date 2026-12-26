@@ -276,6 +276,27 @@ unsafe fn build_classes() {
                 sel!(characterIndexForPoint:),
                 character_index_for_point as extern "C" fn(_, Sel, NSPoint) -> NSUInteger,
             );
+            // In an app's window it is the view files are dropped on, once `embed::take_files` asks for them.
+            decl.add_method(
+                sel!(draggingEntered:),
+                dragging_entered as extern "C" fn(_, Sel, *mut AnyObject) -> NSDragOperation,
+            );
+            decl.add_method(
+                sel!(draggingUpdated:),
+                dragging_updated as extern "C" fn(_, Sel, *mut AnyObject) -> NSDragOperation,
+            );
+            decl.add_method(
+                sel!(draggingExited:),
+                dragging_exited as extern "C" fn(_, Sel, *mut AnyObject),
+            );
+            decl.add_method(
+                sel!(performDragOperation:),
+                perform_drag_operation as extern "C" fn(_, Sel, *mut AnyObject) -> Bool,
+            );
+            decl.add_method(
+                sel!(concludeDragOperation:),
+                conclude_drag_operation as extern "C" fn(_, Sel, *mut AnyObject),
+            );
             native_views::add_view_methods(&mut decl);
             crate::quick_look::add_view_methods(&mut decl);
             decl.register()
@@ -4198,6 +4219,13 @@ extern "C" fn dragging_entered(
     let window_state = unsafe { get_window_state(this) };
     let position = drag_event_position(&window_state, dragging_info);
     let paths = external_paths_from_event(dragging_info);
+    // Nothing is under the pointer for GPUI after a key was pressed, until the mouse moves, which a drag does not say.
+    if paths.is_some() {
+        send_input(
+            &window_state,
+            PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }),
+        );
+    }
     if let Some(event) = paths.map(|paths| FileDropEvent::Entered { position, paths })
         && send_file_drop_event(window_state, event)
     {
@@ -4353,6 +4381,22 @@ async fn synthetic_drag(
 
 /// Sends the specified FileDropEvent using `PlatformInput::FileDrop` to the window
 /// state and updates the window state according to the event passed.
+fn send_input(window_state: &Mutex<MacWindowState>, input: PlatformInput) {
+    let callback = window_state.lock().event_callback.take();
+    if let Some(mut callback) = callback {
+        callback(input);
+        window_state.lock().event_callback = Some(callback);
+    }
+}
+
+/// A view in an app's window takes the files dropped on it.
+pub(crate) fn take_files(view: &AnyObject) {
+    #[expect(deprecated, reason = "as the window's own")]
+    let () = unsafe {
+        msg_send![view, registerForDraggedTypes: &*NSArray::from_slice(&[NSFilenamesPboardType])]
+    };
+}
+
 fn send_file_drop_event(
     window_state: Rc<Mutex<MacWindowState>>,
     file_drop_event: FileDropEvent,

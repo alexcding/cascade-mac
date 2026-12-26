@@ -248,7 +248,7 @@ final class ChatTranscriptTests: XCTestCase {
     }
 
     /// A press at the first of `points`, dragged over the rest and let go, told to the window alone: the pointer stays where it is.
-    @MainActor private static func click(_ window: NSWindow, _ view: NSView, _ points: [NSPoint]) async throws {
+    @MainActor static func click(_ window: NSWindow, _ view: NSView, _ points: [NSPoint]) async throws {
         let send = { (type: NSEvent.EventType, at: NSPoint) in
             guard let event = NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
                                                  eventNumber: 0, clickCount: 1, pressure: 1) else { return }
@@ -267,24 +267,24 @@ final class ChatTranscriptTests: XCTestCase {
     }
 
     /// A turn of the wheel over `point` of the window. An event made here has no window, so its place is the screen's.
-    @MainActor private static func wheel(_ view: NSView, at point: NSPoint, by: Int32) throws {
+    @MainActor static func wheel(_ view: NSView, at point: NSPoint, by: Int32) throws {
         let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: by, wheel2: 0, wheel3: 0))
         event.location = CGPoint(x: point.x, y: (NSScreen.screens.first?.frame.height ?? 0) - point.y)
         view.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: event)))
     }
 
-    @MainActor private static func picture(of window: NSWindow, to folder: String, _ name: String) throws {
+    @MainActor static func picture(of window: NSWindow, to folder: String, _ name: String) throws {
         let capture = unsafeBitCast(try XCTUnwrap(dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage")), to: Capture.self)
         let image = NSBitmapImageRep(cgImage: try XCTUnwrap(capture(.null, 1 << 3, UInt32(window.windowNumber), 1)?.takeRetainedValue()))
         try image.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: folder).appendingPathComponent(name))
     }
 
-    @MainActor private static func until(_ ready: () -> Bool) async throws {
+    @MainActor static func until(_ ready: @escaping () -> Bool) async throws {
         for _ in 0..<150 where !ready() { try await events(for: .milliseconds(100)) }
     }
 
     /// A while in which the app takes its events, as a running app does: a window hears only so that it is on screen.
-    @MainActor private static func events(for time: Duration) async throws {
+    @MainActor static func events(for time: Duration) async throws {
         let end = ContinuousClock.now + time
         while ContinuousClock.now < end {
             while let event = NSApp.nextEvent(matching: .any, until: nil, inMode: .default, dequeue: true) { NSApp.sendEvent(event) }

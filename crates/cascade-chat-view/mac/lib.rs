@@ -1,17 +1,21 @@
 //! The shared chat view (`cascade-chat-view`) for the Mac app: what its Swift calls, over a C ABI. Each chat on screen has a
 //! view of its own, by a number; it scrolls itself, runs its own frames and stands under the app's message box.
+//! The Changes diff is one too (`diff_` functions), and a pull request with its Summary and its Changes (`review_`), in the same GPUI.
 //! Everything here is for the main thread, and what is called back is called while the view is at work, so it answers later.
 extern crate gpui_kit as gpui;
-use cascade_chat_view::{Act, Acts, Assets, Chat, Item, Metrics, Palette, Scroll, install};
+use cascade_chat_view::{Act, Acts, Assets, Chat, Item, Metrics, Palette, Scroll, diff::{self, DiffPage}, install, review::Review};
 use gpui_kit::{base::TextSelection, component::Root};
 use gpui_kit::*;
 use raw_window_handle::RawWindowHandle;
 use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, ffi::c_void, rc::Rc};
 
 const M: Metrics = Metrics::MAC;
-/// `what`: 0 opened or closed the row of that key, 1 clicked a link, 2 copied something, 3 left the end ("0") or is back at it ("1").
+/// `what`: 0 opened or closed the row of that key, 1 clicked a link, 2 copied something, 3 left the end ("0") or is back at it ("1"),
+/// 4 the text to copy, 5 what a diff says, as JSON (`diff.rs`), 6 what a review says or asks for, as JSON (`review/mod.rs`).
 type Told = extern "C" fn(u32, u8, *const u8, usize);
-struct Host { app: ApplicationHandle, views: HashMap<u32, (Entity<Chat>, AnyWindowHandle)>, told: Told }
+#[derive(Clone)]
+enum Shown { Chat(Entity<Chat>), Diff(Entity<DiffPage>), Review(Entity<Review>) }
+struct Host { app: ApplicationHandle, views: HashMap<u32, (Shown, AnyWindowHandle)>, told: Told }
 thread_local! {
     static HOST: RefCell<Option<Host>> = const { RefCell::new(None) };
     static LAST: Cell<u32> = const { Cell::new(0) };
@@ -33,7 +37,13 @@ impl Render for Page {
 fn palette(dark: bool, surface: u32) -> Palette { Palette { surface: rgb(surface).into(), ..Palette::new(dark) } }
 fn tell(told: Told, id: u32, what: u8, said: &str) { told(id, what, said.as_ptr(), said.len()) }
 fn chat<R: Default>(id: u32, f: impl FnOnce(&mut Chat, &mut Context<Chat>) -> R) -> R {
-    HOST.with_borrow(|h| h.as_ref().and_then(|h| h.views.get(&id).map(|v| h.app.update(|cx| v.0.update(cx, f)))).unwrap_or_default())
+    HOST.with_borrow(|h| h.as_ref().and_then(|h| match &h.views.get(&id)?.0 { Shown::Chat(v) => Some(h.app.update(|cx| v.update(cx, f))), _ => None }).unwrap_or_default())
+}
+fn changes(id: u32, f: impl FnOnce(&mut DiffPage, &mut Context<DiffPage>)) {
+    HOST.with_borrow(|h| if let Some(h) = h && let Some((Shown::Diff(v), _)) = h.views.get(&id) { h.app.update(|cx| v.update(cx, f)) })
+}
+fn review(id: u32, f: impl FnOnce(&mut Review, &mut Context<Review>)) {
+    HOST.with_borrow(|h| if let Some(h) = h && let Some((Shown::Review(v), _)) = h.views.get(&id) { h.app.update(|cx| v.update(cx, f)) })
 }
 unsafe fn text<'a>(p: *const u8, n: usize) -> &'a str { if n == 0 { "" } else { unsafe { std::str::from_utf8(std::slice::from_raw_parts(p, n)).unwrap_or("") } } }
 
@@ -51,31 +61,57 @@ pub extern "C" fn cascade_chat_start(told: Told) {
     });
     HOST.set(Some(Host { app, views: HashMap::new(), told }));
 }
+type Ready = extern "C" fn(u32, *mut c_void, *mut c_void);
 /// Makes a view and gives its number, 0 when it cannot be made; `ready` gets that number, `to` and its `NSView`, null when it
 /// could not be made after all.
 #[unsafe(no_mangle)]
-pub extern "C" fn cascade_chat_open(dark: bool, surface: u32, to: *mut c_void, ready: extern "C" fn(u32, *mut c_void, *mut c_void)) -> u32 {
+pub extern "C" fn cascade_chat_open(dark: bool, surface: u32, to: *mut c_void, ready: Ready) -> u32 {
+    open(to, ready, move |id, told, window, cx| {
+        let palette = palette(dark, surface);
+        install(&palette, &M, cx);
+        let chat = cx.new(|_| Chat::new(palette, M, Scroll::Own));
+        let near = Cell::new(true);
+        cx.observe(&chat, move |chat, cx| {
+            let now = chat.read(cx).near_end();
+            if near.replace(now) != now { tell(told, id, 3, if now { "1" } else { "0" }) }
+        }).detach();
+        let page = cx.new(|_| Page { id, chat: chat.clone() });
+        (Shown::Chat(chat), cx.new(|cx| Root::new(page, window, cx)))
+    })
+}
+/// The same for a diff.
+#[unsafe(no_mangle)]
+pub extern "C" fn cascade_chat_diff_open(dark: bool, surface: u32, to: *mut c_void, ready: Ready) -> u32 {
+    open(to, ready, move |id, told, window, cx| {
+        let page = cx.new(|cx| DiffPage::new(palette(dark, surface), move |said| tell(told, id, 5, &said.to_string()), cx));
+        (Shown::Diff(page.clone()), cx.new(|cx| Root::new(page, window, cx)))
+    })
+}
+/// The same for the changes of a pull request; `prefs` is what a view last told the app to keep, or nothing.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cascade_chat_review_open(dark: bool, p: *const u8, n: usize, to: *mut c_void, ready: Ready) -> u32 {
+    let prefs = unsafe { text(p, n) }.to_string();
+    open(to, ready, move |id, told, window, cx| {
+        let page = cx.new(|cx| Review::new(dark, &prefs, move |said| tell(told, id, 6, &said.to_string()), window, cx));
+        // For its comments. A chat's are dropped on the app's message box.
+        if let Some(view) = view_of(window) { unsafe { gpui_platform_macos::embed::take_files(view.cast()) } }
+        (Shown::Review(page.clone()), cx.new(|cx| Root::new(page, window, cx)))
+    })
+}
+fn open(to: *mut c_void, ready: Ready, make: impl FnOnce(u32, Told, &mut Window, &mut App) -> (Shown, Entity<Root>) + 'static) -> u32 {
     let id = LAST.get() + 1;
     let started = HOST.with_borrow(|h| h.as_ref().map(|h| {
         let told = h.told;
         h.app.update(|cx| {
-            let made: Rc<Cell<Option<(Entity<Chat>, AnyWindowHandle, *mut c_void)>>> = Default::default();
+            let made: Rc<Cell<Option<(Shown, AnyWindowHandle, *mut c_void)>>> = Default::default();
             let keep = made.clone();
             // Its own window is never seen. Left to itself it is as large as the display, and so are the frames it keeps.
             let small = Bounds::new(point(px(0.), px(0.)), size(px(64.), px(64.)));
             let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(small)), titlebar: None, focus: false, show: false, inactive_frame_interval: None, ..Default::default() };
             let window = cx.open_window(options, move |window, cx| {
-                let palette = palette(dark, surface);
-                install(&palette, &M, cx);
-                let chat = cx.new(|_| Chat::new(palette, M, Scroll::Own));
-                let near = Cell::new(true);
-                cx.observe(&chat, move |chat, cx| {
-                    let now = chat.read(cx).near_end();
-                    if near.replace(now) != now { tell(told, id, 3, if now { "1" } else { "0" }) }
-                }).detach();
-                if let Some(view) = view_of(window) { keep.set(Some((chat.clone(), window.window_handle(), view))) }
-                let page = cx.new(|_| Page { id, chat });
-                cx.new(|cx| Root::new(page, window, cx))
+                let (shown, root) = make(id, told, window, cx);
+                if let Some(view) = view_of(window) { keep.set(Some((shown, window.window_handle(), view))) }
+                root
             });
             cx.spawn(async move |cx| {
                 if let Err(e) = window.await { eprintln!("chat view: {e:#}") }
@@ -84,8 +120,8 @@ pub extern "C" fn cascade_chat_open(dark: bool, surface: u32, to: *mut c_void, r
                     if let Some((_, window, _)) = made { _ = window.update(cx, |_, window, _| window.remove_window()); }
                     return
                 }
-                let view = made.map_or(std::ptr::null_mut(), |(chat, window, view)| {
-                    HOST.with_borrow_mut(|h| if let Some(h) = h { h.views.insert(id, (chat, window)); });
+                let view = made.map_or(std::ptr::null_mut(), |(shown, window, view)| {
+                    HOST.with_borrow_mut(|h| if let Some(h) = h { h.views.insert(id, (shown, window)); });
                     view
                 });
                 ready(id, to, view);
@@ -160,4 +196,64 @@ pub extern "C" fn cascade_chat_copy(id: u32, take: bool) -> bool {
             true
         })).ok()
     })).unwrap_or(false)
+}
+/// Reads a diff's snapshot (`diff.rs`), on any thread; null when it is none.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cascade_chat_diff_read(p: *const u8, n: usize) -> *mut diff::Read {
+    if n == 0 { return std::ptr::null_mut() }
+    diff::read(unsafe { std::slice::from_raw_parts(p, n) }).map_or(std::ptr::null_mut(), |read| Box::into_raw(Box::new(read)))
+}
+/// Lets go of one that is not shown after all.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cascade_chat_diff_free(read: *mut diff::Read) { drop(unsafe { Box::from_raw(read) }) }
+/// Shows it, and takes it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cascade_chat_diff_show(id: u32, read: *mut diff::Read) {
+    let read = *unsafe { Box::from_raw(read) };
+    changes(id, |d, cx| d.show(read, cx))
+}
+/// Its colours and its code's font.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cascade_chat_diff_look(id: u32, dark: bool, surface: u32, size: f32, p: *const u8, n: usize) {
+    let family = unsafe { text(p, n) };
+    changes(id, |d, cx| d.look(palette(dark, surface), family, size, cx))
+}
+/// Goes to one of its files, or of the untracked ones, by its place among them.
+#[unsafe(no_mangle)]
+pub extern "C" fn cascade_chat_diff_reveal(id: u32, untracked: bool, index: u32) { changes(id, |d, cx| d.reveal(untracked, index as usize, cx)) }
+/// Reads the pull request, or reads it again.
+#[unsafe(no_mangle)]
+pub extern "C" fn cascade_chat_review_load(id: u32) { review(id, |r, cx| r.refresh(cx)) }
+/// The tab shown: the Summary, or the changes. Told again while it stays shown, it reads the Summary again once that is old.
+#[unsafe(no_mangle)]
+pub extern "C" fn cascade_chat_review_tab(id: u32, summary: bool) { review(id, |r, cx| r.show(summary, cx)) }
+/// Goes to a file, a line or a comment, by the end of its address at GitHub.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cascade_chat_review_go(id: u32, p: *const u8, n: usize) {
+    let end = unsafe { text(p, n) };
+    review(id, |r, cx| r.go(end, cx))
+}
+/// The app's Edit menu, as the keys it stands for ("cmd-v").
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cascade_chat_review_key(id: u32, p: *const u8, n: usize) {
+    let Ok(key) = Keystroke::parse(unsafe { text(p, n) }) else { return };
+    HOST.with_borrow(|h| if let Some(h) = h && let Some((Shown::Review(_), window)) = h.views.get(&id) { h.app.update(|cx| { _ = window.update(cx, |_, window, cx| window.dispatch_keystroke(key, cx)); }) });
+}
+/// The answer to a call it made: JSON, or what went wrong.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cascade_chat_review_reply(id: u32, call: u64, good: bool, p: *const u8, n: usize) {
+    let said = unsafe { text(p, n) };
+    review(id, |r, cx| r.reply(call, good, said, cx))
+}
+/// A picture it asked for, or no bytes when there is none.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cascade_chat_review_picture(id: u32, key: *const u8, k: usize, p: *const u8, n: usize) {
+    let (key, bytes) = unsafe { (text(key, k), if n == 0 { &[] } else { std::slice::from_raw_parts(p, n) }) };
+    review(id, |r, cx| r.picture(key, bytes, cx))
+}
+/// Its colours and its code's font.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cascade_chat_review_look(id: u32, dark: bool, p: *const u8, n: usize) {
+    let family = unsafe { text(p, n) };
+    review(id, |r, cx| r.look(dark, family, cx))
 }

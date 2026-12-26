@@ -17,8 +17,8 @@ The app and backend have two main languages:
 - **Rust** (`crates/`) — the API, poller, CLI integrations and SQLite stores, linked
   **into the app** as a static library and called over a C ABI.
 
-There is no Node or Tauri app host. The only bundled application JavaScript is three
-pages, the working-changes diff, the Simulator tab's device panel and Pull Requests
+There is no Node or Tauri app host. The only bundled application JavaScript is two
+pages, the Simulator tab's device panel and Pull Requests
 (`macos/Resources/ChatPage/`, built from `macos/web/chat/`), plus one script built
 beside them that the app runs in JavaScriptCore for the chat's model list
 (`ChatModelCatalog`); WebKit also hosts remote context pages. GitHub uses `gh`, Git uses `git`, and most Jira operations use
@@ -108,7 +108,7 @@ xcodebuild test -project macos/Cascade.xcodeproj -scheme Cascade \
 - `ffi.rs` - the C ABI the app links: start/stop/request plus the event callback.
 - `routes.rs` - thin handlers; `local/` - files, IDE, worktrees, git and patches, one module each;
   `github.rs` - `gh` wrapper, `lean()`, PR classification; `pull_requests.rs` - the Pull Requests
-  page's RPC: its list from the snapshots, one pull request's detail, diff and actions from `gh`; `issues.rs` - GitHub issues as
+  page's RPC: its list from the snapshots, one pull request's detail, diff and actions from `gh` (`pull_requests/conversation.rs` and `changes.rs`: what its Summary and its Changes read and write); `issues.rs` - GitHub issues as
   tickets (`gh issue`), searched live except for My Tickets' own searches; `kept.rs` - the
   answers the backend keeps for My Tickets: given at once from the last one stored, searched
   again behind a look, searched now for a refresh someone asked for; `jira.rs` - `acli` and
@@ -129,7 +129,7 @@ headless Ghostty VT engine used for terminal snapshots. Shells can outlive an
 unexpected app exit; explicit Quit and update restart stop them.
 
 **Chat view** (`crates/cascade-chat-view`): every chat's conversation, drawn with GPUI by one view for the Mac and the iPhone,
-with Alma's motion and one style for both apps, which need not match Synara's. It reads a thread itself and lays its work out as Alma does
+with Alma's motion and one style for both apps, which need not match Synara's. The Mac's Changes diff ("The Changes diff") and an open pull request ("The Pull Requests page") are in it too. It reads a thread itself and lays its work out as Alma does
 (`src/output.rs`); both apps give it one through `Services/Chat/ChatRows.swift`. There is no web page behind a chat, and none to fall back
 to. `SOURCES.md` there says what is from where and how the vendored GPUI Kit is patched. See "The chat screen".
 
@@ -370,21 +370,13 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
 ## Native app architecture
 
 The app is SwiftUI + AppKit over a Rust backend linked into the same process.
-Remote context pages use WebKit. **There are three bundled app pages**, each HTML + JS in a
+Remote context pages use WebKit. **There are two bundled app pages**, each HTML + JS in a
 `WKWebView`. Each is served on a scheme of its own and reports back through one message handler.
 None has network access (CSP `connect-src 'none'`; the Pull Requests page loads avatar images from
 GitHub's avatar host, and nothing else) but the device page, which opens one thing, as
 Synara's page does: Synara's frame socket on the backend's loopback port, admitted by a token made
 at launch (`connect-src ws://127.0.0.1:*`).
 
-- **Working-changes diff** (`macos/Resources/ChatPage/DiffPage.*`, built from `macos/web/chat/src/diff`).
-  Drawn by the library Synara draws its diffs with (`@pierre/diffs`), in Synara's vendored styling and
-  file header; the Discard buttons, the links to a file's line and the untracked list are ours.
-  Push-only: `DiffViewModel` loads the snapshot through `APIClient` and hands it to
-  `window.nativeDiff.render`; it reports `ready`/`files`/`open`/`discard`, and
-  `window.nativeDiff.reveal` scrolls it to a file of the changed-files list beside it. A Discard names
-  its block by its place in the patch, so `src/diff/parse.ts` and the backend's `local/patch.rs` must
-  split a patch the same way: both are held to `test/fixtures/discard-blocks.json`.
 - **Device panel** (`DevicePage.*`, built from the same project). Synara's own
   `DevicePanel`, vendored verbatim (`macos/web/chat/SYNARA.md`); see "The Simulator pane".
 
@@ -395,6 +387,16 @@ at launch (`connect-src ws://127.0.0.1:*`).
 after changing it, and commit the output.
 
 Do not add another page, and do not give a page any other way to reach the backend.
+
+## The Changes diff
+
+The working changes, a commit's patch in History and a chat turn's changed files are one view, `crates/cascade-chat-view/src/diff.rs`: GPUI
+Kit's `diff`, with what it lacks patched into the vendored copy (`SOURCES.md`). It has no web page. `DiffViewModel` owns it (`DiffPage`,
+a `SharedView` as a chat's `ChatTranscript` and an open pull request's `PullRequestPage` are; `ChatSurface` attaches any), loads the snapshot through `APIClient`, reads it on a
+worker (`DiffReading`) and gives it over; the view tells `files`, `open` and `discard`. Hiding keeps it, `disconnect` closes it. A
+Discard names its block by its place in the patch, so `diff.rs` and the backend's `local/patch.rs` must split a patch the same way:
+both are held to `crates/cascade-backend/src/local/discard-blocks.json`. It is drawn, so voice control and `cascade-control` reach
+nothing in it.
 
 ## The chat screen
 
@@ -459,8 +461,9 @@ list is (its `list` event), keeps the choice and counts each. An open pull reque
 
 - **Its requests** go as they are to `POST /api/pull-requests/rpc` (`pull_requests.rs`), which answers in
   Synara's shapes. The list is read from the stored snapshots; one pull request's detail and diff, and
-  what is done to it, go to `gh`. Only a project's own repository is ever asked about or changed. After a
-  change the project is synced, so every surface hears of it. Pins are `pr_pins` in `cascade.db`.
+  what is done to it, go to `gh`. Only a project's own repository is ever asked about or changed, but
+  for a pull request from a fork: its files are read from the fork, and a suggestion committed or its branch deleted there,
+  as on GitHub. After a change the project is synced, so every surface hears of it. Pins are `pr_pins` in `cascade.db`.
 - **Reads follow the look rule.** `attend` pushes a `look`, a `prs` sync event pushes `synced`, and the
   list request says which it was for (`look`); a read that is no look never starts a sync. The page is
   told whether someone is looking (`active`: shown, and `AttentionMonitor.onLooking`) and reads only then.
@@ -469,23 +472,26 @@ list is (its `list` event), keeps the choice and counts each. An open pull reque
   Return would answer; with no session, New Task opens on the pull request.
 - **Voice control changes no pull request.** `VoiceGuard.check` refuses the page's actions, comments and
   renames while an unattended action runs, as it refuses a chat's approvals.
-- **An open pull request's tabs are GitHub's own pages**: Summary its Conversation, Changes its "Files changed",
-  so descriptions with their pictures, comments, checks, reviews and suggestions are all GitHub's, and there is no
-  Timeline tab. Synara's page keeps the list, the title and state over Summary, and the top bar's actions. GitHub
-  lets no page frame it, so each is a `BrowserPage` the model owns (`PullRequestsViewModel.gitHub`), the last two
-  pull requests' kept (four pages, one with something unsent in it keeping its place among them), under Synara's page and seen through the gap the tab leaves (`PullRequestsSurface`); the page
-  tells where the gap is and when a menu covers it (its `gap` event). They share the
-  panel's web pages' sign-in, which is not `gh`'s: GitHub's `user_session` cookie says there is one
-  (`webSession`), and a page of the pull request's that names no reader says it has ended. Signed out, the tabs are
-  Synara's own (`gitHubPages` in the context), the description, comments and diff read through `gh`, pictures as
-  links, under a bar whose Sign In has GitHub's page ask in the tab; signing in or out anywhere in the app changes
-  them, and takes nothing unsent: a GitHub page being written in is held until there is a sign-in again
-  (`held`), and a comment begun in Synara's box is offered over GitHub's page (`drafts.ts`). A pull request opens with what the list knows of it, so GitHub's page waits for no `gh`; both its pages are
-  loaded then; loaded again when it has new commits, by Refresh in the list's menu and by ⌘R in one, the first two never
-  over something being written. Each is kept to the pull request (`GitHubPullPage`): GitHub's header, the title and
-  the tabs are not drawn, by a style of the app's own run apart from the page's scripts; a link to the pull request's
-  other page turns the tab, and any other opens in the browser. An unattended action
-  neither presses nor types there (`VoiceGuard`).
+- **An open pull request is GitHub's page of it, drawn by GPUI**: Summary its "Conversation" and Changes its "Files changed"
+  (`crates/cascade-chat-view/src/review`, "GitHub's pull request" in its `SOURCES.md`), read and written through `gh` alone. There is
+  no web page of GitHub's and nothing to sign in to. Synara's page keeps the list, the title and state over Summary, and the top bar's
+  actions; it has no Timeline tab. Under its tabs it leaves a gap and tells where that is, whose, and when a menu covers it (its `gap`
+  event); there `PullRequestsSurface` shows `PullRequestPage`, a `SharedView` the page's model owns, one for both tabs, the last two
+  kept and any with something unsent in it. A pull request opens with what the list knows of it, and its Summary waits for no detail.
+- **It looks and works as GitHub's does**, in GitHub's words, which are English in every language. The view reads nothing itself: it
+  tells what it wants as JSON (`Told` 6), the app asks the same RPC and answers: `pullRequests.conversation`, `options` and `pictures`
+  (`pull_requests/conversation.rs`), `changes`, `contents` and `blob` (`pull_requests/changes.rs`), and `write` for both. The app says
+  which tab is shown (`review_tab`); the other is read a moment after it, what is older than 30 seconds is read again when it is turned to or looked at
+  (`attend`), and Refresh in the list's menu reads both. A read never takes what is being written.
+  A link in the pull request turns the tab (`tab`), one of its stack opens in the page (`open`), any other goes to the browser; what is done
+  that the title and the buttons tell of has the page read its detail again (`changed`), and what those buttons do is read here.
+  `write` is refused to an unattended action (`VoiceGuard.changesPullRequest`), and being drawn, the view
+  shows voice control and `cascade-control` nothing. Pictures are fetched by the app, from GitHub's own hosts alone, by the addresses GitHub signs for a
+  comment's. Merging one of a stack merges those under it, so a stack that cannot be read is not merged. A merge is of the commits the person was shown: new ones since are looked at first, and a stack that changed is refused.
+  GitHub prices a query by what its lists could return, so none is opened under each comment of each thread (who reacted is asked for the comments with a
+  reaction alone); with under a fifth of the hour's allowance left (`rest`), what is old is not read again by itself. A picture or video
+  dropped, pasted or picked for a comment is uploaded as `gh pr comment --attach` does it (`pullRequests.upload`), for those who may push. Not there, as
+  GitHub's API has no way: restoring a deleted branch. A new thing of GitHub's is an op in `conversation.rs` or `changes.rs`, a call in `review/` and a test in both.
 - Its sidebar row counts what the chosen tab lists, All, Created or Assigned, from the Dashboard's snapshot
   (`DashboardPullRequestsModel.listed`, `SidebarEntry.badge`); it asks GitHub for nothing of its own.
 - The Dashboard has no pull requests tab: an Overview total opens this page (`PullRequestsFilter`).
@@ -593,8 +599,8 @@ resumes if left on and sends each phrase to GPT-6.3 Astra through the Codex CLI.
 - **A request can take steps** (`VoiceControl.read`, at most five): when its actions open something to act
   on, Astra answers `more`, and the app looks again and sends it the new screen, telling it to check what
   was done before repeating anything. It writes text to type itself from what was asked.
-- **Pages are reached too** (`WebControl`): the accessibility tree stops at a web view, so the
-  diff, Pull Requests and web pages are asked for their controls by a script in the app's own script world, which marks
+- **Pages are reached too** (`WebControl`): the accessibility tree stops at a web view, so
+  Pull Requests and web pages are asked for their controls by a script in the app's own script world, which marks
   each and reports its place on screen; `press` and `type` go through the page (ids `w1.3`).
 - **One conversation per listening, never a CLI per phrase** (`crates/cascade-backend/src/voice/intent.rs`).
   Turning it on opens `claude -p` on stream-json, or `codex app-server` with one thread, in an empty
@@ -858,7 +864,10 @@ user collapses from the divider is told back to the workspace.
   the pane shows; closing the selected tab selects the strip's last, as Raycast Agents' panel does. The strip is that panel's track: tabs share its width equally; a tab opens out from its leading edge and folds back into it on close, the others moving with its edge; past 120 points each the others go to their icons, never scrolling; and the toolbar's "+" lists what can be opened (a tool already open is selected). Diff's tab goes through the app, which loads the changes first, and over it
   the pane's next row is its review controls (`ReviewBar`: Changes/History, Commit and Push, the
   changed files' toggle); over a web page that row is its navigation and address (`.address`),
-  whose suggestions hang under it. The Simulator has no such row: Synara's panel draws its own header; a simulator Run, or an agent's
+  whose suggestions hang under it. A web page nobody sees sleeps (`PageSleeper`, as Alma's do): across every session the three
+  seen last stay loaded, for twenty minutes at most; the others give their web process back, their tab marked with a leaf, and load
+  again where they were, with their history, once shown (`BrowserPage.shown`). One playing sound, in a call, downloading, asking
+  something, watched by a paired device, answering a form or holding unsent text (`PageEdits`) stays awake. The Simulator has no such row: Synara's panel draws its own header; a simulator Run, or an agent's
   `device-open-pane`, opens the Simulator's tab (see "The Simulator pane"). A blank page is a New Tab in the strip, as Raycast Agents' panel has: no address row, only
   a centred grid of cards for what it can become (`BrowserStartPage`), what the toolbar's "+" lists;
   a tool picked replaces it, and Web Page brings its address row. A pane with no tab opens a New Tab

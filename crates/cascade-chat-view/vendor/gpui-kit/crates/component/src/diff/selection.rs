@@ -10,9 +10,9 @@ use std::{
 
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, HighlightStyle, Hitbox,
-    HitboxBehavior, InspectorElementId, LayoutId, ListState, Modifiers, MouseButton,
+    HitboxBehavior, Hsla, InspectorElementId, LayoutId, ListState, Modifiers, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle, StyledText,
-    TextLayout, Window, px,
+    TextLayout, Window, point, px,
 };
 use gpui_base::{
     ScrollbarHandle, TextSelectionHandle, TextSelectionRegistration, TextSelectionRun,
@@ -340,9 +340,50 @@ pub(crate) struct CodeText {
     selection: TextSelectionHandle,
     geometry: Rc<RefCell<SelectionGeometry>>,
     styled_text: Option<StyledText>,
+    /// Rounded backgrounds behind the text.
+    marks: Vec<(Range<usize>, Hsla)>,
 }
 
 impl CodeText {
+    pub fn marks(mut self, marks: Vec<(Range<usize>, Hsla)>) -> Self {
+        self.marks = marks;
+        self
+    }
+    fn paint_marks(&self, window: &mut Window) {
+        let Some(text) = &self.styled_text else { return };
+        let layout = text.layout();
+        let height = layout.line_height();
+        for (range, color) in &self.marks {
+            let (mut start, end) = (range.start.min(self.range.len()), range.end.min(self.range.len()));
+            // A wrapped range is one mark a visual line; the end of each is searched for.
+            while start < end {
+                let Some(from) = layout.position_for_index(start) else { break };
+                let same = |ix: usize| layout.position_for_index(ix).is_some_and(|at| at.y == from.y);
+                let to = if same(end) {
+                    end
+                } else {
+                    let (mut low, mut high) = (start, end);
+                    while high - low > 1 {
+                        let middle = low + (high - low) / 2;
+                        if same(middle) { low = middle } else { high = middle }
+                    }
+                    low
+                };
+                let right = layout.position_for_index(to).map_or(from.x, |at| at.x);
+                // The break itself has a place on the next line: its character ends the one above.
+                let next = if to == end { end } else { to + 1 };
+                let right = if to == end { right } else { layout.bounds().right().max(right) };
+                if right > from.x {
+                    let inset = px(2.).min(height / 8.);
+                    window.paint_quad(gpui::fill(
+                        Bounds::new(point(from.x, from.y + inset), gpui::size(right - from.x, height - inset * 2.)),
+                        *color,
+                    ).corner_radii(px(3.)));
+                }
+                start = next;
+            }
+        }
+    }
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         id: ElementId,
@@ -366,6 +407,7 @@ impl CodeText {
             selection,
             geometry,
             styled_text: None,
+            marks: Vec::new(),
         }
     }
 }
@@ -450,6 +492,7 @@ impl Element for CodeText {
         window: &mut Window,
         cx: &mut App,
     ) {
+        self.paint_marks(window);
         self.styled_text.as_mut().unwrap().paint(
             id,
             inspector,

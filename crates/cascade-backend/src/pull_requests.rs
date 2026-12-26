@@ -22,9 +22,10 @@ use serde_json::{json, Value};
 
 use crate::{cli, error::ApiError, AppState, PrSnapshot, Project};
 
+mod changes;
+mod conversation;
+
 const TIMEOUT: Duration = Duration::from_secs(30);
-/// Synara's `PULL_REQUEST_DIFF_MAX_BYTES`.
-const DIFF_MAX_BYTES: usize = 8 * 1024 * 1024;
 const REVIEW_THREAD_PAGE_LIMIT: usize = 5;
 const REVIEW_COMMENT_LIMIT: usize = 20;
 const MERGE_POLL_LIMIT: usize = 300;
@@ -37,7 +38,7 @@ const DETAIL_FIELDS: &str = "number,title,body,url,author,state,isDraft,mergeabl
 
 const REVIEW_THREADS_QUERY: &str = "query($owner:String!,$repo:String!,$number:Int!,$after:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){reviewThreads(first:50,after:$after){nodes{isResolved comments(first:1){nodes{id body path url createdAt author{login}}}} pageInfo{hasNextPage endCursor}}}}}";
 
-const STACK_QUERY: &str = "query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){stackEntry{position} stack{number size baseRefName entries(first:100){totalCount nodes{position pullRequest{number title url headRefName baseRefName state isDraft mergedAt mergeable mergeStateStatus}}}}}}}";
+const STACK_QUERY: &str = "query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){stackEntry{position} stack{number size baseRefName entries(first:100){totalCount nodes{position pullRequest{number title url headRefOid headRefName baseRefName state isDraft mergedAt mergeable mergeStateStatus}}}}}}}";
 
 /// Each repository's merge settings, kept a while: they rarely change, and every page opened asks.
 #[derive(Default)]
@@ -72,8 +73,6 @@ struct Target {
     action: String,
     #[serde(default)]
     merge_method: Option<String>,
-    #[serde(default)]
-    body: String,
     #[serde(default)]
     title: String,
     #[serde(default)]
@@ -111,7 +110,7 @@ async fn answer(app: &AppState, method: &str, params: Value) -> Result<Value> {
     if method == "githubInbox.list" {
         return list(app, serde_json::from_value(params)?).await;
     }
-    let target: Target = serde_json::from_value(params)?;
+    let target: Target = serde_json::from_value(params.clone())?;
     let project = app
         .db
         .project(&target.project_id)
@@ -123,25 +122,37 @@ async fn answer(app: &AppState, method: &str, params: Value) -> Result<Value> {
     }
     match method {
         "pullRequests.detail" => detail(app, &project, target.number).await,
-        "pullRequests.diff" => diff(&project.repo, target.number).await,
+        "pullRequests.changes" => changes::changes(&project.repo, target.number, params).await,
+        "pullRequests.contents" => changes::contents(&project.repo, params).await,
+        "pullRequests.blob" => changes::blob(&project.repo, params).await,
+        "pullRequests.conversation" => conversation::conversation(&project.repo, target.number).await,
+        "pullRequests.options" => conversation::options(&project.repo, params).await,
+        "pullRequests.upload" => changes::upload(&project.repo, params).await,
+        "pullRequests.pictures" => conversation::pictures(&project.repo, params).await,
+        "pullRequests.write" if conversation::does(params["op"].as_str()) => {
+            let (told, moved) = conversation::tells(params["op"].as_str().unwrap_or_default());
+            let answer = conversation::write(app, &project.repo, target.number, params).await;
+            // Synced whether or not it worked: GitHub may have done it.
+            if told {
+                resync(app, &project, moved).await;
+            }
+            answer
+        }
+        "pullRequests.write" => {
+            // A review sent and a commit made show in the list too.
+            let told = matches!(params["op"].as_str(), Some("submit" | "apply"));
+            let answer = changes::write(&project.repo, target.number, params).await;
+            if told {
+                resync(app, &project, false).await;
+            }
+            answer
+        }
         "pullRequests.action" => {
             let outcome = act(app, &project.repo, &target).await;
             // Synced whether or not it worked, as Synara drops its caches: GitHub may have done it.
             let moved = matches!(target.action.as_str(), "merge" | "close" | "reopen");
             resync(app, &project, moved).await;
             Ok(changed(&project, target.number, outcome?))
-        }
-        "pullRequests.comment" => {
-            let body = target.body.trim();
-            if body.is_empty() {
-                bail!("A comment needs some text.");
-            }
-            // Over stdin: argv is visible in process listings.
-            let number = target.number.to_string();
-            let args = ["pr", "comment", number.as_str(), "--repo", project.repo.as_str(), "--body-file", "-"];
-            cli::run_with_input("gh", args, body.as_bytes(), TIMEOUT, None).await?;
-            resync(app, &project, false).await;
-            Ok(changed(&project, target.number, None))
         }
         "pullRequests.editTitle" => {
             let title = target.title.trim();
@@ -508,7 +519,7 @@ async fn stack(repo: &str, number: u64) -> Result<Value> {
         .filter(|entry| !entry["pullRequest"].is_null())
         .map(|entry| {
             let pr = &entry["pullRequest"];
-            json!({ "position": entry["position"], "number": pr["number"], "title": pr["title"], "url": pr["url"],
+            json!({ "position": entry["position"], "number": pr["number"], "head": pr["headRefOid"], "title": pr["title"], "url": pr["url"],
                     "headBranch": pr["headRefName"], "baseBranch": pr["baseRefName"], "state": state(pr),
                     "isDraft": pr["isDraft"] == true, "mergeability": mergeability(pr),
                     "mergeStateStatus": text(&pr["mergeStateStatus"]) })
@@ -524,34 +535,13 @@ async fn stack(repo: &str, number: u64) -> Result<Value> {
     Ok(json!({ "number": stack["number"], "size": size, "position": position, "baseBranch": stack["baseRefName"], "entries": entries }))
 }
 
-async fn diff(repo: &str, number: u64) -> Result<Value> {
-    let number = number.to_string();
-    // Not Synara's `--patch`: that is a patch per commit, which lists a file once for each commit
-    // that touched it and counts lines since rewritten.
-    let args = ["pr", "diff", number.as_str(), "--repo", repo, "--color", "never"];
-    let mut patch = cli::run_raw("gh", args, Duration::from_secs(60), None, &[]).await.map_err(|error| {
-        if error.to_string().contains("HTTP 406") {
-            anyhow!("This pull request is too large for GitHub to give its changes. Read them on GitHub.")
-        } else {
-            error
-        }
-    })?;
-    let truncated = patch.len() > DIFF_MAX_BYTES;
-    if truncated {
-        // At a line's end, so the last one is not cut inside a character.
-        let end = patch[..DIFF_MAX_BYTES].iter().rposition(|byte| *byte == b'\n').map_or(DIFF_MAX_BYTES, |at| at + 1);
-        patch.truncate(end);
-    }
-    Ok(json!({ "patch": String::from_utf8_lossy(&patch), "truncated": truncated }))
-}
-
 // MARK: Actions
 
 /// Does what a button asks; answers how a merge ended.
 async fn act(app: &AppState, repo: &str, target: &Target) -> Result<Option<&'static str>> {
     let number = target.number.to_string();
     let args: Vec<&str> = match target.action.as_str() {
-        "merge" => return merge(app, repo, target).await.map(Some),
+        "merge" => return merge(app, repo, target.number, target.merge_method.as_deref().unwrap_or("merge")).await.map(Some),
         "ready" => vec!["pr", "ready", &number, "--repo", repo],
         "draft" => vec!["pr", "ready", &number, "--repo", repo, "--undo"],
         "close" => vec!["pr", "close", &number, "--repo", repo],
@@ -563,8 +553,7 @@ async fn act(app: &AppState, repo: &str, target: &Target) -> Result<Option<&'sta
     Ok(None)
 }
 
-async fn merge(app: &AppState, repo: &str, target: &Target) -> Result<&'static str> {
-    let method = target.merge_method.as_deref().unwrap_or("merge");
+async fn merge(app: &AppState, repo: &str, number: u64, method: &str) -> Result<&'static str> {
     if !matches!(method, "merge" | "squash" | "rebase") {
         bail!("Unknown merge method: {method}");
     }
@@ -572,8 +561,8 @@ async fn merge(app: &AppState, repo: &str, target: &Target) -> Result<&'static s
         bail!("The repository does not allow the {method} merge method.");
     }
     // A stack that cannot be read is not merged: merging one of it merges those under it too.
-    stack(repo, target.number).await?;
-    let endpoint = format!("repos/{repo}/pulls/{}/merge-async", target.number);
+    stack(repo, number).await?;
+    let endpoint = format!("repos/{repo}/pulls/{number}/merge-async");
     let ask = json!({ "merge_method": method, "merge_action": "default" }).to_string();
     // A merge already under way answers 409 with its id, and one that cannot be 400 with why:
     // `gh` exits 1 for both and prints the answer.
@@ -581,7 +570,7 @@ async fn merge(app: &AppState, repo: &str, target: &Target) -> Result<&'static s
     let mut result: Value = serde_json::from_str(&submitted).unwrap_or(Value::Null);
     if result["status"] == "404" || result["message"] == "Not Found" {
         // A repository without the asynchronous merge: the plain one.
-        let number = target.number.to_string();
+        let number = number.to_string();
         cli::run("gh", ["pr", "merge", &number, "--repo", repo, &format!("--{method}")], Duration::from_secs(60)).await?;
         return Ok("merged");
     }
@@ -890,8 +879,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (app, project) = app_with_project(dir.path()).await;
         let runner = mergeable(answer);
-        let params = serde_json::from_value(target(&project, json!({ "action": "merge", "mergeMethod": method }))).unwrap();
-        let outcome = cli::scoped(runner.clone(), merge(&app, &project.repo, &params)).await;
+        let outcome = cli::scoped(runner.clone(), merge(&app, &project.repo, 7, method)).await;
         (outcome, asked(&runner))
     }
 
@@ -916,28 +904,6 @@ mod tests {
         let (outcome, asked) = merged_with("{}", "merge").await;
         assert!(outcome.is_err());
         assert!(asked.iter().all(|line| line.starts_with("repo view")), "{asked:?}");
-    }
-
-    /// The changes are the pull request's as a whole, not a patch for each of its commits.
-    #[tokio::test]
-    async fn a_diff_is_the_whole_change() {
-        let runner = Arc::new(cli::ScriptedRunner::new().on("gh", |_| Some(Ok(b"diff --git a/a b/a\n".to_vec()))));
-        let answer = cli::scoped(runner.clone(), diff("owner/repo", 7)).await.unwrap();
-        assert_eq!(answer, json!({ "patch": "diff --git a/a b/a\n", "truncated": false }));
-        assert_eq!(asked(&runner), ["pr diff 7 --repo owner/repo --color never"]);
-    }
-
-    /// What a person writes goes over stdin, where no process listing shows it.
-    #[tokio::test]
-    async fn a_comment_is_not_in_the_arguments() {
-        let dir = tempfile::tempdir().unwrap();
-        let (app, project) = app_with_project(dir.path()).await;
-        let runner = Arc::new(cli::ScriptedRunner::new().on("gh", |args| line(args).starts_with("pr comment").then(|| Ok(Vec::new()))));
-        let params = target(&project, json!({ "body": " Looks good \n" }));
-        cli::scoped(runner.clone(), answer(&app, "pullRequests.comment", params)).await.unwrap();
-        let asked = runner.asked.lock().unwrap();
-        assert_eq!(line(&asked[0].args), "pr comment 7 --repo owner/repo --body-file -");
-        assert_eq!(asked[0].input.as_deref(), Some(b"Looks good".as_slice()));
     }
 
     /// A stack that does not add up is an error: merging one of it merges those under it.

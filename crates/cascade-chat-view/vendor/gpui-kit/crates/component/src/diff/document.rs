@@ -633,6 +633,16 @@ impl DiffFile {
             .ok()
     }
 
+    /// Whether both sides supply the same lines, paired alike, wherever in
+    /// the file they now are.
+    pub(crate) fn has_same_lines(&self, other: &Self) -> bool {
+        let sides = [DiffSide::Original, DiffSide::Modified];
+        Arc::ptr_eq(&self.inner, &other.inner)
+            || self.language == other.language
+                && self.pairs() == other.pairs()
+                && sides.iter().all(|side| self.source(*side) == other.source(*side))
+    }
+
     pub(crate) fn pairs(&self) -> &[LinePair] {
         &self.inner.pairs
     }

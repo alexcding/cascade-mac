@@ -16,7 +16,7 @@ struct APIPullRequestsBackend: PullRequestsBackend {
     func rpc(_ method: String, params: JSONValue) async throws -> JSONValue {
         // GitHub may take five minutes over a merge, which the backend waits out.
         try await api.postRPC(Routes.PULL_REQUESTS_RPC, ["method": .string(method), "params": params],
-                              timeout: method == "pullRequests.action" ? 360 : 120) ?? .null
+                              timeout: method == "pullRequests.action" || params["op"]?.string == "merge" ? 360 : 120) ?? .null
     }
 }
 
@@ -60,17 +60,18 @@ struct PullRequestAgentRequest: Equatable, Sendable {
         case agent(PullRequestAgentRequest)
     }
 
-    typealias Tab = GitHubPullPage.Tab
+    typealias Tab = PullRequestPage.Tab
 
-    /// The open pull request's tab, a gap in the page, and the pull request GitHub's page shows in it.
+    /// The open pull request's tab, a gap in the page that the app draws it in.
     struct Gap: Equatable {
         let tab: Tab
         let url: URL
+        /// Which it is read of.
+        let pull: PullRequestPage.Pull
         let frame: CGRect
         /// A menu or a dialog of the page is open over it, and takes the clicks.
         let covered: Bool
     }
-    static let gitHubPageID = "github-pull-page"
 
     @ObservationIgnored var onAction: (Action) -> Void = { _ in }
     private(set) var retired = false
@@ -79,43 +80,12 @@ struct PullRequestAgentRequest: Equatable, Sendable {
     /// How wide the list's column is, which the app's tabs stand over: nil until the page says, 0 while an
     /// open pull request has its place.
     private(set) var listWidth: CGFloat?
-    /// GitHub's page in the tab last opened.
-    private(set) var gitHub: BrowserPage?
-    /// The pages of the pull requests last opened, the latest last, each as it was left with what is
-    /// being written in it: a process each, so only `keptPages`, the last two's, one with something unsent
-    /// in it keeping its place among them.
-    private var kept: [KeptPage] = []
-    private struct KeptPage {
-        let url: URL
-        let tab: Tab
-        let page: BrowserPage
-        /// The pull request's last commit when the page was loaded, and whether it has others since.
-        var commit: String?
-        var stale = false
-        func shows(_ url: URL, _ tab: Tab) -> Bool { self.tab == tab && key(self.url) == key(url) }
-    }
-    /// Pages with something unsent in them when the sign-in ended: out of the way until there is one again.
-    @ObservationIgnored private var held: [KeptPage] = []
-    static let keptPages = 2 * Tab.allCases.count
-    /// Every page kept: those not on screen are laid out behind it, ready.
-    var gitHubViews: [WKWebView] { kept.compactMap(\.page.webView) }
-    @ObservationIgnored private var preparing: Task<Void, Never>?
-    @ObservationIgnored private var dropping: Task<Void, Never>?
-    /// Where the pull requests are. A test, whose model has no page of its own, says elsewhere, and
-    /// has GitHub's page prepared all the same.
-    @ObservationIgnored var gitHubOrigin = "https://github.com" { didSet { preparesPage = true } }
-    @ObservationIgnored private var preparesPage = false
-    @ObservationIgnored private let pages: BrowserPageFactory
-    /// The sign-in the app's web pages have with a host, told from another by when it ends; nil without one.
-    @ObservationIgnored private let session: (_ host: String) async -> Date?
-    @ObservationIgnored private var signedIn = false
-    /// A sign-in GitHub no longer takes, though its cookie is still there.
-    @ObservationIgnored private var ended: Date?
-    /// The person asked to sign in, and GitHub's page is asking them.
-    @ObservationIgnored private var signingIn = false
-    /// An open pull request's tabs are GitHub's own pages. Signed out they are the page's own, from `gh`.
-    private(set) var gitHubPages = false
-    @ObservationIgnored private var cookies: CookieWatch?
+    /// The pull request last opened, and those kept, the latest last, each as it was left with what is being written in it:
+    /// one with something unsent keeps its place among the last `keptPages`.
+    private(set) var open: PullRequestPage?
+    @ObservationIgnored private var kept: [PullRequestPage] = []
+    static let keptPages = 2
+    static let changesKey = "pullRequestChanges"
     /// The last error the page reported, or a failure to reach it.
     private(set) var failure: String?
     /// The page is up: it said it is ready, and has not gone since.
@@ -135,8 +105,7 @@ struct PullRequestAgentRequest: Equatable, Sendable {
     var shown = false {
         didSet {
             guard shown != oldValue else { return }
-            if shown { startPage(); Task { await checkSignIn() } }
-            updateDialogs()
+            if shown { startPage() }
             pushContext()
         }
     }
@@ -157,13 +126,9 @@ struct PullRequestAgentRequest: Equatable, Sendable {
     @ObservationIgnored fileprivate static let log = Logger(subsystem: "com.cascade.app", category: "pull-requests-page")
 
     /// `output` takes what would go to a web view, and no web view is made: for tests.
-    init(pages: BrowserPageFactory = BrowserPageFactory(), preferences: UserDefaults? = nil,
-         session: @escaping (_ host: String) async -> Date? = PullRequestsViewModel.webSession,
-         output: ((PageOutput) -> Void)? = nil) {
-        self.pages = pages
+    init(preferences: UserDefaults? = nil, output: ((PageOutput) -> Void)? = nil) {
         self.preferences = preferences
         filter = preferences?.string(forKey: Self.filterKey).flatMap(PullRequestsFilter.init(rawValue:)) ?? .everything
-        self.session = session
         makesPage = output == nil
         if let output { self.output = output }
     }
@@ -184,11 +149,11 @@ struct PullRequestAgentRequest: Equatable, Sendable {
         pushContext()
     }
 
-    /// Someone is looking: the list is read again, and the backend may sync behind the read. Off
-    /// screen nothing is read: the page reads when it comes back.
+    /// Someone is looking: the list is read again, and the backend may sync behind the read, and so is an open
+    /// pull request once it is old. Off screen nothing is read: the page reads when it comes back.
     func attend() {
         guard shown else { return }
-        Task { await checkSignIn() }
+        if let gap { open?.show(gap.tab) }
         note(["kind": "look"])
     }
 
@@ -229,290 +194,64 @@ struct PullRequestAgentRequest: Equatable, Sendable {
         host?.close()
         host = nil
         webView = nil
-        cookies?.stop()
-        cookies = nil
-        dropPages()
-        for each in held { each.page.evict() }
-        held = []
-    }
-
-    /// Every page goes but `writing`, which are held.
-    private func dropPages(but writing: [BrowserPage] = []) {
-        preparing?.cancel()
         gap = nil
-        for each in kept {
-            if writing.contains(where: { $0 === each.page }) { held.append(each) } else { each.page.evict() }
-        }
-        kept = []
-        gitHub = nil
-        updateDialogs()
+        for each in kept { each.close() }
+        kept = []; open = nil
     }
 
-    /// Signed in again: what was being written is back in its tab, in place of one that asked to sign in.
-    private func takeBack() {
-        guard !held.isEmpty else { return }
-        for each in held {
-            if let index = kept.firstIndex(where: { $0.shows(each.url, each.tab) }) {
-                let asked = kept.remove(at: index).page
-                if gitHub === asked { gitHub = each.page }
-                asked.evict()
-            }
-            kept.append(each)
-        }
-        held = []
-        // The one on screen is the last to go.
-        if let index = kept.firstIndex(where: { $0.page === gitHub }) { kept.append(kept.remove(at: index)) }
-        updateDialogs()
-    }
-
-    // MARK: GitHub's page
-
-    /// The app's web pages, the session panes' among them, share one sign-in. GitHub keeps it in this
-    /// cookie; only that it is there is asked, never what it says.
-    static func webSession(_ host: String) async -> Date? {
-        await WKWebsiteDataStore.default().httpCookieStore.allCookies().first {
-            $0.name == "user_session" && $0.domain.trimmingCharacters(in: ["."]) == host && !$0.value.isEmpty
-                && ($0.expiresDate ?? .distantFuture) > .now
-        }.map { $0.expiresDate ?? .distantFuture }
-    }
-
-    /// Whether the web pages are signed in, and with it whose the tabs are.
-    private func checkSignIn() async {
-        let now = await session(URL(string: gitHubOrigin)?.host ?? "")
-        guard !retired else { return }
-        let before = signedIn
-        signedIn = now != nil && now != ended
-        if signedIn { signingIn = false }
-        let wanted = signedIn || signingIn
-        if wanted != gitHubPages {
-            // What is being written there is not taken away: the tabs change once the person leaves it, and
-            // it is held, as what was left in a page out of sight is.
-            var writing: [BrowserPage] = []
-            if !wanted {
-                if gap != nil, let gitHub, await isWriting(gitHub) { return }
-                for page in kept.map(\.page) { if await isWriting(page) { writing.append(page) } }
-            }
-            guard !retired, wanted != gitHubPages, wanted == (signedIn || signingIn) else { return }
-            gitHubPages = wanted
-            if !wanted { dropPages(but: writing) }
-            pushContext()
-        }
-        if signedIn { takeBack() }
-        if signedIn, !before, let gap { prepare(gap.url); leaveSignIn() }
-    }
-
-    /// Signed in from another of the app's web pages, one still asking here goes on. One signed in here is by
-    /// then on its way.
-    private func leaveSignIn() {
-        Task { [weak self] in
-            try? await Task.sleep(for: .seconds(2))
-            guard let self, !retired, signedIn, let gap, let page = gitHub, page.webView?.url?.path == "/login" else { return }
-            page.navigate(Self.address(of: gap.url, gap.tab, signedIn: true).absoluteString)
-        }
-    }
-
-    /// The page's Sign In: GitHub's own page asks, in the tab, and goes on to the pull request.
-    private func signIn() {
-        guard !gitHubPages else { return }
-        signingIn = true
-        gitHubPages = true
-        pushContext()
-    }
-
-    /// Every page of GitHub's names who is signed in. One of the pull request's that names nobody says the
-    /// sign-in has ended, whatever its cookie says.
-    private func checkReader(of page: BrowserPage, at here: GitHubPullPage) async {
-        // The page's address is the next one's while the last, a sign-in, still stands: the document says which it is.
-        guard let said = try? await page.webView?.evaluateJavaScript(Self.reader, in: nil, contentWorld: .defaultClient) as? [String],
-              said.count == 2, URL(string: said[0]).flatMap(here.place(of:)) != nil, said[1].isEmpty else { return }
-        guard signedIn, let now = await session(URL(string: gitHubOrigin)?.host ?? "") else { return }
-        ended = now
-        await checkSignIn()
-    }
-    private static let reader = "[location.href, document.querySelector('meta[name=\"user-login\"]')?.content ?? 'unknown']"
-
-    /// Signed out, GitHub answers a private repository with "not found": it is asked to sign in first,
-    /// and goes on to the page.
-    static func address(of pullRequest: URL, _ tab: Tab, signedIn: Bool) -> URL {
-        let page = tab == .changes ? pullRequest.appending(path: "files") : pullRequest
-        guard !signedIn, var login = URLComponents(url: page, resolvingAgainstBaseURL: false) else { return page }
-        login.path = "/login"
-        login.queryItems = [URLQueryItem(name: "return_to", value: page.path)]
-        return login.url ?? page
-    }
+    // MARK: The open pull request
 
     private func place(_ gap: Gap?) {
         let before = self.gap
         guard gap != before else { return }
         self.gap = gap
-        // A move or a menu over it leaves the page be.
-        if let gap, before?.tab != gap.tab || before.map({ key($0.url) }) != key(gap.url) {
-            gitHub = keep(gap.url, gap.tab)
-            prepare(gap.url)
+        // A move or a menu over it leaves it be.
+        guard let gap, before?.tab != gap.tab || before?.pull != gap.pull else { return }
+        let page = keep(gap.pull, gap.url)
+        open = page
+        page.show(gap.tab)
+    }
+
+    /// A pull request's page: the one kept, or a new one.
+    private func keep(_ pull: PullRequestPage.Pull, _ url: URL) -> PullRequestPage {
+        if let index = kept.firstIndex(where: { $0.pull == pull }) {
+            let page = kept.remove(at: index)
+            kept.append(page)
+            return page
         }
-        reloadStale()
-        updateDialogs()
-        // A sign-in left half way, or one that ended under something being written.
-        if gap == nil, before != nil, gitHubPages, !signedIn { signingIn = false; Task { await checkSignIn() } }
-    }
-
-    /// What the backend read of a pull request names its last commit: with others pushed since, GitHub's
-    /// pages of it are loaded again. Not under someone's eyes, where GitHub says so itself: once they leave.
-    private func noteCommit(of url: URL, _ detail: JSONValue) {
-        guard case .array(let commits)? = detail["commits"], let commit = commits.last?["oid"]?.string else { return }
-        for index in kept.indices where key(kept[index].url) == key(url) {
-            if let before = kept[index].commit, before != commit { kept[index].stale = true }
-            kept[index].commit = commit
+        let page = PullRequestPage(pull, url: url, preferences: preferences?.string(forKey: Self.changesKey) ?? "")
+        page.ask = { [weak self] method, params in
+            guard let self, !retired else { throw CancellationError() }
+            guard let backend else { throw ChatRPCError(message: String(localized: "Connect to load pull requests.")) }
+            return try await backend.rpc(method, params: params)
         }
-        reloadStale()
-    }
-
-    /// One being written in stays stale, and is asked again the next time a page is left.
-    private func reloadStale() {
-        func due(_ each: KeptPage) -> Bool { each.stale && (gap == nil || each.page !== gitHub) }
-        for page in kept.filter(due).map(\.page) {
-            Task {
-                guard await !isWriting(page), let index = kept.firstIndex(where: { $0.page === page }), due(kept[index]) else { return }
-                kept[index].stale = false
-                if page.webView != nil { page.reload() }
-            }
+        page.keep = { [weak self] in self?.preferences?.set($0, forKey: Self.changesKey) }
+        page.open = { [weak self, weak page] target in
+            guard let self, let page, isOpen(page), safeWebURL(target.absoluteString) != nil else { return }
+            onAction(.openLink(target))
         }
-    }
-
-    /// Loads it again, unless something is being written in it.
-    private func reload(_ page: BrowserPage) {
-        Task { if await !isWriting(page), page.webView != nil { page.reload() } }
-    }
-
-    private func isWriting(_ page: BrowserPage) async -> Bool {
-        (try? await page.webView?.evaluateJavaScript(Self.writing, in: nil, contentWorld: .defaultClient) as? Bool) == true
-    }
-    /// A box put away, as a review's is when its panel is closed, counts once its text is not what GitHub filled it with.
-    private static let writing = """
-        [...document.querySelectorAll('textarea')].some((text) => text.value.trim() !== ''
-          && (text.offsetParent !== null || text.value !== text.defaultValue))
-        """
-
-    /// A pull request was opened: GitHub's pages of it are loaded, Summary's at once and Changes' behind
-    /// it, unless another was opened by then. Not while signed out.
-    private func prepare(_ url: URL) {
-        func missing(_ tab: Tab) -> Bool { !kept.contains { $0.shows(url, tab) } }
-        guard makesPage || preparesPage, shown, Tab.allCases.contains(where: missing) else { return }
-        preparing?.cancel()
-        preparing = Task { [weak self] in
-            await self?.checkSignIn()
-            for tab in [Tab.summary, .changes] {
-                if tab == .changes { try? await Task.sleep(for: .milliseconds(750)) }
-                guard let self, !Task.isCancelled, !retired, shown, signedIn else { return }
-                if !kept.contains(where: { $0.shows(url, tab) }) { keep(url, tab) }
-            }
+        page.turned = { [weak self, weak page] tab in
+            guard let self, let page, isOpen(page) else { return }
+            note(["kind": "tab", "tab": .string(tab.rawValue)])
         }
-    }
-
-    /// A tab's page of a pull request: the one kept, or a new one, so that another's never stands under
-    /// this one's name.
-    @discardableResult private func keep(_ url: URL, _ tab: Tab) -> BrowserPage {
-        if let index = kept.firstIndex(where: { $0.shows(url, tab) }) {
-            let known = kept.remove(at: index), page = known.page
-            // One left at the sign-in, or whose process ended, is begun again.
-            let there = page.webView.map { $0.url.map(GitHubPullPage(pull: url, tab: tab).holds) == true } ?? true
-            if page.error == nil, there {
-                kept.append(known)
-                dropOldest()
-                return page
-            }
-            page.evict()
+        page.other = { [weak self, weak page] number in
+            guard let self, let page, isOpen(page) else { return }
+            note(place("open", .init(projectID: pull.projectID, repository: pull.repository, number: number)))
         }
-        let page = make(url, tab)
-        kept.append(KeptPage(url: url, tab: tab, page: page))
-        dropOldest()
-        Task { [weak self] in
+        page.changed = { [weak self] in
             guard let self else { return }
-            await checkSignIn()
-            guard !retired, kept.contains(where: { $0.page === page }) else { return }
-            let view = page.materialize(load: false)
-            view.setAccessibilityIdentifier(Self.gitHubPageID)
-            // Behind the page is only the sign-in.
-            view.allowsBackForwardNavigationGestures = false
-            page.navigate(Self.address(of: url, tab, signedIn: signedIn).absoluteString)
+            note(place("changed", pull))
+        }
+        kept.append(page)
+        // One with something unsent in it stays until that is sent or cleared.
+        while kept.count > Self.keptPages, let oldest = kept.dropLast().firstIndex(where: { !$0.writing && $0 !== open }) {
+            kept.remove(at: oldest).close()
         }
         return page
     }
-
-    /// Past `keptPages` the oldest go, but for one something is being written in: it stays until that is
-    /// sent or cleared, and the next oldest goes. Never one of the pull request last opened.
-    private func dropOldest() {
-        dropping?.cancel()
-        guard kept.count > Self.keptPages else { return }
-        dropping = Task { [weak self] in
-            for page in self?.kept.map(\.page) ?? [] {
-                guard let self, !Task.isCancelled, kept.count > Self.keptPages else { return }
-                let writing = await isWriting(page)
-                guard !Task.isCancelled, !retired, kept.count > Self.keptPages, let last = kept.last else { return }
-                guard !writing, page !== gitHub, let index = kept.firstIndex(where: { $0.page === page }),
-                      key(kept[index].url) != key(last.url) else { continue }
-                kept.remove(at: index).page.evict()
-            }
-        }
-    }
-
-    private func make(_ url: URL, _ tab: Tab) -> BrowserPage {
-        let page = pages.make(WebPageRecord(url: WorkspaceContext.blankPageURL, title: ""))
-        let here = GitHubPullPage(pull: url, tab: tab), configure = page.configureWebView, changed = page.changed
-        let start = Self.address(of: url, tab, signedIn: true).absoluteString
-        page.isOwned = { [weak self, weak page] in self.map { !$0.retired && $0.gitHub === page } == true }
-        page.configureWebView = { configure($0); here.attach(to: $0) }
-        // A link out of the page asks for a window of its own.
-        page.openPopup = { [weak self, weak page] target, _, _ in
-            guard let self, safeWebURL(target.absoluteString) != nil else { return nil }
-            if let page, let other = here.place(of: target), other != tab { turn(from: page, to: target, on: other, of: url) } else { onAction(.openLink(target)) }
-            return nil
-        }
-        page.mayGo = { [weak self, weak page] target, link in
-            guard let self, let page else { return false }
-            switch here.step(to: target, from: page.webView?.url, link: link) {
-            case .stay: return true
-            case .browser: onAction(.openLink(target))
-            case .start: Task { page.navigate(start) }
-            case .other:
-                turn(from: page, to: target, on: tab == .summary ? .changes : .summary, of: url, sent: !link)
-                // What a form sent changed is in this page too.
-                if !link { Task { page.navigate(start) } }
-            }
-            return false
-        }
-        page.finished = { [weak self, weak page] in
-            guard let self, let page else { return }
-            Task { await self.checkReader(of: page, at: here) }
-        }
-        // GitHub goes from one to the other by itself without a navigation, as when a review is sent.
-        page.changed = { [weak self, weak page] in
-            changed()
-            guard let self, let page, let now = page.webView?.url, let place = here.place(of: now) else { return }
-            Task { await self.checkReader(of: page, at: here) }
-            guard place != tab else { return }
-            let other = place
-            turn(from: page, to: now, on: other, of: url, sent: true)
-            page.navigate(start)
-        }
-        return page
-    }
-
-    /// GitHub's page on screen leads to the pull request's other one: the tab changes, as if picked.
-    /// `sent`: something was, so what the other page has of it is old.
-    private func turn(from page: BrowserPage, to target: URL, on tab: Tab, of url: URL, sent: Bool = false) {
-        guard !retired, gap != nil, page === gitHub else { return }
-        let other = keep(url, tab)
-        if other.webView != nil {
-            other.navigate(target.absoluteString)
-            if sent { reload(other) }
-        }
-        note(["kind": "tab", "tab": .string(tab.rawValue)])
-    }
-
-    /// GitHub's page asks and picks files only while it is on screen.
-    private func updateDialogs() {
-        for each in kept { each.page.dialogs.active = shown && gap != nil && each.page === gitHub }
+    private func isOpen(_ page: PullRequestPage) -> Bool { !retired && gap != nil && page === open }
+    private func place(_ kind: String, _ pull: PullRequestPage.Pull) -> JSONValue {
+        ["kind": .string(kind), "projectId": .string(pull.projectID), "repository": .string(pull.repository), "number": .number(Double(pull.number))]
     }
 
     // MARK: Native → page
@@ -525,7 +264,7 @@ struct PullRequestAgentRequest: Equatable, Sendable {
     var context: JSONValue {
         var context: [String: JSONValue] = [
             "appearance": .string(appearance.name), "locale": .string(Locale.current.identifier(.bcp47)),
-            "active": .bool(shown && looking), "gitHubPages": .bool(gitHubPages),
+            "active": .bool(shown && looking),
             "projects": .array(projects.map {
                 ["id": .string($0.id), "name": .string($0.name.isEmpty ? $0.repo : $0.name), "cwd": .string($0.workspace)]
             }),
@@ -560,8 +299,6 @@ struct PullRequestAgentRequest: Equatable, Sendable {
             }
         }
         host.load()
-        // Signed in or out in a session's web page, the tabs follow.
-        cookies = CookieWatch { [weak self] in Task { await self?.checkSignIn() } }
     }
 
     // MARK: Page → native
@@ -585,14 +322,8 @@ struct PullRequestAgentRequest: Equatable, Sendable {
             output(.reply(id: id, ChatRPCError(message: "Unknown method: \(method)", code: "unavailable").reply))
             return
         }
-        // The page asks for a pull request's detail when it is opened.
-        var opened: URL?
-        if method == "pullRequests.detail", let repository = params["repository"]?.string, let number = params["number"]?.number {
-            opened = safeWebURL("\(gitHubOrigin)/\(repository)/pull/\(Int(number))")
-        }
-        if let opened { prepare(opened) }
-        // Refresh, in the list's menu, is GitHub's pages' as well.
-        if method == "githubInbox.list", params["forceRefresh"] == .bool(true) { for each in kept { reload(each.page) } }
+        // Refresh, in the list's menu, is the open pull request's as well.
+        if method == "githubInbox.list", params["forceRefresh"] == .bool(true), gap != nil { open?.load() }
         let backend = backend
         requests[id] = Task { [weak self] in
             let reply: JSONValue
@@ -600,7 +331,7 @@ struct PullRequestAgentRequest: Equatable, Sendable {
                 try VoiceGuard.check(method, params)
                 guard let backend else { throw ChatRPCError(message: String(localized: "Connect to load pull requests.")) }
                 let result = try await backend.rpc(method, params: params)
-                if let opened { self?.noteCommit(of: opened, result) }
+                if ["pullRequests.action", "pullRequests.editTitle"].contains(method) { self?.reload(params) }
                 reply = ["ok": true, "result": result]
             } catch let error as ChatRPCError {
                 reply = error.reply
@@ -611,6 +342,12 @@ struct PullRequestAgentRequest: Equatable, Sendable {
             requests[id] = nil
             output(.reply(id: id, reply))
         }
+    }
+
+    /// Something was done to a pull request from the page's own buttons.
+    private func reload(_ params: JSONValue) {
+        guard !retired, let number = params["number"]?.number, let project = params["projectId"]?.string else { return }
+        kept.first { $0.pull.projectID == project && $0.pull.number == Int(number) }?.load()
     }
 
     private func event(_ name: String, payload: JSONValue) {
@@ -626,14 +363,15 @@ struct PullRequestAgentRequest: Equatable, Sendable {
             guard let text = payload["url"]?.string, let url = URL(string: text),
                   ["http", "https", "mailto"].contains(url.scheme?.lowercased()) else { return }
             onAction(.openLink(url))
-        case "signIn": signIn()
         case "list":
             if let width = payload["width"]?.number, listWidth != width { listWidth = width }
         case "gap":
             guard let tab = payload["tab"]?.string.flatMap(Tab.init(rawValue:)), let url = payload["url"]?.string.flatMap(safeWebURL), url.scheme == "https",
                   let x = payload["x"]?.number, let y = payload["y"]?.number,
-                  let width = payload["width"]?.number, let height = payload["height"]?.number else { return place(nil) }
-            place(Gap(tab: tab, url: url, frame: CGRect(x: x, y: y, width: width, height: height), covered: payload["covered"] == .bool(true)))
+                  let width = payload["width"]?.number, let height = payload["height"]?.number,
+                  let project = payload["projectId"]?.string, let repository = payload["repository"]?.string, let number = payload["number"]?.number else { return place(nil) }
+            place(Gap(tab: tab, url: url, pull: .init(projectID: project, repository: repository, number: Int(number)),
+                      frame: CGRect(x: x, y: y, width: width, height: height), covered: payload["covered"] == .bool(true)))
         case "involvement":
             guard let said = payload["involvement"]?.string.flatMap(PullRequestsFilter.init(rawValue:)) else { return }
             if let asked, asked != said { return }
@@ -748,31 +486,3 @@ struct PullRequestAgentRequest: Equatable, Sendable {
         host?.receive(message.body)
     }
 }
-
-/// Says when the app's web pages' cookies change, once for those that change together.
-@MainActor private final class CookieWatch: NSObject, WKHTTPCookieStoreObserver {
-    private let store = WKWebsiteDataStore.default().httpCookieStore
-    private let changed: () -> Void
-    private var pending: Task<Void, Never>?
-
-    init(changed: @escaping () -> Void) {
-        self.changed = changed
-        super.init()
-        store.add(self)
-    }
-
-    func stop() { store.remove(self); pending?.cancel() }
-
-    func cookiesDidChange(in cookieStore: WKHTTPCookieStore) {
-        guard pending == nil else { return }
-        pending = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(300))
-            guard let self, !Task.isCancelled else { return }
-            pending = nil
-            changed()
-        }
-    }
-}
-
-/// One pull request, however its repository is spelled.
-private func key(_ url: URL) -> String { url.absoluteString.lowercased() }

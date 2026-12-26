@@ -1,5 +1,5 @@
 --- gpui_platform_apple/src.orig/text_system.rs	2006-07-23 21:21:28
-+++ gpui_platform_apple/src/text_system.rs	2026-12-25 22:46:07
++++ gpui_platform_apple/src/text_system.rs	2026-12-26 13:13:23
 @@ -88,6 +88,8 @@
      /// CoreText rebuilds its glyph advance cache for every new `CTFont`, so `layout_line`
      /// keeps the fonts it sets instead of making a fresh one for each run of each line.

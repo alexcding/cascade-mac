@@ -12,7 +12,7 @@ struct DiffView: View {
                 HStack { Text(error).font(.callout).foregroundStyle(.orange); Spacer(); Button(String(localized: "Reload Changes"), action: model.reload) }.padding(10)
                 Divider()
             }
-            if let view = model.webView { BrowserSurface(webView: view) }
+            if let page = model.page { ChatSurface(transcript: page) }
             else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
         }
         .sheet(item: Binding(get: { model.coordinator.discardProposal }, set: { if $0 == nil { model.coordinator.dismissDiscard() } })) { proposal in

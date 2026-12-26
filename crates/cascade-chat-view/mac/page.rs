@@ -8,7 +8,7 @@ fn main() {
     let env = |k: &str| std::env::var(k).ok();
     let num = |k: &str, d: f32| env(k).and_then(|v| v.parse().ok()).unwrap_or(d);
     let (w, h, dark, out) = (num("W", 620.), num("H", 1240.), env("DARK").is_some(), env("OUT"));
-    let (x, y, top) = (num("X", 316.), num("Y", -770.), num("TOP", 97.));
+    let top = num("TOP", 97.);
     let (m, scroll) = if env("PHONE").is_some() { (Metrics::PHONE, Scroll::Host) } else { (Metrics::MAC, Scroll::Own) };
     let wait = num("WAIT", 1800.) as u64;
     let stream = env("STREAM").is_some();
@@ -27,7 +27,7 @@ fn main() {
         gpui_kit::component::init(cx);
         let p = Palette::new(dark);
         install(&p, &m, cx);
-        let opts = WindowOptions { window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(x), px(y)), size(px(w), px(h))))), titlebar: None, focus: false, show: true, inactive_frame_interval: None, ..Default::default() };
+        let opts = WindowOptions { titlebar: None, ..shot::aside(w, h, cx) };
         gpui_kit::open_window(opts, cx, move |window, cx| cx.new(|cx| {
             let handle = window.window_handle();
             let mut chat = Chat::new(p, m, scroll);

@@ -3,7 +3,7 @@ use crate::{
     scroll::ScrollbarMode, sheet::SheetSettings,
 };
 use gpui::{
-    App, Global, Hsla, IsZero as _, Pixels, SharedString, Window, WindowAppearance,
+    App, Global, Hsla, IntoElement, IsZero as _, Pixels, SharedString, Window, WindowAppearance,
     prelude::FluentBuilder as _, px,
 };
 pub use gpui_base::{
@@ -48,7 +48,50 @@ pub trait ActiveTheme {
 impl ActiveTheme for App {
     #[inline(always)]
     fn theme(&self) -> &Theme {
+        if OTHER.with(std::cell::Cell::get)
+            && let Some(other) = self.try_global::<OtherTheme>()
+        {
+            return &other.0;
+        }
         Theme::global(self)
+    }
+}
+
+thread_local! { static OTHER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+/// A second theme, for what is drawn in [`other_theme`].
+pub struct OtherTheme(pub Theme);
+impl Global for OtherTheme {}
+
+/// Draws `child` in the [`OtherTheme`]: one part of an application with a look of its own. What is deferred
+/// in it is drawn after it, and needs one of these itself.
+pub fn other_theme(child: impl IntoElement) -> InOtherTheme {
+    InOtherTheme(child.into_any_element())
+}
+pub struct InOtherTheme(gpui::AnyElement);
+fn in_other<R>(f: impl FnOnce() -> R) -> R {
+    let before = OTHER.replace(true);
+    let out = f();
+    OTHER.set(before);
+    out
+}
+impl gpui::Element for InOtherTheme {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(&mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, window: &mut Window, cx: &mut App) -> (gpui::LayoutId, ()) {
+        (in_other(|| self.0.request_layout(window, cx)), ())
+    }
+    fn prepaint(&mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, _: gpui::Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        in_other(|| self.0.prepaint(window, cx));
+    }
+    fn paint(&mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, _: gpui::Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        in_other(|| self.0.paint(window, cx));
     }
 }
 

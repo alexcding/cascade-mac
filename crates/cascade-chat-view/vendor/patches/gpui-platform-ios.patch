@@ -1,5 +1,5 @@
 --- gpui_platform_ios/src.orig/ios/application.rs	2006-07-23 21:21:28
-+++ gpui_platform_ios/src/ios/application.rs	2026-12-25 21:49:07
++++ gpui_platform_ios/src/ios/application.rs	2026-12-26 13:13:23
 @@ -64,6 +64,11 @@
          .application
          .finish_launching
@@ -13,7 +13,7 @@
      SceneDelegate::class();
      let delegate_class = NSString::from_class(AppDelegate::class());
 --- gpui_platform_ios/src.orig/ios/embed.rs	1969-12-31 19:00:00
-+++ gpui_platform_ios/src/ios/embed.rs	2026-12-25 21:49:07
++++ gpui_platform_ios/src/ios/embed.rs	2026-12-26 13:13:23
 @@ -0,0 +1,34 @@
 +//! GPUI as a view inside an app that already runs.
 +//!
@@ -50,7 +50,7 @@
 +    }
 +}
 --- gpui_platform_ios/src.orig/ios/window.rs	2006-07-23 21:21:28
-+++ gpui_platform_ios/src/ios/window.rs	2026-12-25 22:24:44
++++ gpui_platform_ios/src/ios/window.rs	2026-12-26 13:13:23
 @@ -174,6 +174,10 @@
  
          #[unsafe(method(touchesMoved:withEvent:))]
@@ -115,7 +115,7 @@
          // Create a hidden text input view for keyboard handling.
          // Uses our custom GPUITextInputView which implements UIKeyInput
 --- gpui_platform_ios/src.orig/ios.rs	2006-07-23 21:21:28
-+++ gpui_platform_ios/src/ios.rs	2026-12-25 21:49:07
++++ gpui_platform_ios/src/ios.rs	2026-12-26 13:13:23
 @@ -2,6 +2,7 @@
  
  mod application;

@@ -916,6 +916,7 @@ dependencies = [
  "ratex-types",
  "serde",
  "serde_json",
+ "sha2",
  "usvg",
 ]
 
@@ -1009,6 +1010,7 @@ dependencies = [
  "gpui_platform_macos",
  "libc",
  "raw-window-handle",
+ "serde_json",
 ]
 
 [[package]]

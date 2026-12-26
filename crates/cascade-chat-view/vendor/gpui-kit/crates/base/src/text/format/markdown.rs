@@ -1262,7 +1262,13 @@ fn parse_paragraph(
             }
         }
         Node::Image(raw) => {
+            // Cascade: a width is told at the end of the address, as `#width=300` or `#width=50%`.
+            let width = raw.url.rsplit_once("#width=").and_then(|(_, width)| match width.strip_suffix('%') {
+                Some(part) => part.parse::<f32>().ok().map(|part| gpui::relative(part / 100.)),
+                None => width.parse::<f32>().ok().map(|width| gpui::px(width).into()),
+            });
             paragraph.push_image(ImageNode {
+                width,
                 url: raw.url.clone().into(),
                 title: raw.title.clone().map(|t| t.into()),
                 alt: Some(raw.alt.clone().into()),

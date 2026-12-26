@@ -9,6 +9,7 @@ mod parser;
 mod parser_tests;
 mod presentation;
 mod selection;
+mod sheet;
 mod state;
 
 pub use conflict::{DiffConflict, DiffConflictResolution};
@@ -18,6 +19,7 @@ pub use document::{
 };
 pub use parser::{DiffParseError, DiffParseOptions};
 pub use presentation::DiffInlineUnit;
+pub use sheet::{DiffSheet, DiffSheetLook, DiffTint};
 pub use state::{DiffEvent, DiffState};
 
 use std::{collections::HashMap, rc::Rc, sync::Arc};
@@ -219,6 +221,8 @@ type HoverHandler = Rc<dyn Fn(Option<&DiffLinePosition>, &mut Window, &mut App)>
 type TextHoverHandler =
     Rc<dyn Fn(Option<&DiffTextPosition>, gpui::Modifiers, &mut Window, &mut App)>;
 type TextClickHandler = Rc<dyn Fn(&DiffTextPosition, &ClickEvent, &mut Window, &mut App) -> bool>;
+/// Draws over a line's row, as [`Diff::render_line_overlay`] says.
+type OverlayRenderer = Rc<dyn Fn(&DiffLinePosition, &mut Window, &mut App) -> Option<AnyElement>>;
 type NoticeRenderer = Rc<dyn Fn(&DiffFile, &mut Window, &mut App) -> Option<AnyElement>>;
 
 #[derive(Default)]
@@ -268,6 +272,9 @@ pub struct Diff {
     gutter_marker_content: Option<MarkerRenderer>,
     on_add_annotation: Option<RangeHandler>,
     on_line_click: Option<ClickHandler>,
+    on_line_number_click: Option<ClickHandler>,
+    line_overlay: Option<OverlayRenderer>,
+    sheet: Option<DiffSheet>,
     on_line_hover: Option<HoverHandler>,
     on_text_hover: Option<TextHoverHandler>,
     on_text_click: Option<TextClickHandler>,
@@ -308,6 +315,9 @@ impl Diff {
             gutter_marker_content: None,
             on_add_annotation: None,
             on_line_click: None,
+            on_line_number_click: None,
+            line_overlay: None,
+            sheet: None,
             on_line_hover: None,
             on_text_hover: None,
             on_text_click: None,
@@ -566,6 +576,31 @@ impl Diff {
         self.on_line_click = Some(Rc::new(handler));
         self
     }
+    /// Called when a line's number is clicked, which then selects no lines.
+    pub fn on_line_number_click<F>(mut self, handler: F) -> Self
+    where
+        F: Fn(&DiffLinePosition, &ClickEvent, &mut Window, &mut App) + 'static,
+    {
+        self.on_line_number_click = Some(Rc::new(handler));
+        self
+    }
+    /// Draws the files as the cards of a page, as the sheet says.
+    pub fn sheet(mut self, sheet: DiffSheet) -> Self {
+        self.sheet = Some(sheet);
+        self
+    }
+    /// Draws over the row of a line, which the element is placed in: it takes
+    /// no space of its own, and may stand out of the row.
+    pub fn render_line_overlay<F, E>(mut self, render: F) -> Self
+    where
+        F: Fn(&DiffLinePosition, &mut Window, &mut App) -> Option<E> + 'static,
+        E: IntoElement,
+    {
+        self.line_overlay = Some(Rc::new(move |position, window, cx| {
+            render(position, window, cx).map(IntoElement::into_any_element)
+        }));
+        self
+    }
     /// Reports the line under the pointer, or `None` when the pointer leaves it.
     pub fn on_line_hover<F>(mut self, handler: F) -> Self
     where
@@ -641,7 +676,7 @@ fn render_diff(
         .font_family
         .clone()
         .unwrap_or_else(|| cx.theme().mono_font_family.clone());
-    let row_height = font_size * 1.6;
+    let row_height = props.sheet.as_ref().map_or(font_size * 1.6, DiffSheet::row_height);
     let digits = state
         .files()
         .iter()
@@ -735,6 +770,9 @@ fn render_diff(
         lane_width,
         on_add_annotation: props.on_add_annotation,
         on_line_click: props.on_line_click,
+        on_line_number_click: props.on_line_number_click,
+        line_overlay: props.line_overlay,
+        sheet: props.sheet,
         on_line_hover: props.on_line_hover,
         on_text_click: props.on_text_click,
         text_cursor: props.text_cursor,
@@ -1064,6 +1102,9 @@ struct CodePresentation {
     lane_width: Pixels,
     on_add_annotation: Option<RangeHandler>,
     on_line_click: Option<ClickHandler>,
+    on_line_number_click: Option<ClickHandler>,
+    line_overlay: Option<OverlayRenderer>,
+    sheet: Option<DiffSheet>,
     on_line_hover: Option<HoverHandler>,
     on_text_click: Option<TextClickHandler>,
     text_cursor: Option<gpui::CursorStyle>,
@@ -1174,7 +1215,13 @@ fn render_row(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    if let Some(sheet) = &code.sheet
+        && let Some(row) = sheet::render(row, sheet, &code, window, cx)
+    {
+        return row;
+    }
     match row {
+        DisplayRow::Foot(_) => div().into_any_element(),
         DisplayRow::File(file) => render_file_header(*file, &code, window, cx),
         DisplayRow::Notice(file) => {
             let file = &code.files[*file];
@@ -1570,6 +1617,12 @@ fn file_header_bar(
     cx: &mut App,
 ) -> Stateful<Div> {
     let document = &code.files[file];
+    if let Some(sheet) = &code.sheet {
+        return div()
+            .id("file-header")
+            .w_full()
+            .child((sheet.header)(document, window, cx));
+    }
     let foreground = cx.theme().muted_foreground;
     let border = cx.theme().border;
     let collapsed = placement.collapsed;
@@ -1799,7 +1852,15 @@ fn render_gutter(
                         .to_string(),
                     )
                     .child(position.line().to_string())
-                    .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                    .map(|this| {
+                    if let Some(click) = code.on_line_number_click.clone() {
+                        return this
+                            .when(side == DiffSide::Modified, |this| this.cursor_pointer())
+                            .on_click(move |event, window, cx| {
+                                click(&position, event, window, cx)
+                            });
+                    }
+                    this.on_mouse_down(MouseButton::Left, move |event, window, cx| {
                         down.update(cx, |state, cx| {
                             state.begin_line_selection(
                                 position.clone(),
@@ -1815,6 +1876,7 @@ fn render_gutter(
                                 state.drag_line_selection(dragged.clone(), cx)
                             })
                         }
+                    })
                     }),
             )
         })
@@ -2214,6 +2276,11 @@ fn code_line(
                 .background()
                 .unwrap_or_else(|| cx.theme().warning.opacity(0.2))
         });
+    let overlay = code.line_overlay.clone().and_then(|render| {
+        positions
+            .iter()
+            .find_map(|position| render(position, window, cx))
+    });
     let marker_lane = code.gutter_marker_content.clone().map(|render| {
         let marker = positions
             .iter()
@@ -2352,6 +2419,7 @@ fn code_line(
             }
         })
         .children(add_button)
+        .children(overlay)
         .into_any_element()
 }
 

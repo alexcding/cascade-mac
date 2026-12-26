@@ -72,7 +72,7 @@ enum ChatPageEvent: Equatable {
     static var focused: Bool {
         guard let responder = NSApp.keyWindow?.firstResponder as? NSView else { return false }
         if let field = responder as? ComposerTextView { return field.composer is ChatPageComposerField.Coordinator }
-        return sequence(first: responder, next: \.superview).contains { $0 is ChatSurfaceHost }
+        return sequence(first: responder, next: \.superview).contains { ($0 as? ChatSurfaceHost)?.transcript is ChatTranscript }
     }
 }
 

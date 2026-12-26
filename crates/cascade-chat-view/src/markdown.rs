@@ -17,6 +17,9 @@ impl AssetSource for Assets {
         if let Some(name) = path.strip_prefix("synara/").and_then(|p| p.strip_suffix(".svg")) {
             return Ok(ICONS.iter().find(|(n, _)| *n == name).map(|(_, b)| Cow::Borrowed(*b)));
         }
+        if let Some(name) = path.strip_prefix("octicons/").and_then(|p| p.strip_suffix(".svg")) {
+            return Ok(crate::review::OCTICONS.iter().find(|(n, _)| *n == name).map(|(_, b)| Cow::Borrowed(*b)));
+        }
         if path.starts_with("math/") { return Ok(crate::math::image(path).map(Cow::Owned)); }
         gpui_kit::assets::Assets.load(path)
     }
@@ -68,17 +71,34 @@ fn code_theme(dark: bool) -> Arc<HighlightTheme> {
     Arc::new(serde_json::from_value(serde_json::json!({ "name": "chatgpt", "appearance": if dark { "dark" } else { "light" }, "style": { "syntax": syntax } })).unwrap())
 }
 
-pub fn install(p: &Palette, m: &Metrics, cx: &mut App) {
-    let m = *m;
+/// The colours the kit's own parts take from its theme.
+pub fn paint(p: &Palette, cx: &mut App) {
     let p = *p;
     Theme::update(cx, |t| {
         t.highlight_theme = code_theme(p.dark);
+        t.colors.foreground = p.fg;
+        t.colors.background = p.surface;
+        t.colors.border = p.border;
+        t.colors.muted = p.block;
+        t.colors.muted_foreground = p.muted;
+        t.colors.success = p.success;
+        t.colors.danger = p.destructive;
+        t.colors.selection = c(0, 122, 255, 0.25);
+        t.colors.list_hover = p.hover;
+        t.colors.secondary_foreground = p.muted;
+        t.colors.accent = p.hover;
+        t.colors.accent_foreground = p.fg;
+    });
+}
+
+pub fn install(p: &Palette, m: &Metrics, cx: &mut App) {
+    let m = *m;
+    Theme::update(cx, |t| {
         t.mono_font_family = MONO.into();
         t.mono_font_size = px(m.code);
         t.font_size = m.rem();
-        t.colors.foreground = p.fg;
-        t.colors.background = p.surface;
     });
+    paint(p, cx);
     if !cx.has_global::<CodeWrap>() { cx.set_global(CodeWrap::default()); }
 }
 

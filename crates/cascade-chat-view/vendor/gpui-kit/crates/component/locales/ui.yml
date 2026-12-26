@@ -1520,7 +1520,7 @@ Diff:
     zh-HK: 已複製
     zh-TW: 已複製
   HiddenLines:
-    en: "%{count} lines not in patch"
+    en: "%{count} unmodified lines"
     ar: "أسطر خارج الفرق: %{count}"
     da: "%{count} linjer er ikke med i patchen"
     es: "%{count} líneas fuera del parche"

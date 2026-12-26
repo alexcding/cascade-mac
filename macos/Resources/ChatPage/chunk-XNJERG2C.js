@@ -1,0 +1,1 @@
+import{l}from"./chunk-LMAACFV3.js";import{c as t,k as e}from"./chunk-TBB7PQN2.js";var u=t(e());function i({detail:a}){return(0,u.jsx)(l,{tab:"changes",detail:a})}var p=i;export{i as PullRequestCodeTab,p as default};

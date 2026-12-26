@@ -1,7 +1,6 @@
 import AppKit
 import Foundation
 import Testing
-import WebKit
 
 actor DiffFixture: DiffService {
     var calls = 0
@@ -43,149 +42,6 @@ actor DiffFixture: DiffService {
     #expect(model.error == "Connect to the backend to load changes.")
 }
 
-private struct PatchFixture: DiffService {
-    func load(worktree: String) async throws -> DiffSnapshot {
-        let patch = """
-        diff --git a/Sources/App.swift b/Sources/App.swift
-        index 1111111..2222222 100644
-        --- a/Sources/App.swift
-        +++ b/Sources/App.swift
-        @@ -1,3 +1,3 @@
-         import Foundation
-        -let name = "old"
-        +let name = "new"
-         print(name)
-
-        """
-        // A binary file's path appears only in the `diff --git` header, C-quoted when not ASCII.
-        let binary = #"""
-        diff --git "a/f\303\244.png" "b/f\303\244.png"
-        index 1111111..2222222 100644
-        Binary files "a/f\303\244.png" and "b/f\303\244.png" differ
-
-        """#
-        return .init(diff: patch + binary, untracked: ["Notes.md"], branch: "feature", revision: "r1")
-    }
-}
-
-/// What the page draws, its lines included, which live in the diff library's shadow roots.
-@MainActor private func countInDiff(_ view: WKWebView, _ selector: String) async throws -> Int {
-    let script = """
-    (() => { let n = 0; const walk = root => { n += root.querySelectorAll(`\(selector)`).length;
-      for (const e of root.querySelectorAll('*')) if (e.shadowRoot) walk(e.shadowRoot); }; walk(document); return n; })()
-    """
-    return try #require(try await view.evaluateJavaScript(script) as? Int)
-}
-
-/// The library draws only the rows in view, on the page's animation frames, and WebKit runs none for
-/// a page no one could see: it is given a size, in a window that is up but off every screen.
-@MainActor private func putOnScreen(_ view: WKWebView) -> NSWindow {
-    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
-    window.isReleasedWhenClosed = false
-    window.ignoresMouseEvents = true
-    let detection = NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")
-    if view.responds(to: detection) {
-        typealias Set = @convention(c) (AnyObject, Selector, Bool) -> Void
-        unsafeBitCast(view.method(for: detection), to: Set.self)(view, detection, false)
-    }
-    window.contentView = view
-    window.setFrameOrigin(NSPoint(x: -10_000, y: 0))
-    window.orderBack(nil)
-    return window
-}
-
-// Loads the real page in a real web view: the scheme handler, the CSP, the module imports, the
-// highlighter's worker and the renderer all have to work for a highlighted, discardable row to appear.
-@MainActor @Test func diffPageRendersTheSnapshotItIsHanded() async throws {
-    PageAssets.useBuiltPage()
-    let model = DiffViewModel(worktree: "/tmp/diff-test", baseURL: URL(string: "http://127.0.0.1:3000")!, service: PatchFixture())
-    model.show(appearance: .dark)
-    let view = try #require(model.webView)
-    let window = putOnScreen(view)
-    defer { window.contentView = nil; window.orderOut(nil) }
-    await model.waitForRefresh()
-    for _ in 0..<200 where !model.isPageReady { try await Task.sleep(for: .milliseconds(50)) }
-    #expect(model.isPageReady, "the page never posted ready: \(model.error ?? "no error")")
-    let coloured = "[data-line] span[style]"
-    for _ in 0..<200 where try await countInDiff(view, coloured) == 0 { try await Task.sleep(for: .milliseconds(50)) }
-    #expect(try await countInDiff(view, coloured) > 0, "the lines were never highlighted")
-    #expect(try await countInDiff(view, "[data-line][data-line-type=change-addition]") == 1)
-    #expect(try await countInDiff(view, "[data-line][data-line-type=change-deletion]") == 1)
-    #expect(try await countInDiff(view, ".cascade-diff-discard") == 1)
-    #expect(try await countInDiff(view, "[data-untracked-path]") == 1)
-    #expect(try await countInDiff(view, ".cascade-diff-stub") == 1)
-    #expect(try await view.evaluateJavaScript("document.documentElement.classList.contains('dark')") as? Bool == true)
-    #expect(model.error == nil)
-    // The page reports what it drew, the diff's files and then the untracked ones, for the list beside it.
-    #expect(model.changedFiles.map(\.path) == ["Sources/App.swift", "fä.png", "Notes.md"])
-    #expect(model.changedFiles.first?.status == .modified && model.changedFiles.last?.status == .untracked)
-    // Hidden, the page and its render stay for the next show; disconnecting lets them go.
-    model.hide()
-    #expect(model.webView === view && model.isPageReady)
-    model.disconnect()
-    #expect(model.webView == nil && !model.isPageReady && model.changedFiles.isEmpty)
-}
-
-/// A chat's "Edit file" opens the session's Diff at that file (`AppViewModel.performChatAction`):
-/// asked for before the page has drawn anything, the file is revealed once the page lists it; a
-/// path outside the worktree is not asked for at all.
-@MainActor @Test func aFileAskedForBeforeTheDiffIsDrawnIsRevealedWhenThePageListsIt() async throws {
-    PageAssets.useBuiltPage()
-    let model = DiffViewModel(worktree: "/tmp/diff-test", baseURL: URL(string: "http://127.0.0.1:3000")!, service: PatchFixture())
-    model.reveal(path: "/elsewhere/fä.png")
-    #expect(model.pendingReveal == nil)
-    model.reveal(path: "/tmp/diff-test/fä.png")
-    #expect(model.pendingReveal == "fä.png")
-    model.show(appearance: .light)
-    await model.waitForRefresh()
-    for _ in 0..<100 where model.changedFiles.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
-    #expect(model.changedFiles.map(\.path) == ["Sources/App.swift", "fä.png", "Notes.md"])
-    #expect(model.pendingReveal == nil, "the page's list took the file asked for")
-    // Over a drawn diff, a file is revealed at once: a collapsed one opens.
-    let view = try #require(model.webView)
-    let isCollapsed = "[data-diff-file-path='fä.png'][data-collapsed=true]"
-    for _ in 0..<100 where try await countInDiff(view, "[data-file-index]") == 0 { try await Task.sleep(for: .milliseconds(50)) }
-    _ = try await view.evaluateJavaScript("document.querySelector(\"[data-diff-file-path='fä.png'] .cascade-diff-chevron\").click()")
-    for _ in 0..<100 where try await countInDiff(view, isCollapsed) == 0 { try await Task.sleep(for: .milliseconds(50)) }
-    #expect(try await countInDiff(view, isCollapsed) == 1)
-    model.reveal(path: "fä.png")
-    #expect(model.pendingReveal == nil)
-    for _ in 0..<100 where try await countInDiff(view, isCollapsed) > 0 { try await Task.sleep(for: .milliseconds(50)) }
-    #expect(try await countInDiff(view, isCollapsed) == 0)
-    model.disconnect()
-}
-
-@MainActor @Test func diffContentProcessTerminationWhileHiddenReloadsSilentlyOnNextShow() async throws {
-    PageAssets.useBuiltPage()
-    let model = DiffViewModel(worktree: "/tmp/diff-terminate", baseURL: URL(string: "http://127.0.0.1:3000")!, service: PatchFixture())
-    model.show(appearance: .dark)
-    await model.waitForRefresh()
-    for _ in 0..<100 where !model.isPageReady { try await Task.sleep(for: .milliseconds(50)) }
-    #expect(model.isPageReady, "the page never posted ready: \(model.error ?? "no error")")
-    let view = try #require(model.webView)
-    model.hide()
-    model.webViewWebContentProcessDidTerminate(view)
-    #expect(model.error == nil && !model.isPageReady)
-    model.show(appearance: .dark)
-    await model.waitForRefresh()
-    for _ in 0..<100 where !model.isPageReady { try await Task.sleep(for: .milliseconds(50)) }
-    #expect(model.isPageReady && model.error == nil)
-    model.disconnect()
-}
-
-@MainActor @Test func diffContentProcessTerminationWhileShownReportsAnError() async throws {
-    PageAssets.useBuiltPage()
-    let model = DiffViewModel(worktree: "/tmp/diff-terminate-shown", baseURL: URL(string: "http://127.0.0.1:3000")!, service: PatchFixture())
-    model.show(appearance: .dark)
-    await model.waitForRefresh()
-    for _ in 0..<100 where !model.isPageReady { try await Task.sleep(for: .milliseconds(50)) }
-    #expect(model.isPageReady, "the page never posted ready: \(model.error ?? "no error")")
-    let view = try #require(model.webView)
-    model.webViewWebContentProcessDidTerminate(view)
-    #expect(model.error == "The changes view stopped. Reload to restore it.")
-    model.disconnect()
-}
-
 @MainActor private final class WatchFixture: ChangeWatching {
     var stopped = false
     let onChange: @MainActor () -> Void
@@ -204,7 +60,7 @@ private struct PatchFixture: DiffService {
     let service = DiffFixture(), factory = WatchingFactory()
     let model = DiffViewModel(worktree: "/tmp/diff-test", baseURL: URL(string: "http://127.0.0.1:3000")!, service: service,
                               actionsService: GitActionFixture(), factory: factory)
-    model.show(appearance: .system); await model.waitForRefresh()
+    model.show(); await model.waitForRefresh()
     #expect(factory.watchers.count == 1 && model.snapshot?.diff == "diff for /tmp/diff-test")
     // A change lands: the diff loads again without being asked.
     await service.edit(); factory.watchers[0].onChange(); await model.waitForRefresh()
@@ -224,7 +80,7 @@ private struct PatchFixture: DiffService {
 @MainActor @Test func aPatchFromHistoryIsNotWatched() {
     let factory = WatchingFactory()
     let model = factory.patch(worktree: "/tmp/diff-test", baseURL: URL(string: "http://127.0.0.1:3000")!, diff: "")
-    model.show(appearance: .system)
+    model.show()
     #expect(factory.watchers.isEmpty)
     model.disconnect()
 }
@@ -261,7 +117,7 @@ private struct PatchFixture: DiffService {
     let service = DiffFixture(), factory = WatchingFactory()
     let model = DiffViewModel(worktree: "/tmp/diff-test", baseURL: URL(string: "http://127.0.0.1:3000")!, service: service,
                               actionsService: GitActionFixture(), factory: factory)
-    model.show(appearance: .system); await model.waitForRefresh()
+    model.show(); await model.waitForRefresh()
     await service.fail(true)
     factory.watchers[0].onChange(); await model.waitForRefresh()
     #expect(model.error == nil && model.snapshot?.diff == "diff for /tmp/diff-test")

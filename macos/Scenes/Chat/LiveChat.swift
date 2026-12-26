@@ -256,9 +256,9 @@ import Observation
         guard review == nil, let count = thread?.checkpoints[turn] else { return }
         let answer = try await backend.call("orchestration.getTurnDiff", params: [
             "threadId": .string(context.threadId), "fromTurnCount": .number(Double(max(0, count - 1))), "toTurnCount": .number(Double(count))])
-        guard !retired, let patch = answer["diff"]?.string else { return }
+        guard !retired, review == nil, let patch = answer["diff"]?.string else { return }
         let model = NativeDocumentFeatureFactory().patch(worktree: context.cwd, baseURL: URL(fileURLWithPath: context.cwd), diff: patch)
-        model.show(appearance: .system)
+        model.show()
         review = model
     }
     func closeReview() {

@@ -84,9 +84,8 @@ for a history of pull request and Jira updates.
 
 **Pull Requests** brings together PRs you opened, were assigned, or were asked
 to review. Filter by **All**, **Created**, or **Assigned**. Open a PR to inspect
-checks, commits, comments, and changes. Sign in to GitHub in the panel for inline
-reviews. You can also approve, merge, or hand review findings and conflicts to
-an agent.
+checks, commits, comments, and changes, and to comment, review, approve or merge, all through
+`gh`. You can also hand review findings and conflicts to an agent.
 
 **Dashboard → Tickets** combines Jira tickets and GitHub issues across projects.
 Open a ticket or start a session from it. Enable the sprint board in a project’s

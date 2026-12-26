@@ -13,11 +13,8 @@
 		5F5B00000000000000000012 /* SFSymbolsPicker in Frameworks */ = {isa = PBXBuildFile; productRef = 5F5B00000000000000000022 /* SFSymbolsPicker */; };
 		5F5B00000000000000000013 /* SFSymbolsPicker in Frameworks */ = {isa = PBXBuildFile; productRef = 5F5B00000000000000000023 /* SFSymbolsPicker */; };
 		5F5B00000000000000000031 /* SFSafeSymbols in Frameworks */ = {isa = PBXBuildFile; productRef = 5F5B00000000000000000041 /* SFSafeSymbols */; };
-		BBCC00000000000000000031 /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = BBCC00000000000000000041 /* WebRTC */; };
 		5F5B00000000000000000032 /* SFSafeSymbols in Frameworks */ = {isa = PBXBuildFile; productRef = 5F5B00000000000000000042 /* SFSafeSymbols */; };
-		BBCC00000000000000000032 /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = BBCC00000000000000000042 /* WebRTC */; };
 		5F5B00000000000000000033 /* SFSafeSymbols in Frameworks */ = {isa = PBXBuildFile; productRef = 5F5B00000000000000000043 /* SFSafeSymbols */; };
-		BBCC00000000000000000033 /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = BBCC00000000000000000043 /* WebRTC */; };
 		62D68FC07EABB6B4C6958926 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = 3847F04EE724731C9EFB5B91 /* Sparkle */; };
 		728A6AA42A2A9D55ABD412B4 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = 0A01EF5361B23C1FC613C721 /* Sparkle */; };
 		7AAB4F2B3EBA9D918EF3C7D0 /* GhosttyTerminal in Frameworks */ = {isa = PBXBuildFile; productRef = 904836571D4D28F3C2E7EB04 /* GhosttyTerminal */; };
@@ -25,6 +22,9 @@
 		A1B2C3D40000000000000011 /* GhosttyTheme in Frameworks */ = {isa = PBXBuildFile; productRef = A1B2C3D40000000000000001 /* GhosttyTheme */; };
 		A1B2C3D40000000000000012 /* GhosttyTheme in Frameworks */ = {isa = PBXBuildFile; productRef = A1B2C3D40000000000000002 /* GhosttyTheme */; };
 		A1B2C3D40000000000000013 /* GhosttyTheme in Frameworks */ = {isa = PBXBuildFile; productRef = A1B2C3D40000000000000003 /* GhosttyTheme */; };
+		BBCC00000000000000000031 /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = BBCC00000000000000000041 /* WebRTC */; };
+		BBCC00000000000000000032 /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = BBCC00000000000000000042 /* WebRTC */; };
+		BBCC00000000000000000033 /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = BBCC00000000000000000043 /* WebRTC */; };
 		CE5E00000000000000000011 /* CodeEditSourceEditor in Frameworks */ = {isa = PBXBuildFile; productRef = CE5E00000000000000000021 /* CodeEditSourceEditor */; };
 		CE5E00000000000000000012 /* CodeEditSourceEditor in Frameworks */ = {isa = PBXBuildFile; productRef = CE5E00000000000000000022 /* CodeEditSourceEditor */; };
 		CE5E00000000000000000013 /* CodeEditSourceEditor in Frameworks */ = {isa = PBXBuildFile; productRef = CE5E00000000000000000023 /* CodeEditSourceEditor */; };
@@ -823,6 +823,14 @@
 				version = 7.0.0;
 			};
 		};
+		BBCC00000000000000000002 /* XCRemoteSwiftPackageReference "WebRTC" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/stasel/WebRTC.git";
+			requirement = {
+				kind = exactVersion;
+				version = 159.0.0;
+			};
+		};
 		CE5E00000000000000000001 /* XCRemoteSwiftPackageReference "CodeEditSourceEditor" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/CodeEditApp/CodeEditSourceEditor";
@@ -837,14 +845,6 @@
 			requirement = {
 				kind = exactVersion;
 				version = 2.9.6;
-			};
-		};
-		BBCC00000000000000000002 /* XCRemoteSwiftPackageReference "WebRTC" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/stasel/WebRTC.git";
-			requirement = {
-				kind = exactVersion;
-				version = 159.0.0;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */
@@ -885,30 +885,15 @@
 			package = 5F5B00000000000000000002 /* XCRemoteSwiftPackageReference "SFSafeSymbols" */;
 			productName = SFSafeSymbols;
 		};
-		BBCC00000000000000000041 /* WebRTC */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = BBCC00000000000000000002 /* XCRemoteSwiftPackageReference "WebRTC" */;
-			productName = WebRTC;
-		};
 		5F5B00000000000000000042 /* SFSafeSymbols */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 5F5B00000000000000000002 /* XCRemoteSwiftPackageReference "SFSafeSymbols" */;
 			productName = SFSafeSymbols;
 		};
-		BBCC00000000000000000042 /* WebRTC */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = BBCC00000000000000000002 /* XCRemoteSwiftPackageReference "WebRTC" */;
-			productName = WebRTC;
-		};
 		5F5B00000000000000000043 /* SFSafeSymbols */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 5F5B00000000000000000002 /* XCRemoteSwiftPackageReference "SFSafeSymbols" */;
 			productName = SFSafeSymbols;
-		};
-		BBCC00000000000000000043 /* WebRTC */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = BBCC00000000000000000002 /* XCRemoteSwiftPackageReference "WebRTC" */;
-			productName = WebRTC;
 		};
 		8C68B63441EC81D6CFAE1507 /* GhosttyTerminal */ = {
 			isa = XCSwiftPackageProductDependency;
@@ -934,6 +919,21 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 0C764A1CC6D6A03E30F22A99 /* XCRemoteSwiftPackageReference "ghostty-terminal-spm" */;
 			productName = GhosttyTheme;
+		};
+		BBCC00000000000000000041 /* WebRTC */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = BBCC00000000000000000002 /* XCRemoteSwiftPackageReference "WebRTC" */;
+			productName = WebRTC;
+		};
+		BBCC00000000000000000042 /* WebRTC */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = BBCC00000000000000000002 /* XCRemoteSwiftPackageReference "WebRTC" */;
+			productName = WebRTC;
+		};
+		BBCC00000000000000000043 /* WebRTC */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = BBCC00000000000000000002 /* XCRemoteSwiftPackageReference "WebRTC" */;
+			productName = WebRTC;
 		};
 		C55F686B0B0D671AF14E3A3D /* GhosttyTerminal */ = {
 			isa = XCSwiftPackageProductDependency;

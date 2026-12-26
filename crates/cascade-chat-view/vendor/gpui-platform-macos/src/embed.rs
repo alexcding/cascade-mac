@@ -15,6 +15,16 @@ pub(crate) fn embedded() -> bool {
     EMBEDDED.load(Ordering::Relaxed)
 }
 
+/// The view takes files dropped on it. One that does not leaves them to the app's views around it.
+///
+/// # Safety
+/// `view` is a live view of a window of GPUI's, on the main thread.
+pub unsafe fn take_files(view: *mut AnyObject) {
+    if let Some(view) = unsafe { view.as_ref() } {
+        crate::window::take_files(view);
+    }
+}
+
 /// The view was put in a window or taken out of one, or that window was covered, shown, made key or moved to another
 /// screen.
 ///

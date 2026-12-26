@@ -55,7 +55,7 @@ fn main() {
         install(&p, &m, cx);
         let slot: Rc<RefCell<Option<Entity<Host>>>> = Default::default();
         let s2 = slot.clone();
-        let opts = WindowOptions { window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(330.), px(-780.)), size(px(920.), px(760.))))), focus: false, show: true, inactive_frame_interval: None, ..Default::default() };
+        let opts = shot::aside(920., 760., cx);
         let win = gpui_kit::open_window(opts, cx, move |_, cx| {
             let e = cx.new(|cx| Host { chat: cx.new(|_| Chat::new(p, m, Scroll::Own)), ticks: vec![], paints: Default::default(), ticking: false, scroll: None });
             *s2.borrow_mut() = Some(e.clone());

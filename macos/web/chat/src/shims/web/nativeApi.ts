@@ -46,9 +46,7 @@ const DEVICE_FORWARDED = new Set([
 /** The Pull Requests page's requests, answered by the backend's pull_requests.rs. */
 const PULL_REQUESTS_FORWARDED = new Set([
   "pullRequests.detail",
-  "pullRequests.diff",
   "pullRequests.action",
-  "pullRequests.comment",
   "pullRequests.editTitle",
   "pullRequests.setPinned",
 ]);

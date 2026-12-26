@@ -162,7 +162,7 @@ actor GitActionFixture: GitChangesService, DiffService {
     let model = DiffViewModel(worktree: "/fixture", baseURL: URL(string: "http://127.0.0.1:3000")!, service: service, actionsService: service)
     var ended = 0
     model.coordinator.presentationEnded = { ended += 1 }
-    model.show(appearance: .light)
+    model.show()
     let actions = try #require(model.actions)
     await actions.load()
     model.requestActions()

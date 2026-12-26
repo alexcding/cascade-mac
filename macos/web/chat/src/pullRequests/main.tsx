@@ -27,10 +27,11 @@ import { useNativeFontSmoothing } from "~/hooks/useNativeFontSmoothing";
 import { useTheme } from "~/hooks/useTheme";
 import { i18n } from "~/i18n";
 import { githubInboxQueryKeys } from "~/lib/githubInboxQueryOptions";
+import { pullRequestQueryKeys } from "~/lib/pullRequestReactQuery";
 import { useStore } from "~/store";
 
 import { emit, latestPush, onPush, reportError, type PullRequestsContext, type PullRequestsNote } from "../bridge";
-import { OpenPullRequest } from "./gitHubPages";
+import { OpenPullRequest } from "./openPullRequest";
 import { asEcho } from "./reading";
 
 // Pull requests only: Synara's page lists issues beside them, and is worded for both.
@@ -152,6 +153,12 @@ function Inbox() {
           return;
         }
         if (note.kind === "tab") return;
+        if (note.kind === "open" || note.kind === "changed") {
+          const place = { projectId: ProjectId.makeUnsafe(note.projectId), repository: note.repository, number: note.number };
+          if (note.kind === "changed") void queryClient.invalidateQueries({ queryKey: pullRequestQueryKeys.detail(place), exact: true });
+          else setSearch((previous) => mergeGitHubInboxSearch(previous, { selectedProjectId: place.projectId, selectedRepo: place.repository, number: place.number }));
+          return;
+        }
         const read = () => queryClient.invalidateQueries({ queryKey: githubInboxQueryKeys.all });
         void (note.kind === "synced" ? asEcho(read) : read());
       }),

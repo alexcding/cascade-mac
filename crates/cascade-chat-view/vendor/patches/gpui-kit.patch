@@ -1,5 +1,5 @@
---- crates/base/src.orig/text/document.rs	2026-12-26 11:28:37
-+++ crates/base/src/text/document.rs	2026-12-26 11:10:00
+--- crates/base/src.orig/text/document.rs	2026-12-25 20:26:24
++++ crates/base/src/text/document.rs	2026-12-26 13:13:23
 @@ -43,17 +43,32 @@
      /// The previous sibling block, whose own bottom gap counts toward the
      /// gap above a heading or a rule.
@@ -67,7 +67,7 @@
                  (false, PrevBlock::Rule),
              ]
 --- crates/base/src.orig/text/format/dollars.rs	1969-12-31 19:00:00
-+++ crates/base/src/text/format/dollars.rs	2026-12-25 22:50:17
++++ crates/base/src/text/format/dollars.rs	2026-12-26 13:13:23
 @@ -0,0 +1,230 @@
 +//! Which dollar signs are maths, ported from Synara's `protectLiteralMarkdownDollars`
 +//! (`ChatMarkdown.tsx`): the others are hidden from the parser and put back in its tree, so that
@@ -299,8 +299,8 @@
 +        assert_eq!(shown("é $5 ü $"), "é #5 ü #");
 +    }
 +}
---- crates/base/src.orig/text/format/markdown.rs	2026-12-26 11:28:58
-+++ crates/base/src/text/format/markdown.rs	2026-12-26 11:14:59
+--- crates/base/src.orig/text/format/markdown.rs	2026-12-25 20:26:24
++++ crates/base/src/text/format/markdown.rs	2026-12-26 16:05:36
 @@ -82,14 +82,26 @@
  /// Parse Markdown into a tree of nodes.
  pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument, SharedString> {
@@ -343,7 +343,7 @@
  
              text = merge_children_with_mark(
                  source,
-@@ -1238,6 +1257,9 @@
+@@ -1238,9 +1257,18 @@
                  },
                  cx,
              );
@@ -352,8 +352,17 @@
 +            }
          }
          Node::Image(raw) => {
++            // Cascade: a width is told at the end of the address, as `#width=300` or `#width=50%`.
++            let width = raw.url.rsplit_once("#width=").and_then(|(_, width)| match width.strip_suffix('%') {
++                Some(part) => part.parse::<f32>().ok().map(|part| gpui::relative(part / 100.)),
++                None => width.parse::<f32>().ok().map(|width| gpui::px(width).into()),
++            });
              paragraph.push_image(ImageNode {
-@@ -1896,6 +1918,15 @@
++                width,
+                 url: raw.url.clone().into(),
+                 title: raw.title.clone().map(|t| t.into()),
+                 alt: Some(raw.alt.clone().into()),
+@@ -1896,6 +1924,15 @@
                  .into_iter()
                  .map(|c| ast_to_node(source, c, cx))
                  .collect();
@@ -369,7 +378,7 @@
              BlockNode::List {
                  ordered: list.ordered,
                  start: list.start,
-@@ -2010,6 +2041,7 @@
+@@ -2010,6 +2047,7 @@
                  }
              });
              table.span = new_span(val.position, cx);
@@ -377,8 +386,8 @@
  
              BlockNode::Table(table)
          }
---- crates/base/src.orig/text/format/mod.rs	2026-12-26 11:28:58
-+++ crates/base/src/text/format/mod.rs	2026-12-25 23:02:01
+--- crates/base/src.orig/text/format/mod.rs	2026-12-25 20:26:24
++++ crates/base/src/text/format/mod.rs	2026-12-26 13:13:23
 @@ -1,3 +1,6 @@
  pub(super) mod html;
  mod html5minify;
@@ -387,7 +396,7 @@
 +mod dollars;
 +pub(crate) mod synara;
 --- crates/base/src.orig/text/format/synara.rs	1969-12-31 19:00:00
-+++ crates/base/src/text/format/synara.rs	2026-12-25 23:03:02
++++ crates/base/src/text/format/synara.rs	2026-12-26 13:13:23
 @@ -0,0 +1,358 @@
 +//! What Synara does to a message's Markdown around the parser, ported from its remark plugins:
 +//! `lib/markdownTableRepair.ts`, `lib/remarkWikiLinks.ts`, `lib/remarkHtmlBreaks.ts` and
@@ -747,8 +756,8 @@
 +        assert_eq!(agent("![](a.png) ![](b.png)"), "<img a.png> <img b.png>/");
 +    }
 +}
---- crates/base/src.orig/text/inline.rs	2026-12-26 11:28:58
-+++ crates/base/src/text/inline.rs	2026-12-25 22:50:17
+--- crates/base/src.orig/text/inline.rs	2026-12-25 20:26:24
++++ crates/base/src/text/inline.rs	2026-12-26 13:13:23
 @@ -1534,6 +1534,28 @@
          // `max_lines`, so this is a no-op otherwise.
          if let Some(text_view_state) = GlobalState::global(cx).text_view_state() {
@@ -778,8 +787,8 @@
              if state.max_lines.is_some()
                  && let Ok(mut line_spans) = state.line_spans.lock()
              {
---- crates/base/src.orig/text/markdown_ext.rs	2026-12-26 11:28:58
-+++ crates/base/src/text/markdown_ext.rs	2026-12-25 23:02:01
+--- crates/base/src.orig/text/markdown_ext.rs	2026-12-25 20:26:24
++++ crates/base/src/text/markdown_ext.rs	2026-12-26 13:13:23
 @@ -258,6 +258,7 @@
      enable_mdx: bool,
      enable_frontmatter: bool,
@@ -810,8 +819,8 @@
              && self.block_parsers.len() == other.block_parsers.len()
              && self.inline_parsers.len() == other.inline_parsers.len()
              && same_keys(&self.block_renderers, &other.block_renderers)
---- crates/base/src.orig/text/mod.rs	2026-12-26 11:28:58
-+++ crates/base/src/text/mod.rs	2026-12-25 23:02:01
+--- crates/base/src.orig/text/mod.rs	2026-12-25 20:26:24
++++ crates/base/src/text/mod.rs	2026-12-26 13:13:23
 @@ -28,11 +28,12 @@
  use gpui::{App, ElementId, IntoElement, RenderOnce, SharedString, Window};
  pub use hit_test::SourceHit;
@@ -838,8 +847,8 @@
 +pub fn is_file_link(url: &str) -> bool {
 +    url.starts_with("file:") || !(url.contains("://") || url.starts_with('#') || url.starts_with("mailto:") || url.starts_with("tel:"))
  }
---- crates/base/src.orig/text/node.rs	2026-12-26 11:28:58
-+++ crates/base/src/text/node.rs	2026-12-26 11:14:59
+--- crates/base/src.orig/text/node.rs	2026-12-25 20:26:24
++++ crates/base/src/text/node.rs	2026-12-26 13:13:23
 @@ -7,21 +7,21 @@
  
  use gpui::{
@@ -2140,8 +2149,8 @@
                      .into_any_element()
              }
              BlockNode::Break { .. } => div().into_any_element(),
---- crates/base/src.orig/text/state.rs	2026-12-26 11:28:58
-+++ crates/base/src/text/state.rs	2026-12-26 07:05:22
+--- crates/base/src.orig/text/state.rs	2026-12-25 20:26:24
++++ crates/base/src/text/state.rs	2026-12-26 13:13:23
 @@ -35,7 +35,7 @@
              LeafRemap, PendingReveal, RangeHighlightFrame, RenderedIndex, RevealRequest,
          },
@@ -2259,8 +2268,8 @@
              code_block_highlighter: self.code_block_highlighter.clone(),
              table_actions: self.table_actions.clone(),
              image_source: self.image_source.clone(),
---- crates/base/src.orig/text/stream_fade.rs	2026-12-26 11:28:58
-+++ crates/base/src/text/stream_fade.rs	2026-12-25 22:50:17
+--- crates/base/src.orig/text/stream_fade.rs	2026-12-25 20:26:24
++++ crates/base/src/text/stream_fade.rs	2026-12-26 13:13:23
 @@ -361,6 +361,96 @@
      }
  }
@@ -2358,8 +2367,8 @@
  /// A block's rendered text, in the byte space its highlights use.
  pub(super) enum TextLeaf<'a> {
      Paragraph(&'a Paragraph),
---- crates/base/src.orig/text/text_view.rs	2026-12-26 11:28:58
-+++ crates/base/src/text/text_view.rs	2026-12-25 23:10:27
+--- crates/base/src.orig/text/text_view.rs	2026-12-25 20:26:24
++++ crates/base/src/text/text_view.rs	2026-12-26 13:13:23
 @@ -26,6 +26,10 @@
  pub(crate) type CodeBlockActionsFn =
      dyn Fn(&CodeBlock, &mut Window, &mut App) -> AnyElement + Send + Sync;
@@ -2435,8 +2444,8 @@
              state.code_block_highlighter = code_block_highlighter;
              state.table_actions = self.table_actions.clone();
              state.link_click_handler = self.link_click_handler.clone();
---- crates/base/src.orig/text/utils.rs	2026-12-26 11:28:58
-+++ crates/base/src/text/utils.rs	2026-12-25 22:50:17
+--- crates/base/src.orig/text/utils.rs	2026-12-25 20:26:24
++++ crates/base/src/text/utils.rs	2026-12-26 13:13:23
 @@ -25,12 +25,25 @@
              return format!("{ordinal}. ");
          }
@@ -2465,8 +2474,967 @@
              remaining /= 26;
          }
          let label: String = letters.into_iter().rev().collect();
+--- crates/component/src.orig/diff/document.rs	2026-12-25 20:26:24
++++ crates/component/src/diff/document.rs	2026-12-26 13:34:14
+@@ -633,6 +633,16 @@
+             .ok()
+     }
+ 
++    /// Whether both sides supply the same lines, paired alike, wherever in
++    /// the file they now are.
++    pub(crate) fn has_same_lines(&self, other: &Self) -> bool {
++        let sides = [DiffSide::Original, DiffSide::Modified];
++        Arc::ptr_eq(&self.inner, &other.inner)
++            || self.language == other.language
++                && self.pairs() == other.pairs()
++                && sides.iter().all(|side| self.source(*side) == other.source(*side))
++    }
++
+     pub(crate) fn pairs(&self) -> &[LinePair] {
+         &self.inner.pairs
+     }
+--- crates/component/src.orig/diff/mod.rs	2026-12-25 20:26:24
++++ crates/component/src/diff/mod.rs	2026-12-26 14:31:01
+@@ -9,6 +9,7 @@
+ mod parser_tests;
+ mod presentation;
+ mod selection;
++mod sheet;
+ mod state;
+ 
+ pub use conflict::{DiffConflict, DiffConflictResolution};
+@@ -18,6 +19,7 @@
+ };
+ pub use parser::{DiffParseError, DiffParseOptions};
+ pub use presentation::DiffInlineUnit;
++pub use sheet::{DiffSheet, DiffSheetLook, DiffTint};
+ pub use state::{DiffEvent, DiffState};
+ 
+ use std::{collections::HashMap, rc::Rc, sync::Arc};
+@@ -219,6 +221,8 @@
+ type TextHoverHandler =
+     Rc<dyn Fn(Option<&DiffTextPosition>, gpui::Modifiers, &mut Window, &mut App)>;
+ type TextClickHandler = Rc<dyn Fn(&DiffTextPosition, &ClickEvent, &mut Window, &mut App) -> bool>;
++/// Draws over a line's row, as [`Diff::render_line_overlay`] says.
++type OverlayRenderer = Rc<dyn Fn(&DiffLinePosition, &mut Window, &mut App) -> Option<AnyElement>>;
+ type NoticeRenderer = Rc<dyn Fn(&DiffFile, &mut Window, &mut App) -> Option<AnyElement>>;
+ 
+ #[derive(Default)]
+@@ -268,6 +272,9 @@
+     gutter_marker_content: Option<MarkerRenderer>,
+     on_add_annotation: Option<RangeHandler>,
+     on_line_click: Option<ClickHandler>,
++    on_line_number_click: Option<ClickHandler>,
++    line_overlay: Option<OverlayRenderer>,
++    sheet: Option<DiffSheet>,
+     on_line_hover: Option<HoverHandler>,
+     on_text_hover: Option<TextHoverHandler>,
+     on_text_click: Option<TextClickHandler>,
+@@ -308,6 +315,9 @@
+             gutter_marker_content: None,
+             on_add_annotation: None,
+             on_line_click: None,
++            on_line_number_click: None,
++            line_overlay: None,
++            sheet: None,
+             on_line_hover: None,
+             on_text_hover: None,
+             on_text_click: None,
+@@ -566,6 +576,31 @@
+         self.on_line_click = Some(Rc::new(handler));
+         self
+     }
++    /// Called when a line's number is clicked, which then selects no lines.
++    pub fn on_line_number_click<F>(mut self, handler: F) -> Self
++    where
++        F: Fn(&DiffLinePosition, &ClickEvent, &mut Window, &mut App) + 'static,
++    {
++        self.on_line_number_click = Some(Rc::new(handler));
++        self
++    }
++    /// Draws the files as the cards of a page, as the sheet says.
++    pub fn sheet(mut self, sheet: DiffSheet) -> Self {
++        self.sheet = Some(sheet);
++        self
++    }
++    /// Draws over the row of a line, which the element is placed in: it takes
++    /// no space of its own, and may stand out of the row.
++    pub fn render_line_overlay<F, E>(mut self, render: F) -> Self
++    where
++        F: Fn(&DiffLinePosition, &mut Window, &mut App) -> Option<E> + 'static,
++        E: IntoElement,
++    {
++        self.line_overlay = Some(Rc::new(move |position, window, cx| {
++            render(position, window, cx).map(IntoElement::into_any_element)
++        }));
++        self
++    }
+     /// Reports the line under the pointer, or `None` when the pointer leaves it.
+     pub fn on_line_hover<F>(mut self, handler: F) -> Self
+     where
+@@ -641,7 +676,7 @@
+         .font_family
+         .clone()
+         .unwrap_or_else(|| cx.theme().mono_font_family.clone());
+-    let row_height = font_size * 1.6;
++    let row_height = props.sheet.as_ref().map_or(font_size * 1.6, DiffSheet::row_height);
+     let digits = state
+         .files()
+         .iter()
+@@ -735,6 +770,9 @@
+         lane_width,
+         on_add_annotation: props.on_add_annotation,
+         on_line_click: props.on_line_click,
++        on_line_number_click: props.on_line_number_click,
++        line_overlay: props.line_overlay,
++        sheet: props.sheet,
+         on_line_hover: props.on_line_hover,
+         on_text_click: props.on_text_click,
+         text_cursor: props.text_cursor,
+@@ -1064,6 +1102,9 @@
+     lane_width: Pixels,
+     on_add_annotation: Option<RangeHandler>,
+     on_line_click: Option<ClickHandler>,
++    on_line_number_click: Option<ClickHandler>,
++    line_overlay: Option<OverlayRenderer>,
++    sheet: Option<DiffSheet>,
+     on_line_hover: Option<HoverHandler>,
+     on_text_click: Option<TextClickHandler>,
+     text_cursor: Option<gpui::CursorStyle>,
+@@ -1174,7 +1215,13 @@
+     window: &mut Window,
+     cx: &mut App,
+ ) -> AnyElement {
++    if let Some(sheet) = &code.sheet
++        && let Some(row) = sheet::render(row, sheet, &code, window, cx)
++    {
++        return row;
++    }
+     match row {
++        DisplayRow::Foot(_) => div().into_any_element(),
+         DisplayRow::File(file) => render_file_header(*file, &code, window, cx),
+         DisplayRow::Notice(file) => {
+             let file = &code.files[*file];
+@@ -1570,6 +1617,12 @@
+     cx: &mut App,
+ ) -> Stateful<Div> {
+     let document = &code.files[file];
++    if let Some(sheet) = &code.sheet {
++        return div()
++            .id("file-header")
++            .w_full()
++            .child((sheet.header)(document, window, cx));
++    }
+     let foreground = cx.theme().muted_foreground;
+     let border = cx.theme().border;
+     let collapsed = placement.collapsed;
+@@ -1799,7 +1852,15 @@
+                         .to_string(),
+                     )
+                     .child(position.line().to_string())
+-                    .on_mouse_down(MouseButton::Left, move |event, window, cx| {
++                    .map(|this| {
++                    if let Some(click) = code.on_line_number_click.clone() {
++                        return this
++                            .when(side == DiffSide::Modified, |this| this.cursor_pointer())
++                            .on_click(move |event, window, cx| {
++                                click(&position, event, window, cx)
++                            });
++                    }
++                    this.on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                         down.update(cx, |state, cx| {
+                             state.begin_line_selection(
+                                 position.clone(),
+@@ -1815,6 +1876,7 @@
+                                 state.drag_line_selection(dragged.clone(), cx)
+                             })
+                         }
++                    })
+                     }),
+             )
+         })
+@@ -2214,6 +2276,11 @@
+                 .background()
+                 .unwrap_or_else(|| cx.theme().warning.opacity(0.2))
+         });
++    let overlay = code.line_overlay.clone().and_then(|render| {
++        positions
++            .iter()
++            .find_map(|position| render(position, window, cx))
++    });
+     let marker_lane = code.gutter_marker_content.clone().map(|render| {
+         let marker = positions
+             .iter()
+@@ -2352,6 +2419,7 @@
+             }
+         })
+         .children(add_button)
++        .children(overlay)
+         .into_any_element()
+ }
+ 
+--- crates/component/src.orig/diff/selection.rs	2026-12-25 20:26:24
++++ crates/component/src/diff/selection.rs	2026-12-26 14:31:37
+@@ -10,9 +10,9 @@
+ 
+ use gpui::{
+     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, HighlightStyle, Hitbox,
+-    HitboxBehavior, InspectorElementId, LayoutId, ListState, Modifiers, MouseButton,
++    HitboxBehavior, Hsla, InspectorElementId, LayoutId, ListState, Modifiers, MouseButton,
+     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle, StyledText,
+-    TextLayout, Window, px,
++    TextLayout, Window, point, px,
+ };
+ use gpui_base::{
+     ScrollbarHandle, TextSelectionHandle, TextSelectionRegistration, TextSelectionRun,
+@@ -340,9 +340,50 @@
+     selection: TextSelectionHandle,
+     geometry: Rc<RefCell<SelectionGeometry>>,
+     styled_text: Option<StyledText>,
++    /// Rounded backgrounds behind the text.
++    marks: Vec<(Range<usize>, Hsla)>,
+ }
+ 
+ impl CodeText {
++    pub fn marks(mut self, marks: Vec<(Range<usize>, Hsla)>) -> Self {
++        self.marks = marks;
++        self
++    }
++    fn paint_marks(&self, window: &mut Window) {
++        let Some(text) = &self.styled_text else { return };
++        let layout = text.layout();
++        let height = layout.line_height();
++        for (range, color) in &self.marks {
++            let (mut start, end) = (range.start.min(self.range.len()), range.end.min(self.range.len()));
++            // A wrapped range is one mark a visual line; the end of each is searched for.
++            while start < end {
++                let Some(from) = layout.position_for_index(start) else { break };
++                let same = |ix: usize| layout.position_for_index(ix).is_some_and(|at| at.y == from.y);
++                let to = if same(end) {
++                    end
++                } else {
++                    let (mut low, mut high) = (start, end);
++                    while high - low > 1 {
++                        let middle = low + (high - low) / 2;
++                        if same(middle) { low = middle } else { high = middle }
++                    }
++                    low
++                };
++                let right = layout.position_for_index(to).map_or(from.x, |at| at.x);
++                // The break itself has a place on the next line: its character ends the one above.
++                let next = if to == end { end } else { to + 1 };
++                let right = if to == end { right } else { layout.bounds().right().max(right) };
++                if right > from.x {
++                    let inset = px(2.).min(height / 8.);
++                    window.paint_quad(gpui::fill(
++                        Bounds::new(point(from.x, from.y + inset), gpui::size(right - from.x, height - inset * 2.)),
++                        *color,
++                    ).corner_radii(px(3.)));
++                }
++                start = next;
++            }
++        }
++    }
+     #[allow(clippy::too_many_arguments)]
+     pub fn new(
+         id: ElementId,
+@@ -366,6 +407,7 @@
+             selection,
+             geometry,
+             styled_text: None,
++            marks: Vec::new(),
+         }
+     }
+ }
+@@ -450,6 +492,7 @@
+         window: &mut Window,
+         cx: &mut App,
+     ) {
++        self.paint_marks(window);
+         self.styled_text.as_mut().unwrap().paint(
+             id,
+             inspector,
+--- crates/component/src.orig/diff/sheet.rs	1969-12-31 19:00:00
++++ crates/component/src/diff/sheet.rs	2026-12-26 15:06:08
+@@ -0,0 +1,378 @@
++//! A diff drawn as the cards of a page: each file is a bordered card with a gap under it, and the application draws its
++//! header, what stands between its hunks and its foot. A line's numbers, marker, words and cards are drawn here.
++use super::*;
++use gpui::Point;
++
++/// A changed side's colours: its line, its line's numbers, and the words that changed.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct DiffTint {
++    pub line: Hsla,
++    pub number: Hsla,
++    pub word: Hsla,
++}
++
++/// The measures and colours of a [`DiffSheet`].
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct DiffSheetLook {
++    /// The space at the cards' sides.
++    pub margin: Pixels,
++    pub row_height: Pixels,
++    /// One column of line numbers.
++    pub gutter: Pixels,
++    /// Where a line's text begins and ends in its cell; its marker stands before it.
++    pub inset: Pixels,
++    pub border: Hsla,
++    pub background: Hsla,
++    pub added: DiffTint,
++    pub removed: DiffTint,
++    /// The side of a split row that has no line.
++    pub empty: Hsla,
++    pub number: Hsla,
++    pub number_hover: Hsla,
++    pub marker: Hsla,
++    pub selected: Hsla,
++    pub selected_edge: Hsla,
++    pub button: Hsla,
++}
++
++pub(super) type HunkRenderer = Rc<dyn Fn(&DiffFile, usize, &mut Window, &mut App) -> AnyElement>;
++pub(super) type MenuHandler = Rc<dyn Fn(&DiffLinePosition, Point<Pixels>, &mut Window, &mut App)>;
++pub(super) type MarkRenderer = Rc<dyn Fn() -> AnyElement>;
++
++/// How [`Diff::sheet`] draws. Use with soft wrap and [`DiffState::with_feet`].
++#[derive(Clone)]
++pub struct DiffSheet {
++    look: DiffSheetLook,
++    pub(super) header: FileRenderer,
++    hunk: HunkRenderer,
++    foot: FileRenderer,
++    menu: Option<MenuHandler>,
++    unended: Option<MarkRenderer>,
++}
++
++impl DiffSheet {
++    /// `header`, `hunk` (by its index) and `foot` draw a whole row each, the header and the foot with the cards' margins.
++    /// None of them may read the [`DiffState`].
++    pub fn new(
++        look: DiffSheetLook,
++        header: impl Fn(&DiffFile, &mut Window, &mut App) -> AnyElement + 'static,
++        hunk: impl Fn(&DiffFile, usize, &mut Window, &mut App) -> AnyElement + 'static,
++        foot: impl Fn(&DiffFile, &mut Window, &mut App) -> AnyElement + 'static,
++    ) -> Self {
++        Self {
++            look,
++            header: Rc::new(header),
++            hunk: Rc::new(hunk),
++            foot: Rc::new(foot),
++            menu: None,
++            unended: None,
++        }
++    }
++    /// Called with a right click on a line, and where it was.
++    pub fn on_menu(
++        mut self,
++        menu: impl Fn(&DiffLinePosition, Point<Pixels>, &mut Window, &mut App) + 'static,
++    ) -> Self {
++        self.menu = Some(Rc::new(menu));
++        self
++    }
++    /// What stands at the end of a last line without a newline.
++    pub fn unended(mut self, mark: impl Fn() -> AnyElement + 'static) -> Self {
++        self.unended = Some(Rc::new(mark));
++        self
++    }
++    pub(super) fn row_height(&self) -> Pixels {
++        self.look.row_height
++    }
++}
++
++/// The row, or none for one the diff draws as it always does.
++pub(super) fn render(
++    row: &DisplayRow,
++    sheet: &DiffSheet,
++    code: &Rc<CodePresentation>,
++    window: &mut Window,
++    cx: &mut App,
++) -> Option<AnyElement> {
++    let look = &sheet.look;
++    let body = |inner: AnyElement| {
++        div()
++            .mx(look.margin)
++            .border_x_1()
++            .border_color(look.border)
++            .bg(look.background)
++            .child(inner)
++            .into_any_element()
++    };
++    Some(match row {
++        DisplayRow::File(file) => {
++            let ixs = code.annotations.files.get(code.files[*file].path()).cloned();
++            let cards = cards(&ixs.unwrap_or_default(), code, window, cx);
++            v_flex()
++                .w_full()
++                .child(file_header_bar(
++                    *file,
++                    code,
++                    HeaderPlacement::resolve(code.state.read(cx), &code.files, *file),
++                    window,
++                    cx,
++                ))
++                .children((!cards.is_empty()).then(|| body(v_flex().children(cards).into_any_element())))
++                .into_any_element()
++        }
++        DisplayRow::Foot(file) => (sheet.foot)(&code.files[*file], window, cx),
++        DisplayRow::Notice(file) => {
++            let file = &code.files[*file];
++            body(code.notice.as_ref().and_then(|render| render(file, window, cx))?)
++        }
++        DisplayRow::Hunk { file, hunk } => body((sheet.hunk)(&code.files[*file], *hunk, window, cx)),
++        DisplayRow::Code { file, original, modified, changed } => {
++            let (file, original, modified, changed) = (*file, *original, *modified, *changed);
++            if code.mode == DiffMode::Split {
++                // A line that wraps has the other's colours go down as far, but not past it, along its cards.
++                let even = [(DiffSide::Original, original), (DiffSide::Modified, modified)].iter()
++                    .all(|(side, ix)| ix.is_none_or(|ix| !code.annotations.lines.contains_key(&code.position(file, *side, ix))));
++                body(
++                    h_flex()
++                        .w_full()
++                        .items_stretch()
++                        .child(half(file, DiffSide::Original, original, &[(DiffSide::Original, original)], changed, even, sheet, code, window, cx)
++                            .border_r_1().border_color(look.border))
++                        .child(half(file, DiffSide::Modified, modified, &[(DiffSide::Modified, modified)], changed, even, sheet, code, window, cx))
++                        .into_any_element(),
++                )
++            } else {
++                let (side, ix) = if modified.is_some() { (DiffSide::Modified, modified) } else { (DiffSide::Original, original) };
++                let numbers = [(DiffSide::Original, original), (DiffSide::Modified, modified)];
++                body(half(file, side, ix, &numbers, changed, true, sheet, code, window, cx).into_any_element())
++            }
++        }
++        _ => return None,
++    })
++}
++
++fn cards(ixs: &[usize], code: &CodePresentation, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
++    let Some(render) = &code.annotation_content else { return Vec::new() };
++    ixs.iter()
++        .map(|ix| {
++            let annotation = &code.annotations.items[*ix];
++            div().id(annotation.id.clone()).w_full().child(render(annotation, window, cx)).into_any_element()
++        })
++        .collect()
++}
++
++/// One cell: a line under its numbers, with its cards.
++#[allow(clippy::too_many_arguments)]
++fn half(
++    file: usize,
++    side: DiffSide,
++    ix: Option<usize>,
++    numbers: &[(DiffSide, Option<usize>)],
++    changed: bool,
++    even: bool,
++    sheet: &DiffSheet,
++    code: &Rc<CodePresentation>,
++    window: &mut Window,
++    cx: &mut App,
++) -> Stateful<Div> {
++    let look = &sheet.look;
++    let cell = |id: ElementId| v_flex().id(id).flex_1().flex_basis(px(0.)).min_w_0();
++    let Some(ix) = ix else {
++        return cell("none".into()).bg(look.empty).min_h(look.row_height);
++    };
++    let document = &code.files[file];
++    let selected = code.is_selected(file, side, ix)
++        || (!changed && numbers.iter().any(|(side, ix)| ix.is_some_and(|ix| code.is_selected(file, *side, ix))));
++    let tint = changed.then_some(if side == DiffSide::Original { look.removed } else { look.added });
++    let line_bg = if selected { look.selected } else { tint.map_or(look.background, |t| t.line) };
++    let number_bg = if selected { look.selected } else { tint.map_or(look.background, |t| t.number) };
++    let position = code.position(file, side, ix);
++
++    // An unchanged unified row shows one source line for both sides: follow the side a text selection started on.
++    let line = &document.lines(side)[ix];
++    let (text_side, text_ix) = match selection::selected_source_range(&code.selection, cx) {
++        Some((at, other, _)) if numbers.len() > 1 && !changed && at == file && other != side && line.counterpart().is_some() => {
++            (other, line.counterpart().unwrap_or(ix))
++        }
++        _ => (side, ix),
++    };
++    let shown = &document.lines(text_side)[text_ix];
++    let presentation = code.presentations.get(file).and_then(Option::as_ref);
++    let syntax = presentation
++        .filter(|_| code.syntax_highlight)
++        .map(|p| p.syntax_highlights(shown, text_side, text_ix, cx.theme().highlight_theme.as_ref()))
++        .unwrap_or_default();
++    let marks = match (tint, presentation) {
++        (Some(tint), Some(p)) => p.inline_changes(shown, text_side, text_ix).map(|range| (range, tint.word)).collect(),
++        _ => Vec::new(),
++    };
++    let text = CodeText::new(
++        ("code", 0usize).into(),
++        document.clone(),
++        file,
++        text_side,
++        text_ix,
++        0..shown.display().len(),
++        syntax,
++        code.selection.clone(),
++        code.geometry.clone(),
++    )
++    .marks(marks);
++
++    let ends = selected && code.selected.as_ref().is_some_and(|s| s.is_last(&code.files, file, side, ix));
++    let button = code.on_add_annotation.is_some().then(|| {
++        let state = code.state.clone();
++        let from = position.clone();
++        div()
++            .id(("add-annotation", ix))
++            .test_support()
++            .absolute()
++            .top(px(1.))
++            .left(px(-11.))
++            .w(px(22.))
++            .h(look.row_height - px(2.))
++            .flex()
++            .items_center()
++            .justify_center()
++            .rounded(px(6.))
++            .bg(look.button)
++            .text_color(gpui::white())
++            .cursor_pointer()
++            .when(!ends, |this| this.opacity(0.).group_hover("diff-line", |this| this.opacity(1.)))
++            .when(selected, |this| this.keep_text_selection("keep-text-selection"))
++            .role(gpui::accesskit::Role::Button)
++            .aria_label(t!("Diff.AddAnnotation", line = position.line()).to_string())
++            .child(Icon::new(IconName::Plus).size(px(14.)))
++            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
++                cx.stop_propagation();
++                state.update(cx, |state, cx| state.begin_annotation(from.clone(), event.modifiers.shift, window, cx))
++            })
++    });
++    let overlay = code.line_overlay.clone().and_then(|render| {
++        numbers.iter().filter(|(at, _)| !changed || *at == side).filter_map(|(side, ix)| Some(code.position(file, *side, (*ix)?)))
++            .find_map(|position| render(&position, window, cx))
++    });
++    let ending = &document.source(side)[line.content_end()..line.source().end];
++    let unended = ending.is_empty().then(|| sheet.unended.as_ref().map(|mark| mark())).flatten();
++    let marker = match (changed, side) {
++        (false, _) => "",
++        (true, DiffSide::Original) => "-",
++        (true, DiffSide::Modified) => "+",
++    };
++    let (menu, menu_at) = (sheet.menu.clone(), position.clone());
++    let (drag, drag_to) = (code.state.clone(), position.clone());
++    let row = h_flex()
++        .id("line-row")
++        .group("diff-line")
++        .w_full()
++        .min_h(look.row_height)
++        .items_stretch()
++        .font_family(code.font_family.clone())
++        .text_size(code.font_size)
++        .line_height(look.row_height)
++        .whitespace_normal()
++        .bg(line_bg)
++        .when_some(code.on_line_hover.clone(), |this, handler| {
++            let position = position.clone();
++            this.on_hover(move |hovered, window, cx| handler(hovered.then_some(&position), window, cx))
++        })
++        .when_some(menu, |this, menu| {
++            this.on_mouse_down(MouseButton::Right, move |event, window, cx| {
++                cx.stop_propagation();
++                menu(&menu_at, event.position, window, cx)
++            })
++        })
++        .on_mouse_move(move |event, _, cx| {
++            if event.pressed_button == Some(MouseButton::Left) {
++                drag.update(cx, |state, cx| state.drag_annotation(drag_to.clone(), cx))
++            }
++        })
++        .children(numbers.iter().enumerate().map(|(at, (side, ix))| {
++            number(file, *side, *ix, number_bg, (selected && at == 0).then_some(look.selected_edge), look, code)
++        }))
++        .child(
++            div()
++                .relative()
++                .flex_1()
++                .min_w_0()
++                .px(look.inset)
++                .child(
++                    div()
++                        .id("source")
++                        .test_support()
++                        .w_full()
++                        .min_h(look.row_height)
++                        .role(gpui::accesskit::Role::Label)
++                        .aria_value(shown.text().clone())
++                        .when_some(code.text_cursor, |this, cursor| this.cursor(cursor))
++                        .child(text),
++                )
++                .child(div().absolute().top_0().left(px(8.)).text_color(look.marker).child(marker))
++                .children(unended.map(|mark| div().absolute().bottom_0().right(px(6.)).h(look.row_height).flex().items_center().child(mark)))
++                .children(overlay)
++                .children(button),
++        );
++
++    let mut ixs = Vec::new();
++    for (side, ix) in numbers.iter().filter(|(at, _)| !changed || *at == side) {
++        if let Some(ix) = ix && let Some(found) = code.annotations.lines.get(&code.position(file, *side, *ix)) {
++            ixs.extend(found);
++        }
++    }
++    let cards = cards(&ixs, code, window, cx);
++    let gutters = look.gutter * numbers.len() as f32;
++    // Its colours go on behind its cards.
++    let behind = tint.map_or(look.background, |t| t.number);
++    let under = tint.map_or(look.background, |t| t.line);
++    cell((if side == DiffSide::Original { "old" } else { "new" }, ix).into())
++        .bg(look.background)
++        .child(row.when(even && cards.is_empty(), |this| this.flex_grow_1()))
++        .when(!cards.is_empty(), |this| {
++            this.child(
++                h_flex()
++                    .w_full()
++                    .items_stretch()
++                    .child(div().w(gutters).flex_shrink_0().bg(behind))
++                    .child(v_flex().flex_1().min_w_0().bg(under).children(cards)),
++            )
++        })
++}
++
++#[allow(clippy::too_many_arguments)]
++fn number(
++    file: usize,
++    side: DiffSide,
++    ix: Option<usize>,
++    background: Hsla,
++    edge: Option<Hsla>,
++    look: &DiffSheetLook,
++    code: &CodePresentation,
++) -> AnyElement {
++    let hover = look.number_hover;
++    let cell = div()
++        .id(if side == DiffSide::Original { "old-gutter" } else { "new-gutter" })
++        .relative()
++        .flex_shrink_0()
++        .w(look.gutter)
++        .bg(background)
++        .text_color(if background == look.background { look.number } else { look.number_hover })
++        .children(edge.map(|edge| div().absolute().left_0().top_0().bottom_0().w(px(2.)).bg(edge)));
++    let Some(ix) = ix else { return cell.into_any_element() };
++    let position = code.position(file, side, ix);
++    let (down, moved, dragged) = (code.state.clone(), code.state.clone(), position.clone());
++    cell.cursor_pointer()
++        .text_center()
++        .hover(move |this| this.text_color(hover))
++        .role(gpui::accesskit::Role::Button)
++        .aria_label(t!("Diff.SelectLine", side = side_label(side), line = position.line()).to_string())
++        .child(position.line().to_string())
++        .on_mouse_down(MouseButton::Left, move |event, window, cx| {
++            down.update(cx, |state, cx| state.begin_line_selection(position.clone(), event.modifiers.shift, window, cx))
++        })
++        .on_mouse_move(move |event, _, cx| {
++            if event.pressed_button == Some(MouseButton::Left) {
++                moved.update(cx, |state, cx| state.drag_line_selection(dragged.clone(), cx))
++            }
++        })
++        .into_any_element()
++}
+--- crates/component/src.orig/diff/state.rs	2026-12-25 20:26:24
++++ crates/component/src/diff/state.rs	2026-12-26 14:39:04
+@@ -30,6 +30,8 @@
+     File(usize),
+     /// Binary, metadata-only or empty file summary, for a file without source rows.
+     Notice(usize),
++    /// The end of a file, for a [`DiffSheet`](super::DiffSheet).
++    Foot(usize),
+     Hunk {
+         file: usize,
+         hunk: usize,
+@@ -56,7 +58,7 @@
+ impl DisplayRow {
+     pub(crate) fn file(&self) -> usize {
+         match self {
+-            Self::File(file) | Self::Notice(file) => *file,
++            Self::File(file) | Self::Notice(file) | Self::Foot(file) => *file,
+             Self::Hunk { file, .. }
+             | Self::Fold { file, .. }
+             | Self::Conflict { file, .. }
+@@ -85,6 +87,8 @@
+     SelectionChanged(Option<DiffLineRange>),
+     /// A selection gesture finished; the range is ready to act on.
+     SelectionEnded(DiffLineRange),
++    /// Lines were picked with the add-annotation button of a sheet.
++    AnnotationRequested(DiffLineRange),
+     /// The user expanded a collapsed file from its header.
+     FileExpanded(SharedString),
+     /// The user collapsed a file from its header.
+@@ -240,6 +244,10 @@
+     selection_anchor: Option<DiffLinePosition>,
+     selection_cursor: Option<DiffLinePosition>,
+     selecting: bool,
++    /// The selection under way is for an annotation.
++    annotating: bool,
++    /// Each file ends with a row of its own.
++    feet: bool,
+     presentation_options: PresentationOptions,
+     syntax_highlighter: Option<DiffSyntaxHighlighter>,
+     presentations: Vec<Option<Arc<FilePresentation>>>,
+@@ -401,6 +409,8 @@
+             selection_anchor: None,
+             selection_cursor: None,
+             selecting: false,
++            annotating: false,
++            feet: false,
+             presentation_options: PresentationOptions {
+                 inline_unit: Some(DiffInlineUnit::Word),
+                 inline_max_line_length: 1000,
+@@ -435,6 +445,12 @@
+ 
+     /// Sets the initial unchanged context around each change. Default is
+     /// `Some(3)`; `None` shows every supplied patch line.
++    /// Ends each file with a row of its own, which a [`DiffSheet`](super::DiffSheet) draws.
++    pub fn with_feet(mut self) -> Self {
++        self.feet = true;
++        self.rebuild(true);
++        self
++    }
+     pub fn with_context_lines(mut self, lines: Option<usize>) -> Self {
+         self.context_lines = lines;
+         self.rebuild(true);
+@@ -604,6 +620,10 @@
+         self.selected_lines.clone()
+     }
+     /// Whether the file at `path` shows only its header.
++    /// The file at the top of the viewport.
++    pub fn top_file(&self) -> Option<usize> {
++        self.rows.get(self.list.logical_scroll_top().item_ix).map(DisplayRow::file)
++    }
+     pub fn is_file_collapsed(&self, path: &str) -> bool {
+         self.collapsed.contains(path)
+     }
+@@ -694,18 +714,102 @@
+     /// Replaces the files and resets expansion, selection and viewport.
+     /// Collapsed files stay collapsed when their path is still present.
+     pub fn set_files(&mut self, files: impl IntoIterator<Item = DiffFile>, cx: &mut Context<Self>) {
++        self.replace_files(files.into_iter().collect(), Vec::new(), cx);
++    }
++
++    /// Replaces the files with a later reading of the same changes. The line
++    /// at the top stays there, or the nearest one left of its file, and a file
++    /// that did not change keeps its colors.
++    pub fn refresh_files(
++        &mut self,
++        files: impl IntoIterator<Item = DiffFile>,
++        cx: &mut Context<Self>,
++    ) {
++        let files: Vec<DiffFile> = files.into_iter().collect();
++        let top = self.list.logical_scroll_top();
++        let at_top = top.item_ix == 0 && top.offset_in_item <= px(0.);
++        let anchor = self.rows.get(top.item_ix).filter(|_| !at_top).map(|row| {
++            let file = row.file();
++            let line = matches!(row, DisplayRow::Code { .. })
++                .then(|| self.row_position(top.item_ix))
++                .flatten();
++            let past_header = top.item_ix - self.header_rows[file];
++            let notice = matches!(row, DisplayRow::Notice(_));
++            (file, self.files[file].path().clone(), line, past_header, notice)
++        });
++        let presentations = files
++            .iter()
++            .map(|file| {
++                let before = self.file_ix(file.path())?;
++                self.files[before]
++                    .has_same_lines(file)
++                    .then(|| self.presentations[before].clone())
++                    .flatten()
++            })
++            .collect();
++        self.replace_files(files, presentations, cx);
++        let Some((file, path, line, past_header, notice)) = anchor else {
++            return;
++        };
++        let (item_ix, offset_in_item) = match self.file_ix(&path) {
++            Some(file) => {
++                let header = self.header_rows[file];
++                let end = self.header_rows.get(file + 1).copied().unwrap_or(self.rows.len());
++                let exact = line.as_ref().and_then(|line| self.source_row(line));
++                let near = || {
++                    let line = line.as_ref()?;
++                    (header..end).find(|ix| {
++                        self.row_position(*ix)
++                            .is_some_and(|at| at.side() == line.side() && at.line() >= line.line())
++                    })
++                };
++                match exact {
++                    Some(row) => (row, top.offset_in_item),
++                    None if past_header == 0 => (header, top.offset_in_item),
++                    None => match near() {
++                        Some(row) => (row, px(0.)),
++                        None => {
++                            let row = (header + past_header).min(end - 1);
++                            // A notice is one row, however tall.
++                            let same = notice && matches!(self.rows[row], DisplayRow::Notice(_));
++                            (row, if same { top.offset_in_item } else { px(0.) })
++                        }
++                    },
++                }
++            }
++            // The file is gone: the one that took its place.
++            None => match self.header_rows.get(file).or(self.header_rows.last()) {
++                Some(header) => (*header, px(0.)),
++                None => return,
++            },
++        };
++        self.list.scroll_to(ListOffset {
++            item_ix,
++            offset_in_item,
++        });
++    }
++
++    fn replace_files(
++        &mut self,
++        files: Vec<DiffFile>,
++        presentations: Vec<Option<Arc<FilePresentation>>>,
++        cx: &mut Context<Self>,
++    ) {
+         if let Some(window) = self.window
+             && self.selection_is_local(cx)
+         {
+             TextSelection::clear_for_window(window, cx);
+         }
+-        self.files = files.into_iter().collect();
++        self.files = files;
+         self.file_ixs = file_ixs(&self.files);
+         self.collapsed
+             .retain(|path| self.file_ixs.contains_key(path));
+         self.resolutions.clear();
+         self.expanded = vec![Vec::new(); self.files.len()];
+         self.reset_presentation();
++        if presentations.len() == self.files.len() {
++            self.presentations = presentations;
++        }
+         self.layout = None;
+         self.annotations.clear();
+         self.selection.set_local_selection(false, cx);
+@@ -1074,6 +1178,23 @@
+         cx.notify();
+     }
+ 
++    /// Scrolls to `offset` below the header of the file at `path`, in what
++    /// [`super::Diff::notice`] draws for a file without rows.
++    pub fn scroll_to_notice(&mut self, path: &str, offset: Pixels, cx: &mut Context<Self>) {
++        let Some(header) = self
++            .file_ix(path)
++            .and_then(|file| self.header_rows.get(file).copied())
++        else {
++            return;
++        };
++        self.list.scroll_to(ListOffset {
++            item_ix: header + 1,
++            offset_in_item: offset,
++        });
++        self.clear_pinned_header();
++        cx.notify();
++    }
++
+     /// Moves to the next changed group after the current viewport, across files,
+     /// wrapping to the first once the list is scrolled to its end.
+     pub fn next_change(&mut self, cx: &mut Context<Self>) {
+@@ -1119,7 +1240,9 @@
+     }
+ 
+     /// Toggles a file from its header and reports the user's change.
+-    pub(crate) fn toggle_file_collapsed(&mut self, file: usize, cx: &mut Context<Self>) {
++    /// Collapses or expands the file at `file` in [`Self::files`] as its
++    /// header's own button does.
++    pub fn toggle_file_collapsed(&mut self, file: usize, cx: &mut Context<Self>) {
+         let path = self.files[file].path().clone();
+         let collapsed = !self.collapsed.contains(&path);
+         self.set_file_collapsed(&path, collapsed, cx);
+@@ -1196,6 +1319,34 @@
+         self.select_user_range(anchor, position, cx);
+     }
+ 
++    /// Begins picking lines for an annotation: from the lines selected when the
++    /// button is at their end, else from its own line.
++    pub(crate) fn begin_annotation(
++        &mut self,
++        position: DiffLinePosition,
++        extend: bool,
++        window: &mut Window,
++        cx: &mut Context<Self>,
++    ) {
++        let held = self.selected_span().is_some_and(|span| {
++            self.file_ix(position.path())
++                .zip(self.line_index(&position))
++                .is_some_and(|(file, ix)| span.contains(&self.files, file, position.side(), ix))
++        });
++        if held && !extend {
++            self.selecting = true;
++        } else {
++            self.begin_line_selection(position, extend, window, cx);
++        }
++        self.annotating = self.selecting;
++    }
++
++    pub(crate) fn drag_annotation(&mut self, position: DiffLinePosition, cx: &mut Context<Self>) {
++        if self.annotating {
++            self.drag_line_selection(position, cx);
++        }
++    }
++
+     /// Whether a selection anchored at `anchor` may extend to `position`:
+     /// within one file, and across sides only in Unified mode, whose rows
+     /// follow patch order.
+@@ -1209,8 +1360,13 @@
+         if !std::mem::take(&mut self.selecting) {
+             return;
+         }
++        let annotating = std::mem::take(&mut self.annotating);
+         if let Some(range) = self.selected_lines.clone() {
+-            cx.emit(DiffEvent::SelectionEnded(range));
++            cx.emit(if annotating {
++                DiffEvent::AnnotationRequested(range)
++            } else {
++                DiffEvent::SelectionEnded(range)
++            });
+         }
+     }
+ 
+@@ -1528,6 +1684,7 @@
+                 .and_then(|pair| pair_position(pair.original(), pair.modified())),
+             DisplayRow::File(_)
+             | DisplayRow::Notice(_)
++            | DisplayRow::Foot(_)
+             | DisplayRow::Hunk { .. }
+             | DisplayRow::Conflict { .. } => self
+                 .rows
+@@ -1599,6 +1756,9 @@
+         for (ix, file) in self.files.iter().enumerate() {
+             rows.push(DisplayRow::File(ix));
+             if self.collapsed.contains(file.path()) {
++                if self.feet {
++                    rows.push(DisplayRow::Foot(ix));
++                }
+                 continue;
+             }
+             if file.pairs().is_empty() {
+@@ -1636,6 +1796,9 @@
+                     &self.expanded[ix],
+                 );
+             }
++            if self.feet {
++                rows.push(DisplayRow::Foot(ix));
++            }
+         }
+         rows
+     }
+@@ -1795,6 +1958,7 @@
+             }
+             DisplayRow::File(_)
+             | DisplayRow::Notice(_)
++            | DisplayRow::Foot(_)
+             | DisplayRow::Hunk { .. }
+             | DisplayRow::Conflict { .. } => {}
+         }
 --- crates/component/src.orig/highlighter/languages/diff/highlights.scm	1969-12-31 19:00:00
-+++ crates/component/src/highlighter/languages/diff/highlights.scm	2026-12-26 11:34:27
++++ crates/component/src/highlighter/languages/diff/highlights.scm	2026-12-26 13:13:23
 @@ -0,0 +1,7 @@
 +; tree-sitter-diff's, but for what is taken out, which has a colour of its own.
 +[(addition) (new_file)] @string
@@ -2475,8 +3443,8 @@
 +(commit) @constant
 +(location) @attribute
 +(command) @variable.builtin
---- crates/component/src.orig/highlighter/languages/json/highlights.scm	2026-12-26 11:28:37
-+++ crates/component/src/highlighter/languages/json/highlights.scm	2026-12-26 11:10:00
+--- crates/component/src.orig/highlighter/languages/json/highlights.scm	2026-12-25 20:26:24
++++ crates/component/src/highlighter/languages/json/highlights.scm	2026-12-26 13:13:23
 @@ -5,7 +5,7 @@
  
  (number) @number
@@ -2486,8 +3454,8 @@
  
  [
    (true)
---- crates/component/src.orig/highlighter/languages/markdown/highlights.scm	2026-12-26 11:28:37
-+++ crates/component/src/highlighter/languages/markdown/highlights.scm	2026-12-26 11:14:46
+--- crates/component/src.orig/highlighter/languages/markdown/highlights.scm	2026-12-25 20:26:24
++++ crates/component/src/highlighter/languages/markdown/highlights.scm	2026-12-26 13:13:23
 @@ -11,7 +11,7 @@
    (atx_h6_marker)
    (setext_h1_underline)
@@ -2497,8 +3465,8 @@
  
  [
    (link_title)
---- crates/component/src.orig/highlighter/languages.rs	2026-12-26 11:28:37
-+++ crates/component/src/highlighter/languages.rs	2026-12-26 11:34:27
+--- crates/component/src.orig/highlighter/languages.rs	2026-12-25 20:26:24
++++ crates/component/src/highlighter/languages.rs	2026-12-26 13:13:23
 @@ -618,7 +618,7 @@
              #[cfg(feature = "tree-sitter-diff")]
              Self::Diff => (
@@ -2508,8 +3476,8 @@
                  "",
                  "",
              ),
---- crates/component/src.orig/highlighter/registry.rs	2026-12-26 11:28:58
-+++ crates/component/src/highlighter/registry.rs	2026-12-25 22:50:17
+--- crates/component/src.orig/highlighter/registry.rs	2026-12-25 20:26:24
++++ crates/component/src/highlighter/registry.rs	2026-12-26 13:13:23
 @@ -16,7 +16,7 @@
  use super::highlighter::CompiledHighlightQuery;
  use crate::{ActiveTheme, DEFAULT_THEME_COLORS, ThemeMode, highlighter::languages};
@@ -2539,8 +3507,8 @@
              _ => None,
          }
          .map(|s| s.into());
---- crates/component/src.orig/input/search.rs	2026-12-26 11:28:58
-+++ crates/component/src/input/search.rs	2026-12-25 22:59:15
+--- crates/component/src.orig/input/search.rs	2026-12-25 20:26:24
++++ crates/component/src/input/search.rs	2026-12-26 13:13:23
 @@ -464,7 +464,7 @@
                                                      .xsmall()
                                                      .compact()
@@ -2550,8 +3518,8 @@
                                                      .tooltip_with_action(
                                                          t!("Input.Regular Expression"),
                                                          &ToggleSearchRegex,
---- crates/component/src.orig/text/mod.rs	2026-12-26 11:28:58
-+++ crates/component/src/text/mod.rs	2026-12-25 22:50:17
+--- crates/component/src.orig/text/mod.rs	2026-12-25 20:26:24
++++ crates/component/src/text/mod.rs	2026-12-26 13:13:23
 @@ -12,7 +12,7 @@
      CaretAffinity, InlineElement, InlineRenderContext, MarkdownBlockParserFn,
      MarkdownBlockRenderFn, MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin,
@@ -2573,3 +3541,76 @@
          };
          let code = block.code();
          HIGHLIGHTERS.with(|cache| {
+--- crates/component/src.orig/theme/mod.rs	2026-12-25 20:26:24
++++ crates/component/src/theme/mod.rs	2026-12-26 14:31:45
+@@ -3,7 +3,7 @@
+     scroll::ScrollbarMode, sheet::SheetSettings,
+ };
+ use gpui::{
+-    App, Global, Hsla, IsZero as _, Pixels, SharedString, Window, WindowAppearance,
++    App, Global, Hsla, IntoElement, IsZero as _, Pixels, SharedString, Window, WindowAppearance,
+     prelude::FluentBuilder as _, px,
+ };
+ pub use gpui_base::{
+@@ -48,7 +48,50 @@
+ impl ActiveTheme for App {
+     #[inline(always)]
+     fn theme(&self) -> &Theme {
++        if OTHER.with(std::cell::Cell::get)
++            && let Some(other) = self.try_global::<OtherTheme>()
++        {
++            return &other.0;
++        }
+         Theme::global(self)
++    }
++}
++
++thread_local! { static OTHER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
++
++/// A second theme, for what is drawn in [`other_theme`].
++pub struct OtherTheme(pub Theme);
++impl Global for OtherTheme {}
++
++/// Draws `child` in the [`OtherTheme`]: one part of an application with a look of its own. What is deferred
++/// in it is drawn after it, and needs one of these itself.
++pub fn other_theme(child: impl IntoElement) -> InOtherTheme {
++    InOtherTheme(child.into_any_element())
++}
++pub struct InOtherTheme(gpui::AnyElement);
++fn in_other<R>(f: impl FnOnce() -> R) -> R {
++    let before = OTHER.replace(true);
++    let out = f();
++    OTHER.set(before);
++    out
++}
++impl gpui::Element for InOtherTheme {
++    type RequestLayoutState = ();
++    type PrepaintState = ();
++    fn id(&self) -> Option<gpui::ElementId> {
++        None
++    }
++    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
++        None
++    }
++    fn request_layout(&mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, window: &mut Window, cx: &mut App) -> (gpui::LayoutId, ()) {
++        (in_other(|| self.0.request_layout(window, cx)), ())
++    }
++    fn prepaint(&mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, _: gpui::Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
++        in_other(|| self.0.prepaint(window, cx));
++    }
++    fn paint(&mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, _: gpui::Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
++        in_other(|| self.0.paint(window, cx));
+     }
+ }
+ 
+--- crates/component/locales.orig/ui.yml	2026-12-25 20:26:24
++++ crates/component/locales/ui.yml	2026-12-26 13:40:16
+@@ -1520,7 +1520,7 @@
+     zh-HK: 已複製
+     zh-TW: 已複製
+   HiddenLines:
+-    en: "%{count} lines not in patch"
++    en: "%{count} unmodified lines"
+     ar: "أسطر خارج الفرق: %{count}"
+     da: "%{count} linjer er ikke med i patchen"
+     es: "%{count} líneas fuera del parche"

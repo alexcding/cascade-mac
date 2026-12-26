@@ -1,5 +1,5 @@
-// A page's only channel to the app: the device page's and the Pull Requests page's (the Changes page has one of
-// its own, src/diff/main.tsx). A page has no network; it talks to native through one WebKit message handler and functions native calls on
+// A page's only channel to the app: the device page's and the Pull Requests page's. A page has no network; it talks to native through one
+// WebKit message handler and functions native calls on
 // window.nativeChat. SYNARA.md documents this protocol; native implements exactly it.
 //
 // page → native   webkit.messageHandlers.chat.postMessage(message)
@@ -30,10 +30,8 @@
 //   events  ready {}, openLink { url }, copy { text }
 //           startSession { action: "send"|"findings"|"conflicts", projectId, url, title, prompt? }
 //                      Synara's "Send to agent", "Fix findings" and "Resolve conflicts"
-//           gap { tab, url, x, y, width, height, covered } an open pull request's tab, "summary" or
-//                      "changes": the app shows GitHub's page of it there, under this one; `covered`
-//                      while a menu or dialog is open. {} once the tab is left
-//           signIn {}  the person asks to sign in to GitHub: `gitHubPages` turns true, and its pages ask
+//           gap { tab, url, projectId, repository, number, x, y, width, height, covered } an open pull
+//                      request's tab, "summary" or "changes", which the app draws there, under this page; `covered` while a menu or dialog is open. {} once the tab is left
 //           list { width } how wide the list's column is, which the app's tabs stand over; 0 while an
 //                      open pull request has its place
 //           involvement { involvement } the choice the app's tabs show, when it comes up and on a change
@@ -43,7 +41,9 @@
 //                      { kind: "synced" } the backend synced: read it, which must start no sync;
 //                      { kind: "show", involvement, projectId? } the list under this filter alone;
 //                      { kind: "involve", involvement } one of the app's tabs, the other filters as they are;
-//                      { kind: "tab", tab } a link in GitHub's page leads to the pull request's other tab
+//                      { kind: "tab", tab } a link in what the app shows leads to the pull request's other tab;
+//                      { kind: "open", projectId, repository, number } or to another of its stack;
+//                      { kind: "changed", projectId, repository, number } something was done to it there
 //   requests  githubInbox.list and pullRequests.<name> (detail, diff, action, comment, editTitle,
 //                      setPinned): Synara's input as params, its result as the reply. The list's params also say whether the read is a look (`look`).
 //
@@ -83,18 +83,16 @@ export interface PullRequestsContext {
   locale: string;
   /** Someone is looking: the app is in front and the page on screen. The page reads only then. */
   active: boolean;
-  /** An open pull request's tabs are GitHub's own pages: the app's web pages are signed in to GitHub, or
-   *  the person is signing in there now. Without, they are Synara's own, read through `gh`. */
-  gitHubPages?: boolean;
   /** The projects with a GitHub repository. */
   projects: ReadonlyArray<{ id: string; name: string; cwd: string }>;
 }
 
-/** The open pull request's tabs, each a page of GitHub's. */
+/** The open pull request's tabs, each the app's to fill. */
 export type PullRequestTab = "summary" | "changes";
 
 export type PullRequestsNote =
   | { kind: "tab"; tab: PullRequestTab }
+  | { kind: "open" | "changed"; projectId: string; repository: string; number: number }
   | { kind: "look" }
   | { kind: "synced" }
   | { kind: "involve"; involvement: "everything" | "authored" | "assigned" }

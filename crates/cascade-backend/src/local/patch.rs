@@ -394,15 +394,15 @@ mod tests {
     use super::*;
 
     /// The Changes page names a block by its place in the patch, by a parser of its own
-    /// (`macos/web/chat/src/diff/parse.ts`). Both are held to one file: were they to differ, a
+    /// (`crates/cascade-chat-view/src/diff.rs`). Both are held to one file: were they to differ, a
     /// Discard would take back another change than the one it is drawn on.
     #[test]
     fn a_selection_is_the_block_the_page_draws_it_on() {
         let files = parse_patch(include_str!(
-            "../../../../macos/web/chat/test/fixtures/discard-blocks.patch"
+            "discard-blocks.patch"
         ));
         let expected: Vec<Value> = serde_json::from_str(include_str!(
-            "../../../../macos/web/chat/test/fixtures/discard-blocks.json"
+            "discard-blocks.json"
         ))
         .unwrap();
         let mut found = Vec::new();
@@ -423,6 +423,11 @@ mod tests {
             .map(|item| json!({ "selection": item["selection"], "changes": item["changes"] }))
             .collect();
         assert_eq!(found, expected);
+    }
+    /// The names of a person's own for the two sides, which only show with the settings above off.
+    async fn plain(dir: &Path) {
+        git_in(dir, &["config", "diff.srcPrefix", "old/"]).await;
+        git_in(dir, &["config", "diff.dstPrefix", "new/"]).await;
     }
     async fn git_in(dir: &Path, args: &[&str]) {
         let all = ["-C", dir.to_str().unwrap(), "-c", "user.name=Test", "-c", "user.email=test@example.invalid"];
@@ -447,6 +452,11 @@ mod tests {
         ];
         git_in(dir, &["init", "-q"]).await;
         git_in(dir, &["config", "core.autocrlf", "false"]).await;
+        // A person's own, which would write the patch another way.
+        for own in ["diff.suppressBlankEmpty", "diff.noprefix", "diff.mnemonicPrefix"] {
+            git_in(dir, &["config", own, "true"]).await;
+        }
+        plain(dir).await;
         for (name, before, _) in &files {
             fs::write(dir.join(name), before).unwrap();
         }
@@ -459,6 +469,7 @@ mod tests {
         for left in (0..7).rev() {
             let patch = working_patch(path).await.unwrap();
             assert!(!patch.is_empty(), "{} blocks were left", left + 1);
+            assert!(!patch.contains("new/"), "{patch}");
             let revision = format!("{:x}", Sha256::digest(patch.as_bytes()));
             let body = json!({ "path": path, "selection": [0, 0, 0], "revision": revision, "mode": "apply" });
             if let Err(error) = git_discard(Json(body)).await {

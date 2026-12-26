@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 
-/// The app's own pages (`Resources/ChatPage`, built from `macos/web/chat`): the working-changes diff, the Simulator's device
+/// The app's own pages (`Resources/ChatPage`, built from `macos/web/chat`): the Simulator's device
 /// panel and Pull Requests. Their code highlighter splits into chunks loaded on demand, so any plain file name in that folder is
 /// served; nothing outside it, and nothing but html, css and js.
 enum PageAssets {

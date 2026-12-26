@@ -52,7 +52,7 @@ macos/
   Services/              Backend, terminal, workspace, and integration services
   Theme/                 Appearance, fonts, and design tokens
   Utilities/             Deep-link routing
-  Resources/             Assets, build settings, status-line script, and diff page
+  Resources/             Assets, build settings, status-line script, and the bundled pages
   Tests/                 CascadeTests and the two test plans
   UITests/               CascadeUITests
   GhosttySnapshotTests/   Separate package for terminal bridge tests
@@ -173,7 +173,9 @@ foot; no web page is behind it. The view is a library of its own in `Contents/Fr
 
 Each workspace retains its terminal and context panes as you switch tasks. Browser
 pages use WebKit with shared website storage, tabs, bookmarks, history, find, and
-navigation controls. Files open in native editor tabs. The session toolbar can
+navigation controls. To save memory, hidden pages sleep: the three seen last stay loaded for up to 20 minutes, and
+the others, marked with a leaf, load again where you left them when you pick them. A page with sound, a call, a
+download or text you have not sent stays awake. Files open in native editor tabs. The session toolbar can
 open its worktree in the configured IDE or Git client. Xcode projects also support
 scheme/destination selection and build, launch, and Stop controls.
 
@@ -208,7 +210,11 @@ applies across tabs.
 assigned to, or was asked to review. The review group uses `awaitingMyReview`,
 which includes PRs the user already reviewed. The tray uses active review
 requests for alerts. Clicking the failing-checks count opens the user’s PRs
-because the page has no separate failing-checks filter.
+because the page has no separate failing-checks filter. An open pull request has
+two tabs, both drawn in the app (`PullRequestPage`) as GitHub draws them, and read and
+written through `gh`, so there is no web page to sign in to: **Summary** is GitHub's
+"Conversation" (the description, comments, reviews, checks, the merge, its stack), and
+**Changes** its "Files changed".
 
 The Tickets tab includes assigned and recently updated open issues in each project's
 repository, unless the project turns issues off in Settings; the backend maps them onto
@@ -232,9 +238,9 @@ the app refreshes snapshots when viewed and the backend polls for active automat
 
 ## Diff and editor
 
-Working changes are rendered by a bundled page in a `WKWebView`, built from `web/chat`
-and drawn by the diff library Synara uses. `DiffViewModel` loads the snapshot through an injected service and pushes it into
-the page, whose content policy forbids network connections. File-open and discard
+Working changes are drawn with GPUI by the library the chats are drawn by (`crates/cascade-chat-view`,
+`src/diff.rs`), with no web page. `DiffViewModel` loads the snapshot through an injected service and gives it to
+the view (`DiffPage`). File-open and discard
 intents return to Swift, which owns loading, confirmations, and mutations.
 
 **Commit and Push** commits tracked changes, optionally includes untracked files,

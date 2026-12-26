@@ -1,15 +1,13 @@
 // Shim of apps/web/src/components/pullRequest/GitHubItemPageLayout.tsx: Synara's module, four exports
-// changed for tabs that are GitHub's own pages (src/pullRequests/GitHubGap.tsx).
-// - A pull request opens with what the list knows of it, its title over GitHub's page, while its detail is
-//   read for the buttons. Signed out of GitHub's pages, Synara's own stand there under an offer to sign in.
-// - While Changes' own code is fetched GitHub's page is already up: a tab with no gap is one left.
-// - Summary fills the tab under the title, with no card of reviewers, checks and labels: GitHub's has it.
-// - There is no Timeline tab, which is what GitHub's page is. A link in GitHub's page to the other tab
-//   opens it (`tab`, bridge.ts).
+// changed for tabs that the app fills (src/pullRequests/PullRequestGap.tsx).
+// - A pull request opens with what the list knows of it, its title over the app's Summary, while its detail is
+//   read for the buttons.
+// - While Changes' own code is fetched the changes are already up: a tab with no gap is one left.
+// - Summary fills the tab under the title, with no card of reviewers, checks and labels: the app's has them.
+// - There is no Timeline tab, which is in Summary. A link in one tab to the other opens it (`tab`, bridge.ts).
 import type { PullRequestDetailInput } from "@synara/contracts";
-import { isValidElement, useContext, useEffect, type ComponentProps, type ReactNode } from "react";
+import { isValidElement, useEffect, type ComponentProps, type ReactNode } from "react";
 
-import { Button } from "~/components/ui/button";
 import { GitHubItemHeader } from "~/components/pullRequest/GitHubItemHeader";
 import { PullRequestStateGlyph } from "~/components/pullRequest/PullRequestStateGlyph";
 import { PullRequestPageSummary } from "~/components/pullRequest/PullRequestSummaryTab";
@@ -22,59 +20,24 @@ import {
   type GitHubItemTabOption,
 } from "~original/components/pullRequest/GitHubItemPageLayout";
 
-import { emit, onPush, type PullRequestsNote } from "../../../../bridge";
-import { draftKey, keepDraft, useDraft } from "../../../../pullRequests/drafts";
-import { GitHubGap } from "../../../../pullRequests/GitHubGap";
-import { OpenPullRequest, useGitHubPages, useListedPullRequest, useOpenPullRequestPage } from "../../../../pullRequests/gitHubPages";
+import { onPush, type PullRequestsNote } from "../../../../bridge";
+import { PullRequestGap } from "../../../../pullRequests/PullRequestGap";
+import { useListedPullRequest, useOpenPullRequestPage } from "../../../../pullRequests/openPullRequest";
 
 export * from "~original/components/pullRequest/GitHubItemPageLayout";
 
-function SignInBar() {
-  return (
-    <div data-github-sign-in className="flex shrink-0 items-center gap-3 border-b border-border px-6 py-2 text-ui-sm text-muted-foreground">
-      <span className="min-w-0 flex-1">Sign in to GitHub to see pictures and comment on lines.</span>
-      <Button size="xs" variant="outline" onClick={() => emit("signIn")}>
-        Sign In
-      </Button>
-    </div>
-  );
-}
-
-/** A comment begun in Synara's box before GitHub's page took its place, to put in GitHub's own. */
-function DraftBar() {
-  const open = useContext(OpenPullRequest);
-  const key = open && draftKey(open);
-  const draft = useDraft(key);
-  if (!key || !draft) return null;
-  return (
-    <div data-github-draft className="flex shrink-0 items-center gap-3 border-b border-border px-6 py-2 text-ui-sm text-muted-foreground">
-      <span className="min-w-0 flex-1 truncate">Your unsent comment: {draft}</span>
-      <Button size="xs" variant="outline" onClick={() => void navigator.clipboard.writeText(draft)}>
-        Copy
-      </Button>
-      <Button size="xs" variant="ghost" onClick={() => keepDraft(key, "")}>
-        Discard
-      </Button>
-    </div>
-  );
-}
-
 /** What stands in Changes while its code is fetched, the first time it is opened. */
 export function PullRequestDetailSkeleton() {
-  const pages = useGitHubPages();
   const detail = useOpenPullRequestPage();
-  return pages && detail ? <GitHubGap tab="changes" detail={detail} /> : <SynaraSkeleton />;
+  return detail ? <PullRequestGap tab="changes" detail={detail} /> : <SynaraSkeleton />;
 }
 
-export function GitHubItemDetailPage(given: ComponentProps<typeof SynaraDetailPage>) {
-  const pages = useGitHubPages();
+export function GitHubItemDetailPage(props: ComponentProps<typeof SynaraDetailPage>) {
   const listed = useListedPullRequest();
-  const props = { ...given, banners: <>{pages ? <DraftBar /> : <SignInBar />}{given.banners}</> };
-  const { query, tabs } = props;
-  if (!pages) return <SynaraDetailPage {...props} />;
+  const changes = isValidElement<{ value?: string }>(props.tabs) && props.tabs.props.value === "code";
+  const { query } = props;
   if (!query.isPending || !listed) return <SynaraDetailPage {...props} />;
   const detail: PullRequestDetailInput & { url: string } = listed;
-  const changes = isValidElement<{ value?: string }>(tabs) && tabs.props.value === "code";
   return (
     <SynaraDetailPage {...props} query={{ ...query, isPending: false, loaded: true }}>
       {changes ? (
@@ -82,7 +45,7 @@ export function GitHubItemDetailPage(given: ComponentProps<typeof SynaraDetailPa
           glyph={<PullRequestStateGlyph state={listed.state} isDraft={listed.isDraft} mergeability={listed.mergeability} />}
           title={listed.title}
         >
-          <GitHubGap tab="changes" detail={detail} />
+          <PullRequestGap tab="changes" detail={detail} />
         </GitHubItemTabBody>
       ) : (
         <GitHubItemPageBody header={<GitHubItemHeader item={listed} />} info={null}>
@@ -110,7 +73,6 @@ export function GitHubItemTabs<T extends string>(
 }
 
 export function GitHubItemPageBody(props: ComponentProps<typeof SynaraPageBody> & { info: ReactNode }) {
-  if (!useGitHubPages()) return <SynaraPageBody {...props} />;
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="shrink-0 px-6 pt-4">{props.header}</div>

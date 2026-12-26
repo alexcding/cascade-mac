@@ -412,7 +412,18 @@ private struct CompactTab: View {
                         closable: closable, iconOnly: iconOnly, editable: editable, text: $controls.address, editing: $editing, moveHighlight: moveHighlight,
                         submit: { submitHighlighted() || submitTyped() }, select: select, close: close,
                         searching: controls.isBlank || FaviconStore.host(of: page.url) == nil) {
-            if FaviconStore.host(of: page.url) != nil { FaviconImage(url: page.url, size: 16) }
+            if FaviconStore.host(of: page.url) != nil {
+                FaviconImage(url: page.url, size: 16)
+                    .opacity(page.asleep ? 0.55 : 1)
+                    // Alma's leaf: the page sleeps, and loads again when the tab is picked.
+                    .overlay(alignment: .bottomTrailing) {
+                        if page.asleep {
+                            Image(systemName: "leaf.fill").font(.system(size: 8, weight: .bold)).foregroundStyle(Theme.success)
+                                .offset(x: 3, y: 2).transition(.opacity)
+                        }
+                    }
+                    .animation(.easeOut(duration: 0.2), value: page.asleep)
+            }
             // The strip's New Tab carries a plus, as Raycast's does.
             else if controls.isBlank && !editable { Image(systemName: "plus").font(.system(size: 13)).foregroundStyle(Theme.textTertiary) }
             // An icon-only tab must still be something to click.

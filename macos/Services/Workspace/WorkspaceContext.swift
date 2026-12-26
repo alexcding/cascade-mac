@@ -154,6 +154,8 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
     }
     @ObservationIgnored var activateDocument: (EditorDocumentViewModel) -> Void = { _ in }
     @ObservationIgnored var activatePage: (BrowserPage) -> Void = { _ in }
+    /// A loaded page of this context left the screen, and may sleep.
+    @ObservationIgnored var pageHidden: () -> Void = {}
     @ObservationIgnored var isOwned: () -> Bool = { true }
     /// Called when a tool's tab closes, so what the app keeps for it (a Terminal tab's shell) goes too.
     @ObservationIgnored var toolClosed: (WorkspaceToolTab) -> Void = { _ in }
@@ -595,12 +597,15 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
             guard let self, let page else { return }
             noteHistory(page.record); changed()
         }
-        page.openPopup = { [weak self] url, configuration, openedLink in
+        page.hidden = { [weak self] in self?.pageHidden() }
+        page.openPopup = { [weak self, weak page] url, configuration, openedLink in
             guard let self else { return nil }
             // Scripted popups (window.open, OAuth and payment flows, about:blank) need the child
             // web view back so the opener handshake completes, whatever panel they are in.
             guard openedLink, url.absoluteString != "about:blank" else {
-                return open(url.absoluteString, configuration: configuration)?.webView
+                let popup = open(url.absoluteString, configuration: configuration)
+                popup?.opener = page
+                return popup?.webView
             }
             // The user opening a link into a new window is a page they asked for: it opens as
             // another of this panel's pages.
@@ -647,16 +652,18 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
     /// Shared by every context: the pages bookmarked from any panel.
     let browserBookmarks: BrowserBookmarkStore
     private let cacheURL: URL?
+    private let pageLimits: PageSleeper.Limits
     /// `pending` named the snapshots not yet mirrored to the backend; nothing is mirrored now, and
     /// the field stays so files written before that still decode.
     private struct Cache: Codable { let snapshots: [String: ContextSnapshot]; let pending: Set<String> }
-    init(cacheURL: URL? = nil,
+    init(cacheURL: URL? = nil, pageLimits: PageSleeper.Limits = .init(),
          browserHistory: BrowserHistoryStore = BrowserHistoryStore(),
          browserBookmarks: BrowserBookmarkStore = BrowserBookmarkStore(),
          pageFactory: BrowserPageFactory = BrowserPageFactory(),
          documentFactory: any DocumentFeatureFactory = NativeDocumentFeatureFactory(),
          closeCoordinator: EditorCloseCoordinator? = nil) {
         self.cacheURL = cacheURL
+        self.pageLimits = pageLimits
         self.browserHistory = browserHistory
         self.browserBookmarks = browserBookmarks
         self.pageFactory = pageFactory
@@ -783,6 +790,7 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
             if let context { self?.save(context) }
         }
         context.activatePage = { [weak self] in self?.activate($0) }
+        context.pageHidden = { [weak self] in self?.sleeper.pageHidden() }
         context.activateDocument = { [weak self] in self?.configure($0) }
         context.documents.forEach(configure)
         return context
@@ -810,7 +818,8 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
     @discardableResult func select(id: String, url: String, title: String) -> WorkspaceContext {
         let context = workspace(id: id, url: url, title: title)
         activeContextID = id
-        if let page = context.activePage { activate(page) }
+        // One asleep wakes when it is shown, which a shut panel does not do.
+        if let page = context.activePage, !page.asleep { activate(page) }
         return context
     }
     func deactivate() { activeContextID = nil }
@@ -830,8 +839,10 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
         saved.removeValue(forKey: id)
         cache()
     }
-    // Each page is its own content process, kept for as long as the page is open: macOS alone
-    // reclaims them under pressure.
+    /// Each page is its own content process: those nobody has looked at for a while are let go.
+    @ObservationIgnored private lazy var sleeper = PageSleeper(limits: pageLimits) { [weak self] in
+        self?.contexts.values.flatMap(\.pages) ?? []
+    }
     private func activate(_ page: BrowserPage) {
         page.materialize()
     }
@@ -846,10 +857,11 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
         browserHistory.clear()
     }
     /// Reloads every materialized page so a cleared cookie jar takes effect on screen instead of
-    /// leaving the old authenticated session running in memory.
+    /// leaving the old authenticated session running in memory. A sleeping page forgets what its site
+    /// kept for the tab, which it would otherwise wake with.
     func reloadLivePages() {
         for context in contexts.values {
-            for page in context.pages where page.webView != nil { page.reload() }
+            for page in context.pages { if page.webView != nil { page.reload() } else { page.forgetStorage() } }
         }
     }
     private func save(_ context: WorkspaceContext) {
@@ -879,6 +891,7 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
     }
     func stop() async {
         fileOpenCoordinator.enabled = false
+        sleeper.stop()
         api = nil
     }
 }

@@ -6,9 +6,7 @@ import Observation
 }
 
 @MainActor struct NativePullRequestsFeatureFactory: PullRequestsFeatureFactory {
-    /// What makes the app's web pages: the Changes tab shows GitHub's.
-    var pages = BrowserPageFactory()
-    func pullRequests() -> PullRequestsViewModel { PullRequestsViewModel(pages: pages, preferences: .standard) }
+    func pullRequests() -> PullRequestsViewModel { PullRequestsViewModel(preferences: .standard) }
 }
 
 /// What the page asks of the app.
