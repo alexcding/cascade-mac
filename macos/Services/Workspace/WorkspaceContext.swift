@@ -787,6 +787,13 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
         context.documents.forEach(configure)
         return context
     }
+    /// Whether a paired device would find a tab in the panel, without opening one that was not opened yet.
+    func hasSharedTabs(id: String, url: String) -> Bool {
+        if let context = contexts[id] { return !BrowserViewport.shared(context).isEmpty }
+        guard let saved = saved[id] else { return safeWebURL(url) != nil }
+        return saved.pages.contains { safeWebURL($0.url) != nil } || saved.documents?.isEmpty == false
+            || saved.tools?.compactMap(WorkspaceToolTab.init(rawValue:)).contains { $0.tool != .terminal } == true
+    }
     @discardableResult func restore(id: String, url: String, title: String) -> WorkspaceContext {
         workspace(id: id, url: url, title: title)
     }

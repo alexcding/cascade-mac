@@ -12,6 +12,8 @@ struct ConnectionDrop: Codable, Equatable, Identifiable, Sendable {
     /// How long it was up.
     var seconds = 0
     let why: String
+    /// Why iCloud's introduction led nowhere either, when it was tried.
+    var unmet: String?
     /// The same failure again and again is one line.
     var times = 1
     /// The Mac was told, for its own log.
@@ -42,6 +44,14 @@ actor KeychainReachStore: ReachStoring {
     func save(unsilenced: [Unsilenced]) throws { try silences.save(unsilenced) }
 }
 
+/// How a Mac listened to stands, for the Devices list.
+enum MacLink: Equatable, Sendable {
+    case connecting
+    /// The way it goes; nil from an older Mac, which is asked again and again rather than listened to.
+    case connected(String?)
+    case away(String?)
+}
+
 /// What this device knows of the ways to its Macs (`ios/Transport`, `roads`, which picks one): kept
 /// across launches, asked of each Mac again when it answers, and looked for anew when the network
 /// changes. It also keeps why connections were lost, and which Macs tell this device of their agents.
@@ -52,9 +62,14 @@ final class MacRoads {
     /// Nil in a build with no iCloud, which has no notifications.
     private let news: (any NewsCarrying)?
     private let defaults: UserDefaults?
+    private let kept: KeptAnswers?
+    /// Away from any local network, where a Mac's own addresses rarely lead to it.
+    private(set) var cellular = false
     private(set) var reach = [String: MacReach]()
     /// The way each Mac answers by now.
     private(set) var current = [String: String]()
+    /// Each Mac listened to since the app opened, as it was when last listened to.
+    private(set) var links = [String: MacLink]()
     private(set) var drops: [ConnectionDrop]
     /// Counts the times the network changed.
     private(set) var moves = 0
@@ -67,12 +82,13 @@ final class MacRoads {
     @ObservationIgnored private var unsilenced = [Unsilenced]()
     @ObservationIgnored private var silencing = false
 
-    init(remote: any RemoteServing, store: any ReachStoring, news: (any NewsCarrying)? = nil, defaults: UserDefaults?) {
+    init(remote: any RemoteServing, store: any ReachStoring, news: (any NewsCarrying)? = nil, defaults: UserDefaults?, kept: KeptAnswers? = nil) {
         self.remote = remote
         self.store = store
         self.news = news
         wanted = defaults?.bool(forKey: "notifications") ?? false
         self.defaults = defaults
+        self.kept = kept
         drops = defaults?.data(forKey: "remote.drops").flatMap { try? JSONDecoder().decode([ConnectionDrop].self, from: $0) } ?? []
     }
 
@@ -92,11 +108,18 @@ final class MacRoads {
     /// Follows the network for as long as the app runs.
     func watch() async {
         var last: String?
+        var offline = false
         for await path in NWPathMonitor() {
-            guard path.status == .satisfied else { continue }
+            guard path.status == .satisfied else { offline = last != nil; continue }
+            cellular = path.usesInterfaceType(.cellular)
             let network = path.availableInterfaces.map(\.name).joined(separator: ",") + path.gateways.map { "\($0)" }.joined(separator: ",")
             defer { last = network }
-            guard let last, last != network else { continue }
+            defer { offline = false }
+            guard let last, last != network else {
+                // The same network again: what is open may still be good, and what waits to try again need not.
+                if offline { moves += 1 }
+                continue
+            }
             await moved()
             // Beside it: one still away takes a while to give up on.
             Task { await silenceForgotten() }
@@ -105,21 +128,27 @@ final class MacRoads {
 
     func moved() async {
         current = [:]
+        links = links.mapValues { _ in .connecting }
         await remote.moved()
         moves += 1
     }
 
     func keep(_ known: MacReach?, for id: String) async {
-        if known == nil { await remote.leave(id) }
+        if known == nil { await remote.leave(id); kept?.forget(id) }
         guard reach[id] != known else { return }
         reach[id] = known
-        if known == nil { current[id] = nil; drops.removeAll { $0.mac == id }; keepDrops() }
+        if known == nil { current[id] = nil; links[id] = nil; drops.removeAll { $0.mac == id }; keepDrops() }
         try? await store.save(reach)
         await know()
     }
 
     func answers(_ mac: PairedMac, by road: String?) {
         if current[mac.id] != road { current[mac.id] = road }
+        link(mac, .connected(road))
+    }
+
+    func link(_ mac: PairedMac, _ link: MacLink) {
+        if links[mac.id] != link { links[mac.id] = link }
     }
 
     /// `mac` answers again: asks how else it is reached, and tells it what this device has for it. An
@@ -210,6 +239,13 @@ final class MacRoads {
             drops.insert(ConnectionDrop(mac: mac.id, at: now, road: error.dropped?.road, seconds: error.dropped?.seconds ?? 0, why: why), at: 0)
             drops = Array(drops.prefix(50))
         }
+        keepDrops()
+    }
+
+    /// iCloud was tried after `lost`, and why that failed too.
+    func unmet(_ mac: PairedMac, _ why: String) {
+        guard let index = drops.firstIndex(where: { $0.mac == mac.id }), drops[index].unmet != why else { return }
+        drops[index].unmet = why
         keepDrops()
     }
 

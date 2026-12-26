@@ -5,31 +5,33 @@ struct AppContainer {
     let remote: any RemoteServing
     let store: any MacStoring
     let discovery: any Discovering
-    let makeTerminal: () -> any TerminalServing
+    let makeDictation: () -> DictationCapture
     var defaults: UserDefaults?
     let roads: MacRoads
     /// Nil in a build with no iCloud, as `cloud` is.
     let tunnel: (any Tunnelling)?
     private var cloud: CloudRendezvous?
+    private let kept: KeptAnswers?
 
     init(remote: any RemoteServing, store: any MacStoring, discovery: any Discovering, reach: any ReachStoring,
-         makeTerminal: @escaping () -> any TerminalServing, defaults: UserDefaults? = nil,
-         tunnel: (any Tunnelling)? = nil, news: (any NewsCarrying)? = nil) {
+         makeDictation: @escaping () -> DictationCapture = { DictationCapture() }, defaults: UserDefaults? = nil,
+         tunnel: (any Tunnelling)? = nil, news: (any NewsCarrying)? = nil, kept: KeptAnswers? = nil) {
         self.remote = remote
         self.store = store
         self.discovery = discovery
-        self.makeTerminal = makeTerminal
+        self.makeDictation = makeDictation
         self.defaults = defaults
         self.tunnel = tunnel
-        roads = MacRoads(remote: remote, store: reach, news: news, defaults: defaults)
+        self.kept = kept
+        roads = MacRoads(remote: remote, store: reach, news: news, defaults: defaults, kept: kept)
     }
 
     static func live() -> Self {
         let remote = RemoteService()
         let cloud = TunnelService.container.map { CloudRendezvous(container: $0) }
         var container = Self(remote: remote, store: KeychainMacStore(), discovery: BonjourDiscovery(), reach: KeychainReachStore(),
-                             makeTerminal: { TerminalService() }, defaults: .standard,
-                             tunnel: cloud.map { TunnelService(remote: remote, place: $0) }, news: cloud)
+                             defaults: .standard,
+                             tunnel: cloud.map { TunnelService(remote: remote, place: $0) }, news: cloud, kept: .live)
         container.cloud = cloud
         return container
     }
@@ -50,14 +52,18 @@ struct AppContainer {
     }
 
     func sessions(_ mac: PairedMac) -> SessionsViewModel {
-        SessionsViewModel(mac: mac, remote: remote, roads: roads, defaults: defaults, tunnel: tunnel)
+        SessionsViewModel(mac: mac, remote: remote, roads: roads, defaults: defaults, tunnel: tunnel, kept: kept)
     }
 
     func conversation(_ mac: PairedMac, session: Session) -> ConversationViewModel {
-        ConversationViewModel(mac: mac, session: session, remote: remote)
+        ConversationViewModel(mac: mac, session: session, remote: remote, kept: kept)
     }
 
-    func terminal(_ mac: PairedMac, session: Session, run: String) -> TerminalViewModel {
-        TerminalViewModel(mac: mac, session: session, run: run, service: makeTerminal(), remote: remote)
+    /// The message box of one run of a conversation's task.
+    func composer(_ conversation: ConversationViewModel, run: String) -> ComposerViewModel {
+        let mac = conversation.mac, task = conversation.session.id
+        return ComposerViewModel(mac: mac, target: .init(task: task, run: run, mode: .chat), remote: remote,
+                                 suggestions: ComposerSuggestions(mac: mac, task: task, remote: remote),
+                                 conversation: conversation, voice: makeDictation())
     }
 }

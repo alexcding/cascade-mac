@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 import Testing
 @testable import Cascade
 
@@ -26,12 +26,31 @@ private actor News: NewsCarrying {
     func latest(at place: RemotePlace) -> RemoteNews? { kept[place] }
 }
 
+private struct Tabs: View {
+    @Bindable var app: AppCoordinator
+    let connections: ConnectionsViewModel
+    let container: AppContainer
+
+    var body: some View {
+        TabView(selection: $app.tab) {
+            Tab("Tasks", systemImage: "bubble.left", value: AppCoordinator.Tab.sessions) {
+                SessionsView(connections: connections, app: app, container: container)
+            }
+            Tab("Settings", systemImage: "gearshape", value: AppCoordinator.Tab.settings) {
+                NavigationStack { ConnectionsView(model: connections, coordinator: app) }
+            }
+        }
+        // A window of a test has no scene of SwiftUI's to say so.
+        .environment(\.scenePhase, .active)
+    }
+}
+
 @MainActor struct RoadsTests {
     private let remote = Remote()
     private let store = Store()
     private let reach = ReachStore()
     private var container: AppContainer {
-        AppContainer(remote: remote, store: store, discovery: Discovery(), reach: reach, makeTerminal: { TerminalService() })
+        AppContainer(remote: remote, store: store, discovery: Discovery(), reach: reach)
     }
 
     @Test func aPairingLinkSaysWhoTheMacIsAndWhereItIsMet() throws {
@@ -119,6 +138,9 @@ private actor News: NewsCarrying {
         #expect(roads.current[id] == nil)
         for _ in 0..<5 { roads.lost(studio, RemoteError(message: "Can’t reach the Mac.", unreachable: true)) }
         #expect(roads.drops.map(\.times) == [5, 1])
+        roads.unmet(studio, "no direct way")
+        roads.lost(studio, RemoteError(message: "Can’t reach the Mac.", unreachable: true))
+        #expect(roads.drops.map(\.unmet) == ["no direct way", nil] && roads.drops[0].times == 6)
         for index in 0..<60 { roads.lost(studio, RemoteError(message: "\(index)")) }
         #expect(roads.drops.count == 50 && roads.drops.first?.why == "59")
         #expect(MacRoads(remote: remote, store: reach, defaults: defaults).drops == roads.drops)
@@ -262,6 +284,37 @@ private actor News: NewsCarrying {
         await store.lock(false)
         try await connections.add(studio, reach: MacReach(addresses: []))
         #expect(await store.saved.map(\.id) == [id, "host"])
+    }
+
+    @Test func everyMacIsListenedToWhileTheDevicesAreShown() async throws {
+        let other = PairedMac(id: "other", name: "Mini", address: "mini.local:1", token: "mini")
+        try await store.save([studio, other])
+        let container = container
+        let connections = container.connections()
+        await connections.load()
+        let app = AppCoordinator()
+        app.restore(connections, lastMacID: "")
+        app.tab = .settings
+        let directory = SessionDirectory(macs: connections.macs, app: app, container: container)
+        #expect(directory.monitored.isEmpty, "the rest of Settings needs none")
+        app.showingDevices = true
+        #expect(directory.monitored.count == 2)
+        app.tab = .sessions
+        #expect(directory.monitored.map(\.model.mac.id) == [id], "another tab is shown over the list")
+        app.showingDevices = false
+
+        // In the tabs themselves: the one that listens is not the one shown.
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: Tabs(app: app, connections: connections, container: container))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        for _ in 0..<300 where await remote.feeds < 1 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(await remote.feeds == 1)
+        app.tab = .settings
+        for _ in 0..<300 where await remote.feeds < 3 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(await remote.feeds == 3 && app.showingDevices)
+        #expect(Set(connections.roads.links.keys) == [id, "other"])
     }
 
     @Test func theMacOnScreenIsListenedToWhateverTheViewsDo() async throws {

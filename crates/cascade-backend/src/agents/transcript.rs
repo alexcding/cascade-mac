@@ -12,14 +12,21 @@ use std::{
     fs,
     hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
-/// The newest turns are what a chat view shows; older ones stay in the terminal's scrollback.
+/// The newest turns are all a read without detail tells: the app follows the agent by them.
 const MAX_TURNS: usize = 200;
-/// Transcripts run to tens of megabytes, so only the end is read.
+/// Transcripts run to a hundred megabytes, nearly all of it what tools printed. The end is shown
+/// whole; of what comes before it, what was said (`Earlier`).
 const WINDOW: u64 = 4 * 1024 * 1024;
+/// How far the start of that end moves at a time, so that not every read moves it.
+const STEP: u64 = 1024 * 1024;
+/// How much of the older part is read at once.
+const PIECE: u64 = 8 * 1024 * 1024;
+/// How many conversations' older parts are kept.
+const KEPT: usize = 8;
 /// Tool output and file contents are shown collapsed; this bounds what one poll carries.
 const MAX_OUTPUT: usize = 6_000;
 const MAX_FILE_TEXT: usize = 20_000;
@@ -73,7 +80,9 @@ pub fn read(home: &Path, agent: Agent, worktree: &str, since: Option<&str>, conv
 ///
 /// With `detailed` each block also carries what the chat engine's thread needs to
 /// show it as its own chats show theirs: the line's time (`at`), a tool call's whole `input`, and
-/// when its result came (`endedAt`).
+/// when its result came (`endedAt`). It is the whole conversation, its older part without tools and
+/// thinking (`Earlier`). A first read (`since` is None) that would wait for that part tells only
+/// the end, marked `partial`, with a revision of its own: the next read has it all.
 pub fn read_with(
     home: &Path,
     agent: Agent,
@@ -93,18 +102,10 @@ pub fn path(home: &Path, agent: Agent, worktree: &str, conversation: Option<&str
     locate(home, agent, worktree, conversation)
 }
 
-/// The turns in transcript lines. A piece that starts mid-line has that fragment skipped, as any
-/// line that does not parse is.
+/// The turns in transcript lines.
 fn turns_of(agent: Agent, worktree: &str, lines: &str) -> Vec<Value> {
     let mut builder = Builder::new(worktree);
-    for line in lines.lines() {
-        if let Ok(value) = serde_json::from_str::<Value>(line) {
-            match agent {
-                Agent::Claude => builder.claude(&value, line_id(line)),
-                Agent::Codex => builder.codex(&value, line_id(line)),
-            }
-        }
-    }
+    builder.lines(agent, lines);
     builder.turns
 }
 
@@ -167,28 +168,113 @@ pub fn read_file(path: &Path, agent: Agent, worktree: &str, since: Option<&str>,
     if since == Some(revision.as_str()) && !revision.is_empty() {
         return json!({"revision": revision});
     }
-    let Some(mut text) = super::tail_window(&path, WINDOW) else {
+    let read = if detailed { Earlier::with_end(&path, agent, worktree, since.is_none()) } else { end_of(&path, agent, worktree, false).map(|end| (end, false)) };
+    let Some((mut builder, partial)) = read else {
         return json!({"revision": revision, "turns": []});
     };
+    let mut turns = std::mem::take(&mut builder.turns);
+    if !detailed {
+        turns.drain(..turns.len().saturating_sub(MAX_TURNS));
+    }
+    let revision = if partial { format!("end-{revision}") } else { revision };
+    let activity = activity(&turns);
+    json!({"revision": revision, "partial": partial, "turns": turns, "atPrompt": builder.at_prompt, "asking": builder.question.is_some(), "activity": activity})
+}
+
+/// The turns in the end of the transcript at `path`, and for a fork in what it was given before it.
+fn end_of(path: &Path, agent: Agent, worktree: &str, detailed: bool) -> Option<Builder> {
+    let mut text = super::tail_window(path, WINDOW)?;
     let left = WINDOW.saturating_sub(text.len() as u64);
     if left > 0 {
-        text.insert_str(0, &agent.inherited_transcript(&path, left));
+        text.insert_str(0, &agent.inherited_transcript(path, left));
     }
-    let mut builder = Builder::new(worktree);
-    builder.detailed = detailed;
-    // A window that starts mid-file starts mid-line; that fragment fails to parse and is skipped.
-    for line in text.lines() {
-        if let Ok(value) = serde_json::from_str::<Value>(line) {
-            match agent {
-                Agent::Claude => builder.claude(&value, line_id(line)),
-                Agent::Codex => builder.codex(&value, line_id(line)),
+    let mut builder = Builder { detailed, ..Builder::new(worktree) };
+    builder.lines(agent, &text);
+    Some(builder)
+}
+
+/// A conversation up to the end that is read each time: what was said, without its tools and
+/// thinking, and for a fork what it was given. It is read once and added to as the file grows.
+#[derive(Clone)]
+struct Earlier {
+    builder: Builder,
+    /// Where in the file it ends, at a line's start.
+    read: u64,
+}
+
+impl Earlier {
+    fn new(worktree: &str) -> Self {
+        Self { builder: Builder { detailed: true, ..Builder::new(worktree) }, read: 0 }
+    }
+
+    /// The turns of the transcript at `path`. A `first` read that would have to go through more than
+    /// `PIECE` for them is answered with its end alone, and true.
+    fn with_end(path: &Path, agent: Agent, worktree: &str, first: bool) -> Option<(Builder, bool)> {
+        type Key = (PathBuf, Agent, String);
+        static KEPT_PARTS: Mutex<Vec<(Key, Arc<Mutex<Earlier>>)>> = Mutex::new(Vec::new());
+        let key = (path.to_path_buf(), agent, worktree.to_owned());
+        // The one lock is held for the lookup alone: another conversation is not kept waiting by a long read.
+        let earlier = {
+            let mut kept = KEPT_PARTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let found = kept.iter().position(|(known, _)| *known == key).map(|at| kept.remove(at));
+            let entry = found.unwrap_or_else(|| {
+                (key, Arc::new(Mutex::new(Earlier::new(worktree))))
+            });
+            let earlier = entry.1.clone();
+            kept.insert(0, entry);
+            kept.truncate(KEPT);
+            earlier
+        };
+        let size = fs::metadata(path).ok()?.len();
+        let until = size.saturating_sub(WINDOW) / STEP * STEP;
+        // Not waited for while another read goes through it.
+        let ready = earlier.try_lock().is_ok_and(|earlier| until <= earlier.read + PIECE);
+        if first && !ready {
+            return Some((end_of(path, agent, worktree, true)?, true));
+        }
+        let mut earlier = earlier.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if size < earlier.read {
+            *earlier = Earlier::new(worktree);
+        }
+        if earlier.read == 0 && earlier.builder.turns.is_empty() {
+            let given = agent.inherited_transcript(path, HANDOFF_WINDOW);
+            let start = given.len().saturating_sub(WINDOW as usize);
+            let start = given.as_bytes()[start..].iter().position(|byte| *byte == b'\n').filter(|_| start > 0).map_or(0, |line| start + line + 1);
+            earlier.said(agent, &given[..start]);
+            earlier.builder.lines(agent, &given[start..]);
+        }
+        earlier.advance(path, agent, until)?;
+        let end = super::read_from(path, earlier.read, u64::MAX)?;
+        let mut builder = earlier.builder.clone();
+        drop(earlier);
+        builder.lines(agent, &String::from_utf8_lossy(&end));
+        Some((builder, false))
+    }
+
+    fn said(&mut self, agent: Agent, lines: &str) {
+        self.builder.said_only = true;
+        self.builder.lines(agent, lines);
+        self.builder.said_only = false;
+    }
+
+    /// Reads on to the last line that ends before `until`.
+    fn advance(&mut self, path: &Path, agent: Agent, until: u64) -> Option<()> {
+        let mut piece = PIECE;
+        while self.read < until {
+            let bytes = super::read_from(path, self.read, piece.min(until - self.read))?;
+            match bytes.iter().rposition(|byte| *byte == b'\n') {
+                Some(end) => {
+                    self.said(agent, &String::from_utf8_lossy(&bytes[..=end]));
+                    self.read += end as u64 + 1;
+                    piece = PIECE;
+                }
+                None if self.read + piece >= until => break,
+                // A line longer than that: a picture's.
+                None => piece *= 2,
             }
         }
+        Some(())
     }
-    let mut turns = std::mem::take(&mut builder.turns);
-    let skip = turns.len().saturating_sub(MAX_TURNS);
-    let activity = activity(&turns);
-    json!({"revision": revision, "turns": turns.split_off(skip), "atPrompt": builder.at_prompt, "asking": builder.question.is_some(), "activity": activity})
 }
 
 /// How much of a transcript a handoff reads: far more than the chat shows, since what the person
@@ -214,15 +300,8 @@ pub(crate) fn turns_since(path: &Path, agent: Agent, worktree: &str, since: Opti
     }
     let mut builder = Builder::new(worktree);
     builder.detailed = true;
-    builder.handoffs = Some(since.unwrap_or_default());
-    for line in text.lines() {
-        if let Ok(value) = serde_json::from_str::<Value>(line) {
-            match agent {
-                Agent::Claude => builder.claude(&value, line_id(line)),
-                Agent::Codex => builder.codex(&value, line_id(line)),
-            }
-        }
-    }
+    builder.handoffs = Some(since.unwrap_or_default().to_owned());
+    builder.lines(agent, &text);
     builder.turns
 }
 
@@ -243,8 +322,9 @@ fn activity(turns: &[Value]) -> Value {
     }
 }
 
-struct Builder<'a> {
-    worktree: &'a str,
+#[derive(Clone)]
+struct Builder {
+    worktree: String,
     turns: Vec<Value>,
     /// A tool call's id to where it sits, so a result read later lands on its call.
     calls: HashMap<String, (usize, usize)>,
@@ -256,14 +336,29 @@ struct Builder<'a> {
     /// Blocks carry their time and a tool's input (`read_with`).
     detailed: bool,
     /// Set for `turns_since`: handoffs are kept, and the one with this id drops all before it.
-    handoffs: Option<&'a str>,
+    handoffs: Option<String>,
     /// The next thing the agent says opens a turn, whatever the last one was.
     apart: bool,
+    /// Tools and thinking leave only their place, so what is said keeps its number in its turn.
+    said_only: bool,
 }
 
-impl<'a> Builder<'a> {
-    fn new(worktree: &'a str) -> Self {
-        Self { worktree, turns: Vec::new(), calls: HashMap::new(), at_prompt: Value::Null, question: None, detailed: false, handoffs: None, apart: false }
+impl Builder {
+    fn new(worktree: &str) -> Self {
+        Self { worktree: worktree.to_owned(), turns: Vec::new(), calls: HashMap::new(), at_prompt: Value::Null, question: None, detailed: false, handoffs: None, apart: false, said_only: false }
+    }
+
+    /// Goes on with the turns in transcript lines. A piece that starts mid-line has that fragment
+    /// skipped, as any line that does not parse is.
+    fn lines(&mut self, agent: Agent, lines: &str) {
+        for line in lines.lines() {
+            if let Ok(value) = serde_json::from_str::<Value>(line) {
+                match agent {
+                    Agent::Claude => self.claude(&value, line_id(line)),
+                    Agent::Codex => self.codex(&value, line_id(line)),
+                }
+            }
+        }
     }
 
     fn user(&mut self, id: String, timestamp: &Value, text: &str) {
@@ -297,6 +392,10 @@ impl<'a> Builder<'a> {
         if text.trim().is_empty() {
             return;
         }
+        if self.said_only && kind != "text" {
+            self.assistant(id, timestamp, model).push(json!({"type": "omitted"}));
+            return;
+        }
         let mut block = json!({"type": kind, "text": text.trim()});
         if self.detailed {
             block["at"] = timestamp.clone();
@@ -305,6 +404,10 @@ impl<'a> Builder<'a> {
     }
 
     fn push_tool(&mut self, id: &str, timestamp: &Value, mut tool: Map<String, Value>) {
+        if self.said_only {
+            self.assistant(id, timestamp, &Value::Null).push(json!({"type": "omitted"}));
+            return;
+        }
         if self.detailed {
             tool.insert("at".into(), timestamp.clone());
         } else {
@@ -336,7 +439,7 @@ impl<'a> Builder<'a> {
     }
 
     fn short(&self, path: &str) -> String {
-        path.strip_prefix(self.worktree)
+        path.strip_prefix(&self.worktree)
             .map(|rest| rest.trim_start_matches('/').to_string())
             .filter(|rest| !rest.is_empty())
             .unwrap_or_else(|| path.to_string())
@@ -430,8 +533,8 @@ impl<'a> Builder<'a> {
         }
         if let Some(rest) = text.trim_start().strip_prefix(HANDOFF_TAG) {
             let (told, request) = text.split_once(HANDOFF_END).unwrap_or((text, ""));
-            match self.handoffs {
-                Some(since) if !since.is_empty() && rest.starts_with(since) => {
+            match &self.handoffs {
+                Some(since) if !since.is_empty() && rest.starts_with(since.as_str()) => {
                     self.turns.clear();
                     self.calls.clear();
                 }
@@ -860,6 +963,60 @@ mod tests {
         );
         assert_eq!((builder.turns[2]["id"].as_str(), builder.turns[2]["timestamp"].as_str()), (Some("c"), Some("T2")));
         assert!(builder.at_prompt.is_null(), "still at work");
+    }
+
+    #[test]
+    fn a_long_conversation_keeps_all_that_was_said_and_what_tools_printed_at_its_end() {
+        use std::io::Write;
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("long.jsonl");
+        let mut file = fs::File::create(&path).unwrap();
+        let printed = "x".repeat(64 * 1024);
+        let mut write = |turns: std::ops::Range<usize>| {
+            for n in turns {
+                for line in [
+                    json!({"type": "user", "uuid": format!("u{n}"), "message": {"content": format!("ask {n}")}}),
+                    json!({"type": "assistant", "uuid": format!("a{n}"), "message": {"model": "m", "content": [{"type": "tool_use", "id": format!("t{n}"), "name": "Bash", "input": {"command": "ls"}}]}}),
+                    json!({"type": "user", "uuid": format!("r{n}"), "message": {"content": [{"type": "tool_result", "tool_use_id": format!("t{n}"), "content": printed}]}}),
+                    json!({"type": "assistant", "uuid": format!("b{n}"), "message": {"model": "m", "content": [{"type": "text", "text": format!("answer {n}")}]}}),
+                ] {
+                    writeln!(file, "{line}").unwrap();
+                }
+            }
+            file.flush().unwrap();
+        };
+        let check = |count: usize| {
+            let read = read_file(&path, Agent::Claude, "/w", Some("end-1"), true);
+            assert_eq!(read["partial"], false);
+            let turns = read["turns"].as_array().unwrap().clone();
+            assert_eq!(turns.len(), count * 2);
+            for n in 0..count {
+                assert_eq!(turns[n * 2]["blocks"][0]["text"], format!("ask {n}"));
+                let answer = &turns[n * 2 + 1];
+                assert_eq!((&answer["id"], &answer["blocks"][1]["text"]), (&json!(format!("a{n}")), &json!(format!("answer {n}"))), "its number too");
+            }
+            let shown = turns.iter().filter(|turn| turn["blocks"][0]["output"].is_string()).count();
+            assert_eq!(turns[0]["blocks"][0]["type"], "text");
+            assert_eq!(turns[1]["blocks"][0]["type"], "omitted");
+            assert!((60..90).contains(&shown), "{shown}");
+        };
+        write(0..300);
+        // Just opened: its end at once, then all of it.
+        let opened = read_file(&path, Agent::Claude, "/w", None, true);
+        let last = opened["turns"].as_array().unwrap().last().unwrap().clone();
+        assert_eq!((&opened["partial"], &last["blocks"][1]["text"]), (&json!(true), &json!("answer 299")));
+        assert!(opened["revision"].as_str().unwrap().starts_with("end-") && opened["turns"].as_array().unwrap().len() < 200);
+        check(300);
+        assert_eq!(read_file(&path, Agent::Claude, "/w", None, true)["partial"], false, "read already");
+        // The app follows the agent by the end alone, and knows nothing of what is left out.
+        let plain = read_file(&path, Agent::Claude, "/w", None, false);
+        assert!(plain["turns"].as_array().unwrap().len() < 200 && !plain.to_string().contains("omitted"));
+        // Read on from there, not again.
+        write(300..340);
+        check(340);
+        // Written anew, shorter.
+        fs::write(&path, json!({"type": "user", "uuid": "n", "message": {"content": "new"}}).to_string()).unwrap();
+        assert_eq!(read_file(&path, Agent::Claude, "/w", None, true)["turns"].as_array().unwrap().len(), 1);
     }
 
     #[test]

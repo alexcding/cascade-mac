@@ -4,12 +4,17 @@
 
 use std::{
     ffi::c_void,
-    net::{Ipv4Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
 /// How long the router may take; most answer in well under a second, and one that cannot never does.
 const WAIT: Duration = Duration::from_millis(2500);
+/// And one that did not at the last try on this network, asked all the same: the device is waiting.
+const BRIEFLY: Duration = Duration::from_millis(300);
+/// For how long that try counts.
+const REMEMBERED: Duration = Duration::from_secs(3600);
 /// Asked for this long, and renewed by the system while held.
 const LEASE: u32 = 120;
 const UDP: u32 = 0x10;
@@ -55,8 +60,23 @@ fn reachable(address: Ipv4Addr) -> bool {
     !(address.is_unspecified() || address.is_private() || address.is_loopback() || address.is_link_local() || shared)
 }
 
+/// The network whose router forwarded nothing, as this Mac's addresses on it, and when it was asked.
+static REFUSED: Mutex<Option<(Vec<IpAddr>, Instant)>> = Mutex::new(None);
+
 /// Forwards a port to `port`, or None when the router does not.
 pub(super) async fn open(port: u16) -> Option<Mapping> {
+    let mut network = super::punch::own_addresses();
+    network.retain(IpAddr::is_ipv4);
+    let refused = REFUSED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref()
+        .is_some_and(|(on, at)| *on == network && at.elapsed() < REMEMBERED);
+    let mapping = ask(port, if refused { BRIEFLY } else { WAIT }).await;
+    if mapping.is_some() || !refused {
+        *REFUSED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = mapping.is_none().then(|| (network, Instant::now()));
+    }
+    mapping
+}
+
+async fn ask(port: u16, wait: Duration) -> Option<Mapping> {
     tokio::task::spawn_blocking(move || {
         let mut found: Option<SocketAddr> = None;
         let mut service: Service = std::ptr::null_mut();
@@ -66,7 +86,7 @@ pub(super) async fn open(port: u16) -> Option<Mapping> {
         }
         // From here `service` is given back whichever way this ends.
         let mut mapping = Mapping { service, address: SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)) };
-        let until = Instant::now() + WAIT;
+        let until = Instant::now() + wait;
         while let Some(left) = until.checked_duration_since(Instant::now()) {
             let mut ready = libc::pollfd { fd: unsafe { DNSServiceRefSockFD(service) }, events: libc::POLLIN, revents: 0 };
             if unsafe { libc::poll(&mut ready, 1, left.as_millis() as i32) } <= 0 || unsafe { DNSServiceProcessResult(service) } != 0 {

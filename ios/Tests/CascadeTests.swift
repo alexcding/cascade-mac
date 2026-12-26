@@ -84,13 +84,10 @@ actor Remote: RemoteServing {
         notes.append(wanted)
     }
     func report(_ drops: [ConnectionDrop], to mac: PairedMac) { reported += drops }
+    private(set) var dictationFrames: [DictationFrame] = []
     func dictate(on mac: PairedMac, frame: DictationFrame) async throws {
         checkedMacs.append(mac)
-    }
-    private(set) var dictatedLines: [String] = []
-    func sendDictation(on mac: PairedMac, delivery: DictationSend) async throws {
-        guard delivery.target.run == "live" else { throw RemoteError(message: "The foreground process changed.") }
-        dictatedLines.append(delivery.line)
+        dictationFrames.append(frame)
     }
     private(set) var sharedDraft = ""
     func setDraft(_ text: String) { sharedDraft = text }
@@ -107,8 +104,15 @@ actor Remote: RemoteServing {
     @MainActor func changes(on mac: PairedMac) throws -> RemoteFeed<RemoteChanges> {
         feeds += 1
         if !downs.isEmpty { throw downs.removeFirst() }
+        if hangs > 0 {
+            hangs -= 1
+            let silent = AsyncThrowingStream<RemoteChanges, Error>.makeStream()
+            return RemoteFeed(values: silent.stream, onClose: { silent.continuation.finish() })
+        }
         return RemoteFeed(values: events.stream)
     }
+    /// The next connections that are neither made nor refused, as to an address of another network.
+    @MainActor var hangs = 0
     var sidebar: [SidebarGroup]?
     var tasks = [session]
     var sessionStates = [String: SessionState]()
@@ -192,7 +196,7 @@ actor Remote: RemoteServing {
         return SessionSnapshot(projects: [.init(id: "p", name: "Cascade")], tasks: tasks, states: sessionStates, sidebar: sidebar)
     }
 
-    func transcript(on mac: PairedMac, task: String, since: String?) throws -> Transcript {
+    func transcript(on mac: PairedMac, task: String, since: String?, wait: Int?) throws -> Transcript {
         cursors.append(since)
         return Transcript(revision: transcriptVersion, snapshot: since == transcriptVersion ? nil : "snapshot",
                           latestTurn: latestTurn)
@@ -217,52 +221,49 @@ actor Remote: RemoteServing {
     }
 }
 
-@MainActor private final class Terminal: TerminalServing {
-    var writes = [String]()
-    var open = false
-    var ready = true
-    private var frames: TerminalFrames.Continuation?
-    var completed: UInt64 = 0 { didSet { publish() } }
-    private func publish() {
-        frames?.yield(TerminalScreen(text: "ready", truncated: false, completedLines: completed))
-    }
-    func connect(mac: PairedMac, task: String, run: String) -> TerminalFrames {
-        let (stream, continuation) = TerminalFrames.makeStream()
-        frames = continuation
-        open = true
-        publish()
-        return stream
-    }
-    func close() {
-        open = false
-        frames?.finish()
-        frames = nil
-    }
-    func write(_ data: String, line: Bool) -> Bool {
-        if ready { writes.append(data) }
-        return ready
-    }
+/// The page's messages, in a test that asks the page itself.
+private final class Unheard: NSObject, WKScriptMessageHandler {
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {}
 }
 
 @MainActor struct CascadeTests {
     private let store = Store()
     private let remote = Remote()
-    private let terminal = Terminal()
     private var container: AppContainer {
-        AppContainer(remote: remote, store: store, discovery: Discovery(), reach: ReachStore(), makeTerminal: { terminal })
+        AppContainer(remote: remote, store: store, discovery: Discovery(), reach: ReachStore())
+    }
+
+    @Test func eachRunHasItsOwnMessageBoxAndTheDraftOutlivesIt() {
+        let workspace = SessionCoordinator(container: container, mac: mac)
+        workspace.select(session, run: nil)
+        #expect(workspace.composer == nil)
+        workspace.select(session, run: "one")
+        let first = workspace.composer
+        first?.draft = "unsent"
+        #expect(first?.canSend == true && workspace.conversation?.draft == "unsent")
+        workspace.select(session, run: "one")
+        #expect(workspace.composer === first)
+        workspace.select(session, run: "two")
+        #expect(workspace.composer !== first && workspace.composer?.draft == "unsent")
+        #expect(workspace.composer?.target.run == "two")
+        let shell = Session(id: "shell", projectId: "p", name: "Shell", title: "", branch: "", worktree: "", cli: "")
+        workspace.select(shell, run: "three")
+        #expect(workspace.composer == nil, "a shell has no agent to write to")
+        workspace.select(nil, run: nil)
+        #expect(workspace.composer == nil)
     }
 
     @Test func dictationUsesTheSelectedMacWithoutWritingToTheSession() async throws {
         let model = container.conversation(mac, session: session)
         let id = UUID()
-        let target = InputTarget(task: session.id, run: "live", mode: .chat)
-        let ack = try await model.dictate(.init(id: id, sequence: 1, action: .audio, target: target, packets: [Data([1, 0])]))
+        let composer = container.composer(model, run: "live")
+        let ack = try await composer.exchange(.init(id: id, sequence: 1, action: .audio, packets: [Data([1, 0])]))
         #expect(ack.isEmpty)
-        let partial = try await model.input(.init(target: target, recording: id))
-        let final = try await model.dictate(.init(id: id, sequence: 2, action: .finish, target: target))
+        let partial = try await remote.draft(on: mac)(.init(target: composer.target, recording: id))
+        let final = try await composer.exchange(.init(id: id, sequence: 2, action: .finish))
         #expect(partial == "partial" && final == "final")
         #expect(await remote.checkedMacs == [mac, mac, mac, mac])
-        #expect(terminal.writes.isEmpty && model.draft.isEmpty)
+        #expect(model.draft.isEmpty)
     }
 
     @Test func pairingRequiresAddressAndSixASCIIDigits() async {
@@ -411,7 +412,6 @@ actor Remote: RemoteServing {
         let list = SessionDirectory(macs: [mac], app: app, container: container)
         list.active?.workspace.select(session, run: "live")
         list.active?.workspace.conversation?.draft = "keep"
-        list.active?.workspace.terminal?.draft = "pwd"
         await remote.disconnect()
         await connections.rediscover(mac)
         #expect(connections.macs == [mac])
@@ -424,8 +424,6 @@ actor Remote: RemoteServing {
         #expect(host.workspace.selected == session)
         #expect(host.workspace.conversation?.mac == moved)
         #expect(host.workspace.conversation?.draft == "keep")
-        host.workspace.select(session, run: "live")
-        #expect(host.workspace.terminal?.draft == "pwd")
     }
 
     @Test func firstSelectionWaitsForALeadingChatAndRespectsManualSelection() async throws {
@@ -500,20 +498,18 @@ actor Remote: RemoteServing {
             try await Task.sleep(for: .milliseconds(5))
         }
         #expect(await remote.threadReads == ["selected", "selected"])
-        #expect(chat.refreshDelay(eventsLive: true, busy: false) == .seconds(60))
-        #expect(chat.refreshDelay(eventsLive: false, busy: false) == .seconds(2))
+        #expect(chat.refreshDelay(eventsLive: true) == .seconds(60))
+        #expect(chat.refreshDelay(eventsLive: false) == .seconds(2))
         let agent = container.conversation(mac, session: session)
-        #expect(agent.refreshDelay(eventsLive: true, busy: true) == .seconds(2))
-        #expect(agent.refreshDelay(eventsLive: true, busy: false) == .seconds(15))
+        #expect(agent.refreshDelay(eventsLive: true) == .zero, "the read itself waits")
     }
 
     @Test func nativeStreamReportsConnectionFailureAndCloses() async throws {
         let local = PairedMac(id: mac.id, name: "Test", address: "127.0.0.1:0", token: "unused")
-        let service = TerminalService()
-        let frames = try service.connect(mac: local, task: session.id, run: "test")
-        defer { service.close() }
+        let feed = try RemoteService().changes(on: local)
+        defer { feed.close() }
         do {
-            for try await _ in frames { Issue.record("Unexpected terminal frame") }
+            for try await _ in feed.values { Issue.record("Unexpected change") }
             Issue.record("Missing stream error")
         } catch { #expect(error is RemoteError) }
     }
@@ -759,6 +755,67 @@ actor Remote: RemoteServing {
         }
     }
 
+    /// A long conversation comes in two: its end, then all of it. The reader stays at the latest message, and has the rest above.
+    @Test func earlierMessagesComeInAboveTheLatest() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.setURLSchemeHandler(ChatAssets(), forURLScheme: "cascade-chat")
+        config.userContentController.add(Unheard(), name: "chat")
+        let window = UIWindow(windowScene: scene)
+        let web = WKWebView(frame: CGRect(x: 0, y: 60, width: 390, height: 620), configuration: config)
+        window.rootViewController = UIViewController()
+        window.rootViewController?.view.addSubview(web)
+        window.isHidden = false
+        defer { window.isHidden = true }
+        web.load(URLRequest(url: ChatAssets.index))
+        for _ in 0..<300 where web.isLoading { try await Task.sleep(for: .milliseconds(20)) }
+        let result = try await web.callAsyncJavaScript("""
+            const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+            const until = async test => { for (let i = 0; i < 100 && !test(); i++) await pause(50); return test(); };
+            await until(() => window.nativeChat);
+            const at = i => new Date(1.7e12 + i * 1000).toISOString();
+            const all = [];
+            for (let i = 0; i < 300; i++) {
+                const base = {turnId: 'turn:' + i, streaming: false, createdAt: at(2 * i), updatedAt: at(2 * i)};
+                all.push({...base, id: 'user:' + i, role: 'user', text: 'question ' + i + '.'});
+                all.push({...base, id: 'assistant:' + i + ':0', role: 'assistant', text: 'answer ' + i + '.\\n\\n' + 'words '.repeat(80)});
+            }
+            const push = (messages, snapshotSequence) => window.nativeChat.push('thread', {kind: 'snapshot', revision: 'r' + snapshotSequence, snapshot: {snapshotSequence, thread: {
+                id: 'transcript-s', projectId: 'p', title: 'Long', modelSelection: {provider: 'claudeAgent', model: ''}, runtimeMode: 'approval-required',
+                interactionMode: 'default', branch: null, worktreePath: '/w', workingDirectory: '/w', createdAt: at(0), updatedAt: at(600), deletedAt: null,
+                latestTurn: {turnId: 'turn:299', state: 'completed', requestedAt: at(598), startedAt: at(598), completedAt: at(599), assistantMessageId: 'assistant:299:0'},
+                messages, activities: [], checkpoints: [], session: null}}});
+            window.nativeChat.push('context', {threadId: 'transcript-s', projectId: 'p', cwd: '/w', projectName: 'Long', readOnly: true, nativeScrollButton: true,
+                appearance: 'light', locale: 'en', chatFontSizePx: 16, surface: '#ffffff'});
+            window.nativeChat.push('providers', []);
+            // On screen, not only in the page: the list keeps rows past its edges.
+            const shows = text => {
+                const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+                while (walker.nextNode()) {
+                    if (!walker.currentNode.data.includes(text)) continue;
+                    const range = document.createRange();
+                    range.selectNodeContents(walker.currentNode);
+                    const box = range.getBoundingClientRect();
+                    if (box.height > 0 && box.bottom > 0 && box.top < innerHeight) return true;
+                }
+                return false;
+            };
+            const list = () => [...document.querySelectorAll('*')].find(e => e.scrollHeight > e.clientHeight + 50 && ['auto', 'scroll'].includes(getComputedStyle(e).overflowY));
+            const left = () => { const l = list(); return l ? Math.round(l.scrollHeight - l.clientHeight - l.scrollTop) : -1; };
+            push(all.slice(-40), 1);
+            const opened = await until(() => shows('answer 299.'));
+            const before = list()?.scrollHeight ?? 0;
+            push(all, 2);
+            const grown = await until(() => (list()?.scrollHeight ?? 0) > before * 5);
+            await pause(500);
+            const stayed = shows('answer 299.'), gap = left();
+            for (let i = 0; i < 40 && !shows('question 0.'); i++) { list().scrollTop = 0; await pause(100); }
+            return JSON.stringify({opened, grown, stayed, gap, first: shows('question 0.')});
+            """, arguments: [:], contentWorld: .page)
+        #expect(result as? String == #"{"opened":true,"grown":true,"stayed":true,"gap":0,"first":true}"#)
+    }
+
     @Test func removedSessionGivesWayToItsNeighborInTheProject() async {
         func row(_ id: String, project: String = "p") -> Session {
             Session(id: id, projectId: project, name: id, title: "", branch: "", worktree: "", cli: "test-agent")
@@ -831,10 +888,9 @@ actor Remote: RemoteServing {
 
         first.workspace.select(session, run: "live")
         first.workspace.conversation?.draft = "first draft"
-        first.workspace.terminal?.draft = "first command"
         list.select(session, on: second)
         #expect(first.workspace.conversation == nil)
-        #expect(first.workspace.terminal == nil)
+        #expect(first.workspace.composer == nil)
         #expect(second.workspace.conversation?.mac == other)
         #expect(second.workspace.conversation?.draft == "")
         #expect(list.monitored.map { $0.model.mac } == [other])
@@ -842,7 +898,6 @@ actor Remote: RemoteServing {
         list.select(session, on: first)
         first.workspace.select(session, run: "live")
         #expect(first.workspace.conversation?.draft == "first draft")
-        #expect(first.workspace.terminal?.draft == "first command")
         #expect(second.workspace.conversation == nil)
         app.tab = .settings
         #expect(!list.showsDetail(of: first))
@@ -917,26 +972,18 @@ actor Remote: RemoteServing {
         let workspace = SessionCoordinator(container: container, mac: mac)
         workspace.select(session, run: "one")
         workspace.conversation?.draft = "First message"
-        workspace.terminal?.draft = "echo first"
-        workspace.showingTerminal = true
         let shell = Session(id: "shell", projectId: "p", name: "Shell", title: "", branch: "", worktree: "", cli: "")
         workspace.select(shell, run: "two")
-        #expect(workspace.showingTerminal)
-        #expect(workspace.terminal?.draft.isEmpty == true)
+        #expect(workspace.conversation?.draft.isEmpty == true)
         workspace.select(session, run: "new")
-        #expect(!workspace.showingTerminal)
-        #expect(workspace.terminal?.run == "new")
+        #expect(workspace.run == "new")
         #expect(workspace.conversation?.draft == "First message")
-        #expect(workspace.terminal?.draft == "echo first")
-        #expect(terminal.writes.isEmpty)
         #expect(await remote.messages.isEmpty)
     }
 
-    @Test func dialogOffersToolsForTheCurrentComposer() {
-        #expect(ComposerTool.available(draft: "", mode: .chat, agent: true) == [.commands, .mention, .code])
-        #expect(ComposerTool.available(draft: "review", mode: .chat, agent: true) == [.mention, .code, .clear])
-        #expect(ComposerTool.available(draft: "", mode: .terminal, agent: true) == [.commands, .mention, .keys])
-        #expect(ComposerTool.available(draft: "echo", mode: .terminal, agent: false) == [.keys, .clear])
+    @Test func dialogOffersToolsForTheCurrentDraft() {
+        #expect(ComposerTool.available(draft: "") == [.commands, .mention, .code])
+        #expect(ComposerTool.available(draft: "review") == [.mention, .code, .clear])
     }
 
     @Test func dismissingActionsOnlyTargetsTheOriginalComposer() async {
@@ -945,21 +992,14 @@ actor Remote: RemoteServing {
         workspace.pendingTool = .commands
         workspace.finishActions()
         #expect(workspace.conversation?.composerTool == .commands)
-        #expect(workspace.terminal?.composerTool == nil)
         #expect(workspace.pendingTool == nil)
-        workspace.showingTerminal = true
-        workspace.pendingTool = .keys
-        workspace.finishActions()
-        #expect(workspace.terminal?.composerTool == .keys)
         workspace.showingActions = true
         workspace.pendingTool = .clear
         workspace.select(session, run: "replacement")
         workspace.finishActions()
         #expect(!workspace.showingActions)
         #expect(workspace.pendingTool == nil)
-        #expect(workspace.terminal?.composerTool == nil)
         #expect(workspace.conversation?.composerTool == .commands)
-        #expect(terminal.writes.isEmpty)
         #expect(await remote.messages.isEmpty)
     }
 
@@ -973,17 +1013,31 @@ actor Remote: RemoteServing {
         #expect(chat(worktree: "/work") == nil)
     }
 
-    @Test func viewingTabsSurvivesTerminalChangesUntilLeavingTheTask() {
+    @Test func viewingTabsSurvivesANewRunUntilLeavingTheTask() {
         let workspace = SessionCoordinator(container: container, mac: mac)
         workspace.select(session, run: "old")
+        // An older Mac's are picked in the options sheet, which goes first.
         workspace.showingActions = true
-        workspace.showingTabs = true
+        workspace.pendingTabs = true
+        #expect(!workspace.showingTabs)
+        workspace.showingActions = false
+        workspace.finishActions()
+        #expect(workspace.showingTabs && !workspace.pendingTabs)
         workspace.select(session, run: nil)
-        #expect(workspace.showingTabs && workspace.showingActions)
+        #expect(workspace.showingTabs)
         workspace.select(session, run: "new")
-        #expect(workspace.showingTabs && workspace.showingActions)
+        #expect(workspace.showingTabs)
         workspace.select(nil, run: nil)
-        #expect(!workspace.showingTabs && !workspace.showingActions)
+        #expect(!workspace.showingTabs)
+    }
+
+    @Test func aMacSaysWhetherATaskHasTabs() throws {
+        func state(_ more: String) throws -> SessionState {
+            try JSONDecoder().decode(SessionState.self, from: Data(#"{"live":true,"busy":false,"needsInput":false\#(more)}"#.utf8))
+        }
+        #expect(try state(#","hasTabs":true"#).hasTabs == true)
+        #expect(try state(#","hasTabs":false"#).hasTabs == false)
+        #expect(try state("").hasTabs == nil, "an older Mac")
     }
 
     @Test func handoffMenuTargetsTheOtherAgentAndReplacesTheConversation() async throws {
@@ -1026,7 +1080,7 @@ actor Remote: RemoteServing {
         workspace.reconcile(model)
         #expect(workspace.conversation !== original)
         #expect(workspace.conversation?.draft == "draft")
-        #expect(workspace.terminal?.run == "new")
+        #expect(workspace.run == "new")
         #expect(workspace.showingActions)
         let back = SessionActionModel(action: .handoff(claude, .codex), sessions: model)
         #expect(back.action.title == "Continue in Codex")
@@ -1048,8 +1102,6 @@ actor Remote: RemoteServing {
         create.prompt = "Test"
         #expect(create.command?.project == "p")
         #expect(create.command?.args.prompt == "Test")
-        create.agent = .shell
-        #expect(create.command?.args.prompt == nil)
         create.project = ""
         #expect(create.command == nil)
     }
@@ -1145,7 +1197,7 @@ actor Remote: RemoteServing {
         let sync = chat.delivery.sync
         sync.select(target.run)
         chat.draft = "phone"
-        try await sync.flushChat(chat.draft, target: target, using: chat.input)
+        try await sync.flushChat(chat.draft, target: target, using: remote.draft(on: mac))
         #expect(sync.lastSynced == chat.draft)
         // Hold a read of the old matching draft until after the rejection.
         let gate = AsyncStream<Void>.makeStream()
@@ -1167,13 +1219,13 @@ actor Remote: RemoteServing {
         #expect(await remote.messages.isEmpty)
 
         let local = chat.draft
-        let other = try await sync.exchange(.init(target: target), using: chat.input)
+        let other = try await sync.exchange(.init(target: target), using: remote.draft(on: mac))
         #expect(other == "Mac")
         #expect(!sync.merge(sent: local, current: chat.draft, remote: other))
         #expect(sync.lastSynced == "phone")
         // Choosing the phone draft permits a compare-and-swap against the Mac version we saw.
         sync.resolveConflict(with: other)
-        try await sync.flushChat(local, target: target, using: chat.input)
+        try await sync.flushChat(local, target: target, using: remote.draft(on: mac))
         #expect(await remote.sharedDraft == "phone")
         #expect(sync.merge(sent: local, current: local, remote: "next Mac edit"))
     }
@@ -1251,154 +1303,6 @@ actor Remote: RemoteServing {
         #expect(ChatAssets.asset(try #require(URL(string: "cascade-chat://page/ChatPage.js"))) != nil)
         #expect(ChatAssets.asset(try #require(URL(string: "https://page/ChatPage.js"))) == nil)
         #expect(ChatAssets.asset(try #require(URL(string: "cascade-chat://page/sub/ChatPage.js"))) == nil)
-    }
-
-    @Test func switchingMacsBeforeReturnAcknowledgementRequiresExplicitRecovery() async throws {
-        let app = AppCoordinator()
-        app.focus(mac)
-        let other = PairedMac(id: "other", name: "Mini", address: "mini.local:8000", token: "other")
-        let list = SessionDirectory(macs: [mac, other], app: app, container: container)
-        let first = list.hosts[0], second = list.hosts[1]
-        first.workspace.select(session, run: "pty")
-        let original = try #require(first.workspace.terminal)
-        let watcher = Task { await original.watch() }
-        defer { watcher.cancel() }
-        for _ in 0..<100 where !original.connected { try? await Task.sleep(for: .milliseconds(5)) }
-        try #require(original.connected)
-        original.draft = "make install"
-        original.submit()
-        #expect(original.sending)
-        // A metadata refresh should leave the original delivery alone.
-        first.workspace.select(session, run: "pty")
-        #expect(original.sending)
-        list.select(session, on: second)
-        #expect(!terminal.open)
-        second.workspace.select(session, run: "pty")
-        #expect(second.workspace.terminal?.input.isEmpty == true)
-        list.select(session, on: first)
-        first.workspace.select(session, run: "pty")
-        let restored = try #require(first.workspace.terminal)
-        #expect(first.workspace.showingTerminal)
-        #expect(restored.draft.isEmpty)
-        #expect(restored.input.unconfirmed == "make install")
-        terminal.completed = 1
-        let reconnect = Task { await restored.watch() }
-        defer { reconnect.cancel() }
-        for _ in 0..<100 where !restored.connected { try? await Task.sleep(for: .milliseconds(5)) }
-        try #require(restored.connected)
-        await watcher.value
-        #expect(terminal.open)
-        #expect(!restored.canWrite)
-        restored.submit()
-        #expect(!restored.send("\r"))
-        restored.resolveLine(restore: true)
-        #expect(restored.draft == "make install")
-        #expect(restored.canWrite)
-        #expect(terminal.writes == ["make install"])
-    }
-
-    @Test func interruptedLineKeepsTheNewDraftEditableUntilRestore() async throws {
-        let model = container.terminal(mac, session: session, run: "pty")
-        let watcher = Task { await model.watch() }
-        for _ in 0..<100 where !model.connected { try? await Task.sleep(for: .milliseconds(5)) }
-        try #require(model.connected)
-        model.draft = "make install"
-        model.submit()
-        model.draft = "make test"
-        watcher.cancel()
-        await watcher.value
-        #expect(model.canEdit && !model.canWrite)
-        model.resolveLine(restore: true)
-        #expect(model.draft == "make test" && model.input.unconfirmed == "make install")
-        model.draft = ""
-        model.resolveLine(restore: true)
-        #expect(model.draft == "make install" && model.input.unconfirmed == nil)
-        #expect(terminal.writes == ["make install"])
-    }
-
-    @Test func interruptedLineCanBeDismissedWithoutReplayingReturn() async throws {
-        let model = container.terminal(mac, session: session, run: "pty")
-        let watcher = Task { await model.watch() }
-        defer { watcher.cancel() }
-        for _ in 0..<100 where !model.connected { try? await Task.sleep(for: .milliseconds(5)) }
-        try #require(model.connected)
-        model.draft = "echo once"
-        model.submit()
-        watcher.cancel()
-        await watcher.value
-        #expect(model.input.unconfirmed == "echo once")
-        model.resolveLine(restore: false)
-        #expect(model.input.isEmpty)
-        #expect(terminal.writes == ["echo once"])
-    }
-
-    @Test func privateTerminalSubmitDoesNotUploadTheLineForCleanup() async throws {
-        let model = container.terminal(mac, session: session, run: "live")
-        let watcher = Task { await model.watch() }
-        defer { watcher.cancel() }
-        for _ in 0..<100 where !model.connected { try await Task.sleep(for: .milliseconds(5)) }
-        try #require(model.connected)
-        model.draft = "private line"
-        model.submit()
-        terminal.completed = 1
-        for _ in 0..<100 where model.sending { try await Task.sleep(for: .milliseconds(5)) }
-        #expect(terminal.writes == ["private line"] && model.draft.isEmpty)
-        #expect(await remote.checkedMacs.isEmpty)
-    }
-
-    @Test func terminalDictationNeverFallsBackToRawKeys() async throws {
-        for run in ["changed", "live"] {
-            let model = container.terminal(mac, session: session, run: run)
-            let watcher = Task { await model.watch() }
-            for _ in 0..<100 where !model.connected { try await Task.sleep(for: .milliseconds(5)) }
-            try #require(model.connected)
-            model.draft = "review the changes"
-            model.submitDictation(UUID())
-            for _ in 0..<100 where model.sending { try await Task.sleep(for: .milliseconds(5)) }
-            if run == "changed" {
-                #expect(model.draft == "review the changes" && model.writeError != nil)
-            } else {
-                #expect(model.draft.isEmpty && model.writeError == nil)
-            }
-            #expect(terminal.writes.isEmpty)
-            watcher.cancel()
-            await watcher.value
-        }
-        #expect(await remote.dictatedLines == ["review the changes"])
-    }
-
-    @Test func terminalCancelsWithoutResubmittingDraft() async {
-        let model = container.terminal(mac, session: session, run: "pty1")
-        let watcher = Task { await model.watch() }
-        for _ in 0..<100 where !model.connected { try? await Task.sleep(for: .milliseconds(5)) }
-        #expect(model.connected)
-        model.draft = "one\ntwo"
-        model.submit()
-        #expect(terminal.writes.isEmpty)
-        model.draft = ""
-        model.input.sync.startSharing(.init(task: session.id, run: "pty1", mode: .terminal), draft: "")
-        model.draft = "hello"
-        await remote.setDraft("hello")
-        model.submit()
-        #expect(terminal.writes == ["hello"])
-        #expect(model.draft == "hello")
-        model.submit()
-        #expect(terminal.writes.count == 1)
-        terminal.completed = 1
-        for _ in 0..<100 where model.sending { try? await Task.sleep(for: .milliseconds(5)) }
-        #expect(model.draft.isEmpty)
-        for _ in 0..<100 where await !remote.sharedDraft.isEmpty { try? await Task.sleep(for: .milliseconds(5)) }
-        #expect(await remote.sharedDraft.isEmpty)
-        #expect(model.input.unconfirmed == nil)
-        terminal.ready = false
-        model.draft = "keep"
-        model.submit()
-        #expect(model.draft == "keep")
-        watcher.cancel()
-        await watcher.value
-        #expect(!terminal.open)
-        #expect(!model.connected)
-        #expect(terminal.writes.count == 1)
     }
 }
 

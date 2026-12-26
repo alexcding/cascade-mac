@@ -83,7 +83,7 @@ final class FakeRemote: RemoteServing, @unchecked Sendable {
         log("browser \(id) \(request.task)")
         return .init(cursor: id, tab: "tab", tabs: [])
     }
-    func sessionTranscript(peer id: String, session: String, since: String?) async throws -> AgentTranscript {
+    func sessionTranscript(peer id: String, session: String, since: String?, wait: Int?) async throws -> AgentTranscript {
         log("transcript \(id) \(session)")
         return AgentTranscript(revision: "", turns: [], hooks: nil)
     }

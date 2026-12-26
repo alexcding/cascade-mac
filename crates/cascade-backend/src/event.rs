@@ -152,6 +152,9 @@ pub enum Event {
     },
     /// The Macs paired to see this one's sessions changed: one paired, or one was revoked.
     RemoteClients,
+    /// A first phone looks at this Mac, or the last one stopped: one that did may soon ask for a way in from
+    /// another network (`RemoteMeeting`).
+    RemoteListening { listening: bool },
     /// This Mac's listener went on or off (`GET /api/remote`): the app advertises it while it is on.
     RemoteHost,
     /// The Macs this one paired with changed.
@@ -217,6 +220,7 @@ mod tests {
         assert_eq!(Value::from(Event::Tasks), json!({"type":"tasks"}));
         assert_eq!(Value::from(Event::Reload), json!({"type":"reload"}));
         assert_eq!(Value::from(Event::RemoteClients), json!({"type":"remote-clients"}));
+        assert_eq!(Value::from(Event::RemoteListening { listening: true }), json!({"type":"remote-listening","listening":true}));
         assert_eq!(Value::from(Event::RemoteHost), json!({"type":"remote-host"}));
         assert_eq!(Value::from(Event::RemotePeers), json!({"type":"remote-peers"}));
         assert_eq!(Value::from(Event::RemotePairing), json!({"type":"remote-pairing"}));

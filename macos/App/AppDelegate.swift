@@ -256,7 +256,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        if !hasVisibleWindows { showWindow() }
+        // Not `hasVisibleWindows`: a tab shown to a paired device is in a clear window of its own.
+        revealWindow()
         return true
     }
 

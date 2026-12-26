@@ -41,7 +41,8 @@ final class SessionDirectory {
     }
 
     var monitored: [SessionHost] {
-        guard app.tab == .sessions, app.macID != nil else { return [] }
+        guard app.macID != nil else { return [] }
+        guard app.tab == .sessions else { return app.showingDevices ? hosts : [] }
         return sidebar ? hosts : [active].compactMap { $0 }
     }
 
@@ -115,7 +116,7 @@ final class SessionDirectory {
         }
         // Newer than the list kept from before: looked for once more, in what the Mac says now.
         Task {
-            await host.model.refresh()
+            await host.model.reload()
             guard app.wanted == wanted, host.model.error == nil else { return }
             app.wanted = nil
             if let session = host.model.snapshot?.tasks.first(where: { $0.id == wanted.task }) { select(session, on: host) }
@@ -133,7 +134,7 @@ final class SessionDirectory {
         let original = active
         let selected = original?.workspace.selected?.id
         Task {
-            await host.model.refresh()
+            await host.model.reload()
             guard app.tab == .sessions, active === original, original?.workspace.selected?.id == selected,
                   hosts.contains(where: { $0 === host }) else { return }
             if let id = reply.task, let session = host.model.snapshot?.tasks.first(where: { $0.id == id }) {

@@ -13,7 +13,7 @@ use serde_json::Value;
 use tokio::{net::TcpStream, task::JoinHandle};
 use tokio_rustls::TlsConnector;
 
-use super::{compression, identity, punch};
+use super::{compression, delta, identity, punch};
 
 /// Connecting and the TLS handshake; then the answer's headers, and each piece of its body after
 /// them. A large answer that keeps coming is not cut off; pairing bounds its whole exchange itself.
@@ -44,6 +44,18 @@ impl std::fmt::Display for Unanswered {
 }
 
 impl std::error::Error for Unanswered {}
+
+/// Nothing of the request left this device: the connection had closed. It can go over another, whatever it asks.
+#[derive(Debug)]
+pub(crate) struct Unsent;
+
+impl std::fmt::Display for Unsent {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("the connection to the other Mac had closed")
+    }
+}
+
+impl std::error::Error for Unsent {}
 
 fn not_pinned(error: &std::io::Error) -> bool {
     matches!(
@@ -180,6 +192,11 @@ impl Channel {
     }
 
     pub(crate) async fn send(&mut self, method: Method, path: &str, token: Option<&str>, body: Option<&Value>) -> Result<Response<Incoming>> {
+        self.ask(method, path, token, body, None).await
+    }
+
+    /// `send`; with `have`, what the caller already has of the answer (`delta::HAVE`).
+    pub(crate) async fn ask(&mut self, method: Method, path: &str, token: Option<&str>, body: Option<&Value>, have: Option<&str>) -> Result<Response<Incoming>> {
         let mut builder = Request::builder()
             .method(method)
             .uri(path)
@@ -190,6 +207,9 @@ impl Channel {
             if !matches!(path.split('?').next(), Some("/api/stream" | "/api/terminal")) {
                 builder = builder.header(header::ACCEPT_ENCODING, "gzip");
             }
+        }
+        if let Some(have) = have {
+            builder = builder.header(delta::HAVE, have);
         }
         // Only finalization waits for a model turn. Audio chunks stay short.
         let timeout = if path == "/api/dictation" && body.is_some_and(|frame| frame["action"] == "finish") {
@@ -211,12 +231,16 @@ impl Channel {
         }
         let request = builder.body(Full::new(Bytes::from(body)))?;
         tokio::time::timeout(timeout, async {
-            self.sender.ready().await?;
-            self.sender.send_request(request).await
+            self.sender.ready().await.context(Unsent)?;
+            self.sender.try_send_request(request).await.map_err(|mut failed| {
+                let unsent = failed.take_message().is_some();
+                let error = anyhow::Error::from(failed.into_error());
+                if unsent { error.context(Unsent) } else { error }
+            })
         })
         .await
         .context("the other Mac stopped answering")
-        .and_then(|sent| sent.map_err(anyhow::Error::from))
+        .and_then(|sent| sent)
         .context(Unanswered)
     }
 }
@@ -237,12 +261,34 @@ pub(crate) async fn request(
 }
 
 pub(crate) async fn read_json(response: Response<Incoming>, limit: usize) -> Result<(StatusCode, Value)> {
+    let answer = read(response, limit).await?;
+    Ok((answer.status, serde_json::from_slice(&answer.bytes).unwrap_or(Value::Null)))
+}
+
+/// An answer read whole.
+pub(crate) struct Answer {
+    pub status: StatusCode,
+    pub bytes: Vec<u8>,
+    /// The hash of all of it, from a host that tells what changed.
+    pub whole: Option<String>,
+    /// `bytes` is what changed.
+    pub delta: bool,
+}
+
+pub(crate) async fn read(response: Response<Incoming>, limit: usize) -> Result<Answer> {
+    read_within(response, limit, EXCHANGE).await
+}
+
+/// `read`, given up once nothing more of it came for `quiet`.
+pub(crate) async fn read_within(response: Response<Incoming>, limit: usize, quiet: Duration) -> Result<Answer> {
     let status = response.status();
+    let whole = response.headers().get(delta::WHOLE).and_then(|hash| hash.to_str().ok()).map(str::to_owned);
+    let delta = response.headers().contains_key(delta::DELTA);
     let gzip = response.headers().get(header::CONTENT_ENCODING).is_some_and(|v| v == "gzip");
     let mut body = response.into_body();
     let mut bytes = Vec::new();
     loop {
-        let frame = match tokio::time::timeout(EXCHANGE, body.frame()).await {
+        let frame = match tokio::time::timeout(quiet.min(EXCHANGE), body.frame()).await {
             Err(_) => return Err(anyhow::anyhow!("the other Mac stopped answering").context(Unanswered)),
             Ok(None) => break,
             Ok(Some(frame)) => frame.context("the other Mac's answer").context(Unanswered)?,
@@ -257,32 +303,23 @@ pub(crate) async fn read_json(response: Response<Incoming>, limit: usize) -> Res
     if gzip {
         bytes = tokio::task::spawn_blocking(move || compression::inflate(&bytes, limit)).await.context(Unanswered)?.context(Unanswered)?;
     }
-    Ok((status, serde_json::from_slice(&bytes).unwrap_or(Value::Null)))
+    Ok(Answer { status, bytes, whole, delta })
 }
 
+#[cfg(feature = "host")]
 /// A connection to the other Mac's terminal daemon (`terminal`), upgraded from `GET path`: what
 /// is written to it and read from it is the daemon's protocol, through the other Mac's filter.
 pub(crate) type Socket = TokioIo<hyper::upgrade::Upgraded>;
 
+#[cfg(feature = "host")]
 pub(crate) struct Upgraded {
     pub io: Socket,
     pub packed: bool,
 }
 
-/// Opens `path` with `Upgrade: <protocol>` and answers the upgraded connection; an answer other
-/// than `101` is the status it came with, for the caller to read.
-#[cfg_attr(not(feature = "host"), allow(dead_code))]
-pub(crate) async fn upgrade(
-    route: impl Into<Route<'_>>,
-    tls: rustls::ClientConfig,
-    path: &str,
-    protocol: &str,
-    token: &str,
-) -> Result<std::result::Result<Upgraded, StatusCode>> {
-    upgraded(dial(route.into(), tls).await?, path, protocol, token).await
-}
-
-/// `upgrade`, on a connection just made.
+#[cfg(feature = "host")]
+/// Opens `path` with `Upgrade: <protocol>` on a connection just made, and answers the upgraded connection; an
+/// answer other than `101` is the status it came with, for the caller to read.
 pub(crate) async fn upgraded(Dialled { io, packed }: Dialled, path: &str, protocol: &str, token: &str) -> Result<std::result::Result<Upgraded, StatusCode>> {
     tokio::time::timeout(EXCHANGE, async {
         let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(io)).await?;
@@ -310,13 +347,51 @@ pub(crate) async fn upgraded(Dialled { io, packed }: Dialled, path: &str, protoc
 }
 
 /// TCP keepalive: a Mac that slept or left the network without closing its connection is found
-/// gone within about a minute, so an open terminal does not hold its slot for ever.
+/// gone within about a minute, so an open terminal does not hold its slot for ever. And no Nagle: the
+/// end of a frame or a key press would wait for the other end's delayed acknowledgement.
 pub(crate) fn keep_alive(stream: &tokio::net::TcpStream) {
     let probes = socket2::TcpKeepalive::new()
         .with_time(Duration::from_secs(30))
         .with_interval(Duration::from_secs(10))
         .with_retries(3);
     let _ = socket2::SockRef::from(stream).set_tcp_keepalive(&probes);
+    let _ = stream.set_nodelay(true);
+}
+
+/// The host sends a keep-alive every 15 seconds; a stream silent for longer than this is dead.
+const SILENT: Duration = if cfg!(test) { Duration::from_secs(2) } else { Duration::from_secs(45) };
+
+/// The events a Mac tells (`/api/stream`), one after another, for the iPhone and for another Mac.
+pub(crate) struct Events {
+    body: Incoming,
+    _connection: Connection,
+    packed: bool,
+    parser: Sse,
+    ready: std::collections::VecDeque<String>,
+    heard: tokio::time::Instant,
+}
+
+impl Events {
+    pub(crate) fn new(Open { response, connection, packed }: Open) -> Self {
+        Self { body: response.into_body(), _connection: connection, packed, parser: Sse::default(), ready: Default::default(), heard: tokio::time::Instant::now() }
+    }
+
+    /// The next event, `Null` for one that is not JSON; or why there are no more. Nothing is lost when it is dropped
+    /// before it answers.
+    pub(crate) async fn next(&mut self) -> Result<Value> {
+        loop {
+            if let Some(event) = self.ready.pop_front() {
+                return Ok(serde_json::from_str(&event).unwrap_or(Value::Null));
+            }
+            let frame = tokio::time::timeout_at(self.heard + SILENT, self.body.frame()).await.context("the Mac stopped answering")?;
+            let Ok(data) = frame.context("the Mac closed the connection")?.context("the connection broke")?.into_data() else { continue };
+            self.heard = tokio::time::Instant::now();
+            for event in self.parser.events(&data, self.packed) {
+                self.ready.push_back(event?);
+            }
+            anyhow::ensure!(!self.parser.oversized(), "the Mac sent an oversized event");
+        }
+    }
 }
 
 /// Server-sent events as they arrive in pieces: lines end in LF, CRLF or CR, and a blank line

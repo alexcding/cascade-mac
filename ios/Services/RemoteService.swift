@@ -45,7 +45,6 @@ protocol RemoteServing: Sendable {
     func report(_ drops: [ConnectionDrop], to mac: PairedMac) async throws
     func input(on mac: PairedMac, request: InputRequest) async throws -> String
     func dictate(on mac: PairedMac, frame: DictationFrame) async throws
-    func sendDictation(on mac: PairedMac, delivery: DictationSend) async throws
     func sessions(on mac: PairedMac) async throws -> SessionSnapshot
     func states(on mac: PairedMac) async throws -> SessionReport
     @MainActor func changes(on mac: PairedMac) throws -> RemoteFeed<RemoteChanges>
@@ -55,7 +54,7 @@ protocol RemoteServing: Sendable {
     func chats(on mac: PairedMac) async throws -> [ChatSummary]
     func chat(on mac: PairedMac, thread: String, since: String?) async throws -> Transcript
     func sendChat(on mac: PairedMac, target: InputTarget, text: String) async throws
-    func transcript(on mac: PairedMac, task: String, since: String?) async throws -> Transcript
+    func transcript(on mac: PairedMac, task: String, since: String?, wait: Int?) async throws -> Transcript
 }
 
 private struct Reply<Value: Decodable>: Decodable {
@@ -89,6 +88,7 @@ struct RemoteService: RemoteServing {
         var mac: PairedMac?
         var task: String?
         var since: String?
+        var wait: Int?
         var address: String?
         var code: String?
         var label: String?
@@ -97,7 +97,6 @@ struct RemoteService: RemoteServing {
         var browser: RemoteBrowserRequest?
         var compose: ComposerRequest?
         var frame: DictationFrame?
-        var delivery: DictationSend?
         var input: InputRequest?
         var chat: ChatSend?
         var reach: MacReach?
@@ -196,16 +195,13 @@ struct RemoteService: RemoteServing {
     }
 
     func report(_ drops: [ConnectionDrop], to mac: PairedMac) async throws {
-        let told = drops.map { Drop(at: Int($0.at.timeIntervalSince1970), road: $0.road ?? "", seconds: $0.seconds, why: $0.why) }
+        let told = drops.map { Drop(at: Int($0.at.timeIntervalSince1970), road: $0.road ?? "", seconds: $0.seconds,
+                                   why: ($0.unmet.map { "iCloud: \($0) " } ?? "") + $0.why) }
         let _: Bool = try await perform(Request(op: "drops", mac: mac, drops: told))
     }
 
     func check(_ mac: PairedMac) async throws {
         let _: Bool = try await perform(Request(op: "check", mac: mac))
-    }
-
-    func sendDictation(on mac: PairedMac, delivery: DictationSend) async throws {
-        let _: Bool = try await perform(Request(op: "sendDictation", mac: mac, delivery: delivery))
     }
 
     func dictate(on mac: PairedMac, frame: DictationFrame) async throws {
@@ -257,8 +253,8 @@ struct RemoteService: RemoteServing {
         guard sent else { throw RemoteError(message: "The Mac didn’t confirm delivery. Check Chat before retrying.") }
     }
 
-    func transcript(on mac: PairedMac, task: String, since: String?) async throws -> Transcript {
-        try await perform(Request(op: "transcript", mac: mac, task: task, since: since))
+    func transcript(on mac: PairedMac, task: String, since: String?, wait: Int?) async throws -> Transcript {
+        try await perform(Request(op: "transcript", mac: mac, task: task, since: since, wait: wait))
     }
 }
 
@@ -289,10 +285,12 @@ private func receive(_ context: UInt, _ pointer: UnsafeMutablePointer<CChar>?) {
 
 @MainActor final class RemoteFeed<Value: Decodable & Sendable> {
     let values: AsyncThrowingStream<Value, Error>
-    private(set) var handle: OpaquePointer?
+    private var handle: OpaquePointer?
+    private var onClose: (() -> Void)?
 
-    init(values: AsyncThrowingStream<Value, Error>) {
+    init(values: AsyncThrowingStream<Value, Error>, onClose: (() -> Void)? = nil) {
         self.values = values
+        self.onClose = onClose
     }
 
     init(request: some Encodable, onOverflow: (@Sendable (Value) -> Value)? = nil) throws {
@@ -315,50 +313,9 @@ private func receive(_ context: UInt, _ pointer: UnsafeMutablePointer<CChar>?) {
     func close() {
         if let handle { cascade_stream_close(handle) }
         handle = nil
+        onClose?()
+        onClose = nil
     }
 
     isolated deinit { close() }
-}
-
-struct TerminalScreen: Decodable, Sendable {
-    let text: String
-    let truncated: Bool
-    var reflow: String?
-    var completedLines: UInt64?
-}
-
-typealias TerminalFrames = AsyncThrowingStream<TerminalScreen, Error>
-
-@MainActor protocol TerminalServing: AnyObject {
-    func connect(mac: PairedMac, task: String, run: String) throws -> TerminalFrames
-    func write(_ data: String, line: Bool) -> Bool
-    func close()
-}
-
-@MainActor final class TerminalService: TerminalServing {
-    private struct Target: Encodable {
-        let op = "terminal"
-        let mac: PairedMac
-        let task: String
-        let run: String
-    }
-
-    private var feed: RemoteFeed<TerminalScreen>?
-
-    func connect(mac: PairedMac, task: String, run: String) throws -> TerminalFrames {
-        close()
-        let stream = try RemoteFeed<TerminalScreen>(request: Target(mac: mac, task: task, run: run))
-        feed = stream
-        return stream.values
-    }
-
-    func write(_ data: String, line: Bool) -> Bool {
-        guard let handle = feed?.handle, !data.utf8.contains(0) else { return false }
-        return cascade_terminal_write(handle, data, line)
-    }
-
-    func close() {
-        feed?.close()
-        feed = nil
-    }
 }

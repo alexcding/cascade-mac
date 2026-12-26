@@ -84,7 +84,7 @@ extension TerminalSession: TerminalPaneServing {
     /// the sessions it is not showing. Either way the surface should stop drawing frames nobody sees.
     func applyPresentation(focus: Bool) {
         let view = surface.attachedPlatformView
-        let visible = (view?.window?.occlusionState.contains(.visible) ?? true) && view?.isHiddenOrHasHiddenAncestor != true
+        let visible = (view?.window.map { $0.isVisible && $0.occlusionState.contains(.visible) } ?? true) && view?.isHiddenOrHasHiddenAncestor != true
         let drawing = visible || captureViewport != nil
         if surface.isSurfaceVisible != drawing { surface.isSurfaceVisible = drawing }
         // Already outside the update pass. Avoid queuing a focus request that could

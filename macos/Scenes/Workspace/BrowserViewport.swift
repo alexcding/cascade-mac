@@ -57,17 +57,24 @@ import WebKit
         capturedTerminal?.applyPresentation(focus: false)
         window.isReleasedWhenClosed = false
         window.isExcludedFromWindowsMenu = true
+        // On screen but clear, behind everything: in a window that is not, WebKit runs a page's timers once a
+        // second and its animation frames never.
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
         surface.removeFromSuperview()
         surface.isHidden = false
         surface.frame = CGRect(origin: .zero, size: size)
         window.contentView = surface
         surface.autoresizingMask = []
+        window.orderBack(nil)
     }
 
     func attach(to host: NSScrollView) {
         guard context?.remotePanel === self, host.documentView !== surface else { return }
         let size = surface.frame.size
         if window.contentView === surface { window.contentView = nil }
+        window.orderOut(nil)
         host.documentView = surface
         surface.autoresizingMask = []
         surface.setFrameSize(size)
@@ -79,11 +86,14 @@ import WebKit
         host.documentView = nil
         window.contentView = surface
         surface.autoresizingMask = []
+        window.orderBack(nil)
     }
 
     func end() {
         guard let context, context.remotePanel === self else { return }
         expiry?.cancel()
+        // First, or a terminal still in it is taken for one on screen, and goes on drawing.
+        window.orderOut(nil)
         if let terminal = capturedTerminal, terminal.captureViewport === self {
             terminal.captureViewport = nil
             terminal.applyPresentation(focus: false)
@@ -105,6 +115,16 @@ import WebKit
         address = nil
     }
 
+    /// The tabs a paired device may see: an empty start page and a Terminal tab with no shell are none.
+    static func shared(_ context: WorkspaceContext) -> [WorkspaceTab] {
+        context.tabs.filter { tab in
+            if case .page(let page) = tab { return safeWebURL(page.url) != nil && page.isOwned() }
+            guard let model = context.workspaceViewModel else { return false }
+            if case .tool(let tool) = tab, tool.tool == .terminal { return model.shell(for: tool) != nil }
+            return true
+        }
+    }
+
     static func frame(in context: WorkspaceContext, viewer: String, request: RemoteBrowserRequest,
                       prepare: (WorkspaceTab) -> Void = { _ in }) async throws -> RemoteBrowserFrame {
         if request.close == true {
@@ -112,12 +132,7 @@ import WebKit
                old.owner == viewer, old.stream == stream { old.end() }
             return RemoteBrowserFrame(cursor: "", tab: "", tabs: [])
         }
-        let available = context.tabs.filter { tab in
-            if case .page(let page) = tab { return safeWebURL(page.url) != nil && page.isOwned() }
-            guard let model = context.workspaceViewModel else { return false }
-            if case .tool(let tool) = tab, tool.tool == .terminal { return model.shell(for: tool) != nil }
-            return true
-        }
+        let available = shared(context)
         let selectedID = request.tab ?? context.activeID
         guard let selected = available.first(where: { $0.id == selectedID }) ?? (request.tab == nil ? available.first : nil) else {
             throw BackendError.operation(String(localized: "Open a tab in this task on the Mac."))
@@ -186,7 +201,7 @@ import WebKit
         }
         guard surface.bounds.size == size else { throw Self.stale }
         let lowData = request.lowData == true
-        let longest: CGFloat = lowData ? 1080 : 1920
+        let longest: CGFloat = 1920
         let backing = surface.window?.backingScaleFactor ?? 1
         let scale = min(backing, longest / max(size.width, size.height))
         func snapshot(_ view: WKWebView) async throws -> CGImage {
@@ -199,19 +214,22 @@ import WebKit
         }
         var missedTap = false
         if let input = request.input {
-            guard let view, let url = address, url == view.url, !view.isLoading, page?.dialogs.request == nil else { throw Self.stale }
-            let seen = document
+            guard let view else { throw Self.stale }
+            let settled = address != nil && address == view.url && !view.isLoading && page?.dialogs.request == nil
+            // A finger still scrolls as the page it scrolled leaves: there is nothing to do, and nothing wrong.
+            guard settled || input.scroll != nil else { throw Self.stale }
+            let url = address, seen = document
             cursor = nil
             // The host may have scrolled, or a modal may have appeared, without
             // navigation or another frame request. Never click through that change.
             if input.scroll == nil {
                 let current = try await snapshot(view)
-                missedTap = try await !encoder.stillShows(current)
+                missedTap = try await !encoder.stillShows(current, near: CGPoint(x: input.x, y: input.y), within: 44 * scale)
                 guard context.remotePanel === self, page?.webView === view, page?.isOwned() == true,
                       surface.bounds.size == size, document == seen, url == view.url,
                       !view.isLoading, page?.dialogs.request == nil else { throw Self.stale }
             }
-            if !missedTap { try await deliver(input, to: view) }
+            if settled, !missedTap { try await deliver(input, to: view) }
         }
         let capturedDocument = document
         let capturedURL = view?.isLoading == true ? nil : view?.url

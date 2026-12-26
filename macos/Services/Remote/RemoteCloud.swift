@@ -4,11 +4,16 @@ import Security
 /// Whether this build may use iCloud. Only one signed with a provisioning profile is: an ad-hoc or
 /// plain development build carries no iCloud entitlement, and `CKContainer` would trap in it.
 enum RemoteCloud {
-    static let container: String? = {
-        guard let task = SecTaskCreateFromSelf(nil),
-              let value = SecTaskCopyValueForEntitlement(task, "com.apple.developer.icloud-container-identifiers" as CFString, nil) else { return nil }
-        return (value as? [String])?.first
-    }()
+    static let container: String? = granted("com.apple.developer.icloud-container-identifiers").first
+
+    /// Whether this build may make an invitation's one-time link, an entitlement of its own:
+    /// `CKShare` traps without it (docs/remote/08-anywhere.md, "Signing").
+    static let invites = granted("com.apple.developer.icloud-extended-share-access").contains("InProcessOneTimeLinks")
+
+    private static func granted(_ entitlement: String) -> [String] {
+        guard let task = SecTaskCreateFromSelf(nil) else { return [] }
+        return SecTaskCopyValueForEntitlement(task, entitlement as CFString, nil) as? [String] ?? []
+    }
 
     /// Connect from anywhere, on until it is turned off.
     static let setting = "remoteAnywhere"

@@ -44,14 +44,36 @@ final class SessionsViewModel {
     private var meeting: Task<Void, any Error>?
     /// How often the addresses are asked while iCloud is waited for.
     private let knocking: Duration
+    /// How long the ways known are tried alone, before iCloud is asked for one beside them.
+    private let headStart: Duration?
+    private let kept: KeptAnswers?
+    private let pairing: Int
+    private var keptList: KeptAnswers.List?
+    /// Whether the Mac has answered since the app opened: what is shown until then was kept from before,
+    /// and says nothing of what runs now.
+    private(set) var answered = false
+    private var feed: RemoteFeed<RemoteChanges>?
+    /// What was being tried is of no more use: tried again at once.
+    private var again = false
 
-    init(mac: PairedMac, remote: any RemoteServing, roads: MacRoads? = nil, defaults: UserDefaults? = nil, tunnel: (any Tunnelling)? = nil, knocking: Duration = .seconds(5)) {
+    init(mac: PairedMac, remote: any RemoteServing, roads: MacRoads? = nil, defaults: UserDefaults? = nil, tunnel: (any Tunnelling)? = nil,
+         knocking: Duration = .seconds(5), headStart: Duration? = nil, kept: KeptAnswers? = nil) {
         self.mac = mac
         self.remote = remote
         self.roads = roads
         self.tunnel = tunnel
         self.knocking = knocking
+        self.headStart = headStart
+        self.kept = kept
+        pairing = kept?.pairing(mac.id) ?? 0
         receipts = ChatReadState(mac: mac.id, defaults: defaults)
+        if let list = kept?.list(mac.id) {
+            keptList = list
+            snapshot = SessionSnapshot(projects: list.projects, tasks: list.tasks, states: [:], sidebar: list.sidebar)
+            chats = list.chats
+            loadedChats = !list.chats.isEmpty
+            revision = 1
+        }
     }
 
     struct Group: Identifiable {
@@ -102,11 +124,18 @@ final class SessionsViewModel {
     func monitor(notify: (RemoteChanges) -> Void) async {
         // Of the time before this one, which ended with the app in the background or another tab shown.
         eventsLive = false
+        roads?.link(mac, .connecting)
+        defer { meeting?.cancel(); meeting = nil; feed = nil; keep() }
+        var failures = 0
         while !Task.isCancelled {
             var lost: RemoteError?
+            again = false
+            if error != nil { roads?.link(mac, .connecting) }
             do {
                 let feed = try remote.changes(on: mac)
-                defer { feed.close() }
+                self.feed = feed
+                let beside = Task { await self.lookBeside(feed) }
+                defer { beside.cancel(); feed.close(); self.feed = nil }
                 try await withTaskCancellationHandler {
                     for try await changes in feed.values {
                         guard !Task.isCancelled else { return }
@@ -114,6 +143,8 @@ final class SessionsViewModel {
                         // Behind the first look at the tasks, which is what the person waits for.
                         if !eventsLive, let roads { Task { [mac] in await roads.connected(mac) } }
                         eventsLive = true
+                        beside.cancel()
+                        meeting?.cancel(); meeting = nil
                         await refresh(changes)
                         guard !Task.isCancelled else { return }
                         notify(changes)
@@ -127,9 +158,15 @@ final class SessionsViewModel {
                 lost = error as? RemoteError
             }
             guard !Task.isCancelled else { return }
-            if let lost { roads?.lost(mac, lost) }
+            if again { continue }
+            if let lost {
+                roads?.lost(mac, lost)
+                if lost.dropped != nil { roads?.link(mac, .connecting) }
+            }
             let failedRead = eventsLive && error != nil
             eventsLive = false
+            // It had held for a while: looked for at once by every way, rather than asked at its addresses first.
+            if let up = lost?.dropped?.seconds, up >= 5, tunnel != nil { continue }
             if let lost, lost.unreachable, lost.dropped == nil, tunnel != nil {
                 // Asked at every address just now: asking them all again only holds up the other way.
                 request += 1
@@ -141,11 +178,34 @@ final class SessionsViewModel {
             if error == nil, let up = lost?.dropped?.seconds, up >= 5 { continue }
             if await meet() { continue }
             guard !Task.isCancelled else { return }
-            let seconds = error == nil ? 10 : 20
+            roads?.link(mac, error == nil ? .connected(roads?.current[mac.id]) : .away(problem))
+            failures = error == nil ? 0 : failures + 1
+            // A Mac that restarts, or a network that blinks, is back within seconds.
+            let seconds = switch failures { case 0: 10; case 1: 3; case 2: 8; default: 20 }
             let pause = Task { _ = try? await Task.sleep(for: .seconds(seconds)) }
             self.pause = pause
             await withTaskCancellationHandler { await pause.value } onCancel: { pause.cancel() }
         }
+    }
+
+    /// Asks iCloud for a way while the known ones are still tried: from another network a Mac's own address
+    /// gives no answer at all, and is waited for in vain.
+    private func lookBeside(_ feed: RemoteFeed<RemoteChanges>) async {
+        guard let tunnel, (try? await Task.sleep(for: headStart ?? (roads?.cellular == true ? .milliseconds(300) : .seconds(1)))) != nil,
+              !eventsLive else { return }
+        let meeting = meeting(by: tunnel)
+        guard (try? await meeting.value) != nil, !Task.isCancelled, !eventsLive else { return }
+        self.meeting = nil
+        again = true
+        feed.close()
+    }
+
+    /// The one under way, or a new one.
+    private func meeting(by tunnel: any Tunnelling) -> Task<Void, any Error> {
+        if let meeting, !meeting.isCancelled { return meeting }
+        let meeting = Task { [mac] in try await tunnel.open(to: mac) }
+        self.meeting = meeting
+        return meeting
     }
 
     /// Connects to a Mac that none of its addresses reaches, introduced by iCloud. Answers whether to try it
@@ -153,9 +213,8 @@ final class SessionsViewModel {
     private func meet() async -> Bool {
         guard let tunnel, unreachable else { return false }
         reaching = true
-        defer { reaching = false; meeting = nil }
-        let meeting = Task { [mac] in try await tunnel.open(to: mac) }
-        self.meeting = meeting
+        let meeting = meeting(by: tunnel)
+        defer { reaching = false; self.meeting = nil }
         let knock = Task { await self.knock(until: meeting) }
         defer { knock.cancel() }
         do {
@@ -166,9 +225,18 @@ final class SessionsViewModel {
             // Given up for a new network, or for an address that answers again, not failed.
             if meeting.isCancelled { return true }
             reachError = error.localizedDescription
+            roads?.unmet(mac, error.localizedDescription)
             return false
         }
         return true
+    }
+
+    private func keep() {
+        guard answered, let kept, let snapshot else { return }
+        let list = KeptAnswers.List(projects: snapshot.projects, tasks: snapshot.tasks, sidebar: snapshot.sidebar, chats: chats)
+        guard list != keptList else { return }
+        keptList = list
+        Task.detached { [mac, pairing] in kept.keep(list, for: mac.id, pairing: pairing) }
     }
 
     /// Asks the Mac's addresses while iCloud is waited for: a Mac that was away only a moment answers there
@@ -201,18 +269,31 @@ final class SessionsViewModel {
     func retry() {
         pause?.cancel()
         meeting?.cancel()
+        if let feed, !eventsLive {
+            again = true
+            feed.close()
+        }
     }
 
     private var loadingFull = false
 
-    func refresh(_ changes: RemoteChanges = RemoteChanges(full: true)) async {
-        guard changes.full || changes.status || changes.chats else { return }
+    /// Reads it all until an answer is in, or it fails: one read that another overtakes has shown nothing.
+    func reload() async {
+        while !(await refresh()), error == nil, !Task.isCancelled {}
+    }
+
+    /// Whether what the Mac said was taken.
+    @discardableResult
+    func refresh(_ changes: RemoteChanges = RemoteChanges(full: true)) async -> Bool {
+        guard changes.full || changes.status || changes.chats else { return false }
         // An overlapping partial refresh must not supersede a full load.
-        let full = changes.full || snapshot == nil || loadingFull || error != nil
+        let full = changes.full || !answered || loadingFull || error != nil
         request += 1
         let current = request
         loadingFull = full
         defer { if current == request { loadingFull = false } }
+        // Both at once: one after the other would take twice the way there and back.
+        async let listing = full || changes.chats ? remote.chats(on: mac) : []
         if full || changes.status {
             do {
                 let next: SessionSnapshot
@@ -222,25 +303,26 @@ final class SessionsViewModel {
                 } else {
                     next = try await remote.sessions(on: mac)
                 }
-                guard !Task.isCancelled, current == request else { return }
+                guard !Task.isCancelled, current == request else { return false }
                 if snapshot != next {
                     receipts.update(tasks: next.tasks, states: next.states)
                     snapshot = next
                     revision += 1
                 }
+                answered = true
                 error = nil
                 unreachable = false
                 reachError = nil
                 discoveryAttempt = nil
             } catch {
                 if !Task.isCancelled, current == request { failed(error) }
-                return
+                return false
             }
         }
-        guard full || changes.chats else { return }
+        guard full || changes.chats else { return true }
         do {
-            let threads = try await remote.chats(on: mac)
-            guard !Task.isCancelled, current == request else { return }
+            let threads = try await listing
+            guard !Task.isCancelled, current == request else { return false }
             let usingMacSidebar = snapshot?.sidebar != nil
             let listed = threads.compactMap { $0.listedSession(usingMacSidebar: usingMacSidebar) }
             receipts.update(chats: threads)
@@ -253,11 +335,12 @@ final class SessionsViewModel {
             loadedChats = true
             chatError = nil
         } catch {
-            guard !Task.isCancelled, current == request else { return }
+            guard !Task.isCancelled, current == request else { return false }
             if !loadedChats || chatError == nil { revision += 1 }
             loadedChats = true
             chatError = error.localizedDescription
         }
+        return true
     }
 
     var browserRead: RemoteBrowserRead {
@@ -372,6 +455,21 @@ private struct SessionDetail: View {
         .sheet(isPresented: $workspace.showingActions, onDismiss: workspace.finishActions) {
             SessionActionsSheet(model: model, workspace: workspace) { directory.completed($0, on: host) }
         }
+        .fullScreenCover(isPresented: $workspace.showingTabs) {
+            if let session = workspace.selected {
+                NavigationStack {
+                    RemoteBrowserView(task: session.id, read: model.browserRead)
+                        .id(session.id)
+                        .navigationTitle(session.label)
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Button("Close", systemImage: "xmark") { workspace.showingTabs = false }
+                            }
+                        }
+                }
+            }
+        }
     }
 
     private func present(_ action: SessionAction) {
@@ -394,42 +492,43 @@ private struct SessionDetail: View {
                         StatusDot(indicator: indicator)
                     }
                     Text(model.mac.name)
-                    if workspace.showingTerminal { Text("· Terminal") }
                     if workspace.selected?.chatID != nil { Text("· Read only") }
                     else if let state { Text("· \(state.status)") }
                 }.font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }.frame(maxWidth: .infinity)
-            Button {
-                workspace.showingActions = true
-            } label: {
-                Image(systemName: "ellipsis").font(.title3.weight(.semibold))
-                    .frame(width: 44, height: 44).glassEffect(.regular.interactive(), in: .circle)
-            }.accessibilityLabel("Task options")
+            HStack(spacing: 0) {
+                if let session = workspace.selected, session.chatID == nil, model.state(for: session)?.hasTabs == true {
+                    Button { workspace.showingTabs = true } label: {
+                        Image(systemName: "square.on.square").font(.body.weight(.semibold))
+                            .frame(width: 44, height: 44).contentShape(.rect)
+                    }.accessibilityLabel("Tabs")
+                }
+                Button { workspace.showingActions = true } label: {
+                    Image(systemName: "ellipsis").font(.title3.weight(.semibold))
+                        .frame(width: 44, height: 44).contentShape(.rect)
+                }.accessibilityLabel("Task options")
+            }.glassEffect(.regular.interactive(), in: .capsule)
         }.buttonStyle(.plain).padding(.horizontal, 14).padding(.vertical, 6)
     }
 
     @ViewBuilder private var detail: some View {
         if let chat = workspace.conversation {
             let session = chat.session
-            if let terminal = workspace.terminal, workspace.showingTerminal {
-                TerminalView(model: terminal, dictate: chat.dictate, input: chat.input, task: session.id, suggestions: session.cli.isEmpty ? nil : chat.suggestions)
-                    .id(terminal.run)
-            } else {
-                if session.chatID == nil {
-                    if workspace.terminal == nil {
-                        Button("Start Task", systemImage: "play") { present(.start(session)) }
-                            .buttonStyle(.glass)
-                    } else if model.snapshot?.states[session.id]?.needsInput == true {
-                        Button("Respond in Terminal", systemImage: "terminal") { workspace.showingTerminal = true }
-                            .buttonStyle(.glass)
-                    }
+            if session.chatID == nil {
+                if workspace.run == nil {
+                    if model.answered { Button("Start Task", systemImage: "play") { present(.start(session)) }
+                        .buttonStyle(.glass) }
+                } else if model.snapshot?.states[session.id]?.needsInput == true {
+                    Label("The agent is asking something. Answer it on your Mac.", systemImage: "questionmark.bubble")
+                        .font(.footnote).foregroundStyle(.secondary).padding(.horizontal)
                 }
-                if !session.cli.isEmpty || session.chatID != nil {
-                    ConversationView(model: chat, terminal: workspace.terminal, sessions: model,
-                                     visible: directory.showsDetail(of: host)) {
-                        workspace.showingTerminal = true
-                    }.id(ObjectIdentifier(chat))
-                } else { ContentUnavailableView("Shell stopped", systemImage: "terminal") }
+            }
+            if !session.cli.isEmpty || session.chatID != nil {
+                ConversationView(model: chat, composer: workspace.composer, sessions: model,
+                                 visible: directory.showsDetail(of: host)).id(ObjectIdentifier(chat))
+            } else {
+                ContentUnavailableView("Shell task", systemImage: "terminal",
+                                       description: Text("It has no agent to talk to. Use its shell on your Mac."))
             }
         } else if model.waitingForFirstChat && model.error == nil {
             ProgressView("Loading chats…")

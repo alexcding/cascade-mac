@@ -5,7 +5,7 @@ import Network
 
 @MainActor @Observable final class RemoteBrowserModel {
     let display = BrowserVideoRenderer()
-    @ObservationIgnored var present: (@MainActor (CIImage, @escaping @MainActor @Sendable () -> Void) throws -> Void)?
+    @ObservationIgnored var present: (@MainActor (CIImage, @escaping BrowserVideoRenderer.Shown) throws -> Void)?
     private var presentation = UUID()
     private(set) var presentedCursor: String?
     private var interactive = false
@@ -17,10 +17,19 @@ import Network
     private(set) var cursor: String?
     private var document: String?
     var acceptsInput: Bool { interactive && presentedCursor != nil && presentedCursor == cursor }
+    var scrolls: Bool { ready && interactive }
     var viewOnly: Bool { ready && !interactive }
     var missedTap: String?
     private var rendered = CGSize.zero
     private var pending: (cursor: String, input: RemoteBrowserRequest.Input)?
+    /// The last two, the newest first: a tap can be of the one before, when another came meanwhile.
+    private var pictures = [(cursor: String, image: CIImage)]()
+    /// Scrolling not sent yet, in points. Each request takes all there is, so a slow link takes bigger steps
+    /// and never falls behind the finger.
+    private var scrolled: (point: CGPoint, distance: CGFloat)?
+    private var coasting: Task<Void, Never>?
+    /// A finger is down and may be about to tap: the picture it is on stays, or the tap would be of another.
+    private(set) var touched = false
     private var pause: Task<Void, Never>?
     var lowData = false
     var retry = 0
@@ -34,16 +43,73 @@ import Network
         tab = id
     }
 
-    func gesture(at point: CGPoint, scroll: CGFloat?) {
-        guard ready, acceptsInput, let cursor, pending == nil, size == rendered, size.width > 0, size.height > 0 else { return }
-        let x = point.x / size.width, y = point.y / size.height
-        guard (0..<1).contains(x), (0..<1).contains(y) else { return }
-        pending = (cursor, .init(x: x, y: y, scroll: scroll.map { min(2, max(-2, $0 / size.height)) }))
+    func touch(_ down: Bool) {
+        guard touched != down else { return }
+        touched = down
+        if down { coasting?.cancel() } else { pause?.cancel() }
+    }
+
+    /// `seen` is the picture the finger went down on.
+    func tap(at point: CGPoint, seen: String) {
+        guard ready, interactive, pending == nil else { return }
+        guard let cursor, let input = input(at: point) else { return }
+        guard looksTheSame(in: seen, at: input) else { missedTap = cursor; return }
+        pending = (cursor, input)
         pause?.cancel()
+    }
+
+    /// Whether what is under the finger in picture `seen` is so in the newest one too.
+    private func looksTheSame(in seen: String, at input: RemoteBrowserRequest.Input) -> Bool {
+        if seen == cursor { return true }
+        guard let now = pictures.first, let then = pictures.last, then.cursor == seen else { return false }
+        return display.same(then.image, now.image, near: CGPoint(x: input.x, y: input.y), within: 44 / size.width)
+    }
+
+    /// Scrolls by `distance` points, down when positive. Unlike a tap it needs no picture to be of.
+    func scroll(at point: CGPoint, by distance: CGFloat) {
+        guard ready, interactive, distance != 0, input(at: point) != nil else { return }
+        scrolled = (point, (scrolled?.distance ?? 0) + distance)
+        pause?.cancel()
+    }
+
+    /// Goes on after a flick, slower and slower.
+    func coast(at point: CGPoint, by distance: CGFloat) {
+        coasting?.cancel()
+        guard abs(distance) > 20 else { return }
+        coasting = Task { [weak self] in
+            var left = distance
+            while abs(left) > 1 {
+                do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
+                guard let self else { return }
+                let step = left * 0.09
+                scroll(at: point, by: step)
+                left -= step
+            }
+        }
+    }
+
+    private func input(at point: CGPoint, scroll: CGFloat? = nil) -> RemoteBrowserRequest.Input? {
+        guard size == rendered, size.width > 0, size.height > 0 else { return nil }
+        let x = point.x / size.width, y = point.y / size.height
+        guard (0..<1).contains(x), (0..<1).contains(y) else { return nil }
+        return .init(x: x, y: y, scroll: scroll.map { min(2, max(-2, $0 / size.height)) })
+    }
+
+    private func nextInput() -> RemoteBrowserRequest.Input? {
+        defer { pending = nil }
+        if let pending, pending.cursor == cursor { return pending.input }
+        guard cursor != nil, interactive, let next = scrolled else { return nil }
+        // The Mac takes two pages at once; the rest goes with the next.
+        let most = 2 * size.height, step = min(most, max(-most, next.distance))
+        scrolled = step == next.distance ? nil : (next.point, next.distance - step)
+        return input(at: next.point, scroll: step)
     }
 
     private func reset() {
         pending = nil
+        pictures = []
+        scrolled = nil
+        coasting?.cancel()
         cursor = nil
         document = nil
         interactive = false
@@ -54,12 +120,36 @@ import Network
         error = nil
     }
 
+    /// Waits, or until there is something to send.
+    private func rest(_ time: Duration) async {
+        let sleeper = Task<Void, Never> { try? await Task.sleep(for: time) }
+        pause = sleeper
+        await withTaskCancellationHandler { await sleeper.value } onCancel: { sleeper.cancel() }
+        if pause == sleeper { pause = nil }
+    }
+
+    /// Taps are taken once the screen shows the picture. It drops one now and then, and says so: a page that stands
+    /// still brings no other, so the same one is drawn again, less and less often where nothing is shown at all.
+    private func draw(_ image: CIImage, of cursor: String, as token: UUID, tries: Int = 0) throws {
+        let shown: BrowserVideoRenderer.Shown = { [weak self] shown in
+            guard let self, presentation == token else { return }
+            if shown { presentedCursor = cursor; return }
+            Task {
+                if tries > 1 { try? await Task.sleep(for: .milliseconds(16 << min(tries, 6))) }
+                guard self.presentation == token else { return }
+                try? self.draw(image, of: cursor, as: token, tries: tries + 1)
+            }
+        }
+        if let present { try present(image, shown) } else { try display.show(image, shown) }
+    }
+
     func stream(task: String, read: @escaping RemoteBrowserRead) async {
         generation += 1
         let started = generation
         let stream = UUID().uuidString
         var lastRequest: RemoteBrowserRequest?
         defer {
+            if started == generation { presentation = UUID() }
             if var close = lastRequest {
                 close.input = nil
                 close.cursor = nil
@@ -72,8 +162,6 @@ import Network
         var decoder = BrowserVideoDecoder()
         var still = 0
         var openingFailures = 0
-        var presentationFailures = 0
-        var submittedAt = ContinuousClock.now
         reset()
         do {
             while !Task.isCancelled, started == generation {
@@ -84,16 +172,25 @@ import Network
                 }
                 if size != rendered { reset() }
                 let asked = size
-                let input = pending?.cursor == cursor ? pending?.input : nil
+                if touched, pending == nil, scrolled == nil, ready, presentedCursor == cursor {
+                    await rest(.milliseconds(100))
+                    continue
+                }
+                let asking = ContinuousClock.now
+                let input = nextInput()
                 let request = RemoteBrowserRequest(task: task, tab: tab, width: Int(viewport.width),
                     height: Int(viewport.height), cursor: cursor, input: input, lowData: lowData, stream: stream)
                 lastRequest = request
-                if input != nil { presentedCursor = nil }
-                pending = nil
                 let frame: RemoteBrowserFrame
                 do {
                     frame = try await read(request)
                     openingFailures = 0
+                } catch where input != nil && openingFailures < 6 && started == generation && !Task.isCancelled {
+                    // The page was on its way to another. What was asked is not asked again: the stream
+                    // begins afresh and shows what came of it.
+                    openingFailures += 1
+                    reset()
+                    continue
                 } catch {
                     // The previous stream's outstanding frame or close can hold
                     // the single client slot for up to six seconds. Only repeat
@@ -111,51 +208,40 @@ import Network
                 if frame.unchanged == true {
                     guard ready, frame.cursor == cursor, frame.document == document, input == nil,
                           frame.packet == nil else { throw CocoaError(.coderReadCorrupt) }
-                    if presentedCursor == cursor {
-                        presentationFailures = 0
-                    } else if submittedAt.duration(to: .now) >= .milliseconds(650) {
-                        // No new pixels will arrive for a static page. Invalidate
-                        // late callbacks and ask for an independent keyframe.
-                        guard presentationFailures < 2 else { throw CocoaError(.coderReadCorrupt) }
-                        presentationFailures += 1
-                        reset()
-                        continue
-                    }
                     still = min(4, still + 1)
                 } else {
-                    presentedCursor = nil
                     let token = UUID()
                     presentation = token
                     if request.cursor == nil { decoder = BrowserVideoDecoder() }
                     let image = try await decoder.decode(frame)
                     guard !Task.isCancelled, started == generation else { return }
                     guard presentation == token, asked == size, request.tab == tab else { reset(); continue }
-                    let shown: @MainActor @Sendable () -> Void = { [weak self] in
-                        guard let self, self.presentation == token, self.generation == started else { return }
-                        self.presentedCursor = frame.cursor
-                    }
-                    submittedAt = .now
-                    if let present { try present(image, shown) }
-                    else { try display.show(image, presented: shown) }
+                    try draw(image, of: frame.cursor, as: token)
                     still = 0
+                    pictures = [(frame.cursor, image)] + pictures.prefix(1)
                 }
                 if frame.missedTap == true { missedTap = frame.cursor }
                 else if input != nil { missedTap = nil }
                 if tabs != frame.tabs { tabs = frame.tabs }
                 if tab != frame.tab { tab = frame.tab }
-                // Never rebase a tap received during the read onto new pixels.
-                if pending?.cursor != frame.cursor || document != frame.document || !frame.acceptsInput { pending = nil }
+                if document != frame.document { pictures = Array(pictures.prefix(1)) }
+                if document != frame.document || !frame.acceptsInput { scrolled = nil; coasting?.cancel() }
                 document = frame.document
                 interactive = frame.acceptsInput
                 cursor = frame.cursor
                 rendered = asked
+                // A tap made during the read is of the picture before.
+                if let tap = pending, tap.cursor != frame.cursor {
+                    let still = interactive && looksTheSame(in: tap.cursor, at: tap.input)
+                    pending = still ? (frame.cursor, tap.input) : nil
+                    if !still { missedTap = frame.cursor }
+                }
                 ready = true
-                if pending == nil {
-                    let delay = min(lowData ? 900 : 500, (lowData ? 165 : 80) << still)
-                    let sleeper = Task<Void, Never> { try? await Task.sleep(for: .milliseconds(delay)) }
-                    pause = sleeper
-                    await withTaskCancellationHandler { await sleeper.value } onCancel: { sleeper.cancel() }
-                    if started == generation { pause = nil }
+                if pending == nil, scrolled == nil {
+                    // Up to 30 pictures a second while the page changes, or 6 to save data, the trip itself counted.
+                    // One that stands still costs next to nothing to ask about, so a change is soon seen.
+                    let delay = .milliseconds(min(250, (lowData ? 165 : 33) << still)) - asking.duration(to: .now)
+                    if delay > .zero { await rest(delay) }
                 }
             }
         } catch {
@@ -173,7 +259,10 @@ struct RemoteBrowserView: View {
     @State private var model = RemoteBrowserModel()
     @AppStorage("browser.lowData") private var preferLowData = false
     @State private var expensive = false
+    @GestureState private var pressing = false
     @State private var touchCursor: String?
+    /// How far the drag went that was scrolled already; nil while it may still be a tap.
+    @State private var dragged: CGFloat?
     #if os(iOS)
     @Environment(\.scenePhase) private var phase
     private var active: Bool { phase != .background }
@@ -198,23 +287,38 @@ struct RemoteBrowserView: View {
                 }.disabled(model.tabs.isEmpty)
                 Spacer()
                 if model.viewOnly { Text("View only").font(.caption).foregroundStyle(.secondary) }
-                Button("Scroll up", systemImage: "chevron.up") { scroll(-0.75) }.labelStyle(.iconOnly).disabled(!model.acceptsInput)
-                Button("Scroll down", systemImage: "chevron.down") { scroll(0.75) }.labelStyle(.iconOnly).disabled(!model.acceptsInput)
+                Button("Scroll up", systemImage: "chevron.up") { scroll(-0.75) }.labelStyle(.iconOnly).disabled(!model.scrolls)
+                Button("Scroll down", systemImage: "chevron.down") { scroll(0.75) }.labelStyle(.iconOnly).disabled(!model.scrolls)
             }.padding(10)
             Divider()
             ZStack {
                 BrowserVideoSurface(display: model.display.layer)
                     .opacity(active && model.ready ? 1 : 0)
                     .contentShape(Rectangle())
-                    .gesture(DragGesture(minimumDistance: 0).onChanged { _ in
-                        if touchCursor == nil { touchCursor = model.presentedCursor ?? "" }
-                    }.onEnded { drag in
-                        defer { touchCursor = nil }
-                        guard let touchCursor, touchCursor == model.presentedCursor else { return }
+                    .gesture(DragGesture(minimumDistance: 0).updating($pressing) { _, pressing, _ in pressing = true }.onChanged { drag in
+                        if touchCursor == nil {
+                            touchCursor = model.presentedCursor ?? ""
+                            model.touch(true)
+                        }
                         let dy = drag.translation.height
-                        if abs(dy) < 6 && abs(drag.translation.width) >= 6 { return }
-                        model.gesture(at: drag.startLocation, scroll: abs(dy) < 6 ? nil : -dy)
+                        guard dragged != nil || abs(dy) >= 6 else { return }
+                        model.touch(false)
+                        model.scroll(at: drag.startLocation, by: (dragged ?? 0) - dy)
+                        dragged = dy
+                    }.onEnded { drag in
+                        defer { touchCursor = nil; dragged = nil }
+                        model.touch(false)
+                        if let dragged {
+                            model.scroll(at: drag.startLocation, by: dragged - drag.translation.height)
+                            model.coast(at: drag.startLocation, by: drag.translation.height - drag.predictedEndTranslation.height)
+                        } else if abs(drag.translation.width) < 6, let touchCursor {
+                            model.tap(at: drag.startLocation, seen: touchCursor)
+                        }
                     })
+                    // After `onEnded`, and alone when the system took the touch away.
+                    .onChange(of: pressing) { _, pressing in
+                        if !pressing { touchCursor = nil; dragged = nil; model.touch(false) }
+                    }
                 if let error = model.error {
                     ContentUnavailableView {
                         Label("Tab unavailable", systemImage: "square.on.square")
@@ -251,7 +355,7 @@ struct RemoteBrowserView: View {
     }
 
     private func scroll(_ pages: CGFloat) {
-        model.gesture(at: CGPoint(x: model.size.width / 2, y: model.size.height / 2), scroll: pages * model.size.height)
+        model.coast(at: CGPoint(x: model.size.width / 2, y: model.size.height / 2), by: pages * model.size.height)
     }
 }
 

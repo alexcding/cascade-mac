@@ -82,7 +82,9 @@ struct RemoteSettingsView: View {
 
     @ViewBuilder private var invitationRows: some View {
         SettingsRow(title: String(localized: "Invite someone"),
-                    caption: model.invitationLink == nil
+                    caption: model.meeting?.canInvite == false
+                        ? String(localized: "This version of Cascade can’t make invitation links.")
+                        : model.invitationLink == nil
                         ? String(localized: "Makes a link for the iPhone or iPad of someone with another Apple Account. It works once, for three days, and this Mac asks you before their device gets in.")
                         : String(localized: "Send this link to one person. This Mac asks you when their device wants to connect.")) {
             HStack {
@@ -94,7 +96,7 @@ struct RemoteSettingsView: View {
                     }
                     ShareLink("Share…", item: link)
                 } else {
-                    Button("Invite…") { Task { await model.invite() } }.disabled(model.inviting)
+                    Button("Invite…") { Task { await model.invite() } }.disabled(model.inviting || model.meeting?.canInvite == false)
                         .accessibilityIdentifier("settings-remote-invite")
                 }
             }

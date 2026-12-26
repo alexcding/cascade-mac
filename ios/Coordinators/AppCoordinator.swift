@@ -5,6 +5,8 @@ final class AppCoordinator {
     enum Tab { case sessions, settings }
 
     var tab: Tab = .sessions
+    /// The list of paired Macs is on screen, which says how each stands.
+    var showingDevices = false
     private(set) var macID: String?
     private(set) var restored = false
     var pairing = false

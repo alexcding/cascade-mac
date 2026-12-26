@@ -3,23 +3,29 @@
 mod client;
 #[path = "../../../crates/cascade-backend/src/remote/compression.rs"]
 mod compression;
+#[path = "../../../crates/cascade-backend/src/remote/delta.rs"]
+mod delta;
 mod events;
 #[path = "../../../crates/cascade-backend/src/remote/handshake.rs"]
 mod handshake;
 #[allow(dead_code)]
 #[path = "../../../crates/cascade-backend/src/remote/identity.rs"]
 mod identity;
+#[path = "../../../crates/cascade-backend/src/remote/pool.rs"]
 mod pool;
+#[cfg(test)]
+mod pool_tests;
 #[path = "../../../crates/cascade-backend/src/remote/punch.rs"]
 mod punch;
+#[cfg(test)]
+mod request_tests;
 mod roads;
 mod stream;
 use stream::Sink;
-mod terminal;
 mod tunnel;
 
 use anyhow::{bail, Context, Result};
-use http_body_util::BodyExt;
+use futures_util::FutureExt;
 use hyper::{Method, StatusCode};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::Deserialize;
@@ -57,11 +63,13 @@ impl Mac {
         let retry = method == Method::GET
             || read_rpc
             || (path == "/api/session-browser" && body.is_some_and(|b| b["input"].is_null()));
-        let (status, value) = if retry || matches!(path, "/api/dictation" | "/api/session-input" | "/api/session-input/compose") {
-            pool::exchange(self, method, path, body, retry).await?
-        } else {
-            let client::Open { response, connection: _connection, .. } = self.open(method, path, body).await?;
-            client::read_json(response, client::PAIRED_BODY).await?
+        let ask = pool::Ask { id: &self.id, token: &self.token, method: &method, path, body, retry };
+        let connect = || roads::channel(self).boxed();
+        let moved = roads::until_moved();
+        let (status, value) = tokio::select! {
+            answer = pool::exchange(ask, &connect) => answer?,
+            // What was asked on the last network is not answered on this one.
+            _ = moved, if retry => pool::exchange(ask, &connect).await?,
         };
         match status {
             StatusCode::OK | StatusCode::ACCEPTED => Ok(value),
@@ -136,7 +144,6 @@ enum Request {
     /// Tells the Mac of connections lost, for its log.
     Drops { mac: Mac, drops: Value },
     Dictation { mac: Mac, frame: Value },
-    SendDictation { mac: Mac, delivery: Value },
     SessionInput { mac: Mac, input: Value },
     SendChat { mac: Mac, chat: Value },
     Sessions {
@@ -166,10 +173,13 @@ enum Request {
         mac: Mac,
         task: String,
         since: Option<String>,
+        /// Seconds the Mac may hold the read until there is something newer than `since`.
+        #[serde(default)]
+        wait: Option<u64>,
     },
 }
 
-fn transcript_path(task: &str, since: Option<&str>) -> String {
+fn transcript_path(task: &str, since: Option<&str>, wait: Option<u64>) -> String {
     let mut path = format!(
         "/api/session-transcript?task={0}&format=thread&threadId=transcript-{0}",
         utf8_percent_encode(task, NON_ALPHANUMERIC)
@@ -178,22 +188,19 @@ fn transcript_path(task: &str, since: Option<&str>) -> String {
         path.push_str("&since=");
         path.push_str(&utf8_percent_encode(since, NON_ALPHANUMERIC).to_string());
     }
+    if let Some(wait) = wait {
+        path.push_str(&format!("&wait={wait}"));
+    }
     path
 }
 
 // Start listening before posting. A fast host can finish before the acceptance
 // response arrives. Match only the server-issued key and never replay a POST.
 async fn command_result(mac: &Mac, command: &Value) -> Result<Value> {
-    let client::Open {
-        response,
-        connection: _connection,
-        packed,
-    } = mac.open(Method::GET, "/api/stream", None).await?;
-    anyhow::ensure!(
-        response.status().is_success(),
-        "Couldn’t connect to Mac events."
-    );
-    let mut body = response.into_body();
+    let connect = || roads::channel(mac).boxed();
+    let open = pool::ready(&mac.id, &connect, mac.open(Method::GET, "/api/stream", None)).await?;
+    anyhow::ensure!(open.response.status().is_success(), "Couldn’t connect to Mac events.");
+    let mut events = client::Events::new(open);
     let accepted = mac
         .request(Method::POST, "/api/session-command", Some(command))
         .await?;
@@ -203,36 +210,17 @@ async fn command_result(mac: &Mac, command: &Value) -> Result<Value> {
     let key = accepted["key"]
         .as_str()
         .context("Missing command receipt.")?;
-    let mut parser = client::Sse::default();
-    while let Some(piece) = body.frame().await {
-        let Ok(bytes) = piece?.into_data() else {
+    loop {
+        let event = events.next().await.context("Lost the reply. Check the Mac before retrying.")?;
+        if event["type"] != "session-command-done" || event["key"] != key {
             continue;
-        };
-        for item in parser.events(&bytes, packed) {
-            let Ok(event) = serde_json::from_str::<Value>(&item?) else {
-                continue;
-            };
-            if event["type"] != "session-command-done" || event["key"] != key {
-                continue;
-            }
-            if event["ok"] != true {
-                bail!(
-                    "{}",
-                    event["error"]
-                        .as_str()
-                        .unwrap_or("The Mac refused this action.")
-                );
-            }
-            let data = &event["data"];
-            return Ok(if data.is_null() {
-                json!({})
-            } else {
-                data.clone()
-            });
         }
-        anyhow::ensure!(!parser.oversized(), "The Mac sent an oversized event.");
+        if event["ok"] != true {
+            bail!("{}", event["error"].as_str().unwrap_or("The Mac refused this action."));
+        }
+        let data = &event["data"];
+        return Ok(if data.is_null() { json!({}) } else { data.clone() });
     }
-    bail!("Lost the reply. Check the Mac before retrying.")
 }
 
 /// Tells this device from any other that has the same invitation, for as long as the app runs.
@@ -329,12 +317,8 @@ async fn perform(request: Request) -> Result<Value> {
             mac.request(Method::POST, "/api/session-input", Some(&input)).await
         }
         Request::SendChat { mac, chat } => {
-            // The Mac owns submission. Never repeat a lost acknowledgement as a terminal write.
+            // The Mac owns submission. What it did not acknowledge is never sent again.
             mac.request(Method::POST, "/api/session-input/send", Some(&chat)).await
-        }
-        Request::SendDictation { mac, delivery } => {
-            // A lost reply could mean Return already arrived. Never retry.
-            mac.request(Method::POST, "/api/dictation/send", Some(&delivery)).await
         }
         Request::Dictation { mac, frame } => {
             mac.request(Method::POST, "/api/dictation", Some(&frame)).await
@@ -401,8 +385,8 @@ async fn perform(request: Request) -> Result<Value> {
         Request::Compose { mac, compose } => {
             mac.request(Method::POST, "/api/session-input/compose", Some(&compose)).await
         }
-        Request::Transcript { mac, task, since } => {
-            let mut reply = mac.get(&transcript_path(&task, since.as_deref())).await?;
+        Request::Transcript { mac, task, since, wait } => {
+            let mut reply = mac.get(&transcript_path(&task, since.as_deref(), wait)).await?;
             // Keep the full snapshot opaque. Only turn identity and lifecycle
             // are needed to associate a rendered reply with its unread receipt.
             if let Some(turn) = reply.pointer("/snapshot/thread/latestTurn").cloned() {
@@ -497,7 +481,7 @@ pub unsafe extern "C" fn cascade_mobile_free(ptr: *mut c_char) {
 #[test]
 fn transcript_parameters_are_data() {
     assert_eq!(
-        transcript_path("a&b", Some("x+1#")),
+        transcript_path("a&b", Some("x+1#"), None),
         "/api/session-transcript?task=a%26b&format=thread&threadId=transcript-a%26b&since=x%2B1%23"
     );
 }

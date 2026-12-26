@@ -54,38 +54,24 @@ struct SessionActionsSheet: View {
     let model: SessionsViewModel
     let workspace: SessionCoordinator
     let done: (CommandReply) -> Void
-    @AppStorage("terminal.wrapLines") private var wrap = true
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         @Bindable var workspace = workspace
         NavigationStack {
             List {
-                if let session = workspace.selected, session.chatID == nil,
-                   let terminal = workspace.terminal {
-                    Section {
-                        if !session.cli.isEmpty {
-                            Button(workspace.showingTerminal ? "Chat" : "Terminal",
-                                   systemImage: workspace.showingTerminal ? "bubble.left" : "terminal") {
-                                workspace.showingTerminal.toggle()
-                                dismiss()
-                            }
-                            .disabled(terminal.sending || terminal.input.unconfirmed != nil)
+                if workspace.composer != nil, let chat = workspace.conversation {
+                    Section("Message") {
+                        ComposerTools(draft: chat.draft) { tool in
+                            workspace.pendingTool = tool
+                            dismiss()
                         }
-                        if workspace.showingTerminal {
-                            Toggle("Wrap lines", systemImage: "text.alignleft", isOn: $wrap).tint(.green)
-                        }
-                    }
-                    if workspace.showingTerminal {
-                        composerTools(terminal.draft, mode: .terminal, agent: !session.cli.isEmpty)
-                            .disabled(!terminal.canWrite)
-                    } else if let chat = workspace.conversation {
-                        composerTools(chat.draft, mode: .chat, agent: true).disabled(chat.sending)
-                    }
+                    }.disabled(chat.sending)
                 }
-                if let session = workspace.selected, session.chatID == nil {
+                // Otherwise the button beside the one that opened this sheet, or there are none.
+                if let session = workspace.selected, session.chatID == nil, model.state(for: session)?.hasTabs == nil {
                     Section {
-                        Button("Tabs", systemImage: "square.on.square") { workspace.showingTabs = true }
+                        Button("Tabs", systemImage: "square.on.square") { workspace.pendingTabs = true; dismiss() }
                     }
                 }
                 NewSessionMenu { workspace.action = $0 }
@@ -104,27 +90,10 @@ struct SessionActionsSheet: View {
                     Button("Close", systemImage: "xmark") { dismiss() }
                 }
             }
-            .navigationDestination(isPresented: $workspace.showingTabs) {
-                if let session = workspace.selected {
-                    RemoteBrowserView(task: session.id, read: model.browserRead)
-                        .id(session.id)
-                        .navigationTitle(session.label)
-                        .navigationBarTitleDisplayMode(.inline)
-                }
-            }
             .navigationDestination(item: $workspace.action) { action in
                 SessionActionView(action: action, model: model, pushed: true, done: done)
             }
         }
         .presentationDragIndicator(.visible)
-    }
-
-    private func composerTools(_ draft: String, mode: MessageComposer.Mode, agent: Bool) -> some View {
-        Section(mode == .chat ? "Message" : "Terminal input") {
-            ComposerTools(draft: draft, mode: mode, agent: agent) { tool in
-                workspace.pendingTool = tool
-                dismiss()
-            }
-        }
     }
 }

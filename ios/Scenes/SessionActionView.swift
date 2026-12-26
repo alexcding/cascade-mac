@@ -68,7 +68,7 @@ final class SessionActionModel {
             return "The task changed. Reopen its menu to switch agents."
         }
         let state = sessions.state(for: session)
-        if state?.needsInput == true { return "Answer the question in Terminal before switching agents." }
+        if state?.needsInput == true { return "Answer the question on your Mac before switching agents." }
         if state?.busy == true { return "Wait for the agent to finish before switching." }
         return nil
     }
@@ -79,8 +79,7 @@ final class SessionActionModel {
         case .create:
             let branch = branch.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !project.isEmpty, !branch.isEmpty else { return nil }
-            return .init(op: .create, project: project, args: .init(branch: branch, cli: agent.rawValue,
-                         prompt: agent == .shell ? nil : prompt))
+            return .init(op: .create, project: project, args: .init(branch: branch, cli: agent.rawValue, prompt: prompt))
         case .project:
             guard let path = folders?.path, let detection, detection.git != false, !trimmed.isEmpty else { return nil }
             return .init(op: .createProject, args: .init(name: trimmed, workspace: path, repo: repo,
@@ -134,12 +133,11 @@ struct SessionActionView: View {
                             ForEach(form.sessions.snapshot?.projects ?? [], id: \.id) { Text($0.name).tag($0.id) }
                         }
                         Picker("Agent", selection: $form.agent) {
-                            ForEach(SessionAgent.allCases, id: \.self) { Text($0.label).tag($0) }
+                            // A shell on its own has nothing to show here.
+                            ForEach(SessionAgent.allCases.filter { $0 != .shell }, id: \.self) { Text($0.label).tag($0) }
                         }
                         TextField("Branch name (required)", text: $form.branch).autocorrectionDisabled().textInputAutocapitalization(.never)
-                        if form.agent != .shell {
-                            TextField("First message (optional)", text: $form.prompt, axis: .vertical).lineLimit(3...8)
-                        }
+                        TextField("First message (optional)", text: $form.prompt, axis: .vertical).lineLimit(3...8)
                     }
                 }
             case .project: projectForm

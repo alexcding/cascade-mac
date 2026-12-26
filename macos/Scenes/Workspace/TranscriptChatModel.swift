@@ -187,6 +187,8 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
 
     @ObservationIgnored private var revision: String?
     @ObservationIgnored private let load: (_ since: String?) async throws -> AgentTranscript
+    /// `load` for the poll: it may take its time to answer, until there is something newer.
+    @ObservationIgnored private let loadNext: (_ since: String?) async throws -> AgentTranscript
     /// Types a message into the terminal, calling `clear` before each write it makes.
     @ObservationIgnored private let deliver: Deliver
     /// Stops the agent's turn, as Escape does in its terminal.
@@ -211,6 +213,8 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     @ObservationIgnored private var shownSequence: Double = -1
     /// The transcript or the approvals changed since the thread was last read.
     @ObservationIgnored private var threadStale = true
+    /// The page has only the conversation's end, which a long one opens with; the rest is read next.
+    @ObservationIgnored private var threadPartial = false
     @ObservationIgnored private var readingThread = false
     @ObservationIgnored private var watchedRun: String?
     @ObservationIgnored private var polling: Task<Void, Never>?
@@ -243,6 +247,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
 
     init(agentName: String,
          load: @escaping (_ since: String?) async throws -> AgentTranscript,
+         loadNext: ((_ since: String?) async throws -> AgentTranscript)? = nil,
          deliver: @escaping Deliver,
          interrupt: @escaping () async throws -> Void = {},
          commands: (() async -> [AgentCommand])? = nil,
@@ -263,6 +268,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
          makePage: @escaping (ChatPageContext, any ChatPageBackend) -> ChatPageModel = { ChatPageModel(context: $0, backend: $1) }) {
         self.agentName = agentName
         self.load = load
+        self.loadNext = loadNext ?? load
         self.deliver = deliver
         interruptAgent = interrupt
         self.commands = commands
@@ -373,7 +379,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     private func poll() async -> Bool {
         guard !retired else { return false }
         watchPermissions()
-        await refresh()
+        await refresh(using: loadNext)
         return true
     }
 
@@ -402,7 +408,13 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         guard !retired else { throw TranscriptPageBackend.unavailable }
         if let revision = reply["revision"]?.string { threadRevision = revision }
         let snapshot = reply["snapshot"] ?? .null
-        if let sequence = snapshot["snapshotSequence"]?.number { shownSequence = max(shownSequence, sequence) }
+        // What the page has now, though the page before it, reloaded since, had more.
+        if let sequence = snapshot["snapshotSequence"]?.number { shownSequence = sequence }
+        threadPartial = reply["partial"] == .bool(true)
+        if threadPartial {
+            threadStale = true
+            Task { await self.refreshThread() }
+        }
         return snapshot
     }
 
@@ -426,7 +438,10 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
             if sequence <= shownSequence || page.receiveSnapshot(snapshot) {
                 shownSequence = max(shownSequence, sequence)
                 if let revision { threadRevision = revision }
+                threadPartial = reply["partial"] == .bool(true)
             }
+            // Not taken by a page still coming up, or only the end again: the next poll reads on.
+            if threadPartial { threadStale = true }
         } catch {
             // Read again on the next poll.
             threadStale = true
@@ -548,7 +563,9 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
             }))
     }
 
-    func refresh() async {
+    func refresh() async { await refresh(using: load) }
+
+    private func refresh(using load: (String?) async throws -> AgentTranscript) async {
         guard !retired else { return }
         do {
             let transcript = try await load(revision)
@@ -566,7 +583,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
             profile = transcript.agent
             readError = nil
         } catch {
-            guard !retired else { return }
+            guard !retired, !Task.isCancelled else { return }
             failedReads += 1
             readError = error.localizedDescription
         }

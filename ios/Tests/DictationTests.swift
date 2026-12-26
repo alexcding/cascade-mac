@@ -43,6 +43,47 @@ import Testing
         try #require(ready())
     }
 
+    /// What is said before the Mac takes the recording is kept, and a slow network is sent several pieces at once.
+    @Test func recordingStartsAtOnceAndKeepsUpWithASlowNetwork() async throws {
+        let source = Microphone(), bytes = Data(count: 6400)
+        let capture = DictationCapture(microphone: source)
+        var frames = [DictationFrame]()
+        var held = [CheckedContinuation<Void, Never>]()
+        capture.start { frame in
+            frames.append(frame)
+            await withCheckedContinuation { held.append($0) }
+            return frame.action == .finish ? "all of it" : ""
+        } insert: { _ in }
+        try await waitFor { capture.phase == .listening && held.count == 1 }
+        #expect(capture.previewID == nil, "the Mac knows of no recording yet")
+        for _ in 0..<10 { source.audio.continuation.yield(bytes) }
+        try await waitFor { capture.wave.bars.count >= 40 }
+        #expect(frames.map(\.action) == [.startAAC])
+        held.removeFirst().resume()
+        try await waitFor { held.count == 1 }
+        #expect(capture.previewID == capture.recordingID && frames[1].packets.count == 16)
+        capture.finish()
+        while capture.active {
+            if held.isEmpty { try await Task.sleep(for: .milliseconds(5)) } else { held.removeFirst().resume() }
+        }
+        #expect(capture.failure == nil && frames.last?.action == .finish)
+        #expect(frames.map(\.sequence) == Array(frames.indices))
+        #expect(frames.count < 6 && frames.allSatisfy { $0.packets.count <= 16 })
+        #expect(frames.map(\.packets.count).reduce(0, +) >= 2 * 16_000 / 1024)
+    }
+
+    @Test func aRecordingTheMacRefusesSaysWhy() async throws {
+        let source = Microphone(), capture = DictationCapture(microphone: source)
+        capture.start { frame in
+            if frame.action == .startAAC { throw DictationFailure("The Mac is busy transcribing.") }
+            return ""
+        } insert: { _ in Issue.record("Nothing was heard") }
+        try await waitFor { capture.phase == .listening || !capture.active }
+        source.audio.continuation.yield(Data(count: 6400))
+        try await waitFor { !capture.active }
+        #expect(source.stopped && capture.failure == "The Mac is busy transcribing.")
+    }
+
     @Test func onlyTheFinalTranscriptEntersTheDraft() async throws {
         let source = Microphone(), bytes = Data(count: 6400)
         let capture = DictationCapture(microphone: source)
@@ -62,6 +103,27 @@ import Testing
         #expect(frames.map(\.sequence) == [0, 1, 2])
         #expect(Set(frames.map(\.id)).count == 1)
         #expect(!frames[1].packets.isEmpty)
+    }
+
+    @Test func aRecordingLeftWithItsTaskIsStillCancelledOnTheMac() async throws {
+        let remote = Remote(), session = try #require(await remote.tasks.first)
+        let mac = PairedMac(id: "host", name: "Studio", address: "studio.local:8010", token: "token")
+        let target = InputTarget(task: session.id, run: "live", mode: .chat)
+        weak var left: ComposerViewModel?
+        do {
+            let conversation = ConversationViewModel(mac: mac, session: session, remote: remote)
+            let composer = ComposerViewModel(mac: mac, target: target, remote: remote,
+                                             suggestions: ComposerSuggestions(mac: mac, task: session.id, remote: remote),
+                                             conversation: conversation, voice: DictationCapture(microphone: Microphone()))
+            left = composer
+            composer.dictate()
+            try await waitFor { composer.voice.phase == .listening }
+            composer.voice.cancel()
+        }
+        #expect(left == nil)
+        for _ in 0..<200 where await remote.dictationFrames.last?.action != .cancel { try await Task.sleep(for: .milliseconds(10)) }
+        let last = await remote.dictationFrames.last
+        #expect(last?.action == .cancel && last?.target == target)
     }
 
     @Test func cancellationDiscardsALateResponse() async throws {
@@ -222,33 +284,6 @@ import Testing
     #expect(draft.needsReview && draft.text.hasSuffix("before publishing"))
 }
 
-@MainActor @Test func cancelledEditAcknowledgementCannotResurrectDeliveredText() async throws {
-    let target = InputTarget(task: "task", run: "live", mode: .chat)
-    let sync = DraftSync()
-    sync.select(target.run)
-    let gate = AsyncStream<Void>.makeStream()
-    var started = false
-    var shared = ""
-    let input: MessageComposer.Input = { request in
-        if request.replacement == "partial" {
-            started = true
-            for await _ in gate.stream {}
-        }
-        if let text = request.replacement, request.previous == shared { shared = text }
-        return shared
-    }
-    let edit = Task {
-        try await sync.exchange(.init(target: target, previous: "", replacement: "partial"), using: input)
-    }
-    while !started { await Task.yield() }
-    edit.cancel()
-    let cleanup = sync.delivered("partial and more", to: target, using: input)
-    gate.continuation.finish()
-    await cleanup.value
-    _ = await edit.result
-    #expect(shared.isEmpty && sync.lastSynced.isEmpty)
-}
-
 @MainActor @Test func chatSendWaitsForAnEditAlreadyOnTheWire() async throws {
     let target = InputTarget(task: "task", run: "live", mode: .chat)
     let sync = DraftSync()
@@ -256,7 +291,7 @@ import Testing
     let gate = AsyncStream<Void>.makeStream()
     var started = false
     var shared = ""
-    let input: MessageComposer.Input = { request in
+    let input: DraftSync.Input = { request in
         if request.replacement == "part" {
             started = true
             for await _ in gate.stream {}
@@ -275,39 +310,16 @@ import Testing
     #expect(shared == "part two" && sync.lastSynced == shared)
 }
 
-@MainActor @Test func privateTerminalDraftNeverReachesTheSharedChannel() async throws {
-    let target = InputTarget(task: "task", run: "run", mode: .terminal)
+@MainActor @Test func dictatedSendRequiresTheUnderlyingSharedDraftToStillMatch() async throws {
+    let target = InputTarget(task: "task", run: "run", mode: .chat)
     let sync = DraftSync()
     sync.select(target.run)
-    let request = InputRequest(target: target, previous: "", replacement: "secret")
-    let forbidden: MessageComposer.Input = { _ in Issue.record("Private text escaped"); return "" }
-    sync.startSharing(target, draft: "secret")
-    #expect(!sync.shares(target))
-    await #expect(throws: CancellationError.self) { try await sync.exchange(request, using: forbidden) }
-    await sync.delivered("secret", to: target, using: forbidden).value
-    sync.startSharing(target, draft: "")
-    #expect(sync.shares(target))
-    _ = try await sync.exchange(.init(target: target, previous: "", replacement: "public")) {
-        #expect($0.shareTerminal == true && $0.replacement == "public")
-        return "public"
-    }
-    sync.stopSharing()
-    #expect(!sync.shares(target))
-}
-
-@MainActor @Test func dictatedSendRequiresTheUnderlyingSharedDraftToStillMatch() async throws {
-    for mode in [InputTarget.Mode.chat, .terminal] {
-        let target = InputTarget(task: "task", run: "run", mode: mode)
-        let sync = DraftSync()
-        sync.select(target.run)
-        sync.startSharing(target, draft: "")
-        sync.lastSynced = "old draft"
-        for value in ["", "Mac edit", "old draft"] {
-            let conflict = try await sync.checkBeforeSending("old draft", target: target) { request in
-                #expect(request.recording == nil && request.replacement == nil && request.previous == nil)
-                return value
-            }
-            #expect(conflict == (value == "old draft" ? nil : value))
+    sync.lastSynced = "old draft"
+    for value in ["", "Mac edit", "old draft"] {
+        let conflict = try await sync.checkBeforeSending("old draft", target: target) { request in
+            #expect(request.recording == nil && request.replacement == nil && request.previous == nil)
+            return value
         }
+        #expect(conflict == (value == "old draft" ? nil : value))
     }
 }

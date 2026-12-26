@@ -21,11 +21,19 @@ struct ConnectionsView: View {
                 List {
                     Section {
                         ForEach(model.macs) { mac in
+                            let link = model.roads.links[mac.id]
                             Label {
-                                VStack(alignment: .leading) {
-                                    Text(mac.name).font(.headline)
-                                    Text(model.roads.current[mac.id].map(MacRoads.name) ?? mac.address)
-                                        .font(.subheadline).foregroundStyle(.secondary)
+                                HStack {
+                                    VStack(alignment: .leading) {
+                                        Text(mac.name).font(.headline)
+                                        if case .away(let why?) = link {
+                                            Text(why).font(.caption).foregroundStyle(.secondary)
+                                        } else {
+                                            Text(mac.address).font(.subheadline).foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    Spacer(minLength: 8)
+                                    if let link { MacLinkTag(link: link) }
                                 }
                             } icon: { Image(systemName: "desktopcomputer") }
                             .swipeActions {
@@ -54,6 +62,8 @@ struct ConnectionsView: View {
                 }
                 .disabled(model.saving)
                 .navigationTitle("Devices")
+                .onAppear { coordinator.showingDevices = true }
+                .onDisappear { coordinator.showingDevices = false }
                 .toolbar {
                     if model.macs.count > 1 { EditButton().disabled(model.saving) }
                 }
@@ -66,6 +76,28 @@ struct ConnectionsView: View {
                 }
             }
         }
+    }
+}
+
+/// Whether a paired Mac answers now, and by which way.
+private struct MacLinkTag: View {
+    let link: MacLink
+
+    private var look: (text: String, color: Color) {
+        switch link {
+        case .connecting: (String(localized: "Connecting…"), .orange)
+        case .connected(let road?): (MacRoads.name(of: road), road == "direct" ? .blue : .green)
+        case .connected(nil): (String(localized: "Connected"), .green)
+        case .away: (String(localized: "Not connected"), .red)
+        }
+    }
+
+    var body: some View {
+        Text(look.text)
+            .font(.caption.weight(.medium)).lineLimit(1).fixedSize()
+            .foregroundStyle(look.color)
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .background(look.color.opacity(0.15), in: .capsule)
     }
 }
 
@@ -86,7 +118,7 @@ private struct WelcomeView: View {
                     }
                     .accessibilityHidden(true)
                     Text("Cascade").font(.largeTitle.bold())
-                    Text("Follow tasks and control live terminals from this device.")
+                    Text("Follow tasks and message their agents from this device.")
                         .font(.title3).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
                 VStack(alignment: .leading, spacing: 24) {

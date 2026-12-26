@@ -81,6 +81,21 @@ private func offer(_ id: String, proof: String = "good", at place: RemotePlace =
         #expect(await place.looks == looks)
     }
 
+    @Test func offersAreLookedForOftenWhileAPhoneIsNear() async throws {
+        let place = Place()
+        let meeting = RemoteMeeting(store: place, interval: .seconds(600), closely: .milliseconds(20))
+        meeting.start(host: "mac", service: FakeRemote())
+        #expect(await eventually { await place.looks == 1 })
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(await place.looks == 1)
+        meeting.near(true)
+        #expect(await eventually { await place.looks > 4 })
+        meeting.near(false)
+        let looks = await place.looks
+        #expect(await eventually { await place.looks > looks + 3 }, "one that just left may ask from elsewhere")
+        meeting.stop()
+    }
+
     @Test func aProblemIsSaidAndGoesOnceICloudAnswers() async {
         let place = Place()
         await place.fail("Sign in to iCloud")
@@ -101,6 +116,16 @@ private func offer(_ id: String, proof: String = "good", at place: RemotePlace =
         service.set(invitations: [], clients: [.init(id: "client", label: "", createdAt: "")])
         meeting.changed()
         #expect(await eventually { await place.guests == ["client"] })
+        meeting.stop()
+    }
+
+    @Test func aBuildThatMayNotMakeInvitationsAsksICloudForNone() async {
+        let place = Place(), service = FakeRemote()
+        let meeting = RemoteMeeting(store: place, canInvite: false, interval: .seconds(600))
+        meeting.start(host: "mac", service: service)
+        await #expect(throws: RendezvousError.self) { try await meeting.invite(name: "Studio", address: "studio.local:1") }
+        #expect(await place.invited.isEmpty)
+        #expect(!service.calls.contains { $0.contains("guest") })
         meeting.stop()
     }
 

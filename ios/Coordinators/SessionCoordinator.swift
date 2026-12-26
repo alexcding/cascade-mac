@@ -3,15 +3,20 @@ import SwiftUI
 @MainActor @Observable
 final class SessionCoordinator {
     private(set) var conversation: ConversationViewModel?
-    private(set) var terminal: TerminalViewModel?
+    /// The run of the task on the Mac, nil while it is stopped.
+    private(set) var run: String?
+    /// The message box of that run's agent.
+    private(set) var composer: ComposerViewModel?
     var selected: Session? { conversation?.session }
-    var showingTerminal = false
     var showingActions = false
+    /// The task's tabs, over the whole screen: a sheet would take a scroll down the page for its own dismissal.
     var showingTabs = false
+    /// Tabs picked in the options sheet, shown once that has gone.
+    var pendingTabs = false
     var action: SessionAction?
     var pendingTool: ComposerTool?
 
-    private var drafts = [String: (chat: ChatDraft, terminal: TerminalDraft)]()
+    private var drafts = [String: ChatDraft]()
     /// The list when the selected session was last in it, to find its neighbour once it is removed.
     private var listed = [SessionsViewModel.Group]()
     private let container: AppContainer
@@ -33,48 +38,42 @@ final class SessionCoordinator {
 
     // Wait for the sheet to close before the composer requests keyboard focus.
     func finishActions() {
-        showingTabs = false
+        if pendingTabs { showingTabs = true }
+        pendingTabs = false
         action = nil
         defer { pendingTool = nil }
         guard let tool = pendingTool else { return }
-        if showingTerminal { terminal?.composerTool = tool }
-        else { conversation?.composerTool = tool }
+        conversation?.composerTool = tool
     }
 
     func select(_ session: Session?, run: String?) {
-        // A handoff keeps its task and draft, but replaces the transcript,
-        // completion provider and terminal even if status arrives separately.
+        // A handoff keeps its task and draft, but replaces the transcript and
+        // completion provider even if status arrives separately.
         let sameTask = session != nil && selected?.id == session?.id
         let changed = !sameTask || selected?.cli != session?.cli
-        let replaceTerminal = changed || terminal?.run != run
-        if replaceTerminal { terminal?.detach() }
+        let restarted = changed || self.run != run
+        self.run = run
         if let old = conversation {
-            let id = old.session.id
-            let input = terminal?.input ?? drafts[id]?.terminal ?? TerminalDraft()
-            drafts[id] = old.draft.isEmpty && !old.sending && !old.delivery.sync.clearing
-                && input.isEmpty && !input.sync.clearing ? nil : (old.delivery, input)
+            drafts[old.session.id] = old.draft.isEmpty && !old.sending ? nil : old.delivery
         }
         if changed {
             conversation = session.map { container.conversation(mac, session: $0) }
-            if let session, let saved = drafts[session.id] { conversation?.delivery = saved.chat }
+            if let session, let saved = drafts[session.id] { conversation?.delivery = saved }
         } else if let session {
             // A rename keeps the existing poller, snapshot and pending delivery.
             conversation?.session = session
         }
-        if replaceTerminal {
+        if restarted {
             pendingTool = nil
             // Keep a pending handoff visible through the old run ending
             // so the Mac can still report a failure in its sheet.
-            if !sameTask || (!showingTabs && action?.handoffID != session?.id) {
-                showingTabs = false
-                showingActions = false
+            // Tabs are the task's, not the run's: they stay too.
+            if !sameTask { showingTabs = false; pendingTabs = false }
+            if !sameTask || action?.handoffID != session?.id { showingActions = false }
+            composer = nil
+            if let conversation, let run, let session, session.chatID == nil, !session.cli.isEmpty {
+                composer = container.composer(conversation, run: run)
             }
-            terminal = nil
-            if let session, let run, session.chatID == nil {
-                terminal = container.terminal(mac, session: session, run: run)
-                if let saved = drafts[session.id] { terminal?.input = saved.terminal }
-            }
-            showingTerminal = terminal != nil && (session?.cli.isEmpty == true || terminal?.input.unconfirmed != nil)
         }
     }
 
@@ -94,7 +93,7 @@ final class SessionCoordinator {
             ?? model.groups().lazy.compactMap { $0.sessions.first }.first
         listed = model.groups()
         let run = next.flatMap { snapshot.states[$0.id]?.terminal }
-        if next != selected || run != terminal?.run { select(next, run: run) }
+        if next != selected || run != self.run { select(next, run: run) }
     }
 }
 

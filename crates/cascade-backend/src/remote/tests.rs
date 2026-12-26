@@ -14,7 +14,7 @@ use tokio::{
 };
 use tokio_rustls::{client::TlsStream, TlsConnector};
 
-use super::{client, identity, invitations, mapping, pairing, punch, start, store, tunnels, Status};
+use super::{client, delta, identity, invitations, listener, mapping, pairing, pool, punch, start, store, tunnels, Status};
 use crate::{AppState, Event};
 
 const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -304,7 +304,7 @@ async fn pairing_pair(host_dir: &std::path::Path, client_dir: &std::path::Path) 
     (host, status, other, code)
 }
 
-fn address(status: &Status) -> String {
+pub(super) fn address(status: &Status) -> String {
     format!("127.0.0.1:{}", status.port.unwrap())
 }
 
@@ -524,13 +524,13 @@ async fn three_bad_starts_close_the_window_at_once() {
 use super::links::{self, Reach};
 
 /// A host and a second Mac paired with it, and the peer's id.
-async fn paired(host_dir: &std::path::Path, client_dir: &std::path::Path) -> (AppState, Status, AppState, String) {
+pub(super) async fn paired(host_dir: &std::path::Path, client_dir: &std::path::Path) -> (AppState, Status, AppState, String) {
     let (host, status, other, code) = pairing_pair(host_dir, client_dir).await;
     let peer = pairing::pair(&other, &address(&status), &code, "MacBook").await.unwrap();
     (host, status, other, peer.id)
 }
 
-async fn reaches(state: &AppState, id: &str, reach: Reach) {
+pub(super) async fn reaches(state: &AppState, id: &str, reach: Reach) {
     let reached = tokio::time::timeout(Duration::from_secs(5), async {
         while state.remote.links.reach(id) != reach {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -675,6 +675,66 @@ async fn a_peer_reads_a_sessions_transcript_named_by_the_session_alone() {
 }
 
 #[tokio::test]
+async fn a_read_asked_again_is_told_what_changed_over_the_same_connection() {
+    let (host_dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (host, status, other, id) = paired(host_dir.path(), client_dir.path()).await;
+    let session = |at: usize, title: &str| crate::domain::Session { id: format!("session-{at}"), project_id: "p".into(), workspace: "/w".into(),
+        worktree: format!("/w/{at}"), cli: "claude".into(), title: title.into(), ..Default::default() };
+    for at in 0..200 {
+        host.db.upsert_task(&session(at, &format!("Work number {at}"))).await.unwrap();
+    }
+    let token = store::peer_token(&other.db, &id).await.unwrap().unwrap();
+    let mut channel = client::connect(address(&status).as_str(), identity::pinned_client_config(&id).unwrap()).await.unwrap();
+    let mut ask = async |have: &str| {
+        let response = channel.ask(Method::GET, "/api/tasks", Some(&token), None, Some(have)).await.unwrap();
+        client::read(response, client::PAIRED_BODY).await.unwrap()
+    };
+    let first = ask(delta::NONE).await;
+    assert!(!first.delta && first.whole == Some(delta::hash(&first.bytes)));
+    host.db.upsert_task(&session(7, "Renamed since")).await.unwrap();
+    let next = ask(&delta::hash(&first.bytes)).await;
+    assert!(next.delta && next.bytes.len() < first.bytes.len() / 20, "{} of {}", next.bytes.len(), first.bytes.len());
+    let whole = delta::apply(&first.bytes, &next.bytes, usize::MAX).unwrap();
+    assert_eq!(Some(delta::hash(&whole)), next.whole);
+    assert!(String::from_utf8(whole).unwrap().contains("Renamed since"));
+    // What the host no longer has, or never sent, is answered whole.
+    assert!(!ask(&delta::hash(b"another")).await.delta);
+
+    // The app's own reads go the same way, and see each change.
+    for title in ["One", "Two", "Three"] {
+        host.db.upsert_task(&session(9, title)).await.unwrap();
+        let (code, tasks) = links::forward(&other, &id, Method::GET, "/api/tasks", None).await.unwrap().unwrap();
+        assert_eq!(code, 200);
+        assert!(tasks.as_array().unwrap().iter().any(|task| task["title"] == title), "{title}");
+        assert!(pool::idle(&id) && pool::brief(&id) == Some(true));
+    }
+    links::unlink(&other, &id);
+    assert!(!pool::idle(&id) && pool::brief(&id).is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_read_of_a_conversation_is_held_until_there_is_something_new() {
+    let reads = std::sync::atomic::AtomicUsize::new(0);
+    // Written to at the third look.
+    let writing = || std::future::ready(Ok(match reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
+        0 | 1 => json!({ "revision": "1" }),
+        _ => json!({ "revision": "2", "snapshot": {} }),
+    }));
+    let started = tokio::time::Instant::now();
+    assert_eq!(listener::held(Some("1"), Some(10), writing).await.unwrap()["revision"], "2");
+    assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+
+    let still = || std::future::ready(Ok(json!({ "revision": "", "snapshot": null })));
+    let started = tokio::time::Instant::now();
+    listener::held(None, Some(10), still).await.unwrap();
+    listener::held(Some("1"), Some(10), still).await.unwrap();
+    listener::held(Some(""), None, still).await.unwrap();
+    assert!(started.elapsed().is_zero(), "nothing held yet, or not asked to wait");
+    listener::held(Some(""), Some(1000), still).await.unwrap();
+    assert!((9..=10).contains(&started.elapsed().as_secs()), "{:?}", started.elapsed());
+}
+
+#[tokio::test]
 async fn a_command_whose_answer_is_lost_is_not_asked_again_at_another_address() {
     let (host_dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (host, status, other, id) = paired(host_dir.path(), client_dir.path()).await;
@@ -709,6 +769,8 @@ async fn a_command_whose_answer_is_lost_is_not_asked_again_at_another_address() 
         }
     });
     store::set_addresses(&other.db, &id, &[lossy, direct]).await.unwrap();
+    // Asked over a connection of its own, by the first address.
+    pool::clear(Some(&id));
 
     let mut events = host.events.subscribe();
     let body = json!({ "op": "folders", "args": {} });
@@ -878,6 +940,28 @@ async fn a_replaced_link_cannot_change_its_successors_reach() {
     assert_ne!(state.remote.links.reach("peer"), Reach::Revoked);
     links::set_reach(&state, "peer", Some(1), Reach::Revoked);
     assert_eq!(state.remote.links.reach("peer"), Reach::Revoked);
+}
+
+#[tokio::test]
+async fn a_peer_being_reached_is_tried_where_it_is_seen_now() {
+    let (host_dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (_host, status, other, id) = paired(host_dir.path(), client_dir.path()).await;
+    reaches(&other, &id, Reach::Online).await;
+    // Its old address takes a connection and never says a word.
+    let silent = tokio::net::TcpListener::bind((LOOPBACK, 0)).await.unwrap();
+    let old = silent.local_addr().unwrap().to_string();
+    let token = store::peer_token(&other.db, &id).await.unwrap().unwrap();
+    store::keep_peer(&other.db, &store::Peer { id: id.clone(), name: "mac-mini".into(), addresses: vec![old.clone()] }, &token).await.unwrap();
+    links::link(&other, &id);
+    assert_eq!(links::connect(&other, &id, Some(&old)).await.unwrap(), Some(Reach::Connecting));
+    links::connect(&other, &id, Some(&address(&status))).await.unwrap();
+    reaches(&other, &id, Reach::Online).await;
+    // And the connections its first requests go over are made beside the stream.
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !pool::idle(&id) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.expect("made");
 }
 
 #[tokio::test]
@@ -1259,6 +1343,8 @@ async fn browser_frames_only_answer_the_requesting_device() {
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["packet"], "private");
     assert!(events.try_recv().is_err(), "no browser content on the event bus");
+    // The next ones are the phone's, from the same address.
+    pool::clear(Some(&peer));
 
     let request = ask(body.clone());
     let revoke = async {
@@ -1385,7 +1471,7 @@ async fn dialled(state: &AppState, status: &Status, token: &str) -> quinn::Conne
     let mine = punch::gather(&socket, &[]).await.unwrap();
     let offer = punch::Offer::new(fingerprint, token, mine.candidates).unwrap();
     let theirs = tunnels::answer_by(state, offer, &[]).await.unwrap();
-    punch::dial(socket, fingerprint, &theirs).await.unwrap()
+    punch::dial(socket, fingerprint, &theirs, false).await.unwrap()
 }
 
 async fn through(tunnel: &quinn::Connection, method: hyper::Method, path: &str, token: Option<&str>) -> anyhow::Result<u16> {
@@ -1425,6 +1511,47 @@ async fn a_tunnel_ends_with_its_client_and_with_the_listener() {
 }
 
 #[tokio::test]
+async fn a_device_gone_without_a_word_is_not_looking_and_keeps_its_tunnel() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, status) = listening(dir.path()).await;
+    let (id, token) = store::add_client(&state.db, "iPhone").await.unwrap();
+    // The device is a runtime of its own: with its one thread held it says nothing more, not even that it goes.
+    let phone = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+    let host = status.fingerprint.clone().unwrap();
+    let socket = punch::bind().unwrap();
+    let offer = punch::Offer::new(&host, &token, punch::gather(&socket, &[]).await.unwrap().candidates).unwrap();
+    let theirs = tunnels::answer_by(&state, offer, &[]).await.unwrap();
+    let (made, tunnel) = tokio::sync::oneshot::channel();
+    let shown = token.clone();
+    phone.spawn(async move {
+        let tunnel = punch::dial(socket, &host, &theirs, false).await.unwrap();
+        let _ = made.send(tunnel.clone());
+        let _ = through(&tunnel, hyper::Method::GET, "/api/stream?changes=true", Some(&shown)).await;
+    });
+    let until = |wanted: bool| {
+        let (state, id) = (state.clone(), id.clone());
+        async move {
+            tokio::time::timeout(Duration::from_secs(6), async {
+                while state.remote.listening(&id) != wanted {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }).await
+        }
+    };
+    until(true).await.expect("it looks");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(state.remote.listening(&id), "still there, with nothing to say");
+    let (wake, held) = std::sync::mpsc::channel::<()>();
+    phone.spawn(async move { held.recv() });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(state.remote.listening(&id), "it said that it goes");
+    until(false).await.expect("it is away");
+    drop(wake);
+    assert_eq!(through(&tunnel.await.unwrap(), hyper::Method::GET, "/api/tasks", Some(&token)).await.unwrap(), 200, "back, it goes on");
+    phone.shutdown_background();
+}
+
+#[tokio::test]
 async fn only_a_paired_devices_offer_is_answered_and_once() {
     let dir = tempfile::tempdir().unwrap();
     let (state, status) = listening(dir.path()).await;
@@ -1452,7 +1579,7 @@ async fn a_tunnel_pins_the_macs_certificate() {
     let offer = punch::Offer::new(status.fingerprint.as_deref().unwrap(), &token, vec![]).unwrap();
     let theirs = tunnels::answer_by(&state, offer, &[]).await.unwrap();
     let other = identity::Identity::generate(None).unwrap().fingerprint();
-    let refused = tokio::time::timeout(Duration::from_secs(20), punch::dial(punch::bind().unwrap(), &other, &theirs)).await.unwrap();
+    let refused = tokio::time::timeout(Duration::from_secs(20), punch::dial(punch::bind().unwrap(), &other, &theirs, false)).await.unwrap();
     assert!(refused.is_err());
 }
 
@@ -1525,11 +1652,11 @@ async fn a_stranger_on_a_tunnels_port_is_ended_and_ends_nothing() {
     let offer = punch::Offer::new(host, &token, vec![address.local_addr().unwrap()]).unwrap();
     let theirs = tunnels::answer_by(&state, offer, &[]).await.unwrap();
     // One comes and goes, one stays without a token; neither is taken for the device.
-    let gone = punch::dial(punch::bind().unwrap(), host, &theirs).await.unwrap();
+    let gone = punch::dial(punch::bind().unwrap(), host, &theirs, false).await.unwrap();
     gone.close(0u32.into(), b"");
-    let stranger = punch::dial(punch::bind().unwrap(), host, &theirs).await.unwrap();
+    let stranger = punch::dial(punch::bind().unwrap(), host, &theirs, false).await.unwrap();
     assert_eq!(through(&stranger, hyper::Method::GET, "/api/tasks", Some("made up")).await.unwrap(), 401);
-    let device = punch::dial(punch::bind().unwrap(), host, &theirs).await.unwrap();
+    let device = punch::dial(punch::bind().unwrap(), host, &theirs, false).await.unwrap();
     assert_eq!(through(&device, hyper::Method::GET, "/api/tasks", Some(&token)).await.unwrap(), 200);
     tokio::time::timeout(Duration::from_secs(5), stranger.closed()).await.expect("no token, no connection");
     assert_eq!(through(&device, hyper::Method::GET, "/api/tasks", Some(&token)).await.unwrap(), 200);

@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 
 /// Reaches a paired Mac from another network: leaves an offer in iCloud, waits for the Mac's answer and
 /// has the transport connect to it. Every request to that Mac then goes through the tunnel while it lives.
@@ -16,6 +17,8 @@ struct TunnelService: Tunnelling {
     /// which it does more often than this (`RemoteMeeting`).
     var patience: Duration = .seconds(45)
     var pause: Duration = .seconds(1)
+    /// Each step, as the Mac logs its own: with no addresses in it.
+    private static let log = Logger(subsystem: "com.alexcding.cascades", category: "remote")
 
     /// The iCloud container this build is signed for, or nil in one that is not (`CASCADE_ICLOUD`).
     static var container: String? {
@@ -37,14 +40,21 @@ struct TunnelService: Tunnelling {
     }
 
     private func meet<Value: Sendable>(_ mac: PairedMac, _ join: (RemoteOffer, RemoteAnswer) async throws -> Value) async throws -> Value {
+        Self.log.notice("looking for a way through iCloud")
         let left = LeftOffer(offer: try await remote.offer(to: mac), place: mac.met)
         do {
+            Self.log.notice("offer made, \(left.offer.candidates.count) addresses")
             try await place.leave(left)
+            Self.log.notice("offer left in iCloud")
             let answer = try await wait(for: left)
+            Self.log.notice("answered, \(answer.candidates.count) addresses")
             // Read: neither is of use to anyone from here.
             clear(left)
-            return try await join(left.offer, answer)
+            let joined = try await join(left.offer, answer)
+            Self.log.notice("connected directly")
+            return joined
         } catch {
+            Self.log.error("not connected\(Task.isCancelled ? ", given up" : "", privacy: .public): \(error.localizedDescription, privacy: .public)")
             Task.detached { [remote] in await remote.abandon(left.offer) }
             clear(left)
             throw error
