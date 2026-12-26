@@ -159,6 +159,82 @@
         }
       }
     },
+    "Chats with Codex go through the codex-acp program. Chats that ask before everything still use Codex directly. Applies the next time a chat’s agent starts; terminal sessions are not affected." : {
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codex-এর সঙ্গে চ্যাট codex-acp প্রোগ্রামের মাধ্যমে চলে। সবকিছুর আগে অনুমতি চায় এমন চ্যাট এখনও সরাসরি Codex ব্যবহার করে। চ্যাটের এজেন্ট পরের বার শুরু হলে কার্যকর হয়; টার্মিনাল সেশনে কোনো প্রভাব পড়ে না।"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los chats con Codex pasan por el programa codex-acp. Los chats que preguntan antes de todo siguen usando Codex directamente. Se aplica la próxima vez que se inicie el agente de un chat; las sesiones de terminal no cambian."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les discussions avec Codex passent par le programme codex-acp. Les discussions qui demandent avant chaque action utilisent toujours Codex directement. S’applique au prochain démarrage de l’agent d’une discussion ; les sessions de terminal ne sont pas concernées."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codex के साथ चैट codex-acp प्रोग्राम से होकर जाती हैं। हर काम से पहले पूछने वाली चैट अब भी सीधे Codex का उपयोग करती हैं। यह चैट का एजेंट अगली बार शुरू होने पर लागू होता है; टर्मिनल सेशन पर असर नहीं पड़ता।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le chat con Codex passano per il programma codex-acp. Le chat che chiedono prima di ogni azione usano ancora Codex direttamente. Si applica al prossimo avvio dell’agente di una chat; le sessioni di terminale non cambiano."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codexとのチャットはcodex-acpプログラムを経由します。すべての操作の前に確認するチャットは、引き続きCodexを直接使用します。チャットのエージェントが次に起動したときに適用され、ターミナルのセッションには影響しません。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codex와의 채팅이 codex-acp 프로그램을 거칩니다. 모든 작업 전에 묻는 채팅은 계속 Codex를 직접 사용합니다. 채팅의 에이전트가 다음에 시작될 때 적용되며 터미널 세션에는 영향이 없습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "As conversas com o Codex passam pelo programa codex-acp. As conversas que perguntam antes de tudo continuam usando o Codex diretamente. Vale a partir da próxima vez que o agente de uma conversa iniciar; as sessões de terminal não são afetadas."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Чаты с Codex идут через программу codex-acp. Чаты, которые спрашивают перед каждым действием, по-прежнему используют Codex напрямую. Применяется при следующем запуске агента чата; сеансы терминала не затрагиваются."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chattar med Codex går via programmet codex-acp. Chattar som frågar före allt använder fortfarande Codex direkt. Gäller nästa gång en chatts agent startar; terminalsessioner påverkas inte."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "与 Codex 的聊天会通过 codex-acp 程序进行。每步都先询问的聊天仍直接使用 Codex。在聊天的代理下次启动时生效；终端会话不受影响。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "與 Codex 的聊天會透過 codex-acp 程式進行。每步都先詢問的聊天仍直接使用 Codex。在聊天的代理下次啟動時生效；終端機工作階段不受影響。"
+          }
+        }
+      }
+    },
     "Choose a Folder on %@" : {
       "localizations" : {
         "bn" : {
@@ -612,82 +688,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "實驗性功能。與 Claude 的聊天會透過 claude-agent-acp 程式進行。在聊天的代理下次啟動時生效；終端機工作階段不受影響。"
-          }
-        }
-      }
-    },
-    "Experimental. Chats with Codex go through the codex-acp program. Chats that ask before everything still use Codex directly. Applies the next time a chat’s agent starts; terminal sessions are not affected." : {
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "পরীক্ষামূলক। Codex-এর সঙ্গে চ্যাট codex-acp প্রোগ্রামের মাধ্যমে চলে। সবকিছুর আগে অনুমতি চায় এমন চ্যাট এখনও সরাসরি Codex ব্যবহার করে। চ্যাটের এজেন্ট পরের বার শুরু হলে কার্যকর হয়; টার্মিনাল সেশনে কোনো প্রভাব পড়ে না।"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Experimental. Los chats con Codex pasan por el programa codex-acp. Los chats que preguntan antes de todo siguen usando Codex directamente. Se aplica la próxima vez que se inicie el agente de un chat; las sesiones de terminal no cambian."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Expérimental. Les discussions avec Codex passent par le programme codex-acp. Les discussions qui demandent avant chaque action utilisent toujours Codex directement. S’applique au prochain démarrage de l’agent d’une discussion ; les sessions de terminal ne sont pas concernées."
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "प्रायोगिक। Codex के साथ चैट codex-acp प्रोग्राम से होकर जाती हैं। हर काम से पहले पूछने वाली चैट अब भी सीधे Codex का उपयोग करती हैं। यह चैट का एजेंट अगली बार शुरू होने पर लागू होता है; टर्मिनल सेशन पर असर नहीं पड़ता।"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sperimentale. Le chat con Codex passano per il programma codex-acp. Le chat che chiedono prima di ogni azione usano ancora Codex direttamente. Si applica al prossimo avvio dell’agente di una chat; le sessioni di terminale non cambiano."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "試験的な機能です。Codexとのチャットはcodex-acpプログラムを経由します。すべての操作の前に確認するチャットは、引き続きCodexを直接使用します。チャットのエージェントが次に起動したときに適用され、ターミナルのセッションには影響しません。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "실험적 기능입니다. Codex와의 채팅이 codex-acp 프로그램을 거칩니다. 모든 작업 전에 묻는 채팅은 계속 Codex를 직접 사용합니다. 채팅의 에이전트가 다음에 시작될 때 적용되며 터미널 세션에는 영향이 없습니다."
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Experimental. As conversas com o Codex passam pelo programa codex-acp. As conversas que perguntam antes de tudo continuam usando o Codex diretamente. Vale a partir da próxima vez que o agente de uma conversa iniciar; as sessões de terminal não são afetadas."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Экспериментально. Чаты с Codex идут через программу codex-acp. Чаты, которые спрашивают перед каждым действием, по-прежнему используют Codex напрямую. Применяется при следующем запуске агента чата; сеансы терминала не затрагиваются."
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Experimentellt. Chattar med Codex går via programmet codex-acp. Chattar som frågar före allt använder fortfarande Codex direkt. Gäller nästa gång en chatts agent startar; terminalsessioner påverkas inte."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "实验性功能。与 Codex 的聊天会通过 codex-acp 程序进行。每步都先询问的聊天仍直接使用 Codex。在聊天的代理下次启动时生效；终端会话不受影响。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "實驗性功能。與 Codex 的聊天會透過 codex-acp 程式進行。每步都先詢問的聊天仍直接使用 Codex。在聊天的代理下次啟動時生效；終端機工作階段不受影響。"
           }
         }
       }

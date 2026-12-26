@@ -2,7 +2,7 @@
 
 The plan for driving Cascade's own chats over the [Agent Client Protocol](https://agentclientprotocol.com)
 (ACP) instead of each CLI's private protocol. Written 2026-12-26 to be read cold. "ADC" in older notes
-means ACP. **Codex and Claude are built, each off by default** (phases 1 to 3, see [Codex as built](#codex-as-built) and
+means ACP. **Codex and Claude are built; Codex is on by default, Claude is off** (phases 1 to 5, see [Codex as built](#codex-as-built) and
 [Claude as built](#claude-as-built)); the rest is a plan.
 `docs/ACP-WORKERS.md` is a different feature that also uses ACP.
 
@@ -25,7 +25,7 @@ Claude / Codex CLI                                            stays, with an ada
 
 - Steering a turn from the message box, rewind and edit-in-place are not needed: the person never uses them.
 - ACP **v1**, the stable version. v2 is a beta and only adds rewind, which is not wanted. Look again when it is stable.
-- Codex first, then Claude. Off by default until both pass the gates below. Today's drivers stay until then.
+- Codex first, then Claude. Today's drivers stay for now, see phase 5.
 - The look of the chat is not part of this.
 
 ## Tested on 2026-12-26
@@ -61,7 +61,8 @@ Questions, subagents, plan mode and compaction were tested the same way later th
 
 ## Codex as built
 
-Settings → Integrations → "Use ACP for Codex chats" (`chat_acp_codex`, off). `CodexDriver`
+Settings → Integrations → "Use ACP for Codex chats" (`chat_acp_codex`; with nothing stored, on where the
+app brings `codex-acp`, and a stored choice is kept). `CodexDriver`
 (`provider/codex_driver.rs`) is the one adapter for Codex and holds both drivers. A session picks one when it is
 started and keeps it until it ends; both keep the same cursor, `{threadId}`, so a chat changes driver whenever a
 session of it starts. Everything goes over ACP but the Ask mode (`ApprovalRequired`), which always takes today's
@@ -151,6 +152,14 @@ which is "All rights reserved" under Anthropic's own terms, and those do not say
 They release every few days. Move a pin on purpose, after the live runs: the version and checksum in
 `build-codex-acp.sh`, `AcpAgent::install`, and `ManagedCLI.installCommand`.
 
+## Why Claude stays a choice
+
+Anthropic's [terms](https://code.claude.com/docs/en/legal-and-compliance), read 2026-12-26, allow a person to sign in to
+the unmodified Claude Code with their own subscription, which is what today's driver runs. Of products built on the
+Agent SDK, as Claude's adapter is, they say to use an API key, and that a third party may not offer claude.ai login
+or its rate limits without approval. The adapter does run the person's own `claude`, but which of the two rules
+that falls under is not said. So Cascade never turns it on by itself, and does not bring it along.
+
 ## How it fits the code
 
 `ProviderAdapter` and `SessionCommand` (`provider/adapter.rs`) are already the right seam: one task per
@@ -224,8 +233,12 @@ plan tool (`synara_update_plan`), 401 and 403. *Gate:* the same checklist, and a
 **4. Installing the adapters. Built 2026-12-26** for Codex, see [How the adapters reach people](#how-the-adapters-reach-people).
 Claude's stays the person's to install.
 
-**5. On by default, then remove.** Default on for one release with the setting still there. Then delete
-`provider/claude` and `provider/codex` and what only they use, and update `AGENTS.md` and `SYNARA.md`.
+**5. On by default, then remove. The first half built 2026-12-26, for Codex**, before the week of daily use that was to come
+first: it is a commit of its own, so it can be left out of a release. Claude stays off, see
+[Why Claude stays a choice](#why-claude-stays-a-choice).
+Nothing is deleted yet. `provider/claude` is what Claude's chats run on. `provider/codex` still drives the Ask mode, which
+has no equal over ACP, and is what a person who turns the setting off goes back to. After a release with it on, what
+can go is what only the other modes use; the rest waits until ACP can ask before everything.
 
 **6. Later, other agents.** Cursor first. Each is a launch command and its quirks.
 

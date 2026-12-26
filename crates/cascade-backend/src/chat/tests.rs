@@ -1159,7 +1159,14 @@ async fn a_panes_chats_go_with_the_last_session_on_its_worktree() {
     app.chat.shutdown().await;
 }
 
-/// Settings' "Use ACP for … chats": off on a clean install, heard by the next chat to start,
+/// Nothing stored is off where the app brings no program for it, as here: a backend that runs by itself
+/// leaves Codex's chats as they were.
+#[test]
+fn chats_go_over_acp_unasked_only_with_the_apps_own_program() {
+    assert!(!over_acp_unasked(AcpAgent::Codex) && !over_acp_unasked(AcpAgent::Claude));
+}
+
+/// Settings' "Use ACP for … chats": off with no program of the app's own, heard by the next chat to start,
 /// and read back when the backend starts.
 #[tokio::test]
 async fn chats_go_over_acp_only_once_it_is_turned_on() {

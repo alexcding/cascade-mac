@@ -93,8 +93,16 @@ const STATUS_TTL: Duration = Duration::from_secs(120);
 /// How long `--version` may take.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The settings that have an agent's chats driven over ACP; "true" or anything else, which is off.
+/// The settings that have an agent's chats driven over ACP: "true", or anything else, which is off.
+/// With nothing stored it is as [`over_acp_unasked`] says.
 pub(crate) const OVER_ACP: [(&str, AcpAgent); 2] = [("chat_acp_codex", AcpAgent::Codex), ("chat_acp_claude", AcpAgent::Claude)];
+
+/// Whether an agent's chats go over ACP when nobody has said. Codex's do where the app brings the program
+/// for it. Claude's never: its adapter is built on Anthropic's Agent SDK, whose terms are not those of the
+/// person's own Claude Code (`docs/ACP-CHAT.md`, "Why Claude stays a choice").
+pub(crate) fn over_acp_unasked(agent: AcpAgent) -> bool {
+    agent == AcpAgent::Codex && cli::bundled(agent.program()).is_some()
+}
 
 impl Chat {
     pub fn engine(&self) -> Option<&ChatEngine> {
@@ -144,7 +152,7 @@ pub(crate) async fn start_with(state: &AppState, mut config: ChatEngineConfig) -
     config.publish = crate::device::service::releasing_devices(state, removing_visuals(attachments.clone(), config.publish));
     for (setting, agent) in OVER_ACP {
         let on = state.db.config_value(setting).await?;
-        state.chat.set_over_acp(agent, on.as_deref() == Some("true"));
+        state.chat.set_over_acp(agent, on.map_or_else(|| over_acp_unasked(agent), |on| on == "true"));
     }
     config.over_acp = state.chat.over_acp.clone();
     let engine = ChatEngine::start(config).await?;

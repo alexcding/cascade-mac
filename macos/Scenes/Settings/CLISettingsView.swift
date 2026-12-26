@@ -195,7 +195,7 @@ struct ChatACPSection: View {
              "Install claude-agent-acp, or Claude chats cannot start.")
         case .codex:
             ("Codex chats", "Use ACP for Codex chats",
-             "Experimental. Chats with Codex go through the codex-acp program. Chats that ask before everything still use Codex directly. Applies the next time a chat’s agent starts; terminal sessions are not affected.",
+             "Chats with Codex go through the codex-acp program. Chats that ask before everything still use Codex directly. Applies the next time a chat’s agent starts; terminal sessions are not affected.",
              "Install codex-acp, or Codex chats cannot start.")
         }
     }
