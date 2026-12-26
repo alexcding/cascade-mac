@@ -1,0 +1,75 @@
+--- gpui_platform_apple/src.orig/text_system.rs	2006-07-23 21:21:28
++++ gpui_platform_apple/src/text_system.rs	2026-12-25 22:46:07
+@@ -88,6 +88,8 @@
+     /// CoreText rebuilds its glyph advance cache for every new `CTFont`, so `layout_line`
+     /// keeps the fonts it sets instead of making a fresh one for each run of each line.
+     sized_fonts: FxHashMap<(FontId, u32), CTFont>,
++    /// Letter spacing in ems, from the pseudo feature `TRAK` (1/10000 em over 10000).
++    tracking: FxHashMap<FontId, f32>,
+ }
+ 
+ /// Font sizes can animate, so the cache is cleared rather than left to grow.
+@@ -106,6 +108,7 @@
+             has_color_glyphs: Vec::new(),
+             tab_paragraph_styles: FxHashMap::default(),
+             sized_fonts: FxHashMap::default(),
++            tracking: FxHashMap::default(),
+         }))
+     }
+ }
+@@ -177,7 +180,13 @@
+ 
+             let candidate_properties = candidates
+                 .iter()
+-                .map(|font_id| lock.fonts[font_id.0].properties())
++                .map(|font_id| {
++                    let mut properties = lock.fonts[font_id.0].properties();
++                    if (500. ..=540.).contains(&properties.weight.0) {
++                        properties.weight.0 = 500.;
++                    }
++                    properties
++                })
+                 .collect::<SmallVec<[_; 4]>>();
+ 
+             let ix = font_kit::matching::find_best_match(
+@@ -310,7 +319,13 @@
+         let family = self
+             .memory_source
+             .select_family_by_name(name)
+-            .or_else(|_| self.system_source.select_family_by_name(name))?;
++            .or_else(|_| self.system_source.select_family_by_name(name))
++            // iOS has SF Mono, but not by that name.
++            .or_else(|error| {
++                if name != "SF Mono" { return Err(error); }
++                self.system_source.select_family_by_name(".AppleSystemUIFontMonospaced")
++                    .or_else(|_| self.system_source.select_family_by_name("Menlo"))
++            })?;
+         for font in family.fonts() {
+             let mut font = font.load()?;
+ 
+@@ -397,6 +412,9 @@
+             }
+             let font_id = FontId(self.fonts.len());
+             font_ids.push(font_id);
++            if let Some((_, value)) = features.0.iter().find(|(tag, _)| tag == "TRAK") {
++                self.tracking.insert(font_id, (*value as f32 - 10000.) / 10000.);
++            }
+             self.font_ids_by_postscript_name
+                 .insert(postscript_name, font_id);
+             self.has_color_glyphs.push(has_color_glyphs(&font));
+@@ -607,6 +625,15 @@
+                         kCTFontAttributeName,
+                         &self.sized_font(run.font_id, font_size),
+                     );
++                }
++                if let Some(em) = self.tracking.get(&run.font_id) {
++                    let points = CFNumber::from((em * f32::from(font_size)) as f64);
++                    let key = unsafe {
++                        CFString::wrap_under_get_rule(
++                            (objc2_core_text::kCTTrackingAttributeName as *const objc2_core_foundation::CFString).cast(),
++                        )
++                    };
++                    string.set_attribute(cf_range, key.as_concrete_TypeRef(), &points);
+                 }
+                 if length > 0 {
+                     break_ligature = !break_ligature;

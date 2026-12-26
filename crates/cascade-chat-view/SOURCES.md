@@ -1,0 +1,80 @@
+# Where this comes from
+
+`cascade-chat-view` draws a chat's conversation with GPUI, on the Mac and the iPhone alike. **How a message looks is Synara's.
+How it moves is Alma's.** This file says which part is from what, so either can be followed when it changes.
+
+| | From | Version | Licence |
+|---|---|---|---|
+| Markdown: look, spacing, colours, icons, rules | [Synara](https://github.com/Emanuele-web04/synara) | 2.6.0, commit `5f6ef87843675327a740eafb743483983a1e2671` | MIT |
+| Motion: letters coming out, the page gliding after them, when it follows | Alma (`src/ios-native/Alma`) | 0.4.3078 | MIT |
+| Drawing and layout | GPUI 0.3.0, GPUI Kit 1.1.0 (patched, below) | | Apache-2.0 |
+| Maths | [RaTeX](https://github.com/erweixin/RaTeX), a Rust port of KaTeX, which Synara uses | 0.1.16 | MIT |
+| Code colours | tree-sitter, with the GitHub light and dark palettes Synara's highlighter (Shiki) uses | | MIT |
+
+Synara's and Alma's licences are in `licenses/`, GPUI's and the Kit's beside their code in `vendor/`.
+
+The folders: `src/` is the view, `mac/` a window for it on a Mac (`chat-page`, `chat-bench`), `ios/` the library an
+iPhone app loads (`ios/build.sh`). **Neither app uses it yet.**
+
+## File by file
+
+Synara paths are under `apps/web/src`, vendored in this repository at `macos/web/chat/vendor/synara`.
+
+| Here | From |
+|---|---|
+| `markdown.rs` `style`, `Palette`, `view` | `index.css`: `.chat-markdown` and its theme variables, as WebKit resolves them |
+| `markdown.rs` `view_user` | `index.css`: `.chat-markdown--user` |
+| `markdown.rs` `fence`, `code_header` | `lib/codeFence.ts`, and the code block in `components/ChatMarkdown.tsx` |
+| `markdown.rs` `alert` | GitHub alerts in `components/ChatMarkdown.tsx` |
+| `markdown.rs` `Marks`, `file_icon` | the icons of links and files, `lib/linkChips.ts` |
+| `icons.rs`, `icons/` | Synara's central icons (generated list) |
+| `math.rs` | `.katex` in `index.css`; laid out by RaTeX |
+| `chat.rs` `row` | `components/chat/MessagesTimeline.tsx`: bubble, column width, space between rows |
+| `chat.rs` `grew`, `keep_up`, `watch_wheel` | Alma `Chat/ChatCollectionView.swift` |
+| `motion.rs` | Alma; each constant names its file (`k`) |
+
+### Motion (`motion.rs`)
+
+| Constants | Alma |
+|---|---|
+| `GAP` `GAP_SHARE` `DUE` `LEAST` `EASE` `CATCH_UP` | `ProsePace`, `Markdown/ProseFlow.swift` |
+| `IDLE` `REVEAL_HZ` | `ProseFlow`, same file |
+| `TAIL` `SETTLE` | `ProseInk`, `Markdown/ProseLayout.swift` |
+| `GLIDE` `GLIDE_SHARE` `GLIDE_STEP` `NEAR_END` `AT_END` `HELD_TOP` `HELD_FOOT` | `Chat/ChatCollectionView.swift` |
+| `RELEASE` | same file: UIKit's 0.28 s spring there, a rate measured from the screen here |
+
+Two of its tests hold it to curves logged from Alma's own list.
+
+## The kit's patches
+
+GPUI Kit draws Markdown, but not as Synara does, so the copy in `vendor/gpui-kit` is changed. It is 1.1.0 at commit
+`f168e6f`, only the two crates changed here, without their
+tests and examples; the others come from crates.io. What was changed in it, and in GPUI's Apple and
+iPhone platform crates (0.3.0), is in `vendor/patches`; run `vendor/patches.sh` after another change to write them again.
+
+- `text/node.rs`: margins that collapse as CSS's do, heading sizes, list markers, check boxes, links, code headers.
+- `text/utils.rs`, `node.rs`: table columns, from Synara's `lib/markdownTableLayout.ts`.
+- `text/format/dollars.rs`: which dollars are maths, from `protectLiteralMarkdownDollars` in `ChatMarkdown.tsx`.
+- `text/{state,inline,stream_fade}.rs`: a reveal the host drives (`set_reveal`), which `motion.rs` moves.
+- `component/input/search.rs`: one icon the released `gpui-kit-assets` does not have yet; nothing here shows it.
+- `gpui_platform_apple/text_system.rs`: letter spacing (a made-up font feature, `TRAK`), and the medium weight, which
+  the font matcher missed.
+- `gpui_platform_ios`: `embed.rs`, a GPUI view inside another app's own view, drawn when that app says.
+
+## What differs between the Mac and the iPhone
+
+Only `Metrics` (sizes, and `touch`) and `Scroll`. On the Mac the view scrolls itself. On the iPhone the app's own scroll
+view does, for a finger's fling and bounce, and tells the view where it stands. Copying goes through GPUI's clipboard on
+both; text is selected with the pointer on the Mac only.
+
+## Known differences from Synara
+
+- GPUI puts lines on whole pixels, so a line of 21.125 points is 21: about 4 points over a full window.
+- Tree-sitter reads code itself; some words take another of the palette's colours than Shiki gives them.
+- Not here yet: Mermaid diagrams, table repair, wiki links, skill and mention chips, image rows, right-to-left text.
+
+## Checking it
+
+`tools/match.sh tools/one.md` (add `phone` for the iPhone's sizes) draws a message in Synara's own page and in this view,
+light and dark, on the second display, and prints how far each line is apart; the pictures are left in `tools/out`.
+`chat-bench` measures streaming, scrolling, switching, memory and idling.

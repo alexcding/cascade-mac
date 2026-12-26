@@ -129,6 +129,10 @@ xcodebuild test -project macos/Cascade.xcodeproj -scheme Cascade \
 headless Ghostty VT engine used for terminal snapshots. Shells can outlive an
 unexpected app exit; explicit Quit and update restart stop them.
 
+**Chat view** (`crates/cascade-chat-view`): a chat's conversation drawn with GPUI, one view for the Mac and the iPhone,
+with Synara's look and Alma's motion. No app uses it yet. `SOURCES.md` there says what is from where, how the vendored
+GPUI Kit is patched and how to check it against Synara's page.
+
 **App** (`macos/`): see the native architecture sections below. In short — `App/`
 entry and lifetime, `Scenes/` view+view-model pairs, `Coordinators/` presentation
 identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusable widgets.

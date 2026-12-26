@@ -1,0 +1,23 @@
+[package]
+name = "cascade-chat-view"
+description = "The chat's conversation drawn with GPUI, one view for the Mac and the iPhone (see SOURCES.md)."
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+exclude = ["mac", "ios", "vendor"]
+
+[dependencies]
+gpui-kit = "=1.1.0"
+gpui-component = { version = "=1.1.0", features = ["tree-sitter-languages"] }
+serde_json = "1"
+ratex-parser = "=0.1.16"
+ratex-layout = "=0.1.16"
+ratex-types = "=0.1.16"
+ratex-svg = { version = "=0.1.16", features = ["embed-fonts"] }
+
+[patch.crates-io]
+gpui-base = { path = "vendor/gpui-kit/crates/base" }
+gpui-component = { path = "vendor/gpui-kit/crates/component" }
+gpui_platform_apple = { path = "vendor/gpui-platform-apple" }

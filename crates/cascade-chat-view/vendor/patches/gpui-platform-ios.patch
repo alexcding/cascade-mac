@@ -1,0 +1,126 @@
+--- gpui_platform_ios/src.orig/ios/application.rs	2006-07-23 21:21:28
++++ gpui_platform_ios/src/ios/application.rs	2026-12-25 21:49:07
+@@ -64,6 +64,11 @@
+         .application
+         .finish_launching
+         .set(on_finish_launching);
++    if super::embed::is_embedded() {
++        // The host owns UIApplication and its run loop: launch now and return.
++        platform.application.finish_launching();
++        return;
++    }
+     // UIKit can restore a scene delegate by class name without asking for a new configuration.
+     SceneDelegate::class();
+     let delegate_class = NSString::from_class(AppDelegate::class());
+--- gpui_platform_ios/src.orig/ios/embed.rs	1969-12-31 19:00:00
++++ gpui_platform_ios/src/ios/embed.rs	2026-12-25 21:49:07
+@@ -0,0 +1,34 @@
++//! GPUI as a view inside an app that already runs.
++//!
++//! Call [`embed`] before the platform is made, start the application with
++//! `Application::run_embedded`, open one window, and put [`controller`] in the
++//! host's view tree. The host calls [`frame`] on its own display link.
++
++use super::window::IosWindowState;
++use objc2::rc::Retained;
++use objc2_ui_kit::UIViewController;
++use std::cell::{Cell, RefCell};
++
++thread_local! {
++    static EMBEDDED: Cell<bool> = const { Cell::new(false) };
++    static CONTROLLER: RefCell<Option<Retained<UIViewController>>> = const { RefCell::new(None) };
++}
++
++pub fn embed() {
++    EMBEDDED.set(true);
++}
++pub(super) fn is_embedded() -> bool {
++    EMBEDDED.get()
++}
++pub(super) fn set_controller(controller: Retained<UIViewController>) {
++    CONTROLLER.set(Some(controller));
++}
++/// The last opened window's view controller, owned by GPUI.
++pub fn controller() -> *mut std::ffi::c_void {
++    CONTROLLER.with_borrow(|c| c.as_ref().map_or(std::ptr::null_mut(), |c| Retained::as_ptr(c) as *mut _))
++}
++pub fn frame() {
++    if let Some(platform) = super::application::current_platform() {
++        platform.application.with_windows(IosWindowState::request_frame);
++    }
++}
+--- gpui_platform_ios/src.orig/ios/window.rs	2006-07-23 21:21:28
++++ gpui_platform_ios/src/ios/window.rs	2026-12-25 22:24:44
+@@ -174,6 +174,10 @@
+ 
+         #[unsafe(method(touchesMoved:withEvent:))]
+         fn touches_moved(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
++            if super::embed::is_embedded() {
++                // The host's scroll view moves the page; a drag is never GPUI's.
++                return;
++            }
+             self.handle_touches(touches, event);
+         }
+ 
+@@ -335,6 +339,10 @@
+         let pixel_w = (screen_bounds_cg.size.width * scale) as i32;
+         let pixel_h = (screen_bounds_cg.size.height * scale) as i32;
+         renderer.update_drawable_size(size(DevicePixels(pixel_w), DevicePixels(pixel_h)));
++        // Inside a scroll view: the picture and the view's place change as one.
++        if super::embed::is_embedded() {
++            renderer.set_presents_with_transaction(true);
++        }
+ 
+         // Auto-resize the Metal view when the parent view changes size
+         // (e.g. rotation). UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight
+@@ -343,7 +351,8 @@
+         );
+ 
+         // Enable user interaction on the Metal view for touch handling
+-        view.setUserInteractionEnabled(true);
++        // Embedded, the host scroll view has the finger: this view would keep it.
++        view.setUserInteractionEnabled(!super::embed::is_embedded());
+         view.setMultipleTouchEnabled(true);
+ 
+         // UIKit has no public API for the display's corner radius, but since
+@@ -373,7 +382,9 @@
+         scroll_recognizer.setAllowedScrollTypesMask(UIScrollTypeMask::All);
+         scroll_recognizer.setAllowedTouchTypes(&NSArray::new());
+         scroll_recognizer.setCancelsTouchesInView(false);
+-        view.addGestureRecognizer(&scroll_recognizer);
++        if !super::embed::is_embedded() {
++            view.addGestureRecognizer(&scroll_recognizer);
++        }
+ 
+         // The leading-edge swipe is iOS's back gesture. The delegate lets it
+         // begin only when an element claims it; it then cancels the touches it
+@@ -401,10 +412,16 @@
+ 
+         let view_controller = ViewController::new(main_thread);
+         view_controller.setView(Some(&view));
+-        window.setRootViewController(Some(&view_controller));
++        if super::embed::is_embedded() {
++            // The host shows this controller. The window stays hidden, and only
++            // answers which screen it is on.
++            super::embed::set_controller(view_controller.clone().into_super());
++        } else {
++            window.setRootViewController(Some(&view_controller));
+ 
+-        // Make the window visible
+-        window.makeKeyAndVisible();
++            // Make the window visible
++            window.makeKeyAndVisible();
++        }
+ 
+         // Create a hidden text input view for keyboard handling.
+         // Uses our custom GPUITextInputView which implements UIKeyInput
+--- gpui_platform_ios/src.orig/ios.rs	2006-07-23 21:21:28
++++ gpui_platform_ios/src/ios.rs	2026-12-25 21:49:07
+@@ -2,6 +2,7 @@
+ 
+ mod application;
+ mod display;
++pub mod embed;
+ mod events;
+ mod platform;
+ mod text_input;

@@ -1,0 +1,1857 @@
+--- crates/base/src.orig/text/format/dollars.rs	1969-12-31 19:00:00
++++ crates/base/src/text/format/dollars.rs	2026-12-25 22:50:17
+@@ -0,0 +1,230 @@
++//! Which dollar signs are maths, ported from Synara's `protectLiteralMarkdownDollars`
++//! (`ChatMarkdown.tsx`): the others are hidden from the parser and put back in its tree, so that
++//! "$5 and $10" and `$HOME` neither become maths nor pair up with a formula's dollars.
++use markdown::mdast::Node;
++
++/// Stands in for a literal dollar while parsing. One byte, so no source offset moves.
++const LITERAL: u8 = 1;
++
++pub(crate) fn protect(source: &str) -> Option<String> {
++    if !source.contains('$') || source.as_bytes().contains(&LITERAL) {
++        return None;
++    }
++    let mut out = source.as_bytes().to_vec();
++    let v = source.as_bytes();
++    let mut at = 0;
++    while at < v.len() {
++        if let Some(end) = fence_end(v, at) {
++            at = end;
++        } else if v[at] == b'`' {
++            let run = run(v, at, b'`');
++            match code_end(v, at + run, run) {
++                Some(end) => at = end,
++                None => break,
++            }
++        } else {
++            let end = (at..v.len()).find(|&i| v[i] == b'`' || fence_end(v, i).is_some()).unwrap_or(v.len());
++            prose(&v[at..end], &mut out[at..end]);
++            at = end;
++        }
++    }
++    // Only ASCII bytes were replaced, by an ASCII one.
++    String::from_utf8(out).ok()
++}
++
++fn run(v: &[u8], at: usize, marker: u8) -> usize {
++    v[at..].iter().take_while(|&&b| b == marker).count()
++}
++
++fn fence_end(v: &[u8], at: usize) -> Option<usize> {
++    let marker = v[at];
++    if !(at == 0 || v[at - 1] == b'\n') || !matches!(marker, b'`' | b'~') {
++        return None;
++    }
++    let length = run(v, at, marker);
++    if length < 3 {
++        return None;
++    }
++    let line = |from: usize| v[from..].iter().position(|&b| b == b'\n').map(|i| from + i + 1);
++    let mut cursor = line(at);
++    while let Some(start) = cursor.filter(|&start| start < v.len()) {
++        if v[start] == marker && run(v, start, marker) >= length {
++            return Some(line(start).unwrap_or(v.len()));
++        }
++        cursor = line(start);
++    }
++    Some(v.len())
++}
++
++fn code_end(v: &[u8], from: usize, length: usize) -> Option<usize> {
++    let mut at = from;
++    while at < v.len() {
++        let n = run(v, at, b'`');
++        if n == length {
++            return Some(at + n);
++        }
++        at += n.max(1);
++    }
++    None
++}
++
++fn bracket_end(v: &[u8], start: usize, open: u8, close: u8) -> Option<usize> {
++    let (mut depth, mut at) = (0, start);
++    while at < v.len() {
++        match v[at] {
++            b'\\' => at += 1,
++            b if b == open => depth += 1,
++            b if b == close => {
++                depth -= 1;
++                if depth == 0 {
++                    return Some(at);
++                }
++            }
++            _ => {}
++        }
++        at += 1;
++    }
++    None
++}
++
++fn link_end(v: &[u8], at: usize) -> Option<usize> {
++    let start = if v[at] == b'!' && v.get(at + 1) == Some(&b'[') { at + 1 } else { at };
++    if v[start] != b'[' {
++        return None;
++    }
++    let close = bracket_end(v, start, b'[', b']')?;
++    if v.get(close + 1) != Some(&b'(') {
++        return None;
++    }
++    Some(bracket_end(v, close + 1, b'(', b')')? + 1)
++}
++
++fn closing(v: &[u8], from: usize) -> Option<usize> {
++    let mut at = from;
++    while at < v.len() {
++        if v[at] == b'\\' {
++            at += 2;
++        } else if let Some(end) = link_end(v, at) {
++            if v[at..end].contains(&b'$') {
++                return None;
++            }
++            at = end;
++        } else if v[at] == b'$' {
++            return (at > 0 && !v[at - 1].is_ascii_whitespace()).then_some(at);
++        } else {
++            at += 1;
++        }
++    }
++    None
++}
++
++fn looks_like_math(content: &[u8]) -> bool {
++    let text = content.trim_ascii();
++    if text.is_empty() {
++        return false;
++    }
++    if (2..=32).contains(&text.len())
++        && text[0].is_ascii_uppercase()
++        && text.iter().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'_')
++    {
++        return false;
++    }
++    if text.iter().any(|b| b"\\^_=+-*/<>()[]{}".contains(b)) {
++        return true;
++    }
++    let digits = text.iter().take_while(|b| b.is_ascii_digit() || **b == b'.').count();
++    let word = &text[digits..];
++    word.first().is_some_and(u8::is_ascii_alphabetic) && word.len() <= 16 && word.iter().all(u8::is_ascii_alphanumeric)
++}
++
++fn can_open(v: &[u8], at: usize) -> bool {
++    match v.get(at + 1) {
++        None => false,
++        Some(next) if next.is_ascii_whitespace() => false,
++        Some(next) if next.is_ascii_digit() => closing(v, at + 1).is_some_and(|end| {
++            let content = &v[at + 1..end];
++            !v.get(end + 1).is_some_and(u8::is_ascii_digit)
++                && !content.contains(&b'\n')
++                && looks_like_math(content)
++        }),
++        Some(_) => true,
++    }
++}
++
++fn prose(v: &[u8], out: &mut [u8]) {
++    let mut at = 0;
++    while at < v.len() {
++        if v[at] == b'\\' && v.get(at + 1) == Some(&b'$') {
++            at += 2;
++        } else if let Some(end) = link_end(v, at) {
++            out[at..end].iter_mut().filter(|b| **b == b'$').for_each(|b| *b = LITERAL);
++            at = end;
++        } else if v[at..].starts_with(b"$$") {
++            match v[at + 2..].windows(2).position(|pair| pair == b"$$") {
++                Some(end) => at += end + 4,
++                None => {
++                    out[at..at + 2].fill(LITERAL);
++                    at += 2;
++                }
++            }
++        } else if v[at] == b'$' {
++            match can_open(v, at).then(|| closing(v, at + 1)).flatten() {
++                Some(end) => {
++                    if !looks_like_math(&v[at + 1..end]) {
++                        (out[at], out[end]) = (LITERAL, LITERAL);
++                    }
++                    at = end + 1;
++                }
++                None => {
++                    out[at] = LITERAL;
++                    at += 1;
++                }
++            }
++        } else {
++            at += 1;
++        }
++    }
++}
++
++/// Puts the literal dollars back.
++pub(crate) fn restore(node: &mut Node) {
++    let fix = |text: &mut String| {
++        if text.as_bytes().contains(&LITERAL) {
++            *text = text.replace(LITERAL as char, "$");
++        }
++    };
++    match node {
++        Node::Text(text) => fix(&mut text.value),
++        Node::Html(html) => fix(&mut html.value),
++        Node::Code(code) => fix(&mut code.value),
++        Node::InlineCode(code) => fix(&mut code.value),
++        Node::InlineMath(math) => fix(&mut math.value),
++        Node::Math(math) => fix(&mut math.value),
++        Node::Link(link) => fix(&mut link.url),
++        Node::Definition(definition) => fix(&mut definition.url),
++        Node::Image(image) => {
++            fix(&mut image.url);
++            fix(&mut image.alt);
++        }
++        _ => {}
++    }
++    for child in node.children_mut().into_iter().flatten() {
++        restore(child);
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::protect;
++    fn shown(source: &str) -> String {
++        protect(source).map_or(source.into(), |text| text.replace('\u{1}', "#"))
++    }
++
++    #[test]
++    fn only_maths_keeps_its_dollars() {
++        assert_eq!(shown("Prices are $5 and $10, $HOME, maths $x$ or $\\frac{a}{b}$."), "Prices are #5 and #10, #HOME, maths $x$ or $\\frac{a}{b}$.");
++        assert_eq!(shown("`$a` costs $5\n```\n$x\n```\n$$\na\n$$"), "`$a` costs #5\n```\n$x\n```\n$$\na\n$$");
++        assert_eq!(shown("[a $x$](b$c) and $PATH$ and $2x$"), "[a #x#](b#c) and #PATH# and $2x$");
++        assert_eq!(shown("é $5 ü $"), "é #5 ü #");
++    }
++}
+--- crates/base/src.orig/text/format/markdown.rs	2026-12-25 20:26:24
++++ crates/base/src/text/format/markdown.rs	2026-12-25 22:50:17
+@@ -82,10 +82,14 @@
+ /// Parse Markdown into a tree of nodes.
+ pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument, SharedString> {
+     let options = cx.markdown_extensions.parse_options();
+-    let mut root = match to_mdast(source, &options) {
++    let protected = super::dollars::protect(source);
++    let mut root = match to_mdast(protected.as_deref().unwrap_or(source), &options) {
+         Some(result) => result?,
+         None => return Ok(ast_to_document(source, plain_text_root(source), cx)),
+     };
++    if protected.is_some() {
++        super::dollars::restore(&mut root);
++    }
+     let mut prose = options;
+     prose.constructs.math_text = false;
+     prose.constructs.math_flow = false;
+@@ -1227,6 +1231,13 @@
+                 title: val.title.clone().map(|s| s.into()),
+                 ..Default::default()
+             });
++            // Synara puts the site's or the file's icon before a link's words.
++            let worded = !val.url.starts_with("mailto:") && val.children.iter().any(|child| !matches!(child, Node::Image(_)));
++            let mark = TextMark { link: link_mark.clone(), ..Default::default() };
++            if worded {
++                let icon = super::super::MarkdownNode::new("link-icon", val.url.clone()).text("");
++                paragraph.push(InlineNode::custom(icon).marks(vec![(0..0, mark.clone())]));
++            }
+ 
+             text = merge_children_with_mark(
+                 source,
+@@ -1238,6 +1249,9 @@
+                 },
+                 cx,
+             );
++            if worded && super::super::is_file_link(&val.url) {
++                paragraph.push(InlineNode::custom(super::super::MarkdownNode::new("link-tail", ()).text("")));
++            }
+         }
+         Node::Image(raw) => {
+             paragraph.push_image(ImageNode {
+@@ -1896,6 +1910,23 @@
+                 .into_iter()
+                 .map(|c| ast_to_node(source, c, cx))
+                 .collect();
++            let mut children: Vec<BlockNode> = children;
++            // One loose item makes every item of the list loose.
++            let loose = list.spread
++                || children.iter().any(|item| matches!(item, BlockNode::ListItem { spread: true, .. }));
++            for item in &mut children {
++                if let BlockNode::ListItem { spread, checked, children, .. } = item {
++                    *spread = loose;
++                    if checked.is_some()
++                        && let Some(BlockNode::Paragraph(paragraph)) = children.first_mut()
++                    {
++                        let words = std::mem::take(paragraph);
++                        paragraph.span = words.span;
++                        paragraph.push(InlineNode::custom(super::super::MarkdownNode::new("task-gap", ()).text("")));
++                        paragraph.merge(words);
++                    }
++                }
++            }
+             BlockNode::List {
+                 ordered: list.ordered,
+                 start: list.start,
+@@ -2010,6 +2041,7 @@
+                 }
+             });
+             table.span = new_span(val.position, cx);
++            table.classify_columns();
+ 
+             BlockNode::Table(table)
+         }
+--- crates/base/src.orig/text/format/mod.rs	2026-12-25 20:26:24
++++ crates/base/src/text/format/mod.rs	2026-12-25 22:50:17
+@@ -1,3 +1,5 @@
+ pub(super) mod html;
+ mod html5minify;
+ pub(super) mod markdown;
++
++mod dollars;
+--- crates/base/src.orig/text/inline.rs	2026-12-25 20:26:24
++++ crates/base/src/text/inline.rs	2026-12-25 22:50:17
+@@ -1534,6 +1534,28 @@
+         // `max_lines`, so this is a no-op otherwise.
+         if let Some(text_view_state) = GlobalState::global(cx).text_view_state() {
+             let state = text_view_state.read(cx);
++            if state.host_reveal.is_some() {
++                let hidden = self
++                    .highlights
++                    .iter()
++                    .find(|(_, highlight)| highlight.style.fade_out.is_some_and(|out| out >= 1.))
++                    .map_or(self.text.len(), |(range, _)| range.start);
++                let layout = self.styled_text.layout();
++                let foot = if hidden == 0 {
++                    None
++                } else if hidden >= self.text.len() {
++                    Some(bounds.bottom())
++                } else {
++                    let last = self.text[..hidden].char_indices().next_back().map_or(0, |(at, _)| at);
++                    layout
++                        .position_for_index(last)
++                        .map(|at| at.y + layout.line_height())
++                };
++                if let Some(foot) = foot {
++                    let foot = state.reveal_foot.get().map_or(foot, |past| past.max(foot));
++                    state.reveal_foot.set(Some(foot));
++                }
++            }
+             if state.max_lines.is_some()
+                 && let Ok(mut line_spans) = state.line_spans.lock()
+             {
+--- crates/base/src.orig/text/mod.rs	2026-12-25 20:26:24
++++ crates/base/src/text/mod.rs	2026-12-25 22:50:17
+@@ -32,7 +32,7 @@
+ pub use node::{CodeBlock, TableData};
+ pub use range_highlight::{RangeHighlight, RangeHighlightError, RenderedText};
+ pub use state::*;
+-pub use stream_fade::TextViewMotion;
++pub use stream_fade::{StreamReveal, TextViewMotion};
+ pub use style::*;
+ pub use text_view::*;
+ 
+@@ -119,4 +119,11 @@
+             Self::TextView(e) => e.into_any_element(),
+         }
+     }
++}
++
++pub use node::CodeWrap;
++
++/// Whether a link names a file rather than a page.
++pub fn is_file_link(url: &str) -> bool {
++    url.starts_with("file:") || !(url.contains("://") || url.starts_with('#') || url.starts_with("mailto:") || url.starts_with("tel:"))
+ }
+--- crates/base/src.orig/text/node.rs	2026-12-25 20:26:24
++++ crates/base/src/text/node.rs	2026-12-25 22:50:17
+@@ -7,16 +7,16 @@
+ 
+ use gpui::{
+     AnyElement, App, Axis, Bounds, DefiniteLength, Div, Element, ElementId, FontStyle, FontWeight,
+-    GlobalElementId, HighlightStyle, Hsla, Image, ImageFormat, ImageSource, InspectorElementId,
++    GlobalElementId, HighlightStyle, Hsla, Image, ImageSource, InspectorElementId,
+     InteractiveElement as _, IntoElement, IsZero as _, LayoutId, Overflow, ParentElement, Pixels,
+     Point, Refineable as _, Rems, ScrollHandle, SharedString, SharedUri,
+     StatefulInteractiveElement, StyleRefinement, Styled, TextAlign, TextStyleRefinement,
+-    WhiteSpace, Window, div, img, prelude::FluentBuilder as _, px, relative, rems,
++    Window, div, prelude::FluentBuilder as _, px, relative, rems,
+ };
+ use markdown::mdast;
+ 
+ use crate::{
+-    GlobalState, ScrollableMask, Scrollbar, StyledExt, h_flex,
++    GlobalState, ScrollableMask, Scrollbar, StyledExt,
+     scrollable_mask::horizontal_scroll_area,
+     text::{
+         CodeBlockActionsFn, CodeBlockHighlighterFn, Link, LinkClickHandlerFn, LinkFn,
+@@ -2034,8 +2034,10 @@
+                 if let Some(link_mark) = style.link.clone() {
+                     let link = node_cx.link(&link_mark, cx);
+                     if link.is_some() {
+-                        highlight.style.color = Some(node_cx.render.style.link());
+-                        highlight.style.underline = Some(link_underline(&node_cx.render.style));
++                        style_link(&mut highlight.style, style.code, node_cx);
++                        if link_mark.url.starts_with("mailto:") {
++                            highlight.style.font_weight = None;
++                        }
+                     }
+                     links.push((inner_range.clone(), link_mark));
+                     replaced.push(link);
+@@ -2347,6 +2349,8 @@
+ /// A table: rows of cell paragraphs and per-column alignment.
+ #[derive(Debug, Clone, Default, PartialEq)]
+ pub struct Table {
++    /// What each column holds, which decides how it wraps.
++    pub(crate) column_kinds: Vec<ColumnKind>,
+     pub(crate) children: Vec<TableRow>,
+     pub(crate) column_aligns: Vec<ColumnumnAlign>,
+     pub(crate) span: Option<Span>,
+@@ -2609,6 +2613,127 @@
+     }
+ }
+ 
++/// Synara's `TableColumnKind` (`markdownTableLayout.ts`).
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub(crate) enum ColumnKind {
++    Numeric,
++    Short,
++    Label,
++    Text,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum CellKind {
++    Empty,
++    Numeric,
++    Short,
++    Text,
++}
++
++/// `NUMERIC_CELL`: a number with an optional sign, currency, unit, range and bracketed note.
++fn is_numeric_cell(value: &str) -> bool {
++    fn number(s: &str) -> Option<&str> {
++        let s = s.strip_prefix(['$', '€', '£', '¥']).unwrap_or(s);
++        if !s.starts_with(|c: char| c.is_ascii_digit()) {
++            return None;
++        }
++        Some(s.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, ',' | '.' | '\'')))
++    }
++    fn unit(s: &str) -> &str {
++        let t = s.strip_prefix(' ').unwrap_or(s);
++        if let Some(rest) = t.strip_prefix(['%', '×']) {
++            return rest;
++        }
++        let letters = |s: &str| s.chars().take_while(|c| c.is_ascii_alphabetic() || matches!(c, 'µ' | 'μ')).map(char::len_utf8).sum::<usize>();
++        let n = letters(t);
++        if n == 0 || t[..n].chars().count() > 8 {
++            return s;
++        }
++        let rest = &t[n..];
++        if let Some(per) = rest.strip_prefix('/') {
++            let n = letters(per);
++            if n > 0 && per[..n].chars().count() <= 8 {
++                return &per[n..];
++            }
++        }
++        rest
++    }
++    let s = value.strip_prefix('(').unwrap_or(value);
++    let s = s.strip_prefix(['~', '≈', '<', '>', '≤', '≥', '±', '+', '-', '−']).unwrap_or(s);
++    let s = s.strip_prefix(' ').unwrap_or(s);
++    let Some(rest) = number(s) else { return false };
++    let mut rest = unit(rest);
++    let range = rest.strip_prefix(' ').unwrap_or(rest);
++    if let Some(range) = range.strip_prefix(['–', '—', '-']) {
++        let range = range.strip_prefix(' ').unwrap_or(range);
++        if let Some(end) = number(range.strip_prefix('~').unwrap_or(range)) {
++            rest = unit(end);
++        }
++    }
++    let rest = rest.strip_prefix(')').unwrap_or(rest);
++    rest.is_empty()
++        || rest.strip_prefix(" (").and_then(|note| note.strip_suffix(')')).is_some_and(|note| {
++            (1..=16).contains(&note.chars().count()) && !note.contains(['(', ')'])
++        })
++}
++
++fn classify_cell(text: &str) -> CellKind {
++    let value = text.split_whitespace().collect::<Vec<_>>();
++    let joined = value.join(" ");
++    if joined.is_empty() || matches!(joined.to_ascii_lowercase().as_str(), "-" | "–" | "—" | "?" | "n/a" | "na") {
++        CellKind::Empty
++    } else if is_numeric_cell(&joined) {
++        CellKind::Numeric
++    } else if joined.encode_utf16().count() <= 24 && value.len() <= 3 {
++        CellKind::Short
++    } else {
++        CellKind::Text
++    }
++}
++
++impl Table {
++    /// Reads what each column holds from its body cells, and aligns numbers to the right.
++    pub(crate) fn classify_columns(&mut self) {
++        let count = self.children.iter().map(|row| row.children.len()).max().unwrap_or(0);
++        let mut kinds: Vec<ColumnKind> = (0..count)
++            .map(|ix| {
++                let filled: Vec<CellKind> = self
++                    .children
++                    .iter()
++                    .skip(1)
++                    .filter_map(|row| row.children.get(ix))
++                    .map(|cell| {
++                        let text = cell.children.text();
++                        if text.contains('\n') { CellKind::Text } else { classify_cell(&text) }
++                    })
++                    .filter(|kind| *kind != CellKind::Empty)
++                    .collect();
++                if !filled.is_empty() && filled.iter().all(|kind| *kind == CellKind::Numeric) {
++                    ColumnKind::Numeric
++                } else if filled.contains(&CellKind::Text) {
++                    ColumnKind::Text
++                } else {
++                    ColumnKind::Short
++                }
++            })
++            .collect();
++        if !kinds.contains(&ColumnKind::Text) {
++            for kind in &mut kinds {
++                if *kind == ColumnKind::Short {
++                    *kind = ColumnKind::Label;
++                }
++            }
++        }
++        self.column_aligns.resize(count.max(self.column_aligns.len()), ColumnumnAlign::None);
++        for (ix, kind) in kinds.iter().enumerate() {
++            if *kind == ColumnKind::Numeric {
++                self.column_aligns[ix] = ColumnumnAlign::Right;
++            }
++        }
++        self.column_kinds = kinds;
++    }
++}
++
+ /// The alignment of a table column.
+ #[derive(Debug, Default, Copy, Clone, PartialEq)]
+ pub enum ColumnumnAlign {
+@@ -2758,7 +2883,21 @@
+     }
+ }
+ 
++/// The code blocks a person turned wrapping on for, by [`CodeBlock::wrap_key`].
++#[derive(Default)]
++pub struct CodeWrap(pub std::collections::HashSet<u64>);
++impl gpui::Global for CodeWrap {}
++
+ impl CodeBlock {
++    /// Names this block for the wrap toggle; its opening keeps the name while it streams.
++    pub fn wrap_key(&self) -> u64 {
++        use std::hash::{Hash as _, Hasher as _};
++        let mut hasher = std::collections::hash_map::DefaultHasher::new();
++        self.span.map(|span| span.start).hash(&mut hasher);
++        self.code().chars().take(24).collect::<String>().hash(&mut hasher);
++        hasher.finish()
++    }
++
+     /// Get the language of the code block.
+     pub fn lang(&self) -> Option<SharedString> {
+         self.lang.clone()
+@@ -2937,25 +3076,8 @@
+     ) -> AnyElement {
+         let style = &node_cx.render.style;
+         let leaf_key = self.span.map(|span| TextLeafKey::block(span.start));
+-        // The language sits quietly in the top-right corner, where custom
+-        // actions go instead when the caller provides them; the top padding
+-        // keeps the first line clear of it. Like the actions, it stays out of
+-        // the scrolled content so it holds its corner.
+-        let lang_label = self
+-            .lang()
+-            .filter(|lang| !lang.is_empty() && node_cx.render.code_block_actions.is_none())
+-            .map(|lang| {
+-                div()
+-                    .absolute()
+-                    .top(px(7.))
+-                    .right_3()
+-                    .font_family(cx.theme().tokens.typography.sans.clone())
+-                    .text_size(cx.theme().tokens.typography.xs.size)
+-                    .line_height(px(16.))
+-                    .text_color(style.muted_foreground())
+-                    .child(lang)
+-            });
+-
++        let lang_label: Option<Div> = None;
++        let wrapped = cx.try_global::<CodeWrap>().is_some_and(|wrap| wrap.0.contains(&self.wrap_key()));
+         let scroll_x = matches!(style.code_block().overflow.x, Some(Overflow::Scroll));
+         let scroll_y = matches!(style.code_block().overflow.y, Some(Overflow::Scroll));
+         let code = Inline::new(
+@@ -2981,26 +3103,21 @@
+         // that don't wrap would paint past its edge with nothing to scroll.
+         // As the only item of a flex row, the code is at least as wide as its
+         // longest line and still fills the block.
+-        let unwrapped = scroll_x && style.code_block().text.white_space == Some(WhiteSpace::Nowrap);
++        let scroll_x = scroll_x && !wrapped;
++        let unwrapped = scroll_x;
+         let block = div()
+             .w_full()
+             .min_w_0()
+-            .px_4()
+-            .pt(if lang_label.is_some() {
+-                px(28.)
+-            } else {
+-                px(14.)
+-            })
+-            .pb(px(14.))
+-            .bg(style.code_background())
+-            .border_1()
+-            .border_color(style.border())
++            .px(u(9.6))
++            .pt(u(8.5))
++            .pb(u(7.5))
+             .font_family(cx.theme().tokens.typography.mono.clone())
+             .text_size(cx.theme().tokens.typography.mono_md.size)
+             .line_height(relative(1.6))
+             .relative()
+             .refine_style(&style.code_block())
+-            .when(unwrapped, |this| this.flex())
++            .when(wrapped, |this| this.whitespace_normal())
++            .when(unwrapped, |this| this.flex().whitespace_nowrap())
+             .child(if unwrapped {
+                 div().flex_grow_1().child(code).into_any_element()
+             } else {
+@@ -3009,11 +3126,8 @@
+         let actions = node_cx.render.code_block_actions.clone().map(|actions| {
+             div()
+                 .id("actions")
+-                .absolute()
+-                .top_2()
+-                .right_2()
+-                .bg(style.code_background())
+-                .rounded(cx.theme().tokens.radius.md)
++                .w_full()
++                .h(u(31.2))
+                 .child(actions(&self, window, cx))
+         });
+         // The id scopes the caller's action ids per code block, so plain ids
+@@ -3066,16 +3180,20 @@
+                                 .child(Scrollbar::vertical(&scroll_handle)),
+                         )
+                 })
+-                .children(actions)
+                 .children(lang_label)
+                 .into_any_element()
+         } else {
+-            // Without actions nothing under the block needs element state.
+-            match actions {
+-                Some(actions) => block.id(id).child(actions).into_any_element(),
+-                None => block.children(lang_label).into_any_element(),
+-            }
++            block.into_any_element()
+         };
++        let block = div()
++            .id(block_element_id("codeblock-surface", self.span, options.ix))
++            .w_full()
++            .min_w_0()
++            .rounded(u(10.4))
++            .bg(style.code_background())
++            .children(actions)
++            .child(block)
++            .into_any_element();
+ 
+         gapped(
+             block,
+@@ -3522,8 +3640,7 @@
+                     object_style = object_style.highlight(mark_highlight(mark, node_cx, cx).style);
+                     if let Some(link) = mark.link.as_ref().and_then(|link| node_cx.link(link, cx)) {
+                         object_link = Some(link);
+-                        object_style.color = Some(node_cx.render.style.link());
+-                        object_style.underline = Some(link_underline(&node_cx.render.style));
++                        style_link(&mut object_style, false, node_cx);
+                     }
+                 }
+                 let rendered_node = node.clone();
+@@ -3644,8 +3761,10 @@
+                 if let Some(link_mark) = &style.link {
+                     let link = node_cx.link(link_mark, cx);
+                     if let Some(link) = &link {
+-                        highlight.style.color = Some(node_cx.render.style.link());
+-                        highlight.style.underline = Some(link_underline(&node_cx.render.style));
++                        style_link(&mut highlight.style, style.code, node_cx);
++                        if link_mark.url.starts_with("mailto:") {
++                            highlight.style.font_weight = None;
++                        }
+                         links.push((inner_range.clone(), link.clone()));
+                     }
+                     written.push((link_mark.clone(), link));
+@@ -3701,14 +3820,16 @@
+         .clone()
+ }
+ 
+-/// A link's underline: a hairline in a translucent link color, so a run of
+-/// links reads as text first and as links second.
+-fn link_underline(style: &TextViewStyle) -> gpui::UnderlineStyle {
+-    gpui::UnderlineStyle {
+-        thickness: px(1.),
+-        color: Some(style.link().opacity(0.4)),
+-        ..Default::default()
++/// A link: the link colour at medium weight, no underline. Code in one keeps its own colour.
++fn tabular() -> gpui::FontFeatures {
++    gpui::FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
++}
++
++fn style_link(style: &mut HighlightStyle, code: bool, node_cx: &NodeContext) {
++    if !code {
++        style.color = Some(node_cx.render.style.link());
+     }
++    style.font_weight = Some(FontWeight::MEDIUM);
+ }
+ 
+ /// The font size the blocks inherit, which heading sizes and the spacing of
+@@ -3731,12 +3852,12 @@
+ /// the sizes step down gently from the body.
+ fn heading_metrics(level: u8) -> (f32, f32, f32) {
+     match level {
+-        1 => (1.8, 1.25, 1.1),
+-        2 => (4. / 3., 1.35, 1.6),
+-        3 => (17. / 15., 1.35, 1.4),
+-        4 => (1., 1.35, 1.4),
+-        5 => (14. / 15., 1.35, 1.4),
+-        _ => (13. / 15., 1.35, 1.4),
++        1 => (1.75, 1.25, 1.1),
++        2 => (1.55, 1.25, 1.1),
++        3 => (1.35, 1.25, 1.1),
++        4 => (1.2, 1.25, 1.1),
++        5 => (1.1, 1.25, 1.1),
++        _ => (1., 1.25, 1.1),
+     }
+ }
+ 
+@@ -3765,17 +3886,143 @@
+ 
+ /// The gap below a block: a paragraph gap, unless nothing follows it.
+ fn block_gap(options: &NodeRenderOptions, style: &TextViewStyle) -> Rems {
+-    if options.in_list || options.is_last {
+-        rems(0.)
+-    } else {
+-        style.paragraph_gap()
++    let _ = (options, style);
++    rems(0.)
++}
++
++/// Synara's margins (`.chat-markdown`), collapsed as CSS collapses them.
++/// Synara's CSS pixels, in rems so that they scale with the platform's unit.
++fn u(v: f32) -> Rems {
++    rems(v / 16.)
++}
++const RULE_MARGIN: f32 = 24.;
++const LIST_INDENT: f32 = 20.;
++const ITEM_GAP: f32 = 4.;
++
++impl BlockNode {
++    /// The space above this block: the larger of its own top margin and the previous block's
++    /// bottom one.
++    fn flow_gap(&self, options: &NodeRenderOptions, node_cx: &NodeContext, window: &Window) -> Pixels {
++        if options.is_first
++            || Self::draws_nothing(self)
++            || matches!(self, BlockNode::Root { .. } | BlockNode::ListItem { .. })
++        {
++            return px(0.);
++        }
++        let rem = window.rem_size() / 16.;
++        let paragraph = node_cx.render.style.paragraph_gap().to_pixels(window.rem_size());
++        let above = match options.prev {
++            PrevBlock::Heading(level) => heading_size(level, node_cx, window) * HEADING_BOTTOM_GAP,
++            PrevBlock::Rule => rem * RULE_MARGIN,
++            PrevBlock::Other => paragraph,
++        };
++        let own = match self {
++            BlockNode::Heading { level, .. } => {
++                let em = if matches!(options.prev, PrevBlock::Heading(_)) { 0.5 } else { 1.1 };
++                heading_size(*level, node_cx, window) * em
++            }
++            BlockNode::HorizontalRule { .. } => rem * RULE_MARGIN,
++            _ => paragraph,
++        };
++        above.max(own)
+     }
++
++    /// Whether the margin of a list item's first or last block shows between items. A tight item's
++    /// text has none.
++    fn item_edge_has_margin(&self, last: bool) -> bool {
++        let BlockNode::ListItem { children, spread, .. } = self else { return false };
++        let edge = if last { children.last() } else { children.first() };
++        match edge {
++            None => false,
++            Some(BlockNode::Paragraph(_)) => *spread,
++            Some(_) => true,
++        }
++    }
++
++    /// The list marker, hung in the indent.
++    #[allow(clippy::too_many_arguments)]
++    fn list_marker(
++        ix: usize,
++        options: &NodeRenderOptions,
++        checked: Option<bool>,
++        task_toggle: Option<(Arc<TaskToggleHandlerFn>, TaskToggleEvent)>,
++        style: &TextViewStyle,
++        line_height: Pixels,
++    ) -> AnyElement {
++        // The checkbox and the bullets follow the text's size.
++        let scale = f32::from(line_height) / 21.125;
++        let hang = div().absolute().top_0().left_0().w(u(LIST_INDENT)).h(line_height);
++        if let Some(checked) = checked {
++            let box_ = div()
++                .absolute()
++                .right(line_height * 0.277)
++                .top(line_height / 2. - px(5.36) * scale)
++                .size(px(12.35) * scale)
++                .rounded(px(4.))
++                .flex()
++                .items_center()
++                .justify_center();
++            let box_ = if checked {
++                box_.bg(style.foreground().opacity(0.03)).child(
++                    gpui::svg().path("synara/check.svg").size(px(12.35) * scale).text_color(style.foreground().opacity(0.5)),
++                )
++            } else {
++                box_.border(px(1.5)).border_color(style.foreground().opacity(0.25))
++            };
++            return hang
++                .map(|this| match task_toggle {
++                    Some((handler, event)) => this
++                        .id(("task-toggle", event.item_range().start))
++                        .on_click(move |_, window, cx| {
++                            crate::TextSelection::end(window, cx);
++                            cx.stop_propagation();
++                            handler(&event, window, cx);
++                        })
++                        .child(box_)
++                        .into_any_element(),
++                    None => this.child(box_).into_any_element(),
++                });
++        }
++        if options.ordered {
++            return hang
++                .font_features(tabular())
++                .left(u(-60.))
++                .w(u(LIST_INDENT + 60.))
++                .pr(px(3.7) * scale.sqrt())
++                .flex()
++                .justify_end()
++                .when_some(style.list_style().text.color, |this, color| this.text_color(color))
++                .child(list_item_prefix(ix, options.list_start, true, options.depth).trim_end().to_string())
++                .into_any_element();
++        }
++        let (depth, own) = (options.depth, style.list_style().text.color);
++        // Painted, not laid out, so that it takes the text's colour where it stands: grey in a quote.
++        hang.child(
++            gpui::canvas(
++                |_, _, _| {},
++                move |bounds, _, window, _| {
++                    let color = own.unwrap_or(window.text_style().color);
++                    let size = px(if depth == 1 { 5.5 } else { 5. }) * scale;
++                    let center = gpui::point(bounds.right() - px(12.75) * scale.sqrt(), bounds.top() + line_height / 2. + px(0.65) * scale);
++                    let dot = Bounds::new(center - gpui::point(size / 2., size / 2.), gpui::size(size, size));
++                    let round = if depth < 2 { size / 2. } else { px(0.) };
++                    window.paint_quad(if depth == 1 {
++                        gpui::quad(dot, round, gpui::transparent_black(), px(1.), color, gpui::BorderStyle::Solid)
++                    } else {
++                        gpui::quad(dot, round, color, px(0.), color, gpui::BorderStyle::Solid)
++                    });
++                },
++            )
++            .size_full(),
++        )
++        .into_any_element()
++    }
+ }
+ 
+ /// `block` with `gap` below it. The box only exists to hold the padding,
+ /// so a block with no gap below it is returned as is.
+ fn gapped(block: AnyElement, gap: Rems) -> AnyElement {
+-    if gap.is_zero() {
++    if true || gap.is_zero() {
+         block
+     } else {
+         div().pb(gap).child(block).into_any_element()
+@@ -3821,9 +4068,10 @@
+     side(padding.left) + side(padding.right)
+ }
+ 
+-const CELL_PAD_PX: f32 = 24.0; // px_3 horizontal padding
+-const CELL_MIN_PX: f32 = 48.0;
+-const CELL_BORDER_PX: f32 = 1.0; // border_r_1 drawn by every column but the last
++const CELL_PAD_PX: f32 = 0.0;
++const CELL_MIN_PX: f32 = 0.0;
++const CELL_LEAD_PX: f32 = 16.0; // before every column but the first
++const CELL_BORDER_PX: f32 = 0.0; // border_r_1 drawn by every column but the last
+ 
+ /// The max-content width of every table column: the widest cell line,
+ /// shaped with the runs the cell renders with, plus the cell's padding and
+@@ -3923,6 +4171,9 @@
+                 custom_cells.push((row_ix, ix));
+                 continue;
+             }
++            // Numbers are drawn with tabular digits, so they are measured with them.
++            let measure_tabular = (table.column_kinds.get(ix) == Some(&ColumnKind::Numeric)).then(|| gpui::TextStyle { font_features: tabular(), ..text_style.clone() });
++            let text_style = measure_tabular.as_ref().unwrap_or(text_style);
+             let text = cell.children.text();
+             let highlights = cell.children.inline_highlights(node_cx, cx);
+             let mut w = 0.0_f32;
+@@ -4110,117 +4361,6 @@
+ }
+ 
+ impl BlockNode {
+-    /// `task_toggle` is the view's task toggle handler with the event a click
+-    /// on the item's checkbox reports, when the checkbox should be clickable.
+-    #[allow(clippy::too_many_arguments)]
+-    fn render_list_item_row(
+-        content: AnyElement,
+-        ix: usize,
+-        options: NodeRenderOptions,
+-        checked: Option<bool>,
+-        task_toggle: Option<(Arc<TaskToggleHandlerFn>, TaskToggleEvent)>,
+-        style: &TextViewStyle,
+-        line_height: Pixels,
+-        indent: Pixels,
+-    ) -> Div {
+-        h_flex()
+-            .w_full()
+-            .min_w_0()
+-            .relative()
+-            .items_start()
+-            .content_start()
+-            .when(!options.todo && checked.is_none(), |this| {
+-                // The marker hangs in an indent column, right-aligned against
+-                // the text like an outside list marker, and steps back in
+-                // color so the item text leads.
+-                this.child(
+-                    div()
+-                        .flex_none()
+-                        .min_w(indent)
+-                        .pr(indent * 0.3)
+-                        .text_right()
+-                        .text_color(style.muted_foreground())
+-                        .refine_style(style.list_style())
+-                        .child(
+-                            list_item_prefix(
+-                                ix,
+-                                options.list_start,
+-                                options.ordered,
+-                                options.depth,
+-                            )
+-                            .trim_end()
+-                            .to_string(),
+-                        ),
+-                )
+-            })
+-            .when_some(checked, |this, checked| {
+-                // Todo list checkbox
+-                let check_svg = if style.is_dark() {
+-                    CHECK_SVG_DARK
+-                } else {
+-                    CHECK_SVG_LIGHT
+-                };
+-                this.child(
+-                    div()
+-                        .flex()
+-                        .mr_2()
+-                        .h(line_height)
+-                        .flex_none()
+-                        .items_center()
+-                        .justify_center()
+-                        .child(
+-                            div()
+-                                .flex()
+-                                .size(rems(0.9375))
+-                                .items_center()
+-                                .justify_center()
+-                                .rounded(px(4.))
+-                                .border(px(1.5))
+-                                .border_color(
+-                                    style
+-                                        .list_style()
+-                                        .text
+-                                        .color
+-                                        .unwrap_or(style.muted_foreground()),
+-                                )
+-                                .when(checked, |this| {
+-                                    this.bg(style.link()).border_color(style.link()).child(
+-                                        img(Arc::new(Image::from_bytes(
+-                                            ImageFormat::Svg,
+-                                            check_svg.to_vec(),
+-                                        )))
+-                                        .size(rems(0.75)),
+-                                    )
+-                                }),
+-                        )
+-                        .map(|checkbox| match task_toggle {
+-                            Some((handler, event)) => checkbox
+-                                .id(("task-toggle", event.item_range().start))
+-                                .on_click(move |_, window, cx| {
+-                                    crate::TextSelection::end(window, cx);
+-                                    cx.stop_propagation();
+-                                    handler(&event, window, cx);
+-                                })
+-                                .into_any_element(),
+-                            None => checkbox.into_any_element(),
+-                        }),
+-                )
+-            })
+-            .child(
+-                div()
+-                    // Include the body in intrinsic width measurement, while
+-                    // still letting it shrink and wrap in a constrained row.
+-                    .flex_auto()
+-                    .min_w_0()
+-                    .overflow_hidden()
+-                    // A done task steps back so the open ones stand out.
+-                    .when(checked == Some(true), |this| {
+-                        this.text_color(style.muted_foreground())
+-                    })
+-                    .child(content),
+-            )
+-    }
+-
+     fn render_list_item(
+         item: &BlockNode,
+         ix: usize,
+@@ -4229,186 +4369,48 @@
+         window: &mut Window,
+         cx: &mut App,
+     ) -> AnyElement {
+-        match item {
+-            BlockNode::ListItem {
+-                children,
+-                spread,
+-                checked,
+-                task_marker,
+-                span,
+-            } => {
+-                let body = body_font_size(node_cx, window);
+-                let indent = body * 1.4;
+-                let task_toggle = match (&node_cx.task_toggle_handler, checked, span, task_marker) {
+-                    (Some(handler), Some(checked), Some(item), Some(marker)) => Some((
+-                        handler.clone(),
+-                        TaskToggleEvent::new(
+-                            !checked,
+-                            item.start..item.end,
+-                            marker.start..marker.end,
+-                        ),
+-                    )),
+-                    _ => None,
+-                };
+-                div()
+-                    .w_full()
+-                    .min_w_0()
+-                    // Items breathe a little apart, less than paragraphs do.
+-                    .when(ix > 0, |this| this.pt(body * 0.25))
+-                    .when(*spread, |this| this.child(div()))
+-                    .children({
+-                        let mut items: Vec<Div> = Vec::with_capacity(children.len());
+-
+-                        // An item without content still shows its marker.
+-                        if children.is_empty() {
+-                            items.push(Self::render_list_item_row(
+-                                div().into_any_element(),
+-                                ix,
+-                                options,
+-                                *checked,
+-                                task_toggle.clone(),
+-                                &node_cx.render.style,
+-                                window.line_height(),
+-                                indent,
+-                            ));
+-                        }
+-
+-                        for (child_ix, child) in children.iter().enumerate() {
+-                            match child {
+-                                BlockNode::Paragraph { .. } => {
+-                                    let continuation = child_ix > 0;
+-                                    let last_not_list = continuation
+-                                        && !matches!(
+-                                            children[child_ix - 1],
+-                                            BlockNode::List { .. }
+-                                        );
+-
+-                                    let text = child.render_block(
+-                                        NodeRenderOptions {
+-                                            depth: options.depth + 1,
+-                                            todo: checked.is_some(),
+-                                            is_last: true,
+-                                            ..options
+-                                        },
+-                                        node_cx,
+-                                        window,
+-                                        cx,
+-                                    );
+-
+-                                    // Continuation paragraph — stack vertically below
+-                                    // the previous row, indented to align with the text
+-                                    // column (past bullet/number prefix).
+-                                    if last_not_list {
+-                                        if let Some(preceding_row) = items.pop() {
+-                                            items.push(
+-                                                div().child(preceding_row).child(
+-                                                    div()
+-                                                        .w_full()
+-                                                        .pl(indent)
+-                                                        .overflow_hidden()
+-                                                        .child(text),
+-                                                ),
+-                                            );
+-                                            continue;
+-                                        }
+-                                    }
+-
+-                                    // A paragraph after a nested sub-list still
+-                                    // belongs to this item: it takes no marker of
+-                                    // its own, but lines up with the item's text.
+-                                    if continuation {
+-                                        items.push(
+-                                            div()
+-                                                .w_full()
+-                                                .min_w_0()
+-                                                .pl(indent)
+-                                                .overflow_hidden()
+-                                                .child(text),
+-                                        );
+-                                        continue;
+-                                    }
+-
+-                                    items.push(Self::render_list_item_row(
+-                                        text,
+-                                        ix,
+-                                        options,
+-                                        *checked,
+-                                        task_toggle.clone(),
+-                                        &node_cx.render.style,
+-                                        window.line_height(),
+-                                        indent,
+-                                    ));
+-                                }
+-                                BlockNode::List { .. } => {
+-                                    items.push(div().ml(indent).child(child.render_block(
+-                                        NodeRenderOptions {
+-                                            depth: options.depth + 1,
+-                                            todo: checked.is_some(),
+-                                            is_last: true,
+-                                            ..options
+-                                        },
+-                                        node_cx,
+-                                        window,
+-                                        cx,
+-                                    )));
+-                                }
+-                                BlockNode::Root { .. }
+-                                | BlockNode::Heading { .. }
+-                                | BlockNode::Blockquote { .. }
+-                                | BlockNode::Surface { .. }
+-                                | BlockNode::CodeBlock(_)
+-                                | BlockNode::Custom { .. }
+-                                | BlockNode::Table(_)
+-                                | BlockNode::HorizontalRule { .. } => {
+-                                    let block = child.render_block(
+-                                        NodeRenderOptions {
+-                                            depth: options.depth + 1,
+-                                            todo: checked.is_some(),
+-                                            is_last: true,
+-                                            ..options
+-                                        },
+-                                        node_cx,
+-                                        window,
+-                                        cx,
+-                                    );
+-
+-                                    if child_ix == 0 {
+-                                        items.push(Self::render_list_item_row(
+-                                            block,
+-                                            ix,
+-                                            options,
+-                                            *checked,
+-                                            task_toggle.clone(),
+-                                            &node_cx.render.style,
+-                                            window.line_height(),
+-                                            indent,
+-                                        ));
+-                                    } else {
+-                                        // Indent continuation blocks to align with a
+-                                        // nested sub-list (`ml(indent)`) and with
+-                                        // continuation paragraphs.
+-                                        items.push(
+-                                            div()
+-                                                .w_full()
+-                                                .min_w_0()
+-                                                .pl(indent)
+-                                                .overflow_hidden()
+-                                                .child(block),
+-                                        );
+-                                    }
+-                                }
+-                                BlockNode::ListItem { .. }
+-                                | BlockNode::Break { .. }
+-                                | BlockNode::Definition { .. }
+-                                | BlockNode::Unknown => {}
+-                            }
+-                        }
+-                        items
+-                    })
+-                    .into_any_element()
+-            }
+-            _ => div().into_any_element(),
+-        }
++        let BlockNode::ListItem { children, checked, task_marker, span, .. } = item else {
++            return div().into_any_element();
++        };
++        let task_toggle = match (&node_cx.task_toggle_handler, checked, span, task_marker) {
++            (Some(handler), Some(checked), Some(item), Some(marker)) => Some((
++                handler.clone(),
++                TaskToggleEvent::new(!checked, item.start..item.end, marker.start..marker.end),
++            )),
++            _ => None,
++        };
++        let line_height = window.line_height();
++        let marker = Self::list_marker(ix, &options, *checked, task_toggle, &node_cx.render.style, line_height);
++        let blocks = children
++            .iter()
++            .enumerate()
++            .map(|(child_ix, child)| {
++                let (is_first, prev) = flow_position(children, child_ix);
++                child.render_block(
++                    NodeRenderOptions {
++                        ix: child_ix,
++                        depth: options.depth + 1,
++                        todo: checked.is_some(),
++                        is_first,
++                        prev,
++                        is_last: true,
++                        ..options
++                    },
++                    node_cx,
++                    window,
++                    cx,
++                )
++            })
++            .collect::<Vec<_>>();
++        div()
++            .relative()
++            .w_full()
++            .min_w_0()
++            .min_h(line_height)
++            .pl(u(LIST_INDENT))
++            .children(blocks)
++            .child(marker)
++            .into_any_element()
+     }
+ 
+     /// Render a Markdown table.
+@@ -4445,10 +4447,7 @@
+         // text wraps to `CELL_WRAP_MAX_LINES` lines, clamped between the two
+         // bounds so moderate columns can still wrap meaningfully while one
+         // huge column cannot push the scroll threshold arbitrarily high.
+-        const CELL_WRAP_MAX_LINES: f32 = 2.0;
+-        const CELL_WRAP_MIN_PX: f32 = 160.0;
+-        const CELL_WRAP_MAX_PX: f32 = 480.0;
+-        const TABLE_BORDER_PX: f32 = 2.0; // the frame's border_1, left + right
++        const TABLE_BORDER_PX: f32 = 0.0; // the frame's border_1, left + right
+ 
+         let table = match item {
+             BlockNode::Table(table) => table,
+@@ -4464,11 +4463,9 @@
+             .unwrap_or(0);
+         let col_w = measure_table_columns(table, col_count, node_cx, window, cx);
+         let scroll = matches!(style.table().overflow.x, Some(Overflow::Scroll));
+-        let nowrap = style.table_cell().text.white_space == Some(WhiteSpace::Nowrap);
+         let rem_size = window.rem_size();
+-        let wrap_min_px = f32::from(rems(4.).to_pixels(rem_size));
+-        // Widths were measured with the default cell padding.
+-        let padding_delta = table_cell_padding_x(style, rem_size) - CELL_PAD_PX;
++        let lead_px = CELL_LEAD_PX * f32::from(rem_size) / 16.;
++        let em = f32::from(text_size);
+         // Lengths are rounded to device pixels for layout. Round the content
+         // widths up, or a column can lose the fraction of a pixel that keeps
+         // its text on one line.
+@@ -4478,15 +4475,12 @@
+             .iter()
+             .enumerate()
+             .map(|(ix, &w)| {
+-                let w = w + padding_delta;
+-                let floor = if scroll && nowrap {
+-                    w
+-                } else if scroll {
+-                    (w / CELL_WRAP_MAX_LINES)
+-                        .clamp(CELL_WRAP_MIN_PX, CELL_WRAP_MAX_PX)
+-                        .min(w)
+-                } else {
+-                    w.min(wrap_min_px)
++                let lead = if ix == 0 { 0. } else { lead_px };
++                let w = w + lead;
++                // Numbers and short values stay on one line; prose wraps down to 6em.
++                let floor = match table.column_kinds.get(ix) {
++                    Some(ColumnKind::Numeric | ColumnKind::Short) => w,
++                    _ => (em * 6. + lead).min(w),
+                 };
+                 let divider = if ix + 1 < col_count {
+                     CELL_BORDER_PX
+@@ -4505,11 +4499,6 @@
+         let rows = Self::render_table_rows(table, &columns, node_cx, window, cx);
+         let frame = StyleRefinement::default()
+             .text_size(text_size)
+-            .bg(style
+-                .table_background()
+-                .unwrap_or(cx.theme().tokens.colors.surface))
+-            .border_1()
+-            .border_color(style.border())
+             .refine_style(style.table());
+         let body = if scroll {
+             let scroll_handle = scroll_handle_for(
+@@ -4557,21 +4546,18 @@
+         };
+ 
+         div()
++            .group("md-table")
+             .pb(block_gap(options, style))
+             .w_full()
+-            .child(body)
+-            // Custom actions row (e.g. copy / download) rendered below the
+-            // table. The hook's element spans full width; alignment is up to
+-            // the caller (e.g. `h_flex().justify_end()`). The gap keeps hover
+-            // backgrounds of the action buttons off the table border, and the
+-            // id scopes the caller's element ids per table, so plain ids like
+-            // `"copy"` don't collide across tables (same as code blocks).
++            // The copy button's row, above the table: 28 px buttons in a row of 24.
+             .children(node_cx.render.table_actions.clone().map(|f| {
+                 div()
+                     .id(block_element_id("table-actions", table.span, options.ix))
+-                    .mt_1()
++                    .w_full()
++                    .h(u(24.))
+                     .child(f(&table.cached_table_data(), window, cx))
+             }))
++            .child(body)
+             .into_any_element()
+     }
+ 
+@@ -4678,13 +4664,13 @@
+                             .flex_basis(px(0.))
+                             .flex_grow(CELL_GROW)
+                             .min_w(px(column.min))
+-                            .max_w(px(column.max))
++                            .max_w(px(column.max + 1.5))
+                             .overflow_hidden()
+                             // A cell grows to its row's height; its content
+                             // is in the middle, as browsers draw `td`.
+                             .flex()
+                             .flex_col()
+-                            .justify_center()
++                            .map(|this| if row_ix == 0 { this.justify_end() } else { this.justify_start() })
+                             // Align the content box, not its text: GPUI
+                             // paints `text_align` with an offset that
+                             // `TextLayout` hit-testing leaves out, so
+@@ -4692,8 +4678,11 @@
+                             // shows.
+                             .when(align == ColumnumnAlign::Center, |this| this.items_center())
+                             .when(align == ColumnumnAlign::Right, |this| this.items_end())
+-                            .px_3()
+-                            .py(px(7.))
++                            .pl(u(if ix == 0 { 0. } else { CELL_LEAD_PX }))
++                            .pt(u(if row_ix == 0 { 0. } else { 7.2 }))
++                            .pb(u(7.2))
++                            .when(table.column_kinds.get(ix) == Some(&ColumnKind::Numeric), |this| this.font_features(tabular()))
++                            .when(row_ix > 0 && row.children.get(ix).is_some_and(|cell| cell.children.text_len() <= 4 && classify_cell(&cell.children.text()) == CellKind::Empty), |this| this.text_color(style.muted_foreground()))
+                             .refine_style(&style.table_cell())
+                             .children(content)
+                             .into_any_element(),
+@@ -4703,7 +4692,7 @@
+                 if trail > 0. || !is_last_col {
+                     cells.push(
+                         slack(trail)
+-                            .when(!is_last_col, |this| this.border_r_1())
++                            
+                             .into_any_element(),
+                     );
+                 }
+@@ -4715,15 +4704,14 @@
+                     .id(("row", row_ix))
+                     .w_full()
+                     .when(row_ix < row_count - 1, |this| this.border_b_1())
+-                    .border_color(style.border())
++                    .border_color(style.foreground().opacity(if row_ix == 0 { 0.36 } else { 0.1719 }))
+                     .flex()
+                     .flex_row()
+                     // The first row is the header, as everywhere else that
+                     // reads a table (`table_data`, `to_markdown`). The
+                     // refinement comes last so it can override the defaults.
+                     .when(row_ix == 0, |this| {
+-                        this.bg(style.code_background())
+-                            .text_color(style.foreground())
++                        this.text_color(style.muted_foreground())
+                             .when_some(top_left, |this, radius| this.rounded_tl(radius))
+                             .when_some(top_right, |this, radius| this.rounded_tr(radius))
+                             .refine_style(&style.table_head())
+@@ -4751,6 +4739,22 @@
+         window: &mut Window,
+         cx: &mut App,
+     ) -> AnyElement {
++        let gap = self.flow_gap(&options, node_cx, window);
++        let block = self.render_block_inner(options, node_cx, window, cx);
++        if gap > px(0.) {
++            div().w_full().min_w_0().pt(gap).child(block).into_any_element()
++        } else {
++            block
++        }
++    }
++
++    fn render_block_inner(
++        &self,
++        options: NodeRenderOptions,
++        node_cx: &NodeContext,
++        window: &mut Window,
++        cx: &mut App,
++    ) -> AnyElement {
+         let mb = block_gap(&options, &node_cx.render.style);
+ 
+         match self {
+@@ -4800,47 +4804,15 @@
+                 children,
+                 span,
+             } => {
+-                let (_, line_height, section_gap) = heading_metrics(*level);
++                let (_, line_height, _) = heading_metrics(*level);
+                 let refinement = node_cx.render.style.heading(*level);
+                 let text_size = heading_size(*level, node_cx, window);
+-                // The previous block already leaves a gap below itself, so
+-                // only the rest of the section gap is added here -- the two
+-                // collapse like CSS margins. A heading right after another one
+-                // belongs to the same section and stays close. Nested in a
+-                // list item, a heading sits flush with the item.
+-                let top = if options.is_first || options.depth > 0 {
+-                    px(0.)
+-                } else {
+-                    match options.prev {
+-                        PrevBlock::Heading(_) => text_size * 0.25,
+-                        PrevBlock::Rule => (text_size * section_gap
+-                            - rule_space(body_font_size(node_cx, window)))
+-                        .max(px(0.)),
+-                        PrevBlock::Other => (text_size * section_gap
+-                            - node_cx
+-                                .render
+-                                .style
+-                                .paragraph_gap()
+-                                .to_pixels(window.rem_size()))
+-                        .max(px(0.)),
+-                    }
+-                };
+-                let bottom = if options.is_last {
+-                    px(0.)
+-                } else {
+-                    text_size * HEADING_BOTTOM_GAP
+-                };
+ 
+                 div()
+-                    .pt(top)
+-                    .pb(bottom)
+                     .whitespace_normal()
+                     .text_size(text_size)
+                     .line_height(relative(line_height))
+                     .font_weight(FontWeight::SEMIBOLD)
+-                    .when(*level >= 6, |this| {
+-                        this.text_color(node_cx.render.style.muted_foreground())
+-                    })
+                     .refine_style(&refinement)
+                     .child(children.render(
+                         span.map(|span| TextLeafKey::block(span.start)),
+@@ -4933,37 +4905,34 @@
+                 ordered,
+                 start,
+                 ..
+-            } => div()
+-                .w_full()
+-                .min_w_0()
+-                .pb(mb)
+-                .children({
+-                    let mut items = Vec::with_capacity(children.len());
+-                    let mut item_index = 0;
+-                    for (ix, item) in children.into_iter().enumerate() {
+-                        let is_item = item.is_list_item();
+-
+-                        items.push(Self::render_list_item(
+-                            item,
+-                            item_index,
+-                            NodeRenderOptions {
+-                                ix,
+-                                ordered: *ordered,
+-                                list_start: *start,
+-                                ..options
+-                            },
+-                            node_cx,
+-                            window,
+-                            cx,
+-                        ));
+-
+-                        if is_item {
+-                            item_index += 1;
+-                        }
++            } => {
++                let rem = window.rem_size() / 16.;
++                let paragraph = node_cx.render.style.paragraph_gap().to_pixels(window.rem_size());
++                let mut items = Vec::with_capacity(children.len());
++                let mut item_index = 0;
++                for (ix, item) in children.iter().enumerate() {
++                    let gap = if ix == 0 {
++                        px(0.)
++                    } else if children[ix - 1].item_edge_has_margin(true) || item.item_edge_has_margin(false) {
++                        paragraph.max(rem * ITEM_GAP)
++                    } else {
++                        rem * ITEM_GAP
++                    };
++                    let row = Self::render_list_item(
++                        item,
++                        item_index,
++                        NodeRenderOptions { ix, ordered: *ordered, list_start: *start, ..options },
++                        node_cx,
++                        window,
++                        cx,
++                    );
++                    items.push(div().w_full().min_w_0().pt(gap).child(row));
++                    if item.is_list_item() {
++                        item_index += 1;
+                     }
+-                    items
+-                })
+-                .into_any_element(),
++                }
++                div().w_full().min_w_0().pr(u(LIST_INDENT)).children(items).into_any_element()
++            }
+             BlockNode::CodeBlock(code_block) => code_block.render(&options, node_cx, window, cx),
+             BlockNode::Custom { node, state } => {
+                 let inner = match node_cx.markdown_extensions.render_block(node, window, cx) {
+@@ -4995,7 +4964,7 @@
+                 // columns are measured while rendering, so they are measured
+                 // at the same size the cells are laid out with; the actions
+                 // row below keeps the body size.
+-                let text_size = body_font_size(node_cx, window) * (14. / 15.);
++                let text_size = body_font_size(node_cx, window);
+                 window.with_text_style(
+                     Some(TextStyleRefinement {
+                         font_size: Some(text_size.into()),
+@@ -5008,30 +4977,11 @@
+                 )
+             }
+             BlockNode::HorizontalRule { .. } => {
+-                // A section break: a hairline with more room around it than
+-                // a paragraph gap. The previous block's own gap counts toward
+-                // the space above, as with headings.
+-                let space = rule_space(body_font_size(node_cx, window));
+-                let top = if options.is_first || options.depth > 0 {
+-                    px(0.)
+-                } else {
+-                    let above = match options.prev {
+-                        PrevBlock::Rule => space,
+-                        PrevBlock::Heading(level) => {
+-                            heading_size(level, node_cx, window) * HEADING_BOTTOM_GAP
+-                        }
+-                        PrevBlock::Other => node_cx
+-                            .render
+-                            .style
+-                            .paragraph_gap()
+-                            .to_pixels(window.rem_size()),
+-                    };
+-                    (space - above).max(px(0.))
+-                };
++                let _ = options;
+                 div()
+-                    .pt(top)
+-                    .when(!options.is_last, |this| this.pb(space))
+-                    .child(div().bg(node_cx.render.style.border()).h(px(1.)))
++                    .w_full()
++                    .h(px(1.))
++                    .bg(node_cx.render.style.border())
+                     .into_any_element()
+             }
+             BlockNode::Break { .. } => div().into_any_element(),
+--- crates/base/src.orig/text/state.rs	2026-12-25 20:26:24
++++ crates/base/src/text/state.rs	2026-12-25 22:50:17
+@@ -35,7 +35,7 @@
+             LeafRemap, PendingReveal, RangeHighlightFrame, RenderedIndex, RevealRequest,
+         },
+         selection_adapter::TextViewSelectionAdapter,
+-        stream_fade::{StreamFadeTracker, TextViewMotion},
++        stream_fade::{RevealLeaves, StreamFadeTracker, StreamReveal, TextViewMotion},
+         text_view::ImageSourceFn,
+     },
+     touch_selection::caret_line_box,
+@@ -182,6 +182,10 @@
+ 
+     pub(super) parsed_content: ParsedContent,
+     pub(super) stream_fade: StreamFadeTracker,
++    pub(super) host_reveal: Option<StreamReveal>,
++    reveal_leaves: RevealLeaves,
++    /// The foot of the last line with a letter showing, as last laid out.
++    pub(super) reveal_foot: std::cell::Cell<Option<Pixels>>,
+     fade_tick: Option<Task<()>>,
+     /// Content format (markdown / html), used for bounded synchronous parsing
+     /// of small full-replace updates.
+@@ -272,6 +276,9 @@
+             selection_adapter,
+             parsed_content: ParsedContent::default(),
+             stream_fade: StreamFadeTracker::default(),
++            host_reveal: None,
++            reveal_leaves: RevealLeaves::default(),
++            reveal_foot: std::cell::Cell::new(None),
+             fade_tick: None,
+             format,
+             parsed_error: None,
+@@ -479,6 +486,37 @@
+         self.increment_update(new_text, true, cx);
+     }
+ 
++    /// Shows the text up to a front the host moves; `None` shows all of it.
++    /// The host draws the view again itself.
++    pub fn set_reveal(&mut self, reveal: Option<StreamReveal>) {
++        self.host_reveal = reveal;
++    }
++
++    /// Characters in the text as parsed so far, which a reveal counts by.
++    pub fn reveal_units(&mut self) -> usize {
++        self.reveal_leaves().units
++    }
++
++    /// Changes with each text that is parsed and shown.
++    pub fn shown_revision(&self) -> usize {
++        self.committed_revision
++    }
++
++    /// How tall the view is down to the last line with a letter showing.
++    pub fn reveal_height(&self) -> Pixels {
++        self.reveal_foot
++            .get()
++            .map_or(px(0.), |foot| foot - self.bounds.top())
++    }
++
++    fn reveal_leaves(&mut self) -> &RevealLeaves {
++        if self.reveal_leaves.revision != self.committed_revision {
++            self.reveal_leaves =
++                RevealLeaves::new(&self.parsed_content.document, self.committed_revision);
++        }
++        &self.reveal_leaves
++    }
++
+     /// Set the motion policy; see [`TextViewMotion`].
+     pub fn motion(mut self, motion: TextViewMotion) -> Self {
+         self.set_motion(motion);
+@@ -1455,8 +1493,13 @@
+         }
+         self.layout_text_style = Some(typography);
+         let state = cx.entity();
+-        let stream_fade = self.stream_fade.frame(Instant::now(), cx.reduce_motion());
+-        if stream_fade.is_some() && self.fade_tick.is_none() {
++        let host_reveal = self.host_reveal;
++        self.reveal_foot.set(None);
++        let stream_fade = match host_reveal {
++            Some(reveal) => self.reveal_leaves().frame(&reveal),
++            None => self.stream_fade.frame(Instant::now(), cx.reduce_motion()),
++        };
++        if host_reveal.is_none() && stream_fade.is_some() && self.fade_tick.is_none() {
+             self.fade_tick = Some(cx.spawn(async move |this, cx| {
+                 cx.background_executor().timer(STREAM_FADE_TICK).await;
+                 _ = this.update(cx, |state, cx| {
+--- crates/base/src.orig/text/stream_fade.rs	2026-12-25 20:26:24
++++ crates/base/src/text/stream_fade.rs	2026-12-25 22:50:17
+@@ -361,6 +361,96 @@
+     }
+ }
+ 
++/// A reveal the host drives: the whole text is laid out, and a front moves over
++/// it, a letter at a time, with the last `tail` coming up behind it. Units are characters of the rendered text, in document order.
++#[derive(Clone, Copy, Debug, Default, PartialEq)]
++pub struct StreamReveal {
++    /// How far it is, between two characters too.
++    pub front: f64,
++    /// Everything before this is whole, whatever the front says.
++    pub solid: f64,
++    /// The tail up to here comes up on its own, `lift` of 0…1.
++    pub closing: Option<f64>,
++    pub lift: f64,
++    pub tail: f64,
++}
++
++impl StreamReveal {
++    fn alpha(&self, unit: f64) -> f64 {
++        if unit < self.solid {
++            return 1.;
++        }
++        let d = ((self.front - unit) / self.tail).clamp(0., 1.);
++        match self.closing {
++            Some(closing) if unit < closing => (d * d).max(self.lift),
++            _ => d * d,
++        }
++    }
++}
++
++/// Where each character of each leaf starts, for one document.
++#[derive(Default)]
++pub(super) struct RevealLeaves {
++    pub(super) revision: usize,
++    leaves: Vec<(TextLeafKey, Vec<u32>, usize)>,
++    pub(super) units: usize,
++}
++
++impl RevealLeaves {
++    pub(super) fn new(document: &ParsedDocument, revision: usize) -> Self {
++        let mut out = Vec::new();
++        for block in document.blocks.iter() {
++            text_leaves(block, &mut out);
++        }
++        let mut units = 0;
++        let leaves = out
++            .iter()
++            .map(|(key, leaf)| {
++                let (mut starts, mut base) = (Vec::new(), 0);
++                for chunk in leaf.chunks() {
++                    starts.extend(chunk.char_indices().map(|(at, _)| (base + at) as u32));
++                    base += chunk.len();
++                }
++                units += starts.len();
++                (*key, starts, base)
++            })
++            .collect();
++        Self {
++            revision,
++            leaves,
++            units,
++        }
++    }
++
++    pub(super) fn frame(&self, reveal: &StreamReveal) -> Option<Arc<StreamFadeFrame>> {
++        let mut leaves = Vec::new();
++        let mut first = 0usize;
++        // Letters before this are whole.
++        let whole = (reveal.front - reveal.tail).max(reveal.solid).max(0.).floor() as usize;
++        let shown = reveal.front.max(reveal.solid).max(0.).ceil() as usize;
++        for (key, starts, len) in &self.leaves {
++            let n = starts.len();
++            let at = |unit: usize| starts.get(unit).map_or(*len, |at| *at as usize);
++            let mut fades = Vec::new();
++            for unit in whole.saturating_sub(first).min(n)..shown.saturating_sub(first).min(n) {
++                let alpha = reveal.alpha((first + unit) as f64) as f32;
++                if alpha < 0.999 {
++                    fades.push((at(unit)..at(unit + 1), (1. - alpha).min(0.9999)));
++                }
++            }
++            let hidden = shown.saturating_sub(first).min(n);
++            if hidden < n {
++                fades.push((at(hidden)..*len, 1.));
++            }
++            if !fades.is_empty() {
++                leaves.push((*key, fades));
++            }
++            first += n;
++        }
++        (!leaves.is_empty()).then(|| Arc::new(StreamFadeFrame { leaves }))
++    }
++}
++
+ /// A block's rendered text, in the byte space its highlights use.
+ pub(super) enum TextLeaf<'a> {
+     Paragraph(&'a Paragraph),
+--- crates/base/src.orig/text/utils.rs	2026-12-25 20:26:24
++++ crates/base/src/text/utils.rs	2026-12-25 22:50:17
+@@ -25,12 +25,25 @@
+             return format!("{ordinal}. ");
+         }
+ 
+-        let first_letter = if depth == 1 { b'A' } else { b'a' };
++        if depth >= 2 {
++            let mut left = ordinal;
++            let mut label = String::new();
++            for (value, numeral) in [
++                (1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"), (50, "l"),
++                (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i"),
++            ] {
++                while left >= value {
++                    label.push_str(numeral);
++                    left -= value;
++                }
++            }
++            return format!("{label}. ");
++        }
+         let mut remaining = ordinal;
+         let mut letters = Vec::new();
+         while remaining > 0 {
+             remaining -= 1;
+-            letters.push((first_letter + (remaining % 26) as u8) as char);
++            letters.push((b'a' + (remaining % 26) as u8) as char);
+             remaining /= 26;
+         }
+         let label: String = letters.into_iter().rev().collect();
+--- crates/component/src.orig/highlighter/registry.rs	2026-12-25 20:26:24
++++ crates/component/src/highlighter/registry.rs	2026-12-25 22:50:17
+@@ -16,7 +16,7 @@
+ use super::highlighter::CompiledHighlightQuery;
+ use crate::{ActiveTheme, DEFAULT_THEME_COLORS, ThemeMode, highlighter::languages};
+ 
+-pub(super) const HIGHLIGHT_NAMES: [&str; 41] = [
++pub(super) const HIGHLIGHT_NAMES: [&str; 43] = [
+     "attribute",
+     "boolean",
+     "comment",
+@@ -55,7 +55,9 @@
+     "text.literal",
+     "title",
+     "type",
++    "type.builtin",
+     "variable",
++    "variable.parameter",
+     "variable.special",
+     "variant",
+ ];
+@@ -296,6 +298,9 @@
+             "variable" => self.variable,
+             "variable.special" => self.variable_special,
+             "variant" => self.variant,
++            // GitHub draws built-in types as constants, and parameters in a colour of their own.
++            "type.builtin" => self.constant,
++            "variable.parameter" => self.hint,
+             _ => None,
+         }
+         .map(|s| s.into());
+--- crates/component/src.orig/input/search.rs	2026-12-25 20:26:24
++++ crates/component/src/input/search.rs	2026-12-25 22:59:15
+@@ -464,7 +464,7 @@
+                                                     .xsmall()
+                                                     .compact()
+                                                     .text()
+-                                                    .icon(IconName::Regex)
++                                                    .icon(IconName::Asterisk)
+                                                     .tooltip_with_action(
+                                                         t!("Input.Regular Expression"),
+                                                         &ToggleSearchRegex,
+--- crates/component/src.orig/text/mod.rs	2026-12-25 20:26:24
++++ crates/component/src/text/mod.rs	2026-12-25 22:50:17
+@@ -12,7 +12,7 @@
+     CaretAffinity, InlineElement, InlineRenderContext, MarkdownBlockParserFn,
+     MarkdownBlockRenderFn, MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin,
+     RangeHighlight, RangeHighlightError, RenderedText, SelectionFormat, SourceHit, TableData,
+-    TaskToggleEvent, TextViewMotion, TextViewState, markdown_ast,
++    StreamReveal, TaskToggleEvent, TextViewMotion, TextViewState, markdown_ast,
+ };
+ pub use style::TextViewStyle;
+ 
+@@ -96,6 +96,11 @@
+ 
+         let Some(lang) = block.lang() else {
+             return Vec::new();
++        };
++        // A fence that names a file is read as that file's language.
++        let lang: gpui::SharedString = match lang.rsplit(['/', '\\']).next() {
++            Some(file) if file.len() < lang.len() => file.rsplit('.').next().unwrap_or(file).to_lowercase().into(),
++            _ => lang,
+         };
+         let code = block.code();
+         HIGHLIGHTERS.with(|cache| {

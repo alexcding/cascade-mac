@@ -1,0 +1,25 @@
+[package]
+name = "chat-view-ios"
+description = "The chat view as a library an iPhone app loads (libgpui_chat.dylib), over a C ABI."
+version = "0.1.0"
+edition = "2024"
+publish = false
+[workspace]
+[lib]
+name = "gpui_chat"
+path = "lib.rs"
+crate-type = ["cdylib"]
+[dependencies]
+cascade-chat-view = { path = ".." }
+gpui-kit = "=1.1.0"
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "runtime_shaders"] }
+gpui_platform_ios = "=0.3.0"
+serde_json = "1"
+[profile.release]
+opt-level = 3
+debug = false
+[patch.crates-io]
+gpui-base = { path = "../vendor/gpui-kit/crates/base" }
+gpui-component = { path = "../vendor/gpui-kit/crates/component" }
+gpui_platform_ios = { path = "../vendor/gpui-platform-ios" }
+gpui_platform_apple = { path = "../vendor/gpui-platform-apple" }

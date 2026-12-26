@@ -1,0 +1,30 @@
+//! The chat's conversation, drawn by GPUI: one view for the Mac and the iPhone.
+//! A host gives it a [`Metrics`] and a [`Palette`]; everything else is the same on both.
+extern crate gpui_kit as gpui;
+mod chat;
+mod icons;
+mod markdown;
+mod math;
+pub mod motion;
+pub use chat::*;
+pub use markdown::*;
+
+/// What differs between the platforms' type.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Metrics {
+    /// The text's size.
+    pub body: f32,
+    /// Code's size, inline and in blocks.
+    pub code: f32,
+    /// One rem over 16: what paddings, gaps and icons scale by.
+    pub unit: f32,
+    /// A finger works it: nothing waits for a pointer to be over it, and the host's scroll view has the drags.
+    pub touch: bool,
+}
+impl Metrics {
+    pub const MAC: Self = Self { body: 13., code: 12., unit: 1., touch: false };
+    /// The page's 18 and 17 points at its 402-wide layout, drawn at 1.111.
+    pub const PHONE: Self = Self { body: 20., code: 18.89, unit: 1.111, touch: true };
+    pub fn line(&self) -> f32 { self.body * 1.625 }
+    pub fn rem(&self) -> gpui_kit::Pixels { gpui_kit::px(16. * self.unit) }
+}
