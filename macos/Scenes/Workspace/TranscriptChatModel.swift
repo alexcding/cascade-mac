@@ -87,7 +87,8 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
 /// into the terminal exactly as a person would paste it.
 ///
 /// The conversation and its message box are a chat's (`ChatPageModel`), handed the transcript as
-/// a thread (`TranscriptPageBackend`) that it cannot edit. What is written in the composer is the
+/// a thread (`TranscriptPageBackend`) that it cannot edit; or, with Settings' new chat view on, the
+/// app's own with no page at all (`TerminalChat`). What is written in the composer is the
 /// page's; a message sent from it comes here (`composerRequest`), and the composer is told what
 /// became of it (`TerminalComposerState`). Each poll reads the transcript's turns for the agent's state, and the thread when they or the approvals
 /// waiting changed, pushing it to the page only when its `snapshotSequence` moved on.
@@ -240,6 +241,10 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     @ObservationIgnored private var stateReported = false
     /// Built on first show and kept while the model lives, so switching back is immediate.
     private(set) var page: ChatPageModel?
+    /// The same drawn with no page, where the new chat view is on; then there is no `page`.
+    private(set) var native: TerminalChat?
+    /// The files of `returned`, for a box with no page.
+    @ObservationIgnored private var returnedFiles: [ChatAttachment] = []
 
     /// `submit` is the key that sends what was typed.
     typealias Deliver = (_ text: String, _ attachments: [ChatAttachment], _ submit: String,
@@ -295,8 +300,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     func requestFocus() { if !retired { focusRequest &+= 1 } }
     func focusWasTaken() { focusTaken = focusRequest }
     func zoom(_ delta: Double?) {
-        guard !retired, let webView = page?.webView else { return }
-        ChatPageZoom.step(delta, from: webView)
+        if !retired { ChatPageZoom.step(delta) }
     }
 
     /// Fork Session is offered once the agent has answered: there is a conversation to carry on.
@@ -307,29 +311,9 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     /// Polls only while shown. An unchanged transcript answers with its revision alone.
     func appear() {
         guard !retired, polling == nil else { return }
-        if page == nil {
-            let backend = TranscriptPageBackend(
-                read: { [weak self] in
-                    guard let self else { throw TranscriptPageBackend.unavailable }
-                    return try await self.readThread()
-                },
-                respond: { [weak self] id, decision in
-                    guard let self else { throw TranscriptPageBackend.unavailable }
-                    return try await self.respond(to: id, decision: decision)
-                },
-                answer: { [weak self] id, answers in
-                    guard let self else { throw TranscriptPageBackend.unavailable }
-                    return try await self.answer(id, answers: answers)
-                },
-                worktree: thread.context.cwd,
-                files: thread.files,
-                compose: { [weak self] method, params in
-                    guard let self else { throw TranscriptPageBackend.unavailable }
-                    return try await self.composerRequest(method, params)
-                })
-            let page = makePage(thread.context, backend)
-            page.onEvent = { [weak self] event in self?.pageEvent(event) }
-            self.page = page
+        if page == nil, native == nil {
+            native = makeNative()
+            if native == nil { makeWebPage() }
             composerChanged()
         }
         // Holds the model only while it polls, so a model nobody keeps ends its loop.
@@ -342,6 +326,118 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         watchingMenus = Task { [weak self] in
             while !Task.isCancelled, let delay = await self?.lookForMenu() { try? await Task.sleep(for: delay) }
         }
+    }
+
+    private func makeWebPage() {
+        let backend = TranscriptPageBackend(
+            read: { [weak self] in
+                guard let self else { throw TranscriptPageBackend.unavailable }
+                return try await self.readThread()
+            },
+            respond: { [weak self] id, decision in
+                guard let self else { throw TranscriptPageBackend.unavailable }
+                return try await self.respond(to: id, decision: decision)
+            },
+            answer: { [weak self] id, answers in
+                guard let self else { throw TranscriptPageBackend.unavailable }
+                return try await self.answer(id, answers: answers)
+            },
+            worktree: thread.context.cwd,
+            files: thread.files,
+            compose: { [weak self] method, params in
+                guard let self else { throw TranscriptPageBackend.unavailable }
+                return try await self.composerRequest(method, params)
+            })
+        let page = makePage(thread.context, backend)
+        page.onEvent = { [weak self] event in self?.pageEvent(event) }
+        self.page = page
+    }
+
+    // MARK: With no page
+
+    /// None where the new chat view is off or not there.
+    private func makeNative() -> TerminalChat? {
+        guard let transcript = ChatTranscript.make() else { return nil }
+        let context = thread.context, files = thread.files, draft = "workspace.chatDraft.\(context.threadId)"
+        let composer = TerminalComposer(
+            box: ChatPageComposer(), place: .init(agent: nil, folder: files == nil ? "" : context.cwd),
+            source: .init(commands: { [weak self] _, _ in await self?.commandRows() ?? [] },
+                          files: { folder, query in ComposerCompletion.Source.files(try? await files?("projects.searchEntries", ComposerCompletion.Source.search(query, in: folder))) }),
+            placeholder: context.terminal?.placeholder ?? String(localized: "Ask \(agentName) anything, / for commands, @ for files"), takesFiles: takesFiles,
+            session: .init(
+                send: { [weak self] text, files in
+                    guard let self else { throw TranscriptPageBackend.unavailable }
+                    try await accept(text, files: files)
+                },
+                stop: { [weak self] in try await self?.interrupt() },
+                save: { [weak self] image in
+                    guard let type = UTType(mimeType: image.mimeType) else { return nil }
+                    return await self?.stageImage(image.data, type, name: image.name)
+                },
+                history: { [weak self] in
+                    guard let self else { return [] }
+                    return turns.filter { $0.role == .user }.map(\.text).filter { !$0.isEmpty } + pending.map(\.text)
+                },
+                failed: { [weak self] message in self?.sendError = message },
+                // A draft stays the session's, in whichever agent it is and across relaunches.
+                draft: UserDefaults.standard.string(forKey: draft) ?? "",
+                keep: { text in text.isEmpty ? UserDefaults.standard.removeObject(forKey: draft) : UserDefaults.standard.set(text, forKey: draft) }))
+        let chat = TerminalChat(transcript: transcript, composer: composer, context: context,
+                                openLink: { [weak self] url in self?.pageEvent(.openLink(url)) },
+                                openFile: { [weak self] path, line in self?.pageEvent(.openFile(path: path, line: line)) })
+        chat.onFail = { [weak self] in self?.leaveNative() }
+        return chat
+    }
+
+    /// The conversation is one the chat view cannot read: the page shows it, with what was in the box.
+    private func leaveNative() {
+        guard !retired, let native else { return }
+        let left = native.composer.take()
+        native.close()
+        self.native = nil
+        makeWebPage()
+        if !left.text.isEmpty || !left.files.isEmpty { giveBack(left.text, files: left.files) }
+        composerChanged()
+    }
+
+    private func commandRows() async -> [ComposerCompletion.Menu.Row] {
+        (await commands?() ?? []).map { ComposerCompletion.Source.command($0.name, detail: Self.detail(of: $0)) }
+    }
+    private static func detail(of command: AgentCommand) -> String? {
+        let detail = [command.hint, command.description].filter { !$0.isEmpty }.joined(separator: "  ").trimmingCharacters(in: .whitespacesAndNewlines)
+        return detail.isEmpty ? nil : detail
+    }
+
+    /// The person's answer to the approval on screen, in the page's words for it (`TranscriptPageBackend.decision`).
+    func decide(_ prompt: AgentPermissionPrompt, _ decision: String) async throws {
+        try VoiceGuard.check("terminal.answer", [:])
+        do { _ = try await respond(to: prompt.id, decision: decision) } catch { answerFailed(error, to: prompt) }
+    }
+    /// And to its questions; none declines them.
+    func reply(to prompt: AgentPermissionPrompt, answers: [String: [String]]) async throws {
+        try VoiceGuard.check("terminal.answer", [:])
+        do { _ = try await answer(prompt.id, answers: answers) } catch { answerFailed(error, to: prompt) }
+    }
+    /// It still waits, and is asked again; but one that is gone was answered in the terminal, or given up.
+    private func answerFailed(_ error: Error, to prompt: AgentPermissionPrompt) {
+        guard !retired else { return }
+        if case BackendError.http(410) = error { return }
+        sendError = error.localizedDescription
+        if permission == nil, watchedRun != nil { permission = prompt }
+    }
+
+    func dismissError() { sendError = nil; readError = nil }
+
+    /// Tells the chat with no page what a page is pushed (`TerminalComposerState`), and whether the agent works.
+    private func tellNative() {
+        guard let native else { return }
+        native.setSending((pending + (outgoing.map { [$0] } ?? [])).map { SentMessage(id: $0.id, text: Self.shown($0.text, with: $0.files), had: nil) })
+        native.composer.setRunning(!atPrompt && (busy || native.threadRuns))
+        guard let back = returned else { return }
+        let files = returnedFiles
+        returned = nil
+        returnedFiles = []
+        native.composer.give(back: back.text, files: files)
     }
 
     /// Reads the terminal for a list while the agent does not work, and answers how long to wait before the
@@ -421,7 +517,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     /// Reads the thread again when the transcript or its approvals changed, and gives it to the
     /// page only when it moved on from what the page has.
     func refreshThread() async {
-        guard !retired, let page, threadStale, !readingThread else { return }
+        guard !retired, page != nil || native != nil, threadStale, !readingThread else { return }
         threadStale = false
         readingThread = true
         defer { readingThread = false }
@@ -435,7 +531,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
                 if let revision { threadRevision = revision }
                 return
             }
-            if sequence <= shownSequence || page.receiveSnapshot(snapshot) {
+            if sequence <= shownSequence || show(snapshot) {
                 shownSequence = max(shownSequence, sequence)
                 if let revision { threadRevision = revision }
                 threadPartial = reply["partial"] == .bool(true)
@@ -446,6 +542,13 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
             // Read again on the next poll.
             threadStale = true
         }
+    }
+
+    /// False from a page still coming up.
+    private func show(_ snapshot: JSONValue) -> Bool {
+        guard let native else { return page?.receiveSnapshot(snapshot) ?? false }
+        native.receive(snapshot)
+        return true
     }
 
     /// The page's answers to the questions it asks, from its own panel; none is its Cancel, which
@@ -504,6 +607,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         self.idle = idle
         self.asking = asking
         updateReady()
+        tellNative()
     }
 
     /// Past whatever the agent asks before its prompt: a shell that was already running, a turn
@@ -592,6 +696,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         await refreshThread()
         // After the page has the thread, so the message does not go from it for the moment between.
         settlePending()
+        tellNative()
     }
 
     /// Lets go of the messages the CLI has taken: one its transcript has, in words of its own for a command
@@ -645,21 +750,27 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
 
     /// After one the page has yet to take, both, in the order they were written.
     private func giveBack(_ text: String, files: [ChatAttachment]) {
+        returnedFiles += files
         let files = files.map { TerminalComposerState.Returned.File(id: $0.id.uuidString, name: $0.name, path: ChatAttachmentReader.unescape($0.path)) }
         returned = .init(id: UUID().uuidString, text: [returned?.text ?? "", text].filter { !$0.isEmpty }.joined(separator: "\n"),
                          files: (returned?.files ?? []) + files)
     }
 
     /// Whether a message sent here was never given to the agent. One still being written is the
-    /// page's, kept under the session's thread whichever agent it is in.
-    var hasUnsent: Bool { sending || returned != nil }
+    /// page's, kept under the session's thread whichever agent it is in; with no page only its text is.
+    var hasUnsent: Bool { sending || returned != nil || native?.composer.hasFiles == true }
 
     /// Takes over the message `other` never sent, into the composer, to be read again before it is sent.
     func takeUnsent(from other: TranscriptChatModel) {
         guard !retired, other.hasUnsent else { return }
         other.stopTyping = true
         if let message = other.outgoing { other.giveBack(message) }
+        if let box = other.native?.composer, box.hasFiles {
+            let left = box.take()
+            other.giveBack(left.text, files: left.files)
+        }
         returned = other.returned
+        returnedFiles = other.returnedFiles
     }
 
     private struct TypingStopped: Error {}
@@ -787,13 +898,14 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
 
     /// Told once whatever is changing has changed, however many pieces of it.
     private func composerChanged() {
-        guard !retired, page != nil, !composerPushScheduled else { return }
+        guard !retired, page != nil || native != nil, !composerPushScheduled else { return }
         composerPushScheduled = true
         Task { [weak self] in
             guard let self else { return }
             composerPushScheduled = false
-            guard !retired, let state = try? JSONValue.from(composerState) else { return }
-            page?.setTerminalState(state)
+            guard !retired else { return }
+            tellNative()
+            if let page, let state = try? JSONValue.from(composerState) { page.setTerminalState(state) }
         }
     }
 
@@ -827,12 +939,11 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         case "provider.listCommands":
             let listed = await commands?() ?? []
             return ["commands": .array(listed.map { command in
-                let detail = [command.hint, command.description].filter { !$0.isEmpty }.joined(separator: "  ")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                return detail.isEmpty ? ["name": .string(command.name)] : ["name": .string(command.name), "description": .string(detail)]
+                guard let detail = Self.detail(of: command) else { return ["name": .string(command.name)] }
+                return ["name": .string(command.name), "description": .string(detail)]
             })]
-        case "terminal.returnedTaken": if returned?.id == params["id"]?.string { returned = nil }
-        case "terminal.dismissError": sendError = nil; readError = nil
+        case "terminal.returnedTaken": if returned?.id == params["id"]?.string { returned = nil; returnedFiles = [] }
+        case "terminal.dismissError": dismissError()
         default: throw TranscriptPageBackend.unavailable
         }
         return .null
@@ -857,14 +968,18 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         guard takesFiles, let mime = params["mimeType"]?.string, let type = UTType(mimeType: mime), type.conforms(to: .image),
               let data = params["dataBase64"]?.string.flatMap({ Data(base64Encoded: $0) }), data.count <= ChatPagePick.maxImageBytes
         else { throw TranscriptPageBackend.unavailable }
-        guard let path = await stage(TerminalPastePayload.stageable(data: data, type: type)) else {
+        guard let file = await stageImage(data, type, name: params["name"]?.string) else {
             throw ChatRPCError(message: String(localized: "The image could not be saved."))
         }
-        let file = ChatAttachment(path: path, name: params["name"]?.string ?? (ChatAttachmentReader.unescape(path) as NSString).lastPathComponent)
         guard !retired else { throw TranscriptPageBackend.unavailable }
         saved[file.id.uuidString] = file
         return ["type": "image", "id": .string(file.id.uuidString), "name": .string(file.name), "mimeType": .string(mime),
                 "sizeBytes": .number(Double(data.count))]
+    }
+
+    private func stageImage(_ data: Data, _ type: UTType, name: String?) async -> ChatAttachment? {
+        guard let path = await stage(TerminalPastePayload.stageable(data: data, type: type)) else { return nil }
+        return ChatAttachment(path: path, name: name ?? (ChatAttachmentReader.unescape(path) as NSString).lastPathComponent)
     }
 
     /// A sent message as its bubble shows it until the transcript has it: the files by name.
@@ -880,6 +995,8 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         saved = [:]
         page?.retire()
         page = nil
+        native?.close()
+        native = nil
     }
 }
 

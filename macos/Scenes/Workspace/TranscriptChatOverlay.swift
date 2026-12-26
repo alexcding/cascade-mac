@@ -35,7 +35,9 @@ struct TranscriptChatOverlay: View {
 
     var body: some View {
         Group {
-            if let page = chat.page { ChatPageView(page: page, terminal: controls, menu: panel) } else { Color.clear }
+            if let native = chat.native {
+                TerminalChatView(chat: native, session: chat, terminal: controls, menu: panel)
+            } else if let page = chat.page { ChatPageView(page: page, terminal: controls, menu: panel) } else { Color.clear }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.paneBackground)
@@ -44,19 +46,23 @@ struct TranscriptChatOverlay: View {
         .onChange(of: AgentState(busy: busy, idle: idle, asking: asking, startedAt: startedAt), initial: true) { _, state in
             chat.setAgentState(busy: state.busy, idle: state.idle, asking: state.asking, startedAt: state.startedAt)
         }
-        .onChange(of: Keyboard(active: active, request: chat.focusRequest, page: chat.page != nil), initial: true) { takeKeyboard() }
+        .onChange(of: Keyboard(active: active, request: chat.focusRequest, page: chat.page != nil || chat.native != nil), initial: true) { takeKeyboard() }
         .accessibilityIdentifier("transcript-chat")
     }
 
     /// Takes the keyboard from the terminal when it appears, and again when a session switched to by
     /// its shortcut asks for it: the terminal stays in the window underneath and would otherwise keep it.
     private func takeKeyboard() {
-        guard active, let webView = chat.page?.webView, appearing || chat.focusRequest != chat.focusTaken else { return }
+        guard active, chat.native != nil || chat.page?.webView != nil, appearing || chat.focusRequest != chat.focusTaken else { return }
         appearing = false
         // After this update: the pass that shows the chat unhides it, and a hidden view cannot take
         // the keyboard.
         DispatchQueue.main.async {
-            guard chat.page?.webView === webView, let window = webView.window, !webView.isHiddenOrHasHiddenAncestor else { return }
+            if let native = chat.native {
+                if chat.menus?.menu != nil || chat.permission != nil || native.box.takeKeyboard() { chat.focusWasTaken() }
+                return
+            }
+            guard let webView = chat.page?.webView, let window = webView.window, !webView.isHiddenOrHasHiddenAncestor else { return }
             // A list over the message box has the keyboard.
             if chat.menus?.menu != nil { return chat.focusWasTaken() }
             if chat.page?.composer.takeKeyboard() != true { window.makeFirstResponder(webView) }

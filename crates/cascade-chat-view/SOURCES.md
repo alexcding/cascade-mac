@@ -1,7 +1,7 @@
 # Where this comes from
 
-`cascade-chat-view` draws a chat's conversation with GPUI, on the Mac and the iPhone alike. **How a message looks is Synara's.
-How it moves is Alma's.** This file says which part is from what, so either can be followed when it changes.
+`cascade-chat-view` draws a chat's conversation with GPUI, on the Mac and the iPhone alike. **How a message looks began as Synara's,
+and need not match it any more: there is one style, for both apps. How it moves is Alma's.** This file says which part is from what.
 
 | | From | Version | Licence |
 |---|---|---|---|
@@ -24,8 +24,9 @@ rustup installs that one beside the others and leaves the default as it is.
 What to draw is a list of items (`item.rs`): each a kind, its words and the room under it. `output.rs` makes it from a
 thread as Cascade's backend gives it, laid out as Alma lays out an agent's work (`Agents/AgentChatItems.swift`): a run of tool
 calls and thinking is a line that says what it did, the one at work keeps its last steps in view, and a turn ends in how long it
-took and what it changed. The iPhone app shows that. **On the Mac the chat page still makes the list**, with Synara's own code
-(`macos/web/chat/src/transcriptItems.ts`), until the Mac's chat has no page.
+took and what it changed. The iPhone app shows that, and so does a terminal session's Chat on the Mac: both apps call it through the
+same C functions (`thread.rs`) and the same Swift (`macos/Services/Chat/ChatRows.swift`). **For the Mac's other chats the page still
+makes the list**, with Synara's own code (`macos/web/chat/src/transcriptItems.ts`), until they have no page either.
 
 ## File by file
 
@@ -95,7 +96,11 @@ both; text is selected with the pointer on the Mac only.
 
 ## In the Mac app
 
-The chat's page stays and keeps all of a chat but the drawing of the conversation: under it, seen through the gap it leaves, is a
+A terminal session's Chat has no page: the view fills the pane (`macos/Scenes/Workspace/TerminalChat.swift`), what the page did for its message
+box is the app's (`TerminalComposer.swift`), and an approval or the agent's questions stand in the box's place (`AgentPromptPanel.swift`).
+A thread the view cannot read goes to the page. Not in it yet: ⌘F, Select All and what voice control reads of a page. VoiceOver is not asked for.
+
+In every other chat the page stays and keeps all of a chat but the drawing of the conversation: under it, seen through the gap it leaves, is a
 view of this library's (`macos/Scenes/Chat/ChatTranscriptView.swift`, `ChatPageSurfaceHost`; the page's side is
 `nativeTranscript.tsx`). The page says what the conversation is, where, and what covers it; clicks there are this view's
 unless something of the page's stands under the pointer. A chat this view cannot draw whole is drawn by the page (`nativeCanDraw`): one with a

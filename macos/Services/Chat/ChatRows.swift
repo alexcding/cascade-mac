@@ -1,6 +1,6 @@
 import Foundation
 
-/// A message on its way, which the Mac's transcript does not have yet.
+/// A message on its way, which the conversation does not have yet.
 struct SentMessage: Codable, Equatable, Identifiable {
     var id = UUID()
     let text: String
@@ -70,6 +70,9 @@ actor ChatRows {
         return rows(of: thread)
     }
 
+    /// A chat that is gone.
+    func forget(_ id: String) { threads.removeAll { $0.id == id } }
+
     private func tell(_ sending: [SentMessage], to thread: Thread) {
         thread.sending = !sending.isEmpty
         guard let json = try? JSONEncoder().encode(sending) else { return }
@@ -87,7 +90,8 @@ actor ChatRows {
     }
 }
 
-/// The chat view's framework, loaded when a chat is first shown, and those of its functions that any thread may call.
+/// The chat view's library (the iPhone app's is a framework), loaded when a chat is first shown, and those of its functions that any
+/// thread may call (`crates/cascade-chat-view/src/thread.rs`).
 final class ChatLibrary: @unchecked Sendable {
     static let shared = ChatLibrary()
 
@@ -104,9 +108,8 @@ final class ChatLibrary: @unchecked Sendable {
     let freeItems: Free
 
     private init?() {
-        guard let frameworks = Bundle.main.privateFrameworksPath,
-              let handle = dlopen(frameworks + "/CascadeChatView.framework/CascadeChatView", RTLD_NOW) else { return nil }
-        func function<T>(_ name: String, _: T.Type = T.self) -> T? { dlsym(handle, "gpui_chat_" + name).map { unsafeBitCast($0, to: T.self) } }
+        guard let handle = Self.path.flatMap({ dlopen($0, RTLD_NOW) }) else { return nil }
+        func function<T>(_ name: String, _: T.Type = T.self) -> T? { dlsym(handle, "chat_" + name).map { unsafeBitCast($0, to: T.self) } }
         guard let new: @convention(c) () -> Pointer = function("thread_new"), let free: Free = function("thread_free"),
               let read: @convention(c) (Pointer, Bytes?, Int) -> Bool = function("thread_read"),
               let sending: @convention(c) (Pointer, Bytes?, Int) -> Void = function("thread_sending"),
@@ -118,5 +121,14 @@ final class ChatLibrary: @unchecked Sendable {
         self.items = items; self.freeItems = freeItems
     }
 
-    func symbol(_ name: String) -> Pointer? { dlsym(handle, "gpui_chat_" + name) }
+    #if os(iOS)
+    static let path = Bundle.main.privateFrameworksPath.map { $0 + "/CascadeChatView.framework/CascadeChatView" }
+    private static let prefix = "gpui_chat_"
+    #else
+    /// The app's; a test has the built app's.
+    nonisolated(unsafe) static var path = Bundle.main.privateFrameworksPath.map { $0 + "/libCascadeChatView.dylib" }
+    private static let prefix = "cascade_chat_"
+    #endif
+    /// One of the platform's own functions, which are the main thread's.
+    func symbol(_ name: String) -> Pointer? { dlsym(handle, Self.prefix + name) }
 }

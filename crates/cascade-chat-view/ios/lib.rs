@@ -1,7 +1,7 @@
 //! The shared chat view (`chat-view`) for an iPhone app: what its Swift calls, over a C ABI. The app's
 //! scroll view has the fingers and runs the frames; this draws where it is told.
 extern crate gpui_kit as gpui;
-use cascade_chat_view::{Act, Acts, Assets, Chat, Item, Metrics, Output, Palette, Sent, Scroll, install, motion, rail::Touch};
+use cascade_chat_view::{Act, Acts, Assets, Chat, Item, Metrics, Palette, Scroll, install, motion, rail::Touch};
 use gpui_kit::{base::{SelectionEdge, TextSelection, TouchHandle}, component::Root};
 use gpui_kit::*;
 use std::{cell::{Cell, RefCell}, ffi::c_void, sync::atomic::{AtomicU32, Ordering::Relaxed}, time::Instant};
@@ -65,31 +65,8 @@ pub extern "C" fn gpui_chat_start(ready: extern "C" fn(*mut c_void)) {
     });
     HOST.set(Some(Host { app, view: None }));
 }
-/// A conversation to read threads into. It and its functions may be used on any thread, by one at a time.
-#[unsafe(no_mangle)]
-pub extern "C" fn gpui_chat_thread_new() -> *mut Output { Box::into_raw(Box::default()) }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gpui_chat_thread_free(thread: *mut Output) { drop(unsafe { Box::from_raw(thread) }) }
-/// Reads a thread snapshot; false for what is none.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gpui_chat_thread_read(thread: *mut Output, p: *const u8, n: usize) -> bool { unsafe { (*thread).read(text(p, n)) } }
-/// The messages on their way, as JSON: `[{"id":…,"text":…}]`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gpui_chat_thread_sending(thread: *mut Output, p: *const u8, n: usize) {
-    unsafe { (*thread).sending(serde_json::from_str::<Vec<Sent>>(text(p, n)).unwrap_or_default()) }
-}
-/// Opens the row of that key, or closes it.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gpui_chat_thread_toggle(thread: *mut Output, p: *const u8, n: usize) { unsafe { (*thread).toggle(text(p, n)) } }
-/// What it shows, for `gpui_chat_items` or `gpui_chat_items_free`. `day` writes the time of day of milliseconds since 1970
-/// into the room it is given, and says how much it wrote.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gpui_chat_thread_items(thread: *const Output, day: extern "C" fn(f64, *mut u8, usize) -> usize) -> *mut Vec<Item> {
-    let day = |at: f64| { let mut room = [0u8; 64]; let n = day(at, room.as_mut_ptr(), room.len()).min(room.len()); String::from_utf8_lossy(&room[..n]).into_owned() };
-    Box::into_raw(Box::new(unsafe { (*thread).items(day) }))
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gpui_chat_items_free(items: *mut Vec<Item>) { drop(unsafe { Box::from_raw(items) }) }
+// A conversation read into rows, by the crate's own code (`thread.rs`), as in the Mac's library.
+cascade_chat_view::thread_functions!();
 /// Shows them, and takes them; `fresh` opens the chat at its end, else what changed is drawn again.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gpui_chat_items(items: *mut Vec<Item>, fresh: bool) {

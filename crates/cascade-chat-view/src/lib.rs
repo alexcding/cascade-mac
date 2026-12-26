@@ -12,6 +12,9 @@ pub mod motion;
 pub mod output;
 pub use output::{Output, Sent};
 pub mod rail;
+pub mod thread;
+#[doc(hidden)]
+pub use serde_json;
 pub use chat::*;
 pub use item::{Act, Acts, Changed, File, Item, Kind, Part, State, clock};
 pub use markdown::*;

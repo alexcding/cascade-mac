@@ -7,6 +7,9 @@ import UniformTypeIdentifiers
 /// menus, history, the queue, sending. The page tells what to show in parts, on its `composer` event,
 /// and hears what the person does on the `composer` channel.
 ///
+/// A terminal session's chat drawn without a page has the box's other half in the app (`TerminalComposer`), which hears
+/// the same notes and sets what the box shows itself.
+///
 /// The text is the box's while it is written in: each change goes to the page numbered, and text of the
 /// page's own (a command picked, a message sent) is taken when it answers the last change sent.
 @MainActor @Observable final class ChatPageComposer {
@@ -264,6 +267,28 @@ import UniformTypeIdentifiers
     func setThinking(_ on: Bool) { tell(["type": "thinking", "on": .bool(on)]) }
     func setFastMode(_ on: Bool) { tell(["type": "fastMode", "on": .bool(on)]) }
     func resetTraits() { tell(["type": "reset"]) }
+
+    // MARK: With no page
+
+    /// The app itself is the box's other half: it can be written in at once.
+    func begin(placeholder: String, takesFiles: Bool, filesLabel: String) {
+        set(\.placeholder, placeholder); set(\.takesFiles, takesFiles); set(\.filesLabel, filesLabel)
+        set(\.told, true)
+    }
+    func show(action: Action?) { set(\.action, action) }
+    func show(menu: Menu?) { set(\.menu, menu) }
+    func show(attachments: [Attachment], thumbnails: [String: NSImage], preparing: String?) {
+        set(\.attachments, attachments); set(\.preparing, preparing)
+        self.thumbnails = thumbnails
+    }
+    /// Text that is not the person's typing: a command picked, a message sent or given back.
+    /// The field has it at once: written and sent in one go, the text is as the view last drew it, and nothing would update the field.
+    func replace(_ value: String, caret: Int) {
+        show(value, caret: caret)
+        (field?.delegate as? ChatPageComposerField.Coordinator)?.show(value, caret: caret)
+    }
+    /// A key nothing here had a use for does what it does in any text.
+    func passOn(_ key: String) { (field?.delegate as? ChatPageComposerField.Coordinator)?.perform(key) }
 
     // MARK: Files
 

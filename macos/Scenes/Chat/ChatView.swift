@@ -12,14 +12,19 @@ struct ChatView: View {
     }
 }
 
-/// Puts the model's web view on screen, over the conversation where the app draws that (`ChatTranscript`). It never
-/// makes either: the view model owns them, so the conversation survives the view being rebuilt.
+/// Puts the model's web view on screen, over the conversation where the app draws that (`ChatTranscript`), or that alone. It
+/// never makes either: the view model owns them, so the conversation survives the view being rebuilt.
 struct ChatPageSurface: NSViewRepresentable {
-    let webView: WKWebView
+    var webView: WKWebView? = nil
     var transcript: ChatTranscript? = nil
+    /// With no page to say it (`ChatPageZoom`).
+    var zoom: CGFloat = 1
 
     func makeNSView(context: Context) -> ChatPageSurfaceHost { ChatPageSurfaceHost() }
-    func updateNSView(_ host: ChatPageSurfaceHost, context: Context) { host.show(webView, transcript: transcript) }
+    func updateNSView(_ host: ChatPageSurfaceHost, context: Context) {
+        host.show(webView, transcript: transcript)
+        if webView == nil { transcript?.setZoom(zoom) }
+    }
     static func dismantleNSView(_ host: ChatPageSurfaceHost, coordinator: ()) { host.show(nil) }
 }
 
@@ -54,13 +59,30 @@ final class ChatPageSurfaceHost: NSView, NSMenuItemValidation {
         guard let frame = conversation else { view.isHidden = true; return }
         let arrived = view.superview !== self
         if arrived { addSubview(view, positioned: .below, relativeTo: webView) }
+        if arrived, webView == nil { followAppearance() }
         if view.frame != frame { view.frame = frame }
         if arrived || view.isHidden { view.isHidden = false; transcript.hostChanged() }
     }
 
     private var conversation: CGRect? {
-        guard let transcript, transcript.ready, let place = transcript.place, let webView else { return nil }
+        guard let transcript, transcript.ready else { return nil }
+        guard let webView else { return bounds }
+        guard let place = transcript.place else { return nil }
         return place.frame.applying(.init(scaleX: webView.pageZoom, y: webView.pageZoom)).integral
+    }
+
+    /// With no page the conversation fills this view, in its colours.
+    override func layout() {
+        super.layout()
+        if webView == nil { place() }
+    }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        followAppearance()
+    }
+    private func followAppearance() {
+        guard webView == nil, let transcript else { return }
+        transcript.setLook(dark: effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua, surface: ChatPageContext.surface(in: effectiveAppearance))
     }
 
     /// Over the conversation the pointer is the conversation's, but where something of the page's stands on it.

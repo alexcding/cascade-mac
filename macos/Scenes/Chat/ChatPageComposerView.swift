@@ -48,9 +48,9 @@ struct ChatPageView: View {
 extension View {
     /// Where a chat's message box stands: centred over the conversation and a little wider than its column,
     /// close over the window's foot. What the page puts over the box is as wide (`styles.css`).
-    func composerColumn(zoom: Double) -> some View {
+    func composerColumn(zoom: Double, foot: CGFloat = ComposerMetrics.foot) -> some View {
         frame(maxWidth: ComposerMetrics.width * zoom)
-            .padding(.horizontal, 24 * zoom).padding(.bottom, ComposerMetrics.foot)
+            .padding(.horizontal, 24 * zoom).padding(.bottom, foot)
             .frame(maxWidth: .infinity)
     }
 }

@@ -120,6 +120,14 @@ pub unsafe extern "C" fn cascade_chat_items(id: u32, p: *const u8, n: usize, kee
     let items = Item::list(unsafe { text(p, n) });
     chat(id, |c, cx| c.set_after(keep, items, fresh, cx))
 }
+// A conversation read into rows without the page, by the crate's own code (`thread.rs`), as in the iPhone's library.
+cascade_chat_view::thread_functions!();
+/// Shows the rows `chat_thread_items` made, and takes them; `fresh` opens the chat at its end, else what changed is drawn again.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cascade_chat_show(id: u32, items: *mut Vec<Item>, fresh: bool) {
+    let items = *unsafe { Box::from_raw(items) };
+    chat(id, |c, cx| c.set(items, fresh, cx))
+}
 /// Where the chat works.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cascade_chat_folder(id: u32, p: *const u8, n: usize) {

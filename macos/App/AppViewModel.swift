@@ -986,8 +986,8 @@ public final class AppViewModel {
         case .resetFont: delta = nil
         default: return false
         }
-        if let page = chatToZoom {
-            ChatPageZoom.step(delta, from: page)
+        if chatToZoom != nil {
+            ChatPageZoom.step(delta)
             return true
         }
         guard let workspace = coordinator.activeWorkspaceModel, workspace.chatCoversTerminal, let chat = workspace.chat else { return false }

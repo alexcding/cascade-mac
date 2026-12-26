@@ -47,6 +47,8 @@ import Observation
 
     private(set) var menu: Menu?
     @ObservationIgnored var source: Source?
+    /// The message is typed at the CLI's own prompt, which runs any of its commands.
+    @ObservationIgnored var typed = false
     @ObservationIgnored private(set) var trigger: Trigger?
     /// Where a menu was closed with Escape: it stays closed until the caret leaves that word.
     @ObservationIgnored private var dismissed: Int?
@@ -98,8 +100,8 @@ import Observation
     }
 
     private func offers(_ kind: Trigger.Kind, in place: Place) -> Bool {
-        guard let driver = AgentDrivers.of(place.agent) else { return false }
-        return kind == .file ? !place.folder.isEmpty : driver.runsCommandAsFirstPrompt
+        guard typed || AgentDrivers.of(place.agent) != nil else { return false }
+        return kind == .file ? !place.folder.isEmpty : typed || AgentDrivers.of(place.agent)?.runsCommandAsFirstPrompt == true
     }
 
     private func show(_ rows: [Menu.Row]) {
@@ -182,19 +184,24 @@ extension ComposerCompletion.Source {
         commands = { provider, folder in
             let answer = try? await service.rpc("provider.listCommands", params: ["provider": .string(provider), "cwd": .string(folder)])
             return (answer?["commands"]?.array ?? []).compactMap { command in
-                guard let name = command["name"]?.string else { return nil }
-                let title = name.split(whereSeparator: { "-_".contains($0) }).map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
-                return .init(id: "command:\(name)", kind: "provider-native-command", title: title, detail: command["description"]?.string,
-                             trailing: "/\(name)", name: name)
+                return command["name"]?.string.map { Self.command($0, detail: command["description"]?.string) }
             }
         }
         files = { folder, query in
-            let answer = try? await service.rpc("projects.searchEntries", params: ["cwd": .string(folder), "query": .string(query), "limit": 60])
-            return (answer?["entries"]?.array ?? []).compactMap { entry in
-                guard let path = entry["path"]?.string else { return nil }
-                return .init(id: "path:\(path)", kind: "path", title: (path as NSString).lastPathComponent, trailing: entry["parentPath"]?.string,
-                             name: path, folder: entry["kind"]?.string == "directory")
-            }
+            Self.files(try? await service.rpc("projects.searchEntries", params: Self.search(query, in: folder)))
+        }
+    }
+
+    static func command(_ name: String, detail: String?) -> ComposerCompletion.Menu.Row {
+        let title = name.split(whereSeparator: { "-_".contains($0) }).map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+        return .init(id: "command:\(name)", kind: "provider-native-command", title: title, detail: detail, trailing: "/\(name)", name: name)
+    }
+    static func search(_ query: String, in folder: String) -> JSONValue { ["cwd": .string(folder), "query": .string(query), "limit": 60] }
+    static func files(_ answer: JSONValue?) -> [ComposerCompletion.Menu.Row] {
+        (answer?["entries"]?.array ?? []).compactMap { entry in
+            guard let path = entry["path"]?.string else { return nil }
+            return .init(id: "path:\(path)", kind: "path", title: (path as NSString).lastPathComponent, trailing: entry["parentPath"]?.string,
+                         name: path, folder: entry["kind"]?.string == "directory")
         }
     }
 }

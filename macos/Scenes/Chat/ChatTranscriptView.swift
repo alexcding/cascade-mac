@@ -16,16 +16,18 @@ import AppKit
     let cover: @convention(c) (UInt32, Float, Float) -> Void
     let end: @convention(c) (UInt32) -> Void
     let copy: @convention(c) (UInt32, Bool) -> Bool
+    let show: @convention(c) (UInt32, UnsafeMutableRawPointer, Bool) -> Void
 
     private init?() {
-        guard let library = ChatTranscript.library.flatMap({ dlopen($0, RTLD_NOW) }) else { return nil }
-        let names = ["start", "open", "close", "moved", "items", "folder", "look", "cover", "end", "copy"]
-        let found = names.compactMap { name in dlsym(library, "cascade_chat_" + name).map { (name, $0) } }
+        guard let library = ChatLibrary.shared else { return nil }
+        let names = ["start", "open", "close", "moved", "items", "folder", "look", "cover", "end", "copy", "show"]
+        let found = names.compactMap { name in library.symbol(name).map { (name, $0) } }
         guard found.count == names.count else { return nil }
         let functions = Dictionary(uniqueKeysWithValues: found)
         func function<T>(_ name: String, _: T.Type = T.self) -> T { unsafeBitCast(functions[name]!, to: T.self) }
         open = function("open"); close = function("close"); moved = function("moved"); items = function("items")
         folder = function("folder"); look = function("look"); cover = function("cover"); end = function("end"); copy = function("copy")
+        show = function("show")
         let start: @convention(c) (@convention(c) (UInt32, UInt8, Bytes?, Int) -> Void) -> Void = function("start")
         start { id, what, bytes, count in
             let said = String(decoding: UnsafeBufferPointer(start: bytes, count: count), as: UTF8.self)
@@ -35,14 +37,18 @@ import AppKit
     }
 }
 
-/// A chat's conversation as the shared chat view draws it, under the chat's page, which says what it is and where
-/// (`macos/web/chat/src/nativeTranscript.tsx`). The page's host has it (`ChatPageHost`); a view only attaches it.
+/// A chat's conversation as the shared chat view draws it: under the chat's page, which says what it is and where
+/// (`macos/web/chat/src/nativeTranscript.tsx`), or with no page, filling its own view with the rows it is given (`TerminalChat`).
+/// The page's host has it (`ChatPageHost`), or that model; a view only attaches it.
 @MainActor final class ChatTranscript {
     static let settingKey = "nativeChatView"
     /// Settings → General → Chat; off until someone turns it on.
     static var enabled: Bool { UserDefaults.standard.bool(forKey: settingKey) }
     /// The library, in the app; a test has the built app's.
-    static var library = Bundle.main.privateFrameworksPath.map { $0 + "/libCascadeChatView.dylib" }
+    static var library: String? {
+        get { ChatLibrary.path }
+        set { ChatLibrary.path = newValue }
+    }
     static var available: Bool { library.map(FileManager.default.fileExists(atPath:)) ?? false }
 
     /// Where the page has the conversation, in the page's points.
@@ -82,8 +88,11 @@ import AppKit
     var tell: (JSONValue) -> Void = { _ in }
     private let library: ChatViewLibrary
     private var id: UInt32 = 0
-    /// What came before there was a view, for it to be given in turn.
+    /// What came before there was a view, for it to be given in turn; and the rows, the last alone.
     private var waiting: [Items] = []
+    private var waitingRows: (rows: ChatRows.Rows, fresh: Bool)?
+    /// With no page, what the message box covers of its foot.
+    private var foot: CGFloat = 0
     private struct Items { var text: String, keep: Int, fresh: Bool }
     private var thread: String?
     private var folder = ""
@@ -122,6 +131,7 @@ import AppKit
         placed()
         for items in waiting { give(items) }
         waiting = []
+        if let (rows, fresh) = waitingRows { waitingRows = nil; give(rows, fresh: fresh) }
         onPlace()
     }
 
@@ -156,6 +166,23 @@ import AppKit
         let items = Items(text: items, keep: keep, fresh: fresh)
         if view == nil { waiting.append(items) } else { give(items) }
         if !ready { ready = true; onPlace() }
+    }
+
+    /// The conversation's rows, for a chat with no page; `fresh` opens it at its end.
+    func show(_ rows: ChatRows.Rows, fresh: Bool, folder: String) {
+        if self.folder != folder {
+            self.folder = folder
+            if view != nil { give(folder: folder) }
+        }
+        if view == nil { waitingRows = (rows, fresh || waitingRows?.fresh == true) } else { give(rows, fresh: fresh) }
+        if !ready { ready = true; onPlace() }
+    }
+    private func give(_ rows: ChatRows.Rows, fresh: Bool) { if let items = rows.take() { library.show(id, items, fresh) } }
+
+    func setFoot(_ foot: CGFloat) {
+        guard foot != self.foot else { return }
+        self.foot = foot
+        placed()
     }
 
     private func give(_ items: Items) {
@@ -194,8 +221,8 @@ import AppKit
         give(folder: folder)
     }
     private func placed() {
-        guard view != nil, let place else { return }
-        library.cover(id, 0, Float(place.foot * zoom))
+        guard view != nil else { return }
+        library.cover(id, 0, Float(place.map { $0.foot * zoom } ?? foot))
     }
     /// The shared view's text on a Mac (`Metrics::MAC`).
     private static let textSize: CGFloat = 13

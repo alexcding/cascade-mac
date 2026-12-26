@@ -135,6 +135,8 @@ public struct AgentPrompt: Codable, Equatable, Sendable {
         public var detail: String? = nil
         /// It takes a note for the agent.
         public var takesText: Bool? = nil
+        /// What it keeps past this call is kept for this session alone.
+        public var sessionOnly: Bool? = nil
         public var allows: Bool { role == "allow" }
     }
     public struct Question: Codable, Equatable, Sendable, Identifiable {

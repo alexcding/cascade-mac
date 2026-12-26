@@ -604,8 +604,9 @@ enum ChatPageOutput: Equatable {
         open.add(webView)
     }
 
-    static func step(_ delta: Double?, from webView: WKWebView) {
-        let zoom = delta.map { min(3, max(0.5, webView.pageZoom + $0)) } ?? 1
+    /// A chat with no page follows `current`.
+    static func step(_ delta: Double?) {
+        let zoom = delta.map { min(3, max(0.5, current + $0)) } ?? 1
         UserDefaults.standard.set(Double(zoom), forKey: key)
         size.value = zoom
         for view in open.allObjects {
