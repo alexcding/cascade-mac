@@ -655,6 +655,25 @@ async fn mobile_completions_only_list_the_named_session_worktree() {
 }
 
 #[tokio::test]
+async fn a_device_reads_what_a_sessions_agent_runs_on_and_has_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, status) = listening(dir.path()).await;
+    let (_, token) = store::add_client(&host.db, "iPhone").await.unwrap();
+    let session = crate::domain::Session { id: "s".into(), project_id: "p".into(), workspace: "/w".into(),
+        worktree: dir.path().join("wt").to_string_lossy().into(), cli: "claude".into(), ..Default::default() };
+    host.db.upsert_task(&session).await.unwrap();
+    let weekly = json!({ "weekly": { "usedPct": 20.0, "resetsAt": null } });
+    host.usage.known(json!({ "agents": { "claude": { "limits": weekly } } }));
+    assert_eq!(call(&status, "GET", "/api/session-agent?task=s", None, None).await.0, 401);
+    assert_eq!(call(&status, "GET", "/api/session-agent?task=nope", Some(&token), None).await.0, 404);
+    // Not running as far as the app said: nothing can be typed to it.
+    let (code, told) = call(&status, "GET", "/api/session-agent?task=s&models=false", Some(&token), None).await;
+    assert_eq!((code, told), (200, json!({ "busy": true, "limits": weekly, "status": null })));
+    host.remote.statuses.lock().unwrap().sessions = json!({ "s": { "live": true, "busy": false } }).as_object().unwrap().clone();
+    assert_eq!(call(&status, "GET", "/api/session-agent?task=s", Some(&token), None).await.1["busy"], false);
+}
+
+#[tokio::test]
 async fn a_peer_reads_a_sessions_transcript_named_by_the_session_alone() {
     let (host_dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (host, _status, other, id) = paired(host_dir.path(), client_dir.path()).await;

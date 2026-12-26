@@ -63,6 +63,7 @@ private actor SessionBackend: BackendTransport {
                 body = #"{"ok":true}"#
             } else { body = "[" + ids.filter { !removed.contains($0) }.map(task).joined(separator: ",") + "]" }
         case Routes.WORKTREES: body = "[]"
+        case Routes.AGENT_CATALOG: body = #"{"models":[{"id":"claude-haiku","alias":"haiku","name":"Haiku","efforts":[]}]}"#
         case Routes.AGENT_TRANSCRIPT: body = #"{"revision":"r","turns":[],"asking":false}"#
         case Routes.AGENT_CONVERSATION:
             let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "id" }?.value ?? ""
@@ -275,6 +276,41 @@ private actor SessionBackend: BackendTransport {
         #expect(Array(bytes) == Array(expected.utf8))
         try await app.finish()
     }
+}
+
+/// A model picked on a phone is typed to the agent it was picked for, and to none at work.
+@MainActor @Test(.timeLimit(.minutes(1))) func aPhoneSwitchesTheModelOfAnIdleAgentAlone() async throws {
+    let app = try SessionHarness(sessions: ["a"])
+    defer { app.tearDown() }
+    let received = app.fixture.directory.appendingPathComponent("received")
+    let typed = try TerminalSession.paste("/model haiku") + "\r"
+    try """
+        #!/bin/bash
+        stty -echo -icanon -icrnl min 1 time 0
+        printf '────────────\\n❯ \\n────────────\\n'
+        dd bs=1 count=\(typed.utf8.count) > '\(received.path).tmp' 2>/dev/null
+        mv '\(received.path).tmp' '\(received.path)'
+        exec /bin/sleep 60
+        """.write(to: app.fixture.directory.appendingPathComponent("bin/claude"), atomically: false, encoding: .utf8)
+    try await app.start()
+    try await app.open("a")
+    let terminal = try #require(app.terminal("a"))
+    try await sessionEventually { terminal.launchedAgentForeground != nil }
+    terminal.agentTurns.setStreamAvailable(true)
+    let run = try #require(terminal.termID), haiku = AgentSelection(model: "claude-haiku", effort: nil)
+    try await sessionEventually { try await app.model.remoteAgentPrompt(task: "a", run: run, pasted: nil).ready }
+    func hook(_ type: String) -> ServerEvent {
+        ServerEvent(type: type, projectId: nil, id: nil, runId: run, cli: "claude", sessionId: "conversation-a")
+    }
+    #expect(terminal.agentTurns.receive(hook("agent-turn-start")))
+    await #expect(throws: (any Error).self) { try await app.model.switchRemoteAgent(task: "a", run: run, to: haiku) }
+    #expect(terminal.agentTurns.receive(hook("agent-turn-done")))
+    await #expect(throws: (any Error).self) { try await app.model.switchRemoteAgent(task: "a", run: "another", to: haiku) }
+    await #expect(throws: (any Error).self) { try await app.model.switchRemoteAgent(task: "a", run: run, to: .init(model: "unknown")) }
+    try await app.model.switchRemoteAgent(task: "a", run: run, to: haiku)
+    try await sessionEventually { FileManager.default.fileExists(atPath: received.path) }
+    #expect(try String(contentsOf: received, encoding: .utf8) == typed, "that alone was typed")
+    try await app.finish()
 }
 
 /// The shell starts the agent itself once its startup files have run, so it is never typed ahead of

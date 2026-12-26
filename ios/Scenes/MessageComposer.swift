@@ -50,6 +50,7 @@ struct MessageComposer: View {
     let placeholder: String
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var width
     @FocusState private var focused: Bool
     /// One row of words.
     @ScaledMetric(relativeTo: .body) private var row: CGFloat = 22
@@ -120,6 +121,7 @@ struct MessageComposer: View {
         .task(id: phase == .active && model.syncs) {
             if phase == .active { await model.synchronize() }
         }
+        .task(id: phase) { if phase == .active { await model.agent.watch() } }
         .onDisappear { model.left() }
         .onChange(of: phase) { _, phase in model.moved(to: phase) }
         .onChange(of: model.sending) { _, sending in if sending { model.voice.cancel() } }
@@ -143,13 +145,16 @@ struct MessageComposer: View {
     /// The words are over the buttons, and grow, while the cursor is in them.
     private var open: Bool { model.voice.active ? model.dictatesInline : focused }
 
+    /// One row with little room in it.
+    private var brief: Bool { !open && width == .compact }
+
     /// One row at rest, and while it listens unless the cursor was in it. With the cursor in it, as Alma's iPhone app has it: the words over a row of buttons.
     private var card: some View {
         let listens = model.voice.active, row = listens && !open
         return MessageBoxLayout(open: open) {
             ZStack(alignment: .leading) {
                 // The same field while it listens, so the cursor stays where it was and the words come in there.
-                TextField(listens ? "Listening…" : placeholder, text: $model.text, selection: $model.cursor, axis: .vertical)
+                TextField(listens ? "Listening…" : brief && model.agent.known ? "Message" : placeholder, text: $model.text, selection: $model.cursor, axis: .vertical)
                     .lineLimit(open ? 1...6 : 1...1).textFieldStyle(.plain).font(.body).focused($focused)
                     .opacity(row ? 0 : 1).accessibilityHidden(row)
                 if row { heard.transition(.opacity) }
@@ -169,6 +174,9 @@ struct MessageComposer: View {
                 }
             }
             HStack(spacing: listens ? 8 : 4) {
+                if !listens, model.agent.known {
+                    AgentButton(agent: model.agent, brief: brief) { model.switchAgent(to: $0) }.transition(.opacity)
+                }
                 ZStack {
                     if listens {
                         Button { model.voice.finish() } label: { round("stop.fill") }

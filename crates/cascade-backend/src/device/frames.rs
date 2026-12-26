@@ -39,7 +39,7 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
 use super::{backend::DeviceTouchPhase, contracts::DeviceGeometry, manager::DeviceManager, transport::FrameRecord};
-use crate::AppState;
+use crate::{flow::Flow, AppState};
 
 /// Synara `DEVICE_FRAME_WS_PATH`.
 pub const WS_PATH: &str = "/ws/device-frames";
@@ -206,7 +206,7 @@ async fn serve(socket: WebSocket, state: AppState, manager: DeviceManager, udid:
                 _ => None,
             }
         });
-    relay(state, manager, udid, Box::pin(out), Box::pin(heard)).await;
+    relay(state, manager, udid, Box::pin(out), Box::pin(heard), None).await;
 }
 
 /// What a viewer is told: a control message, or a frame's record, its length before the envelope.
@@ -219,14 +219,53 @@ pub(crate) fn envelope(record: &FrameRecord) -> &[u8] {
     record.get(LENGTH_PREFIX_BYTES..).unwrap_or_default()
 }
 
+/// Holds a viewer over the network to what it has shown (`flow.rs`). It says so of each envelope, in order.
+#[derive(Default)]
+pub(crate) struct Pace {
+    flow: Mutex<Flow<()>>,
+    told: tokio::sync::Notify,
+}
+
+/// The most frames kept for a viewer that is waited for, a quarter of a second of them. Past it they are let go,
+/// for one of the screen as it is by then: that is whole, so a short wait is better caught up on.
+const BEHIND: usize = 15;
+
+impl Pace {
+    fn flow(&self) -> std::sync::MutexGuard<'_, Flow<()>> {
+        self.flow.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(crate) fn shown(&self) {
+        self.flow().shown(&());
+        self.told.notify_one();
+    }
+
+    /// Waits until another frame may go. False once the viewer is gone.
+    async fn ready(&self) -> bool {
+        loop {
+            {
+                let flow = self.flow();
+                if flow.keeps_up() {
+                    return true;
+                }
+                if flow.gone() {
+                    return false;
+                }
+            }
+            let _ = tokio::time::timeout(crate::flow::GONE, self.told.notified()).await;
+        }
+    }
+}
+
 /// Shows `udid` to one viewer and takes its touches until either end closes: the page's socket here, a
-/// paired phone's line (`remote/live.rs`).
+/// paired phone's line (`remote/live.rs`), which has a `pace`.
 pub(crate) async fn relay(
     state: AppState,
     manager: DeviceManager,
     udid: String,
     mut sink: impl Sink<Told> + Unpin,
     mut stream: impl Stream<Item = String> + Unpin,
+    pace: Option<Arc<Pace>>,
 ) {
     let subscription = manager.subscribe_frames(&udid).await;
     let id = subscription.id();
@@ -251,6 +290,17 @@ pub(crate) async fn relay(
     let writer = async {
         let mut last_geometry: Option<DeviceGeometry> = None;
         loop {
+            if let Some(pace) = &pace {
+                if !pace.ready().await {
+                    return;
+                }
+                if manager.transport().skip(id, BEHIND) {
+                    let (manager, udid) = (manager.clone(), udid.clone());
+                    tokio::spawn(async move {
+                        let _ = manager.request_keyframe(&udid).await;
+                    });
+                }
+            }
             tokio::select! {
                 record = manager.transport().next(id) => {
                     let Some(record) = record else { return };
@@ -262,6 +312,9 @@ pub(crate) async fn relay(
                         if sink.send(Told::Text(message.to_string())).await.is_err() {
                             return;
                         }
+                    }
+                    if let Some(pace) = &pace {
+                        pace.flow().sent(());
                     }
                     if sink.send(Told::Envelope(record)).await.is_err() {
                         return;

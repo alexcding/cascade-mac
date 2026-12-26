@@ -86,7 +86,7 @@ actor BrowserEncoder {
         return buffer
     }
 
-    /// `live`: as many as 60 a second rather than one for each request. A picture has the same room either way.
+    /// Nil when there is nothing new to send. `live`: as many as 60 a second rather than one for each request. A picture has the same room either way.
     func encode(_ image: CGImage, as id: String = "", reset: Bool, lowData: Bool, live: Bool = false, skipIdentical: Bool) throws -> Packet? {
         let (width, height) = Self.fit(image)
         let dimensions = CGSize(width: width, height: height)
@@ -98,8 +98,10 @@ actor BrowserEncoder {
             if let session { VTCompressionSessionInvalidate(session) }
             session = nil
             let attributes = [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA] as CFDictionary
+            // Made for a call: half the size for the same picture, and a little sooner. It leaves out a picture that is over its share.
+            let calls = live && !lowData ? [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true] as CFDictionary : nil
             guard VTCompressionSessionCreate(allocator: nil, width: Int32(width), height: Int32(height),
-                    codecType: kCMVideoCodecType_HEVC, encoderSpecification: nil, imageBufferAttributes: attributes,
+                    codecType: kCMVideoCodecType_HEVC, encoderSpecification: calls, imageBufferAttributes: attributes,
                     compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &session) == noErr,
                   let session else { throw Self.failed }
             let settings: [CFString: Any] = [
@@ -119,15 +121,20 @@ actor BrowserEncoder {
                                       isAsIn: recent.last?.pixels) else { return nil }
         sequence += 1
         let time = CMTime(value: sequence, timescale: rate)
-        let result = Mutex<Packet?>(nil)
+        let result = Mutex<Packet?>(nil), leftOut = Mutex(false)
         let code = VTCompressionSessionEncodeFrame(session, imageBuffer: buffer, presentationTimeStamp: time,
-            duration: CMTime(value: 1, timescale: rate), frameProperties: nil, infoFlagsOut: nil) { status, _, sample in
+            duration: CMTime(value: 1, timescale: rate), frameProperties: nil, infoFlagsOut: nil) { status, flags, sample in
+            if flags.contains(.frameDropped) { leftOut.withLock { $0 = true } }
             guard status == noErr, let sample, let format = sample.formatDescription,
                   let bytes = try? sample.dataBuffer?.dataBytes(), bytes.count <= 4 * 1024 * 1024 else { return }
             result.withLock { $0 = Packet(data: bytes, parameters: Array(format.parameterSets)) }
         }
-        guard code == noErr, VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: time) == noErr,
-              let packet = result.withLock({ $0 }) else { throw Self.failed }
+        guard code == noErr, VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: time) == noErr else { throw Self.failed }
+        guard let packet = result.withLock({ $0 }) else {
+            // As if nothing had changed: the page is looked at again in a moment, and is not taken for one the phone has.
+            if !reset, leftOut.withLock({ $0 }) { return nil }
+            throw Self.failed
+        }
         recent = recent.suffix(live ? Self.kept - 1 : 0) + [(id, buffer)]
         return packet
     }

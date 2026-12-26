@@ -326,6 +326,8 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
   the transcript has it. Into a question or a list on the screen none is typed, as its Enter would answer: it goes back into the box, as it does when the agent has gone and only its shell
   would read it. Voice control picks from no list by itself, and a screen the app
   cannot draw offers the terminal. Claude's lists are not read.
+- **What a paired phone watches is pushed to it, and held to what it has shown** (`remote/live.rs`, `flow.rs`; `docs/remote/07-browser.md`):
+  a tab's pictures or the simulator's own video. Late pictures are never sent: skip before the encoder, never after it.
 - **A paired phone reaches this Mac from another network through iCloud's introduction** (`docs/remote/08-anywhere.md`).
   The phone leaves a signed offer in the Mac's zone of the person's private CloudKit database, the app hands it to the
   backend (`RemoteMeeting`, `POST /api/remote/tunnel`), and the two connect directly over QUIC (`remote/punch.rs`,

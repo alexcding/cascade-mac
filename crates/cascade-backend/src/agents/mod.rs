@@ -366,10 +366,7 @@ pub struct StatusQuery {
 }
 
 pub async fn catalog(Query(query): Query<CatalogQuery>) -> Json<Value> {
-    let (Some(home), Some(agent)) = (home(), Agent::of(&query.cli)) else {
-        return Json(json!({"models":[]}));
-    };
-    Json(agent.catalog(&home).await)
+    Json(json!({ "models": models(&query.cli).await }))
 }
 
 #[derive(serde::Deserialize)]
@@ -392,18 +389,31 @@ pub async fn conversation(Query(query): Query<ConversationQuery>) -> Json<Value>
 }
 
 pub async fn status(Query(query): Query<StatusQuery>) -> Json<Value> {
-    let found = tokio::task::spawn_blocking(move || {
+    Json(status_of(query.cli, query.worktree, query.task).await)
+}
+
+/// What a session's agent runs on and how full its conversation is, or null while it has said nothing of either.
+pub(crate) async fn status_of(cli: String, worktree: String, task: String) -> Value {
+    tokio::task::spawn_blocking(move || {
         let home = home()?;
         // Both become parts of file names, so neither may carry a way out of its directory.
-        if !query.worktree.starts_with('/') || !is_name(&query.task) {
+        if !worktree.starts_with('/') || !is_name(&task) {
             return None;
         }
-        Agent::of(&query.cli)?.status(&home, &query.worktree, &query.task)
+        Agent::of(&cli)?.status(&home, &worktree, &task)
     })
     .await
     .ok()
-    .flatten();
-    Json(found.unwrap_or(Value::Null))
+    .flatten()
+    .unwrap_or(Value::Null)
+}
+
+/// The models `cli` can switch to.
+pub(crate) async fn models(cli: &str) -> Value {
+    match (home(), Agent::of(cli)) {
+        (Some(home), Some(agent)) => agent.catalog(&home).await["models"].take(),
+        _ => json!([]),
+    }
 }
 
 #[derive(serde::Deserialize)]

@@ -586,11 +586,15 @@ extension WorkspaceServing {
         let effort = model.efforts.contains { $0.id == selection.effort } ? selection.effort : nil
         do {
             let inputs = try driver.switchInputs(to: model, effort: effort, in: agentCatalog)
-            reportedWhenSwitched = reportedSelection
-            switchedAt = Date()
-            pendingSelection = AgentSelection(model: model.id, effort: effort ?? model.defaultEffort)
+            switching(to: AgentSelection(model: model.id, effort: effort ?? model.defaultEffort))
             typeToAgent(inputs)
         } catch { agentCommandError = error.localizedDescription }
+    }
+    /// The agent is being switched, from here or a paired device: shown at once. Nil when that failed.
+    func switching(to selection: AgentSelection?) {
+        reportedWhenSwitched = reportedSelection
+        switchedAt = Date()
+        pendingSelection = selection
     }
     /// The commands typed to the agent, one after another: a switch, Compact or Clear asked for
     /// while another is still being typed (Codex's picker takes a second to walk) waits its turn

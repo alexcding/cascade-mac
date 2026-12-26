@@ -160,6 +160,7 @@ pub(crate) fn router(state: AppState, pairing: Pairing) -> Router {
         .route("/api/projects", get(projects))
         .route("/api/session-status", get(session_status))
         .route("/api/session-transcript", get(session_transcript))
+        .route("/api/session-agent", get(session_agent))
         .route("/api/session-browser", post(super::browser::frame))
         .route("/api/session-completions", get(session_completions))
         .route("/api/session-command", post(session_command))
@@ -510,6 +511,34 @@ async fn transcript(state: &AppState, asked: &SessionTranscript) -> Result<Value
         Ok(query) => Ok(routes::agent_transcript(State(state.clone()), Query(query)).await.0),
         Err(error) => Err(ApiError::bad_request(error.to_string())),
     }
+}
+
+#[derive(serde::Deserialize)]
+struct SessionAgent {
+    task: String,
+    /// With the models its agent can switch to, which a device asks for once.
+    #[serde(default)]
+    models: bool,
+}
+
+/// What a session's agent runs on, how full its conversation is and what is used of its plan: `{status, busy, limits, models}`.
+/// Read from the agent's own files, for the one session a device shows.
+async fn session_agent(State(state): State<AppState>, Query(asked): Query<SessionAgent>) -> Result<Json<Value>, ApiError> {
+    let session = match state.db.task(&asked.task).await? {
+        Some(session) if !session.cli.is_empty() && session.worktree.starts_with('/') => session,
+        _ => return Err(ApiError::not_found("No such session")),
+    };
+    let busy = {
+        let report = state.remote.statuses.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        report.sessions.get(&session.id).is_none_or(|told| told["live"] != true || told["busy"] == true || told["needsInput"] == true)
+    };
+    let limits = crate::usage::get(State(state.clone())).await.0["agents"][&session.cli]["limits"].take();
+    let mut answer = json!({ "busy": busy, "limits": limits });
+    if asked.models {
+        answer["models"] = crate::agents::models(&session.cli).await;
+    }
+    answer["status"] = crate::agents::status_of(session.cli, session.worktree, session.id).await;
+    Ok(Json(answer))
 }
 
 /// Each project's name and icon, for the label beside a remote session; nothing of its paths,

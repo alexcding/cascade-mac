@@ -1,12 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// A model and effort pairing, by the ids the CLI's catalog lists.
-struct AgentSelection: Codable, Equatable, Sendable {
-    var model: String
-    var effort: String?
-}
-
 /// The model and effort a new session's agent starts on, as its Start page chose them. Either may be
 /// absent, which leaves it to the CLI.
 struct AgentLaunchChoice: Equatable, Sendable {
@@ -14,25 +8,7 @@ struct AgentLaunchChoice: Equatable, Sendable {
     var effort: String?
 }
 
-/// What an agent CLI offers to switch to, as the backend's probe for it reports.
-struct AgentCatalog: Decodable, Equatable, Sendable {
-    struct Effort: Decodable, Equatable, Identifiable, Sendable {
-        let id: String
-        let name: String
-    }
-    struct Model: Decodable, Equatable, Identifiable, Sendable {
-        /// What the CLI reports it is running.
-        let id: String
-        /// What the CLI accepts when asked to switch.
-        let alias: String
-        let name: String
-        let efforts: [Effort]
-        let defaultEffort: String?
-    }
-    var models: [Model] = []
-
-    func model(_ id: String?) -> Model? { models.first { $0.id == id || $0.alias == id } }
-
+extension AgentCatalog {
     /// Whether `selection` is what the agent is running. One with no effort leaves it to the CLI,
     /// so whatever level the CLI reports is its, unless another preset names that very level.
     func selection(_ selection: AgentSelection, isRunning running: AgentSelection, among presets: [AgentPreset]) -> Bool {
@@ -43,17 +19,6 @@ struct AgentCatalog: Decodable, Equatable, Sendable {
         return selection.effort == nil
             && !presets.contains { sameModel($0.selection) && $0.selection.effort == running.effort }
     }
-}
-
-/// What the agent is running right now. Every field is the CLI's own account, or absent.
-struct AgentStatus: Decodable, Equatable, Sendable {
-    let model: String?
-    let effort: String?
-    let tokens: Int
-    let window: Int?
-    let percent: Double?
-
-    var fraction: Double? { percent.map { min(1, max(0, $0 / 100)) } }
 }
 
 /// One thing typed at a running agent.

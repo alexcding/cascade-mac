@@ -1,10 +1,10 @@
 //! One demand-driven HEVC frame per round trip. The paired client can name only
 //! a session and one of its tabs. Frame bytes never enter the shared event feed.
 //! A phone's own line (`live`) is pushed them instead (`push`).
-use std::{collections::{HashMap, VecDeque}, sync::Mutex, time::{Duration, Instant}};
+use std::{collections::HashMap, sync::Mutex, time::{Duration, Instant}};
 
 use super::{listener::Client, store};
-use crate::{error::ApiError, AppState, Event};
+use crate::{error::ApiError, flow::{Flow, GONE}, AppState, Event};
 use axum::{extract::State, http::StatusCode, Extension, Json};
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -163,12 +163,6 @@ struct Word {
 const PACE: Duration = Duration::from_micros(16_600);
 const SLOW_PACE: Duration = Duration::from_millis(165);
 const STILL_PACE: Duration = Duration::from_millis(250);
-/// How much longer than the quickest a picture may be on its way before the next waits for it: a slow
-/// network then shows fewer pictures, not late ones.
-const QUEUE: Duration = Duration::from_millis(40);
-pub(super) const AWAY: usize = 12;
-/// A phone that draws nothing for so long is gone.
-const GONE: Duration = Duration::from_secs(15);
 
 #[derive(Default)]
 struct Wanted {
@@ -176,16 +170,15 @@ struct Wanted {
     tap: Option<(Input, Option<String>)>,
     scroll: Option<Input>,
     hold: bool,
-    /// Pictures sent and not drawn yet, the oldest first.
-    away: VecDeque<(String, Instant)>,
-    quickest: Option<Duration>,
+    /// The pictures sent, by their cursors.
+    flow: Flow<String>,
 }
 
 impl Wanted {
     fn hear(&mut self, word: Word) {
         if let Some(view) = word.view {
             (self.tap, self.scroll, self.hold) = (None, None, false);
-            self.away.clear();
+            self.flow.clear();
             self.view = Some(view);
         }
         if let Some(input) = word.input.filter(Input::valid) {
@@ -198,20 +191,12 @@ impl Wanted {
                 (Some(_), None) => self.scroll = Some(input),
             }
         }
-        if let Some(at) = word.shown.and_then(|shown| self.away.iter().position(|(cursor, _)| *cursor == shown)) {
-            let took = self.away[at].1.elapsed();
-            self.quickest = Some(self.quickest.map_or(took, |quickest| quickest.min(took)));
-            self.away.drain(..=at);
+        if let Some(shown) = word.shown {
+            self.flow.shown(&shown);
         }
         if let Some(hold) = word.hold {
             self.hold = hold;
         }
-    }
-
-    /// Whether the network keeps up with another picture.
-    fn keeps_up(&self) -> bool {
-        self.away.len() < AWAY
-            && self.away.front().is_none_or(|(_, sent)| self.quickest.is_some_and(|quickest| sent.elapsed() < quickest + QUEUE))
     }
 
     /// The most a picture takes; what is over goes with the next.
@@ -260,8 +245,8 @@ pub(super) async fn push(
                 match wanted.view.clone() {
                     None => Err(None),
                     Some(view) if number != Some(view.number) => Ok((view, None)),
-                    Some(_) if wanted.away.front().is_some_and(|(_, sent)| sent.elapsed() > GONE) => return,
-                    Some(_) if !wanted.keeps_up() => Err(Some(GONE)),
+                    Some(_) if wanted.flow.gone() => return,
+                    Some(_) if !wanted.flow.keeps_up() => Err(Some(GONE)),
                     Some(view) => {
                         if !interactive {
                             (wanted.tap, wanted.scroll) = (None, None);
@@ -320,7 +305,7 @@ pub(super) async fn push(
                             wanted.scroll = None;
                         }
                         if let Some(cursor) = &cursor {
-                            wanted.away.push_back((cursor.clone(), Instant::now()));
+                            wanted.flow.sent(cursor.clone());
                         }
                     }
                     document = picture["document"].clone();

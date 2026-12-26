@@ -91,6 +91,13 @@ enum ChatDemo {
         @MainActor func line(on mac: PairedMac, task: String, show: RemoteLine.Show) throws -> RemoteLine { throw RemoteError(message: "No Mac here.") }
         func browserFrame(on mac: PairedMac, _ request: RemoteBrowserRequest) throws -> RemoteBrowserFrame { throw absent }
         func compose(on mac: PairedMac, request: ComposerRequest) throws -> ComposerReply { throw absent }
+        func agent(on mac: PairedMac, task: String, models: Bool) -> SessionAgentReadout {
+            let levels = [("low", "Low"), ("medium", "Medium"), ("high", "High")].map { AgentCatalog.Effort(id: $0.0, name: $0.1) }
+            return SessionAgentReadout(status: AgentStatus(model: "opus", effort: "high", tokens: 84_000, window: 200_000, percent: 42), busy: task == "demo",
+                                       limits: .init(session: .init(usedPct: 38, resetsAt: nil, label: nil), weekly: .init(usedPct: 12, resetsAt: nil, label: nil), scoped: nil),
+                                       models: models ? [("opus", "Opus 5.6"), ("sonnet", "Sonnet 5.6"), ("haiku", "Haiku 5.5")].map {
+                                           .init(id: $0.0, alias: $0.0, name: $0.1, efforts: levels, defaultEffort: "medium") } : nil)
+        }
         func chats(on mac: PairedMac) -> [ChatSummary] { [] }
         func chat(on mac: PairedMac, thread: String, since: String?) throws -> Transcript { try read("demo", since: since) }
         func sendChat(on mac: PairedMac, target: InputTarget, text: String) async throws {

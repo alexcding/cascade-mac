@@ -2102,6 +2102,10 @@ public final class AppViewModel {
         case "agent-prompt":
             guard let task, let run = args["runId"]?.string else { break }
             return try await JSONValue.from(remoteAgentPrompt(task: task, run: run, pasted: args["pasted"]?.string))
+        case "switch-model":
+            guard let task, let run = args["runId"]?.string, let model = args["model"]?.string else { break }
+            try await switchRemoteAgent(task: task, run: run, to: AgentSelection(model: model, effort: args["effort"]?.string))
+            return nil
         case "browser-frame":
             guard let task, let session = sessions.first(where: { $0.id == task }), let client = args["viewer"]?.string else {
                 throw BackendError.operation(String(localized: "Task unavailable."))

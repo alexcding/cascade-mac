@@ -146,6 +146,9 @@ profile is read from. No app-bundle resource is involved.
   /ws/device-frames` (`frames.rs`, `deviceFrameRoute.ts` with `DeviceFrameTouches`), on the backend's
   loopback port; Synara admits it by its auth, Cascade by a token made at launch, which the app
   hands the page (`POST /api/device/frames` → `{origin, token}`).
+- **A paired phone's line shares the relay** (`frames.rs` `relay`, `remote/live.rs`), with a `Pace` the panel's
+  socket has not: it says of each frame that it was shown, and past a quarter of a second behind its backlog goes
+  (`transport.rs` `skip`) and a keyframe is asked for.
 - **Each SPS says no frame is reordered.** `low_latency.rs` gives the helper's SPS a VUI with
   bitstream restrictions when frames are published: WebKit's decoder otherwise holds each frame
   until the next arrives (Chromium does not), and a still screen never shows.

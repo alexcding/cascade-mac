@@ -53,6 +53,8 @@ protocol RemoteServing: Sendable {
     /// A task's tabs or its simulator as they move, on a line of their own.
     @MainActor func line(on mac: PairedMac, task: String, show: RemoteLine.Show) throws -> RemoteLine
     func compose(on mac: PairedMac, request: ComposerRequest) async throws -> ComposerReply
+    /// What a task's agent runs on and has used; with what it can switch to when `models`.
+    func agent(on mac: PairedMac, task: String, models: Bool) async throws -> SessionAgentReadout
     func chats(on mac: PairedMac) async throws -> [ChatSummary]
     func chat(on mac: PairedMac, thread: String, since: String?) async throws -> Transcript
     func sendChat(on mac: PairedMac, target: InputTarget, text: String) async throws
@@ -110,6 +112,7 @@ struct RemoteService: RemoteServing {
         var id: String?
         var drops: [Drop]?
         var show: String?
+        var models: Bool?
     }
 
     private struct Drop: Encodable, Sendable {
@@ -255,6 +258,10 @@ struct RemoteService: RemoteServing {
 
     func compose(on mac: PairedMac, request: ComposerRequest) async throws -> ComposerReply {
         try await perform(Request(op: "compose", mac: mac, compose: request))
+    }
+
+    func agent(on mac: PairedMac, task: String, models: Bool) async throws -> SessionAgentReadout {
+        try await perform(Request(op: "agent", mac: mac, task: task, models: models))
     }
 
     func sendChat(on mac: PairedMac, target: InputTarget, text: String) async throws {

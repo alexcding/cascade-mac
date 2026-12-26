@@ -11,6 +11,7 @@ mod fork;
 mod handoff;
 pub mod gateway;
 pub mod ffi;
+mod flow;
 mod github;
 mod http_client;
 mod integrations;

@@ -229,6 +229,29 @@ extension AppViewModel {
         }
     }
 
+    /// Switches a session's agent to another model for a paired device, as its own model panel here does.
+    func switchRemoteAgent(task: String, run: String, to asked: AgentSelection) async throws {
+        let key = "task:\(task)", busy = BackendError.operation(String(localized: "The model was not switched: the agent is busy."))
+        let prompt = try await remoteAgentPrompt(task: task, run: run, pasted: nil)
+        guard prompt.ready, !prompt.busy, !prompt.screenWorking else { throw busy }
+        guard !prompt.draft else { throw BackendError.operation(String(localized: "Check Terminal for an unfinished message before sending.")) }
+        guard let terminal = terminals[key], let cli = terminal.launchedAgent, let driver = AgentDrivers.of(cli),
+              let catalog = await agentCatalog(cli: cli) else { throw PtyError.closed }
+        guard let model = catalog.model(asked.model) else {
+            throw BackendError.operation(String(localized: "\(asked.model) is not a model this CLI lists."))
+        }
+        let effort = model.efforts.contains { $0.id == asked.effort } ? asked.effort : nil
+        let inputs = try driver.switchInputs(to: model, effort: effort, in: catalog)
+        guard terminals[key] === terminal, terminal.termID == run, terminal.launchedAgent == cli,
+              String(terminal.agentTurns.revision) == prompt.revision, !terminal.agentBusy else { throw busy }
+        let shown = viewer.contexts[key].flatMap { coordinator.workspaceCoordinator(for: $0)?.model }
+        shown?.switching(to: AgentSelection(model: model.id, effort: effort ?? model.defaultEffort))
+        do { try await terminal.submitToAgent(inputs) } catch {
+            shown?.switching(to: nil)
+            throw error
+        }
+    }
+
     /// Read the same screen and driver as Mac chat. Only the verdict and the
     /// identity of the running turn go back to the requesting device.
     func remoteAgentPrompt(task: String, run: String, pasted: String?) async throws -> RemoteAgentPrompt.Status {

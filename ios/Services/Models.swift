@@ -142,7 +142,7 @@ struct ChatSummary: Decodable, Sendable {
 struct SessionCommand: Encodable, Sendable {
     enum Operation: String, Encodable {
         case rename, start, removal, remove, fork, handoff, create, folders, detect
-        case createProject = "create-project"
+        case createProject = "create-project", switchModel = "switch-model"
     }
     struct Arguments: Encodable, Sendable {
         var name: String?
@@ -157,6 +157,9 @@ struct SessionCommand: Encodable, Sendable {
         var ide: String?
         var initGit: Bool?
         var createFolder: Bool?
+        var runId: String?
+        var model: String?
+        var effort: String?
     }
 
     let op: Operation

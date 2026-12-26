@@ -228,6 +228,29 @@ impl FrameTransport {
             .collect()
     }
 
+    /// Lets go of what waits for a viewer when that is more than `most` records: it goes on from the next
+    /// keyframe, which is the caller's to ask for. False when it was not that far behind.
+    pub fn skip(&self, id: u64, most: usize) -> bool {
+        let mut viewers = self.viewers.lock().unwrap();
+        let Viewers { viewers, codec_config, .. } = &mut *viewers;
+        let Some(viewer) = viewers.get_mut(&id) else { return false };
+        let waiting = viewer.outgoing.len() + viewer.queue.len();
+        if waiting <= most {
+            return false;
+        }
+        viewer.dropped += waiting as u64;
+        viewer.outgoing.clear();
+        viewer.outgoing_bytes = 0;
+        viewer.queue.clear();
+        viewer.queued_bytes = 0;
+        viewer.awaiting_keyframe = true;
+        if let Some(config) = codec_config.get(&viewer.device).cloned() {
+            self.deliver(viewer, config, true, None);
+            viewer.awaiting_keyframe = true;
+        }
+        true
+    }
+
     /// The next record for a viewer to write, waiting for one; none once the viewer is gone.
     pub async fn next(&self, id: u64) -> Option<FrameRecord> {
         loop {

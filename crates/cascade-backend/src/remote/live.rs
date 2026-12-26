@@ -5,10 +5,13 @@
 //! - `tabs`: the session's panel as the app draws it, pushed (`browser::push`).
 //! - `simulator`: the device its worktree has attached, and nothing around it: the stream the Mac's own
 //!   Simulator tab shows, as the device's encoder made it, and the phone's touches (`device::frames::relay`).
+//!   The phone says of each frame that it was shown, and is sent no more while it is behind (`flow.rs`).
 //!   The phone names the session, never a device. The line ends when another is attached.
 //!
 //! A phone too new for its Mac finds no such route, and one whose session has no device is told `409`: it
 //! asks for the panel's pictures as it always did (`browser::frame`).
+
+use std::sync::Arc;
 
 use axum::{
     extract::{Query, Request, State},
@@ -27,7 +30,7 @@ use tokio_util::{
 
 use super::{browser, listener::{revoked, Client}, store};
 use crate::{
-    device::{frames::{self, Told}, manager::{DeviceEvent, DeviceManager}, service::normalize_owner},
+    device::{frames::{self, Pace, Told}, manager::{DeviceEvent, DeviceManager}, service::normalize_owner},
     error::ApiError,
     AppState,
 };
@@ -139,8 +142,13 @@ async fn serve(state: AppState, client: &str, task: &str, device: Option<(Device
                     }
                 }
             };
-            let heard = heard.take_until(Box::pin(replaced)).map(|word| String::from_utf8_lossy(&word).into_owned());
-            frames::relay(state, manager, udid, Box::pin(out), Box::pin(heard)).await;
+            let pace = Arc::new(Pace::default());
+            let shown = pace.clone();
+            let heard = heard.take_until(Box::pin(replaced)).filter_map(move |word| {
+                let shown = serde_json::from_slice::<Value>(&word).is_ok_and(|word| !word["shown"].is_null()).then(|| shown.shown()).is_some();
+                std::future::ready((!shown).then(|| String::from_utf8_lossy(&word).into_owned()))
+            });
+            frames::relay(state, manager, udid, Box::pin(out), Box::pin(heard), Some(pace)).await;
         }
     }
 }

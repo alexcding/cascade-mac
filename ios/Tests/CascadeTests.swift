@@ -155,7 +155,19 @@ actor Remote: RemoteServing {
     var commandHosts = [String]()
     func command(on mac: PairedMac, _ command: SessionCommand) -> CommandReply {
         commandHosts.append(mac.id)
+        if command.op == .switchModel { switched.append(command.args) }
         return CommandReply()
+    }
+    /// The model the agent says it runs on, and what it was asked to switch to.
+    var running = AgentStatus(model: "opus", effort: "high", tokens: 84_000, window: 200_000, percent: 42)
+    var switched: [SessionCommand.Arguments] = []
+    func runs(_ status: AgentStatus) { running = status }
+    func agent(on mac: PairedMac, task: String, models: Bool) -> SessionAgentReadout {
+        let levels = ["medium", "high"].map { AgentCatalog.Effort(id: $0, name: $0.capitalized) }
+        return SessionAgentReadout(status: running, busy: false, limits: nil, models: models ? [
+            .init(id: "opus", alias: "opus", name: "Opus", efforts: levels, defaultEffort: "medium"),
+            .init(id: "haiku", alias: "haiku", name: "Haiku", efforts: [], defaultEffort: nil)
+        ] : nil)
     }
     func browserFrame(on mac: PairedMac, _ request: RemoteBrowserRequest) -> RemoteBrowserFrame {
         .init(cursor: mac.id, tab: "tab", tabs: [])
@@ -1364,6 +1376,26 @@ private final class Unheard: NSObject, WKScriptMessageHandler {
     #expect(body["task"] as? String == "one")
     #expect(body["viewer"] == nil && body["url"] == nil)
     #expect(body["input"] != nil)
+}
+
+@MainActor @Test func aModelPickedHereIsAskedOfTheMacAndShownUntilTheAgentSays() async throws {
+    let remote = Remote(), mac = PairedMac(id: "host", name: "Studio", address: "studio.local:8010", token: "token")
+    let agent = AgentControls(mac: mac, target: .init(task: "s", run: "live", mode: .chat), remote: remote)
+    #expect(!agent.known && !agent.canSwitch)
+    let watch = Task { await agent.watch() }
+    defer { watch.cancel() }
+    func until(_ met: () -> Bool) async throws { for _ in 0..<600 where !met() { try await Task.sleep(for: .milliseconds(10)) } }
+    try await until { agent.canSwitch }
+    #expect(agent.name == "Opus" && agent.effort == "High" && agent.readout?.status?.percent == 42)
+    let haiku = try #require(agent.catalog.model("haiku"))
+    try await agent.change(to: agent.selection(of: haiku))
+    let asked = await remote.switched
+    #expect(asked.count == 1 && asked.first?.runId == "live" && asked.first?.model == "haiku" && asked.first?.effort == nil)
+    // The agent still says the old one: what was picked stands.
+    #expect(agent.name == "Haiku" && agent.effort == nil)
+    await remote.runs(AgentStatus(model: "opus", effort: "medium", tokens: 90_000, window: 200_000, percent: 45))
+    try await until { agent.readout?.status?.percent == 45 }
+    #expect(agent.name == "Opus" && agent.effort == "Medium", "changed on the Mac")
 }
 
 @MainActor @Test func aSimulatorsScreenTakesTouchesInItsOwnPoints() throws {

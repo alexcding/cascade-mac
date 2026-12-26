@@ -56,7 +56,12 @@ struct SimulatorScreen<Panel: View>: View {
                         break
                     }
                     if let geometry = told.geometry { points = CGSize(width: geometry.pointWidth, height: geometry.pointHeight) }
-                    if let frame = told.frame { show(frame); losses = 0 }
+                    if let frame = told.frame {
+                        show(frame)
+                        // The Mac sends no more while this one is behind, and then goes on from the screen as it is.
+                        line.say(.init(shown: ""))
+                        losses = 0
+                    }
                 }
             } catch { if Task.isCancelled { return } }
             line = nil

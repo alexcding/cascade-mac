@@ -170,6 +170,13 @@ enum Request {
         browser: Value,
     },
     Compose { mac: Mac, compose: Value },
+    /// What a task's agent runs on and what it has used; with what it can switch to when `models`.
+    Agent {
+        mac: Mac,
+        task: String,
+        #[serde(default)]
+        models: bool,
+    },
     Transcript {
         mac: Mac,
         task: String,
@@ -385,6 +392,9 @@ async fn perform(request: Request) -> Result<Value> {
         }
         Request::Compose { mac, compose } => {
             mac.request(Method::POST, "/api/session-input/compose", Some(&compose)).await
+        }
+        Request::Agent { mac, task, models } => {
+            mac.get(&format!("/api/session-agent?task={}&models={models}", utf8_percent_encode(&task, NON_ALPHANUMERIC))).await
         }
         Request::Transcript { mac, task, since, wait } => {
             let mut reply = mac.get(&transcript_path(&task, since.as_deref(), wait)).await?;

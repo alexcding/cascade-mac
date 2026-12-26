@@ -396,6 +396,21 @@ private func decodeBrowserFrames(_ frames: [RemoteBrowserFrame]) throws {
 }
 
 /// A tap is of the picture it was made on, though the Mac has made others since.
+/// Moving noise is more than the encoder's share: it leaves pictures out, and none of them is a failure.
+@Test func aPageTooBusyForItsShareLosesPicturesAndNotTheStream() async throws {
+    let encoder = BrowserEncoder()
+    var random = SystemRandomNumberGenerator(), sent = 0
+    for at in 0..<40 {
+        let noise = Data((0..<(1200 * 1200 / 2)).flatMap { _ in withUnsafeBytes(of: random.next()) { Array($0) } })
+        let provider = try #require(CGDataProvider(data: noise as CFData))
+        let image = try #require(CGImage(width: 1200, height: 1200, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 4800,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+        if try await encoder.encode(image, as: "\(at)", reset: at == 0, lowData: false, live: true, skipIdentical: false) != nil { sent += 1 }
+    }
+    #expect(sent > 1)
+}
+
 @Test func theEncoderKnowsThePicturesAPhoneMayStillShow() async throws {
     func image(_ gray: CGFloat) throws -> CGImage {
         let bitmap = try #require(CGContext(data: nil, width: 128, height: 128, bitsPerComponent: 8, bytesPerRow: 0,

@@ -6,6 +6,7 @@ final class ComposerViewModel {
     let target: InputTarget
     let suggestions: ComposerSuggestions
     let voice: DictationCapture
+    let agent: AgentControls
     /// The Mac's draft, when both changed.
     private(set) var conflict: String?
     private(set) var pendingTool: ComposerTool?
@@ -33,6 +34,7 @@ final class ComposerViewModel {
         self.suggestions = suggestions
         self.conversation = conversation
         self.voice = voice
+        agent = AgentControls(mac: mac, target: target, remote: remote)
         input = remote.draft(on: mac)
     }
 
@@ -83,6 +85,12 @@ final class ComposerViewModel {
     func send() {
         selection = nil
         Task { await conversation.send(run: target.run) }
+    }
+
+    func switchAgent(to selection: AgentSelection) {
+        Task {
+            do { try await agent.change(to: selection) } catch { voice.failure = error.localizedDescription }
+        }
     }
 
     // MARK: Tools

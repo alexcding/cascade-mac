@@ -142,7 +142,7 @@ async fn a_phone_that_falls_behind_is_not_sent_more() {
     tokio::time::sleep(Duration::from_millis(900)).await;
     let mut more = 0;
     while asked.try_recv().is_ok() { more += 1 }
-    assert!((1..=super::browser::AWAY).contains(&more), "{more} went without a word of any drawn");
+    assert!((1..=crate::flow::AWAY).contains(&more), "{more} went without a word of any drawn");
 }
 
 #[tokio::test]
@@ -222,6 +222,20 @@ async fn a_simulators_own_stream_comes_through_and_takes_touches() {
     let (header, _) = crate::device::frame::decode_device_frame(&frame).unwrap();
     assert!(header.keyframe && header.device_id == DEVICE_A);
     sending.abort();
+
+    // Not told that it was shown, no more goes; what waits by then is let go for the screen as it is.
+    backend.support_in_place_keyframes();
+    let asked = backend.count("requestKeyframe");
+    for _ in 0..40 { backend.emit_frame(DEVICE_A, false, false); }
+    assert!(tokio::time::timeout(Duration::from_millis(200), line.next()).await.is_err(), "sent on behind a frame not shown");
+    say(&mut line, json!({ "shown": "" })).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while backend.count("requestKeyframe") == asked { tokio::time::sleep(Duration::from_millis(10)).await }
+    }).await.expect("no fresh frame was asked for");
+    backend.emit_frame(DEVICE_A, false, false);
+    backend.emit_frame(DEVICE_A, true, false);
+    let frame = tokio::time::timeout(Duration::from_secs(5), line.next()).await.unwrap().unwrap().unwrap();
+    assert!(crate::device::frame::decode_device_frame(&frame).unwrap().0.keyframe, "none of the forty");
 
     for (phase, y) in [("down", 10.0), ("up", 40.0)] {
         say(&mut line, json!({ "type": "device.frame.touch", "phase": phase, "x": 5.0, "y": y })).await;

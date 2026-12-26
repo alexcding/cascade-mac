@@ -19,6 +19,14 @@ struct Cache {
     busy: bool,
 }
 
+#[cfg(test)]
+impl Usage {
+    /// Read just now, so a test asks no CLI and no service.
+    pub fn known(&self, value: Value) {
+        *self.state.lock().unwrap() = Cache { value: Some(value), fetched: Some(Instant::now()), busy: false };
+    }
+}
+
 pub async fn get(State(app): State<AppState>) -> Json<Value> {
     let mut state = app.usage.state.lock().unwrap();
     if !state.busy
