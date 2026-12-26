@@ -118,8 +118,11 @@ pub extern "C" fn gpui_chat_frame(dt: f32) -> bool {
     if chat(|c, cx| c.grew(cx)) { gpui_platform_ios::ios::embed::frame() }
     AWAKE.get() > 0 || chat(|c, _| c.busy())
 }
-/// Where a finger takes the message rail, as x, y, width and height in the view; false when there is none. The host holds
-/// for `rail::k::HOLD` there before it takes the finger from its scroll view.
+/// What the app's own bars cover of the view, at its top and its foot: the message rail stands between them.
+#[unsafe(no_mangle)]
+pub extern "C" fn gpui_chat_cover(top: f32, bottom: f32) { chat(|c, cx| c.cover(top, bottom, cx)) }
+/// Where a finger takes the message rail, as x, y, width and height in the view; false when there is none. The host
+/// takes a finger on the bars from its scroll view at once, and one beside them once it has rested for `rail::k::HOLD`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gpui_chat_rail(at: *mut f32) -> bool {
     let Some(b) = chat(|c, _| c.rail_strip()) else { return false };

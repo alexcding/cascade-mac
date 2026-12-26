@@ -80,8 +80,9 @@ both; text is selected with the pointer on the Mac only.
 
 A bar for each message the person sent. Synara has it at the left; here it is at the right, as Alma's phone app has it, so one
 rail serves both. On the Mac the pointer works it as in Synara: over it the bars swell and the card shows, a click goes to the
-message; pressed, it is dragged as Alma's is, off to the side too, and goes to the message it is let go on. On the iPhone the host gives it a finger that has rested on `gpui_chat_rail`'s strip for `HOLD` seconds
-(`gpui_chat_rail_touch`), and scrolls where it says. Ours alone: a rail taller than its room keeps the message being read in
+message; pressed, it is dragged as Alma's is, off to the side too, and goes to the message it is let go on. On the iPhone it is the same under a finger: the host gives
+it one that touches the bars at once, or one that has rested beside them, on `gpui_chat_rail`'s strip, for `HOLD` seconds
+(`gpui_chat_rail_touch`), and scrolls where it says; and it tells what its own bars cover (`gpui_chat_cover`), for the rail to stand between them. Ours alone: a rail taller than its room keeps the message being read in
 view, a finger reaches all of it, and beside a narrow column it stands in the text's margin where Synara hides it. Left out:
 the bars moving with a microphone's level, and working it from the keyboard.
 

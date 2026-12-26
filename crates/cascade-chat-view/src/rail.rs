@@ -78,6 +78,8 @@ pub struct Rail {
     current: Option<usize>,
     seen: Range<usize>,
     size: (f32, f32),
+    /// What the host's bars cover of the page, at its top and its foot.
+    covered: (f32, f32),
     unit: f32,
     touch: bool,
     /// The pointer or finger, down the page.
@@ -115,6 +117,8 @@ impl Rail {
     /// The page's size. True when it is another.
     pub fn resize(&mut self, width: f32, height: f32) -> bool { std::mem::replace(&mut self.size, (width, height)) != (width, height) }
 
+    pub fn cover(&mut self, top: f32, bottom: f32) { self.covered = (top, bottom) }
+
     /// The page shows the rows `rows`: the last message sent at or before its first is being read.
     pub fn read(&mut self, rows: Range<usize>) -> bool {
         let from = self.marks.partition_point(|m| m.row < rows.start);
@@ -131,7 +135,7 @@ impl Rail {
     fn gap(&self) -> f32 { k::GAP * self.unit }
     fn length(&self) -> f32 { 2. * k::PAD + self.marks.len().saturating_sub(1) as f32 * self.gap() }
     /// What of the page the rail has: from, and how tall.
-    fn room(&self) -> (f32, f32) { let tall = self.length().min(self.size.1 * k::TALLEST); ((self.size.1 - tall) / 2., tall) }
+    fn room(&self) -> (f32, f32) { let (top, open) = (self.covered.0, (self.size.1 - self.covered.0 - self.covered.1).max(0.)); let tall = self.length().min(open * k::TALLEST); (top + (open - tall) / 2., tall) }
     fn end(&self) -> f32 { self.length() - self.room().1 }
     /// Down its own length.
     fn y(&self, i: usize) -> f32 { k::PAD + i as f32 * self.gap() }
@@ -255,7 +259,7 @@ impl Rail {
         let (top, tall) = self.room();
         // As tall as it was last drawn, to keep it on the page. It is held by its middle, so only an end shows a change.
         let half = self.card.get().max(56.) / 2. + 4.;
-        let y = (top + (self.y(i) - self.goal()).clamp(0., tall)).clamp(half, half.max(self.size.1 - half));
+        let y = (top + (self.y(i) - self.goal()).clamp(0., tall)).clamp(self.covered.0 + half, (self.covered.0 + half).max(self.size.1 - self.covered.1 - half));
         let (seen, u, line) = (self.card.clone(), |v: f32| px(v * m.unit), px(m.body * 1.375));
         let shadow = |y: f32, blur: f32, spread: f32| BoxShadow { color: black().opacity(0.1), offset: point(px(0.), px(y)), blur_radius: px(blur), spread_radius: px(spread), inset: false };
         let card = div().relative().w(px(wide)).rounded(u(14.)).border_1().border_color(p.border).p(u(8.))
@@ -327,6 +331,12 @@ mod tests {
         assert!(!rail(1, 1000., &Metrics::MAC).shown());
         // Beside a narrow column it keeps to the margin.
         assert_eq!(rail(5, 600., &Metrics::MAC).edge(), 4.);
+    }
+    #[test]
+    fn stands_between_the_hosts_bars() {
+        let mut r = rail(200, 400., &Metrics::PHONE);
+        r.cover(100., 200.);
+        assert!(near(r.room().0, 140.) && near(r.room().1, 320.), "{:?}", r.room());
     }
     #[test]
     fn darkens_what_is_read_and_seen() {

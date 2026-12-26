@@ -38,6 +38,8 @@ pub struct Chat {
     woken: bool,
     /// Past an end, as the host's scroll view has it.
     over: f32,
+    /// What the host's own bars cover of the page, at its top and its foot.
+    covered: (f32, f32),
     paints: Rc<Cell<u32>>,
     /// Told when text it was given has been read and wants drawing, for a host that runs the frames.
     pub on_change: Option<Rc<dyn Fn()>>,
@@ -46,7 +48,7 @@ pub struct Chat {
 impl Chat {
     pub fn new(palette: Palette, metrics: Metrics, scroll: Scroll) -> Self {
         Self { palette, metrics, folder: None, scroll, msgs: vec![], states: HashMap::new(), list: ListState::new(0, ListAlignment::Top, px(400.)), live: None,
-            follow: Follow::default(), glide: Glide::default(), rail: Rail::new(&metrics), rail_moves: false, jump: None, beat: None, woken: false, over: 0., paints: Default::default(), on_change: None }
+            follow: Follow::default(), glide: Glide::default(), rail: Rail::new(&metrics), rail_moves: false, jump: None, beat: None, woken: false, over: 0., covered: (0., 0.), paints: Default::default(), on_change: None }
     }
 
     /// The conversation as it now is: `fresh` opens it at its end, else only what changed is swapped.
@@ -218,8 +220,10 @@ impl Chat {
         self.rail.still = cx.reduce_motion();
         let view = self.list.viewport_bounds();
         if !self.rail.shown() || view.size.height <= px(0.) { return }
-        let first = self.list.logical_scroll_top().item_ix;
-        let shown = (first..self.msgs.len()).take_while(|row| self.list.bounds_for_item(*row).is_some_and(|b| b.top() < view.bottom())).count();
+        let (above, below) = (view.top() + px(self.covered.0), view.bottom() - px(self.covered.1));
+        let mut first = self.list.logical_scroll_top().item_ix;
+        while first + 1 < self.msgs.len() && self.list.bounds_for_item(first).is_some_and(|b| b.bottom() <= above) { first += 1 }
+        let shown = (first..self.msgs.len()).take_while(|row| self.list.bounds_for_item(*row).is_some_and(|b| b.top() < below)).count();
         if self.rail.read(first..first + shown.max(1)) { self.rail_moves = true; self.wake() }
     }
     /// The rail and a jump, `dt` on.
@@ -237,7 +241,8 @@ impl Chat {
     /// How far down the page a message gone to rests: Synara's `viewPosition: 0.2`.
     fn rests(&self, row: usize) -> f32 {
         let tall = self.heights(row..row + 1)[0].unwrap_or(0.);
-        ((f32::from(self.list.viewport_bounds().size.height) - tall) * rail::k::LANDS).max(0.)
+        let open = f32::from(self.list.viewport_bounds().size.height) - self.covered.0 - self.covered.1;
+        self.covered.0 + ((open - tall) * rail::k::LANDS).max(0.)
     }
     /// How tall rows are, where that is known.
     fn heights(&self, rows: std::ops::Range<usize>) -> Vec<Option<f32>> {
@@ -260,6 +265,12 @@ impl Chat {
             if left <= 0. { break }
         }
         self.list.scroll_to(ListOffset { item_ix: at, offset_in_item: px((-left).max(0.)) });
+    }
+    /// What the host's own bars cover of the page, at its top and its foot: the rail stands between them.
+    pub fn cover(&mut self, top: f32, bottom: f32, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.covered, (top, bottom)) == (top, bottom) { return }
+        self.rail.cover(top, bottom);
+        self.stir(cx);
     }
     /// Where the page's top is once row `row` is gone to, for a host that scrolls it.
     pub fn landing(&self, row: usize) -> f32 {
