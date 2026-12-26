@@ -15,6 +15,7 @@
 use std::{path::PathBuf, time::Duration};
 
 use serde_json::{json, Value};
+use tokio::time::Instant;
 
 use crate::{
     checkpointing::store::{
@@ -29,7 +30,7 @@ use crate::{
         provider_runtime::{ProviderRuntimeEvent, ProviderRuntimeEventBody, RuntimeTurnState},
     },
     persistence::store::ProviderSessionRecord,
-    provider::{acp::adapter::COMPACT, adapter::ProviderSessionHandle, claude::adapter::is_claude_native_slash_command},
+    provider::{acp::adapter::{COMPACT, GONE}, adapter::ProviderSessionHandle, claude::adapter::is_claude_native_slash_command},
     text_generation::{
         is_generic_chat_thread_title, is_usable_generated_thread_title,
         sanitize_generated_thread_title, title_words, truncate_chat_thread_title, ThreadTitleGenerationInput,
@@ -375,6 +376,19 @@ impl Actor {
         });
     }
 
+    /// Ends an agent that is at nothing, unless something came since it was asked. Its conversation stays
+    /// the chat's, and the chat shows nothing of it: what the session still says is a gone one's.
+    fn end_idle_agent(&mut self, ctx: &mut Ctx, generation: &str, heard: Instant) {
+        let same = self.sessions.get(&ctx.thread_id).is_some_and(|live| live.generation == generation && live.heard == heard);
+        if !same || !self.at_rest(&ctx.thread_id) {
+            return;
+        }
+        let Some(live) = self.sessions.remove(&ctx.thread_id) else { return };
+        tracing::info!(thread = %ctx.thread_id, "chat: an agent at rest was ended; the next message resumes its conversation");
+        self.generations.insert(ctx.thread_id.clone(), uuid::Uuid::new_v4().to_string());
+        self.stop_in_background(&ctx.thread_id, live.handle, false, None);
+    }
+
     /// Synara `clearSessionResumeCursor` (PS:4560): stop the CLI and forget its conversation, so
     /// the next turn starts a fresh one. Also how a rollback reaches a provider here: Claude's
     /// rollback is this in Synara, and the session handle has no native Codex rollback.
@@ -535,6 +549,7 @@ impl Actor {
                 model_selection: desired_selection.clone(),
                 provider_options,
                 lacks_history,
+                heard: Instant::now(),
             },
         );
         // Synara `bindSessionToThread`: a session that is connecting shows as starting.
@@ -817,7 +832,12 @@ impl Actor {
             runtime_mode: Some(payload.runtime_mode),
         };
         let session = match self.ensure_session(ctx, options) {
-            Ok(session) => session,
+            Ok(session) => {
+                if let Some(live) = self.sessions.get_mut(&ctx.thread_id) {
+                    live.heard = Instant::now();
+                }
+                session
+            }
             Err(error) => {
                 self.turn_start_failed(ctx, &payload, &error.detail, error.reconfigure);
                 return;
@@ -1030,7 +1050,7 @@ impl Actor {
                     self.drain_queued_turns(ctx);
                 }
             }
-            Err(detail) if !retried && is_stale_claude_resume_error(&detail) => {
+            Err(detail) if !retried && (detail.contains(GONE) || is_stale_claude_resume_error(&detail)) => {
                 // Synara's stale-resume retry (PCR:3591): forget the conversation and send again.
                 self.reset_provider_conversation(ctx);
                 let message = self
@@ -2147,6 +2167,7 @@ impl Actor {
             Internal::TurnSent { generation, payload, native_steer, retried, recap, result, .. } => {
                 self.on_turn_sent(ctx, generation, payload, native_steer, retried, recap, result)
             }
+            Internal::AgentIdle { generation, heard, .. } => self.end_idle_agent(ctx, &generation, heard),
             Internal::Interrupted { turn_id, generation, latest_turn, outcome, .. } => {
                 self.on_interrupted(ctx, turn_id, generation, latest_turn, outcome)
             }

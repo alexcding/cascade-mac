@@ -87,7 +87,8 @@ What the adapter (codex-acp 2.18.0, Codex 0.180.0) taught us:
   every later conversation. "Always allow" on a command lifts the questions for that chat alone, as today.
 - **Cascade's own tools ask when Codex asks**, as today; they are not allowed ahead of time.
 - **A prompt whose first block starts with `/` runs a command of the adapter's** (`/logout`). An empty first block stops it.
-- A wrong model or effort is -32602; a conversation that is gone is -32002, on resume and on fork.
+- A wrong model or effort is -32602; a conversation that is gone is -32002, on resume and on fork. The adapter then refuses the message
+  (`GONE`) and the engine begins another conversation, which is told what was said, as with Claude's; begun quietly it would know nothing.
 - A read, list or search is told by its title alone, with no output.
 - **A cancel reaches only a prompt's turn.** One Codex began by itself (a command it left running ended) goes on through it, so Stop
   ends the agent there, and the next message opens the conversation again.
@@ -128,6 +129,23 @@ What the adapter (claude-agent-acp 0.119.2, Claude Code 2.1.358) taught us:
 
 Tests: `tests/acp_claude/mod.rs`, on recorded turns (`fixtures/claude-acp-turns.jsonl`). `live_claude_through_both_drivers` runs the real programs on a fake
 model: from today's driver to ACP and back, with everything above on the way. It refuses any address but this Mac's.
+
+## An agent at rest is ended
+
+Each chat over ACP is two or three processes. One that has done nothing for ten minutes is ended, and past four at rest the longest
+goes after two (`engine.rs` `ask_idle_agents`; Alma's numbers). The chat shows nothing of it, and the next message resumes the
+conversation. The agent is asked first (`SessionCommand::IsIdle`) and stays while it has a turn, a subagent, a question, something the person
+allowed for this session alone, a wake-up of its own to come, or a command it left running. That last is read from the processes: every command either CLI runs
+leads a process group of its own. What did so before the first message is the person's tool servers, and `codex-code-mode-host` is
+Codex's own helper. `live_a_command_left_running_keeps_its_agent` holds the real programs to it. Today's drivers are not ended so.
+
+## What comes from Alma
+
+Alma (github.com/yetone/alma, MIT) drives the same two adapters from Go. Its code is not ported, as it is built round its own server; what its fixes
+teach is made again here. Read up to `9e21af3a` (2026-12-27), in `server-go/ai/acp` and `server-go/internal/acpsession`; next time read only what is newer.
+Taken: ending agents at rest, saying why a turn was cut short (`max_tokens`, `max_turn_requests`, `refusal`), a window the chat
+asks for holding over the person's own `CLAUDE_CODE_AUTO_COMPACT_WINDOW`. Not needed: its check of Claude Code's version, as the adapter
+refuses one too old by itself (what it says is put in plain words).
 
 ## How the adapters reach people
 
@@ -257,4 +275,4 @@ approval is answered wrongly, or turns fail that do not fail today. Codex can mo
 ## Still to decide
 
 1. **Whether Claude's adapter may be passed on**, or downloaded by the app for the person. Only Anthropic can say.
-2. **Whether about 100 to 130 MB more per running chat is acceptable.** Ending idle adapters sooner would soften it.
+2. **Whether about 100 to 130 MB more per running chat is acceptable.** Agents at rest are ended, which softens it.

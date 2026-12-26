@@ -367,6 +367,50 @@ async fn a_late_answer_does_not_end_a_turn_of_claudes_own() {
     chat.stop(claude.agent).await;
 }
 
+/// Claude counts down to a wake-up of its own in its process, which would go with it.
+#[tokio::test]
+async fn an_agent_that_is_to_wake_by_itself_is_kept() {
+    let (mut chat, mut claude, prompt) = working(start_input(RuntimeMode::FullAccess), message("go")).await;
+    claude.agent.end_turn(&prompt, "end_turn").await;
+    chat.until("turn.completed").await;
+    assert!(chat.handle.is_idle().await.unwrap());
+    let sent = chat.send(message("look again in twenty minutes"));
+    let prompt = claude.prompted().await;
+    sent.await.unwrap().unwrap();
+    let about = json!({ "claudeCode": { "toolName": "ScheduleWakeup" } });
+    let call = json!({ "sessionUpdate": "tool_call", "toolCallId": "w", "title": "ScheduleWakeup", "name": "ScheduleWakeup", "kind": "other", "status": "pending",
+        "rawInput": { "delaySeconds": 1200 }, "_meta": about });
+    claude.agent.update(call).await;
+    claude.agent.update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "w", "status": "completed", "rawOutput": "Scheduled", "_meta": about })).await;
+    claude.agent.end_turn(&prompt, "end_turn").await;
+    chat.until("turn.completed").await;
+    assert!(!chat.handle.is_idle().await.unwrap());
+    chat.stop(claude.agent).await;
+}
+
+/// A turn cut short says so: nothing else tells it from one that is done.
+#[tokio::test]
+async fn a_turn_cut_short_says_why() {
+    let (mut chat, mut claude, mut prompt) = working(start_input(RuntimeMode::FullAccess), message("go")).await;
+    for (reason, says) in [("max_tokens", "maximum output length"), ("max_turn_requests", "most steps"), ("refusal", "declined this request")] {
+        claude.agent.say(reason, "Half of it").await;
+        claude.agent.end_turn(&prompt, reason).await;
+        let seen = chat.until("turn.completed").await;
+        let ended = &rows(&seen, "turn.completed")[0];
+        assert_eq!((&ended["state"], &ended["stopReason"]), (&json!("failed"), &json!(reason)));
+        assert!(rows(&seen, "runtime.error")[0]["message"].as_str().unwrap().contains(says), "{seen:?}");
+        let sent = chat.send(message("go on"));
+        prompt = claude.prompted().await;
+        sent.await.unwrap().unwrap();
+    }
+    // Stopped, it is stopped, whatever is said of it.
+    chat.handle.interrupt_turn(None).await.unwrap();
+    assert_eq!(claude.next().await["method"], "session/cancel");
+    claude.agent.end_turn(&prompt, "max_tokens").await;
+    assert!(rows(&chat.until("turn.completed").await, "runtime.error").is_empty());
+    chat.stop(claude.agent).await;
+}
+
 /// Stop is told before what waits is taken back, so nothing is taken as refused.
 #[tokio::test]
 async fn stop_takes_back_what_waits() {
@@ -433,7 +477,7 @@ async fn model_and_effort_are_set_when_they_change() {
     chat.stop(claude.agent).await;
 }
 
-/// A chat goes on in the conversation today's driver left, and one that is gone is begun again.
+/// A chat goes on in the conversation today's driver left.
 #[tokio::test]
 async fn todays_conversation_goes_on() {
     let mut input = start_input(RuntimeMode::FullAccess);
@@ -446,13 +490,12 @@ async fn todays_conversation_goes_on() {
     let resume = agent.expect("session/resume").await;
     assert_eq!(resume["params"]["sessionId"], "11111111-2222-4333-8444-555555555555");
     assert!(resume["params"]["_meta"]["claudeCode"].is_object());
-    agent.refuse(&resume, -32002, "Resource not found").await;
-    let new = agent.expect("session/new").await;
-    let session = case("open")[1]["result"].clone();
-    agent.answer(&new, session.clone()).await;
+    let mut session = case("open")[1]["result"].clone();
+    session["sessionId"] = json!("11111111-2222-4333-8444-555555555555");
+    agent.answer(&resume, session.clone()).await;
     let mut claude = Claude { agent, options: session["configOptions"].clone(), set: Vec::new(), not_taken: Vec::new() };
     let prompt = claude.prompted().await;
-    assert_eq!(sent.await.unwrap().unwrap().resume_cursor.unwrap()["resume"], SESSION);
+    assert_eq!(sent.await.unwrap().unwrap().resume_cursor.unwrap()["resume"], "11111111-2222-4333-8444-555555555555");
     // Why a turn failed is said without the protocol's heading.
     claude.agent.refuse(&prompt, -32603, "Internal error: API Error: 400 no").await;
     let mut chat = chat;

@@ -423,6 +423,32 @@ async fn a_tool_that_cannot_be_shown_is_not_allowed() {
     chat.stop(agent).await;
 }
 
+/// What a person allowed for the session is the session's, so an agent that holds such is not one at rest.
+#[tokio::test]
+async fn a_tool_allowed_for_the_session_keeps_its_agent() {
+    for (decision, idle) in [(ProviderApprovalDecision::Accept, true), (ProviderApprovalDecision::AcceptForSession, false)] {
+        let (mut chat, mut agent, prompt) = Chat::working(start_input(RuntimeMode::Auto)).await;
+        let options = json!([
+            { "optionId": "allow_once", "name": "Allow", "kind": "allow_once" },
+            { "optionId": "allow_session", "name": "Allow for this session", "kind": "allow_always" },
+            { "optionId": "cancel", "name": "Cancel", "kind": "reject_once" }
+        ]);
+        let call = json!({ "toolCallId": "t", "title": "Look it up", "kind": "execute", "status": "pending", "rawInput": { "server": "helper", "tool": "look", "arguments": { "a": 1 } } });
+        agent
+            .write(json!({ "jsonrpc": "2.0", "id": 9, "method": "session/request_permission",
+                "params": { "sessionId": SESSION, "toolCall": call, "options": options, "_meta": { "is_mcp_tool_approval": true } } }))
+            .await;
+        let asked = chat.until("request.opened").await;
+        let id = ApprovalRequestId::new(asked.last().unwrap().request_id.as_ref().unwrap().to_string());
+        chat.handle.respond_to_request(id, decision).await.unwrap();
+        assert_eq!(agent.read().await.unwrap()["result"]["outcome"]["optionId"], if idle { "allow_once" } else { "allow_session" });
+        agent.end_turn(&prompt, "end_turn").await;
+        chat.until("turn.completed").await;
+        assert_eq!(chat.handle.is_idle().await.unwrap(), idle);
+        chat.stop(agent).await;
+    }
+}
+
 /// A message waiting for the turn to end is not given to a session that is ending with it.
 #[tokio::test]
 async fn a_session_that_died_takes_nothing_more_once_its_turn_is_over() {
@@ -537,22 +563,171 @@ async fn model_effort_and_speed_are_set_when_they_change() {
     chat.stop(agent).await;
 }
 
+/// A conversation that is gone is begun again by the engine, which tells the new one what was said: Codex
+/// would otherwise go on as if nothing had been. The person sees one turn, and what the agent now knows.
 #[tokio::test]
-async fn a_conversation_that_is_gone_is_begun_again() {
-    let chat = Chat::start(ProviderSessionStartInput { resume_cursor: Some(json!({ "threadId": "gone" })), ..start_input(RuntimeMode::Auto) });
-    let sent = chat.send(message("go"));
-    let mut agent = Agent::spawned(&chat.spawner).await;
-    let resume = agent.opened_with().await;
-    assert_eq!((&resume["method"], &resume["params"]["sessionId"]), (&json!("session/resume"), &json!("gone")));
-    agent.refuse(&resume, -32002, "Session not found: gone").await;
-    let new = agent.expect("session/new").await;
-    agent.answer(&new, session()).await;
-    let mode = agent.expect("session/set_mode").await;
-    agent.answer(&mode, json!({})).await;
-    let prompt = agent.expect("session/prompt").await;
-    assert_eq!(sent.await.unwrap().unwrap().resume_cursor, Some(json!({ "threadId": SESSION })));
+async fn a_conversation_that_is_gone_is_begun_again_and_told_the_chat() {
+    let (data, workspace) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (engine, spawner) = over_acp_engine(data.path()).await;
+    engine.dispatch(create(workspace.path())).await.unwrap();
+    engine.dispatch(turn_start(1)).await.unwrap();
+    let mut agent = Agent::spawned(&spawner).await;
+    agent.open().await;
+    let prompt = agent.expect_past("session/prompt").await;
+    agent.say("m1", "reply 1").await;
     agent.end_turn(&prompt, "end_turn").await;
-    chat.stop(agent).await;
+    at_rest(&engine, THREAD, 1).await;
+    agent.leaves(&engine).await;
+
+    let (engine, spawner) = over_acp_engine(data.path()).await;
+    engine.dispatch(turn_start(2)).await.unwrap();
+    let mut agent = Agent::spawned(&spawner).await;
+    let resume = agent.opened_with().await;
+    assert_eq!((&resume["method"], &resume["params"]["sessionId"]), (&json!("session/resume"), &json!(SESSION)));
+    agent.refuse(&resume, -32002, "Session not found").await;
+    agent.closed().await;
+    let mut agent = Agent::spawned(&spawner).await;
+    let (open, _) = agent.open().await;
+    assert_eq!(open["method"], "session/new");
+    let prompt = agent.expect_past("session/prompt").await;
+    let told = prompt["params"]["prompt"].to_string();
+    assert!(told.contains("reply 1") && told.contains("turn 2"), "{told}");
+    agent.say("m2", "reply 2").await;
+    agent.end_turn(&prompt, "end_turn").await;
+    let thread = at_rest(&engine, THREAD, 2).await;
+    let kinds: Vec<&str> = thread.activities.iter().map(|activity| activity.kind.as_str()).collect();
+    assert!(kinds.contains(&"provider.context.changed"), "{kinds:?}");
+    assert!(!kinds.iter().any(|kind| kind.contains("error") || kind.contains("failed")), "{kinds:?}");
+    agent.leaves(&engine).await;
+}
+
+async fn over_acp_engine(data: &Path) -> (ChatEngine, ScriptedSpawner) {
+    let spawner = ScriptedSpawner::new();
+    let config = ChatEngineConfig {
+        spawner: Arc::new(spawner.clone()),
+        over_acp: codex(Arc::new(AtomicBool::new(true))),
+        ..ChatEngineConfig::new(data.to_path_buf(), Arc::new(|_| {}))
+    };
+    (ChatEngine::start(config).await.unwrap(), spawner)
+}
+
+/// The thread, once `turns` turns of it have been answered and nothing works.
+async fn at_rest(engine: &ChatEngine, thread: &str, turns: usize) -> cascade_chat::contracts::orchestration::OrchestrationThread {
+    let deadline = std::time::Instant::now() + WAIT;
+    loop {
+        let thread = engine.thread(ThreadId::new(thread)).await.unwrap().unwrap();
+        let ready = thread.session.as_ref().is_some_and(|session| session.status == OrchestrationSessionStatus::Ready);
+        if ready && thread.messages.len() == turns * 2 && !thread.messages.iter().any(|message| message.streaming) {
+            return thread;
+        }
+        assert!(std::time::Instant::now() < deadline, "turn {turns}: {}", serde_json::to_string_pretty(&thread).unwrap());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// As if this long went by, for everything that waits.
+async fn pass(minutes: u64) {
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(minutes * 60)).await;
+    tokio::time::resume();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+}
+
+fn on_thread(command_: ClientThreadCommand, thread: &str) -> ClientThreadCommand {
+    let mut value = serde_json::to_value(command_).unwrap();
+    value["threadId"] = json!(thread);
+    value["commandId"] = json!(format!("{}-{thread}", value["commandId"].as_str().unwrap()));
+    if value["message"].is_object() {
+        value["message"]["messageId"] = json!(format!("{}-{thread}", value["message"]["messageId"].as_str().unwrap()));
+    }
+    command(value)
+}
+
+/// An agent at rest ten minutes is ended, which the chat does not show, and the next message goes on in
+/// the same conversation. One at work, or waiting for the person, is let be.
+#[tokio::test]
+async fn an_agent_at_rest_is_ended_and_its_conversation_resumed() {
+    let (data, workspace) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (engine, spawner) = over_acp_engine(data.path()).await;
+    engine.dispatch(create(workspace.path())).await.unwrap();
+    engine.dispatch(turn_start(1)).await.unwrap();
+    let mut agent = Agent::spawned(&spawner).await;
+    agent.open().await;
+    let prompt = agent.expect_past("session/prompt").await;
+    pass(30).await;
+    agent.ask(7, "ls").await;
+    pass(30).await;
+    agent.say("m1", "reply 1").await;
+    agent.end_turn(&prompt, "end_turn").await;
+    // The question goes with its turn.
+    let withdrawn = agent.read().await.expect("ended while it worked");
+    assert_eq!(withdrawn["id"], 7);
+    let before = at_rest(&engine, THREAD, 1).await;
+    pass(5).await;
+    assert!(timeout(Duration::from_millis(200), agent.read()).await.is_err(), "ended too soon");
+    pass(6).await;
+    assert!(agent.read().await.is_none(), "an agent at rest is ended");
+    let _ = agent.exit.send(Some(0));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(at_rest(&engine, THREAD, 1).await, before, "the chat shows nothing of it");
+
+    engine.dispatch(turn_start(2)).await.unwrap();
+    let mut agent = Agent::spawned(&spawner).await;
+    let (open, _) = agent.open().await;
+    assert_eq!((&open["method"], &open["params"]["sessionId"]), (&json!("session/resume"), &json!(SESSION)));
+    let prompt = agent.expect_past("session/prompt").await;
+    assert_eq!(prompt["params"]["prompt"], json!([{ "type": "text", "text": "turn 2" }]));
+    agent.say("m2", "reply 2").await;
+    agent.end_turn(&prompt, "end_turn").await;
+    at_rest(&engine, THREAD, 2).await;
+    agent.leaves(&engine).await;
+}
+
+/// Past four at rest the longest goes after two minutes, but never one the person allowed things in.
+#[tokio::test]
+async fn no_more_than_four_agents_at_rest_are_kept() {
+    let (data, workspace) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (engine, spawner) = over_acp_engine(data.path()).await;
+    let mut agents = Vec::new();
+    for at in 0..6 {
+        let thread = format!("chat-{at}");
+        engine.dispatch(on_thread(create(workspace.path()), &thread)).await.unwrap();
+        engine.dispatch(on_thread(turn_start(1), &thread)).await.unwrap();
+        let mut agent = Agent::spawned(&spawner).await;
+        agent.open().await;
+        let prompt = agent.expect_past("session/prompt").await;
+        if at == 0 {
+            agent.ask(9, "ls").await;
+            let request = loop {
+                let asked = engine.thread(ThreadId::new(&thread)).await.unwrap().unwrap();
+                let id = asked.activities.iter().find(|row| row.kind == "approval.requested").map(|row| row.payload["requestId"].as_str().unwrap().to_owned());
+                if let Some(id) = id { break id }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            };
+            engine.dispatch(command(json!({
+                "type": "thread.approval.respond", "commandId": "allow", "threadId": thread, "requestId": request,
+                "decision": "acceptForSession", "createdAt": "2026-12-26T10:00:00.000Z",
+            }))).await.unwrap();
+            assert_eq!(agent.read().await.unwrap()["id"], 9);
+        }
+        agent.say("m1", "reply 1").await;
+        agent.end_turn(&prompt, "end_turn").await;
+        at_rest(&engine, &thread, 1).await;
+        agents.push(agent);
+    }
+    pass(1).await;
+    pass(2).await;
+    let mut ended = Vec::new();
+    for (at, agent) in agents.iter_mut().enumerate() {
+        if let Ok(None) = timeout(Duration::from_millis(100), agent.read()).await {
+            ended.push(at);
+        }
+    }
+    assert_eq!(ended, [1]);
+    let done: Vec<_> = agents.into_iter().map(|mut agent| tokio::spawn(async move { while agent.read().await.is_some() {} let _ = agent.exit.send(Some(0)); })).collect();
+    engine.shutdown().await;
+    for one in done { one.await.unwrap(); }
 }
 
 #[tokio::test]
@@ -1038,6 +1213,13 @@ async fn a_plan_without_spark_gets_the_default_model() {
 }
 
 impl Agent {
+    /// The engine quits, and the agent with it.
+    async fn leaves(mut self, engine: &ChatEngine) {
+        let ended = tokio::spawn(async move { while self.read().await.is_some() {} let _ = self.exit.send(Some(0)); });
+        engine.shutdown().await;
+        ended.await.unwrap();
+    }
+
     /// The next request of `method`, past the options set before it.
     async fn expect_past(&mut self, method: &str) -> Value {
         loop {
@@ -1112,6 +1294,49 @@ fn turn_start(turn: usize) -> ClientThreadCommand {
         "assistantDeliveryMode": "streaming", "dispatchMode": "queue", "runtimeMode": "auto", "interactionMode": "default",
         "createdAt": format!("2026-12-26T10:0{turn}:00.000Z"),
     }))
+}
+
+/// The real programs: an agent at rest is idle though a tool server of the person's runs under it, and is not
+/// while a command it left runs. As the test below, on a fake model that has a cue for one ("CUE_leave");
+/// `CASCADE_ACP_LIVE_AGENT` says whose.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn live_a_command_left_running_keeps_its_agent() {
+    use cascade_chat::provider::claude_driver::ClaudeDriver;
+    let root = std::path::PathBuf::from(std::env::var("CASCADE_ACP_LIVE").expect("set CASCADE_ACP_LIVE"));
+    let (work, over_acp) = (root.join("work"), Arc::new(AtomicBool::new(true)));
+    std::fs::create_dir_all(&work).unwrap();
+    let mut input = start_input(RuntimeMode::FullAccess);
+    input.cwd = Some(work.to_string_lossy().into_owned());
+    let (driver, nap): (Box<dyn ProviderAdapter>, _) = match std::env::var("CASCADE_ACP_LIVE_AGENT").as_deref() {
+        Ok("claude") => {
+            input.model_selection = Some(serde_json::from_value(json!({ "provider": "claudeAgent", "model": "claude-opus-5-6" })).unwrap());
+            (Box::new(ClaudeDriver::new(std::env::temp_dir(), over_acp)), "sleep 614")
+        }
+        _ => (Box::new(CodexDriver::new(std::env::temp_dir(), over_acp)), "sleep 613"),
+    };
+    let (sink, events) = mpsc::channel(4096);
+    let mut chat = Chat { handle: driver.start_session(input, sink, Arc::new(ProcessSpawner)), events, spawner: ScriptedSpawner::new() };
+    let runs = |what: &str| std::process::Command::new("pgrep").args(["-qf", what]).status().unwrap().success();
+    chat.send(message("hello")).await.unwrap().unwrap();
+    assert!(!chat.handle.is_idle().await.unwrap(), "it is at work");
+    chat.until("turn.completed").await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(runs("stdio-mcp.mjs"), "the person's tool server runs");
+    assert!(chat.handle.is_idle().await.unwrap(), "at rest");
+    chat.send(message("CUE_leave")).await.unwrap().unwrap();
+    chat.until("turn.completed").await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(runs(&format!("^{nap}$")), "the command runs on");
+    assert!(!chat.handle.is_idle().await.unwrap(), "a command it left runs");
+    std::process::Command::new("pkill").args(["-f", &format!("^{nap}$")]).status().unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while !chat.handle.is_idle().await.unwrap() {
+        assert!(tokio::time::Instant::now() < deadline, "at rest again");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    chat.handle.stop().await.unwrap();
+    eprintln!("ok");
 }
 
 /// The real `codex-acp` and Codex, one chat through both drivers: approve, Stop, a message mid-turn, a

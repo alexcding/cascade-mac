@@ -248,6 +248,10 @@ impl CodexAdapter {
             SessionCommand::SetRuntimeMode { mode, reply } => {
                 let _ = reply.send(manager.set_runtime_mode(mode));
             }
+            // Asked only of an agent driven over ACP.
+            SessionCommand::IsIdle { reply } => {
+                let _ = reply.send(Ok(false));
+            }
             SessionCommand::Stop { reply } => {
                 manager.stop_session().await;
                 let _ = reply.send(Ok(()));

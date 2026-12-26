@@ -39,6 +39,8 @@ pub struct AcpEvents {
     plan: Option<String>,
     /// Whether the turn at work only plans, and may then give its plan in a message's tags (Claude's).
     pub planning: bool,
+    /// Claude was told to wake by itself later, which its own process counts down to.
+    pub wakes: bool,
 }
 
 struct Said {
@@ -203,7 +205,7 @@ fn read_call(id: &str, call: &Value) -> Call {
 
 impl AcpEvents {
     pub fn new(agent: AcpAgent) -> Self {
-        Self { agent, said: None, calls: HashMap::new(), used: HashSet::new(), tokens: Value::Null, plan: None, planning: false }
+        Self { agent, said: None, calls: HashMap::new(), used: HashSet::new(), tokens: Value::Null, plan: None, planning: false, wakes: false }
     }
 
     /// What a call's row holds so far, for the approval that names it.
@@ -343,6 +345,7 @@ impl AcpEvents {
             call.detail = None;
             return told.push((item(), ProviderRuntimeEventBody::ItemCompleted(call.payload(status))));
         };
+        self.wakes |= !failed && matches!(tool.as_str(), "ScheduleWakeup" | "CronCreate");
         call.data["result"] = json!({ "type": "tool_result", "tool_use_id": id, "content": result, "is_error": failed });
         let output = extract_text_content(result);
         if let Some(stream_kind) = tool_result_stream_kind(call.item).filter(|_| !output.is_empty()) {

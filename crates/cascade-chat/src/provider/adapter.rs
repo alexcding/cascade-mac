@@ -73,6 +73,8 @@ pub enum SessionCommand {
     RespondToRequest { request_id: ApprovalRequestId, decision: ProviderApprovalDecision, reply: Reply<()> },
     RespondToUserInput { request_id: ApprovalRequestId, answers: ProviderUserInputAnswers, reply: Reply<()> },
     SetRuntimeMode { mode: RuntimeMode, reply: Reply<()> },
+    /// Whether the agent is at nothing, a command it left running included, so that ending it loses nothing.
+    IsIdle { reply: Reply<bool> },
     /// Ends the CLI. The session emits `session.exited` and its task finishes.
     Stop { reply: Reply<()> },
 }
@@ -110,6 +112,10 @@ impl ProviderSessionHandle {
             .send(command(reply))
             .map_err(|_| anyhow!("the provider session has ended"))?;
         answer.await.map_err(|_| anyhow!("the provider session ended before it answered"))?
+    }
+
+    pub async fn is_idle(&self) -> Result<bool> {
+        self.ask(|reply| SessionCommand::IsIdle { reply }).await
     }
 
     pub async fn send_turn(&self, input: ProviderSendTurnInput) -> Result<ProviderTurnStartResult> {

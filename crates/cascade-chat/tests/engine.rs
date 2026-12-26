@@ -635,6 +635,7 @@ impl cascade_chat::provider::adapter::ProviderAdapter for DeafToInterrupts {
                     SessionCommand::RespondToUserInput { request_id, answers, reply } => {
                         tokio::spawn(async move { let _ = reply.send(inner.respond_to_user_input(request_id, answers).await); });
                     }
+                    SessionCommand::IsIdle { reply } => _ = reply.send(Ok(false)),
                     SessionCommand::SetRuntimeMode { mode, reply } => {
                         tokio::spawn(async move { let _ = reply.send(inner.set_runtime_mode(mode).await); });
                     }

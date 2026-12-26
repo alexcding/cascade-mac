@@ -514,7 +514,8 @@ moves between them. Codex's Ask mode always takes today's driver, as ACP has no 
 it: never let one fall to a mode that asks less. An approval is answered by what an option is, never by
 its place, and never with one that writes a rule for later conversations. `codex-acp` comes with the app
 (`Contents/Helpers`, pinned in `macos/scripts/build-codex-acp.sh`; `cli.rs` `locate` takes the app's own copy of a program first); Claude's adapter
-is the person's to install, since its licence does not let us pass it on. `docs/ACP-CHAT.md` has the plan.
+is the person's to install, since its licence does not let us pass it on. `docs/ACP-CHAT.md` has the plan. An agent over ACP at rest ten minutes is ended and
+resumed by the next message, never while a command it left runs (`engine.rs` `ask_idle_agents`).
 
 A session's pane has Chat tabs too (`PaneChatModel`, `PaneChatView`): each starts a chat from its
 own new-chat form (`PaneNewChatForm`), a regular chat with a history of its own that works in the

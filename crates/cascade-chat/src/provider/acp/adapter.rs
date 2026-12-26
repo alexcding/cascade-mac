@@ -7,7 +7,7 @@
 //! told by its state ([`Child`]). What only Claude does is in `claude.rs`.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     future::{poll_fn, Future},
     path::PathBuf,
     sync::Arc,
@@ -62,6 +62,9 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(20);
 const QUIET: Duration = Duration::from_secs(60);
 /// `ResourceNotFound`: a conversation the agent does not have.
 const NOT_FOUND: i32 = -32002;
+/// What a message is refused with when its conversation is gone. The engine begins another, told what was
+/// said, and sends the message again.
+pub(crate) const GONE: &str = "The agent no longer has this chat's conversation.";
 const AUTH_REQUIRED: i32 = -32000;
 /// Codex's own command that makes a conversation's context smaller.
 pub(crate) const COMPACT: &str = "/compact";
@@ -151,6 +154,9 @@ fn refuse(command: SessionCommand, why: &str) {
         | SessionCommand::SetRuntimeMode { reply, .. } => {
             let _ = reply.send(Err(error()));
         }
+        SessionCommand::IsIdle { reply } => {
+            let _ = reply.send(Ok(false));
+        }
         SessionCommand::Stop { reply } => {
             let _ = reply.send(Ok(()));
         }
@@ -210,6 +216,12 @@ struct Session {
     /// The permission mode the session runs in, and the one its next turn is to.
     mode: &'static str,
     wanted_mode: &'static str,
+    /// The person allowed everything for the rest of this session, which its end would take back.
+    lifted: bool,
+    /// The person allowed a tool for this session, which Codex keeps to itself.
+    granted: bool,
+    /// What ran under the agent before it was asked anything: its own servers, no commands of the chat's.
+    ran: HashSet<libc::pid_t>,
     /// What is only Claude's, in a session of its.
     claude: Option<Claude>,
     events: AcpEvents,
@@ -258,7 +270,14 @@ impl AcpAdapter {
     async fn run(&self, input: ProviderSessionStartInput, sink: EventSink, spawner: Arc<dyn Spawner>, mut commands: Commands) {
         let commands = &mut commands;
         // It starts with the first thing asked, which is then told why when it cannot.
-        let Some(first) = commands.recv().await else { return };
+        let first = loop {
+            match commands.recv().await {
+                // Nothing runs that could be ended.
+                Some(SessionCommand::IsIdle { reply }) => _ = reply.send(Ok(false)),
+                Some(first) => break first,
+                None => return,
+            }
+        };
         let agent = self.agent;
         let out = Out { agent, sink, input };
         out.state(RuntimeSessionState::Starting, &format!("Starting {} over ACP", agent.name())).await;
@@ -281,6 +300,9 @@ impl AcpAdapter {
         };
         let mut session = match opened {
             Some(Ok((connection, id, options, mode))) => Session {
+                ran: connection.runs().unwrap_or_default(),
+                lifted: false,
+                granted: false,
                 connection,
                 attachments_dir: self.attachments_dir.clone(),
                 id,
@@ -305,6 +327,10 @@ impl AcpAdapter {
             },
             Some(Err(why)) => {
                 early.into_iter().for_each(|command| refuse(command, &why));
+                if why == GONE {
+                    // The message goes on in another session, which this one's end is no part of.
+                    return;
+                }
                 out.exited(RuntimeSessionExitKind::Error, why).await;
                 return;
             }
@@ -427,6 +453,10 @@ impl AcpAdapter {
                     why = format!("{program} ended while it was starting: {}", connection.last_words().await);
                 }
                 connection.stop().await;
+                if i32::from(error.code) == NOT_FOUND && input.resume_cursor.is_some() && input.fork_source_resume_cursor.is_none() {
+                    tracing::warn!(agent = name, "chat: a conversation is gone; another is begun and told what was said");
+                    return Err(GONE.into());
+                }
                 if i32::from(error.code) == AUTH_REQUIRED {
                     why = signed_out(agent).into();
                 }
@@ -481,14 +511,7 @@ impl AcpAdapter {
         let own = conversation(input.resume_cursor.as_ref());
         let (session, resumed) = match (source, own) {
             (Some(source), _) => (open("session/fork", Some(source)).await?, None),
-            (None, Some(own)) => match open("session/resume", Some(own.clone())).await {
-                // As today's driver: a conversation that is gone is begun again.
-                Err(error) if i32::from(error.code) == NOT_FOUND => {
-                    tracing::warn!(conversation = %own, agent = agent.name(), "chat: there is no such conversation over ACP; a new one was started");
-                    (open("session/new", None).await?, None)
-                }
-                answer => (answer?, Some(own)),
-            },
+            (None, Some(own)) => (open("session/resume", Some(own.clone())).await?, Some(own)),
             _ => (open("session/new", None).await?, None),
         };
         let id = resumed
@@ -906,6 +929,10 @@ impl Session {
                 let reason = answer["stopReason"].as_str().unwrap_or("end_turn").to_owned();
                 // Claude's turn is over so when its plan was kept for the person to answer.
                 let planned = self.claude.is_some() && self.stop_by.is_none() && self.events.has_plan();
+                if let Some(why) = self.cut_short(&reason).filter(|_| self.stop_by.is_none() && !planned) {
+                    self.fail(why, Some(reason)).await;
+                    return self.send_next().await;
+                }
                 let state = if reason == "cancelled" && !planned { RuntimeTurnState::Interrupted } else { RuntimeTurnState::Completed };
                 self.end_turn(state, Some(reason), None).await;
             }
@@ -916,12 +943,37 @@ impl Session {
                     AcpAgent::Codex => describe(&error),
                     AcpAgent::Claude => claude::describe(&error),
                 };
-                let payload = RuntimeErrorPayload { message: message.clone(), class: Some(RuntimeErrorClass::ProviderError), detail: None };
-                self.out.tell(self.turn_id(), None, None, ProviderRuntimeEventBody::RuntimeError(payload)).await;
-                self.end_turn(RuntimeTurnState::Failed, None, Some(message)).await;
+                self.fail(message, None).await;
             }
         }
         self.send_next().await;
+    }
+
+    /// Why a turn that says it is over ended before its work was, which nothing else says.
+    fn cut_short(&self, reason: &str) -> Option<String> {
+        let name = self.name();
+        match reason {
+            "max_tokens" => Some(format!("{name} reached the maximum output length before completing the turn.")),
+            "max_turn_requests" => Some(format!("{name} reached the most steps one turn may take. Send a message to have it go on.")),
+            "refusal" => Some(format!("{name} declined this request. Rephrase it, or choose another model.")),
+            _ => None,
+        }
+    }
+
+    async fn fail(&mut self, message: String, reason: Option<String>) {
+        let payload = RuntimeErrorPayload { message: message.clone(), class: Some(RuntimeErrorClass::ProviderError), detail: None };
+        self.out.tell(self.turn_id(), None, None, ProviderRuntimeEventBody::RuntimeError(payload)).await;
+        self.end_turn(RuntimeTurnState::Failed, reason, Some(message)).await;
+    }
+
+    /// Whether the agent can be ended with nothing lost: no turn, no subagent, nothing asked, no command
+    /// it left running, no time it is to wake by itself, and nothing the person allowed for this session alone.
+    fn is_idle(&self) -> bool {
+        let works = self.turn.is_some() || self.stop_by.is_some() || self.events.has_calls() || self.children.values().any(|child| child.turn.is_some());
+        let waits = !(self.next.is_empty() && self.approvals.is_empty() && self.questions.is_empty() && self.held.is_empty());
+        let wakes = self.events.wakes || self.children.values().any(|child| child.events.wakes);
+        let allowed = self.lifted || self.granted || self.claude.as_ref().is_some_and(|claude| claude.allows_all || !claude.allowed.is_empty());
+        !works && !waits && !wakes && !allowed && self.connection.runs().is_some_and(|runs| runs.is_subset(&self.ran))
     }
 
     async fn send_next(&mut self) {
@@ -1065,10 +1117,14 @@ impl Session {
                 let _ = reply.send(match permission_mode(mode) {
                     Some(mode) => {
                         self.wanted_mode = mode;
+                        self.lifted = false;
                         Ok(())
                     }
                     None => Err(anyhow!("This permission mode needs the chat's session to start again.")),
                 });
+            }
+            SessionCommand::IsIdle { reply } => {
+                let _ = reply.send(Ok(self.is_idle()));
             }
             SessionCommand::Stop { reply } => {
                 // Answered once the process is gone, which `end` waits for.
@@ -1092,12 +1148,14 @@ impl Session {
             return self.resolve_as(approval, decision, answer).await.map_err(|why| anyhow!(why));
         }
         let lifts = decision == ProviderApprovalDecision::AcceptForSession && approval.widens();
+        self.granted |= decision == ProviderApprovalDecision::AcceptForSession && !lifts;
         let ends = decision == ProviderApprovalDecision::Cancel && !approval.widens();
         let who = approval.who.clone();
         self.resolve(approval, decision).await.map_err(|why| anyhow!(why))?;
         if lifts {
             // As today's driver: from the next turn on nothing is asked, and what waits is allowed.
             self.wanted_mode = FULL_ACCESS;
+            self.lifted = true;
             let (lifted, kept) = std::mem::take(&mut self.approvals).into_iter().partition(Approval::widens);
             self.approvals = kept;
             let lifted: Vec<Approval> = lifted;

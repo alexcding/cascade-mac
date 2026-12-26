@@ -127,6 +127,8 @@ pub fn meta(input: &ProviderSessionStartInput) -> Value {
     let mut settings = Map::new();
     if let Some(window) = auto_compact_window_tokens(selection) {
         settings.insert("autoCompactWindow".into(), json!(window));
+        // Or the same variable in the `env` of the person's own settings wins over the chat's.
+        settings.insert("env".into(), json!({ "CLAUDE_CODE_AUTO_COMPACT_WINDOW": window.to_string() }));
     }
     if let Some(thinking) = selection.and_then(|selection| selection.options.as_ref()?.thinking) {
         settings.insert("alwaysThinkingEnabled".into(), json!(thinking));
@@ -227,6 +229,11 @@ fn opened(name: Option<&str>, call: &Value, mode: RuntimeMode) -> (CanonicalRequ
 
 /// An error as a person can read it: the adapter puts the cause behind a heading of ACP's.
 pub fn describe(error: &Error) -> String {
+    // The adapter's own cause for this one is an option the CLI does not know.
+    if error.message.contains("CLAUDE_CODE_EXECUTABLE") && error.message.contains("is too old") {
+        let needs = error.message.split("Update it to ").nth(1).and_then(|rest| rest.split(' ').next()).unwrap_or("the latest version");
+        return format!("Your Claude Code is too old for chats over ACP, which need {needs} or newer. Run `claude update` in a terminal, then send the message again.");
+    }
     match error.message.strip_prefix(PREFIX) {
         Some(why) => why.to_owned(),
         None => connection::describe(error),
@@ -239,6 +246,30 @@ mod tests {
 
     fn call(name: &str, input: Value) -> Value {
         json!({ "toolCallId": "t", "name": name, "rawInput": input })
+    }
+
+    /// As `claude-agent-acp` 0.119.2 says it (`outdatedCliError`).
+    #[test]
+    fn a_claude_too_old_is_told_to_update() {
+        let heading = "The Claude Code that CLAUDE_CODE_EXECUTABLE names (claude) is too old: it cannot take a session's MCP servers and settings over stdin. Update it to 2.1.327 or newer, or unset CLAUDE_CODE_EXECUTABLE to use the Claude Code that comes with the adapter.";
+        let mut error = Error::internal_error().data(json!({ "details": "error: unknown option '--initialize-fields=settings'" }));
+        error.message = format!("{PREFIX}{heading}");
+        for error in [error.clone(), { error.message = heading.into(); error }] {
+            assert!(describe(&error).starts_with("Your Claude Code is too old for chats over ACP, which need 2.1.327 or newer."), "{}", describe(&error));
+        }
+    }
+
+    /// The person's own Claude settings may hold the same variable, which would win over the setting.
+    #[test]
+    fn a_window_the_chat_asks_for_holds() {
+        let input = |options: Value| ProviderSessionStartInput {
+            model_selection: Some(serde_json::from_value(json!({ "provider": "claudeAgent", "model": "claude-opus-5-6", "options": options })).unwrap()),
+            ..serde_json::from_value(json!({ "threadId": "t", "runtimeMode": "full-access" })).unwrap()
+        };
+        let settings = |options: Value| meta(&input(options))["claudeCode"]["options"]["settings"].clone();
+        let asked = settings(json!({ "autoCompactWindow": "200k" }));
+        assert_eq!(asked["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], asked["autoCompactWindow"].to_string());
+        assert!(settings(json!({}))["env"].is_null(), "the person's own stands");
     }
 
     #[test]

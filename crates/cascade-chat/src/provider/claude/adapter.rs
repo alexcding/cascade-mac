@@ -921,7 +921,7 @@ impl ClaudeLoginRefresh {
                 return;
             }
             match spawner.spawn(&spec) {
-                Ok(ChildProcess { stdin, stdout, stderr, exited, terminate }) => {
+                Ok(ChildProcess { stdin, stdout, stderr, exited, terminate, .. }) => {
                     drop(stdin);
                     match tokio::time::timeout(CLAUDE_AUTH_REFRESH_LIMIT, exited).await {
                         Ok(Some(0)) => {}
@@ -1885,7 +1885,7 @@ async fn run_session(
             return;
         }
     };
-    let ChildProcess { stdin, stdout, stderr, exited, terminate } = child;
+    let ChildProcess { stdin, stdout, stderr, exited, terminate, .. } = child;
     let stderr_tail = Arc::new(Mutex::new(VecDeque::new()));
     if let Some(stderr) = stderr {
         tokio::spawn(collect_stderr(stderr, stderr_tail.clone()));
@@ -2467,6 +2467,10 @@ impl ClaudeSessionContext {
             }
             SessionCommand::SetRuntimeMode { mode, reply } => {
                 let _ = reply.send(self.set_runtime_mode(mode).await);
+            }
+            // Asked only of an agent driven over ACP.
+            SessionCommand::IsIdle { reply } => {
+                let _ = reply.send(Ok(false));
             }
             SessionCommand::Stop { reply } => {
                 self.stop_session_internal(true, None).await;

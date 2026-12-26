@@ -4,7 +4,7 @@
 //! Messages stay JSON here, as the other adapters read them: an update of a kind this version does
 //! not know is then one more to pass over, never a connection that fails.
 
-use std::{future::Future, io, pin::Pin, sync::Arc, time::Duration};
+use std::{collections::{HashMap, HashSet}, future::Future, io, pin::Pin, sync::Arc, time::Duration};
 
 use agent_client_protocol::{
     v1::{ConnectionTo, Responder},
@@ -19,7 +19,7 @@ use tokio::{
 };
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
-use crate::provider::process::{SpawnSpec, Spawner};
+use crate::provider::process::{group_leaders_under, SpawnSpec, Spawner};
 
 /// How long an answer to anything but a prompt may take.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
@@ -49,11 +49,13 @@ pub struct AcpConnection {
     /// Until it is told to end.
     close: Option<oneshot::Sender<()>>,
     ended: JoinHandle<()>,
+    pid: Option<libc::pid_t>,
 }
 
 impl AcpConnection {
     pub async fn open(spawner: Arc<dyn Spawner>, spec: &SpawnSpec) -> io::Result<Self> {
         let mut child = spawner.spawn(spec)?;
+        let pid = child.pid;
         let (tell, incoming) = mpsc::unbounded_channel();
         let (updates, requests) = (tell.clone(), tell.clone());
         let (ready, connected) = oneshot::channel();
@@ -122,7 +124,7 @@ impl AcpConnection {
         });
         // Dropped unanswered when the connection ends first, which is then the next thing heard.
         let cx = connected.await.map_err(|_| io::Error::other("the agent ended before it could be spoken to"))?;
-        Ok(Self { cx, incoming, close: Some(close), ended })
+        Ok(Self { cx, incoming, close: Some(close), ended, pid })
     }
 
     /// Sends a request now; the answer may be waited for beside everything else.
@@ -140,6 +142,13 @@ impl AcpConnection {
 
     pub fn notify(&self, method: &str, params: Value) -> Result<(), Error> {
         self.cx.send_notification(UntypedMessage::new(method, params)?)
+    }
+
+    /// The commands and servers that run under the agent. `None` when it cannot be told.
+    pub fn runs(&self) -> Option<HashSet<libc::pid_t>> {
+        let found = self.pid.map_or_else(|| Some(HashMap::new()), group_leaders_under)?;
+        // Codex's own, from its first command on.
+        Some(found.into_iter().filter(|(_, name)| !name.starts_with("codex-code-mode")).map(|(pid, _)| pid).collect())
     }
 
     /// Why the agent is gone, once a request has failed because it is: that failure says only that
