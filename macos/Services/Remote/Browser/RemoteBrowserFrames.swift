@@ -7,7 +7,14 @@ struct RemoteBrowserRequest: Codable, Sendable {
     struct Input: Codable, Sendable {
         let x: Double
         let y: Double
+        /// Down, in heights of the view.
         var scroll: Double?
+        /// To the right, in widths of the view; and how many times larger, about `x` and `y`, before either
+        /// scroll. Only for a Mac whose pictures say it `zooms`: an older one refuses what it does not know.
+        var scrollX: Double?
+        var zoom: Double?
+        /// Nothing but a place: a finger that went down and up there.
+        var isTap: Bool { scroll == nil && scrollX == nil && zoom == nil }
     }
     let task: String
     var tab: String?
@@ -61,6 +68,8 @@ struct RemoteBrowserFrame: Codable, Sendable {
     var parameters: [Data]?
     var unchanged: Bool?
     var missedTap: Bool?
+    /// The page can be zoomed and moved sideways (`Input.zoom`, `Input.scrollX`). Nil from an older Mac.
+    var zooms: Bool?
 
     func sample() throws -> CMSampleBuffer {
         guard let packet, !packet.isEmpty, packet.count <= 4 * 1024 * 1024,

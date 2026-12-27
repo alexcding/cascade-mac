@@ -293,6 +293,41 @@ private func event(_ json: String) throws -> ServerEvent {
     #expect(next.chat?.returned?.text == "keep this draft")
 }
 
+/// Its tabs are in the window's pane column, as a session's here are, and stay open over a new connection.
+@MainActor @Test func aPairedMacsTabsAreInTheContextPane() throws {
+    func made() -> RemoteTerminalModel {
+        RemoteTerminalModel(peer: "ab", session: session("s1", title: "Build"), macName: "Mac mini",
+                            terminal: TerminalSession(pairKey: "s1", cwd: "/elsewhere", paired: true))
+    }
+    let model = made(), next = made()
+    defer { next.retire() }
+    let coordinator = AppCoordinator(factory: NativeCreationFlowFactory(chooseFolder: { nil }))
+    coordinator.root = .remoteTerminal(model)
+    #expect(coordinator.shownRemoteSession == nil && coordinator.root.windowToolbar.pane?.isEmpty != false, "none to ask")
+    for each in [model, next] { each.browserRead = { _ in throw CancellationError() } }
+    #expect(coordinator.shownRemoteSession === model && !coordinator.showsPaneColumn)
+    #expect(coordinator.root.windowToolbar.pane?.map(\.id) == ["pane-visibility"])
+    model.setPaneShown(true)
+    #expect(coordinator.showsPaneColumn)
+    model.browser.select("page")
+    next.takePane(from: model)
+    model.retire()
+    #expect(next.showsPane && next.browser.tab == "page")
+    // Shown again, it stays on a tab that is there, or may be, and leaves one closed there meanwhile to that Mac.
+    next.checkTab()
+    #expect(next.browser.tab == "page", "a Mac that has not said")
+    var there = RemoteSessionStatus(live: true)
+    next.agentState = { there }
+    there.tabs = [.init(id: "page", title: "Page")]
+    next.checkTab()
+    #expect(next.browser.tab == "page")
+    there.tabs = [.init(id: "other", title: "Other")]
+    next.checkTab()
+    #expect(next.browser.tab == nil)
+    model.setPaneShown(true)
+    #expect(!model.showsPane, "over is over")
+}
+
 @MainActor @Test func aPairedMacsSessionsAreInItsProjectsFolders() {
     let peer = RemotePeer(id: "ab", name: "Mac mini", reach: .online)
     let other = WorkspaceSession(id: "s3", projectId: "q", workspace: "/q", worktree: "/q-s3",

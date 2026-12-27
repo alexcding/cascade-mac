@@ -328,6 +328,9 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
   the transcript has it. Into a question or a list on the screen none is typed, as its Enter would answer: it goes back into the box, as it does when the agent has gone and only its shell
   would read it. Voice control picks from no list by itself, and a screen the app
   cannot draw offers the terminal. Claude's lists are not read.
+- **A paired Mac's session has the pane column too** (`RemoteSessionPane`, `AppCoordinator.shownRemoteSession`): its tabs in the strip, picked
+  here and opened or closed there, and the picked one's pictures under it, mounted only while the pane is open. A pinch or a drag on a tab,
+  here or on the phone, is done to the page on its own Mac (`BrowserViewport`, `Input.zoom`), sent only where its pictures say `zooms`.
 - **What a paired phone watches is pushed to it, and held to what it has shown** (`remote/live.rs`, `flow.rs`; `docs/remote/07-browser.md`):
   a tab's pictures or the simulator's own video. Late pictures are never sent: skip before the encoder, never after it.
 - **A paired phone reaches this Mac from another network through iCloud's introduction** (`docs/remote/08-anywhere.md`).
@@ -860,8 +863,9 @@ user collapses from the divider is told back to the workspace.
   must not reach into that zone: a background drawn into the top safe area, or a SwiftUI
   `ScrollView` (which stretches itself up under the title bar), covers the strip and takes its
   clicks — use `.background(Theme.paneBackground, ignoresSafeAreaEdges: [])`.
-  The session toolbar is the run button and build title leading and Terminal / Chat trailing, with
-  nothing in the middle: the agent's model and context are its own to show, in its status line in
+  The session toolbar is the title leading and Terminal / Chat trailing. An Xcode project's title
+  (`SessionWorkspaceBuildTitle`) is a menu: Open in Xcode, Run or Stop, Show Build Log once there is one (the log is nowhere else), and a menu each for the scheme and
+  the run destination. There is nothing in the middle: the agent's model and context are its own to show, in its status line in
   the terminal (Cascade's `cascade-statusline.sh` draws one for Claude when the person has none) and
   in the message box in Chat; Compact and Clear are in the Product menu. Next Model (⌘D) and a preset's own key go
   through the app's key monitor ahead of the terminal; over the terminal they move a pick in the

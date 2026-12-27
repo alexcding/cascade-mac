@@ -455,12 +455,13 @@ extension AppViewModel {
         model.onReconnect = { [weak self, weak model] startError in
             guard let self, let model, remoteTerminals[key] === model else { return }
             remoteTerminals[key] = nil
-            if let chat = model.chat, chat.hasUnsent {
-                remoteTerminal(peer: peer, session: id)?.takeUnsent(from: chat)
-            }
-            model.retire()
             // Said by the screen that follows, the one on screen now; one left is not kept for later.
             if let startError, selection == .remoteSession(peer: peer, session: id) { remoteStartErrors[key] = startError }
+            // Before it is retired, which shuts its pane.
+            let next = remoteTerminal(peer: peer, session: id)
+            if let chat = model.chat, chat.hasUnsent { next?.takeUnsent(from: chat) }
+            next?.takePane(from: model)
+            model.retire()
             coordinator.refreshRoot()
         }
         model.startError = remoteStartErrors.removeValue(forKey: key)
@@ -509,9 +510,11 @@ extension AppViewModel {
             let paired = remotePeers.peer(model.peer) != nil
             if paired, record?.agent == model.agent { continue }
             remoteTerminals[key] = nil
-            if paired, record != nil, let chat = model.chat, chat.hasUnsent,
+            let unsent = model.chat.flatMap { $0.hasUnsent ? $0 : nil }
+            if paired, record != nil, unsent != nil || model.showsPane,
                let replacement = remoteTerminal(peer: model.peer, session: model.sessionID) {
-                replacement.takeUnsent(from: chat)
+                if let unsent { replacement.takeUnsent(from: unsent) }
+                replacement.takePane(from: model)
             }
             model.retire()
         }

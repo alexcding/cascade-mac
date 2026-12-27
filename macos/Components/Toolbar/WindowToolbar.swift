@@ -29,6 +29,8 @@ struct WindowToolbarItem: Identifiable {
         case glass
         /// Drawn as it is, with no capsule: a title, or controls that carry their own shapes.
         case plain
+        /// A screen's title: as `plain`, as wide as it asks to be, and cut shorter only where the window has no more room for it.
+        case title
         /// Takes whatever width its section leaves: a compact tab bar, which draws its own glass.
         case fill
         /// A choice of one as the system's toolbar item group: segments of symbols while the
@@ -97,8 +99,8 @@ struct WindowToolbarItem: Identifiable {
     }
 
     /// The page name, flat at the leading edge: the window's own title is hidden.
-    static func title(_ title: String, font: Font = .windowTitle) -> Self {
-        Self("title", style: .plain, priority: .high) { PageTitle(title: title, font: font) }
+    static func title(_ title: String) -> Self {
+        Self("title", style: .title, priority: .high) { PageTitle(title: title) }
     }
 }
 

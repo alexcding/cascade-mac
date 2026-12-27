@@ -214,6 +214,35 @@ import Testing
         #expect(controller.room.afterLeading > 500)
     }
 
+    // A title has the width it asks for while there is room, its limit at most, and gives way before the
+    // items after it do: they stay in the toolbar, beside a title cut short.
+    @Test(.timeLimit(.minutes(1)), arguments: [3, 60, 400]) func aTitleIsCutOnlyWhereThereIsNoRoom(letters: Int) async throws {
+        let window = Self.splitWindow()
+        defer { window.close() }
+        let text = String(repeating: "n", count: letters)
+        let controller = MainToolbarController {
+            WindowToolbar(leading: [.title(text)], trailing: [WindowToolbarItem("mode", style: .plain) { Color.clear.frame(width: 80, height: 20) }])
+        }
+        controller.window = window
+        window.moveAside(); window.orderFront(nil)
+        let whole = NSHostingView(rootView: PageTitle(title: text)).fittingSize.width
+        #expect(whole <= PageTitle<EmptyView>.maxWidth + PageTitle<EmptyView>.leadingInset)
+        func frame(_ id: String) -> NSRect? {
+            // The title stands at the start of the room it is given.
+            Self.view(id, in: window).map { id == "title" ? $0.subviews.first ?? $0 : $0 }.map { $0.convert($0.bounds, to: nil) }
+        }
+        for width in [1200.0, 700, 1200] {
+            window.setContentSize(NSSize(width: width, height: 300))
+            try await Task.sleep(for: .milliseconds(200))
+            window.layoutIfNeeded()
+            let title = try #require(frame("title")), mode = try #require(frame("mode"))
+            #expect(window.toolbar?.visibleItems?.contains { $0.itemIdentifier.rawValue == "mode" } == true)
+            #expect(title.maxX <= mode.minX, "\(title) \(mode)")
+            if title.minX + whole < mode.minX - 40 { #expect(abs(title.width - whole) < 2, "\(title) of \(whole)") }
+            else { #expect(mode.minX - title.maxX < 60, "\(title) \(mode)") }
+        }
+    }
+
     // The sidebar's toggle leads, after the traffic lights, and its own items (New Task's compose
     // button) sit at its trailing edge, against the divider, after the section's slack.
     @Test(.timeLimit(.minutes(1))) func sidebarItemsSitAgainstTheDivider() async throws {

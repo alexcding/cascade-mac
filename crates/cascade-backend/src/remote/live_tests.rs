@@ -183,6 +183,35 @@ async fn a_tap_names_the_picture_it_was_on_and_scrolling_adds_up() {
 }
 
 #[tokio::test]
+async fn a_pinch_is_no_tap_and_adds_up_with_moving() {
+    let host = host().await;
+    let mut asked = host.app(|count, _| Some(picture(count)));
+    let mut line = host.open("s", "tabs", &host.token).await.unwrap();
+    say(&mut line, view(1)).await;
+    hear(&mut line).await;
+    asked.recv().await.unwrap();
+    // No picture is made until the first was drawn, so all of these go with the next.
+    for input in [
+        json!({ "x": 0.2, "y": 0.2, "zoom": 1.5 }),
+        json!({ "x": 0.5, "y": 0.25, "scroll": 0.5, "scrollX": -0.25, "zoom": 2.0 }),
+        json!({ "x": 0.5, "y": 0.5, "scrollX": 3.0 }),
+        json!({ "x": 0.5, "y": 0.5, "zoom": 100.0 }),
+    ] {
+        say(&mut line, json!({ "input": input })).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    say(&mut line, json!({ "shown": "c1" })).await;
+    let mut inputs = Vec::new();
+    while inputs.is_empty() {
+        let next = tokio::time::timeout(Duration::from_secs(5), asked.recv()).await.unwrap().unwrap();
+        if !next["input"].is_null() {
+            inputs.push(next["input"].clone());
+        }
+    }
+    assert_eq!(inputs, [json!({ "x": 0.5, "y": 0.25, "scroll": 0.5, "scrollX": -0.25, "zoom": 3.0 })], "what is out of bounds is left out");
+}
+
+#[tokio::test]
 async fn a_still_page_sends_nothing_and_a_panel_that_changed_begins_afresh() {
     let host = host().await;
     let mut asked = host.app(|count, _| match count {

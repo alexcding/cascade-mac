@@ -35,7 +35,16 @@ struct Input {
     x: f64,
     y: f64,
     scroll: Option<f64>,
+    /// To the right, in widths of the view.
+    #[serde(rename = "scrollX", skip_serializing_if = "Option::is_none")]
+    scroll_x: Option<f64>,
+    /// How many times larger, about `x` and `y`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    zoom: Option<f64>,
 }
+
+/// The most one picture zooms.
+const ZOOM: std::ops::RangeInclusive<f64> = 0.1..=10.0;
 
 type Answer = Result<Value, ApiError>;
 
@@ -97,7 +106,28 @@ impl Request {
 
 impl Input {
     fn valid(&self) -> bool {
-        (0.0..1.0).contains(&self.x) && (0.0..1.0).contains(&self.y) && self.scroll.is_none_or(|by| by.abs() <= 2.0)
+        (0.0..1.0).contains(&self.x)
+            && (0.0..1.0).contains(&self.y)
+            && [self.scroll, self.scroll_x].iter().flatten().all(|by| by.abs() <= 2.0)
+            && self.zoom.is_none_or(|by| ZOOM.contains(&by))
+    }
+
+    /// Nothing but a place. Whatever else a finger does is no click.
+    fn is_tap(&self) -> bool {
+        self.scroll.is_none() && self.scroll_x.is_none() && self.zoom.is_none()
+    }
+
+    /// `next` on top of what was not sent yet.
+    fn add(&mut self, next: Input) {
+        fn sum(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+            a.map_or(b, |a| Some(a + b.unwrap_or_default()))
+        }
+        (self.x, self.y) = (next.x, next.y);
+        self.scroll = sum(self.scroll, next.scroll);
+        self.scroll_x = sum(self.scroll_x, next.scroll_x);
+        if let Some(by) = next.zoom {
+            self.zoom = Some((self.zoom.unwrap_or(1.0) * by).clamp(*ZOOM.start(), *ZOOM.end()));
+        }
     }
 }
 
@@ -168,7 +198,8 @@ const STILL_PACE: Duration = Duration::from_millis(250);
 struct Wanted {
     view: Option<View>,
     tap: Option<(Input, Option<String>)>,
-    scroll: Option<Input>,
+    /// Scrolling and zooming, all of it since the last picture.
+    moved: Option<Input>,
     hold: bool,
     /// The pictures sent, by their cursors.
     flow: Flow<String>,
@@ -177,18 +208,15 @@ struct Wanted {
 impl Wanted {
     fn hear(&mut self, word: Word) {
         if let Some(view) = word.view {
-            (self.tap, self.scroll, self.hold) = (None, None, false);
+            (self.tap, self.moved, self.hold) = (None, None, false);
             self.flow.clear();
             self.view = Some(view);
         }
         if let Some(input) = word.input.filter(Input::valid) {
-            match (input.scroll, self.scroll.as_mut()) {
-                (None, _) => self.tap = Some((input, word.seen.filter(|id| id.len() <= 64))),
-                (Some(by), Some(scroll)) => {
-                    (scroll.x, scroll.y) = (input.x, input.y);
-                    scroll.scroll = scroll.scroll.map(|before| before + by);
-                }
-                (Some(_), None) => self.scroll = Some(input),
+            match self.moved.as_mut() {
+                _ if input.is_tap() => self.tap = Some((input, word.seen.filter(|id| id.len() <= 64))),
+                Some(moved) => moved.add(input),
+                None => self.moved = Some(input),
             }
         }
         if let Some(shown) = word.shown {
@@ -204,14 +232,15 @@ impl Wanted {
         if let Some(tap) = self.tap.take() {
             return Some(tap);
         }
-        let mut scroll = self.scroll.take()?;
-        let by = scroll.scroll.unwrap_or_default();
-        let step = by.clamp(-2.0, 2.0);
-        if step != by {
-            self.scroll = Some(Input { scroll: Some(by - step), ..scroll });
+        let mut moved = self.moved.take()?;
+        let step = |by: Option<f64>| by.map(|by| by.clamp(-2.0, 2.0));
+        let (down, right) = (step(moved.scroll), step(moved.scroll_x));
+        if (down, right) != (moved.scroll, moved.scroll_x) {
+            let left = |by: Option<f64>, step: Option<f64>| by.zip(step).map(|(by, step)| by - step);
+            self.moved = Some(Input { scroll: left(moved.scroll, down), scroll_x: left(moved.scroll_x, right), zoom: None, ..moved });
         }
-        scroll.scroll = Some(step);
-        Some((scroll, None))
+        (moved.scroll, moved.scroll_x) = (down, right);
+        Some((moved, None))
     }
 }
 
@@ -251,9 +280,9 @@ pub(super) async fn push(
                     Some(_) if !wanted.flow.keeps_up() => Err(Some(GONE)),
                     Some(view) => {
                         if !interactive {
-                            (wanted.tap, wanted.scroll) = (None, None);
+                            (wanted.tap, wanted.moved) = (None, None);
                         }
-                        let asked = cursor.is_some() && (wanted.tap.is_some() || wanted.scroll.is_some());
+                        let asked = cursor.is_some() && (wanted.tap.is_some() || wanted.moved.is_some());
                         let pace = if view.low_data { SLOW_PACE } else { PACE };
                         let pace = if asked { PACE } else { (pace * (1 << still)).min(STILL_PACE) };
                         let left = pace.saturating_sub(began.elapsed());
@@ -314,7 +343,7 @@ pub(super) async fn push(
                             continue;
                         }
                         if document != picture["document"] {
-                            wanted.scroll = None;
+                            wanted.moved = None;
                         }
                         if let Some(cursor) = &cursor {
                             wanted.flow.sent(cursor.clone());

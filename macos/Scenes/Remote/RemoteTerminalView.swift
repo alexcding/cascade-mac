@@ -39,12 +39,36 @@ import SwiftUI
         self.terminal = terminal
     }
 
+    /// Reads the session's tabs from that Mac: nil where there is none to ask.
     @ObservationIgnored var browserRead: RemoteBrowserRead?
-    private(set) var showsBrowser = false
+    /// The tab shown and its picture, while the pane is open.
+    let browser = RemoteBrowserModel()
+    /// The context pane beside the terminal, with that Mac's tabs in it (`RemoteSessionPane`).
+    private(set) var showsPane = false
 
-    func toggleBrowser() {
-        guard !retired, browserRead != nil else { return }
-        showsBrowser.toggle()
+    func setPaneShown(_ shown: Bool) {
+        guard !retired, browserRead != nil, showsPane != shown else { return }
+        showsPane = shown
+    }
+
+    /// The session's tabs on that Mac: as its pictures say while it sends any, else as it last reported them.
+    var tabs: [RemoteBrowserFrame.Tab] {
+        if showsPane, browser.ready { return browser.tabs }
+        return agentState()?.tabs ?? browser.tabs
+    }
+
+    /// Before the pane asks for pictures again: the tab it was on may have been closed there meanwhile, and would be
+    /// refused for as long as it was asked for.
+    func checkTab() {
+        guard let tab = browser.tab, let there = agentState()?.tabs, !there.contains(where: { $0.id == tab }) else { return }
+        browser.forgetTab()
+    }
+
+    /// The pane as `previous` had it: a connection made again is the same screen.
+    func takePane(from previous: RemoteTerminalModel) {
+        guard previous.showsPane else { return }
+        if let tab = previous.browser.tab { browser.select(tab) }
+        setPaneShown(true)
     }
 
     var canShowChat: Bool { !retired && makeChat != nil }
@@ -134,7 +158,7 @@ import SwiftUI
     func retire() {
         guard !retired else { return }
         retired = true
-        showsBrowser = false
+        showsPane = false
         browserRead = nil
         chat?.retire()
         terminal.disconnect()
@@ -145,17 +169,6 @@ struct RemoteTerminalView: View {
     let model: RemoteTerminalModel
 
     var body: some View {
-        HSplitView {
-            terminal
-            if model.showsBrowser, let read = model.browserRead {
-                RemoteBrowserView(task: model.sessionID, read: read)
-                    .id(ObjectIdentifier(model))
-                    .frame(minWidth: 280, idealWidth: 420)
-            }
-        }
-    }
-
-    private var terminal: some View {
         TerminalPane(session: model.terminal)
             .allowsHitTesting(!model.showsChat)
             .overlay(alignment: .top) {

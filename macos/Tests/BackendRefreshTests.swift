@@ -552,3 +552,31 @@ private actor RefreshTransport: BackendTransport {
     #expect(split.splitView(view, constrainSplitPosition: screenStart + 600, ofSubviewAt: 1) == screenStart + 600)
     #expect(split.splitView(view, constrainSplitPosition: 200, ofSubviewAt: 0) == 200)
 }
+
+/// A paired Mac's tabs stand in the window's real pane column as a session's do: the strip in the toolbar's
+/// zone, and the picture under it, not behind the toolbar.
+@MainActor @Test func aPairedMacsPaneLeavesTheToolbarsZoneToItsStrip() async throws {
+    let model = refreshApp(RefreshRuntime(), preferences: TestDefaults.store("remote-pane"))
+    let controller = MainWindowController(model: model)
+    let window = try #require(controller.window)
+    window.moveAside(); window.orderBack(nil)
+    defer { window.orderOut(nil) }
+    let session = WorkspaceSession(id: "s1", projectId: "p", workspace: "/r", worktree: "/r-s1", title: "Build", branch: "b", url: "", createdAt: nil)
+    let remote = RemoteTerminalModel(peer: "ab", session: session, macName: "Mac mini",
+                                     terminal: TerminalSession(pairKey: "s1", cwd: "/elsewhere", paired: true))
+    defer { remote.retire() }
+    remote.browserRead = { _ in throw CancellationError() }
+    model.coordinator.root = .remoteTerminal(remote)
+    remote.setPaneShown(true)
+    func picture(in view: NSView?) -> NSView? {
+        guard let view else { return nil }
+        return view is BrowserVideoSurface.Host ? view : view.subviews.lazy.compactMap { picture(in: $0) }.first
+    }
+    func top() -> CGFloat? { picture(in: window.contentView).map { $0.convert($0.bounds, to: nil).maxY } }
+    try await refreshEventually {
+        window.layoutIfNeeded()
+        return (picture(in: window.contentView)?.frame.width ?? 0) >= MainWindowMetrics.paneMin - 1
+    }
+    #expect(window.contentLayoutRect.maxY < window.frame.height - 30, "there is a toolbar")
+    #expect(abs(try #require(top()) - window.contentLayoutRect.maxY) < 1)
+}

@@ -20,16 +20,17 @@ import Network
     private(set) var cursor: String?
     private var document: String?
     var acceptsInput: Bool { interactive && presentedCursor != nil && presentedCursor == cursor }
-    var scrolls: Bool { ready && interactive }
     var viewOnly: Bool { ready && !interactive }
     var missedTap: String?
     private var rendered = CGSize.zero
     private var pending: (cursor: String, input: RemoteBrowserRequest.Input)?
     /// The last two, the newest first: a tap can be of the one before, when another came meanwhile.
     private var pictures = [(cursor: String, image: CIImage)]()
-    /// Scrolling not sent yet, in points. Each request takes all there is, so a slow link takes bigger steps
-    /// and never falls behind the finger.
-    private var scrolled: (point: CGPoint, distance: CGFloat)?
+    /// Scrolling and zooming not sent yet, in points. Each request takes all there is, so a slow link takes
+    /// bigger steps and never falls behind the finger.
+    private var moved: (point: CGPoint, by: CGSize, zoom: CGFloat)?
+    /// The Mac takes zooming and going sideways, as its pictures say; an older one refuses either.
+    private var zooms = false
     private var coasting: Task<Void, Never>?
     /// A finger is down and may be about to tap: the picture it is on stays, or the tap would be of another.
     private(set) var touched = false
@@ -55,6 +56,12 @@ import Network
         reset()
         tab = id
         sayView()
+    }
+
+    /// The Mac picks the tab again: the one picked here is closed there.
+    func forgetTab() {
+        reset()
+        tab = nil
     }
 
     func touch(_ down: Bool) {
@@ -85,51 +92,69 @@ import Network
         return display.same(then.image, now.image, near: CGPoint(x: input.x, y: input.y), within: 44 / size.width)
     }
 
-    /// Scrolls by `distance` points, down when positive. Unlike a tap it needs no picture to be of.
-    func scroll(at point: CGPoint, by distance: CGFloat) {
-        guard ready, interactive, distance != 0, let input = input(at: point, scroll: distance) else { return }
-        if let line { return line.say(.init(input: input)) }
-        scrolled = (point, (scrolled?.distance ?? 0) + distance)
+    /// Scrolls by `distance` points, down when positive.
+    func scroll(at point: CGPoint, by distance: CGFloat) { move(at: point, by: CGSize(width: 0, height: distance)) }
+
+    /// Zooms `zoom` times about `point`, then scrolls by `distance` points, to the right and down when positive.
+    /// Unlike a tap it needs no picture to be of.
+    func move(at point: CGPoint, by distance: CGSize, zoom: CGFloat = 1) {
+        let across = zooms ? distance.width : 0, zoom = zooms && zoom.isFinite && zoom > 0 ? zoom : 1
+        guard ready, interactive, across != 0 || distance.height != 0 || zoom != 1 else { return }
+        let by = CGSize(width: across, height: distance.height)
+        if let line {
+            if let input = input(at: point, by: by, zoom: zoom) { line.say(.init(input: input)) }
+            return
+        }
+        guard input(at: point) != nil else { return }
+        moved = (point, CGSize(width: (moved?.by.width ?? 0) + across, height: (moved?.by.height ?? 0) + distance.height),
+                 (moved?.zoom ?? 1) * zoom)
         pause?.cancel()
     }
 
     /// Goes on after a flick, slower and slower.
-    func coast(at point: CGPoint, by distance: CGFloat) {
+    func coast(at point: CGPoint, by distance: CGSize) {
         coasting?.cancel()
-        guard abs(distance) > 20 else { return }
+        guard hypot(distance.width, distance.height) > 20 else { return }
         coasting = Task { [weak self] in
             var left = distance
-            while abs(left) > 1 {
+            while hypot(left.width, left.height) > 1 {
                 do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
                 guard let self else { return }
-                let step = left * 0.09
-                scroll(at: point, by: step)
-                left -= step
+                let step = CGSize(width: left.width * 0.09, height: left.height * 0.09)
+                move(at: point, by: step)
+                left = CGSize(width: left.width - step.width, height: left.height - step.height)
             }
         }
     }
 
-    private func input(at point: CGPoint, scroll: CGFloat? = nil) -> RemoteBrowserRequest.Input? {
+    /// A tap at `point`, or with `by` what `move` does there. The Mac takes two views' worth at once, and ten times.
+    private func input(at point: CGPoint, by distance: CGSize? = nil, zoom: CGFloat = 1) -> RemoteBrowserRequest.Input? {
         guard size == rendered, size.width > 0, size.height > 0 else { return nil }
         let x = point.x / size.width, y = point.y / size.height
         guard (0..<1).contains(x), (0..<1).contains(y) else { return nil }
-        return .init(x: x, y: y, scroll: scroll.map { min(2, max(-2, $0 / size.height)) })
+        guard let distance else { return .init(x: x, y: y) }
+        return .init(x: x, y: y, scroll: min(2, max(-2, distance.height / size.height)),
+                     scrollX: distance.width == 0 ? nil : min(2, max(-2, distance.width / size.width)),
+                     zoom: zoom == 1 ? nil : min(10, max(0.1, zoom)))
     }
 
     private func nextInput() -> RemoteBrowserRequest.Input? {
         defer { pending = nil }
         if let pending, pending.cursor == cursor { return pending.input }
-        guard cursor != nil, interactive, let next = scrolled else { return nil }
+        guard cursor != nil, interactive, let next = moved else { return nil }
         // The Mac takes two pages at once; the rest goes with the next.
-        let most = 2 * size.height, step = min(most, max(-most, next.distance))
-        scrolled = step == next.distance ? nil : (next.point, next.distance - step)
-        return input(at: next.point, scroll: step)
+        let step = CGSize(width: min(2 * size.width, max(-2 * size.width, next.by.width)),
+                          height: min(2 * size.height, max(-2 * size.height, next.by.height)))
+        moved = step == next.by ? nil
+            : (next.point, CGSize(width: next.by.width - step.width, height: next.by.height - step.height), 1)
+        return input(at: next.point, by: step, zoom: next.zoom)
     }
 
     private func reset() {
         pending = nil
         pictures = []
-        scrolled = nil
+        moved = nil
+        zooms = false
         coasting?.cancel()
         cursor = nil
         document = nil
@@ -235,6 +260,7 @@ import Network
                     if document != frame.document || !frame.acceptsInput { coasting?.cancel() }
                     document = frame.document
                     interactive = frame.acceptsInput
+                    zooms = frame.zooms == true
                     cursor = frame.cursor
                     ready = true
                     losses = 0
@@ -288,7 +314,7 @@ import Network
                 }
                 if size != rendered { reset() }
                 let asked = size
-                if touched, pending == nil, scrolled == nil, ready, presentedCursor == cursor {
+                if touched, pending == nil, moved == nil, ready, presentedCursor == cursor {
                     await rest(.milliseconds(100))
                     continue
                 }
@@ -340,9 +366,10 @@ import Network
                 if tabs != frame.tabs { tabs = frame.tabs }
                 if tab != frame.tab { tab = frame.tab }
                 if document != frame.document { pictures = Array(pictures.prefix(1)) }
-                if document != frame.document || !frame.acceptsInput { scrolled = nil; coasting?.cancel() }
+                if document != frame.document || !frame.acceptsInput { moved = nil; coasting?.cancel() }
                 document = frame.document
                 interactive = frame.acceptsInput
+                zooms = frame.zooms == true
                 cursor = frame.cursor
                 rendered = asked
                 // A tap made during the read is of the picture before.
@@ -352,7 +379,7 @@ import Network
                     if !still { missedTap = frame.cursor }
                 }
                 ready = true
-                if pending == nil, scrolled == nil {
+                if pending == nil, moved == nil {
                     // Up to 60 pictures a second while the page changes, or 6 to save data, the trip itself counted.
                     // One that stands still costs next to nothing to ask about, so a change is soon seen.
                     let delay = .milliseconds(min(250, (lowData ? 165 : 16) << still)) - asking.duration(to: .now)
@@ -372,15 +399,15 @@ struct RemoteBrowserView: View {
     let task: String
     let read: RemoteBrowserRead
     let line: RemoteLine.Open?
-    /// Its own row of the tabs and of scrolling; none where what it is shown in has the tabs.
-    private let bar: Bool
     @State private var model: RemoteBrowserModel
     @AppStorage("browser.lowData") private var preferLowData = false
     @State private var expensive = false
     @GestureState private var pressing = false
     @State private var touchCursor: String?
     /// How far the drag went that was scrolled already; nil while it may still be a tap.
-    @State private var dragged: CGFloat?
+    @State private var dragged: CGSize?
+    /// Two fingers are, or were, on the picture: the drag SwiftUI makes of the first is no scroll and no tap.
+    @State private var pinched = false
     #if os(iOS)
     @Environment(\.scenePhase) private var phase
     private var active: Bool { phase != .background }
@@ -390,44 +417,47 @@ struct RemoteBrowserView: View {
     #endif
 
     /// `model`: kept by what it is shown in, which picks the tab.
-    init(task: String, model: RemoteBrowserModel? = nil, line: RemoteLine.Open? = nil, read: @escaping RemoteBrowserRead) {
+    init(task: String, model: RemoteBrowserModel, line: RemoteLine.Open? = nil, read: @escaping RemoteBrowserRead) {
         self.task = task
         self.line = line
         self.read = read
-        bar = model == nil
-        _model = State(initialValue: model ?? RemoteBrowserModel())
+        _model = State(initialValue: model)
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            if bar { controls }
             ZStack {
-                BrowserVideoSurface(display: model.display.layer)
+                BrowserVideoSurface(display: model.display.layer, pinching: {
+                    pinched = true
+                    model.touch(false)
+                }, move: { model.move(at: $0, by: $1, zoom: $2) })
                     .opacity(active && model.ready ? 1 : 0)
                     .contentShape(Rectangle())
                     .gesture(DragGesture(minimumDistance: 0).updating($pressing) { _, pressing, _ in pressing = true }.onChanged { drag in
                         if touchCursor == nil {
                             touchCursor = model.presentedCursor ?? ""
+                            pinched = false
                             model.touch(true)
                         }
-                        let dy = drag.translation.height
-                        guard dragged != nil || abs(dy) >= 6 else { return }
+                        let to = drag.translation
+                        guard !pinched, dragged != nil || hypot(to.width, to.height) >= 6 else { return }
                         model.touch(false)
-                        model.scroll(at: drag.startLocation, by: (dragged ?? 0) - dy)
-                        dragged = dy
+                        model.move(at: drag.startLocation, by: Self.way(from: to, to: dragged ?? .zero))
+                        dragged = to
                     }.onEnded { drag in
-                        defer { touchCursor = nil; dragged = nil }
+                        defer { touchCursor = nil; dragged = nil; pinched = false }
                         model.touch(false)
+                        if pinched { return }
                         if let dragged {
-                            model.scroll(at: drag.startLocation, by: dragged - drag.translation.height)
-                            model.coast(at: drag.startLocation, by: drag.translation.height - drag.predictedEndTranslation.height)
-                        } else if abs(drag.translation.width) < 6, let touchCursor {
+                            model.move(at: drag.startLocation, by: Self.way(from: drag.translation, to: dragged))
+                            model.coast(at: drag.startLocation, by: Self.way(from: drag.predictedEndTranslation, to: drag.translation))
+                        } else if let touchCursor {
                             model.tap(at: drag.startLocation, seen: touchCursor)
                         }
                     })
                     // After `onEnded`, and alone when the system took the touch away.
                     .onChange(of: pressing) { _, pressing in
-                        if !pressing { touchCursor = nil; dragged = nil; model.touch(false) }
+                        if !pressing { touchCursor = nil; dragged = nil; pinched = false; model.touch(false) }
                     }
                 if let error = model.error {
                     ContentUnavailableView {
@@ -464,59 +494,90 @@ struct RemoteBrowserView: View {
         }
     }
 
-    @ViewBuilder private var controls: some View {
-        HStack {
-            Menu {
-                ForEach(model.tabs) { tab in
-                    Button { model.select(tab.id) } label: {
-                        if tab.id == model.tab { Label(tab.title, systemImage: "checkmark") }
-                        else { Text(tab.title) }
-                    }
-                }
-            } label: {
-                Label(model.tabs.first { $0.id == model.tab }?.title ?? String(localized: "Tabs"), systemImage: "square.on.square")
-                    .lineLimit(1).truncationMode(.middle)
-            }.disabled(model.tabs.isEmpty)
-            Spacer()
-            if model.viewOnly { Text("View only").font(.caption).foregroundStyle(.secondary) }
-            Button("Scroll up", systemImage: "chevron.up") { scroll(-0.75) }.labelStyle(.iconOnly).disabled(!model.scrolls)
-            Button("Scroll down", systemImage: "chevron.down") { scroll(0.75) }.labelStyle(.iconOnly).disabled(!model.scrolls)
-        }.padding(10)
-        Divider()
-    }
-
-    private func scroll(_ pages: CGFloat) {
-        model.coast(at: CGPoint(x: model.size.width / 2, y: model.size.height / 2), by: pages * model.size.height)
+    /// The page goes the other way than the finger.
+    private static func way(from finger: CGSize, to before: CGSize) -> CGSize {
+        CGSize(width: before.width - finger.width, height: before.height - finger.height)
     }
 }
 
+/// Where, how far the page goes, and how many times larger it gets.
+typealias RemoteBrowserMove = (CGPoint, CGSize, CGFloat) -> Void
+
 #if os(macOS)
-private struct BrowserVideoSurface: NSViewRepresentable {
+/// The picture. A trackpad's two fingers scroll the page and pinch it, as they do a web view here.
+struct BrowserVideoSurface: NSViewRepresentable {
     let display: CALayer
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
+    let pinching: () -> Void
+    let move: RemoteBrowserMove
+
+    final class Host: NSView {
+        var move: RemoteBrowserMove = { _, _, _ in }
+
+        /// From the top, as the picture is counted.
+        private func place(_ event: NSEvent) -> CGPoint {
+            let point = convert(event.locationInWindow, from: nil)
+            return CGPoint(x: point.x, y: isFlipped ? point.y : bounds.height - point.y)
+        }
+        override func scrollWheel(with event: NSEvent) {
+            // A wheel counts lines; a trackpad, points, and goes on by itself after a flick.
+            let unit: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 16
+            move(place(event), CGSize(width: -event.scrollingDeltaX * unit, height: -event.scrollingDeltaY * unit), 1)
+        }
+        override func magnify(with event: NSEvent) { move(place(event), .zero, 1 + event.magnification) }
+    }
+
+    func makeNSView(context: Context) -> Host {
+        let view = Host()
         view.layer = display
         view.wantsLayer = true
         return view
     }
-    func updateNSView(_ view: NSView, context: Context) {}
+    func updateNSView(_ view: Host, context: Context) { view.move = move }
 }
 #else
+/// The picture. Two fingers pinch the page and move it with them.
 private struct BrowserVideoSurface: UIViewRepresentable {
     let display: CALayer
-    final class Host: UIView {
+    let pinching: () -> Void
+    let move: RemoteBrowserMove
+
+    final class Host: UIView, UIGestureRecognizerDelegate {
         var display: CALayer?
+        var pinching: () -> Void = {}
+        var move: RemoteBrowserMove = { _, _, _ in }
+        /// Between the fingers, as last told; nil once one is lifted, as the middle then jumps to the other.
+        private var middle: CGPoint?
+
         override func layoutSubviews() {
             super.layoutSubviews()
             display?.frame = bounds
         }
+        @objc func pinched(_ gesture: UIPinchGestureRecognizer) {
+            if gesture.state == .began { pinching() }
+            guard gesture.state == .began || gesture.state == .changed, gesture.numberOfTouches >= 2 else { middle = nil; return }
+            let now = gesture.location(in: self)
+            if let middle {
+                move(middle, CGSize(width: middle.x - now.x, height: middle.y - now.y), gesture.scale)
+            }
+            middle = now
+            gesture.scale = 1
+        }
+        // Beside the drag, which takes the first finger as it goes down.
+        func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
     }
     func makeUIView(context: Context) -> Host {
         let view = Host()
         view.display = display
         view.layer.addSublayer(display)
+        view.isMultipleTouchEnabled = true
+        let pinch = UIPinchGestureRecognizer(target: view, action: #selector(Host.pinched(_:)))
+        pinch.delegate = view
+        view.addGestureRecognizer(pinch)
         return view
     }
-    func updateUIView(_ view: Host, context: Context) {}
+    func updateUIView(_ view: Host, context: Context) {
+        view.pinching = pinching
+        view.move = move
+    }
 }
 #endif
