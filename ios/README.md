@@ -84,9 +84,7 @@ cargo test --manifest-path crates/cascade-ptyd/Cargo.toml --lib
 ## Continuous integration
 
 Run `bash ios/scripts/ci.sh` on an Apple Silicon Mac with Xcode 27 and rustup.
-Set `IOS_SIMULATOR_ID` to choose a particular device. Otherwise the script uses an
-available iPhone simulator. Without an iPhone runtime it builds the Swift tests
-and prints a warning that they did not run. The Rust tests always run.
+It runs no tests; run those in Xcode or with the commands above before you push.
 
 The build archives the iOS Release scheme without distribution signing and checks
 the executable, platform and bundle ID (`com.alexcding.cascades`). The local output
@@ -94,7 +92,7 @@ is `ios/.build/ci/Cascade.xcarchive`.
 
 On main, changes to the iOS app, shared Rust client, shared browser and sidebar sources, icon, bundled chat assets or iOS workflow request
 **Build iOS** on the private Mac runner. The public dispatch status confirms that the
-build was requested. The build and test results are in the private workflow.
-Push builds only test and archive. The private workflow offers a manual TestFlight upload for a trusted source branch. The separate release workflow tests and archives iOS at the same commit as the Mac app. For a published release, it uploads to TestFlight after the Mac assets are published. A draft run skips the upload. Signing stays in the private pipeline. These workflows do not submit the app for App Store review.
+build was requested. The build results are in the private workflow.
+Push builds only archive. The private workflow offers a manual TestFlight upload for a trusted source branch. The separate release workflow archives iOS at the same commit as the Mac app. It uploads to TestFlight after the Mac assets are published. Signing stays in the private pipeline. These workflows do not submit the app for App Store review.
 
 The app's `Info.plist` declares `ITSAppUsesNonExemptEncryption` as Boolean false, matching the declaration recorded for version 1.0 build 2. The connection still uses TLS and authenticated pairing. CI checks the archived value. Reassess the [Apple documentation requirements](https://developer.apple.com/help/app-store-connect/reference/app-information/export-compliance-documentation-for-encryption) if encryption or distribution territories change.
