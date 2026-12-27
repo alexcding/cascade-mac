@@ -1,288 +1,211 @@
-# Cascade ADE for Mac
+<p align="center">
+  <img src="docs/images/cascade-icon.png" width="96" height="96" alt="">
+</p>
 
-**Run Claude Code and Codex side by side, review their changes, and keep track of what needs your attention.**
+<h1 align="center">Cascade ADE for Mac</h1>
 
-Cascade is a free, [open-source](LICENSE) Mac app for working across Git
-repositories. Start a fix from a GitHub issue or Jira ticket, hand it from
-Claude Code to Codex without losing your edits, and review the diff beside the
-conversation. Pick up the same session from another Mac, iPhone, or iPad.
+<p align="center">
+  <strong>Run Claude Code and Codex side by side. Pick up the same task from your iPhone.</strong><br>
+  A free, open-source workspace for Git worktrees, code review, and pull requests.
+</p>
 
-[Download for Mac](https://github.com/alexcding/cascade-mac/releases/latest) ·
-[Features](#features) · [Connect your tools](#connect-your-tools) · [iPhone and iPad](ios/README.md) ·
-[Build from source](#build-from-source) · [Contribute](#contribute)
+<p align="center">
+  <strong><a href="https://github.com/alexcding/cascade-mac/releases/latest">Download for Mac</a></strong> ·
+  <a href="#try-your-first-task">Quick start</a> ·
+  <a href="https://testflight.apple.com/join/439fh7Tj">iPhone &amp; iPad on TestFlight</a> ·
+  <a href="#build-from-source">Build from source</a> ·
+  <a href="#contribute">Contribute</a><br>
+  Apple Silicon · macOS 26+ · <a href="LICENSE">MIT license</a>
+</p>
 
-![Cascade showing an agent conversation about quiet hours beside the Swift diff and regression tests](docs/images/cascade-workspace.png)
-
-*All screenshots show the Mac app with fictional projects and sample data.*
+![Cascade showing a quiet-hours bug fix, the agent conversation, and the Swift diff with regression tests](docs/images/cascade-workspace.png)
 
 ## Features
 
-### Start a task or a chat
+- 🌿 **Work on several branches at once.** Each project task gets its own Git worktree and terminal, so you can switch tasks without stashing changes.
+- 📱 **[Control tasks from your iPhone or iPad](#mobile-remote-control).** Send a follow-up, stop an agent, or test an app in your Mac’s Simulator with a tap or swipe.
+- 🔄 **Switch agents mid-task.** Let Claude Code write a fix and Codex check it. The next agent gets a recap and the same files, including uncommitted edits.
+- 🔍 **Review the diff beside the chat.** Edit files, run tests, and push commits. Leave inline comments, approve changes, or merge a GitHub pull request.
+- 🔔 **See what needs your attention.** Find agents waiting for input, failing CI checks, and review requests across repositories.
+- ⚙️ **[Automate recurring work](#automation).** Run an agent against your test suite or move linked Jira tickets when a pull request merges.
 
-Add a Git repository with **New Project** (⌘P), or let Cascade create one in a
-new folder. Click **New Task** in the toolbar and choose how to work.
+## Try your first task
 
-- **Project** gives the task a Git worktree. Choose a base branch, create a branch
-  or work on an existing one, and pick Claude Code, Codex, or **Shell only**.
-  Describe the change, enter a branch name, or paste a GitHub pull request,
-  GitHub issue, or Jira ticket link.
-- **Chat** works directly in a project folder or in a scratch folder of its own.
-  Use it to explore a codebase or ask a question without creating a branch.
+Try a small edit in a separate checkout. You can skip the setup assistant
+and connect GitHub, Jira, or an agent later.
 
-In **Settings → Worktrees**, choose where checkouts live, whether to fetch the
-base branch first, and which ignored files to copy. A repository can supply its
-own `.worktreeinclude`, and each project can run a setup script after creation.
-Removing a session also removes its worktree.
+1. [Download the latest Mac release](https://github.com/alexcding/cascade-mac/releases/latest), open the `.dmg`, and drag **Cascade** into **Applications**.
+2. Launch Cascade and press **⌘P** for **New Project**. Choose **Existing Folder**, select a Git repository you trust, and click **Save**.
+3. In **New Task → Project**, leave **New branch** on. Choose **Shell only**, enter `try-cascade` as the branch name, and start the task.
+4. Open **+ → Files**, edit a line in a tracked file, and save with **⌘S**. Open **+ → Diff** to see your change. Your original checkout stays as it was.
 
-### Work with an agent
+Removing a task also removes its worktree. Back up any changes you want to keep first.
 
-- Press **⌘J** to switch between a session’s **Chat** and **Terminal**. Both show
-  the same agent. Mention files with `@`, use `/` for commands, attach images, or
-  send a follow-up while the agent works. Supported questions and approval prompts
-  appear in chat. Open Terminal for anything the CLI needs you to answer there.
-- **Switch agents mid-task.** When the agent is idle, right-click the session and
-  choose **Continue in Claude** or **Continue in Codex**. The next agent gets a
-  recap and the same worktree, including uncommitted changes. Switch back to
-  resume the original conversation with an update on what changed.
-- **Change models** with **⌘D** to cycle through your presets. You can also
-  adjust reasoning effort, compact the conversation, or clear it.
-- **Find a conversation** by title, branch, project, or words from a message.
-  Hover over **Tasks** to turn on **Two Lines** for message previews or sort by
-  **Active First** to keep tasks that are running, waiting for you or just done
-  on top, in the order they started. A task moves down only after
-  five idle minutes.
-- **Close the window and let work continue.** A separate process keeps the
-  Ghostty terminals running, even if the app crashes. Quitting Cascade or
-  restarting for an update stops them.
+> [!WARNING]
+> **Before using Codex**, check **Settings → Integrations → Codex permissions**.
+> Cascade starts and resumes Codex terminal sessions with `--yolo` by default,
+> skipping approval prompts and disabling the Codex sandbox. Turn off **Never ask
+> for permission** to use your Codex settings. Standalone Codex chats still ask for approval.
 
-### Review and run the code
+**Ready to try an agent?** Start a new task with Claude Code or Codex and try this prompt.
 
-Open tabs alongside the conversation with **+**. Each session remembers its tabs.
+> Add one test for a boundary case the current suite misses. Run it and explain the result.
 
-- **Diff** shows working changes and commit history. Preview and discard a single
-  change, open a file at the affected line, or commit and push from the session.
-- **Files** lets you search the worktree and edit files with syntax highlighting.
-  Open another **Terminal** to run tests or a **Chat** to ask about the code.
-- **Web Page** keeps a ticket, documentation, or a local preview beside the task.
-  Links opened by a background agent stay in that task’s panel.
-- **Simulator** lets you interact with an iPhone or iPad simulator. With Xcode
-  and an iOS runtime installed, pick a scheme and destination and press **⌘R**
-  to build and run. Agents can also drive the simulator and read its logs.
+Press **⌘J** to switch between Chat and Terminal. When the agent is idle,
+right-click the task and choose **Continue in Claude** or **Continue in Codex**
+to get a second opinion.
 
-Open the worktree in your preferred editor or Git client, including Xcode,
-VS Code, Cursor, Zed, JetBrains IDEs, Fork, and Tower.
+## Mobile remote control
 
-### See what needs attention
+Your agents keep running on your Mac. With the
+[iPhone and iPad app](https://testflight.apple.com/join/439fh7Tj), you can
+work across several paired Macs from one sidebar.
 
-![Cascade Dashboard with pull request totals, agent usage, and sessions grouped by stage](docs/images/dashboard-sessions.png)
+1. On the Mac, open **Settings → Remote**, enable **Allow other Macs to connect**, and click **Show Code**.
+2. On the same network, tap **Pair a Mac → Scan QR Code** on your phone or tablet. To pair another Mac, enter the six-digit code in its **Settings → Remote**.
+3. Open a task to send a follow-up, dictate a message, or attach a photo or file. Your draft syncs with the Mac. Use the tabs button beside **•••** to see the task’s open tabs.
 
-**Dashboard → Overview** shows your open pull requests, reviews and assignments,
-failing checks, and assigned tickets. Check Claude Code and Codex usage and spend,
-then switch **Sessions** between a list by project and a board grouped by stage.
-The menu bar (⇧⌘U) shows active review requests, CI status, and agent usage.
-Turn on notifications for new review requests and check **Settings → Activity**
-for a history of pull request and Jira updates.
+| From your phone or tablet | What you can do |
+| --- | --- |
+| Agent tasks | Start a task or stop an agent mid-reply. Long-press a task to fork it or switch agents. |
+| Model picker | Check usage and context size. Change the model or reasoning effort when the agent is idle. |
+| Web tabs | Tap, scroll, and pinch to zoom a page using the Mac’s sign-in. |
+| Simulator | Tap and swipe with one finger to test an app running in the Mac’s iOS Simulator. |
+| Files and diffs | View the Mac’s open tabs, including unsaved edits. |
+
+Answer agent questions and approvals on the Mac. Standalone chats are read-only
+on mobile. Pair only trusted devices and keep the host Mac awake. You can revoke
+access for each device in **Settings → Remote**.
+
+See the [mobile guide](ios/README.md#connect) for more controls. On iCloud-enabled
+builds, [Connect from anywhere](docs/remote/08-anywhere.md) lets your devices
+find each other across networks and connect directly. Turn on **Settings → Notifications** on mobile for alerts when an agent finishes or needs input.
+
+## Explore the workspace
+
+| Dashboard | Sprint board |
+| :---: | :---: |
+| [![Dashboard with pull requests, agent usage, and tasks by stage](docs/images/dashboard-sessions.png)](docs/images/dashboard-sessions.png) | [![Jira sprint board with tickets grouped by status and assignee](docs/images/sprint-board.png)](docs/images/sprint-board.png) |
+| Spot failing checks and see what each agent is working on. | Filter by assignee and drag Jira tickets between statuses. |
+
+*Screenshots use fictional projects and sample data. Click a preview to enlarge it.*
+
+<details>
+<summary><strong>Chat, terminals, and worktrees</strong></summary>
+
+- Start a project task from a prompt, branch, GitHub issue, pull request, or Jira ticket. Choose **New Task → Chat** to work directly in a project or scratch folder without creating a branch.
+- Mention files with `@`, use `/` for commands, attach images, and cycle through model presets with **⌘D**. Search past conversations by message, title, project, or branch.
+- Sort **Tasks** by **Active First** to keep running tasks, questions, and unread replies at the top. Closing the window keeps terminals running. Quitting Cascade or restarting for an update stops them.
+- In **Settings → Worktrees**, choose where worktrees live, whether to fetch first, and which ignored files to copy. Repositories can provide a `.worktreeinclude` file and projects can run a setup script.
+
+</details>
+
+<details>
+<summary><strong>Editor, browser, and Xcode</strong></summary>
+
+Open **+** beside a task to browse files, inspect commit history in **Diff**,
+start another terminal, or preview a local site in **Web Page**. Each task
+remembers its tabs. You can also open the worktree in your preferred IDE or Git client.
+Customize fonts, file icons, and keyboard shortcuts in **Settings**.
+
+For Xcode projects, choose a scheme and destination in the task title and
+press **⌘R** to build and run. With an iOS runtime installed, you or your agent
+can interact with the app in the **Simulator** tab.
+
+</details>
+
+<details>
+<summary><strong>Pull requests, GitHub issues, and Jira</strong></summary>
 
 **Pull Requests** brings together PRs you opened, were assigned, or were asked
-to review. Filter by **All**, **Created**, or **Assigned**. Open a PR to inspect
-checks, commits, comments, and changes, and to comment, review, approve or merge, all through
-`gh`. You can also hand review findings and conflicts to an agent.
+to review. Inspect checks, comments, and changes, or hand review feedback to
+an agent. Press **⇧⌘U** for review requests and usage in the menu bar.
 
-**Dashboard → Tickets** combines Jira tickets and GitHub issues across projects.
-Open a ticket or start a session from it. Enable the sprint board in a project’s
-settings to use **Dashboard → Board**, where you can filter by assignee,
-reassign tickets, and drag cards between statuses.
+**Dashboard → Tickets** combines GitHub issues and Jira tickets. Start a task
+from a ticket or enable the sprint board in project settings to manage a sprint
+in **Dashboard → Board**.
 
-![A Jira sprint in Cascade with tickets grouped by status and assigned to team members](docs/images/sprint-board.png)
+</details>
 
-### Automate recurring work
+<details>
+<summary><strong>Dictation and voice control</strong></summary>
 
-Open **Automation → New Automation** and pick the kind of work you want to repeat.
+Use the microphone to dictate a draft in one or more languages. As you pause,
+your Mac sends each phrase to Codex for transcription using your ChatGPT plan.
+Cancel removes the text, but the phrases have already been sent. In Terminal,
+**Send** runs the command. To hear a reply aloud, click the speaker below it.
 
-- **[Project Automation](docs/ACP-WORKERS.md)** runs an agent in a fresh worktree,
-  checks the changes with your test command, and gives the agent up to two tries
-  to fix failing tests. Install the agent’s ACP adapter first, then try **Run Now**
-  with the schedule off. Open **Runs** to inspect the test results and branch.
-- **Scheduled Automation** starts a terminal session on a schedule, for example
-  to prepare a daily report.
-- **Event Automation** responds to pull request or Jira events. Filter by branch,
-  label, CI result, or ticket status. For example, when a PR merges into a release
-  branch, move its linked tickets and set a Fix Version. Dry-run the pipeline on
-  a sample event before enabling it.
+Click the sidebar waveform to talk to Codex and switch tasks by voice.
+Live calls stream microphone audio until muted or disconnected. Review screen
+sharing and control of other apps in **Settings → Voice**.
+[Voice controls and permissions](docs/voice/CONTROL-COVERAGE.md)
 
-### Continue from another device
+</details>
 
-Click your account at the bottom of the sidebar to see agent usage, open
-Settings, or choose **Get the mobile app**. If you're signed out, click the gear.
+### Automation
 
-On the host Mac, open **Settings → Remote**, enable **Allow other Macs to connect**,
-and choose **Show Code**. On the same network, enter the code in **Settings → Remote**
-on another Mac or **Pair a Mac** in the [iPhone and iPad app](ios/README.md).
-You can revoke each device’s access separately on the host. A sleeping Mac can’t be
-reached, so turn on **Prevent this Mac from sleeping** there if you’ll be away.
+Choose **Automation → New Automation**. For a first run, leave the schedule off.
 
-Send a follow-up to a running agent or open its terminal to answer a prompt.
-On mobile, long-press a task to switch agents, fork it, or rename it.
-Standalone chats are read-only on mobile. Chat drafts in agent sessions sync
-between devices. Terminal drafts stay private unless you choose to share a line.
+- **[Project Automation](docs/ACP-WORKERS.md)** runs an agent in a fresh worktree and checks its edits with your test command. The agent gets up to two chances to fix failing tests. Choose **Run Now**, then inspect the results in **Runs**.
+- **Scheduled Automation** starts a terminal session on a schedule, such as a daily report.
+- **Event Automation** reacts to GitHub or Jira events. For example, when a PR merges into a release branch, move its linked tickets and set a Fix Version. Dry-run the rule on a sample event before enabling it.
 
-Choose **Tabs** on Mac or **••• → Tabs** on mobile to see the task’s open panels.
-You can interact with web pages using the host Mac’s sign-in, so pair only
-devices you trust. Files, diffs, chats, terminals, and Simulator panels are
-view-only when streamed through Tabs.
+## Connect your tools
 
-### Dictate a draft or talk to Codex
+Cascade uses your existing accounts. Open **Settings → Integrations** to check
+sign-ins, rerun setup, or install agent hooks for status updates and in-chat prompts.
 
-**Dictation.** End any live call and turn off sidebar Voice Control first.
-Click the microphone in Chat, New Task, or Terminal and edit the live preview.
-Choose **Stop** to review your draft or **Send** to submit it. In Terminal,
-**Send** runs the command, so review it first. A paired iPhone or iPad can
-also stream dictation to the Mac.
-
-The Mac sends each phrase, as you pause, to GPT-6.3 Astra for transcription
-through your Codex CLI, so you can mix languages. Cancel removes the text, but
-phrases already spoken have been sent. This uses your ChatGPT plan. Dictation sends no screenshots or session context.
-
-**Live Voice Control.** Click the sidebar waveform to start a call with Codex.
-Ask a question, switch tasks, or discuss a draft and say “type that here”.
-Replies are also shown as text under the pointer. Use the captions button to turn
-that text on or off, the microphone to mute, and the red phone to hang up.
-**View → Talk to Codex** starts a voice chat that does nothing in the app. All
-modes use the Codex CLI’s ChatGPT sign-in.
-
-- With pictures enabled, a screen question sends Codex a fresh still. Cascade
-  selects the display under the pointer if it has permission. Otherwise macOS
-  asks you to pick a window or display. Stop sharing with the screen button.
-- To control other apps, enable **Settings → Voice → Control other apps** and
-  grant Accessibility access. Commands like “Desktop, type hello” target the
-  frontmost app, even when you’re sharing a different window.
-- Turn off **Live Voice Control** in **Settings → Voice** for phrase-by-phrase
-  listening. Astra receives each phrase with screen context. **Send pictures
-  when asked** controls whether it can also receive images of terminals and chats.
-
-### Customize your workspace
-
-Choose light or dark mode, set your default agent, and remap commands in
-**Settings → Shortcuts**. Terminal and editor fonts are independent. Install
-file icon themes in **Settings → Text Editor → File Icons**, or enable uBlock
-Origin Lite in **Settings → Browser**.
-
-## Install
-
-Download the latest `Cascade-X.Y.Z.dmg` from
-[Releases](https://github.com/alexcding/cascade-mac/releases/latest), open it, and drag
-Cascade to Applications. It needs an **Apple Silicon Mac** with **macOS 26 or later**.
-The app is signed and notarized, and installs its own updates.
-
-### Connect your tools
-
-The setup assistant checks your tools on first launch. Run it again from
-**Settings → Integrations** to connect more tools or install agent hooks for
-turn status and in-chat prompts.
-
-| Tool | What it adds |
+| Tool | Setup |
 | --- | --- |
-| [GitHub CLI (`gh`)](https://cli.github.com) | Pull requests, review requests, and CI status. Sign in with `gh auth login`. |
-| Claude Code or Codex | Agent sessions using your installed CLI and its existing account. Choose **Shell only** to work without an agent. |
-| [Atlassian CLI (`acli`)](https://developer.atlassian.com/cloud/acli/guides/install-macos/) | Jira tickets and status transitions. Sign in with `acli jira auth login`. |
-| Jira API token | Sprint board columns and Fix Version automation. Add it in **Settings → Integrations**. |
-| [`gh-webhook`](https://github.com/cli/gh-webhook) | Forwards pull request events for repositories you administer. Without it, Cascade refreshes when you look and polls for active automations. |
-| [`ccusage`](https://github.com/ryoppippi/ccusage) | The AI spend figures. Cascade runs it through `bunx` or `npx` if it isn't installed. |
+| Claude Code or Codex | Install and sign in to either CLI. For project automation, Cascade bundles the Codex adapter. [Claude requires a separate adapter](docs/ACP-WORKERS.md#set-up-an-adapter). |
+| [GitHub CLI](https://cli.github.com) | Run `gh auth login` for pull requests, issues, and CI status. |
+| [Atlassian CLI](https://developer.atlassian.com/cloud/acli/guides/install-macos/) | Run `acli jira auth login` for Jira. Add a Jira API token for board columns and Fix Versions. |
+| [GitHub webhooks](https://github.com/cli/gh-webhook) | Forward PR events for repositories you administer. Without forwarding, Cascade refreshes on demand and polls for active automations. |
+| [ccusage](https://github.com/ryoppippi/ccusage) | Shows agent spending. Cascade can run it through `bunx` or `npx`. |
 
-**Codex permissions.** By default, Cascade starts and resumes Codex terminal
-sessions with `--yolo`, which skips approval prompts and disables the Codex
-sandbox. To use your Codex configuration, turn off **Never ask for permission**
-in **Settings → Integrations → Codex permissions** before starting a session.
-Standalone Codex chats still ask for approval.
-
-Cascade runs on your Mac without a separate account or hosted server. It stores
-its databases in `~/Library/Application Support/Cascade`. Connected tools use
-their own accounts and services. See [data recovery](docs/DATA-RECOVERY.md)
-for backups and restores.
+Cascade needs no separate account or hosted server. It stores its databases in
+`~/Library/Application Support/Cascade`. Connected tools use their own services.
+See [data recovery](docs/DATA-RECOVERY.md) for backups and restores.
 
 ## Build from source
 
-1. Use an **Apple Silicon Mac**. Building the current source needs **Xcode 26 or
-   later** for the macOS 26 SDK; the app itself runs on macOS 26 or later.
-2. Clone the repository and open the Xcode project:
+On an Apple Silicon Mac with macOS 26+ and Xcode 26+, run the following commands.
 
-   ```bash
-   git clone https://github.com/alexcding/cascade-mac.git
-   cd cascade-mac
-   open macos/Cascade.xcodeproj
-   ```
+```bash
+git clone https://github.com/alexcding/cascade-mac.git
+cd cascade-mac
+open macos/Cascade.xcodeproj
+```
 
-3. Select **Cascade → My Mac** and press **⌘R**.
-
-The build prepares the Rust backend and terminal helper, downloads the pinned
-Ghostty runtime, and installs Rust through rustup if Cargo is missing. The first
-build needs network access and takes longer; later builds are incremental. If you
-already have Rust installed, the backend needs **Rust 1.88 or later**. Bootstrap
-output is saved to `macos/.build/bootstrap.log`.
-
-Cascade is a SwiftUI and AppKit app with a Rust backend linked into the same process.
-The backend refreshes GitHub and Jira in the background into local SQLite, so screens
-read a snapshot instantly. A separate Rust daemon owns the shells, and WebKit hosts
-the browser, chat, diff, Simulator, and Pull Requests views. [AGENTS.md](AGENTS.md) walks through the architecture.
+Select **Cascade → My Mac** and press **⌘R**. The first build needs network
+access. It prepares Ghostty, the Rust backend, the terminal helper, and the
+shared chat view. The build installs Rust through rustup if Cargo is missing.
+The backend needs Rust 1.88+ and the chat view uses its own pinned toolchain.
+Check `macos/.build/bootstrap.log` if setup fails.
 
 ## Contribute
 
-Cascade is built around real development work, and you don't need to know Swift or
-Rust, or write code at all, to help.
+New to Swift or Rust? Try a task and [tell us where you got stuck](https://github.com/alexcding/cascade-mac/issues/new).
+A clearer setup step, a [translation](docs/LOCALIZATION.md), or a regression test
+makes a useful first contribution.
 
-- **Try one real task** and tell us where setup, navigation, or the agent workflow
-  felt confusing.
-- **Report a bug.** [Open an issue](https://github.com/alexcding/cascade-mac/issues/new)
-  with steps to reproduce, expected and actual behavior, your macOS and Xcode
-  versions, and relevant logs or screenshots. Remove credentials and private project
-  details.
-- **Improve a small piece.** Setup documentation, keyboard navigation, accessibility,
-  error messages, and regression tests are good places to start.
-- **Bring a workflow.** Show how you use agents, worktrees, or Jira, and the friction
-  you'd like Cascade to remove. Open an issue before a large change so we can agree on
-  the approach.
-- **Help people find it.** Star the repository, share it with a teammate, or post a
-  walkthrough of a task you finished with Cascade.
+- **Reporting a bug?** Include steps, expected and actual behavior, and your macOS and Cascade versions. Remove secrets and private project details from logs and screenshots.
+- **Planning a larger change?** [Start a discussion in an issue](https://github.com/alexcding/cascade-mac/issues) so we can agree on the approach.
+- **Sending a pull request?** Fork the repo, create a branch, and read the [contributor guide](AGENTS.md). Keep the change focused, describe how you tested it, and include screenshots for UI changes.
 
-### Sending a pull request
-
-Fork the repository, create a branch, and read [AGENTS.md](AGENTS.md) before making
-changes. Keep the pull request focused, explain the problem and the resulting
-behavior, and include screenshots for UI changes. Say how you verified it and which
-checks you couldn't run.
-
-After the first Xcode build has prepared the native dependencies, run the checks
-that cover your change:
-
-```bash
-# Rust backend
-cargo test --manifest-path crates/cascade-backend/Cargo.toml
-
-# Terminal daemon and snapshots
-cargo test --manifest-path crates/cascade-ptyd/Cargo.toml --features terminal-snapshots
-
-# Native app unit tests
-xcodebuild test -project macos/Cascade.xcodeproj -scheme Cascade \
-  -derivedDataPath macos/.build/xcode -only-testing:CascadeTests
-```
-
-Swift Testing can report success after running zero tests when filtered by a single
-function name. Use the target-level command above and check the executed test count.
-
-For deeper work, see the [native app guide](macos/README.md),
-[terminal snapshot protocol](crates/cascade-ptyd/SNAPSHOTS.md), and
-[Ghostty patch guide](macos/patches/ghostty/README.md). Direct-distribution packaging
-is documented in the [packaging guide](macos/README.md#direct-distribution-packaging).
+[Mac app guide](macos/README.md) · [Test commands](macos/README.md#verify) ·
+[Rust backend](docs/BACKEND-ARCHITECTURE.md) · [Mobile app](ios/README.md) ·
+[Terminal snapshots](crates/cascade-ptyd/SNAPSHOTS.md) · [Packaging](macos/README.md#direct-distribution-packaging)
 
 ## License and acknowledgments
 
-Cascade is free and open source under the [MIT License](LICENSE): anyone can use,
-modify, and share it, including commercially.
+Cascade is [MIT licensed](LICENSE). You can use, modify, and share it, including commercially.
 
-Cascade builds on [Ghostty](https://github.com/ghostty-org/ghostty),
+Thanks to [Ghostty](https://github.com/ghostty-org/ghostty),
 [GhosttyTerminal](https://github.com/alexcding/ghostty-terminal-spm),
 [CodeEditSourceEditor](https://github.com/CodeEditApp/CodeEditSourceEditor),
 [Sparkle](https://github.com/sparkle-project/Sparkle),
-[SFSymbolsPickerForSwiftUI](https://github.com/alessiorubicini/SFSymbolsPickerForSwiftUI), and
-[SFSafeSymbols](https://github.com/SFSafeSymbols/SFSafeSymbols), alongside the CLI tools that
-connect it to your work. Third-party dependencies retain their own licenses.
+[SFSymbolsPickerForSwiftUI](https://github.com/alessiorubicini/SFSymbolsPickerForSwiftUI),
+[SFSafeSymbols](https://github.com/SFSafeSymbols/SFSafeSymbols), and the
+[projects behind our shared chat view](crates/cascade-chat-view/SOURCES.md).
+Third-party dependencies retain their own licenses.
