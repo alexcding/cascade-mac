@@ -734,7 +734,30 @@ impl Element for InlineFlow {
         // plain text: the whole paragraph when it has no hard break.
         let line_rows = line_rows_of_fragments(&self.items, &layout.fragments, bounds);
         let mut text_fragment_count = 0;
+        // A long paragraph has thousands of fragments, a few of them on
+        // screen. The ones a screen or more away are not built, unless
+        // something selected reaches them, which is copied from what each
+        // finds of it as it is painted.
+        let near = (editor.is_none() && nothing_selected(cx)).then(|| {
+            let mask = window.content_mask().bounds;
+            mask.top() - mask.size.height..mask.bottom() + mask.size.height
+        });
         for (fragment_ix, fragment) in layout.fragments.iter().enumerate() {
+            if let (Some(near), PositionedFragment::Text { origin, size, .. }) = (&near, fragment)
+                && reveal_fragment != Some(fragment_ix)
+            {
+                let top = bounds.top() + origin.y;
+                if top > near.end || top + size.height < near.start {
+                    let state = frame_state
+                        .borrow_mut()
+                        .fragment_state(text_fragment_count);
+                    if let Ok(mut state) = state.lock() {
+                        state.selection = None;
+                    }
+                    text_fragment_count += 1;
+                    continue;
+                }
+            }
             let flow_origin = bounds.origin
                 + point(
                     fragment_lefts.get(fragment_ix).copied().unwrap_or_default(),
@@ -816,6 +839,8 @@ impl Element for InlineFlow {
                         state.set_text(text.clone());
                     }
 
+                    #[cfg(test)]
+                    FLOW_PIECES.with(|pieces| pieces.set(pieces.get() + 1));
                     let insets = code_insets(highlights, font_size, window.rem_size());
                     let background = code_background
                         .as_ref()
@@ -1003,6 +1028,19 @@ impl Element for InlineFlow {
             }
         }
     }
+}
+
+/// Whether the text view being drawn has nothing selected, nor is about to.
+fn nothing_selected(cx: &App) -> bool {
+    crate::GlobalState::global(cx)
+        .text_view_state()
+        .is_none_or(|view| {
+            let view = view.read(cx);
+            // Not where it is: a list that scrolls the view is still placing it.
+            !view.has_view_selection()
+                && !view.preserve_inline_selection
+                && !view.selection_adapter.has_selection_snapshot(cx)
+        })
 }
 
 impl From<&InlineFlowItem> for MeasureItem {
@@ -1205,6 +1243,8 @@ fn layout_flow(
 thread_local! {
     /// How many flows were laid out (wrapped and shaped) on this thread.
     pub(super) static FLOW_LAYOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many pieces of text flows were drawn from on this thread.
+    pub(super) static FLOW_PIECES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many items, wrap fragments, spans and ranges laying out a flow's
     /// lines looked at on this thread. A line's share must not grow with the
     /// rest of its paragraph.
@@ -2751,7 +2791,7 @@ mod tests {
     use gpui::SharedUri;
 
     mod frames {
-        use super::super::FLOW_LAYOUTS;
+        use super::super::{FLOW_LAYOUTS, FLOW_PIECES};
         use crate::text::{TextView, TextViewState};
         use gpui::{
             AppContext as _, Context, Entity, IntoElement, ParentElement as _, Pixels, Render,
@@ -2825,6 +2865,33 @@ mod tests {
             }
 
             assert_eq!(layouts(), after_first_frame, "a frame that changes nothing");
+        }
+
+        /// A frame costs what is on screen, however long the paragraph is.
+        /// What is selected is found as it is painted, so then all of it is.
+        #[gpui::test]
+        fn a_long_flow_is_drawn_near_the_screen_alone(cx: &mut TestAppContext) {
+            cx.update(crate::init);
+            let text = (0..4000).map(|n| format!("`code{n}` word ")).collect::<String>();
+            let (answer, cx) = cx.add_window_view(|_, cx| Answer {
+                state: cx.new(|cx| TextViewState::markdown(&text, cx)),
+                width: px(300.),
+            });
+            cx.run_until_parked();
+            let pieces = |cx: &mut VisualTestContext| {
+                draw(cx);
+                let before = FLOW_PIECES.with(|pieces| pieces.get());
+                draw(cx);
+                FLOW_PIECES.with(|pieces| pieces.get()) - before
+            };
+            let near = pieces(cx);
+            assert!(near > 20 && near < 2000, "{near} of some 8000");
+
+            let state = answer.read_with(cx, |answer, _| answer.state.clone());
+            state.update(cx, |state, cx| state.select_all(cx));
+            assert!(pieces(cx) >= 8000, "all of what is selected");
+            state.update(cx, |state, cx| state.clear_selection(cx));
+            assert_eq!(pieces(cx), near, "and no more once it is not");
         }
 
         fn assert_bubbles_are_not_laid_out_again(widths: Vec<Pixels>, cx: &mut TestAppContext) {

@@ -246,6 +246,12 @@ private func permission(_ type: String, _ id: String, outcome: String? = nil, te
     #expect(throws: BackendError.self) { try ready(nil) }
 }
 
+/// A screen that cannot be read may hide a question, so it is never taken for one without.
+@MainActor @Test func aScreenThatCannotBeReadIsNoScreen() {
+    for unread in [nil, "", " \n\n  "] as [String?] { #expect(RemoteAgentPrompt.rows(unread) == nil) }
+    #expect(RemoteAgentPrompt.rows("\n❯ a draft") == ["", "❯ a draft"])
+}
+
 /// A phone's message is typed as one from the Mac's own chat is: a question or a list stops it, and nothing else does.
 @MainActor @Test func aPhonesMessageStopsForAQuestionAlone() {
     let turns = connectedTurns(), footer = ["", "  GPT-6.3 Astra high · ~/work", "  ← for agents · ? for shortcuts"]

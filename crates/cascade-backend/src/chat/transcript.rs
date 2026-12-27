@@ -72,12 +72,16 @@ pub(crate) async fn thread_of_transcript(app: &AppState, agent: Agent, query: &T
         Some(run) => app.permissions.waiting(run).await,
         None => (Vec::new(), DateTime::UNIX_EPOCH),
     };
+    let turns = found["turns"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let part = query.part(turns, found["partial"] != true);
+    // A part starts where it does in the end of the conversation as in all of it: there is nothing to read again for.
+    let partial = found["partial"] == true && part.is_none();
     let revision = found["revision"].as_str().unwrap_or_default();
+    let revision = if partial { revision } else { revision.strip_prefix("end-").unwrap_or(revision) };
     let written = revision
         .rsplit_once('-')
         .and_then(|(_, millis)| millis.parse::<i64>().ok())
         .unwrap_or(0);
-    let partial = found["partial"] == true;
     // The whole of it, read next, is the newer of the two.
     let sequence = (written.max(changed.timestamp_millis()) - i64::from(partial)).max(0);
     let thread_id = query.thread_id.clone().filter(|id| !id.trim().is_empty()).unwrap_or_else(|| {
@@ -91,7 +95,7 @@ pub(crate) async fn thread_of_transcript(app: &AppState, agent: Agent, query: &T
         thread_id: &thread_id,
         project_id: &project_id,
         worktree: query.worktree(),
-        turns: found["turns"].as_array().map(Vec::as_slice).unwrap_or_default(),
+        turns: &turns[part.as_ref().map_or(0, |part| part.start)..],
         at_prompt: &found["atPrompt"],
         waiting: &waiting,
         written: DateTime::from_timestamp_millis(written).unwrap_or(DateTime::UNIX_EPOCH),
@@ -106,6 +110,8 @@ pub(crate) async fn thread_of_transcript(app: &AppState, agent: Agent, query: &T
     json!({
         "revision": format!("{revision}:{}", changed.timestamp_millis()),
         "partial": partial,
+        "from": part.as_ref().map(|part| &part.from),
+        "earlier": part.as_ref().map_or(partial, |part| part.earlier),
         "snapshot": { "snapshotSequence": sequence, "thread": thread },
     })
 }

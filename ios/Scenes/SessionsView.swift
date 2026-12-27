@@ -375,7 +375,7 @@ struct SessionsView: View {
         .ignoresSafeArea()
         .onChange(of: connections.macs, initial: true) { _, macs in directory.sync(macs) }
         .onChange(of: app.macID) {
-            directory.sidebar = false
+            if directory.arriving == nil { directory.sidebar = false }
             directory.reconcile()
         }
         .onChange(of: app.wanted, initial: true) { directory.showWanted() }
@@ -542,7 +542,7 @@ private struct SessionDetail: View {
             let session = chat.session
             if !session.cli.isEmpty || session.chatID != nil {
                 ConversationView(model: chat, composer: workspace.composer, sessions: model,
-                                 visible: directory.showsDetail(of: host))
+                                 visible: directory.showsDetail(of: host), covered: directory.arriving != nil) { directory.arrived(session.id) }
             } else {
                 ContentUnavailableView("Shell task", systemImage: "terminal",
                                        description: Text("It has no agent to talk to. Use its shell on your Mac."))

@@ -62,7 +62,7 @@ protocol RemoteServing: Sendable {
     /// `files` are those `sendFile` took to the Mac before.
     func sendChat(on mac: PairedMac, target: InputTarget, text: String, files: [UUID]) async throws
     func sendFile(on mac: PairedMac, _ piece: FilePiece) async throws
-    func transcript(on mac: PairedMac, task: String, since: String?, wait: Int?) async throws -> Transcript
+    func transcript(on mac: PairedMac, task: String, since: String?, wait: Int?, part: TranscriptPart) async throws -> Transcript
 }
 
 private struct Reply<Value: Decodable>: Decodable {
@@ -98,6 +98,8 @@ struct RemoteService: RemoteServing {
         var task: String?
         var since: String?
         var wait: Int?
+        var last: Int?
+        var from: String?
         var address: String?
         var code: String?
         var label: String?
@@ -286,8 +288,8 @@ struct RemoteService: RemoteServing {
         guard sent else { throw RemoteError(message: "The Mac didn’t confirm delivery. Check Chat before retrying.") }
     }
 
-    func transcript(on mac: PairedMac, task: String, since: String?, wait: Int?) async throws -> Transcript {
-        try await perform(Request(op: "transcript", mac: mac, task: task, since: since, wait: wait))
+    func transcript(on mac: PairedMac, task: String, since: String?, wait: Int?, part: TranscriptPart) async throws -> Transcript {
+        try await perform(Request(op: "transcript", mac: mac, task: task, since: since, wait: wait, last: part.last, from: part.from))
     }
 }
 

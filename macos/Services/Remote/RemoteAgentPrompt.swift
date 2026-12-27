@@ -18,6 +18,12 @@ import Foundation
             && driver.menuReader?(rows) == nil && !TerminalText.hasMenu(in: rows, excludingPaste: nil)
     }
 
+    /// The terminal's rows; nil for a screen that could not be read or has nothing on it, which may hide a question.
+    static func rows(_ screen: String?) -> [String]? {
+        guard let screen, !screen.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return screen.components(separatedBy: "\n")
+    }
+
     /// Whether the terminal shows a question or a list now, told as the Mac's own chat tells it
     /// (`TranscriptChatModel.asksNow`). `promptSeen` is kept from one look of a message to the next: what is typed
     /// hides the prompt that showed any question over.

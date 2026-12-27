@@ -8,7 +8,7 @@ import UIKit
 struct ChatScrollTests {
     /// Where the page was at each frame, and how far its end was.
     private final class Film: NSObject {
-        struct Frame { let y: CGFloat, end: CGFloat, content: CGFloat }
+        struct Frame { let y: CGFloat, end: CGFloat, content: CGFloat, alpha: CGFloat }
         private(set) var frames = [Frame]()
         private let scroller: UIScrollView
         private var link: CADisplayLink?
@@ -20,7 +20,8 @@ struct ChatScrollTests {
         }
         @objc private func tick() {
             guard scroller.contentSize.height > 0 else { return }
-            frames.append(.init(y: scroller.contentOffset.y, end: scroller.contentSize.height + scroller.contentInset.bottom - scroller.bounds.height, content: scroller.contentSize.height))
+            frames.append(.init(y: scroller.contentOffset.y, end: scroller.contentSize.height + scroller.contentInset.bottom - scroller.bounds.height, content: scroller.contentSize.height,
+                                alpha: scroller.alpha))
         }
         func cut() -> [Frame] { defer { frames = [] }; return frames }
         func stop() { link?.invalidate() }
@@ -47,7 +48,7 @@ struct ChatScrollTests {
         stage.window.rootViewController = nil
     }
 
-    private static func thread(_ id: String, turns: Int, more: [String] = [], works: Bool = false) -> String {
+    private static func thread(_ id: String, turns: Int, from: Int = 0, more: [String] = [], works: Bool = false) -> String {
         var messages = [[String: Any]]()
         func add(_ role: String, _ text: String) {
             let n = messages.count
@@ -59,6 +60,7 @@ struct ChatScrollTests {
             add("assistant", (0..<(turn % 5 == 4 ? 90 : 6)).map { "Paragraph \($0) of answer \(turn), with **bold** words, `code` and enough of them to take up more than a single line on a phone." }.joined(separator: "\n\n"))
         }
         for text in more { add("user", text) }
+        messages.removeFirst(from * 2)
         let all: [String: Any] = ["snapshotSequence": 1, "thread": ["id": id, "messages": messages, "activities": [],
                                                                   "session": works ? ["status": "running", "activeTurnId": "x"] : ["status": "ready"],
                                                                   "latestTurn": works ? ["turnId": "x", "startedAt": "2026-10-05T10:00:00.000Z"] : NSNull()]]
@@ -68,7 +70,7 @@ struct ChatScrollTests {
     /// Whether the page is at its end in every frame.
     private func atEnd(_ frames: [Film.Frame]) -> Bool { frames.allSatisfy { abs($0.y - $0.end) < 1 } }
 
-    @Test func aChatOpensAtItsEndAndStaysThereAsTheRestIsLaidOut() async throws {
+    @Test func aChatOpensAtItsEndAndTheRestComesAsItIsNeared() async throws {
         let stage = try await stage()
         defer { strike(stage) }
         stage.page.take(thread: "long", snapshot: Self.thread("long", turns: 120), revision: "1", sending: [])
@@ -76,16 +78,172 @@ struct ChatScrollTests {
         let frames = stage.film.cut()
         let first = try #require(frames.first), last = try #require(frames.last)
         #expect(atEnd(frames))
-        // It opened with a few screens, and has all of it now.
-        #expect(first.content < 20_000)
-        #expect(last.content > first.content * 5)
+        // It opened with a few screens and stays with them: nobody went up.
+        #expect(first.content < 20_000 && last.content < 20_000)
+        // Its older messages come as they are neared, up to the first.
+        stage.page.scrollViewWillBeginDragging(stage.scroller)
+        for _ in 0..<1200 where stage.scroller.contentOffset.y > -100 {
+            stage.scroller.contentOffset.y = max(-100, stage.scroller.contentOffset.y - 400)
+            try await Task.sleep(for: .milliseconds(8))
+        }
+        stage.page.scrollViewDidEndDragging(stage.scroller, willDecelerate: false)
+        #expect(stage.scroller.contentSize.height > first.content * 5)
+        _ = stage.film.cut()
 
         // The next chat, and back: at its end from the first frame on.
         for (id, turns) in [("short", 30), ("long", 120)] {
             stage.page.take(thread: id, snapshot: Self.thread(id, turns: turns), revision: "1", sending: [])
             try await Task.sleep(for: .seconds(1))
-            #expect(atEnd(stage.film.cut()))
+            let seen = stage.film.cut().filter { $0.alpha == 1 }
+            #expect(!seen.isEmpty && atEnd(seen))
         }
+    }
+
+    /// From a chat scrolled up to one the Mac has more of by now, a little or a lot, soon or late: it is at its new end at once.
+    @Test(arguments: [0.3, 0.9], [1, 9]) func whatWasWrittenMeanwhileIsNotScrolledTo(after: Double, more: Int) async throws {
+        let stage = try await stage()
+        defer { strike(stage) }
+        let page = stage.page, scroller = stage.scroller
+        page.take(thread: "one", snapshot: Self.thread("one", turns: 30), revision: "1", sending: [])
+        try await Task.sleep(for: .seconds(1.5))
+        page.scrollViewWillBeginDragging(scroller)
+        scroller.contentOffset.y -= scroller.bounds.height * 1.5
+        page.scrollViewDidEndDragging(scroller, willDecelerate: false)
+        try await Task.sleep(for: .milliseconds(300))
+
+        // No other was picked: it stays where it is read, whatever the Mac says.
+        let read = try #require(stage.film.cut().last)
+        page.take(thread: "one", snapshot: Self.thread("one", turns: 30, more: ["And?"]), revision: "2", sending: [])
+        try await Task.sleep(for: .milliseconds(300))
+        // More of it may be laid out over what is read, which moves both; what came is under it.
+        let still = stage.film.cut()
+        #expect(!still.isEmpty && still.allSatisfy { $0.alpha == 1 && $0.end - $0.y >= read.end - read.y - 1 })
+
+        // Another was: the one before goes at once, and it is there whole and at its end, with nothing in between.
+        page.take(thread: "two", snapshot: Self.thread("two", turns: 3), revision: "1", sending: [])
+        #expect(scroller.alpha == 0)
+        try await Task.sleep(for: .seconds(after))
+        let opened = stage.film.cut()
+        #expect(opened.allSatisfy { $0.alpha == 0 || $0.alpha == 1 })
+        #expect(atEnd(opened.filter { $0.alpha == 1 }))
+        #expect(opened.last?.alpha == 1)
+        page.take(thread: "two", snapshot: Self.thread("two", turns: 3, more: (1...more).map { "And question \($0)?" }), revision: "2", sending: [])
+        try await Task.sleep(for: .milliseconds(500))
+        let frames = stage.film.cut()
+        #expect(atEnd(frames))
+        #expect(try #require(frames.last).content > frames[0].content + 30)
+        #expect(frames.allSatisfy { $0.alpha == 1 })
+    }
+
+    /// Under the sidebar the chat before stays until the next is there, which is told once. One still waited for as the sidebar
+    /// goes leaves an empty page, never another's chat.
+    @Test func aCoveredChatGivesWayToTheNextWithNoEmptyPage() async throws {
+        let stage = try await stage()
+        defer { strike(stage) }
+        let page = stage.page
+        var told = [String]()
+        page.onArrived = { told.append($0) }
+        page.take(thread: "under", snapshot: Self.thread("under", turns: 30), revision: "1", sending: [])
+        for _ in 0..<200 where told.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(told == ["under"])
+        _ = stage.film.cut()
+
+        page.covered = true
+        page.take(thread: "over", snapshot: nil, revision: "", sending: [])
+        try await Task.sleep(for: .milliseconds(100))
+        page.take(thread: "over", snapshot: Self.thread("over", turns: 40), revision: "1", sending: [])
+        for _ in 0..<200 where told.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        page.covered = false
+        try await Task.sleep(for: .milliseconds(300))
+        let frames = stage.film.cut()
+        #expect(told == ["under", "over"])
+        #expect(!frames.isEmpty && frames.allSatisfy { $0.alpha == 1 })
+        #expect(atEnd(Array(frames.suffix(10))))
+
+        page.covered = true
+        page.take(thread: "late", snapshot: nil, revision: "", sending: [])
+        #expect(stage.scroller.alpha == 1)
+        page.covered = false
+        #expect(stage.scroller.alpha == 0)
+        page.take(thread: "late", snapshot: Self.thread("late", turns: 5), revision: "1", sending: [])
+        for _ in 0..<200 where told.count < 3 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(stage.scroller.alpha == 1 && told.last == "late")
+    }
+
+    /// Back and forth between chats, each scrolled and flung about before the next: every one opens at its end and stays there.
+    @Test func everyChatSwitchedToIsAtItsEnd() async throws {
+        let stage = try await stage()
+        defer { strike(stage) }
+        let page = stage.page, scroller = stage.scroller, gpui = try #require(GPUIChat.shared)
+        let code = Markdown.long.reply + "\n\n" + Markdown.code.reply
+        func chat(_ id: String, _ more: Int) -> String {
+            let messages = (0..<14 + more).flatMap { turn in
+                [["id": "u\(turn)", "role": "user", "text": "Question \(turn) of \(id)", "createdAt": String(format: "2026-10-05T10:%02d:00.000Z", turn)],
+                 ["id": "a\(turn)", "role": "assistant", "text": turn % 4 == 1 ? code : Markdown.text.reply, "createdAt": String(format: "2026-10-05T10:%02d:30.000Z", turn)]]
+            }
+            let all: [String: Any] = ["snapshotSequence": 1, "thread": ["id": id, "messages": messages, "activities": [], "session": ["status": "ready"], "latestTurn": NSNull()]]
+            return String(decoding: try! JSONSerialization.data(withJSONObject: all), as: UTF8.self)
+        }
+        let first = chat("a", 0), second = chat("a", 1), other = Self.thread("b", turns: 4), third = chat("c", 0)
+        for round in 0..<12 {
+            let (id, was, now) = [("a", first, second), ("b", other, other), ("c", third, chat("c", 2))][round % 3]
+            page.take(thread: id, snapshot: was, revision: "1", sending: [])
+            try await Task.sleep(for: .milliseconds([120, 400, 900, 1500][round % 4]))
+            page.take(thread: id, snapshot: now, revision: "2", sending: [])
+            try await Task.sleep(for: .milliseconds([200, 700, 1400][round / 2 % 3]))
+            let frames = stage.film.cut().filter { $0.alpha == 1 }
+            let off = frames.filter { abs($0.y - $0.end) >= 1 }
+            #expect(!frames.isEmpty && off.isEmpty, "round \(round) of \(id): \(off.count) of \(frames.count) frames off the end, by \(off.map { Int($0.end - $0.y) }.max() ?? 0)")
+            #expect(abs(CGFloat(gpui.offset()) - scroller.contentOffset.y) < 130, "round \(round) of \(id): drawn at \(gpui.offset()), the page is at \(scroller.contentOffset.y)")
+            page.scrollViewWillBeginDragging(scroller)
+            for _ in 0..<8 { scroller.contentOffset.y -= 160; try await Task.sleep(for: .milliseconds(16)) }
+            page.scrollViewDidEndDragging(scroller, willDecelerate: false)
+            // Older messages come over what is read, some of them long after: that stays where it is.
+            _ = stage.film.cut()
+            try await Task.sleep(for: .milliseconds(round % 2 == 0 ? 60 : 900))
+            let still = stage.film.cut(), from = still.first.map { $0.end - $0.y } ?? 0
+            #expect(still.allSatisfy { abs($0.end - $0.y - from) < 1 }, "round \(round) of \(id): moved by \(still.map { Int($0.end - $0.y - from) }.filter { $0 != 0 })")
+        }
+    }
+
+    /// A long chat has its latest messages alone. The Mac is asked for older ones, once at a time, as the first is neared, and
+    /// they come over it without moving what is read.
+    /// `late`: that there are no more is known some frames before the last of them are read.
+    @Test(arguments: [false, true]) func olderMessagesAreAskedForAtTheTopAndMoveNothing(late: Bool) async throws {
+        let stage = try await stage()
+        defer { strike(stage) }
+        let page = stage.page, scroller = stage.scroller
+        var asked = 0
+        page.onOlder = { asked += 1 }
+        page.older = .more
+        page.take(thread: "parts", snapshot: Self.thread("parts", turns: 60, from: 40), revision: "1#40", sending: [])
+        try await Task.sleep(for: .seconds(1.5))
+        #expect(asked == 0, "nobody went up")
+        for (from, more) in [(20, true), (0, false)] {
+            page.scrollViewWillBeginDragging(scroller)
+            let top = -scroller.contentInset.top
+            for _ in 0..<1500 where scroller.contentOffset.y > top {
+                scroller.contentOffset.y = max(top, scroller.contentOffset.y - 200)
+                try await Task.sleep(for: .milliseconds(8))
+            }
+            page.scrollViewDidEndDragging(scroller, willDecelerate: false)
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(asked == 1)
+            #expect(scroller.contentInset.top == 144, "room for the wheel")
+            asked = 0
+            _ = stage.film.cut()
+            let tall = scroller.contentSize.height, y = scroller.contentOffset.y
+            let all = Self.thread("parts", turns: 60, from: from)
+            // Big ones that are read first keep this one waiting.
+            if late { for n in 0..<60 { Task { [big = ChatPages.mix] in await ChatRows.shared.load(big, revision: "1", of: "big\(from)-\(n)") } } }
+            page.take(thread: "parts", snapshot: all, revision: "1#\(from)", sending: [])
+            page.older = more ? .more : .none
+            try await Task.sleep(for: .seconds(1.5))
+            let frames = stage.film.cut(), left = tall - y
+            #expect(scroller.contentSize.height > tall + 500, "they came")
+            #expect(frames.allSatisfy { abs($0.content - $0.y - left) < 1 }, "moved by \(frames.map { Int($0.content - $0.y - left) }.filter { $0 != 0 })")
+        }
+        #expect(scroller.contentInset.top == 100, "and it is gone with the last of them")
     }
 
     /// A task with nothing in it yet takes the chat before off the screen, and that one is there again on the way back.
@@ -217,57 +375,11 @@ struct ChatScrollTests {
 
     // MARK: How long a frame takes
 
-    /// What a reply is made of, one kind at a time: each a few screens of it.
-    enum Markdown: String, CaseIterable, CustomTestStringConvertible {
-        case text, marks, headings, lists, tables, code, quotes, emoji, maths, diagrams, everything
-        var testDescription: String { rawValue }
-        /// All of them, or those `CASCADE_MARKDOWN` names (`TEST_RUNNER_CASCADE_MARKDOWN=tables,code xcodebuild test …`).
-        static var asked: [Self] {
-            let names = ProcessInfo.processInfo.environment["CASCADE_MARKDOWN"]?.split(separator: ",").map(String.init)
-            return allCases.filter { names?.contains($0.rawValue) != false }
-        }
-        private static let words = "The view reads what is stored and draws it once for each beat of the screen so nothing waits for the network".split(separator: " ")
-        private static func many(_ count: Int, _ part: (Int) -> String) -> String { (0..<count).map(part).joined(separator: "\n\n") }
-        private static func sentence(_ from: Int) -> String { (0..<60).map { String(words[(from + $0) % words.count]) }.joined(separator: " ") + "." }
-        var reply: String {
-            switch self {
-            case .text: Self.many(8) { Self.sentence($0) }
-            case .marks: Self.many(8) { n in (0..<9).map { "**bold \(n)** *italic* `code_\($0)` [link](https://example.com/\($0)) word" }.joined(separator: " ") }
-            case .headings: Self.many(20) { String(repeating: "#", count: 1 + $0 % 4) + " Heading \($0) of the page\n\nA short line under it." }
-            case .lists: (1..<18).map { "\($0). Item \($0) with some words after it\n   - a child of it\n   - another child, a little longer than the first" }.joined(separator: "\n")
-            case .tables: Self.many(3) { _ in "| File | Before | After | Notes |\n| --- | ---: | ---: | --- |\n" + (0..<12).map { "| `Part\($0).swift` | \($0 * 13) | \($0 * 7) | **faster** now |" }.joined(separator: "\n") }
-            case .code: Self.many(3) { _ in "```swift\n" + (0..<5).map { "func step\($0)(_ value: Int) async throws -> String {\n    let result = try await store.load(id: value + \($0)) // step \($0)\n    guard result.isValid else { throw StoreError.missing(\"item \($0)\") }\n    return result.name\n}" }.joined(separator: "\n") + "\n```" }
-            case .quotes: Self.many(8) { "> " + Self.sentence($0) + "\n>\n> > A quote within it." }
-            case .emoji: Self.many(8) { _ in String(repeating: "这是一个很长的段落,用来测试中文和表情 🎉🚀✅ 的绘制速度。", count: 6) }
-            case .maths: Self.many(10) { "Inline $x_\($0)^2 + y$ and a block:\n\n$$\\int_0^{\($0)} \\frac{a x^2 + b}{\\sqrt{x + \($0)}} dx = \\sum_{i=1}^{n} i^2$$" }
-            case .diagrams: Self.many(3) { "```mermaid\nflowchart TD\n  A\($0)[Start] --> B\($0){Ready?}\n  B\($0) -->|yes| C\($0)[Draw]\n  B\($0) -->|no| D\($0)[Wait]\n  D\($0) --> B\($0)\n```" }
-            case .everything: Self.allCases.filter { $0 != .everything }.map(\.reply).joined(separator: "\n\n")
-            }
-        }
-    }
-
-    /// Scrolls the page a step at each beat, and times what it takes to lay out and draw it there.
-    private final class Run: NSObject {
-        private(set) var times = [Double]()
-        private let scroller: UIScrollView
-        private var link: CADisplayLink?, step: CGFloat = -30
-        init(_ scroller: UIScrollView) {
-            self.scroller = scroller
-            super.init()
-            link = CADisplayLink(target: self, selector: #selector(tick))
-            link?.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
-            link?.add(to: .main, forMode: .common)
-        }
-        @objc private func tick() {
-            let end = scroller.contentSize.height + scroller.contentInset.bottom - scroller.bounds.height, y = scroller.contentOffset.y
-            if y + step <= -scroller.contentInset.top { step = abs(step) } else if y + step >= end { step = -abs(step) }
-            let began = CACurrentMediaTime()
-            scroller.contentOffset.y = y + step
-            scroller.setNeedsLayout()
-            scroller.layoutIfNeeded()
-            times.append((CACurrentMediaTime() - began) * 1000)
-        }
-        func stop() -> [Double] { link?.invalidate(); return times.sorted() }
+    typealias Markdown = ChatPages.Kind
+    /// All of them, or those `CASCADE_MARKDOWN` names (`TEST_RUNNER_CASCADE_MARKDOWN=tables,code xcodebuild test …`).
+    private nonisolated static var asked: [Markdown] {
+        let names = ProcessInfo.processInfo.environment["CASCADE_MARKDOWN"]?.split(separator: ",").map(String.init)
+        return Markdown.allCases.filter { names?.contains($0.rawValue) != false }
     }
 
     /// iOS holds an iPhone app to 60 frames a second without it, whatever its display links ask for.
@@ -276,27 +388,33 @@ struct ChatScrollTests {
     }
 
     /// A page of each kind is scrolled through; what its frames took is printed, to be read from a run on an iPhone.
-    @Test(arguments: Markdown.asked) func aPageOfEachKindOfMarkdownScrollsInTime(_ kind: Markdown) async throws {
+    @Test(arguments: asked, [false, true]) func aPageOfEachKindOfMarkdownScrollsInTime(_ kind: Markdown, big: Bool) async throws {
+        // Big ones of every kind are a chat of their own, below: no reply is all of them.
+        if big, kind == .everything { return }
+        // What was read is kept by its chat and revision: the two are not one chat.
+        let id = (big ? "big " : "") + kind.rawValue
+        let replies = (0..<(big ? 2 : 8)).map { ("Question \($0)", big ? kind.big : kind.reply) }
+        try await time(id, ChatPages.thread(id, replies))
+    }
+
+    /// All of them in one chat, small and big by turns, from its end up to its first message.
+    @Test func aPageOfEveryKindTogetherScrollsInTime() async throws {
+        try await time("mix", ChatPages.mix, step: 120, for: 12)
+    }
+
+    private func time(_ id: String, _ snapshot: String, step: CGFloat = 30, for seconds: Double = 3) async throws {
         let stage = try await stage()
         defer { strike(stage) }
-        let messages = (0..<8).flatMap { turn in
-            [["id": "u\(turn)", "role": "user", "text": "Question \(turn)", "createdAt": "2026-10-05T10:\(10 + turn):00.000Z"],
-             ["id": "a\(turn)", "role": "assistant", "text": kind.reply, "createdAt": "2026-10-05T10:\(10 + turn):30.000Z"]]
-        }
-        let all: [String: Any] = ["snapshotSequence": 1, "thread": ["id": kind.rawValue, "messages": messages, "activities": [], "session": ["status": "ready"], "latestTurn": NSNull()]]
-        stage.page.take(thread: kind.rawValue, snapshot: String(decoding: try JSONSerialization.data(withJSONObject: all), as: UTF8.self), revision: "1", sending: [])
+        stage.page.take(thread: id, snapshot: snapshot, revision: "1", sending: [])
         try await Task.sleep(for: .seconds(2))
-        let tall = stage.scroller.contentSize.height
-        #expect(tall > stage.scroller.bounds.height * 2)
-        let run = Run(stage.scroller)
-        try await Task.sleep(for: .seconds(3))
-        let times = run.stop()
-        try #require(times.count > 60)
-        func at(_ part: Double) -> Double { times[min(times.count - 1, Int(Double(times.count) * part))] }
-        print("SCROLL " + kind.rawValue.padding(toLength: 11, withPad: " ", startingAt: 0)
-            + String(format: "%4d frames  median %5.1f  p90 %5.1f  p99 %5.1f  most %5.1f ms  over a beat %d  tall %.0f", times.count, at(0.5), at(0.9), at(0.99), at(1), times.filter { $0 > 8.3 }.count, tall))
+        #expect(stage.scroller.contentSize.height > stage.scroller.bounds.height * 2)
+        let run = ChatPages.Run(stage.scroller, step: step)
+        try await Task.sleep(for: .seconds(seconds))
+        run.stop()
+        try #require(run.times.count > 60)
+        print(run.report(id))
         // A beat of a 120 Hz screen.
-        #expect(at(0.5) < 8.3)
+        #expect(run.at(0.5) < 8.3)
     }
 
     /// How much is drawn on a light page, as the sum of what is darker than it.

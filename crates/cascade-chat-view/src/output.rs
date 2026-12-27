@@ -204,7 +204,11 @@ impl Output {
             let pending = if self.id.is_empty() { std::mem::take(&mut self.pending) } else { vec![] };
             *self = Self { id: id.into(), pending, ..Self::default() }
         }
+        // Older messages that now come before the first there was are no arrival, whatever they say.
+        let first = self.events.iter().find(|e| matches!(e.what, What::User { .. } | What::Words { .. })).map(|e| e.id.clone());
         self.take(thread);
+        let older = first.and_then(|id| self.events.iter().position(|e| e.id == id)).unwrap_or(0);
+        for i in 0..self.pending.len() { self.pending[i].had += Self::says(&self.events[..older], &self.pending[i].sent) }
         for i in 0..self.pending.len() { self.pending[i].there |= self.said(&self.pending[i].sent) > self.pending[i].had }
         true
     }
@@ -220,10 +224,11 @@ impl Output {
         }
     }
     /// How often the person said what `sent` does.
-    fn said(&self, sent: &Sent) -> usize {
+    fn said(&self, sent: &Sent) -> usize { Self::says(&self.events, sent) }
+    fn says(events: &[Event], sent: &Sent) -> usize {
         let text = one_line(&sent.text);
         let with = |t: &str| sent.files.iter().all(|f| t.contains(f.as_str()) || t.contains("[Image #")) && t.contains(&text);
-        self.events.iter().filter(|e| matches!(&e.what, What::User { text: t, .. } if one_line(t) == text || !sent.files.is_empty() && with(&one_line(t)))).count()
+        events.iter().filter(|e| matches!(&e.what, What::User { text: t, .. } if one_line(t) == text || !sent.files.is_empty() && with(&one_line(t)))).count()
     }
     /// Opens what `key` names, or closes it.
     pub fn toggle(&mut self, key: &str) { if !self.opened.remove(key) { self.opened.insert(key.into()); } }
@@ -687,6 +692,25 @@ mod tests {
         assert_eq!(ids(&o).last().unwrap(), "sending:1");
         o.read(&thread(false, &["Hello", "Again"]));
         assert!(!ids(&o).iter().any(|i| i.starts_with(SENDING)));
+    }
+
+    #[test]
+    fn older_messages_with_the_same_words_are_not_the_one_sent() {
+        let page = |said: &[(&str, &str)]| {
+            let messages: Vec<Value> = said.iter().map(|(id, text)| json!({"id": id, "role": "user", "text": text, "createdAt": format!("2026-10-05T10:00:0{id}.000Z")})).collect();
+            json!({"thread": {"id": "t", "messages": messages, "activities": [], "session": {"status": "ready"}}}).to_string()
+        };
+        let waits = |o: &Output| ids(o).iter().any(|i| i.starts_with(SENDING));
+        let mut o = Output::default();
+        o.read(&page(&[("5", "Again")]));
+        o.sending(vec![Sent { id: "s".into(), text: "Again".into(), had: None, files: vec![] }]);
+        o.read(&page(&[("3", "Again"), ("4", "Again"), ("5", "Again")]));
+        assert!(waits(&o));
+        // More of them, in the read that has the message too.
+        o.read(&page(&[("1", "Again"), ("3", "Again"), ("4", "Again"), ("5", "Again")]));
+        assert!(waits(&o));
+        o.read(&page(&[("0", "Again"), ("1", "Again"), ("3", "Again"), ("4", "Again"), ("5", "Again"), ("6", "Again")]));
+        assert!(!waits(&o));
     }
 
     #[test]

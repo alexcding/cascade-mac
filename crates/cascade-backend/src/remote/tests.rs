@@ -691,6 +691,9 @@ async fn a_peer_reads_a_sessions_transcript_named_by_the_session_alone() {
     assert_eq!((code, transcript["turns"].clone()), (200, json!([])), "{transcript}");
     let (code, thread) = get(&router, &format!("/api/remote/peers/{id}/session-transcript?task=session-1&format=thread&threadId=transcript-session-1")).await;
     assert_eq!(code, 200, "{thread}");
+    // A phone names the part of it to read.
+    let (code, part) = get(&router, &format!("/api/remote/peers/{id}/session-transcript?task=session-1&format=thread&last=20&from=u%2F1")).await;
+    assert_eq!((code, &part["earlier"]), (200, &json!(false)), "{part}");
 }
 
 #[tokio::test]

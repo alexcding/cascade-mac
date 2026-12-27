@@ -481,6 +481,11 @@ struct SessionTranscript {
     /// Seconds to wait for something newer than `since`, for a reader that shows it as it is written.
     #[serde(default)]
     wait: Option<u64>,
+    /// The part of it to send (`TranscriptQuery`): a phone reads a long one from its end.
+    #[serde(default)]
+    last: Option<usize>,
+    #[serde(default)]
+    from: Option<String>,
 }
 
 /// The longest a read is held, well within what a reader waits for any answer (`client::EXCHANGE`).
@@ -525,6 +530,7 @@ async fn transcript(state: &AppState, asked: &SessionTranscript) -> Result<Value
     let query = serde_json::from_value(json!({
         "cli": session.cli, "worktree": session.worktree, "since": asked.since, "session": conversation,
         "format": asked.format, "runId": reported("runId"), "threadId": asked.thread_id, "projectId": session.project_id,
+        "last": asked.last, "from": asked.from,
     }));
     match query {
         Ok(query) => Ok(routes::agent_transcript(State(state.clone()), Query(query)).await.0),

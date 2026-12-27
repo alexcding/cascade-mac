@@ -192,6 +192,9 @@ pub unsafe extern "C" fn gpui_chat_spring(y: f64, v: *mut f64, to: f64, release:
 pub extern "C" fn gpui_chat_content() -> f32 { chat(|c, _| c.content()) }
 #[unsafe(no_mangle)]
 pub extern "C" fn gpui_chat_offset() -> f32 { chat(|c, _| c.offset()) }
+/// Whether a long reply of it is still being read, and has no height yet.
+#[unsafe(no_mangle)]
+pub extern "C" fn gpui_chat_reading() -> bool { chat(|c, cx| c.reading(cx)) }
 /// Lays out more of the chat over what it has, since it opens with its last screens alone: some of it, or `all`. What is on
 /// screen stays there. Gives how much taller the content is for it, all of that at its top; -1 when there is no more.
 #[unsafe(no_mangle)]

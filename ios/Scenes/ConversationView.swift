@@ -16,7 +16,14 @@ final class ConversationViewModel {
     var session: Session
     private let remote: any RemoteServing
     private(set) var snapshot: String?
-    private(set) var revision: String?
+    /// What the Mac calls what is here, and the turn it starts at: a long conversation is read from its end, and what is
+    /// older as the reader comes to it.
+    private var told: String?
+    private var from: String?
+    /// Another part of the conversation is another page of it.
+    var revision: String? { told.map { told in from.map { "\(told)#\($0)" } ?? told } }
+    private(set) var older = ChatRowsView.Older.none
+    private static let page = 20, olderPage = 40
     private var loadedTurn: ChatSummary.Turn?
     /// Whether the conversation is in a turn, which an interrupt ends here though the agent's hooks do not tell of one.
     var inTurn: Bool { loadedTurn?.state == "running" }
@@ -128,37 +135,63 @@ final class ConversationViewModel {
         guard revision == nil, let page, let text = page.snapshot else { return }
         loadedTurn = text.isEmpty ? nil : page.latestTurn
         snapshot = text
-        revision = page.revision
-        keptRevision = page.revision
+        from = page.from
+        told = page.revision
+        older = page.earlier == true ? .more : .none
+        keptRevision = revision
     }
 
     /// Once it is no longer looked at: an agent at work changes it every few seconds.
     private func keep() {
-        guard let kept, let revision, let snapshot, revision != keptRevision else { return }
+        guard let kept, let told, let snapshot, revision != keptRevision else { return }
         keptRevision = revision
-        let page = Transcript(revision: revision, snapshot: snapshot, latestTurn: loadedTurn)
+        let page = Transcript(revision: told, snapshot: snapshot, latestTurn: loadedTurn, from: from, earlier: older != .none)
         Task.detached { [mac, session, pairing] in kept.keep(page, of: session, for: mac.id, pairing: pairing) }
     }
 
     func refresh() async {
         do {
-            let response: Transcript
+            let response: Transcript, asked = from
             if let thread = session.chatID {
-                response = try await remote.chat(on: mac, thread: thread, since: revision)
+                response = try await remote.chat(on: mac, thread: thread, since: told)
             } else {
-                response = try await remote.transcript(on: mac, task: session.id, since: revision, wait: 10)
+                response = try await remote.transcript(on: mac, task: session.id, since: told, wait: 10,
+                                                           part: TranscriptPart(last: asked == nil ? Self.page : 0, from: asked))
             }
             try Task.checkCancellation()
             // A completion hook can precede the CLI's final transcript write.
             // A successful poll with no new content must not relabel the old page.
-            if let snapshot = response.snapshot, response.revision != revision {
-                loadedTurn = snapshot.isEmpty ? nil : response.latestTurn
-                self.snapshot = snapshot
-                revision = response.revision
+            // Nor may one asked for before older messages came take them away again: the next read has them.
+            if asked == from {
+                take(response)
+                if response.snapshot != nil, older != .loading { older = response.earlier == true ? .more : .none }
             }
             error = nil
         } catch {
             if !Task.isCancelled { self.error = error.localizedDescription }
+        }
+    }
+
+    private func take(_ page: Transcript) {
+        guard let snapshot = page.snapshot, page.revision != told || page.from != from else { return }
+        loadedTurn = snapshot.isEmpty ? nil : page.latestTurn
+        self.snapshot = snapshot
+        from = page.from
+        told = page.revision
+    }
+
+    /// The reader is near the first message there is here: those before it are read.
+    func loadOlder() async {
+        guard older == .more, let from else { return }
+        older = .loading
+        do {
+            let page = try await remote.transcript(on: mac, task: session.id, since: nil, wait: nil, part: TranscriptPart(last: Self.olderPage, from: from))
+            take(page)
+            older = page.earlier == true && self.from != from ? .more : .none
+        } catch {
+            // Asked again while the reader is still there. That the Mac is away is told by the other read.
+            try? await Task.sleep(for: .seconds(2))
+            older = .more
         }
     }
 
@@ -222,6 +255,9 @@ struct ConversationView: View {
     let composer: ComposerViewModel?
     let sessions: SessionsViewModel
     let visible: Bool
+    /// The sidebar is over it until it is there, which it tells.
+    let covered: Bool
+    let arrived: () -> Void
     @State private var retry = 0
     @State private var renderedRevision: String?
     @State private var away = false
@@ -242,8 +278,12 @@ struct ConversationView: View {
             }
             .onChange(of: ObjectIdentifier(model)) {
                 renderedRevision = nil
-                away = false
+                var at = Transaction()
+                at.disablesAnimations = true
+                withTransaction(at) { away = false }
             }
+            // There is no chat to wait for.
+            .onChange(of: rows == nil && (model.revision != nil || model.error != nil) ? ObjectIdentifier(model) : nil, initial: true) { if $1 != nil { arrived() } }
             // What could not be drawn may be, once it is another.
             .onChange(of: model.revision) { model.renderError = nil }
             // Nothing is heard of an app that is away.
@@ -275,7 +315,8 @@ struct ConversationView: View {
         if model.renderError == nil, GPUIChat.shared != nil {
             // One view for every chat: switching to another changes what it shows.
             ChatRowsView(reader: model.reader, spoken: model.reader.reply, thread: thread, snapshot: rows, revision: model.revision ?? "", sending: model.sent, sends: model.sends,
-                         insets: insets, renderedRevision: $renderedRevision, away: $away, jumps: jumps) { model.renderError = Self.undrawn }
+                         insets: insets, covered: covered, arrived: arrived, older: model.older, loadOlder: { [model] in Task { await model.loadOlder() } },
+                         renderedRevision: $renderedRevision, away: $away, jumps: jumps) { model.renderError = Self.undrawn }
                 .overlay { if empty { nothing.padding(insets) } }
                 .overlay(alignment: .bottomTrailing) { LatestMessageButton(shown: away) { jumps += 1 }.padding(.bottom, insets.bottom) }
         } else { Color.clear }

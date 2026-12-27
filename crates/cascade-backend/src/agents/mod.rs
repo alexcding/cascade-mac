@@ -449,11 +449,54 @@ pub struct TranscriptQuery {
     pub thread_id: Option<String>,
     #[serde(default, rename = "projectId")]
     pub project_id: Option<String>,
+    /// With `format=thread`, for a reader that shows a conversation from its end: only the last so many of
+    /// the person's messages with what came of them, or so many before `from`. All of it without either.
+    #[serde(default)]
+    pub last: Option<usize>,
+    /// The turn the reader's part starts at, as it was told: its part stays the same one as the chat goes on.
+    #[serde(default)]
+    pub from: Option<String>,
+}
+
+/// The part of a conversation a reader is sent: it starts at a message of the person's, or at the very first turn.
+#[derive(Debug, PartialEq)]
+pub struct Part {
+    pub start: usize,
+    /// The turn it is known by when it is asked for again.
+    pub from: String,
+    /// There is more of the conversation before it.
+    pub earlier: bool,
+    /// It is all that was asked for.
+    pub full: bool,
 }
 
 impl TranscriptQuery {
     pub fn worktree(&self) -> &str {
         &self.worktree
+    }
+
+    /// The part of `turns` the reader asked for: nothing when they asked for no part. `whole`: they are all of the
+    /// conversation, and not its end, whose first turns may be torn.
+    pub fn part(&self, turns: &[Value], whole: bool) -> Option<Part> {
+        /// What is sent of a conversation the reader's part is not in any more.
+        const PAGE: usize = 20;
+        if self.last.is_none() && self.from.is_none() {
+            return None;
+        }
+        let asks: Vec<usize> = (0..turns.len()).filter(|at| turns[*at]["role"] == "user" && turns[*at]["id"].is_string()).collect();
+        let last = self.last.unwrap_or(0);
+        let had = self.from.as_deref().and_then(|from| asks.iter().position(|at| turns[*at]["id"] == from));
+        let first = match had {
+            Some(had) => had.saturating_sub(last),
+            None => asks.len().saturating_sub(if last == 0 { PAGE } else { last }),
+        };
+        let start = asks.get(first).copied()?;
+        Some(Part {
+            start: if first == 0 && whole { 0 } else { start },
+            from: turns[start]["id"].as_str()?.to_owned(),
+            earlier: first > 0 || !whole,
+            full: had.is_some_and(|had| had >= last),
+        })
     }
 
     /// The transcript revision in a thread's `since`, when the approvals have not changed since
@@ -507,10 +550,13 @@ pub(crate) fn transcript_in(home: &Path, query: &TranscriptQuery, changed: Optio
     let detailed = query.format.as_deref() == Some("thread");
     let since = match detailed {
         // One that has an older revision has the thread all the same, which a first read has not.
-        true => query.since.as_deref().filter(|since| !since.is_empty()).map(|_| changed.and_then(|changed| query.thread_since(changed)).unwrap_or_default()),
+        // Nor is what is over a part it has, once that is not in the end (`enough`).
+        true => query.since.as_deref().or(query.from.as_deref()).filter(|had| !had.is_empty()).map(|_| changed.and_then(|changed| query.thread_since(changed)).unwrap_or_default()),
         false => query.since.as_deref(),
     };
-    let mut found = transcript::read_with(home, agent, &query.worktree, since, conversation, detailed);
+    let enough = |turns: &[Value]| query.part(turns, false).is_some_and(|part| part.full);
+    let enough: Option<transcript::Enough> = if detailed && query.from.is_some() { Some(&enough) } else { None };
+    let mut found = transcript::read_part(home, agent, &query.worktree, since, conversation, detailed, enough);
     found["agent"] = json!(agent.profile());
     Some((agent, found))
 }

@@ -210,8 +210,19 @@ extension AppViewModel {
             @MainActor func look(typed: Bool) async throws -> [String] {
                 let conversation = [turns.sessionID, record.sessionId].compactMap { $0 }.first { !$0.isEmpty }
                 transcript = (try? await agentTranscript(cli: cli, worktree: record.worktree, since: nil, conversation: conversation)) ?? transcript
-                let rows = await terminal.liveGridText()?.components(separatedBy: "\n") ?? []
+                // A screen being drawn anew may be empty for a moment.
+                var seen = RemoteAgentPrompt.rows(await terminal.liveGridText()), looks = 1
+                while seen == nil, looks < 10 {
+                    try await Task.sleep(for: .milliseconds(100))
+                    seen = RemoteAgentPrompt.rows(await terminal.liveGridText())
+                    looks += 1
+                }
                 guard terminals[key] === terminal, terminal.termID == target.run else { throw PtyError.closed }
+                guard let rows = seen else {
+                    throw DictationFailure(typed
+                        ? String(localized: "The terminal couldn’t be checked as this message was typed. It was not sent: what was typed is in \(driver.shortName)'s prompt there.")
+                        : String(localized: "The Mac can’t check the terminal right now. Try again when it reconnects."))
+                }
                 guard chat?.permission == nil, !RemoteAgentPrompt.asks(driver: driver, turns: turns, rows: rows, transcriptAsking: transcript?.asking == true,
                                               atPrompt: atPrompt(), promptSeen: &promptSeen, typed: typed ? text : nil) else {
                     throw DictationFailure(typed
