@@ -31,9 +31,9 @@ import UniformTypeIdentifiers
         var id: String { cli }
     }
 
-    /// The session a chat started in its pane may start knowing from: its agent's CLI (nil or
+    /// The session a chat started in its pane starts knowing from: its agent's CLI (nil or
     /// unknown for a plain shell) and the conversation the app knows the agent is in.
-    struct SessionKnowledge: Equatable {
+    struct SessionKnowledge {
         let cli: String?
         let conversationID: String?
     }
@@ -68,10 +68,9 @@ import UniformTypeIdentifiers
     private(set) var busy = false
     private(set) var error: String?
     private(set) var retired = false
-    /// The session whose agent's knowledge a pane's form offers to start with; nil elsewhere.
-    let knowledgeSession: SessionKnowledge?
-    /// Start with what the session's agent knows. Off unless the person turns it on.
-    var includeKnowledge = false
+    /// The session a pane's chat starts knowing from, as it is when asked: its agent may be restarted, cleared
+    /// or changed while the form is open. Nil elsewhere.
+    @ObservationIgnored private let knowledgeSession: (@MainActor () -> SessionKnowledge?)?
     /// The first message: sent as the chat's first turn once it exists. Each attached file sits in
     /// it as one `ChatCompletion.fileMark`, which the field draws as a chip.
     var prompt = "" {
@@ -95,9 +94,6 @@ import UniformTypeIdentifiers
     /// The chat made for a Start whose first message then failed: Start again sends it there
     /// rather than making another chat.
     private(set) var startedShell: ChatThreadShell?
-    /// The session agent's conversation the backend found, once asked; nil when it has none yet.
-    private(set) var knowledgeConversation: String?
-    private(set) var knowledgeChecked = false
     @ObservationIgnored var onAction: (Action) -> Void = { _ in }
     @ObservationIgnored private let service: any ChatServing
     @ObservationIgnored private var statuses: [String: ChatProviderStatus] = [:]
@@ -112,7 +108,7 @@ import UniformTypeIdentifiers
 
     /// `agent` is the CLI to offer first, when it is usable: a session's own, in its pane.
     init(projectID: String?, projectName: String?, folder: String, service: any ChatServing,
-         worktreePath: String? = nil, agent: String? = nil, knowledgeSession: SessionKnowledge? = nil) {
+         worktreePath: String? = nil, agent: String? = nil, knowledgeSession: (@MainActor () -> SessionKnowledge?)? = nil) {
         self.projectID = projectID
         self.knowledgeSession = knowledgeSession
         self.projectName = projectName
@@ -124,9 +120,6 @@ import UniformTypeIdentifiers
     }
 
     var standalone: Bool { projectID == nil }
-
-    /// Whether the form offers to start with the session agent's knowledge as a switch: in a pane only.
-    var offersKnowledge: Bool { knowledgeSession != nil }
 
     /// The agent and model, as the composer's agent menu names them.
     var agentTitle: String {
@@ -141,40 +134,14 @@ import UniformTypeIdentifiers
         guard let name = AgentDrivers.of(agent)?.shortName else { return String(localized: "Ask anything") }
         return standalone ? String(localized: "Ask \(name) anything") : String(localized: "Ask \(name) about this project")
     }
-    /// The session's agent, as the form names it.
-    var knowledgeAgentName: String { AgentDrivers.of(knowledgeSession?.cli)?.shortName ?? String(localized: "the session’s agent") }
-    var canIncludeKnowledge: Bool { !retired && !busy && knowledgeConversation != nil }
-    /// Why the knowledge cannot be included, when it cannot.
-    var knowledgeUnavailableReason: String? {
-        guard let session = knowledgeSession else { return nil }
-        if AgentDrivers.of(session.cli) == nil { return String(localized: "This session runs no agent.") }
-        guard knowledgeChecked else { return nil }
-        return knowledgeConversation == nil ? String(localized: "The session’s agent has no conversation yet.") : nil
-    }
-
-    /// Asks the backend whether the session's agent has a conversation to start from.
-    /// Only the conversation the app knows the agent is in counts: without one there is nothing
-    /// to ask for, and no other conversation of the worktree stands in for it.
-    func checkKnowledge() async {
-        guard !retired, let session = knowledgeSession, let driver = AgentDrivers.of(session.cli) else { return }
-        guard let conversation = session.conversationID, !conversation.isEmpty else {
-            knowledgeConversation = nil; knowledgeChecked = true; includeKnowledge = false
-            return
-        }
-        let found = try? await service.sessionKnowledge(provider: driver.chatProvider, worktree: folder,
-                                                        conversationID: conversation)
-        // A session picked again while this was asked has its own answer coming.
-        guard !retired, knowledgeSession == session else { return }
-        knowledgeConversation = found
-        knowledgeChecked = true
-        if knowledgeConversation == nil { includeKnowledge = false }
-    }
-
-    /// What the chat starts knowing, when the person asked for it and there is something to know.
-    private var knowledge: ChatKnowledgeSource? {
-        guard includeKnowledge, let conversation = knowledgeConversation,
-              let driver = AgentDrivers.of(knowledgeSession?.cli) else { return nil }
-        return ChatKnowledgeSource(provider: driver.chatProvider, conversationID: conversation)
+    /// What a pane's chat starts knowing: what its session's agent does, in the conversation it is in as the
+    /// chat is made. None while it runs no agent or has said nothing yet; no other conversation of the
+    /// worktree stands in for it.
+    private func knowledge() async throws -> ChatKnowledgeSource? {
+        guard let session = knowledgeSession?(), let driver = AgentDrivers.of(session.cli),
+              let asked = session.conversationID, !asked.isEmpty,
+              let found = try await service.sessionKnowledge(provider: driver.chatProvider, worktree: folder, conversationID: asked) else { return nil }
+        return ChatKnowledgeSource(provider: driver.chatProvider, conversationID: found)
     }
     var canCreate: Bool {
         // Not while the models are read again for a new folder: the one chosen may not be offered there.
@@ -224,7 +191,6 @@ import UniformTypeIdentifiers
         } else {
             await loadModels()
         }
-        await checkKnowledge()
     }
 
     /// The chosen agent's models, as Synara's page lists them: Synara's catalogue merged with what
@@ -353,6 +319,8 @@ import UniformTypeIdentifiers
             if let startedShell {
                 shell = startedShell
             } else {
+                let knowledge = try await self.knowledge()
+                guard !retired else { return }
                 // No folder: the backend makes the chat a scratch folder of its own, and says which.
                 let created = try await service.createThread(projectID: project, cwd: folder.isEmpty ? nil : folder,
                                                              provider: agent.provider, model: model, options: options,

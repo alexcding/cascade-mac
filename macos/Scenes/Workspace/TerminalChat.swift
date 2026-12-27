@@ -172,13 +172,15 @@ struct TerminalChatView: View {
     var readOnly = false
     @State private var boxHeight: CGFloat = 0
     @State private var panelHeight: CGFloat = 0
+    /// The width of the conversation's own scroll bar, at its right (`bar.rs` `TRACK`).
+    private static let scrollBar: CGFloat = 15
 
     var body: some View {
         let asks = session.permission != nil || menu != nil
         let foot = asks && panelHeight > 0 ? panelHeight : readOnly ? 0 : boxHeight
         ZStack(alignment: .bottom) {
             ChatSurface(transcript: chat.transcript, zoom: ChatPageZoom.current)
-            if foot > 0 { fade.frame(height: ComposerMetrics.foot).allowsHitTesting(false) }
+            if foot > 0 { fade.frame(height: ComposerMetrics.foot).padding(.trailing, Self.scrollBar).allowsHitTesting(false) }
             VStack(spacing: 8) {
                 ToEndButton(shown: !chat.atEnd) { chat.toEnd() }
                 if let error = session.error { failure(error).composerColumn(foot: 0) }
@@ -216,7 +218,7 @@ struct TerminalChatView: View {
     }
 
     /// The conversation is gone at the foot of the margin under the box. Behind the box it is faint in the box's own shape
-    /// (`ComposerGlass`).
+    /// (`ComposerGlass`). It ends where the scroll bar starts, which goes to the foot of the page.
     private var fade: some View {
         LinearGradient(colors: [Theme.paneBackground.opacity(0), Theme.paneBackground], startPoint: .top, endPoint: .bottom)
     }

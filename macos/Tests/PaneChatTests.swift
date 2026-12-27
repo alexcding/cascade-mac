@@ -66,7 +66,7 @@ private struct QuietPageBackend: ChatPageBackend {
     func makePaneNewChat(in context: WorkspaceContext) -> NewChatViewModel? {
         guard let session = state.session else { return nil }
         return NativeChatFeatureFactory().paneChat(projectID: session.projectId, projectName: "P", worktree: session.worktree,
-                                                   agent: session.cli, conversation: session.sessionId, service: chat)
+                                                   agent: session.cli, knowledge: { [weak self] in self?.state.session.map { .init(cli: $0.cli, conversationID: $0.sessionId) } }, service: chat)
     }
     func paneChatStarted(_ shell: ChatThreadShell) { started.append(shell); shells[shell.id] = shell }
     func paneWorktreeChats(_ worktree: String) -> [ChatThreadShell] {
@@ -96,7 +96,7 @@ private struct QuietPageBackend: ChatPageBackend {
         }
         func distanceFromBottom(height: CGFloat, chats: Int) throws -> CGFloat {
             let model = NativeChatFeatureFactory().paneChat(projectID: "proj", projectName: "P", worktree: "/repo-wt/s1",
-                                                           agent: "codex", conversation: nil, service: RecordingChat())
+                                                           agent: "codex", knowledge: { nil }, service: RecordingChat())
             let host = NSHostingView(rootView: PaneChatComposer(model: model, existing: (0..<chats).map { shell(String($0)) }))
             let rect = NSRect(x: 0, y: 0, width: 598, height: height)
             let window = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
@@ -166,71 +166,45 @@ private struct QuietPageBackend: ChatPageBackend {
         #expect(model.paneChatTitle(tab) == "New Chat", "titled from its first message by the backend")
     }
 
-    @Test func theKnowledgeCheckboxIsOffAndOnlyWhatItSaysIsSent() async throws {
+    @Test func aPaneChatStartsKnowingWhatTheSessionsAgentKnows() async throws {
         let context = WorkspaceContext(id: "task:s1", sourceURL: "session:s1", title: "")
         let service = PaneChatFixture(), model = SessionWorkspaceViewModel(context: context, service: service)
         service.state.session = session(cli: "claude", conversation: "conv-1")
-        service.chat.conversation = "conv-1"
-        let first = context.openChat()
-        model.preparePaneChat(first)
-        let form = try #require(model.paneChat(for: first)?.form)
-        #expect(form.offersKnowledge && !form.includeKnowledge, "offered in a pane, off by default")
+        let tab = context.openChat()
+        model.preparePaneChat(tab)
+        let form = try #require(model.paneChat(for: tab)?.form)
         await form.load()
+        form.agent = "codex"
+        await form.modelsLoad?.value
+        #expect(service.chat.knowledgeAsks.isEmpty, "asked for as the chat is made, not before")
+        // `/clear` in the terminal while the form is open: the chat knows the conversation the agent is in now.
+        service.state.session = session(cli: "claude", conversation: "conv-2")
+        service.chat.conversation = "conv-2"
+        await form.create()
         let ask = try #require(service.chat.knowledgeAsks.first)
         #expect(ask["provider"]?.string == "claudeAgent" && ask["worktree"]?.string == "/repo-wt/s1")
-        #expect(ask["conversationId"]?.string == "conv-1")
-        #expect(form.canIncludeKnowledge && form.knowledgeUnavailableReason == nil && !form.includeKnowledge)
-        await form.create()
-        let plain = try #require(service.chat.commands.last)
-        #expect(plain["knowledgeSource"] == nil, "left off, the chat starts knowing nothing")
-
-        let second = context.openChat()
-        model.preparePaneChat(second)
-        let knowing = try #require(model.paneChat(for: second)?.form)
-        await knowing.load()
-        knowing.agent = "codex"
-        await knowing.modelsLoad?.value
-        knowing.includeKnowledge = true
-        await knowing.create()
+        #expect(ask["conversationId"]?.string == "conv-2")
         let command = try #require(service.chat.commands.last)
         #expect(command["modelSelection"]?["provider"]?.string == "codex")
-        #expect(command["knowledgeSource"] == ["provider": "claudeAgent", "conversationId": "conv-1"],
+        #expect(command["knowledgeSource"] == ["provider": "claudeAgent", "conversationId": "conv-2"],
                 "the session's agent and conversation, whatever agent the chat runs")
     }
 
-    @Test func theKnowledgeCheckboxIsDisabledWithoutAConversation() async throws {
+    /// The chat starts all the same, knowing nothing.
+    @Test(arguments: [("claude", "not-yet", nil, 1), ("claude", nil, "the-worktrees-newest", 0), ("", "conv-1", "conv-1", 0)] as [(String, String?, String?, Int)])
+    func aPaneChatStartsWithNothingToKnow(cli: String, conversation: String?, found: String?, asks: Int) async throws {
         let context = WorkspaceContext(id: "task:s1", sourceURL: "session:s1", title: "")
         let service = PaneChatFixture(), model = SessionWorkspaceViewModel(context: context, service: service)
-        service.state.session = session(cli: "claude", conversation: "not-yet")
+        service.state.session = session(cli: cli, conversation: conversation)
+        service.chat.conversation = found
         let tab = context.openChat()
         model.preparePaneChat(tab)
         let form = try #require(model.paneChat(for: tab)?.form)
         await form.load()
-        #expect(!form.canIncludeKnowledge && form.knowledgeUnavailableReason == "The session’s agent has no conversation yet.")
-        form.includeKnowledge = true
         await form.create()
-        #expect(service.chat.commands.last?["knowledgeSource"] == nil, "nothing to start from, nothing sent")
-
-        service.state.session = session(cli: "")
-        let shellTab = context.openChat()
-        model.preparePaneChat(shellTab)
-        let shellForm = try #require(model.paneChat(for: shellTab)?.form)
-        #expect(shellForm.knowledgeUnavailableReason == "This session runs no agent." && !shellForm.canIncludeKnowledge)
-        #expect(NewChatViewModel(projectID: nil, projectName: nil, folder: "/x", service: service.chat).offersKnowledge == false,
-                "only a pane's form offers it")
-    }
-
-    @Test func theKnowledgeIsNotAskedForWithoutTheAgentsConversation() async throws {
-        let context = WorkspaceContext(id: "task:s1", sourceURL: "session:s1", title: "")
-        let service = PaneChatFixture(), model = SessionWorkspaceViewModel(context: context, service: service)
-        service.state.session = session(cli: "claude", conversation: nil)
-        service.chat.conversation = "the-worktrees-newest"
-        let tab = context.openChat()
-        model.preparePaneChat(tab)
-        let form = try #require(model.paneChat(for: tab)?.form)
-        await form.load()
-        #expect(service.chat.knowledgeAsks.isEmpty, "no other conversation stands in for the agent's")
-        #expect(!form.canIncludeKnowledge && form.knowledgeUnavailableReason == "The session’s agent has no conversation yet.")
+        #expect(service.chat.knowledgeAsks.count == asks, "no other conversation stands in for the agent's")
+        let command = try #require(service.chat.commands.last)
+        #expect(command["type"] == "thread.create" && command["knowledgeSource"] == nil)
     }
 
     @Test func theFormOffersTheWorktreesChatsNoTabShows() throws {

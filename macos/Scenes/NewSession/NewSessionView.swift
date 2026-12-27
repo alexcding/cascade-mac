@@ -53,7 +53,11 @@ private struct NewTaskNoProjectComposer: View {
                 ComposerMessageLine {
                     Text("Add a project with a folder to start sessions in it.").foregroundStyle(.secondary)
                 }
-                ComposerSheet {
+                ComposerTray {
+                    ProjectChip(title: String(localized: "Choose Project"), projects: [], current: nil, choose: { _ in },
+                                newProject: model.newProject, help: String(localized: "The project the session starts in"),
+                                identifier: "project-composer-project") {}
+                } sheet: { ComposerSheet {
                     Text("Describe a task or branch, or paste a pull request, issue or Jira link")
                         .font(.system(size: ComposerMetrics.font)).foregroundStyle(.tertiary).lineLimit(1)
                         .accessibilityIdentifier("project-composer")
@@ -61,14 +65,11 @@ private struct NewTaskNoProjectComposer: View {
                 } leading: {
                     ComposerPlus().opacity(0.5)
                 } chips: {
-                    ProjectChip(title: String(localized: "Choose Project"), projects: [], current: nil, choose: { _ in },
-                                newProject: model.newProject, help: String(localized: "The project the session starts in"),
-                                identifier: "project-composer-project") {}
                 } agent: {
                 } start: {
                     ComposerStartButton(enabled: false, label: String(localized: "Create Session"),
                                         identifier: "project-composer-create") {}
-                }
+                } }
             }
             .frame(maxWidth: ComposerMetrics.width)
         }
@@ -101,7 +102,7 @@ struct NewTaskModeControl: View {
 }
 
 /// New Task's Chat side: the question, the Project | Chat switch, and Start's composer with the chat's
-/// project, agent and model in its row. The chat works in the picked project's folder,
+/// project on its tray and the agent and model in its row. The chat works in the picked project's folder,
 /// or, of no project, in a scratch folder of its own; never on a branch or worktree of its own. Start makes the chat, sends what is typed as its first message, and goes to it.
 private struct NewTaskChatComposer: View {
     let page: NewSessionViewModel
@@ -129,13 +130,13 @@ private struct NewTaskChatComposer: View {
                         Text("The agent works in a folder of the chat's own. It asks before running tools.").foregroundStyle(.secondary)
                     }
                 }
-                StartChatSheet(model: model, placeholder: model.askPlaceholder, name: "new-task-chat") {
-                    placeChip
-                } agent: {
-                    ComposerAgentButton(agent: model.agentMark, title: model.agentTitle,
-                                        help: String(localized: "The agent and model the chat starts with"),
-                                        identifier: "new-task-chat-agent", openLabel: String(localized: "Select effort")) { close in
-                        PaneChatAgentChooser(model: model, done: close)
+                ComposerTray(dictating: model.dictation.active) { placeChip } sheet: {
+                    StartChatSheet(model: model, placeholder: model.askPlaceholder, name: "new-task-chat") {
+                        ComposerAgentButton(agent: model.agentMark, title: model.agentTitle,
+                                            help: String(localized: "The agent and model the chat starts with"),
+                                            identifier: "new-task-chat-agent", openLabel: String(localized: "Select effort")) { close in
+                            PaneChatAgentChooser(model: model, done: close)
+                        }
                     }
                 }
             }

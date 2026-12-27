@@ -309,7 +309,7 @@ private struct ChatFolder {
     let model = NativeChatFeatureFactory().newChat(agent: nil, service: service)
     await model.load()
     await until { model.model != nil }
-    #expect(model.standalone && model.folder.isEmpty && model.canCreate && !model.missingFolder && !model.offersKnowledge)
+    #expect(model.standalone && model.folder.isEmpty && model.canCreate && !model.missingFolder)
     #expect(await asked.values.last == .null, "no cwd")
 
     let project = NewChatViewModel(projectID: "p", projectName: "Project", folder: "", service: service)

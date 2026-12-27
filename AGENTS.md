@@ -418,7 +418,8 @@ new-chat forms have the same box with no conversation behind it (`StartSheet` ov
 CLI runs a command given as its first prompt (`AgentDriver.runsCommandAsFirstPrompt`; Codex sends it as words). A task's files go in its first prompt as `@path`.
 An image the agents take (PNG, JPEG, GIF, WebP) goes with the message; any other file or folder becomes an `@path` mention (`ChatPagePick`).
 The box is one sheet of the system's Liquid Glass with nothing over it (`ComposerSheet`), what is behind it faint in the box's own shape (`ComposerGlass`), the text on it and one row of controls at its foot, the
-conversation gone at the foot of the margin under it, 16 points, lower than New Task's box stands (`ComposerMetrics.foot`). A terminal's box shows Fork Session for the permission
+conversation gone at the foot of the margin under it, 16 points, lower than New Task's box stands (`ComposerMetrics.foot`). New Task's box has a grey tray on top
+with what it starts in, the project and a task's branch (`ComposerTray`). A terminal's box shows Fork Session for the permission
 mode, which the app does not know, and the session's own model and context.
 
 ## The Simulator pane
@@ -530,11 +531,11 @@ own new-chat form (`PaneNewChatForm`), a regular chat with a history of its own 
 session's worktree and is tagged with it (`worktreePath`), which keeps it, and the forks made from
 it, out of the lists (`ChatListStore.visible`); it is reached from its tab, and once its tab is
 closed from any Chat tab's form, which lists the worktree's chats no tab shows
-(`ChatListStore.inWorktree`) and opens one in its tab. That form alone offers
-"Include what the session's agent knows", off by default and disabled with its reason when the
-session runs no agent or the app knows no conversation of it (`chat.sessionKnowledge`). Turned on,
-`thread.create` carries Cascade's `knowledgeSource` (`{provider, conversationId}`, the session's
-agent and conversation): the backend takes it only for a session's worktree, for that exact
+(`ChatListStore.inWorktree`) and opens one in its tab. A chat started
+there always knows what the session's agent knows, with no switch for it: `thread.create` carries
+Cascade's `knowledgeSource` (`{provider, conversationId}`, the session's agent and conversation as
+the chat is made, `chat.sessionKnowledge`), or nothing when the session runs no agent or its agent
+has said nothing yet. The backend takes it only for a session's worktree, for that exact
 conversation held there (Claude's transcript in the worktree's own project folder, Codex's session
 file whose `session_meta` names that id and worktree) and held by no chat — never the worktree's
 newest — and reads its transcript (`chat/knowledge.rs`). The engine keeps it until a turn of the
