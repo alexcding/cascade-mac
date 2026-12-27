@@ -92,6 +92,8 @@ import Observation
     var automationCoordinator: AutomationCoordinator?
     /// The chat on screen, while one is selected (`syncChatCoordinator`).
     var chatCoordinator: ChatCoordinator?
+    /// The chats opened before it, the one left last first.
+    @ObservationIgnored var keptChats: [ChatCoordinator] = []
     @ObservationIgnored weak var chatRuntime: (any ChatCoordinating)?
     /// New Task, at the top of the sidebar: a project's own Start, on the project picked there.
     var newSessionCoordinator: NewSessionCoordinator? { didSet { refreshRoot() } }

@@ -110,7 +110,7 @@ protocol RemoteServing: Sendable {
     /// A paired Mac's session's conversation, named by the session; with `thread`, as the chat
     /// page's read-only thread (`{revision, snapshot}`).
     func sessionTranscript(peer id: String, session: String, since: String?, wait: Int?) async throws -> AgentTranscript
-    func sessionTranscriptThread(peer id: String, session: String, threadID: String, since: String?) async throws -> JSONValue
+    func sessionTranscriptThread(peer id: String, session: String, threadID: String, since: String?, part: ChatPart) async throws -> JSONValue
     /// Asks a paired Mac to do something with a session or project there (`RemoteCommand`): done
     /// at once (a rename), or handed to its app, whose answer comes as `session-command-done`.
     func command(peer id: String, _ command: RemoteCommand) async throws -> RemoteCommandAccepted
@@ -203,8 +203,8 @@ struct APIRemoteService: RemoteServing {
         }
         return try await api.get(APIClient.query(Routes.remotePeerSessionTranscript(id), query), timeout: 20)
     }
-    func sessionTranscriptThread(peer id: String, session: String, threadID: String, since: String?) async throws -> JSONValue {
-        var query = ["task": session, "format": "thread", "threadId": threadID]
+    func sessionTranscriptThread(peer id: String, session: String, threadID: String, since: String?, part: ChatPart) async throws -> JSONValue {
+        var query = ["task": session, "format": "thread", "threadId": threadID].merging(part.query) { $1 }
         if let since { query["since"] = since }
         return try await api.get(APIClient.query(Routes.remotePeerSessionTranscript(id), query), timeout: 20)
     }

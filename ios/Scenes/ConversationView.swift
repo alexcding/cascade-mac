@@ -23,7 +23,6 @@ final class ConversationViewModel {
     /// Another part of the conversation is another page of it.
     var revision: String? { told.map { told in from.map { "\(told)#\($0)" } ?? told } }
     private(set) var older = ChatRowsView.Older.none
-    private static let page = 20, olderPage = 40
     private var loadedTurn: ChatSummary.Turn?
     /// Whether the conversation is in a turn, which an interrupt ends here though the agent's hooks do not tell of one.
     var inTurn: Bool { loadedTurn?.state == "running" }
@@ -151,13 +150,8 @@ final class ConversationViewModel {
 
     func refresh() async {
         do {
-            let response: Transcript, asked = from
-            if let thread = session.chatID {
-                response = try await remote.chat(on: mac, thread: thread, since: told)
-            } else {
-                response = try await remote.transcript(on: mac, task: session.id, since: told, wait: 10,
-                                                           part: TranscriptPart(last: asked == nil ? Self.page : 0, from: asked))
-            }
+            let asked = from
+            let response = try await read(.next(from: asked, older: false), since: told, wait: 10)
             try Task.checkCancellation()
             // A completion hook can precede the CLI's final transcript write.
             // A successful poll with no new content must not relabel the old page.
@@ -170,6 +164,11 @@ final class ConversationViewModel {
         } catch {
             if !Task.isCancelled { self.error = error.localizedDescription }
         }
+    }
+
+    private func read(_ part: ChatPart, since: String?, wait: Int?) async throws -> Transcript {
+        if let thread = session.chatID { return try await remote.chat(on: mac, thread: thread, since: since, part: part) }
+        return try await remote.transcript(on: mac, task: session.id, since: since, wait: wait, part: part)
     }
 
     private func take(_ page: Transcript) {
@@ -185,7 +184,7 @@ final class ConversationViewModel {
         guard older == .more, let from else { return }
         older = .loading
         do {
-            let page = try await remote.transcript(on: mac, task: session.id, since: nil, wait: nil, part: TranscriptPart(last: Self.olderPage, from: from))
+            let page = try await read(.next(from: from, older: true), since: nil, wait: nil)
             take(page)
             older = page.earlier == true && self.from != from ? .more : .none
         } catch {

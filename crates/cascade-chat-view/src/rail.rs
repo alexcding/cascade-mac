@@ -112,6 +112,8 @@ impl Rail {
     }
     pub fn marks(&self) -> &[Mark] { &self.marks }
     pub fn shown(&self) -> bool { self.marks.len() > 1 && self.size.1 > 0. }
+    /// It knows the page it stands in.
+    pub fn placed(&self) -> bool { self.size.1 > 0. }
     pub fn pick(&self) -> Option<usize> { self.pick }
     pub fn current(&self) -> Option<usize> { self.current }
     /// The page's size. True when it is another.

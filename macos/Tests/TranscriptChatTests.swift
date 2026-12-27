@@ -83,7 +83,7 @@ import Testing
                 answer: { id, decision in self.answers.append((id, decision)) },
                 reply: { id, reply in self.replies.append((id, reply)) }),
             thread: .init(context: ChatPageContext(threadId: threadID, projectId: "p1", cwd: cwd, projectName: "Work"),
-                          read: { since in
+                          read: { since, _ in
                               self.threadSinces.append(since)
                               return since == nil ? self.threadEnd ?? self.threadReply : self.threadReply
                           },

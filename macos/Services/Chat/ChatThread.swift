@@ -73,8 +73,9 @@ struct ChatThread: Equatable, Sendable {
         error = session?["lastError"]?.string.flatMap { $0.isEmpty ? nil : $0 }
         if session?["activeTurnId"]?.string != nil { activeRuntimeMode = session?["runtimeMode"]?.string }
         let messages = thread["messages"]?.array ?? [], activities = thread["activities"]?.array ?? []
-        said = messages.compactMap { message in
-            guard message["role"]?.string == "user", let id = message["id"]?.string, let text = message["text"]?.string else { return nil }
+        // What is before the part that was read is told by its words alone.
+        said = ((snapshot["earlierSaid"]?.array ?? []) + messages.filter { $0["role"]?.string == "user" }).compactMap { message in
+            guard let id = message["id"]?.string, let text = message["text"]?.string else { return nil }
             return Said(id: id, text: text)
         }
         for each in thread["checkpoints"]?.array ?? [] {

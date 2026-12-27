@@ -58,11 +58,11 @@ protocol RemoteServing: Sendable {
     /// What a task's agent runs on and has used; with what it can switch to when `models`.
     func agent(on mac: PairedMac, task: String, models: Bool) async throws -> SessionAgentReadout
     func chats(on mac: PairedMac) async throws -> [ChatSummary]
-    func chat(on mac: PairedMac, thread: String, since: String?) async throws -> Transcript
+    func chat(on mac: PairedMac, thread: String, since: String?, part: ChatPart) async throws -> Transcript
     /// `files` are those `sendFile` took to the Mac before.
     func sendChat(on mac: PairedMac, target: InputTarget, text: String, files: [UUID]) async throws
     func sendFile(on mac: PairedMac, _ piece: FilePiece) async throws
-    func transcript(on mac: PairedMac, task: String, since: String?, wait: Int?, part: TranscriptPart) async throws -> Transcript
+    func transcript(on mac: PairedMac, task: String, since: String?, wait: Int?, part: ChatPart) async throws -> Transcript
 }
 
 private struct Reply<Value: Decodable>: Decodable {
@@ -100,6 +100,7 @@ struct RemoteService: RemoteServing {
         var wait: Int?
         var last: Int?
         var from: String?
+        var lines: Int?
         var address: String?
         var code: String?
         var label: String?
@@ -263,8 +264,8 @@ struct RemoteService: RemoteServing {
         try await perform(Request(op: "chats", mac: mac))
     }
 
-    func chat(on mac: PairedMac, thread: String, since: String?) async throws -> Transcript {
-        try await perform(Request(op: "chat", mac: mac, task: thread, since: since))
+    func chat(on mac: PairedMac, thread: String, since: String?, part: ChatPart) async throws -> Transcript {
+        try await perform(Request(op: "chat", mac: mac, task: thread, since: since, last: part.last, from: part.from, lines: part.lines))
     }
 
     func browserFrame(on mac: PairedMac, _ request: RemoteBrowserRequest) async throws -> RemoteBrowserFrame {
@@ -288,8 +289,8 @@ struct RemoteService: RemoteServing {
         guard sent else { throw RemoteError(message: "The Mac didn’t confirm delivery. Check Chat before retrying.") }
     }
 
-    func transcript(on mac: PairedMac, task: String, since: String?, wait: Int?, part: TranscriptPart) async throws -> Transcript {
-        try await perform(Request(op: "transcript", mac: mac, task: task, since: since, wait: wait, last: part.last, from: part.from))
+    func transcript(on mac: PairedMac, task: String, since: String?, wait: Int?, part: ChatPart) async throws -> Transcript {
+        try await perform(Request(op: "transcript", mac: mac, task: task, since: since, wait: wait, last: part.last, from: part.from, lines: part.lines))
     }
 }
 

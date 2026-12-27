@@ -506,7 +506,7 @@ extension AppViewModel {
             thread: .init(
                 context: ChatPageContext(threadId: threadID, projectId: session.projectId, cwd: session.worktree,
                                          projectName: "", readOnly: true),
-                read: { since in try await service.sessionTranscriptThread(peer: peer, session: session.id, threadID: threadID, since: since) }),
+                read: { since, part in try await service.sessionTranscriptThread(peer: peer, session: session.id, threadID: threadID, since: since, part: part) }),
             showTerminal: showTerminal,
             // Only a web link is followed: a file it names is on the other Mac.
             openLink: { url in ["http", "https"].contains(url.scheme?.lowercased()) ? openLink(url) : true },
@@ -562,11 +562,11 @@ extension AppViewModel {
             return
         }
         guard remotePeers.receive(event), let peer = event.peer else { return }
-        // The Mac's events were missed (its stream was down, or lagged there): the chat of it on
-        // screen reads its thread again, as this Mac's does after a `reload`.
+        // The Mac's events were missed (its stream was down, or lagged there): the open chats of it
+        // read their threads again, as this Mac's does after a `reload`.
         if (event.type == "remote-peer" && event.reach == "online") || (event.type == "remote" && event.relayed?["type"]?.string == "reload"),
-           case .remoteChat(let shown, _)? = coordinator.chatCoordinator?.destination, shown == peer {
-            coordinator.chatCoordinator?.model.live.changed()
+           case let chats = coordinator.openChats.filter({ if case .remoteChat(peer, _) = $0.destination { true } else { false } }) {
+            for chat in chats { chat.model.live.changed() }
         }
         guard event.type == "remote", let relayed = event.relayed,
               let thread = relayed["threadId"]?.string ?? relayed["shell"]?["id"]?.string
@@ -575,11 +575,11 @@ extension AppViewModel {
         switch relayed["type"]?.string {
         case "chat-thread":
             guard let events = relayed["events"]?.array, !events.isEmpty,
-                  let chat = coordinator.chatCoordinator, chat.destination == destination else { return }
+                  let chat = coordinator.openChat(destination) else { return }
             chat.model.receive(events: events)
         case "chat-shell":
             if selection == destination, coordinator.chatCoordinator?.destination != destination { coordinator.refreshRoot() }
-            guard let chat = coordinator.chatCoordinator, chat.destination == destination else { return }
+            guard let chat = coordinator.openChat(destination) else { return }
             chat.model.update(shell: remotePeers.chat(peer: peer, thread: thread), projectName: remotePeers.peer(peer)?.name ?? "")
         case "chat-removed":
             coordinator.remoteChatRemoved(peer: peer, thread: thread)

@@ -18,6 +18,17 @@ final class ChatTranscriptTests: XCTestCase {
         var thread: JSONValue
         init(_ thread: JSONValue) { self.thread = thread }
         var answers = 0
+        /// Reads from its end, `first` messages of it at first and all once older ones are wanted.
+        var part: JSONValue?
+        var parts: [ChatPart] = []
+        /// As long as a real one takes to be read.
+        var takes: Duration?
+        func snapshot(threadID: String, part asked: ChatPart) async throws -> JSONValue {
+            parts.append(asked)
+            if let takes { try await Task.sleep(for: takes) }
+            guard let part, asked.last != 10 else { return ["snapshotSequence": 1, "thread": thread, "from": "q0", "earlier": false] }
+            return ["snapshotSequence": 1, "thread": part, "from": part["messages"]?.array?.first?["id"] ?? .null, "earlier": true]
+        }
         func call(_ method: String, params: JSONValue) async throws -> JSONValue {
             if params["command"]?["type"] == "thread.approval.respond" { answers += 1 }
             return ["sequence": 1]
@@ -38,7 +49,7 @@ final class ChatTranscriptTests: XCTestCase {
         let content = NSHostingView(rootView: LiveChatView(live: chat))
         content.sizingOptions = []
         window.contentView = content
-        window.showAside()
+        window.showInSight()
         addTeardownBlock { @MainActor in chat.retire(); window.close() }
         try await Self.until { transcript.view?.window === window && transcript.view?.isHidden == false && transcript.foot > 40 }
         return (chat, backend, window, transcript, try XCTUnwrap(transcript.view))
@@ -173,7 +184,7 @@ final class ChatTranscriptTests: XCTestCase {
         chat.retire()
     }
 
-    /// Switched to, a chat is at its end from the first, wherever it was left; what was written meanwhile is gone to at once.
+    /// Left at its end, a chat is at its end from the first when switched to; what was written meanwhile is gone to at once.
     @MainActor func testAChatSwitchedToOpensAtItsEnd() async throws {
         let (chat, thread, window, transcript, view) = try await open(try Self.long(reply: "Short."))
         let capture = unsafeBitCast(try XCTUnwrap(dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage")), to: Capture.self)
@@ -200,16 +211,13 @@ final class ChatTranscriptTests: XCTestCase {
         thread.thread = try reply(4); chat.changed()
         let glided = try await places()
 
-        try Self.wheel(view, at: view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil), by: 900)
-        try await Self.until { !chat.chat.atEnd }
-        XCTAssertFalse(chat.chat.atEnd)
         window.contentView = nil
         try await Self.events(for: .milliseconds(300))
         let made = NSHostingView(rootView: LiveChatView(live: chat))
         made.sizingOptions = []
         window.contentView = made
         try await Self.until { chat.chat.atEnd && view.window === window && view.frame.width == 900 }
-        XCTAssertTrue(chat.chat.atEnd, "it is not where it was left")
+        XCTAssertTrue(chat.chat.atEnd)
         thread.thread = try reply(8); chat.changed()
         let landed = try await places()
         XCTAssertTrue(chat.chat.atEnd)
@@ -371,6 +379,154 @@ final class ChatTranscriptTests: XCTestCase {
         try Self.wheel(view, at: view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil), by: 500)
         try await Self.events(for: .milliseconds(1500))
         XCTAssertNotEqual(before, try words())
+    }
+
+    /// Read from its end: what is before that is asked for once, as the reader nears it, and moves nothing.
+    @MainActor func testOlderMessagesAreReadAsTheReaderNearsThem() async throws {
+        guard ChatTranscript.available else { throw XCTSkip("The chat view was not built.") }
+        let backend = Thread(try Self.long(reply: "Short."))
+        backend.part = try Self.long(reply: "Short.", from: 8)
+        let chat = LiveChat(context: ChatPageContext(threadId: "t", projectId: "p", cwd: "/tmp", projectName: "P"), backend: backend)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let content = NSHostingView(rootView: LiveChatView(live: chat)); content.sizingOptions = []
+        window.contentView = content; window.showInSight()
+        addTeardownBlock { @MainActor in chat.retire(); window.close() }
+        try await Self.until { chat.chat.transcript.view?.window === window && chat.chat.transcript.foot > 40 }
+        try await Self.events(for: .milliseconds(1200))
+        XCTAssertEqual(backend.parts, [.first], "its end is enough to open it")
+        let view = try XCTUnwrap(chat.chat.transcript.view)
+        for _ in 0..<12 where backend.parts.count < 2 {
+            try Self.wheel(view, at: view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil), by: 200)
+            try await Self.events(for: .milliseconds(100))
+        }
+        try await Self.events(for: .milliseconds(1500))
+        XCTAssertEqual(backend.parts.dropFirst().first, ChatPart(last: 10, from: "q8"))
+        XCTAssertEqual(backend.parts.count, 2, "asked once")
+        XCTAssertFalse(chat.chat.atEnd)
+    }
+
+    /// Put back in a view made anew, as the window makes one for each chat, the conversation never drops behind the message box.
+    @MainActor func testAChatGoneBackToKeepsItsRoomForTheBox() async throws {
+        let (chat, _, window, transcript, _) = try await open(try Self.long(reply: "Short."))
+        try await Self.events(for: .milliseconds(500))
+        let foot = transcript.foot
+        for _ in 0..<3 {
+            window.contentView = nil
+            try await Self.events(for: .milliseconds(100))
+            let made = NSHostingView(rootView: LiveChatView(live: chat)); made.sizingOptions = []
+            transcript.feet = []
+            window.contentView = made
+            try await Self.until { transcript.view?.window === window }
+            try await Self.events(for: .milliseconds(300))
+            XCTAssertEqual(transcript.feet, [], "it stands as it was left")
+            XCTAssertEqual(transcript.foot, foot)
+        }
+    }
+
+    private struct Picture: @unchecked Sendable { let at: Duration, image: CGImage }
+    /// What a window shows for half a second, taken as fast as it can be.
+    private nonisolated static func pictures(of window: UInt32, since start: ContinuousClock.Instant) async -> [Picture] {
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") else { return [] }
+        let capture = unsafeBitCast(symbol, to: Capture.self)
+        var seen: [Picture] = []
+        while ContinuousClock.now - start < .milliseconds(500) {
+            if let image = capture(.null, 1 << 3, window, 1)?.takeRetainedValue() { seen.append(Picture(at: ContinuousClock.now - start, image: image)) }
+            try? await Task.sleep(for: .milliseconds(4))
+        }
+        return seen
+    }
+    /// From one chat to another, never opened or gone back to, the window shows one or the other all the way.
+    @MainActor func testNoEmptyPageIsShownBetweenTwoChats() async throws {
+        guard ChatTranscript.available else { throw XCTSkip("The chat view was not built.") }
+        _ = NSApplication.shared
+        var chats: [Int: ChatCoordinator] = [:]
+        /// Told it is not at its end, the arrow that goes there comes up.
+        var arrows = 0
+        /// Made as it is first gone to, as in the app.
+        let chat = { @MainActor (n: Int) throws -> ChatCoordinator in
+            if let made = chats[n] { return made }
+            let backend = Thread(try Self.long(reply: "The last of chat \(n)." + String(repeating: "\n\nMore.", count: n)))
+            backend.takes = .milliseconds(30)
+            let live = LiveChat(context: ChatPageContext(threadId: "s\(n)", projectId: "p", cwd: "/tmp", projectName: "P"), backend: backend)
+            let made = ChatCoordinator(model: ChatViewModel(threadID: "s\(n)", shell: nil, projectName: "P", live: live))
+            let tell = live.chat.transcript.tell
+            live.chat.transcript.tell = { note in
+                if note["atEnd"]?.bool == false { arrows += 1 }
+                tell(note)
+            }
+            chats[n] = made
+            return made
+        }
+        let page = { (chat: ChatCoordinator) in ChatStage(coordinator: chat) }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 760), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let content = NSHostingView(rootView: page(try chat(0))); content.sizingOptions = []
+        window.contentView = content; window.showInSight()
+        addTeardownBlock { @MainActor in chats.values.forEach { $0.retire() }; window.close() }
+        try await Self.until { chats[0]!.model.live.chat.inSight }
+        try await Self.events(for: .milliseconds(1000))
+        for n in [1, 2, 0, 1] {
+            // Taken beside the app, which is at work just when an empty page would show.
+            let start = ContinuousClock.now, number = UInt32(window.windowNumber)
+            let pictures = Task.detached { await Self.pictures(of: number, since: start) }
+            try await Self.events(for: .milliseconds(30))
+            content.rootView = page(try chat(n))
+            try await Self.events(for: .milliseconds(500))
+            let seen = await pictures.value
+            XCTAssertGreaterThan(seen.count, 5)
+            for picture in seen {
+                XCTAssertGreaterThan(Self.inked(NSBitmapImageRep(cgImage: picture.image), in: CGRect(x: 0, y: 0, width: 900, height: 760), of: window), 200, "to \(n), \(picture.at) on")
+            }
+            // The one before it is gone, and this one is there.
+            try await Self.until { chats.allSatisfy { ($0.value.model.live.chat.transcript.view?.window != nil) == ($0.key == n) } }
+            XCTAssertTrue(chats.allSatisfy { ($0.value.model.live.chat.transcript.view?.window != nil) == ($0.key == n) })
+        }
+        XCTAssertEqual(arrows, 0)
+    }
+
+    /// Another chat is shown in its place and it is gone back to: it is where it was left, and at its end if it was left there.
+    @MainActor func testAChatGoneBackToIsWhereItWasLeft() async throws {
+        let (chat, thread, window, transcript, view) = try await open(try Self.long(reply: "Short."))
+        let other = LiveChat(context: ChatPageContext(threadId: "b", projectId: "p", cwd: "/tmp", projectName: "P"), backend: Thread(try Self.long(reply: "Second.")))
+        addTeardownBlock { @MainActor in other.retire() }
+        let capture = unsafeBitCast(try XCTUnwrap(dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage")), to: Capture.self)
+        let words = { () throws -> Data in
+            let image = try XCTUnwrap(capture(.null, 1 << 3, UInt32(window.windowNumber), 1)?.takeRetainedValue())
+            let scale = CGFloat(image.width) / window.frame.width
+            let part = CGRect(x: 100, y: 60, width: window.frame.width - 200, height: window.frame.height - transcript.foot - 160)
+            return try XCTUnwrap(NSBitmapImageRep(cgImage: try XCTUnwrap(image.cropping(to: part.applying(.init(scaleX: scale, y: scale))))).tiffRepresentation)
+        }
+        let content = try XCTUnwrap(window.contentView as? NSHostingView<LiveChatView>)
+        let away = { @MainActor in
+            chat.rest(true); content.rootView = LiveChatView(live: other)
+            try await Self.events(for: .milliseconds(1000))
+            XCTAssertNil(transcript.view?.window)
+        }
+        try await Self.events(for: .milliseconds(500))
+        try Self.wheel(view, at: view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil), by: 900)
+        try await Self.until { !chat.chat.atEnd }
+        try await Self.events(for: .milliseconds(2000))
+        let left = try words()
+        try await away()
+        XCTAssertNotEqual(left, try words())
+        // Nothing is read for it meanwhile.
+        let reads = thread.parts.count
+        chat.changed()
+        try await Self.events(for: .milliseconds(200))
+        XCTAssertEqual(thread.parts.count, reads)
+        content.rootView = LiveChatView(live: chat); chat.rest(false)
+        try await Self.events(for: .milliseconds(2000))
+        XCTAssertEqual(thread.parts.count, reads + 1)
+        XCTAssertEqual(left, try words(), "it is where it was left")
+        XCTAssertFalse(chat.chat.atEnd)
+
+        chat.chat.toEnd()
+        try await Self.until { chat.chat.atEnd }
+        try await away()
+        content.rootView = LiveChatView(live: chat); chat.rest(false)
+        try await Self.events(for: .milliseconds(1500))
+        XCTAssertTrue(chat.chat.atEnd)
     }
 
     /// Twenty messages with their answers, or those from `first`, the last one's being `reply`.

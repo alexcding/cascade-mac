@@ -87,7 +87,7 @@ final class FakeRemote: RemoteServing, @unchecked Sendable {
         log("transcript \(id) \(session)")
         return AgentTranscript(revision: "", turns: [], hooks: nil)
     }
-    func sessionTranscriptThread(peer id: String, session: String, threadID: String, since: String?) async throws -> JSONValue {
+    func sessionTranscriptThread(peer id: String, session: String, threadID: String, since: String?, part: ChatPart) async throws -> JSONValue {
         log("thread \(id) \(session)")
         return ["revision": "", "snapshot": .null]
     }

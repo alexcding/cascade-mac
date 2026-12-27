@@ -150,8 +150,9 @@ actor Remote: RemoteServing {
         if let chatGate { for await _ in chatGate {} }
         return threads
     }
-    func chat(on mac: PairedMac, thread: String, since: String?) -> Transcript {
+    func chat(on mac: PairedMac, thread: String, since: String?, part: ChatPart) -> Transcript {
         threadReads.append(thread)
+        if !turns.isEmpty { return page(since: since, part) }
         return Transcript(revision: "1", snapshot: since == "1" ? nil : "snapshot", latestTurn: latestTurn)
     }
     var commandHosts = [String]()
@@ -218,18 +219,21 @@ actor Remote: RemoteServing {
     }
 
     /// The turns a conversation read in parts has, the oldest first; none, and it is an older Mac's.
-    var turns = [String](), parts = [TranscriptPart]()
+    var turns = [String](), parts = [ChatPart]()
     func have(turns: [String]) { self.turns = turns }
-    func transcript(on mac: PairedMac, task: String, since: String?, wait: Int?, part: TranscriptPart) throws -> Transcript {
+    func transcript(on mac: PairedMac, task: String, since: String?, wait: Int?, part: ChatPart) throws -> Transcript {
         cursors.append(since)
+        if !turns.isEmpty { return page(since: since, part) }
         parts.append(part)
-        if !turns.isEmpty {
-            let first = max(0, (turns.firstIndex { $0 == part.from } ?? turns.count) - part.last)
-            return Transcript(revision: transcriptVersion, snapshot: since == transcriptVersion ? nil : turns[first...].joined(separator: " "),
-                              latestTurn: latestTurn, from: turns[first], earlier: first > 0)
-        }
         return Transcript(revision: transcriptVersion, snapshot: since == transcriptVersion ? nil : "snapshot",
                           latestTurn: latestTurn)
+    }
+
+    private func page(since: String?, _ part: ChatPart) -> Transcript {
+        parts.append(part)
+        let first = max(0, (turns.firstIndex { $0 == part.from } ?? turns.count) - part.last)
+        return Transcript(revision: transcriptVersion, snapshot: since == transcriptVersion ? nil : turns[first...].joined(separator: " "),
+                          latestTurn: latestTurn, from: turns[first], earlier: first > 0)
     }
 
     var messages: [String] = []

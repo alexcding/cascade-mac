@@ -38,7 +38,7 @@ use cascade_chat::{
     contracts::{
         base::{now_iso, CommandId, ThreadId},
         orchestration::{
-            ClientThreadCommand, OrchestrationGetFullThreadDiffInput, OrchestrationGetTurnDiffInput, OrchestrationThread, OrchestrationThreadShell, ThreadCreateCommand,
+            ClientThreadCommand, OrchestrationGetFullThreadDiffInput, OrchestrationGetTurnDiffInput, OrchestrationMessageRole, OrchestrationThread, OrchestrationThreadActivity, OrchestrationThreadShell, ThreadCreateCommand,
             ThreadDeleteCommand,
             ThreadTurnDiff, PROVIDER_SEND_TURN_MAX_FILE_BYTES, PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
         },
@@ -52,7 +52,7 @@ use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
-use crate::{agents::Agent, cli, AppState, Event};
+use crate::{agents::{self, Agent}, cli, AppState, Event};
 
 pub(crate) use transcript::transcript_thread;
 
@@ -397,11 +397,70 @@ fn engine(app: &AppState) -> Result<&ChatEngine, RpcError> {
 #[serde(rename_all = "camelCase")]
 struct ThreadParams {
     thread_id: String,
+    /// For a reader that shows a chat from its end, as a terminal session's transcript is asked for (`TranscriptQuery`): only the
+    /// last so many of the person's messages with what came of them, or so many before `from`. All of it without either.
+    #[serde(default)]
+    last: Option<usize>,
+    /// The message the reader's part starts at, as it was told.
+    #[serde(default)]
+    from: Option<String>,
+    /// Further back than `last` until there are so many lines to read (`agents::first_ask`).
+    #[serde(default)]
+    lines: Option<usize>,
+}
+
+/// Leaves of `thread` the part a reader asked for: where it starts, whether there is more before it, and what the person said
+/// there. Nothing when they asked for no part, or the person has said nothing.
+fn keep_part(thread: &mut OrchestrationThread, last: Option<usize>, from: Option<&str>, lines: usize) -> Option<(String, bool, Vec<Value>)> {
+    if last.is_none() && from.is_none() {
+        return None;
+    }
+    // One sent into a turn at work is part of that turn.
+    let asks: Vec<usize> = (0..thread.messages.len())
+        .filter(|at| thread.messages[*at].role == OrchestrationMessageRole::User && thread.messages[*at].starts_new_turn != Some(false))
+        .collect();
+    let last = last.unwrap_or(0);
+    let had = from.and_then(|from| asks.iter().position(|at| thread.messages[*at].id.as_str() == from));
+    let first = match had {
+        Some(had) => had.saturating_sub(last),
+        None => agents::first_ask(&asks, thread.messages.len(), last, lines, |part| {
+            thread.messages[part].iter().map(|message| agents::lines_of(&message.text)).sum()
+        }),
+    };
+    let start = *asks.get(first)?;
+    let id = thread.messages[start].id.as_str().to_owned();
+    if first == 0 {
+        return Some((id, false, Vec::new()));
+    }
+    let cut = thread.messages[start].created_at.as_str().to_owned();
+    let said = thread
+        .messages
+        .drain(..start)
+        .filter(|message| message.role == OrchestrationMessageRole::User)
+        .map(|message| json!({ "id": message.id, "text": message.text }))
+        .collect();
+    thread.proposed_plans.retain(|plan| plan.created_at.as_str() >= cut.as_str());
+    // What still holds of what came before: how full the context is, and what nobody answered yet.
+    let request = |activity: &OrchestrationThreadActivity| activity.payload["requestId"].as_str().map(str::to_owned);
+    let answered: HashSet<String> = thread.activities.iter().filter(|each| each.kind.ends_with(".resolved")).filter_map(request).collect();
+    let usage = thread
+        .activities
+        .iter()
+        .rposition(|each| each.kind.starts_with("context-window.") || each.kind == "context-compaction")
+        .filter(|at| thread.activities[*at].kind != "context-compaction");
+    let mut at = 0;
+    thread.activities.retain(|activity| {
+        let open = activity.kind.ends_with(".requested") || activity.kind.ends_with(".respond.failed");
+        let keep = activity.created_at.as_str() >= cut.as_str() || usage == Some(at) || open && request(activity).is_some_and(|id| !answered.contains(&id));
+        at += 1;
+        keep
+    });
+    Some((id, true, said))
 }
 
 async fn thread_detail(app: &AppState, raw: Value) -> RpcResult {
     let since = raw["sinceSequence"].as_u64().filter(|n| *n != 0);
-    let ThreadParams { thread_id } = params(raw)?;
+    let ThreadParams { thread_id, last, from, lines } = params(raw)?;
     let engine = engine(app)?;
     let id = ThreadId::new(thread_id);
     if let Some(since) = since {
@@ -411,7 +470,16 @@ async fn thread_detail(app: &AppState, raw: Value) -> RpcResult {
     }
     let detail = engine.thread_detail(id).await.map_err(RpcError::internal)?;
     Ok(match detail {
-        Some((thread, sequence)) => json!({ "snapshotSequence": sequence, "thread": thread }),
+        Some((mut thread, sequence)) => {
+            let part = keep_part(&mut thread, last, from.as_deref(), lines.unwrap_or(0));
+            let mut answer = json!({ "snapshotSequence": sequence, "thread": thread });
+            if let Some((from, earlier, said)) = part {
+                answer["from"] = json!(from);
+                answer["earlier"] = json!(earlier);
+                answer["earlierSaid"] = json!(said);
+            }
+            answer
+        }
         None => Value::Null,
     })
 }
@@ -919,7 +987,7 @@ async fn list_commands(app: &AppState, raw: Value) -> RpcResult {
 /// Code, which runs it in a headless session as in a terminal). A CLI with no such prompt, Codex by
 /// its own protocol, answers `unavailable`.
 async fn compact_thread(app: &AppState, raw: Value) -> RpcResult {
-    let ThreadParams { thread_id } = params(raw)?;
+    let ThreadParams { thread_id, .. } = params(raw)?;
     let engine = engine(app)?;
     let thread = engine
         .thread(ThreadId::new(thread_id.clone()))

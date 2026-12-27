@@ -61,6 +61,10 @@ pub struct Chat {
     spoken: Option<(String, bool)>,
     ticking: Option<Task<()>>,
     paints: Rc<Cell<u32>>,
+    /// The first row there is, while the page is within two windows of it: a host that has more before it reads that.
+    near_top: Option<String>,
+    /// It has been drawn as it stays: laid out, its text read, at the end if it opened there.
+    settled: bool,
     /// Told when text it was given has been read and wants drawing, for a host that runs the frames.
     pub on_change: Option<Rc<dyn Fn()>>,
     /// Told when a clock or a sheen has moved on: one frame is enough.
@@ -70,7 +74,7 @@ pub struct Chat {
 impl Chat {
     pub fn new(palette: Palette, metrics: Metrics, scroll: Scroll) -> Self {
         Self { palette, metrics, folder: None, scroll, above: vec![], items: vec![], states: HashMap::new(), list: ListState::new(0, ListAlignment::Top, px(400.)), live: None,
-            follow: Follow::default(), glide: Glide::default(), rail: Rail::new(&metrics), rail_moves: false, jump: None, beat: None, woken: false, entering: HashMap::new(), dragged: Default::default(), held: None, landed: None, knob: Default::default(), knob_row: None, knob_grew: false, over: 0., covered: (0., 0.), step: 0, spoken: None, ticking: None, paints: Default::default(), on_change: None, on_tick: None }
+            follow: Follow::default(), glide: Glide::default(), rail: Rail::new(&metrics), rail_moves: false, jump: None, beat: None, woken: false, entering: HashMap::new(), dragged: Default::default(), held: None, landed: None, knob: Default::default(), knob_row: None, knob_grew: false, over: 0., covered: (0., 0.), step: 0, spoken: None, ticking: None, paints: Default::default(), near_top: None, settled: false, on_change: None, on_tick: None }
     }
 
     /// A conversation of words alone, as `set` takes one of everything.
@@ -174,7 +178,12 @@ impl Chat {
             self.add(ix, &text, cx);
         }
         if writing.is_none() { self.finish(cx) }
-        self.jump = self.jump.filter(|j| !sent && !fresh && j.row < count);
+        // On to the same message, wherever it is now: older ones may have come before it.
+        self.jump = self.jump.filter(|_| !sent && !fresh).and_then(|mut jump| {
+            let id = &old.get(jump.row)?.id;
+            jump.row = self.items.iter().position(|i| i.id == *id)?;
+            Some(jump)
+        });
         if (self.held.take() == Some(true) && count < old.len()) || sent { self.follow.to_end() }
         if sent { self.landed = None }
         self.mark();
@@ -266,7 +275,7 @@ impl Chat {
         self.glide.stop();
         self.jump = None;
     }
-    /// It is put on screen: at its end from the first frame, wherever it was left.
+    /// It is put on screen at its end, from the first frame.
     pub fn land(&mut self, cx: &mut Context<Self>) {
         self.held = None;
         self.jump = None;
@@ -281,6 +290,10 @@ impl Chat {
     pub fn to_top(&mut self, past: f32, cx: &mut Context<Self>) { self.jump = None; self.follow.on = false; self.glide.stop(); self.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(past) }); cx.notify() }
     pub fn following(&self) -> bool { self.follow.on }
     pub fn near_end(&self) -> bool { self.follow.near_end }
+    pub fn near_top(&self) -> Option<&str> { self.near_top.as_deref() }
+    pub fn settled(&self) -> bool { self.settled }
+    /// Just opened, or gone back to, at its end: it is on its way there, though what it is laid out in still changes.
+    fn lands(&self) -> bool { self.follow.moves() && self.landed.is_some_and(|at| at.elapsed().as_secs_f64() < motion::k::LANDING) }
 
     fn state(&mut self, ix: usize, cx: &mut Context<Self>) -> Entity<TextViewState> {
         if let Some(s) = self.states.get(&self.items[ix].id) { return s.clone() }
@@ -395,7 +408,7 @@ impl Chat {
         let (y, end) = self.place();
         if !self.follow.moves() || end - y <= 0.5 { self.glide.stop(); return }
         let height = f64::from(f32::from(self.list.viewport_bounds().size.height));
-        let landing = self.landed.is_some_and(|at| at.elapsed().as_secs_f64() < motion::k::LANDING);
+        let landing = self.lands();
         if !landing && (self.glide.on || Glide::fits(y, end, height, cx.reduce_motion())) {
             self.glide.start();
             let to = self.glide.step(y, end, dt);
@@ -405,10 +418,17 @@ impl Chat {
         }
         cx.notify();
     }
-    /// Whether the end is as good as in view, for the button that goes there.
+    /// Whether the end is as good as in view, for the button that goes there, and whether the top nearly is.
     fn near(&mut self, y: f64, end: f64, cx: &mut Context<Self>) {
-        let near = end - y <= crate::motion::k::NEAR_END || self.glide.on;
-        if std::mem::replace(&mut self.follow.near_end, near) != near {
+        let near = end - y <= crate::motion::k::NEAR_END || self.glide.on || self.lands();
+        // Not before it is laid out: nothing says where it stands then.
+        let view = f64::from(f32::from(self.list.viewport_bounds().size.height));
+        let top = self.items.first().filter(|_| view > 0. && y < 2. * view).map(|i| i.id.clone());
+        let settles = !self.settled && !self.items.is_empty() && view > 0. && self.rail.placed() && !(self.follow.moves() && end - y > 0.5) && !self.reading(cx);
+        self.settled |= settles;
+        let moved = top != self.near_top || settles;
+        self.near_top = top;
+        if std::mem::replace(&mut self.follow.near_end, near) != near || moved {
             // Told once this frame is made.
             let this = cx.weak_entity();
             cx.defer(move |cx| _ = this.update(cx, |_, cx| cx.notify()));
@@ -738,5 +758,30 @@ impl Render for Chat {
                 let size = (f32::from(b.size.width), f32::from(b.size.height));
                 cx.defer(move |cx| _ = this.update(cx, |this, cx| if this.rail.resize(size.0, size.1) { this.reckon(); this.knob.borrow_mut().forget(); this.stir(cx) }));
             }, move |_, _, _, _| paints.set(paints.get() + 1)).absolute().top_0().left_0().size_full())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    /// Older messages that come while the page goes to one leave it going to that one.
+    #[gpui::test]
+    fn a_jump_goes_on_to_its_message_when_older_ones_come(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::component::init);
+        let said = |ids: std::ops::Range<usize>| ids.map(|n| Item { id: format!("m{n}"), gap: 24., kind: Kind::Text { text: format!("Message {n}"), live: false, muted: false, inset: 0 } }).collect::<Vec<_>>();
+        cx.update(|cx| {
+            let chat = cx.new(|_| Chat::new(Palette::new(false), Metrics::MAC, Scroll::Own));
+            chat.update(cx, |chat, cx| {
+                chat.set(said(10..30), true, cx);
+                chat.jump = Some(Jump::new(2, 100.));
+                chat.set(said(0..30), false, cx);
+                assert_eq!(chat.jump.map(|jump| jump.row), Some(12));
+                // Gone from the chat, it is gone to no more.
+                chat.set(said(20..30), false, cx);
+                assert!(chat.jump.is_none());
+            });
+        });
     }
 }

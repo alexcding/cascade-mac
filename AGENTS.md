@@ -413,9 +413,16 @@ the message box is the app's over its foot (`ChatPageComposerView`). `TerminalCh
   keeps the thread, read from the chat RPC (`ChatPageBackend`) and moved on by its `chat-thread` events, and `LiveChat` sends
   Synara's commands: a turn, Stop, the model, the permission and plan mode, an approval or an answer, `/compact`, `/fork`.
   A follow-up is sent at once and the engine queues it. A turn's changed files open its diff in a sheet.
-- **A terminal session's** (`TranscriptChatModel`): the transcript as a thread (all that was said, however long: a first read of a long one
-  answers its end, `partial`, and the rest is read right after; tool calls and thinking are kept for its last 4 MB alone,
+- **A terminal session's** (`TranscriptChatModel`): the transcript as a thread (tool calls and thinking are kept for its last 4 MB alone,
   `agents/transcript.rs`), and what is written in the box is typed into the terminal's CLI.
+
+Both, on the iPhone too, are read from their end (`ChatPart`, one for both apps): the last two of the person's messages with what came of them, further back until
+there are about two windows of text (`agents::first_ask`), so that a chat shows at once, and ten more each time
+the reader comes within two windows of the first (the view's `nearTop`); each read after starts at the message the part does. A chat
+switched to is where it was left, or at its end if it was left there, and one never opened starts at its end. To hold that and to
+come back at once, `AppCoordinator` keeps the chats left last (`keptChats`, twelve), resting: they read nothing until gone back to.
+The chat before stays on screen until the one gone to is drawn as it stays, laid out and at its end (`ChatStage`, the view's
+`settled`), so no empty page shows between two and nothing moves after.
 
 `TerminalComposer` is the box's logic for both: the draft (kept under the thread), files, Up and Down through what was sent, and
 the `/` and `@` menus (`ComposerCompletion`), asked of the backend's `provider.listCommands` and `projects.searchEntries`. New Task and the

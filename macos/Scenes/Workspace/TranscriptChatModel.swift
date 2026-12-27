@@ -100,7 +100,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         var context: ChatPageContext
         /// `{revision, snapshot}` from the transcript endpoint with `format=thread`. Given the last
         /// revision, a backend that can tell may leave `snapshot` out when nothing changed.
-        var read: (_ since: String?) async throws -> JSONValue
+        var read: (_ since: String?, _ part: ChatPart) async throws -> JSONValue
         /// The chat backend's RPC, for the worktree's files (`context.cwd`) in the box's `@` menu; none without it.
         var files: (@Sendable (_ method: String, _ params: JSONValue) async throws -> JSONValue)? = nil
     }
@@ -204,6 +204,10 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     @ObservationIgnored private var threadStale = true
     /// Only the conversation's end is shown, which a long one opens with; the rest is read next.
     @ObservationIgnored private var threadPartial = false
+    /// The message the part read starts at, whether there is more before it, and whether the reader wants that.
+    @ObservationIgnored private var threadFrom: String?
+    @ObservationIgnored private var threadEarlier = false
+    @ObservationIgnored private var wantsOlder = false
     @ObservationIgnored private var readingThread = false
     @ObservationIgnored private var watchedRun: String?
     @ObservationIgnored private var polling: Task<Void, Never>?
@@ -337,6 +341,11 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         let chat = TerminalChat(transcript: ChatTranscript(), composer: composer, context: context,
                                 openLink: { [weak self] url in self?.open(url) },
                                 openFile: { [weak self] path, line in self?.openFile(path, line) })
+        chat.onNearTop = { [weak self] in
+            guard let self, threadEarlier, !wantsOlder else { return }
+            wantsOlder = true; threadStale = true
+            Task { await self.refreshThread() }
+        }
         chat.onFail = { [weak self] in self?.sendError = String(localized: "The conversation could not be read.") }
         return chat
     }
@@ -433,8 +442,11 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         readingThread = true
         defer { readingThread = false }
         do {
-            let reply = try await thread.read(threadRevision)
+            let older = wantsOlder
+            // For more of it than there is here, that nothing changed is no answer.
+            let reply = try await thread.read(older ? nil : threadRevision, .next(from: threadFrom, older: older))
             guard !retired else { return }
+            if older { wantsOlder = false }
             let revision = reply["revision"]?.string
             // Left out: the backend says nothing changed since `threadRevision`.
             guard let snapshot = reply["snapshot"], let sequence = snapshot["snapshotSequence"]?.number,
@@ -442,12 +454,16 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
                 if let revision { threadRevision = revision }
                 return
             }
-            if sequence > shownSequence { native.receive(snapshot) }
+            if sequence > shownSequence || older { native.receive(snapshot) }
             shownSequence = max(shownSequence, sequence)
             if let revision { threadRevision = revision }
+            threadFrom = reply["from"]?.string
+            threadEarlier = reply["earlier"]?.bool ?? false
             threadPartial = reply["partial"] == .bool(true)
             // Only the end: the next poll reads on.
             if threadPartial { threadStale = true }
+            // Wanted while this was read.
+            if wantsOlder { threadStale = true; Task { await self.refreshThread() } }
         } catch {
             // Read again on the next poll.
             threadStale = true

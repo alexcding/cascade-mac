@@ -334,6 +334,12 @@ private actor CommandLog {
                              live: LiveChat(context: pageContext(threadID), backend: NoBackend()))
     }
     func performChatAction(_ action: ChatViewModel.Action, threadID: String) { performed.append(action) }
+    var shownAgain: [String] = []
+    var moved: Set<String> = []
+    func chatShownAgain(_ model: ChatViewModel, at destination: SidebarDestination) -> Bool {
+        shownAgain.append(model.threadID)
+        return !moved.contains(model.threadID)
+    }
 }
 
 @Test func chatDeepLinksRoundTrip() throws {
@@ -346,7 +352,7 @@ private actor CommandLog {
     #expect(router.deepLink(for: URL(string: "cascade://app/chats")!) == nil)
 }
 
-@MainActor @Test func chatSelectionMakesItsScreenAndRetiresItOnLeaving() throws {
+@MainActor @Test func chatSelectionMakesItsScreenAndKeepsItOnLeaving() throws {
     let coordinator = AppCoordinator(factory: NativeCreationFlowFactory(chooseFolder: { nil }))
     let runtime = ChatRuntimeFixture()
     coordinator.chatRuntime = runtime
@@ -365,22 +371,53 @@ private actor CommandLog {
     #expect(runtime.performed == [.openLink(link)])
 
     coordinator.navigate(to: .chat("t2"))
-    #expect(first.retired && first.model.retired && first.model.live.retired)
     #expect(coordinator.chatCoordinator?.threadID == "t2")
+    // Left, it is kept as it was, and asks for nothing.
+    #expect(!first.retired && coordinator.openChats.map(\.threadID) == ["t2", "t1"])
+    first.model.live.onEvent(.openLink(link))
+    #expect(runtime.performed.count == 1 && !first.canPresent())
     let second = try #require(coordinator.chatCoordinator)
 
     // A chat the app cannot show yet is a placeholder, not a screen.
     coordinator.navigate(to: .chat("missing"))
-    #expect(second.retired && coordinator.chatCoordinator == nil)
+    #expect(!second.retired && coordinator.chatCoordinator == nil)
     if case .unavailable = coordinator.root {} else { Issue.record("expected a placeholder") }
 
     // A deleted chat on screen sends the window back to Projects.
     coordinator.navigate(to: .chat("t1"))
     let third = try #require(coordinator.chatCoordinator)
     coordinator.chatRemoved("t1")
-    #expect(coordinator.selection == .overview && third.retired && coordinator.chatCoordinator == nil)
+    #expect(third === first && runtime.made == ["t1", "t2"], "the same screen, not another")
+    #expect(coordinator.selection == .overview && third.retired && third.model.live.retired && coordinator.chatCoordinator == nil)
     third.model.live.onEvent(.openLink(link))
     #expect(runtime.performed.count == 1)
+    // One deleted while another is shown goes too.
+    coordinator.chatRemoved("t2")
+    #expect(second.retired && coordinator.openChats.isEmpty)
+}
+
+@MainActor @Test func onlyTheChatsLeftLastAreKept() throws {
+    let coordinator = AppCoordinator(factory: NativeCreationFlowFactory(chooseFolder: { nil }))
+    let runtime = ChatRuntimeFixture()
+    coordinator.chatRuntime = runtime
+    let ids = (0...AppCoordinator.mostChats + 1).map { "c\($0)" }
+    runtime.available.formUnion(ids)
+    var first: ChatCoordinator?
+    for id in ids { coordinator.navigate(to: .chat(id)); if first == nil { first = coordinator.chatCoordinator } }
+    #expect(first?.retired == true && coordinator.openChats.count == AppCoordinator.mostChats + 1)
+    #expect(coordinator.openChats.allSatisfy { !$0.retired })
+    // The one on screen deleted takes no kept one with it.
+    let kept = coordinator.keptChats
+    coordinator.chatRemoved(try #require(ids.last))
+    #expect(coordinator.keptChats.count == AppCoordinator.mostChats && zip(kept, coordinator.keptChats).allSatisfy { $0 === $1 && !$0.retired })
+    // One gone back to is told what changed about it, and made anew when it cannot take that.
+    coordinator.navigate(to: .chat(ids[5]))
+    #expect(runtime.shownAgain == [ids[5]] && coordinator.chatCoordinator === kept.first { $0.threadID == ids[5] })
+    runtime.moved = [ids[6]]
+    coordinator.navigate(to: .chat(ids[6]))
+    #expect(coordinator.chatCoordinator?.threadID == ids[6] && kept.first { $0.threadID == ids[6] }?.retired == true)
+    for id in ids { coordinator.chatRemoved(id) }
+    #expect(coordinator.openChats.isEmpty)
 }
 
 @MainActor @Test func sidebarListsEveryChatInItsFolderNewestFirstByTitle() {
@@ -468,7 +505,7 @@ private func workspaceSessionForChats(_ id: String) -> WorkspaceSession {
     first.model.live.onEvent(.openThread("t2"))
     #expect(runtime.performed == [.openThread("t2")])
     #expect(coordinator.selection == .chat("t2") && coordinator.chatCoordinator?.threadID == "t2")
-    #expect(first.retired && first.model.live.retired)
+    #expect(!first.retired && coordinator.openChats.count == 2)
 }
 
 extension PageAssets {

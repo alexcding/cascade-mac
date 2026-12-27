@@ -504,10 +504,10 @@ public final class AppViewModel {
         return try await api.get(APIClient.query(Routes.AGENT_TRANSCRIPT, query))
     }
 
-    func agentTranscriptThread(_ query: TranscriptThreadQuery, since: String?) async throws -> JSONValue {
+    func agentTranscriptThread(_ query: TranscriptThreadQuery, since: String?, part: ChatPart) async throws -> JSONValue {
         guard let api else { throw BackendError.operation(String(localized: "Connect to the backend to read the conversation.")) }
         var params = ["cli": query.cli, "worktree": query.worktree, "format": "thread",
-                      "threadId": query.threadID, "projectId": query.projectID]
+                      "threadId": query.threadID, "projectId": query.projectID].merging(part.query) { $1 }
         if let since { params["since"] = since }
         if let conversation = query.conversation { params["session"] = conversation }
         if let run = query.runID { params["runId"] = run }
@@ -2638,7 +2638,7 @@ public final class AppViewModel {
         chats.reload()
         // A paired Mac's events came the same way: its lists and whether it answers are read again.
         remotePeers.reload()
-        coordinator.chatCoordinator?.model.live.changed()
+        for chat in coordinator.openChats { chat.model.live.changed() }
         for context in viewer.contexts.values { context.workspaceViewModel?.resyncPaneChats() }
     }
 

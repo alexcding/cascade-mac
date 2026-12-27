@@ -175,7 +175,7 @@ import XCTest
             permissions: .init(runID: { "run" }, watch: { terminal.watcher = $1 }, unwatch: { _ in },
                                answer: { if let failure = terminal.failure { throw failure }; terminal.decisions.append(($0, $1)) }, reply: { terminal.replies.append($1) }),
             thread: .init(context: ChatPageContext(threadId: "transcript-\(UUID().uuidString)", projectId: "p", cwd: folder, projectName: "P"),
-                          read: { _ in ["revision": .string("t\(terminal.revision)"), "snapshot": terminal.snapshot] }),
+                          read: { _, _ in ["revision": .string("t\(terminal.revision)"), "snapshot": terminal.snapshot] }),
             openLink: { terminal.links.append($0); return true },
             openFile: { path, line in terminal.opened.append("\(path) \(line ?? 0)") },
             // Never the app's own folder of pasted images, which has room for a hundred of a kind.
@@ -335,10 +335,10 @@ import XCTest
         let shown = native.rowsShown
         native.transcript.tell(["kind": "toggle", "key": "none"])
         try await until("toggled") { native.rowsShown == shown + 1 }
-        for index in 0..<9 { _ = await ChatRows.shared.load(#"{"id":"t\#(index)","messages":[]}"#, revision: "1", of: "other-\(index)") }
+        for index in 0...ChatRows.kept { _ = await ChatRows.shared.load(#"{"id":"t\#(index)","messages":[]}"#, revision: "1", of: "other-\(index)") }
         native.transcript.tell(["kind": "toggle", "key": "none"])
         try await until("read again and toggled") { native.rowsShown == shown + 3 }
-        for index in 0..<9 { await ChatRows.shared.forget("other-\(index)") }
+        for index in 0...ChatRows.kept { await ChatRows.shared.forget("other-\(index)") }
     }
 
     private func shoot(_ window: NSWindow, to folder: String, _ name: String) async throws {

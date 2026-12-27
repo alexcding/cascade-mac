@@ -2,7 +2,7 @@ import AppKit
 import Observation
 
 /// A chat of our own with no page: the conversation and the message box a terminal session's chat has (`TerminalChat`), over the
-/// chat backend. Each time the thread moves on it is read again whole, and everything shown is made of what was read; nothing of
+/// chat backend. Each time the thread moves on it is read again, from the first message shown on, and everything shown is made of what was read; nothing of
 /// it is worked out here twice. A message goes to the engine at once, mid-turn too, which sends it on when the turn ends.
 @MainActor @Observable final class LiveChat: ChatAsking {
     let context: ChatPageContext
@@ -25,6 +25,10 @@ import Observation
     private var ladders: [String: [String: ChatModelLadder]] = [:]
     @ObservationIgnored private var reported: [String: [ChatModelOption]] = [:]
     @ObservationIgnored private var loadingModels: Set<String> = []
+    /// Read for this chat; until then it has what the last chat to read them was told, so its box does not change its model's name.
+    @ObservationIgnored private var modelsRead: Set<String> = []
+    private struct Known { var reported: [ChatModelOption], models: [ChatModelOption], ladders: [String: ChatModelLadder] }
+    private static var known: [String: Known] = [:]
     @ObservationIgnored private var usable: [String] = []
 
     /// What was answered here and the thread still shows as asked.
@@ -33,6 +37,14 @@ import Observation
     @ObservationIgnored private let backend: any ChatPageBackend
     @ObservationIgnored private var reading: Task<Void, Never>?
     @ObservationIgnored private var stale = false
+    /// The message the part read starts at, whether there is more before it, and whether the reader wants that.
+    @ObservationIgnored private var from: String?
+    @ObservationIgnored private var earlier = false
+    @ObservationIgnored private var wantsOlder = false
+    /// How often in a row it could not be read.
+    @ObservationIgnored private var failures = 0
+    /// Kept for when it is gone back to: it reads nothing until then.
+    @ObservationIgnored private var resting = false
     /// The thread's last error, not to be shown again once dismissed.
     @ObservationIgnored private var dismissed: String?
 
@@ -42,6 +54,10 @@ import Observation
     init(context: ChatPageContext, backend: any ChatPageBackend) {
         self.context = context
         self.backend = backend
+        // A paired Mac's agents are its own.
+        if !context.remote {
+            reported = Self.known.mapValues(\.reported); models = Self.known.mapValues(\.models); ladders = Self.known.mapValues(\.ladders)
+        }
         let defaults = UserDefaults.standard, key = "chat.draft." + context.threadId, owner = Owner()
         let composer = TerminalComposer(
             box: ChatPageComposer(), place: .init(agent: nil, folder: context.cwd),
@@ -64,6 +80,11 @@ import Observation
                             openLink: { owner.chat?.onEvent(.openLink($0)) }, openFile: { owner.chat?.onEvent(.openFile(path: $0, line: $1)) })
         owner.chat = self
         chat.onFail = { [weak self] in self?.error = String(localized: "The conversation could not be read.") }
+        chat.onNearTop = { [weak self] in
+            guard let self, earlier, !wantsOlder else { return }
+            wantsOlder = true
+            read()
+        }
         chat.onThread = { [weak self] in self?.onEvent(.openThread($0)) }
         chat.onReview = { [weak self] turn in self?.perform { try await self?.review(turn) } }
         read()
@@ -73,24 +94,43 @@ import Observation
     // MARK: The thread
 
     /// It moved on. Reads are paced by what the last one took, so a long conversation being written never keeps the app at work.
-    func changed() { read() }
+    func changed() { if resting { stale = true } else { read() } }
+
+    /// Another chat is shown in its place, or this one is again, which reads what came meanwhile.
+    func rest(_ resting: Bool) {
+        guard !retired, resting != self.resting else { return }
+        self.resting = resting
+        if resting { chat.stopReading() } else if stale || wantsOlder || thread == nil { read() }
+    }
 
     private func read() {
         guard !retired else { return }
         guard reading == nil else { stale = true; return }
         stale = false
+        let older = wantsOlder, part = ChatPart.next(from: from, older: older)
         reading = Task { [weak self, backend, id = context.threadId] in
             let begun = ContinuousClock.now
             do {
-                let snapshot = try await backend.snapshot(threadID: id)
+                let snapshot = try await backend.snapshot(threadID: id, part: part)
                 guard let self, !retired else { return }
+                failures = 0
+                if older { wantsOlder = false }
+                from = snapshot["from"]?.string
+                earlier = snapshot["earlier"]?.bool ?? false
                 await take(snapshot)
-            } catch { self?.failedToRead(error) }
+            } catch {
+                self?.failures += 1
+                self?.failedToRead(error)
+            }
             let took = ContinuousClock.now - begun
             try? await Task.sleep(for: max(.milliseconds(50), min(took * 3, .seconds(1))))
             guard let self else { return }
             reading = nil
-            if stale { read() }
+            if stale, !resting { return read() }
+            // What the reader waits for at the top is asked for again, less and less often.
+            guard wantsOlder, failures > 0, !resting else { return }
+            try? await Task.sleep(for: .seconds(min(30, 1 << min(failures, 5))))
+            if wantsOlder, !resting, reading == nil { read() }
         }
     }
 
@@ -114,7 +154,9 @@ import Observation
         chat.setSending(sent)
         if read.error == nil { dismissed = nil } else if read.error != dismissed, !read.running { error = read.error }
         refresh()
-        if first { await readTraits() }
+        guard first else { return }
+        await readTraits()
+        if let provider = selection?.provider ?? usable.first, !usable.isEmpty { Task { [weak self] in await self?.readModels(provider) } }
     }
 
     // MARK: What is asked
@@ -339,13 +381,14 @@ import Observation
     private func readAgents() async {
         let all = (try? await backend.providers())?.array ?? []
         usable = all.compactMap { try? $0.decode(ChatProviderStatus.self) }.filter(\.usable).compactMap(\.kind)
-        if let provider = selection?.provider ?? usable.first { await readModels(provider) }
+        // Which agent's is not known before the thread is; `take` asks then.
+        if thread != nil, let provider = selection?.provider ?? usable.first { await readModels(provider) }
     }
 
     func refreshProviders() { Task { await readAgents() } }
 
     private func readModels(_ provider: String) async {
-        guard !retired, models[provider] == nil, loadingModels.insert(provider).inserted else { return }
+        guard !retired, !modelsRead.contains(provider), loadingModels.insert(provider).inserted else { return }
         refresh()
         let listed = try? await backend.call("provider.listModels", params: ["provider": .string(provider), "cwd": .string(context.cwd)])
         let runtime: [ChatModelOption] = (listed?["models"]?.array ?? []).compactMap { raw in
@@ -357,9 +400,13 @@ import Observation
         let ladder = await ChatModelCatalog.shared.ladders(provider: provider, runtime: runtime) ?? [:]
         guard !retired else { return }
         loadingModels.remove(provider)
-        reported[provider] = runtime
         // An agent that told none is asked again when the panel next opens.
-        if !list.isEmpty { models[provider] = list; ladders[provider] = ladder }
+        if !list.isEmpty { modelsRead.insert(provider) }
+        // One that could not say now keeps what it said before.
+        if !list.isEmpty, !runtime.isEmpty || models[provider] == nil {
+            reported[provider] = runtime; models[provider] = list; ladders[provider] = ladder
+            if !context.remote, !runtime.isEmpty { Self.known[provider] = Known(reported: runtime, models: list, ladders: ladder) }
+        }
         await readTraits()
     }
 

@@ -10,6 +10,28 @@ struct SentMessage: Codable, Equatable, Identifiable {
     var files: [String]?
 }
 
+/// The part of a conversation that is read, by the Mac app and the iPhone's alike, which is shown from its end: the last so many of the person's messages with what came
+/// of them, or so many before `from`, the message the part read last starts at. Its answer says `from`, and whether there is more
+/// before it (`earlier`); a backend that knows of no parts answers with all of it.
+struct ChatPart: Equatable, Sendable {
+    var last: Int
+    var from: String?
+    /// Further back than that until there are so many lines, or a window opened on a few short messages would fill a moment later.
+    var lines: Int?
+
+    /// The first read, about two windows of it: the less it is, the sooner it shows.
+    static let first = ChatPart(last: 2, lines: 100)
+    /// The next read of one that has the part from `from` on: more of it once the reader nears its top.
+    static func next(from: String?, older: Bool) -> ChatPart { from == nil ? first : ChatPart(last: older ? 10 : 0, from: from) }
+    /// As a read's query has it.
+    var query: [String: String] {
+        var query = ["last": String(last)]
+        query["from"] = from
+        query["lines"] = lines.map(String.init)
+        return query
+    }
+}
+
 /// Chats as the rows the chat view draws, made by that view's own code (`crates/cascade-chat-view/src/output.rs`) off the
 /// main thread. It keeps the last few, with what the reader opened in each, so going back to one shows it at once.
 actor ChatRows {
@@ -33,7 +55,13 @@ actor ChatRows {
         deinit { library.free(pointer) }
     }
 
-    private static let kept = 8
+    #if os(macOS)
+    /// The chats the app keeps (`AppCoordinator.mostChats`), with room for the sessions' beside them: one let go of comes back
+    /// with what was opened in it closed.
+    static let kept = 24
+    #else
+    static let kept = 8
+    #endif
     private var threads: [(id: String, thread: Thread)] = []
 
     /// The rows of the thread snapshot `json`; nil when it cannot be read.

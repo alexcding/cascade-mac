@@ -95,12 +95,6 @@ struct Transcript: Codable, Sendable {
     var earlier: Bool?
 }
 
-/// The part of a conversation to read: its last so many messages from the person with what came of them, or so many before `from`.
-struct TranscriptPart: Equatable, Sendable {
-    var last: Int
-    var from: String?
-}
-
 extension Date {
     /// A time as a Mac writes it, with fractions of a second or none.
     init?(mac text: String) {

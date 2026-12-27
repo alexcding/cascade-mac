@@ -474,8 +474,8 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         let over = scroller.contentOffset.y / max(1, scroller.bounds.height)
         let short = filling && over < Self.ahead
         if short, !revealing, over < 1 || !moving && !gliding && now - openedAt > Self.settles { fill() }
-        // All that is here is laid out and the first of it is near: the Mac is asked for more.
-        if older == .more, !filling, shownThread != nil, !opening, !revealing, over < 1 { older = .loading; onOlder?() }
+        // All that is here is laid out and the first of it is within two screens, as in the Mac app: the Mac is asked for more.
+        if older == .more, !filling, shownThread != nil, !opening, !revealing, over < 2 { older = .loading; onOlder?() }
         makeRoom()
         drift()
         guard stale || gliding || moving || short || revealing || finger != nil else { link.isEnabled = false; return }

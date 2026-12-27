@@ -13,7 +13,7 @@ extension AppViewModel: ChatCoordinating {
             guard let id = event.threadId, let events = event.events, !events.isEmpty else { return }
             for context in viewer.contexts.values { context.workspaceViewModel?.receivePaneChatEvents(threadID: id, events: events) }
             // This Mac's chat only: a paired Mac's on screen may carry the same thread id.
-            guard let chat = coordinator.chatCoordinator, chat.destination == .chat(id) else { return }
+            guard let chat = coordinator.openChat(.chat(id)) else { return }
             chat.model.receive(events: events)
         case "chat-shell":
             guard let value = event.shell else { return }
@@ -52,7 +52,7 @@ extension AppViewModel: ChatCoordinating {
     }
 
     private func updateChatScreen(_ id: String) {
-        guard let chat = coordinator.chatCoordinator, chat.destination == .chat(id) else { return }
+        guard let chat = coordinator.openChat(.chat(id)) else { return }
         let model = chat.model
         let shell = chats.shell(id)
         model.update(shell: shell, projectName: chatPlaceName(shell))
@@ -81,6 +81,21 @@ extension AppViewModel: ChatCoordinating {
                                       projectName: chatPlaceName(shell), readOnly: shell.subagent)
         return chatFactory.chat(threadID: threadID, shell: shell, context: context,
                                 backend: ChatServiceBackend(service: { [weak self] in self?.chatService }))
+    }
+
+    func chatShownAgain(_ model: ChatViewModel, at destination: SidebarDestination) -> Bool {
+        switch destination {
+        case .chat(let id):
+            guard let shell = chats.shell(id) else { return true }
+            // Its project was moved: its files and commands are asked for in that folder.
+            guard chatFolder(shell) == model.live.context.cwd else { return false }
+            model.update(shell: shell, projectName: chatPlaceName(shell))
+            model.live.refreshProviders()
+        case .remoteChat(let peer, let thread):
+            model.update(shell: remotePeers.chat(peer: peer, thread: thread), projectName: remotePeers.peer(peer)?.name ?? "")
+        default: break
+        }
+        return true
     }
 
     /// The folder a chat works in: its own, or its project's when it names none.

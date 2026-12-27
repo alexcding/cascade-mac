@@ -70,7 +70,7 @@ struct TranscriptThreadQuery: Equatable, Sendable {
     func agentTranscript(cli: String, worktree: String, since: String?, conversation: String?) async throws -> AgentTranscript
     /// The same conversation as a read-only chat thread, `{revision, snapshot}`:
     /// under `threadID` and `projectID`, with the approvals the terminal `runID` waits on.
-    func agentTranscriptThread(_ query: TranscriptThreadQuery, since: String?) async throws -> JSONValue
+    func agentTranscriptThread(_ query: TranscriptThreadQuery, since: String?, part: ChatPart) async throws -> JSONValue
     /// The CLI's slash commands in this worktree, for the chat's `/` suggestions.
     func agentCommands(cli: String, worktree: String) async -> [AgentCommand]
     func watchPermissions(runID: String, _ watcher: PermissionWatcher)
@@ -119,7 +119,7 @@ extension WorkspaceServing {
     func agentTranscript(cli: String, worktree: String, since: String?, conversation: String?) async throws -> AgentTranscript {
         AgentTranscript(revision: "", turns: [], hooks: nil)
     }
-    func agentTranscriptThread(_ query: TranscriptThreadQuery, since: String?) async throws -> JSONValue {
+    func agentTranscriptThread(_ query: TranscriptThreadQuery, since: String?, part: ChatPart) async throws -> JSONValue {
         ["revision": "", "snapshot": nil]
     }
     func agentCommands(cli: String, worktree: String) async -> [AgentCommand] { [] }
@@ -720,13 +720,13 @@ extension WorkspaceServing {
                 thread: .init(
                     context: ChatPageContext(threadId: "transcript-\(session.id)", projectId: session.projectId, cwd: worktree,
                                              projectName: state.project?.name ?? "", readOnly: true),
-                    read: { [weak self] since in
+                    read: { [weak self] since, part in
                         guard let self, let service = self.service else { throw BackendError.operation(String(localized: "The workspace is closed.")) }
                         // Read on every poll, as the transcript is: a restart or `/clear` changes them.
                         let query = TranscriptThreadQuery(cli: cli, worktree: worktree, conversation: agentConversation,
                                                           runID: terminal?.termID, threadID: "transcript-\(session.id)",
                                                           projectID: session.projectId)
-                        return try await service.agentTranscriptThread(query, since: since)
+                        return try await service.agentTranscriptThread(query, since: since, part: part)
                     },
                     files: { @MainActor [weak self] method, params in
                         guard let service = self?.service else { throw TranscriptChatModel.unavailable }

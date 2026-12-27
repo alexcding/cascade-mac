@@ -10,12 +10,16 @@ import SwiftUI
     var box: ChatPageComposer { composer.box }
     /// The conversation's last message is in sight, or being followed.
     private(set) var atEnd = true
+    /// The conversation is drawn, on screen: what stood in its place may go (`ChatStage`).
+    private(set) var inSight = false
     /// The thread as last read says the agent works, for a CLI whose hooks say nothing of it.
     @ObservationIgnored private(set) var threadRuns = false
     /// A turn's changed files are asked for, by the turn's id.
     @ObservationIgnored var onReview: (String) -> Void = { _ in }
     /// A subagent's own chat; where none can be shown its row opens in place.
     @ObservationIgnored var onThread: ((String) -> Void)?
+    /// The reader is near the first message there is here: those before it are wanted.
+    @ObservationIgnored var onNearTop: () -> Void = {}
     /// The conversation could not be read.
     @ObservationIgnored var onFail: () -> Void = {}
     /// Its name among the rows kept: this chat's alone, though the session has another after it.
@@ -39,6 +43,8 @@ import SwiftUI
         self.composer = composer
         self.context = context
         snapshot = (JSONValue.object(["id": .string(context.threadId), "messages": []]).jsonText, "none")
+        // Told while the views are being updated: it is said after.
+        transcript.onSight = { [weak self] seen in DispatchQueue.main.async { self?.sight(seen) } }
         transcript.tell = { [weak self] note in
             guard let self, !closed else { return }
             switch note["kind"]?.string {
@@ -50,6 +56,7 @@ import SwiftUI
                 Self.reading[id] = Reading(chat: self)
                 Self.reader.toggle(reply, of: id, markdown: text)
             case "atEnd": atEnd = note["atEnd"]?.bool ?? true
+            case "nearTop": onNearTop()
             case "link":
                 guard let link = note["url"]?.string else { return }
                 if let url = URL(string: link), ["http", "https"].contains(url.scheme?.lowercased()) { return openLink(url) }
@@ -73,6 +80,23 @@ import SwiftUI
     }()
     private struct Reading { weak var chat: TerminalChat? }
     private static var reading: [String: Reading] = [:]
+
+    @ObservationIgnored private var sighted: Task<Void, Never>?
+    private func sight(_ seen: Bool) {
+        guard seen else {
+            sighted?.cancel(); sighted = nil
+            if inSight { inSight = false }
+            return
+        }
+        guard !inSight, sighted == nil else { return }
+        sighted = Task { [weak self] in
+            // The first frame of a view just put in its window can be lost, and it is drawn once more: two of the screen's frames.
+            try? await Task.sleep(for: .milliseconds(34))
+            guard let self, !Task.isCancelled, !closed else { return }
+            sighted = nil
+            inSight = true
+        }
+    }
 
     /// The thread moved on.
     func receive(_ thread: JSONValue) {
@@ -148,10 +172,13 @@ import SwiftUI
         return nil
     }
 
+    /// Its reply is not read aloud any more.
+    func stopReading() { if Self.reader.reply?.chat == id { Self.reader.stop() } }
+
     func close() {
         guard !closed else { return }
         closed = true
-        if Self.reader.reply?.chat == id { Self.reader.stop() }
+        stopReading()
         Self.reading[id] = nil
         composer.close()
         transcript.close()
@@ -170,14 +197,16 @@ struct TerminalChatView: View {
     var menu: AgentMenuPanel? = nil
     /// Nothing can be written to it: a subagent's thread, another Mac's chat. What its agent asks is asked all the same.
     var readOnly = false
-    @State private var boxHeight: CGFloat = 0
+    /// Nil until it is measured.
+    @State private var boxHeight: CGFloat?
     @State private var panelHeight: CGFloat = 0
     /// The width of the conversation's own scroll bar, at its right (`bar.rs` `TRACK`).
     private static let scrollBar: CGFloat = 15
 
     var body: some View {
         let asks = session.permission != nil || menu != nil
-        let foot = asks && panelHeight > 0 ? panelHeight : readOnly ? 0 : boxHeight
+        // One gone back to stands as it was left until its box is measured in this view, or it would drop behind it and come up again.
+        let foot = asks && panelHeight > 0 ? panelHeight : readOnly ? 0 : boxHeight ?? chat.transcript.foot
         ZStack(alignment: .bottom) {
             ChatSurface(transcript: chat.transcript, zoom: ChatPageZoom.current)
             if foot > 0 { fade.frame(height: ComposerMetrics.foot).padding(.trailing, Self.scrollBar).allowsHitTesting(false) }

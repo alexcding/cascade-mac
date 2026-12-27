@@ -174,6 +174,8 @@ enum Request {
         mac: Mac,
         task: String,
         since: Option<String>,
+        #[serde(flatten)]
+        part: Part,
     },
     Browser {
         mac: Mac,
@@ -194,15 +196,21 @@ enum Request {
         /// Seconds the Mac may hold the read until there is something newer than `since`.
         #[serde(default)]
         wait: Option<u64>,
-        /// The part of it to read: the last so many messages, or so many before the turn `from`.
-        #[serde(default)]
-        last: Option<usize>,
-        #[serde(default)]
-        from: Option<String>,
+        #[serde(flatten)]
+        part: Part,
     },
 }
 
-fn transcript_path(task: &str, since: Option<&str>, wait: Option<u64>, last: Option<usize>, from: Option<&str>) -> String {
+/// The part of a conversation to read: the last so many messages, or so many before the one `from`, and further back
+/// than that until there are so many lines. A Mac that knows of none of it answers with all of the conversation.
+#[derive(Default, Deserialize)]
+struct Part {
+    last: Option<usize>,
+    from: Option<String>,
+    lines: Option<usize>,
+}
+
+fn transcript_path(task: &str, since: Option<&str>, wait: Option<u64>, part: &Part) -> String {
     let mut path = format!(
         "/api/session-transcript?task={0}&format=thread&threadId=transcript-{0}",
         utf8_percent_encode(task, NON_ALPHANUMERIC)
@@ -214,10 +222,13 @@ fn transcript_path(task: &str, since: Option<&str>, wait: Option<u64>, last: Opt
     if let Some(wait) = wait {
         path.push_str(&format!("&wait={wait}"));
     }
-    if let Some(last) = last {
+    if let Some(last) = part.last {
         path.push_str(&format!("&last={last}"));
     }
-    if let Some(from) = from {
+    if let Some(lines) = part.lines {
+        path.push_str(&format!("&lines={lines}"));
+    }
+    if let Some(from) = &part.from {
         path.push_str("&from=");
         path.push_str(&utf8_percent_encode(from, NON_ALPHANUMERIC).to_string());
     }
@@ -387,14 +398,15 @@ async fn perform(request: Request) -> Result<Value> {
                 .await?;
             Ok(reply["result"].clone())
         }
-        Request::Chat { mac, task, since } => {
+        Request::Chat { mac, task, since, part } => {
             let reply = mac
                 .request(
                     Method::POST,
                     "/api/chat/rpc",
                     Some(&json!({
                         "method":"orchestration.getThreadDetailSnapshot",
-                        "params":{"threadId":task, "sinceSequence":since.as_deref().and_then(|s| s.parse::<u64>().ok())}
+                        "params":{"threadId":task, "sinceSequence":since.as_deref().and_then(|s| s.parse::<u64>().ok()),
+                                  "last":part.last, "from":part.from, "lines":part.lines}
                     })),
                 )
                 .await?;
@@ -411,7 +423,8 @@ async fn perform(request: Request) -> Result<Value> {
             if since.as_deref() == Some(&revision) {
                 Ok(json!({"revision": revision}))
             } else {
-                Ok(json!({"revision": revision, "snapshot": raw.to_string(), "latestTurn": raw["thread"]["latestTurn"]}))
+                Ok(json!({"revision": revision, "snapshot": raw.to_string(), "latestTurn": raw["thread"]["latestTurn"],
+                         "from": raw["from"], "earlier": raw["earlier"]}))
             }
         }
         Request::Browser { mac, browser } => {
@@ -424,8 +437,8 @@ async fn perform(request: Request) -> Result<Value> {
         Request::Agent { mac, task, models } => {
             mac.get(&format!("/api/session-agent?task={}&models={models}", utf8_percent_encode(&task, NON_ALPHANUMERIC))).await
         }
-        Request::Transcript { mac, task, since, wait, last, from } => {
-            let mut reply = mac.get(&transcript_path(&task, since.as_deref(), wait, last, from.as_deref())).await?;
+        Request::Transcript { mac, task, since, wait, part } => {
+            let mut reply = mac.get(&transcript_path(&task, since.as_deref(), wait, &part)).await?;
             // Keep the full snapshot opaque. Only turn identity and lifecycle
             // are needed to associate a rendered reply with its unread receipt.
             if let Some(turn) = reply.pointer("/snapshot/thread/latestTurn").cloned() {
@@ -520,9 +533,21 @@ pub unsafe extern "C" fn cascade_mobile_free(ptr: *mut c_char) {
 #[test]
 fn transcript_parameters_are_data() {
     assert_eq!(
-        transcript_path("a&b", Some("x+1#"), None, Some(40), Some("u&1")),
-        "/api/session-transcript?task=a%26b&format=thread&threadId=transcript-a%26b&since=x%2B1%23&last=40&from=u%261"
+        transcript_path("a&b", Some("x+1#"), None, &Part { last: Some(40), from: Some("u&1".into()), lines: Some(100) }),
+        "/api/session-transcript?task=a%26b&format=thread&threadId=transcript-a%26b&since=x%2B1%23&last=40&lines=100&from=u%261"
     );
+}
+
+#[test]
+fn a_chat_and_a_transcript_are_asked_for_by_the_same_part() {
+    for op in ["chat", "transcript"] {
+        let request = json!({"op":op, "mac":{"id":"m","name":"Mac","address":"mac.local:1","fingerprint":"","token":"test"}, "task":"t", "last":2, "lines":100});
+        let part = match serde_json::from_value(request).unwrap() {
+            Request::Chat { part, .. } | Request::Transcript { part, .. } => part,
+            _ => unreachable!(),
+        };
+        assert_eq!((part.last, part.from, part.lines), (Some(2), None, Some(100)));
+    }
 }
 
 #[test]

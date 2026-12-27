@@ -456,6 +456,32 @@ pub struct TranscriptQuery {
     /// The turn the reader's part starts at, as it was told: its part stays the same one as the chat goes on.
     #[serde(default)]
     pub from: Option<String>,
+    /// With `last` and no `from`: further back than that, until there are so many lines to read (`first_ask`).
+    #[serde(default)]
+    pub lines: Option<usize>,
+}
+
+/// What is sent at most of a conversation the reader has no part of yet, or whose part is not in it any more.
+const PAGE: usize = 20;
+
+/// The one of `asks`, where the person's messages are, that a first read starts at: the last `last` of them, or further back
+/// while what comes of those has fewer than `lines` lines. A window opened on it is full at once, and what is older goes over it
+/// unseen. `text`: the lines said from one message up to another.
+pub(crate) fn first_ask(asks: &[usize], end: usize, last: usize, lines: usize, text: impl Fn(std::ops::Range<usize>) -> usize) -> usize {
+    let mut first = asks.len().saturating_sub(if last == 0 { PAGE } else { last });
+    let most = asks.len().saturating_sub(PAGE);
+    let Some(start) = asks.get(first) else { return first };
+    let mut said = if first > most && lines > 0 { text(*start..end) } else { lines };
+    while first > most && said < lines {
+        first -= 1;
+        said += text(asks[first]..asks[first + 1]);
+    }
+    first
+}
+
+/// About the lines a message takes in a chat, with the room round it.
+pub(crate) fn lines_of(text: &str) -> usize {
+    2 + text.lines().map(|line| line.len() / 100 + 1).sum::<usize>()
 }
 
 /// The part of a conversation a reader is sent: it starts at a message of the person's, or at the very first turn.
@@ -478,8 +504,6 @@ impl TranscriptQuery {
     /// The part of `turns` the reader asked for: nothing when they asked for no part. `whole`: they are all of the
     /// conversation, and not its end, whose first turns may be torn.
     pub fn part(&self, turns: &[Value], whole: bool) -> Option<Part> {
-        /// What is sent of a conversation the reader's part is not in any more.
-        const PAGE: usize = 20;
         if self.last.is_none() && self.from.is_none() {
             return None;
         }
@@ -488,7 +512,10 @@ impl TranscriptQuery {
         let had = self.from.as_deref().and_then(|from| asks.iter().position(|at| turns[*at]["id"] == from));
         let first = match had {
             Some(had) => had.saturating_sub(last),
-            None => asks.len().saturating_sub(if last == 0 { PAGE } else { last }),
+            None => first_ask(&asks, turns.len(), last, self.lines.unwrap_or(0), |part| {
+                let blocks = turns[part].iter().filter_map(|turn| turn["blocks"].as_array()).flatten();
+                blocks.filter(|block| block["type"] == "text").filter_map(|block| block["text"].as_str()).map(lines_of).sum()
+            }),
         };
         let start = asks.get(first).copied()?;
         Some(Part {

@@ -12,7 +12,8 @@ use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, ffi::c_void, r
 const M: Metrics = Metrics::MAC;
 /// `what`: 0 opened or closed the row of that key, 1 clicked a link, 2 copied something, 3 left the end ("0") or is back at it ("1"),
 /// 4 the text to copy, 5 what a diff says, as JSON (`diff.rs`), 6 what a review says or asks for, as JSON (`review/mod.rs`),
-/// 7 wants a reply read aloud, or no more: its id, a line break, its Markdown.
+/// 7 wants a reply read aloud, or no more: its id, a line break, its Markdown, 8 is near its first row, told once for each first row,
+/// 9 is drawn as it stays, told once.
 type Told = extern "C" fn(u32, u8, *const u8, usize);
 #[derive(Clone)]
 enum Shown { Chat(Entity<Chat>), Diff(Entity<DiffPage>), Review(Entity<Review>) }
@@ -72,9 +73,18 @@ pub extern "C" fn cascade_chat_open(dark: bool, surface: u32, to: *mut c_void, r
         install(&palette, &M, cx);
         let chat = cx.new(|_| Chat::new(palette, M, Scroll::Own));
         let near = Cell::new(true);
+        let top = RefCell::new(None::<String>);
+        let settled = Cell::new(false);
         cx.observe(&chat, move |chat, cx| {
             let now = chat.read(cx).near_end();
             if near.replace(now) != now { tell(told, id, 3, if now { "1" } else { "0" }) }
+            if chat.read(cx).settled() && !settled.replace(true) { tell(told, id, 9, "") }
+            // Told again for each new first row, as long as the page is near it.
+            let first = chat.read(cx).near_top().map(String::from);
+            if first != *top.borrow() {
+                if first.is_some() { tell(told, id, 8, "") }
+                top.replace(first);
+            }
         }).detach();
         let page = cx.new(|_| Page { id, chat: chat.clone() });
         (Shown::Chat(chat), cx.new(|cx| Root::new(page, window, cx)))
@@ -190,7 +200,7 @@ pub unsafe extern "C" fn cascade_chat_speaking(id: u32, p: *const u8, n: usize, 
 /// Goes to the latest message.
 #[unsafe(no_mangle)]
 pub extern "C" fn cascade_chat_end(id: u32) { chat(id, |c, cx| c.to_end(cx)) }
-/// It is about to be seen again: it opens at its end.
+/// It is about to be seen again, and was left at its end: it opens there.
 #[unsafe(no_mangle)]
 pub extern "C" fn cascade_chat_land(id: u32) { chat(id, |c, cx| c.land(cx)) }
 /// A row of it is about to open or close: the page stays with it.

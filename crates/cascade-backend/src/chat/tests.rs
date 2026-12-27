@@ -81,6 +81,61 @@ async fn next_event(events: &mut broadcast::Receiver<Value>, wanted: impl Fn(&Va
     .expect("the event was published")
 }
 
+/// A reader is sent a chat's end, then what is before it, and always what still holds.
+#[test]
+fn a_chat_is_read_in_parts_from_its_end() {
+    let at = |n: usize, s: usize| format!("2026-10-05T10:{n:02}:{s:02}.000Z");
+    let message = |id: String, role: &str, at: String, starts: Option<bool>| json!({
+        "id": id, "role": role, "text": format!("text of {id}"), "turnId": null, "streaming": false, "startsNewTurn": starts, "createdAt": at, "updatedAt": at });
+    let activity = |id: String, kind: &str, at: String, payload: Value| json!({
+        "id": id, "tone": "info", "kind": kind, "summary": "", "payload": payload, "turnId": null, "createdAt": at });
+    let (mut messages, mut activities) = (Vec::new(), Vec::new());
+    for n in 0..30 {
+        messages.push(message(format!("q{n}"), "user", at(n, 0), Some(true)));
+        activities.push(activity(format!("t{n}"), "tool.completed", at(n, 1), json!({})));
+        messages.push(message(format!("a{n}"), "assistant", at(n, 2), None));
+    }
+    // Sent into the turn at work: no place to start at.
+    messages.insert(59, message("joined".into(), "user", at(29, 1), Some(false)));
+    activities.push(activity("usage-old".into(), "context-window.updated", at(1, 1), json!({})));
+    activities.push(activity("usage".into(), "context-window.updated", at(2, 1), json!({})));
+    activities.push(activity("open".into(), "user-input.requested", at(3, 1), json!({ "requestId": "r1" })));
+    activities.push(activity("done".into(), "approval.requested", at(3, 1), json!({ "requestId": "r2" })));
+    activities.push(activity("done-too".into(), "approval.resolved", at(3, 2), json!({ "requestId": "r2" })));
+    let mut whole = create("chat", Path::new("/w"))["command"].clone();
+    for (key, value) in [("id", json!("chat")), ("latestTurn", Value::Null), ("updatedAt", json!(T0)), ("deletedAt", Value::Null), ("messages", json!(messages)),
+                         ("activities", json!(activities)), ("checkpoints", json!([])), ("session", Value::Null)] {
+        whole[key] = value;
+    }
+    let whole: cascade_chat::contracts::orchestration::OrchestrationThread = serde_json::from_value(whole).unwrap();
+    let read_lines = |last: Option<usize>, from: Option<&str>, lines: usize| {
+        let mut thread = whole.clone();
+        let part = keep_part(&mut thread, last, from, lines);
+        let ids: Vec<String> = thread.activities.iter().map(|each| each.id.as_str().to_owned()).collect();
+        (part, thread.messages.first().unwrap().id.as_str().to_owned(), thread.messages.len(), ids)
+    };
+    let read = |last: Option<usize>, from: Option<&str>| read_lines(last, from, 0);
+
+    assert_eq!(read(None, None), (None, "q0".into(), 61, whole.activities.iter().map(|each| each.id.as_str().to_owned()).collect()));
+    let (part, first, count, ids) = read(Some(2), None);
+    let (from, earlier, said) = part.unwrap();
+    assert_eq!((from.as_str(), earlier, first.as_str(), count), ("q28", true, "q28", 5));
+    assert_eq!((said.len(), &said[27]), (28, &json!({ "id": "q27", "text": "text of q27" })));
+    assert_eq!(ids, ["t28", "t29", "usage", "open"]);
+    // The same part again, then more of it, to its very start.
+    assert_eq!(read(Some(0), Some("q28")).1, "q28");
+    assert_eq!(read(Some(20), Some("q28")).1, "q8");
+    let (part, first, ..) = read(Some(20), Some("q8"));
+    assert_eq!((part, first.as_str()), (Some(("q0".into(), false, vec![])), "q0"));
+    // Not in the chat any more.
+    assert_eq!(read(Some(0), Some("gone")).1, "q10");
+    // Short ones are read further back, until they fill the window: three lines each message has here, and one was sent on the way.
+    assert_eq!(read_lines(Some(2), None, 15).1, "q28");
+    assert_eq!(read_lines(Some(2), None, 16).1, "q27");
+    assert_eq!(read_lines(Some(2), None, 10_000).1, "q10", "a page at most");
+    assert_eq!(read_lines(Some(3), Some("q28"), 10_000).1, "q25", "older ones are as many as were asked for");
+}
+
 #[tokio::test]
 async fn a_chat_is_created_read_and_sent_a_turn_through_the_rpc() {
     let dir = tempfile::tempdir().unwrap();
@@ -692,6 +747,11 @@ async fn a_thread_is_read_in_parts() {
     let all = read(None, Some(25), older["from"].as_str()).await;
     assert_eq!((first(&all), &all["earlier"]), (json!("ask 0"), &json!(false)));
     assert_eq!(all["snapshot"], read(None, None, None).await["snapshot"], "all of it, as it is read without parts");
+    // Short ones are read further back, until they fill the window.
+    let filled = serde_json::from_value(json!({
+        "cli": "claude", "worktree": "/w/chat", "session": SESSION, "format": "thread", "last": 2, "lines": 30,
+    }));
+    assert_eq!(first(&transcript_thread_in(&app, filled.unwrap(), home.path().to_path_buf()).await), json!("ask 45"));
     // The part a reader has is the same one once more was said.
     let had = latest["revision"].as_str().unwrap().to_owned();
     assert!(read(Some(had.clone()), Some(0), Some(&from)).await.get("snapshot").is_none(), "nothing new");

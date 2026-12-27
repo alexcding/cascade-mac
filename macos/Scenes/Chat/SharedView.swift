@@ -76,6 +76,10 @@ enum EditCommand: String, CaseIterable {
     fileprivate(set) var ready = false
     /// The view is there now, or has something to show.
     var onPlace: () -> Void = {}
+    /// What it shows is drawn as it stays, once it is on screen.
+    var drawn: Bool { ready }
+    /// It is on screen with what it shows, or no longer.
+    var onSight: (Bool) -> Void = { _ in }
     let library: ChatViewLibrary?
     private(set) var id: UInt32 = 0
     private(set) var dark: Bool
@@ -160,7 +164,10 @@ enum EditCommand: String, CaseIterable {
         if view.window == nil || hidden.contains(where: { !($0.superview is NSSplitView) }) { left = true }
         if seen, left { left = false; cameIntoSight() }
         library?.seen(Unmanaged.passUnretained(view).toOpaque(), seen)
+        self.seen = seen
+        onSight(seen && drawn)
     }
+    private(set) var seen = false
     private var left = false
     /// It is about to be drawn, having been left for another page.
     func cameIntoSight() {}
@@ -168,10 +175,15 @@ enum EditCommand: String, CaseIterable {
     func close() {
         end()
         onPlace = {}
+        onSight = { _ in }
     }
     private func end() {
         guard id != 0 else { return }
-        view?.removeFromSuperview()
+        if let view {
+            // Its frames go now, and not whenever AppKit lets go of its layer.
+            library?.seen(Unmanaged.passUnretained(view).toOpaque(), false)
+            view.removeFromSuperview()
+        }
         view = nil
         SharedView.open[id] = nil
         library?.close(id)

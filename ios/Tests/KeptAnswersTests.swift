@@ -46,28 +46,28 @@ import Testing
     }
 
     @Test func aLongConversationIsReadFromItsEndAndOlderMessagesWhenAskedFor() async throws {
-        let remote = Remote(), sessions = SessionsViewModel(mac: mac, remote: remote), turns = (0..<70).map { "t\($0)" }
+        let remote = Remote(), sessions = SessionsViewModel(mac: mac, remote: remote), turns = (0..<14).map { "t\($0)" }
         await remote.have(turns: turns)
         await sessions.refresh()
         let session = try #require(sessions.snapshot?.tasks.first)
         let chat = ConversationViewModel(mac: mac, session: session, remote: remote, kept: kept)
         await chat.refresh()
-        #expect(chat.snapshot == turns[50...].joined(separator: " ") && chat.older == .more)
+        #expect(chat.snapshot == turns[12...].joined(separator: " ") && chat.older == .more)
         let first = chat.revision
         await chat.loadOlder()
-        #expect(chat.snapshot == turns[10...].joined(separator: " ") && chat.older == .more)
+        #expect(chat.snapshot == turns[2...].joined(separator: " ") && chat.older == .more)
         #expect(chat.revision != first, "another page of the same revision")
         // What is written next comes to the same part.
         await chat.refresh()
-        #expect(chat.snapshot == turns[10...].joined(separator: " "))
+        #expect(chat.snapshot == turns[2...].joined(separator: " "))
         await chat.loadOlder()
         #expect(chat.snapshot == turns.joined(separator: " ") && chat.older == .none)
         await chat.loadOlder()
-        #expect(await remote.parts == [.init(last: 20), .init(last: 40, from: "t50"), .init(last: 0, from: "t10"), .init(last: 40, from: "t10")])
+        #expect(await remote.parts == [.first, .init(last: 10, from: "t12"), .init(last: 0, from: "t2"), .init(last: 10, from: "t2")])
     }
 
     @Test func olderMessagesComeWhileOneSentHereIsStillOnItsWay() async throws {
-        let remote = Remote(), sessions = SessionsViewModel(mac: mac, remote: remote), turns = (0..<70).map { "t\($0)" }
+        let remote = Remote(), sessions = SessionsViewModel(mac: mac, remote: remote), turns = (0..<14).map { "t\($0)" }
         await remote.have(turns: turns)
         await sessions.refresh()
         let chat = ConversationViewModel(mac: mac, session: try #require(sessions.snapshot?.tasks.first), remote: remote, kept: kept)
@@ -76,7 +76,7 @@ import Testing
         await chat.send(run: "live")
         #expect(chat.sent.count == 1 && chat.sendError == nil)
         await chat.loadOlder()
-        #expect(chat.snapshot == turns[10...].joined(separator: " ") && chat.older == .more)
+        #expect(chat.snapshot == turns[2...].joined(separator: " ") && chat.older == .more)
     }
 
     @Test func aReadOvertakenByAnotherIsNotTakenForTheMacsAnswer() async throws {

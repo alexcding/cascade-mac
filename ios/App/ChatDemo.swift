@@ -140,7 +140,7 @@ enum ChatDemo {
                                            .init(id: $0.0, alias: $0.0, name: $0.1, efforts: levels, defaultEffort: "medium") } : nil, stops: true)
         }
         func chats(on mac: PairedMac) -> [ChatSummary] { [] }
-        func chat(on mac: PairedMac, thread: String, since: String?) throws -> Transcript { try read("demo", since: since) }
+        func chat(on mac: PairedMac, thread: String, since: String?, part: ChatPart) throws -> Transcript { try read("demo", since: since, part: part) }
         func sendFile(on mac: PairedMac, _ piece: FilePiece) async throws { try await Task.sleep(for: .milliseconds(150)) }
         func sendChat(on mac: PairedMac, target: InputTarget, text: String, files: [UUID]) async throws {
             try await Task.sleep(for: .milliseconds(700))
@@ -149,7 +149,7 @@ enum ChatDemo {
             Task { try await Task.sleep(for: .milliseconds(600)); began = .now; said[target.task, default: []].append((files.indices.map { "[Image #\($0 + 1)]" } + [text]).joined(separator: " ")) }
         }
         /// Held until there is something new, as a Mac holds it.
-        func transcript(on mac: PairedMac, task: String, since: String?, wait: Int?, part: TranscriptPart) async throws -> Transcript {
+        func transcript(on mac: PairedMac, task: String, since: String?, wait: Int?, part: ChatPart) async throws -> Transcript {
             // As long as a Mac over mobile data takes.
             if part.last > 0, part.from != nil { try await Task.sleep(for: .milliseconds(700)) }
             let end = ContinuousClock.now + .seconds(wait ?? 0)
@@ -159,7 +159,7 @@ enum ChatDemo {
                 try await Task.sleep(for: .milliseconds(200))
             }
         }
-        private func read(_ task: String, since: String?, part: TranscriptPart? = nil) throws -> Transcript {
+        private func read(_ task: String, since: String?, part: ChatPart? = nil) throws -> Transcript {
             var from: String?, earlier = false
             var raw = file == "mix" ? Data(ChatPages.mix.utf8) : try Data(contentsOf: URL(filePath: file))
             if var all = try JSONSerialization.jsonObject(with: raw) as? [String: Any], var thread = all["thread"] as? [String: Any],

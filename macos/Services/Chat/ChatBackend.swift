@@ -23,6 +23,12 @@ protocol ChatPageBackend: Sendable {
     func providers() async throws -> JSONValue
     /// `{snapshotSequence, thread}`, or null for a thread the backend does not have.
     func snapshot(threadID: String) async throws -> JSONValue
+    /// The same of a part of it, with `from`, `earlier` and `earlierSaid`, what the person said before it.
+    func snapshot(threadID: String, part: ChatPart) async throws -> JSONValue
+}
+
+extension ChatPageBackend {
+    func snapshot(threadID: String, part: ChatPart) async throws -> JSONValue { try await snapshot(threadID: threadID) }
 }
 
 /// A live chat: everything to the chat backend, as it is. The service is looked up for each call,
@@ -40,6 +46,11 @@ struct ChatServiceBackend: ChatPageBackend {
     func providers() async throws -> JSONValue { try await resolve().providerStatuses() }
     func snapshot(threadID: String) async throws -> JSONValue {
         try await resolve().rpc("orchestration.getThreadDetailSnapshot", params: ["threadId": .string(threadID)])
+    }
+    func snapshot(threadID: String, part: ChatPart) async throws -> JSONValue {
+        try await resolve().rpc("orchestration.getThreadDetailSnapshot", params: [
+            "threadId": .string(threadID), "last": .number(Double(part.last)), "from": part.from.map(JSONValue.string) ?? .null,
+            "lines": part.lines.map { .number(Double($0)) } ?? .null])
     }
 }
 

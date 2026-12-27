@@ -10,15 +10,20 @@ import AppKit
     }
     static var available: Bool { library.map(FileManager.default.fileExists(atPath:)) ?? false }
 
-    /// What the reader did: `toggle`, `link`, `atEnd` or `speak`.
+    /// What the reader did: `toggle`, `link`, `atEnd`, `nearTop` or `speak`.
     var tell: (JSONValue) -> Void = { _ in }
     /// The last rows that came before there was a view.
     private var waitingRows: (rows: ChatRows.Rows, fresh: Bool)?
     /// What the message box covers of its foot.
     private(set) var foot: CGFloat = 0
+    /// Each it was told; for tests.
+    var feet: [CGFloat] = []
     private var folder = ""
     private var zoom: CGFloat = 1
     private var atEnd = true
+    /// It was laid out, with its text read, at its end: before that it moves under the reader's eyes.
+    private var settled = false
+    override var drawn: Bool { ready && settled }
 
     init() { super.init { $0.open } }
 
@@ -37,6 +42,8 @@ import AppKit
         case 7:
             guard let cut = said.firstIndex(of: "\n") else { return }
             tell(["kind": "speak", "id": .string(String(said[..<cut])), "text": .string(String(said[said.index(after: cut)...]))])
+        case 8: tell(["kind": "nearTop"])
+        case 9: settled = true; onSight(seen && drawn)
         default: break
         }
     }
@@ -55,6 +62,7 @@ import AppKit
     func setFoot(_ foot: CGFloat) {
         guard foot != self.foot else { return }
         self.foot = foot
+        feet = feet.suffix(9) + [foot]
         placed()
     }
 
@@ -82,8 +90,8 @@ import AppKit
     private static let textSize: CGFloat = 14
 
     func toEnd() { library?.end(id) }
-    /// A chat switched to opens at its end, never where it was left or on its way down.
-    override func cameIntoSight() { library?.land(id) }
+    /// A chat switched to is where it was left. One left at its end is at the end there is now, never on its way down.
+    override func cameIntoSight() { if atEnd { library?.land(id) } }
     /// The reply of it read aloud, none when nil; `waits` until its voice is heard.
     func setSpeaking(_ reply: String?, waits: Bool) {
         guard id != 0 else { return }

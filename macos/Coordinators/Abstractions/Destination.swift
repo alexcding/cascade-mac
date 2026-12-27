@@ -54,7 +54,7 @@ extension Destination {
         case .sessionWorkspaceCoordinator(let coordinator):
             SessionWorkspaceCoordinatorView(coordinator: coordinator)
         case .chatCoordinator(let coordinator):
-            ChatCoordinatorView(coordinator: coordinator).id(coordinator.destination)
+            ChatStage(coordinator: coordinator)
 
         // Screens
         case .dashboard(let viewModel, let shell):

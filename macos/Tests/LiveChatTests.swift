@@ -10,6 +10,15 @@ import Testing
     var calls: [(method: String, params: JSONValue)] = []
     var refuses: String?
     var away = false
+    /// There is more before what is read.
+    var earlier = false
+    var parts: [ChatPart] = []
+    func snapshot(threadID: String, part: ChatPart) async throws -> JSONValue {
+        parts.append(part)
+        guard case .object(var read) = try await snapshot(threadID: threadID) else { return .null }
+        if earlier { read["from"] = "q0"; read["earlier"] = true }
+        return .object(read)
+    }
     var commands: [JSONValue] { calls.filter { $0.method == "orchestration.dispatchCommand" }.compactMap { $0.params["command"] } }
     func command(_ type: String) -> JSONValue? { commands.last { $0["type"]?.string == type } }
 
@@ -51,6 +60,60 @@ import Testing
 private func activity(_ kind: String, _ payload: JSONValue) -> JSONValue { ["id": .string(UUID().uuidString), "kind": .string(kind), "payload": payload] }
 
 @MainActor @Suite struct LiveChatTests {
+    /// Its model has its name from the start, by what the last chat was told, and the list is read for it all the same.
+    @Test func aNewChatHasItsModelsNameAtOnce() async throws {
+        let first = try await open(ThreadBackend())
+        defer { first.retire() }
+        try await eventually("named") { first.chat.box.model?.label == "Opus" }
+        let backend = ThreadBackend()
+        let live = LiveChat(context: ChatPageContext(threadId: "t2", projectId: "p", cwd: "/work", projectName: "Project"), backend: backend)
+        defer { live.retire() }
+        live.chat.onFail = {}
+        try await eventually("shown") { live.chat.box.model != nil }
+        #expect(live.chat.box.model?.label.hasSuffix("Opus") == true)
+        try await eventually("read") { backend.calls.contains { $0.method == "provider.listModels" } }
+    }
+    /// One that could not be read is read when it is gone back to.
+    @Test func aChatThatCouldNotBeReadIsReadWhenGoneBackTo() async throws {
+        let backend = ThreadBackend()
+        backend.away = true
+        let live = LiveChat(context: ChatPageContext(threadId: "t1", projectId: "p", cwd: "/work", projectName: "Project"), backend: backend)
+        defer { live.retire() }
+        live.chat.onFail = {}
+        try await eventually("failed") { live.error != nil }
+        live.rest(true)
+        backend.away = false
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(live.thread == nil)
+        live.rest(false)
+        try await eventually("read") { live.thread != nil && live.error == nil }
+    }
+
+    /// Older messages that could not be read are asked for again, with nobody scrolling.
+    @Test func olderMessagesAreAskedForUntilTheyCome() async throws {
+        let backend = ThreadBackend()
+        backend.earlier = true
+        let live = try await open(backend)
+        defer { live.retire() }
+        try await Task.sleep(for: .milliseconds(200))
+        backend.away = true
+        live.chat.onNearTop()
+        try await eventually("asked") { backend.parts.last?.last == 10 }
+        backend.away = false
+        try await eventually("asked again") { backend.parts.filter { $0.last == 10 }.count == 2 }
+        // They came: the next read is of the part there is.
+        try await Task.sleep(for: .milliseconds(200))
+        live.changed()
+        try await eventually("read on") { backend.parts.last == ChatPart(last: 0, from: "q0") }
+    }
+
+    /// What was said before the part that was read is gone through with Up all the same.
+    @Test func whatWasSaidBeforeThePartReadIsKept() throws {
+        let thread = try #require(ChatThread(snapshot: ["thread": ["id": "t", "messages": [["id": "b", "role": "user", "text": "Second"], ["id": "c", "role": "assistant", "text": "Answer"]]],
+                                                        "earlierSaid": [["id": "a", "text": "First"]]]))
+        #expect(thread.said.map(\.text) == ["First", "Second"])
+    }
+
     /// Sent at once, mid-turn too: the engine sends it on when the turn ends.
     @Test func aMessageGoesToTheEngineAsTheChatIsSet() async throws {
         let backend = ThreadBackend()
