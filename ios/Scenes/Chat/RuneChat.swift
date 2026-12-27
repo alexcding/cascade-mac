@@ -34,6 +34,7 @@ final class RuneChat {
     let spring: @convention(c) (Double, UnsafeMutablePointer<Double>, Double, Bool, Double) -> Double
     let cover: @convention(c) (Float, Float) -> Void
     let rail: @convention(c) (UnsafeMutablePointer<Float>) -> Bool
+    let finishRail: @convention(c) () -> Float
     let railTouch: @convention(c) (UInt8, Float, Float, UnsafeMutablePointer<Int32>) -> Float
     let size: @convention(c) (Float) -> Void
     /// Lays out some more over what the chat opened with, or all: how much taller that made it, -1 when there is no more.
@@ -49,7 +50,7 @@ final class RuneChat {
 
     private init?() {
         guard let library = ChatLibrary.shared else { return nil }
-        let names = ["items", "on_act", "scroll", "content", "offset", "frame", "pan", "tap", "spring", "cover", "rail", "rail_touch", "size",
+        let names = ["items", "on_act", "scroll", "content", "offset", "frame", "pan", "tap", "spring", "cover", "rail", "rail_touch", "finish_rail", "size",
                      "more", "select", "select_handle", "select_drag", "select_all", "selection", "selected"]
         let found = names.compactMap { name in library.symbol(name).map { (name, $0) } }
         guard found.count == names.count else { return nil }
@@ -57,7 +58,7 @@ final class RuneChat {
         func function<T>(_ name: String, _: T.Type = T.self) -> T { unsafeBitCast(functions[name]!, to: T.self) }
         setItems = function("items"); scroll = function("scroll"); content = function("content"); offset = function("offset")
         draw = function("frame"); pan = function("pan"); tap = function("tap"); spring = function("spring"); cover = function("cover")
-        rail = function("rail"); railTouch = function("rail_touch"); size = function("size")
+        rail = function("rail"); railTouch = function("rail_touch"); finishRail = function("finish_rail"); size = function("size")
         more = function("more"); select = function("select"); selectHandle = function("select_handle"); selectDrag = function("select_drag")
         selectAll = function("select_all"); selection = function("selection"); selected = function("selected")
         let controller = UIViewController()

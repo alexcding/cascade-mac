@@ -16,6 +16,7 @@ pub struct Surface {
     near_top: Option<String>,
     settled: bool,
     held: Option<(String, f32)>,
+    rail_destination: Option<String>,
     tick: Instant,
     rail_busy: bool,
 }
@@ -40,6 +41,7 @@ impl Surface {
             near_top: None,
             settled: false,
             held: None,
+            rail_destination: None,
             tick: Instant::now(),
             rail_busy: false,
         }
@@ -61,6 +63,7 @@ impl Surface {
         if fresh {
             self.land = true;
             self.held = None;
+            self.rail_destination = None;
             self.near_top = None;
         } else if self.state().metrics.touch {
             self.hold();
@@ -328,7 +331,7 @@ impl Surface {
             h.runtime_mut().update(|s, tx| {
                 if let Some(i) = s.rail.touch(phase, x, y) {
                     let key = s.keys[s.rail.marks[i].row].clone();
-                    let at = s.covered.0 + (s.size.1 - s.covered.0 - s.covered.1) * rail::k::LANDS;
+                    let at = rail_position(s);
                     if s.metrics.touch {
                         row = Some((key, at))
                     } else {
@@ -337,10 +340,16 @@ impl Surface {
                 }
             });
             if let Some((key, at)) = row {
+                self.rail_destination = Some(key.clone());
                 to = rail_target(h.runtime_mut(), key, at);
             }
         }
         (to, self.state().rail.pick())
+    }
+    pub fn finish_rail(&mut self) -> f32 {
+        let Some(key) = self.rail_destination.take() else { return -1. };
+        let Some(host) = &mut self.host else { return -1. };
+        finish_rail(host.runtime_mut(), key).unwrap_or(-1.)
     }
     pub fn pointer(&mut self, phase: u8, x: f32, y: f32, dx: f32, dy: f32) {
         let rail = &self.state().rail;
@@ -468,7 +477,7 @@ fn rune_offset(rt: &Runtime<Chat>) -> f32 {
 
 // UIScrollView's origin is the first row. Rune includes the top inset.
 fn offset(rt: &Runtime<Chat>) -> f32 {
-    rune_offset(rt) - if rt.state.metrics.touch { rt.state.covered.0 } else { 0. }
+    rune_offset(rt) - rt.state.layout_insets.get().0
 }
 
 // A long virtual list rebases its layout rectangle as the window moves.
@@ -476,10 +485,29 @@ fn offset(rt: &Runtime<Chat>) -> f32 {
 fn content_height(rt: &Runtime<Chat>) -> f32 {
     match rt.scroll_max_f64("chat") {
         Some((_, max)) if max > 0. => {
-            max as f32 + rt.state.size.1 - rt.state.covered.0 - rt.state.covered.1
+            let (top, bottom) = rt.state.layout_insets.get();
+            max as f32 + rt.state.size.1 - top - bottom
         }
         _ => rt.presented("rows").map_or(0., |(r, _)| r[3]),
     }
+}
+
+fn rail_position(s: &Chat) -> f32 {
+    s.covered.0 + (s.size.1 - s.covered.0 - s.covered.1) * rail::k::LANDS
+}
+
+// The animation measures intervening messages, so its original destination
+// in points can be stale. Resolve the same key in the current snapshot.
+fn finish_rail(rt: &mut Runtime<Chat>, key: String) -> Option<f32> {
+    if !rt.state.keys[rt.state.before..].contains(&key) {
+        return None;
+    }
+    rt.update(|s, tx| {
+        s.bounce.set([0., 0.]);
+        tx.scroll_key_to(key, rail_position(s));
+    });
+    rt.step_headless(0.);
+    Some(offset(rt).max(0.))
 }
 
 fn rail_target(rt: &mut Runtime<Chat>, key: String, at: f32) -> f32 {
@@ -567,6 +595,74 @@ mod tests {
             let top = rt.presented(&key).unwrap().0[1];
             assert!((top - 240.).abs() < 1., "row {index} at {top}");
             assert!((content_height(&rt) - height).abs() < 1.);
+        }
+    }
+
+    #[test]
+    fn phone_scroll_preserves_the_requested_offset_when_the_top_inset_changes() {
+        let size = (420., 912.);
+        let mut chat = Chat::new(Metrics::PHONE, |_, _| {});
+        chat.configure(size, false, 0xffffff, Metrics::PHONE.body);
+        chat.covered = (100., 120.);
+        chat.set((0..100).map(question).collect(), true);
+        chat.before = 0;
+        let mut rt = Runtime::new(chat, view, size, rune::Env::default());
+        rt.frame(1. / 120.);
+        place(&mut rt, 1200., 0.);
+        rt.frame(1. / 120.);
+        let key = rt.state.keys[rt.state.first_visible].clone();
+        let top = rt.presented(&key).unwrap().0[1];
+        for (inset, y) in [(150., 1200.), (150., 1201.), (80., 1201.), (80., 1202.)] {
+            rt.update(|s, _| {
+                s.covered.0 = inset;
+                s.rail.cover(inset, s.covered.1);
+            });
+            place(&mut rt, y, 0.);
+            rt.frame(1. / 120.);
+            assert!((offset(&rt) - y).abs() < 1., "expected {y}, got {}", offset(&rt));
+            let actual = rt.presented(&key).unwrap().0[1];
+            assert!((actual - top + y - 1200.).abs() < 1., "{top} -> {actual}");
+        }
+    }
+
+    #[test]
+    fn animated_phone_rail_jumps_land_on_the_key_after_measuring_intervening_rows() {
+        let size = (420., 912.);
+        let mut chat = Chat::new(Metrics::PHONE, |_, _| {});
+        chat.configure(size, false, 0xffffff, Metrics::PHONE.body);
+        chat.covered = (100., 120.);
+        let items = (0..600).map(|i| {
+            if i % 2 == 0 { return question(i) }
+            Item {
+                id: format!("reply-{i}"),
+                gap: 14.,
+                kind: Kind::Text {
+                    text: format!("Reply {i}\n\n").repeat(3 + i % 9),
+                    muted: false, live: false, inset: 0,
+                },
+            }
+        }).collect();
+        chat.set(items, true);
+        chat.before = 0;
+        let mut rt = Runtime::new(chat, view, size, rune::Env::default());
+        let at = 100. + (size.1 - 220.) * rail::k::LANDS;
+        let first = rt.state.keys[10].clone();
+        rt.update(|_, tx| tx.scroll_key_to(first, at));
+        rt.frame(1. / 120.);
+        for index in [450, 40, 560, 120] {
+            let key = rt.state.keys[index].clone();
+            let from = offset(&rt);
+            let to = rail_target(&mut rt, key.clone(), at);
+            for step in 1..=40 {
+                place(&mut rt, from + (to - from) * step as f32 / 40., 0.);
+                rt.frame(1. / 120.);
+            }
+            let corrected = finish_rail(&mut rt, key.clone()).unwrap();
+            place(&mut rt, corrected, 0.);
+            rt.frame(1. / 120.);
+            let actual = rt.presented(&key).map(|(r, _)| r[1]);
+            assert!(actual.is_some_and(|y| (y - at).abs() < 1.),
+                "row {index} at {actual:?}, first visible {}", rt.state.first_visible);
         }
     }
 

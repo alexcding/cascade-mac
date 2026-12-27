@@ -126,6 +126,10 @@ pub unsafe extern "C" fn cascade_chat_rail_touch(phase: u8, x: f32, y: f32, pick
     y
 }
 #[unsafe(no_mangle)]
+pub extern "C" fn cascade_chat_finish_rail() -> f32 {
+    CHAT.with_borrow_mut(|s| s.finish_rail())
+}
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn cascade_chat_spring(y: f64, v: *mut f64, to: f64, release: bool, dt: f64) -> f64 {
     let omega = if release { motion::k::RELEASE } else { motion::k::GLIDE };
     let (y, now) = motion::spring(y, unsafe { *v }, to, omega, dt.min(motion::k::GLIDE_STEP));

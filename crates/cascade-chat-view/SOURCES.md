@@ -115,11 +115,13 @@ Both hosts use Rune's `virtual_rows`. The phone opens with the newest messages. 
 scrolls back, `step_headless` adds earlier batches before UIKit adjusts its offset. The first
 visible message anchors the viewport while Rune replaces estimated heights with measurements.
 UIKit derives `contentSize` from Rune's full scroll range minus the bars. The mounted list's
-layout rectangle can shift as Rune moves its window through a long conversation.
+layout rectangle can shift as Rune moves its window through a long conversation. Until Rune
+lays out a change to the bars, the previous layout's insets still apply to its coordinates.
 
 Rune's `live_offset` handles the bounce beyond those insets and `LiveShape` paints the message
 rail independently of text layout. A rail jump can mount an offscreen message by key to measure
-its destination before UIKit animates there. Standalone tables in completed phone messages use
+its destination before UIKit animates there. At the end of the animation Rune resolves that key
+again because measuring intervening rows can move the target. Standalone tables in completed phone messages use
 Rune's windowed Markdown rows. Both hosts copy text to the native pasteboard.
 
 ## In the Mac app

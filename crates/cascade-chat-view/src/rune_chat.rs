@@ -33,6 +33,9 @@ pub struct Chat {
     folder: String,
     size: (f32, f32),
     covered: (f32, f32),
+    // UIKit can change covered before the next Rune layout. Presented
+    // rectangles and scroll offsets still belong to the previous tree.
+    layout_insets: std::cell::Cell<(f32, f32)>,
     bounce: rune::Live<[f32; 2]>,
     rail_shape: rune::LiveShape,
     rail: Rail,
@@ -71,6 +74,7 @@ impl Chat {
                 (780., 780.)
             },
             covered: (0., 0.),
+            layout_insets: Default::default(),
             bounce: rune::Live::new([0., 0.]),
             rail_shape: rune::LiveShape::default(),
             rail: Rail::new(&metrics),
@@ -372,6 +376,7 @@ fn view(s: &Chat, cx: &mut Cx<Chat>) -> El {
     // Include the space under UIKit's bars in the scroll range. The rows
     // themselves still measure just the document, as UIScrollView expects.
     let rows = if m.touch {
+        s.layout_insets.set(s.covered);
         let rows = rows.on_visible_rows_detail(|s: &mut Chat, r| {
             s.first_visible = r.overlapping.start;
             // The phone rail is a LiveShape. Ask for its next animation

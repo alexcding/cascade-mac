@@ -142,6 +142,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
     private var lastY: CGFloat = 0, lastContent: CGFloat = 0, lastHeight: CGFloat = 0, lastInset = UIEdgeInsets.zero
 
     private var railHold: UILongPressGestureRecognizer?
+    private var railAnimating = false
     private var railPick: Int32 = -1
     private let railTick = UISelectionFeedbackGenerator()
     private var pinchStart = 0
@@ -255,6 +256,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
     /// Another chat was picked, or this one has nothing any more: what is shown goes, at once unless it is covered, and what
     /// comes is loaded from nothing.
     private func clear() {
+        cancelRailJump()
         reading?.cancel()
         waiting = nil
         shownThread = nil
@@ -380,6 +382,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         defer { self.jumps = jumps; self.sends = (sends, thread) }
         if let was = self.sends, was.thread == thread, was.count != sends { sentNow() }
         guard let was = self.jumps, was != jumps else { return }
+        cancelRailJump()
         gliding = false
         follow = true
         move(to: maxY, animated: !UIAccessibility.isReduceMotionEnabled)
@@ -387,6 +390,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
 
     /// To the end with what was sent, wherever the reader was.
     private func sentNow() {
+        cancelRailJump()
         sentAt = CACurrentMediaTime()
         deselect()
         follow = true
@@ -529,7 +533,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
             // A long reply is read behind the page, and is as tall as it is only then. The view stays on what it shows;
             // the page goes down by what came over that, or it would be somewhere else in the chat.
             let over = CGFloat(rune.offset()) - sent.x
-            if !opening, abs(over) > 0.5 {
+            if !opening, !railAnimating, abs(over) > 0.5 {
                 scroller.contentOffset.y += over
                 lastY = scroller.contentOffset.y
                 lastContent += over
@@ -633,6 +637,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        railAnimating = false
         gliding = false
         programmatic = false
         follow = false
@@ -654,7 +659,18 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
     func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
         programmatic = false
         lastY = scrollView.contentOffset.y
-        if follow, !moving { move(to: maxY) }
+        if railAnimating {
+            railAnimating = false
+            if owns, !moving {
+                let corrected = rune.finishRail()
+                if corrected >= 0 {
+                    sent.x = .nan
+                    scroller.contentSize.height = CGFloat(rune.content())
+                    move(to: CGFloat(corrected))
+                    wake()
+                }
+            }
+        } else if follow, !moving { move(to: maxY) }
         setAway(!follow && maxY - scrollView.contentOffset.y > Self.near)
     }
     private func cameToRest() {
@@ -721,10 +737,15 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
 
     @objc private func railed(_ gesture: UILongPressGestureRecognizer) {
         guard owns, let drawn = rune.controller?.view else { return }
+        railTouch(gesture.state, at: gesture.location(in: drawn))
+    }
+
+    func railTouch(_ state: UIGestureRecognizer.State, at: CGPoint) {
         let phase: UInt8
-        switch gesture.state {
+        switch state {
         case .began:
             phase = 0
+            cancelRailJump()
             // The finger is the rail's from here, not the page's.
             stopPan()
             railTick.prepare()
@@ -734,19 +755,30 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         case .ended: phase = 2
         default: phase = 3
         }
-        let at = gesture.location(in: drawn), was = railPick
+        let was = railPick
         let to = rune.railTouch(phase, Float(at.x), Float(at.y), &railPick)
         if phase < 2, railPick != was, railPick >= 0 { railTick.selectionChanged() }
-        if to >= 0 {
-            gliding = false
-            follow = false
-            // Rune can mount an offscreen target to measure it. Resume
-            // drawing at UIKit's position for every step of the animation.
-            sent.x = .nan
-            scroller.contentSize.height = CGFloat(rune.content())
-            move(to: CGFloat(to), animated: !UIAccessibility.isReduceMotionEnabled)
-        }
+        if to >= 0 { jumpToRail(CGFloat(to)) }
         wake()
+    }
+
+    private func cancelRailJump() {
+        guard railAnimating else { return }
+        railAnimating = false
+        scroller.stopScrollingAndZooming()
+        programmatic = false
+    }
+
+    private func jumpToRail(_ target: CGFloat) {
+        gliding = false
+        follow = false
+        // UIKit animates to the initial estimate. Re-resolve the key only
+        // on completion, since changing contentOffset mid-flight stops it.
+        sent.x = .nan
+        scroller.contentSize.height = CGFloat(rune.content())
+        let y = min(maxY, max(minY, target))
+        railAnimating = !UIAccessibility.isReduceMotionEnabled && abs(scroller.contentOffset.y - y) > 0.5
+        move(to: y, animated: railAnimating)
     }
 
     private func stopPan() {

@@ -300,6 +300,55 @@ struct ChatScrollTests {
         #expect(zip(after, after.dropFirst()).allSatisfy { abs($1.y - $0.y) < 20 })
     }
 
+    @Test func railJumpsStayOnTheChosenMessageAsRepliesAreMeasured() async throws {
+        let stage = try await stage()
+        defer { strike(stage) }
+        let rune = try #require(RuneChat.shared)
+        let replies = (0..<200).map { i in
+            ("Question \(i)", String(repeating: "Paragraph of reply \(i).\n\n", count: 3 + i % 9))
+        }
+        stage.page.take(thread: "rail", snapshot: ChatPages.thread("rail", replies), revision: "1", sending: [])
+        try await Task.sleep(for: .seconds(1))
+        var rect = [Float](repeating: 0, count: 4)
+        try #require(rune.rail(&rect))
+        for part: CGFloat in [0.2, 0.8, 0.3, 0.7] {
+            let point = CGPoint(x: 4, y: CGFloat(rect[1]) + part * CGFloat(rect[3]))
+            stage.page.railTouch(.began, at: point)
+            stage.page.railTouch(.ended, at: point)
+            try await Task.sleep(for: .milliseconds(750))
+            let y = stage.scroller.contentOffset.y
+            #expect(abs(CGFloat(rune.offset()) - y) < 1)
+            // With the intervening replies measured, the same mark should
+            // now resolve to the current position.
+            var pick: Int32 = -1
+            _ = rune.railTouch(0, Float(point.x), Float(point.y), &pick)
+            try #require(pick >= 0)
+            let expected = rune.railTouch(2, Float(point.x), Float(point.y), &pick)
+            #expect(abs(CGFloat(expected) - y) < 1, "mark \(part) landed at \(y), expected \(expected)")
+        }
+    }
+
+    @Test func changingTheTopInsetLeavesRuneAtTheScrollViewsOffset() async throws {
+        let stage = try await stage()
+        defer { strike(stage) }
+        let rune = try #require(RuneChat.shared)
+        let page = stage.page, scroller = stage.scroller
+        page.take(thread: "inset", snapshot: Self.thread("inset", turns: 10), revision: "1", sending: [])
+        try await Task.sleep(for: .seconds(1))
+        page.scrollViewWillBeginDragging(scroller)
+        scroller.contentOffset.y -= 500
+        page.scrollViewDidEndDragging(scroller, willDecelerate: false)
+        try await Task.sleep(for: .milliseconds(200))
+        let y = scroller.contentOffset.y
+        page.take(EdgeInsets(top: 150, leading: 0, bottom: 120, trailing: 0))
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(abs(scroller.contentOffset.y - y) < 1)
+        #expect(abs(CGFloat(rune.offset()) - y) < 1)
+        scroller.contentOffset.y += 1
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(abs(CGFloat(rune.offset()) - y - 1) < 0.5)
+    }
+
     @Test func theKeyboardAndTheBoxMoveTheEndSmoothly() async throws {
         let stage = try await stage()
         defer { strike(stage) }
