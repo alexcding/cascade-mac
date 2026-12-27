@@ -4,6 +4,21 @@ import UIKit
 @testable import Cascade
 
 @MainActor struct SidebarStageTests {
+    @Test func theBlurFillsTheWindowEvenWithOneTask() throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        let stage = SidebarStage(open: .constant(true), listed: true, chat: Text("Chat"),
+                                 list: ScrollView { Text("One task") }, bar: Color.clear.frame(height: 60))
+        let host = UIHostingController(rootView: stage.ignoresSafeArea())
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+        let controller = try #require(host.children.first)
+        let blur = try #require(controller.view.subviews.first { $0 is ProgressiveBlurView })
+        #expect(blur.convert(blur.bounds, to: window) == window.bounds)
+    }
+
     @Test func theListIsThereOnlyWhileItIsSeen() async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let stage = SidebarStageController(chat: Color.white, list: Color.clear, bar: Color.clear.frame(height: 60), open: false)
@@ -64,7 +79,7 @@ import UIKit
     /// The screen's size may change with the list open, as it does for the pictures the system takes of an app put away.
     @Test(arguments: [true, false]) func theChatHasAllOfTheScreenWheneverItsSizeChanged(opened: Bool) async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
-        let stage = SidebarStageController(chat: Color.white, list: Color.clear, bar: Color.clear.frame(height: 60), open: opened)
+        let stage = SidebarStageController(chat: Color.white, list: ScrollView { Text("One task") }, bar: Color.clear.frame(height: 60), open: opened)
         stage.still = true
         let window = UIWindow(windowScene: scene), whole = window.bounds.size
         window.rootViewController = stage
@@ -74,6 +89,10 @@ import UIKit
             window.bounds.size = size
             window.layoutIfNeeded()
             #expect(stage.list.view.convert(CGPoint.zero, to: window) == .zero && stage.list.view.bounds.size == size)
+            let blur = try #require(stage.view.subviews.first { $0 is ProgressiveBlurView })
+            let effect = try #require(blur.subviews.first { $0 is UIVisualEffectView })
+            #expect(effect.convert(effect.bounds, to: window) == window.bounds)
+            #expect(!stage.chat.view.isUserInteractionEnabled)
             stage.show(false)
             window.layoutIfNeeded()
             #expect(stage.chat.view.convert(stage.chat.view.bounds, to: window) == CGRect(origin: .zero, size: size))

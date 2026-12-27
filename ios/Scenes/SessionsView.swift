@@ -361,6 +361,7 @@ struct SessionsView: View {
     let app: AppCoordinator
     @State private var directory: SessionDirectory
     @Environment(\.scenePhase) private var phase
+    @Environment(\.horizontalSizeClass) private var width
 
     init(connections: ConnectionsViewModel, app: AppCoordinator, container: AppContainer) {
         self.connections = connections
@@ -370,12 +371,27 @@ struct SessionsView: View {
 
     var body: some View {
         @Bindable var directory = directory
-        SidebarStage(open: $directory.sidebar, listed: directory.active?.model.snapshot != nil, chat: shown,
-                     list: SessionSidebar(directory: directory), bar: SidebarBar(directory: directory))
-        .ignoresSafeArea()
+        let regular = width == .regular
+        Group {
+            if regular {
+                columns
+            } else {
+                SidebarStage(open: $directory.sidebar, listed: directory.active?.model.snapshot != nil, chat: NavigationStack { shown },
+                             list: SessionSidebar(directory: directory), bar: SidebarBar(directory: directory))
+                    .ignoresSafeArea()
+            }
+        }
+        .background {
+            // Measure the window, so bringing up the keyboard never switches layouts.
+            Color.clear
+                .onGeometryChange(for: Bool.self) { space in
+                    regular && space.size.width > space.size.height
+                } action: { directory.split = $0 }
+                .ignoresSafeArea()
+        }
         .onChange(of: connections.macs, initial: true) { _, macs in directory.sync(macs) }
         .onChange(of: app.macID) {
-            if directory.arriving == nil { directory.sidebar = false }
+            if directory.arriving == nil { directory.dismissOverlay() }
             directory.reconcile()
         }
         .onChange(of: app.wanted, initial: true) { directory.showWanted() }
@@ -399,12 +415,30 @@ struct SessionsView: View {
         } message: { Text(directory.notice ?? "") }
     }
 
+    private var columns: some View {
+        SessionColumns(directory: directory) {
+            SessionSidebar(directory: directory)
+                .overlay(alignment: .bottom) { SidebarBar(directory: directory) }
+                .navigationTitle("Tasks")
+                .navigationBarTitleDisplayMode(.inline)
+        } detail: {
+            shown
+                // The transcript also tracks horizontal drags on code blocks and tables.
+                .simultaneousGesture(DragGesture().onEnded { drag in
+                    guard drag.startLocation.x < SessionSidebar.swipeEdge,
+                          drag.translation.width > max(SessionSidebar.swipeEdge, abs(drag.translation.height) * 1.5) else { return }
+                    directory.sidebar = true
+                }, isEnabled: !directory.sidebar)
+        }.ignoresSafeArea()
+    }
+
     private var shown: some View {
         ZStack {
             if let host = directory.active {
-                SessionDetail(host: host, directory: directory).id(host.id).transition(.identity)
+                SessionDetail(host: host, directory: directory, compact: width != .regular).id(host.id).transition(.identity)
             }
         }
+        .navigationBarTitleDisplayMode(.inline)
         // Under Settings it reads and sends nothing, as when the app is away.
         .environment(\.scenePhase, app.settings ? .background : phase)
     }
@@ -412,9 +446,64 @@ struct SessionsView: View {
     private func listen() { directory.listen(phase == .active, connections: connections) }
 }
 
+/// Changing SwiftUI split view styles replaces the chat and ends dictation. Update
+/// the same two columns in place as the window changes shape.
+private struct SessionColumns<Sidebar: View, Detail: View>: UIViewControllerRepresentable {
+    let directory: SessionDirectory
+    @ViewBuilder let sidebar: Sidebar
+    @ViewBuilder let detail: Detail
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIViewController(context: Context) -> UISplitViewController {
+        let columns = UISplitViewController(style: .doubleColumn)
+        columns.setViewController(context.coordinator.sidebar, for: .primary)
+        columns.setViewController(context.coordinator.detail, for: .secondary)
+        columns.delegate = context.coordinator
+        return columns
+    }
+
+    func updateUIViewController(_ columns: UISplitViewController, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.sidebar.rootView = sidebar
+        coordinator.detail.rootView = detail
+        let split = directory.split, open = directory.sidebar
+        let secondary = coordinator.detail.navigationController?.view ?? coordinator.detail.view!
+        secondary.accessibilityElementsHidden = directory.overlayVisible
+        let behavior: UISplitViewController.SplitBehavior = split ? .tile : .overlay
+        if columns.preferredSplitBehavior != behavior {
+            columns.preferredSplitBehavior = behavior
+            columns.preferredDisplayMode = open ? (split ? .oneBesideSecondary : .oneOverSecondary) : .secondaryOnly
+        } else if coordinator.visible != open {
+            if open { columns.show(.primary) } else { columns.hide(.primary) }
+        }
+        coordinator.visible = open
+    }
+
+    final class Coordinator: NSObject, UISplitViewControllerDelegate {
+        let sidebar: UIHostingController<Sidebar>
+        let detail: UIHostingController<Detail>
+        let directory: SessionDirectory
+        var visible: Bool
+
+        init(_ view: SessionColumns) {
+            sidebar = UIHostingController(rootView: view.sidebar)
+            detail = UIHostingController(rootView: view.detail)
+            directory = view.directory
+            visible = directory.sidebar
+        }
+
+        func splitViewController(_ svc: UISplitViewController, willChangeTo displayMode: UISplitViewController.DisplayMode) {
+            visible = displayMode != .secondaryOnly
+            if directory.sidebar != visible { directory.sidebar = visible }
+        }
+    }
+}
+
 private struct SessionDetail: View {
     let host: SessionHost
     let directory: SessionDirectory
+    let compact: Bool
     private var model: SessionsViewModel { host.model }
     private var workspace: SessionCoordinator { host.workspace }
 
@@ -431,6 +520,16 @@ private struct SessionDetail: View {
                 VStack(spacing: 0) { top; detail.frame(maxWidth: .infinity, maxHeight: .infinity) }
             }
         }
+        .toolbar {
+            if compact {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { directory.sidebar.toggle() } label: {
+                        Self.lines.renderingMode(.template)
+                    }.accessibilityLabel("Show tasks").accessibilityValue(workspace.selected?.label ?? "")
+                }
+            }
+            ToolbarItemGroup(placement: .topBarTrailing) { actions }
+        }
         .onChange(of: model.revision, initial: true) {
             if directory.active === host { workspace.reconcile(model) }
         }
@@ -443,15 +542,12 @@ private struct SessionDetail: View {
         directory.form = .init(host: host, action: action)
     }
 
-    private var top: some View {
-        VStack(spacing: 0) {
-            header
-            if let error = model.problem {
-                HStack {
-                    Text(error).font(.footnote).lineLimit(3)
-                    Button("Try Again") { Task { await model.refresh() } }
-                }.padding(.horizontal)
-            }
+    @ViewBuilder private var top: some View {
+        if let error = model.problem {
+            HStack {
+                Text(error).font(.footnote).lineLimit(3)
+                Button("Try Again") { Task { await model.refresh() } }
+            }.padding(.horizontal)
         }
     }
 
@@ -476,33 +572,23 @@ private struct SessionDetail: View {
         for (y, width) in [(0.0, 20.0), (7, 13)] { page.fill(Path(roundedRect: CGRect(x: 0, y: y, width: width, height: 2), cornerRadius: 1), with: .color(.black)) }
     }
 
-    private var header: some View {
-        HStack(spacing: 12) {
-            Button { directory.sidebar.toggle() } label: {
-                Self.lines.renderingMode(.template).frame(width: 44, height: 44).glassEffect(.regular.interactive(), in: .circle)
-            }.accessibilityLabel("Show tasks").accessibilityValue(workspace.selected?.label ?? "")
-            Spacer()
-            HStack(spacing: 0) {
-                if let tabs {
-                    Menu {
-                        Toggle("Chat", systemImage: "bubble.left.and.bubble.right", isOn: Binding { !workspace.showingTabs } set: { _ in workspace.showChat() })
-                        Divider()
-                        ForEach(tabs) { tab in
-                            Toggle(oneLine(tab.title), systemImage: tab.symbol, isOn: Binding { workspace.browser?.tab == tab.id } set: { _ in show(tab.id) })
-                                .accessibilityLabel(tab.title)
-                        }
-                        if tabs.isEmpty, !workspace.showingTabs { Button("Tabs", systemImage: "square.on.square") { show(nil) } }
-                    } label: {
-                        Image(systemName: "square.on.square").font(.body.weight(.semibold))
-                            .frame(width: 44, height: 44).contentShape(.rect)
-                    }.menuOrder(.fixed).accessibilityLabel("Tabs")
+    @ViewBuilder private var actions: some View {
+        if let tabs {
+            Menu {
+                Toggle("Chat", systemImage: "bubble.left.and.bubble.right", isOn: Binding { !workspace.showingTabs } set: { _ in workspace.showChat() })
+                Divider()
+                ForEach(tabs) { tab in
+                    Toggle(oneLine(tab.title), systemImage: tab.symbol, isOn: Binding { workspace.browser?.tab == tab.id } set: { _ in show(tab.id) })
+                        .accessibilityLabel(tab.title)
                 }
-                Button { workspace.showingActions = true } label: {
-                    Image(systemName: "ellipsis").font(.title3.weight(.semibold))
-                        .frame(width: 44, height: 44).contentShape(.rect)
-                }.accessibilityLabel("Task options")
-            }.glassEffect(.regular.interactive(), in: .capsule)
-        }.buttonStyle(.plain).padding(.horizontal, 14).padding(.vertical, 6)
+                if tabs.isEmpty, !workspace.showingTabs { Button("Tabs", systemImage: "square.on.square") { show(nil) } }
+            } label: {
+                Image(systemName: "square.on.square").font(.body.weight(.semibold))
+            }.menuOrder(.fixed).accessibilityLabel("Tabs")
+        }
+        Button { workspace.showingActions = true } label: {
+            Image(systemName: "ellipsis").font(.title3.weight(.semibold))
+        }.accessibilityLabel("Task options")
     }
 
     /// The task's tabs, nil when it has none. Empty from a Mac that does not name them, or is too old to say whether

@@ -3,7 +3,7 @@ import SwiftUI
 import Testing
 @testable import Cascade
 
-@MainActor private final class Microphone: DictationMicrophone {
+@MainActor final class Microphone: DictationMicrophone {
     let audio = AsyncThrowingStream<Data, Error>.makeStream()
     var allowed = true
     var stopped = false

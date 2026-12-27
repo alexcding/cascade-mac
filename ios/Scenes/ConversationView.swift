@@ -261,8 +261,8 @@ struct ConversationView: View {
     }
 
     var body: some View {
-        // The chat has all of the screen, and passes behind the bars.
-        GeometryReader { space in transcript(space.safeAreaInsets).ignoresSafeArea() }
+        // Pass behind the bars, but stay inside the detail column beside the task list.
+        GeometryReader { space in transcript(space.safeAreaInsets).ignoresSafeArea(edges: .vertical) }
             .safeAreaInset(edge: .bottom, spacing: 0) { VStack(spacing: 0) { problem; messageBox } }
             .onChange(of: displayedReceipt, initial: true) {
                 if displayedReceipt != nil { sessions.markSeen(model.session) }

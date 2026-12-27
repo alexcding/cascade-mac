@@ -12,6 +12,12 @@ struct SidebarStage<Chat: View, List: View, Bar: View>: UIViewControllerRepresen
 
     func makeUIViewController(context: Context) -> SidebarStageController<Chat, List, Bar> { .init(chat: chat, list: list, bar: bar, open: open) }
 
+    // The blur covers the entire proposed viewport even when the list has only one row.
+    func sizeThatFits(_ proposal: ProposedViewSize, uiViewController: SidebarStageController<Chat, List, Bar>, context: Context) -> CGSize? {
+        guard let width = proposal.width, let height = proposal.height, width.isFinite, height.isFinite else { return nil }
+        return CGSize(width: width, height: height)
+    }
+
     func updateUIViewController(_ stage: SidebarStageController<Chat, List, Bar>, context: Context) {
         stage.still = still
         stage.turned = { if open != $0 { open = $0 } }
@@ -64,6 +70,7 @@ final class SidebarStageController<Chat: View, List: View, Bar: View>: UIViewCon
         for host in [chat, veil, list, bar] as [UIViewController] { addChild(host); host.view.backgroundColor = .clear }
         for (part, inside) in [(behind, chat.view!), (over, list.view!)] { fill(part, with: inside) }
         fill(view, with: behind)
+        veil.safeAreaRegions = []
         veil.view.isUserInteractionEnabled = false
         // The bar keeps over the keyboard by itself, and has no edges of the screen to mind.
         bar.sizingOptions = .intrinsicContentSize
@@ -73,7 +80,7 @@ final class SidebarStageController<Chat: View, List: View, Bar: View>: UIViewCon
         pan.maximumNumberOfTouches = 1
         pan.delegate = self
         view.addGestureRecognizer(pan)
-        if open { put() }
+        if open { turn(true) }
         place(open ? 1 : 0)
     }
 
@@ -236,23 +243,30 @@ final class SidebarStageController<Chat: View, List: View, Bar: View>: UIViewCon
         }
     }
 
+    /// Remember the touch before the pan recognizer consumes its first few points of travel.
+    private var fromEdge = false
+    func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        fromEdge = touch.location(in: view).x < SessionSidebar.swipeEdge
+        return open || fromEdge
+    }
+
     /// In from the left edge, and back from anywhere on the list.
     func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
         guard let pan = gesture as? UIPanGestureRecognizer, presentedViewController == nil else { return false }
-        let speed = pan.velocity(in: view), start = pan.location(in: view).x - pan.translation(in: view).x
+        let speed = pan.velocity(in: view)
         guard abs(speed.x) > abs(speed.y) * 1.5 else { return false }
-        return open ? speed.x < 0 : speed.x > 0 && start < 28
+        return open ? speed.x < 0 : speed.x > 0
     }
     /// The chat's marks at the edge take a finger as it lands: this still sees it go sideways.
     func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-        guard !open, other is UILongPressGestureRecognizer, gesture.location(in: view).x < 28 else { return false }
+        guard !open, other is UILongPressGestureRecognizer else { return false }
         hold = other
         return true
     }
     /// A page waits to scroll until it is known not to be this, which a finger that goes up or down says at once.
     func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
         guard other is UIPanGestureRecognizer, other.view is UIScrollView else { return false }
-        return open || gesture.location(in: view).x < 28
+        return open || fromEdge
     }
 }
 

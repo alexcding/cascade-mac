@@ -1,10 +1,13 @@
 import SwiftUI
 
 /// Session IDs and drafts are local to a Mac. Only the focused Mac owns a detail.
-@MainActor
+@Observable @MainActor
 final class SessionHost: Identifiable {
     let model: SessionsViewModel
     let workspace: SessionCoordinator
+    // A window can move between the compact task list and the split view.
+    var folded = false
+    var collapsedGroups = Set<String>()
 
     init(_ mac: PairedMac, container: AppContainer) {
         model = container.sessions(mac)
@@ -23,14 +26,27 @@ final class SessionDirectory {
     private let container: AppContainer
     private let app: AppCoordinator
     private(set) var hosts = [SessionHost]()
-    var sidebar = false {
+    /// In a split view both the list and the selected chat are in use.
+    var split = false {
         didSet {
-            guard !sidebar, arriving != nil else { return }
-            arriving = nil
-            patience?.cancel()
-            search = ""
+            guard split != oldValue else { return }
+            sidebar = split
+            if split { stopWaiting() }
         }
     }
+    var sidebar = false {
+        didSet { if !sidebar { stopWaiting() } }
+    }
+    private func stopWaiting() {
+        guard arriving != nil else { return }
+        arriving = nil
+        patience?.cancel()
+        search = ""
+    }
+    func dismissOverlay() {
+        if !split { sidebar = false }
+    }
+    var overlayVisible: Bool { sidebar && !split }
     /// The task picked in the sidebar, which stays over its chat until that is there.
     private(set) var arriving: String?
     @ObservationIgnored private var patience: Task<Void, Never>?
@@ -57,7 +73,7 @@ final class SessionDirectory {
     func openSettings() { app.settings = true }
 
     func showsDetail(of host: SessionHost) -> Bool {
-        !app.settings && active === host && !sidebar && form == nil && !host.workspace.showingActions && !host.workspace.showingTabs
+        !app.settings && active === host && !overlayVisible && form == nil && !host.workspace.showingActions && !host.workspace.showingTabs
     }
 
     var monitored: [SessionHost] {
@@ -116,7 +132,7 @@ final class SessionDirectory {
     func select(_ session: Session, on host: SessionHost) {
         app.wanted = nil
         let shown = active === host && host.workspace.selected?.id == session.id
-        let waits = sidebar && !shown && (session.chatID != nil || !session.cli.isEmpty)
+        let waits = overlayVisible && !shown && (session.chatID != nil || !session.cli.isEmpty)
         // Before the Mac is another, which closes the sidebar by itself.
         arriving = waits ? session.id : nil
         patience?.cancel()
@@ -124,8 +140,10 @@ final class SessionDirectory {
         app.focus(host.model.mac)
         host.workspace.select(session, run: host.model.snapshot?.states[session.id]?.terminal)
         guard waits else {
-            sidebar = false
-            search = ""
+            if !split {
+                sidebar = false
+                search = ""
+            }
             return
         }
         patience = Task { [weak self] in
