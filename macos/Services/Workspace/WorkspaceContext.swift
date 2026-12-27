@@ -818,8 +818,7 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
     @discardableResult func select(id: String, url: String, title: String) -> WorkspaceContext {
         let context = workspace(id: id, url: url, title: title)
         activeContextID = id
-        // One asleep wakes when it is shown, which a shut panel does not do.
-        if let page = context.activePage, !page.asleep { activate(page) }
+        // Its page loads when it is shown (`BrowserPage.shown`), which a shut panel does not do.
         return context
     }
     func deactivate() { activeContextID = nil }
@@ -844,7 +843,7 @@ struct ContextSnapshot: Codable, Equatable, Sendable {
         self?.contexts.values.flatMap(\.pages) ?? []
     }
     private func activate(_ page: BrowserPage) {
-        page.materialize()
+        page.loadIfNeeded()
     }
     /// Clears the shared history and every context's page visits, live or only saved, so no
     /// snapshot can seed the cleared entries back on restore.

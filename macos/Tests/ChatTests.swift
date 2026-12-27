@@ -428,9 +428,7 @@ private func workspaceSessionForChats(_ id: String) -> WorkspaceSession {
 /// A project's menu starts a task, never a chat, and the Chats heading has no menu.
 @MainActor @Test func sidebarMenusStartNoChatFromAProject() throws {
     _ = NSApplication.shared
-    let suite = "cascade-sidebar-test-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("cascade-sidebar-test")
     let project = Project(id: "p", name: "Project", repo: "o/r", color: nil, workspace: "/tmp")
     let live = shell("live", project: "p", created: "2026-02-01")
     let value = CocoaSidebar(entries: SidebarEntry.make(projects: [project], sessions: [], chats: [live]),

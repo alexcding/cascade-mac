@@ -138,20 +138,18 @@ private actor SessionBackend: BackendTransport {
     let runtime: SessionRuntime
     let model: AppViewModel
     private let ids: [String]
-    private let suite = "session-app-\(UUID().uuidString)"
     private let control = PtydClient(onEvent: { _ in })
     private var daemon: Int32?
     private var opened: [(TerminalSession, NSWindow)] = []
 
     init(sessions ids: [String], unreserved: Set<String> = [], refusedShell: Bool = false, missing: [String] = [], missingOnDisk: Set<String> = []) throws {
         _ = NSApplication.shared
-        let preferences = try #require(UserDefaults(suiteName: suite))
         fixture = try DaemonFixture()
         try missing.map { "conversation-\($0)\n" }.joined().write(to: fixture.missingConversations, atomically: true, encoding: .utf8)
         self.ids = ids
         runtime = SessionRuntime(worktree: fixture.directory.path, ids: ids, unreserved: unreserved, missing: missingOnDisk)
         model = AppViewModel(creationFactory: NativeCreationFlowFactory(chooseFolder: { nil }), backendRuntime: runtime,
-            shellFactory: NativeShellFeatureFactory(preferences: preferences, fileIcons: nil), platformFactory: SessionPlatform(fixture: fixture, refusedShell: refusedShell),
+            shellFactory: NativeShellFeatureFactory(preferences: TestDefaults.store("session-app"), fileIcons: nil), platformFactory: SessionPlatform(fixture: fixture, refusedShell: refusedShell),
             welcomeStore: TransientWelcomeStore(shown: true),
             selectionStore: TransientSidebarSelectionStore(.overview), orderStore: TransientSidebarOrderStore())
     }
@@ -209,7 +207,6 @@ private actor SessionBackend: BackendTransport {
         control.close()
         if let daemon { kill(daemon, SIGTERM) }
         fixture.remove()
-        UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
     }
 }
 

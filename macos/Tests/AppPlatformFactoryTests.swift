@@ -39,9 +39,7 @@ private actor RecordingTerminalControl: TerminalRuntimeControlling {
 
 @MainActor @Test func appPlatformFactoryOwnsScratchSessionAndRestartConstruction() async throws {
     _ = NSApplication.shared
-    let suite = "platform-factory-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("platform-factory")
     let platform = RecordingAppPlatform()
     let model = AppViewModel(creationFactory: NativeCreationFlowFactory(chooseFolder: { nil }),
                             shellFactory: NativeShellFeatureFactory(preferences: preferences, fileIcons: nil), platformFactory: platform,
@@ -72,9 +70,7 @@ private actor RecordingTerminalControl: TerminalRuntimeControlling {
 /// Reattaching a stopped session swaps in a new terminal and stops no shell; a live one is left alone.
 @MainActor @Test func reattachingAStoppedSessionReplacesItsTerminalAndStopsNoShell() async throws {
     _ = NSApplication.shared
-    let suite = "platform-reattach-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("platform-reattach")
     let platform = RecordingAppPlatform()
     let model = AppViewModel(creationFactory: NativeCreationFlowFactory(chooseFolder: { nil }),
                             shellFactory: NativeShellFeatureFactory(preferences: preferences, fileIcons: nil), platformFactory: platform,
@@ -102,9 +98,7 @@ private actor RecordingTerminalControl: TerminalRuntimeControlling {
 
 @MainActor @Test(arguments: [false, true]) func appPlatformControlStopsShellsWheneverTheAppTerminates(update: Bool) async throws {
     _ = NSApplication.shared
-    let suite = "platform-quit-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("platform-quit")
     let platform = RecordingAppPlatform()
     let model = AppViewModel(creationFactory: NativeCreationFlowFactory(chooseFolder: { nil }),
                             shellFactory: NativeShellFeatureFactory(preferences: preferences, fileIcons: nil), platformFactory: platform,
@@ -136,9 +130,7 @@ private actor RecordingTerminalControl: TerminalRuntimeControlling {
 /// first shows; closing the tab ends that shell, and only it.
 @MainActor @Test func paneTerminalTabsRunTheirOwnShellsInTheWorktree() async throws {
     _ = NSApplication.shared
-    let suite = "platform-pane-shell-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("platform-pane-shell")
     let platform = RecordingAppPlatform()
     let model = AppViewModel(creationFactory: NativeCreationFlowFactory(chooseFolder: { nil }),
                             shellFactory: NativeShellFeatureFactory(preferences: preferences, fileIcons: nil), platformFactory: platform,
@@ -179,9 +171,7 @@ private actor RecordingTerminalControl: TerminalRuntimeControlling {
 /// tab beside it; closing another leaves the selection where it was.
 @MainActor @Test func closingTheSelectedPaneTabSelectsTheLastTab() async throws {
     _ = NSApplication.shared
-    let suite = "platform-pane-close-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("platform-pane-close")
     let model = AppViewModel(creationFactory: NativeCreationFlowFactory(chooseFolder: { nil }),
                             shellFactory: NativeShellFeatureFactory(preferences: preferences, fileIcons: nil), platformFactory: RecordingAppPlatform(),
                             selectionStore: TransientSidebarSelectionStore(.overview), orderStore: TransientSidebarOrderStore())

@@ -110,6 +110,7 @@ public struct ActivityEvent: Codable, Equatable, Sendable {
         case "worktree_fetch_skipped": String(localized: "Worktree fetch skipped")
         case "worktree_derived_data_deleted": String(localized: "Worktree build data deleted")
         case "worktree_derived_data_failed": String(localized: "Could not delete worktree build data")
+        case "worktree_folder_failed": String(localized: "Could not delete worktree folder")
         case "worktree_branch_deleted": String(localized: "Worktree branch deleted")
         case "worktree_branch_kept": String(localized: "Worktree branch kept")
         case "worktree_copy_failed": String(localized: "Could not copy worktree files")

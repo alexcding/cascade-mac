@@ -151,9 +151,7 @@ private func project(_ id: String, repo: String = "o/r") -> Project {
 
 /// The tab chosen is known at launch, before the page is opened: the sidebar counts by it.
 @MainActor @Test func theChosenTabIsKeptForTheSidebarsNumber() throws {
-    let suite = "cascade-pull-requests-test-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("cascade-pull-requests-test")
     let model = PullRequestsViewModel(preferences: preferences, output: { _ in })
     #expect(model.filter == .everything)
     model.select(.assigned)

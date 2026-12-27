@@ -219,7 +219,8 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
   clean install only.** The first start of this version settles `worktree_location` once
   (`worktrees.rs` `settle_location`): an install with projects or sessions keeps "Next to the
   project", and nothing stored means that too, so no install is moved. A session's worktree
-  goes when the session is removed. Settings → Worktrees → Worktree cleanup lists the rest, the
+  goes when the session is removed: moved out of its place at once (`<data>/worktrees-being-removed`, never emptied, until git agrees;
+  then `<data>/removed-worktrees`, which each start empties) and deleted behind the answer (`local::worktree` `take_away`), since git deleting a built one file by file kept Remove waiting up to half a minute. How long each step took is one line in the system log (`RemovalTimes`, category `session-removal`). Settings → Worktrees → Worktree cleanup lists the rest, the
   ones in the folder no session works in, with their sizes, and deletes each at once: only folders
   Cascade named (`worktrees::is_project_folder`, and for a leftover the exact name of its
   checkout), and never one a session claims, a stale path of it included (`local::worktree`
@@ -278,8 +279,9 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
 - **A removed session on screen gives way to its neighbour**: the next session of its project as the sidebar lists it,
   else the one before (`SidebarEntry.successor`, by the rows as they stood before its terminal stopped); the Dashboard
   only when the project has none left. The iPhone app does the same (`SessionCoordinator.neighbor`).
-- **Tasks have one order by what is going on, Priority** (`SidebarListOptions.Sort`): waiting on you, then working, then
-  the rest by last activity. Those working stand by when they began (`since`), so one resumed goes under those already at work.
+- **Tasks have one order by what is going on, Active First** (`SidebarListOptions.Sort.priority`, `SidebarPlaces`): a lit row,
+  loading, yellow or green, stands by when it became lit, and going from one of these to another never moves it. Only going idle
+  does, a green one looked at included, and only after five minutes (`linger`): right under the last lit row, over those idle before it. Never rank yellow over loading.
 - **A session can go on in another agent, any number of times** (`handoff.rs`; a session's right-click
   Continue in …, `AppViewModel.continueSession`): the same record, worktree and code, uncommitted work
   included, never through Remove, which deletes the worktree. Each stay of an agent is kept in
@@ -481,10 +483,10 @@ list is (its `list` event), keeps the choice and counts each. An open pull reque
   event); there `PullRequestsSurface` shows `PullRequestPage`, a `SharedView` the page's model owns, one for both tabs, the last two
   kept and any with something unsent in it. A pull request opens with what the list knows of it, and its Summary waits for no detail.
 - **It looks and works as GitHub's does**, in GitHub's words, which are English in every language. The view reads nothing itself: it
-  tells what it wants as JSON (`Told` 6), the app asks the same RPC and answers: `pullRequests.conversation`, `options` and `pictures`
+  tells what it wants as JSON (`Told` 6), the app asks the same RPC and answers: `pullRequests.description` (first, and shown until the rest comes), `conversation`, `options` and `pictures`
   (`pull_requests/conversation.rs`), `changes`, `contents` and `blob` (`pull_requests/changes.rs`), and `write` for both. The app says
-  which tab is shown (`review_tab`); the other is read a moment after it, what is older than 30 seconds is read again when it is turned to or looked at
-  (`attend`), and Refresh in the list's menu reads both. A read never takes what is being written.
+  which tab is shown (`review_tab`); the other is read a moment after it, each is read again whenever the person comes to it (`visit`), over what it shows, and while they stay, once
+  it is older than 30 seconds (`attend`), and Refresh in the list's menu reads both. A read never takes what is being written.
   A link in the pull request turns the tab (`tab`), one of its stack opens in the page (`open`), any other goes to the browser; what is done
   that the title and the buttons tell of has the page read its detail again (`changed`), and what those buttons do is read here.
   `write` is refused to an unattended action (`VoiceGuard.changesPullRequest`), and being drawn, the view
@@ -881,7 +883,7 @@ user collapses from the divider is told back to the workspace.
   the pane shows; closing the selected tab selects the strip's last, as Raycast Agents' panel does. The strip is that panel's track: tabs share its width equally; a tab opens out from its leading edge and folds back into it on close, the others moving with its edge; past 120 points each the others go to their icons, never scrolling; and the toolbar's "+" lists what can be opened (a tool already open is selected). Diff's tab goes through the app, which loads the changes first, and over it
   the pane's next row is its review controls (`ReviewBar`: Changes/History, Commit and Push, the
   changed files' toggle); over a web page that row is its navigation and address (`.address`),
-  whose suggestions hang under it. A web page nobody sees sleeps (`PageSleeper`, as Alma's do): across every session the three
+  whose suggestions hang under it. A web page loads once it is on screen (`BrowserPage.shown`; a New Tab has no web view), and one nobody sees sleeps (`PageSleeper`, as Alma's do): across every session the three
   seen last stay loaded, for twenty minutes at most; the others give their web process back, their tab marked with a leaf, and load
   again where they were, with their history, once shown (`BrowserPage.shown`). One playing sound, in a call, downloading, asking
   something, watched by a paired device, answering a form or holding unsent text (`PageEdits`) stays awake. The Simulator has no such row: Synara's panel draws its own header; a simulator Run, or an agent's
@@ -957,5 +959,7 @@ and `macos/scripts/bootstrap.sh` — they must agree.
   keeps `Routes.swift` honest; `cli.rs`'s tests cover process-group teardown.
 - After bootstrap has prepared Ghostty, run terminal tests with
   `cargo test --manifest-path crates/cascade-ptyd/Cargo.toml --features terminal-snapshots`.
+- A test's own `UserDefaults` comes from `TestDefaults.store(_:)` (`Tests/Helpers`), never a bare `suiteName`: each such
+  store is a file in `~/Library/Preferences` that emptying it does not delete.
 - Substitute a `Container/` factory rather than reaching for the real backend, terminal or
   file system.

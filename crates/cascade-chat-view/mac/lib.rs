@@ -237,9 +237,9 @@ pub extern "C" fn cascade_chat_diff_reveal(id: u32, untracked: bool, index: u32)
 /// Reads the pull request, or reads it again.
 #[unsafe(no_mangle)]
 pub extern "C" fn cascade_chat_review_load(id: u32) { review(id, |r, cx| r.refresh(cx)) }
-/// The tab shown: the Summary, or the changes. Told again while it stays shown, it reads the Summary again once that is old.
+/// The tab shown: the Summary, or the changes. It is read again at each `visit`, and told again while it stays shown, once it is old.
 #[unsafe(no_mangle)]
-pub extern "C" fn cascade_chat_review_tab(id: u32, summary: bool) { review(id, |r, cx| r.show(summary, cx)) }
+pub extern "C" fn cascade_chat_review_tab(id: u32, summary: bool, visit: bool) { review(id, |r, cx| if visit { r.visit(summary, cx) } else { r.show(summary, cx) }) }
 /// Goes to a file, a line or a comment, by the end of its address at GitHub.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cascade_chat_review_go(id: u32, p: *const u8, n: usize) {

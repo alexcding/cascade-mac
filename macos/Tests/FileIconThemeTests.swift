@@ -573,9 +573,7 @@ private func viewModel(fetch: @escaping @Sendable (URL) async throws -> URL) -> 
 }
 
 @MainActor @Test func aShellStoreLoadsItsThemeIntoOnlyTheStoreItIsGiven() throws {
-    let suite = "file-icons-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("file-icons")
     let chosen = "pub.name-\(UUID().uuidString.lowercased())/main"
     preferences.set(chosen, forKey: "native.fileIconTheme")
     // Without a store of its own, the app's is left alone.

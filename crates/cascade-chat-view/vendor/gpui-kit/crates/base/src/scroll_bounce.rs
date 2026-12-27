@@ -408,6 +408,9 @@ struct ScrollOwner {
     claim: Option<ScrollClaim>,
     pending_start: Option<WindowId>,
     held: Option<HeldScroll>,
+    /// Where the person last scrolled an area here, and how many times they have.
+    moved: Option<(WindowId, Point<Pixels>)>,
+    moves: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -565,6 +568,18 @@ pub(crate) fn claimed_around(hitbox: HitboxId, window: &Window, cx: &mut App) ->
     cx.default_global::<ScrollOwner>()
         .claim
         .is_some_and(|claim| claim.hitbox.should_handle_scroll(window))
+}
+
+/// How many scrolls of the person's a [`ScrollBounce`] has applied, and
+/// whether the last was within `bounds`. It stops the event in the capture
+/// phase, so a scrollbar over the area is not told of it otherwise.
+pub(crate) fn moved_within(bounds: Bounds<Pixels>, window: &Window, cx: &App) -> (u64, bool) {
+    cx.try_global::<ScrollOwner>().map_or((0, false), |owner| {
+        let here = owner.moved.is_some_and(|(id, position)| {
+            id == window.window_handle().window_id() && bounds.contains(&position)
+        });
+        (owner.moves, here)
+    })
 }
 
 /// Whether the current owner scrolls the state `key` identifies: a
@@ -1045,6 +1060,11 @@ impl Element for ScrollBounce {
                 let scrolled = handle.offset() != before;
                 drop(state);
                 cx.stop_propagation();
+                if scrolled {
+                    let owner = cx.default_global::<ScrollOwner>();
+                    owner.moved = Some((window.window_handle().window_id(), event.position));
+                    owner.moves += 1;
+                }
                 if changed || scrolled {
                     cx.notify(view);
                 }

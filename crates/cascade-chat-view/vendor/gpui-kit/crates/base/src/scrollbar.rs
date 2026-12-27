@@ -164,6 +164,8 @@ struct ScrollbarStateInner {
     /// scrollbar since the last prepaint, so the next change of the offset
     /// is the user's.
     user_scrolled: bool,
+    /// The scrolls `scroll_bounce::moved_within` had counted at the last prepaint.
+    seen_moves: u64,
     last_scroll_time: Option<Instant>,
     // Last update offset
     last_update: Instant,
@@ -186,6 +188,7 @@ impl Default for ScrollbarState {
             drag_pos: point(px(0.), px(0.)),
             last_scroll_offset: None,
             user_scrolled: false,
+            seen_moves: 0,
             last_scroll_time: None,
             last_update: now,
             drag_update_scheduled: false,
@@ -1497,7 +1500,11 @@ impl Element for Scrollbar {
         // (`scroll_to_item`, following a growing list, rows measured again)
         // move the thumb without showing it, as AppKit's overlay scrollers do.
         let current_offset = self.scroll_handle.offset();
-        let by_user = inner.user_scrolled || inner.dragged_axis.is_some();
+        let (moves, here) = crate::scroll_bounce::moved_within(hitbox.bounds, window, cx);
+        let by_user = inner.user_scrolled
+            || inner.dragged_axis.is_some()
+            || (here && moves != inner.seen_moves);
+        inner.seen_moves = moves;
         if by_user
             && inner
                 .last_scroll_offset

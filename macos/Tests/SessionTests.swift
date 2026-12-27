@@ -361,3 +361,14 @@ private final class SessionRequestFixture: URLProtocol, @unchecked Sendable {
     for _ in 0..<200 where model.creating { try await Task.sleep(for: .milliseconds(5)) }
     #expect(await service.creations == 1)
 }
+
+@Test func aRemovalsTimesNameEachStepAndTheOneThatFailed() {
+    var times = RemovalTimes()
+    times.step("stop terminals")
+    times.step("worktree", within: "folder and git 12 ms, simulator 6003 ms")
+    let done = times.line("Removal", finished: true)
+    #expect(done.hasPrefix("Removal took ") && done.contains(": stop terminals "))
+    #expect(done.hasSuffix(" ms (folder and git 12 ms, simulator 6003 ms)"))
+    #expect(times.line("Removal", finished: false).hasPrefix("Removal failed after "))
+    #expect(times.line("Removal", finished: false).hasSuffix(" ms in the step that failed"))
+}

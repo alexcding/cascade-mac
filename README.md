@@ -48,8 +48,9 @@ Removing a session also removes its worktree.
   adjust reasoning effort, compact the conversation, or clear it.
 - **Find a conversation** by title, branch, project, or words from a message.
   Hover over **Tasks** to turn on **Two Lines** for message previews or sort by
-  **Priority** to put tasks waiting for you first, followed by running tasks and
-  then the rest by last activity.
+  **Active First** to keep tasks that are running, waiting for you or just done
+  on top, in the order they started. A task moves down only after
+  five idle minutes.
 - **Close the window and let work continue.** A separate process keeps the
   Ghostty terminals running, even if the app crashes. Quitting Cascade or
   restarting for an update stops them.

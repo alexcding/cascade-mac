@@ -100,9 +100,7 @@ import Testing
 }
 
 @MainActor @Test func shellStoreKeybindsRefuseMalformedRowsAndRoundTripAnEmptyList() throws {
-    let suite = "shell-keybinds-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("shell-keybinds")
 
     let shell = ShellStore(preferences: preferences)
     #expect(shell.terminalKeybinds == TerminalStyle.defaultKeybinds)

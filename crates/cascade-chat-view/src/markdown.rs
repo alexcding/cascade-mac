@@ -99,7 +99,6 @@ pub fn install(p: &Palette, m: &Metrics, cx: &mut App) {
         t.font_size = m.rem();
     });
     paint(p, cx);
-    if !cx.has_global::<CodeWrap>() { cx.set_global(CodeWrap::default()); }
 }
 
 /// ChatGPT's look for Markdown (`SOURCES.md`). Its margins, and how its lists, quotes and tables stand, are the kit's
@@ -236,11 +235,12 @@ fn code_header(block: &CodeBlock, diagrams: bool, p: &Palette, cx: &mut App) -> 
             .child(text(language_name(&info.language), p.fg).font_weight(FontWeight::MEDIUM).min_w_0().overflow_hidden()),
     };
     let key = block.wrap_key();
-    let wrapped = cx.global::<CodeWrap>().0.contains(&key);
+    // Nothing makes it beforehand: a pull request may be drawn with no chat opened yet, and this must not count on one.
+    let wrapped = cx.try_global::<CodeWrap>().is_some_and(|wrap| wrap.0.contains(&key));
     div().size_full().flex().items_center().justify_between().gap(u(8.)).pl(u(20.)).pr(u(6.)).child(title)
         .child(div().flex().flex_shrink_0().items_center().gap(u(2.))
             .when(!(diagrams && diagram::is_diagram(block.lang().as_deref())), |d| d.child(button("wrap", "md-wrap", 36., p, wrapped, move |_, cx| {
-                let wrap = &mut cx.global_mut::<CodeWrap>().0;
+                let wrap = &mut cx.default_global::<CodeWrap>().0;
                 if !wrap.remove(&key) { wrap.insert(key); }
                 cx.refresh_windows();
             })))

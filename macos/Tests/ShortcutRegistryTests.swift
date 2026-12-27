@@ -3,9 +3,7 @@ import Testing
 @testable import Cascade
 
 @MainActor private func registry() -> ShortcutRegistry {
-    let suite = "shortcut-tests-\(UUID().uuidString)"
-    let defaults = UserDefaults(suiteName: suite)!
-    defaults.removePersistentDomain(forName: suite)
+    let defaults = TestDefaults.store("shortcut-tests")
     return ShortcutRegistry(defaults: defaults)
 }
 
@@ -35,9 +33,7 @@ import Testing
 }
 
 @MainActor @Test func overridesClearResetAndPersist() {
-    let suite = "shortcut-tests-\(UUID().uuidString)"
-    let defaults = UserDefaults(suiteName: suite)!
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = TestDefaults.store("shortcut-tests")
     let registry = ShortcutRegistry(defaults: defaults)
     let custom = KeyShortcut(key: "b", command: true)
     #expect(registry.assign(custom, to: .runProject) == nil)

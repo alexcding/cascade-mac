@@ -46,7 +46,7 @@ import Testing
 @MainActor private func settle() async { for _ in 0..<20 { await Task.yield() } }
 
 @MainActor private func trayShell() -> ShellStore {
-    ShellStore(preferences: UserDefaults(suiteName: "tray-model-\(UUID().uuidString)")!)
+    ShellStore(preferences: TestDefaults.store("tray-model"))
 }
 
 private func trayReview(_ number: Int, url: String? = nil, category: String = "review") -> TrayPR {

@@ -51,7 +51,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
     let activity = ["session:a": now.addingTimeInterval(-3_600), "session:b": now.addingTimeInterval(-5 * 86_400),
                     "session:x": now.addingTimeInterval(-7_200), "chat:c": now.addingTimeInterval(-60)]
     let status = ["a": SidebarSessionStatus(live: true, cli: "claude"), "b": SidebarSessionStatus(live: true, needsInput: true, cli: "codex"),
-                  "x": SidebarSessionStatus(live: true, busy: true, cli: "claude")]
+                  "x": SidebarSessionStatus(live: true, busy: true, cli: "claude", since: now.addingTimeInterval(-600))]
     func tasks(kept: SidebarDestination? = nil, _ change: (inout SidebarListOptions) -> Void) -> [SidebarEntry] {
         var order = SidebarOrder()
         change(&order.list)
@@ -67,9 +67,9 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
     #expect(SidebarListOptions().with { $0.hidesEmptyProjects = true }.leavesOut && !SidebarListOptions().leavesOut)
     // Sorted within each folder, or across them all without the folders.
     #expect(ids { $0.sort = .created }.prefix(3) == ["project:p1", "session:b", "session:a"])
-    #expect(ids { $0.sort = .priority }.prefix(3) == ["project:p1", "session:b", "session:a"], "one that waits on the person first")
-    #expect(ids { $0.groupsProjects = false; $0.groupsChats = false; $0.sort = .priority } == ["session:b", "session:x", "chat:c", "session:a"],
-            "then one at work, then the latest")
+    #expect(ids { $0.sort = .priority }.prefix(3) == ["project:p1", "session:b", "session:a"], "the active one first")
+    #expect(ids { $0.groupsProjects = false; $0.groupsChats = false; $0.sort = .priority } == ["session:x", "session:b", "chat:c", "session:a"],
+            "by when each became active, then the latest")
     let loose = tasks { $0.groupsProjects = false }
     #expect(loose.first { $0.id == "session:x" }?.subtitle == "Second", "without its folder a session says its project")
     #expect(ids { $0.projectsByActivity = true }.filter { $0.hasPrefix("project:") } == ["project:p2", "project:p1", "project:p3"])
@@ -110,7 +110,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
     #expect(try pick(["Two Lines"])?.twoLines == true)
     #expect(try pick(["Single Line"]) == nil, "chosen already")
     #expect(try pick(["Group By", "Chats"])?.groupsChats == false)
-    #expect(try pick(["Sort By", "Priority"])?.sort == .priority)
+    #expect(try pick(["Sort By", "Active First"])?.sort == .priority)
     #expect(try pick(["Sort By", "Last Activity"])?.projectsByActivity == true)
     #expect(try pick(["Filter", "Project", "Project"])?.only == ["p1"])
     #expect(try pick(["Filter", "Past Day"])?.days == 1)
@@ -118,21 +118,75 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
     #expect(try pick(["Filter", "Clear Filters"], from: .init(cli: "codex", days: 7)) == .init())
 }
 
-/// Sorted by priority: waiting on the person, running, then the rest, where a finished one stays as it is seen.
-@Test func seeingAFinishedSessionKeepsItsPlaceByPriority() {
+/// Active First: a row keeps its place while it is loading, yellow or green, and moves only as it goes idle.
+@Test func aRowMovesOnlyOnceItIsIdle() {
     let sessions = ["a", "b", "c", "d"].map { workspaceSession($0, created: "2026-01-01T00:00:00Z") }
-    let now = Date(timeIntervalSince1970: 1_768_000_000)
-    let activity = ["session:a": now.addingTimeInterval(-300), "session:b": now.addingTimeInterval(-60)]
+    let working = SidebarSessionStatus(live: true, busy: true), waiting = SidebarSessionStatus(live: true, busy: true, needsInput: true)
+    let done = SidebarSessionStatus(live: true, done: true), idle = SidebarSessionStatus(live: true)
+    var places = SidebarPlaces(), now = Date(timeIntervalSince1970: 1_768_000_000)
+    var status = ["a": idle, "b": idle, "c": idle, "d": idle]
     var order = SidebarOrder()
     order.list.sort = .priority
-    func ids(b: SidebarSessionStatus) -> [String] {
-        let status = ["a": SidebarSessionStatus(live: true, done: true), "b": b, "c": SidebarSessionStatus(live: true, busy: true),
-                      "d": SidebarSessionStatus(live: true, busy: true, needsInput: true)]
-        return SidebarEntry.make(projects: [sidebarProject], sessions: sessions, status: status, order: order, activity: activity, now: now)
+    func ids(_ change: [String: SidebarSessionStatus], after wait: TimeInterval = 60) -> [String] {
+        now += wait
+        status.merge(change) { $1 }
+        places.note(status: status, chats: [], remote: [], activity: [:], now: now)
+        return SidebarEntry.make(projects: [sidebarProject], sessions: sessions, status: status, order: order, places: places, now: now)
             .first { $0.id == "project:p1" }?.children.compactMap(\.sessionID) ?? []
     }
-    #expect(ids(b: SidebarSessionStatus(live: true, done: true)) == ["d", "c", "b", "a"])
-    #expect(ids(b: SidebarSessionStatus(live: true)) == ["d", "c", "b", "a"])
+    #expect(ids(["c": working]) == ["c", "a", "b", "d"])
+    #expect(ids(["b": working]) == ["c", "b", "a", "d"], "one that starts goes after the last active one")
+    #expect(ids(["d": working]) == ["c", "b", "d", "a"])
+    #expect(ids(["d": waiting]) == ["c", "b", "d", "a"], "yellow stays")
+    #expect(ids(["c": done]) == ["c", "b", "d", "a"], "green stays")
+    #expect(ids(["c": working, "d": working]) == ["c", "b", "d", "a"], "and so does one that goes on")
+    #expect(ids(["b": done]) == ["c", "b", "d", "a"])
+    #expect(ids(["b": idle]) == ["c", "b", "d", "a"], "seen, it does not move right away")
+    #expect(places.nextMove(after: now) == now + SidebarPlaces.linger)
+    #expect(ids([:], after: SidebarPlaces.linger) == ["c", "d", "b", "a"], "idle a while, it goes under the last active one")
+    #expect(places.nextMove(after: now) == nil)
+    #expect(ids(["c": idle]) == ["c", "d", "b", "a"])
+    #expect(ids(["c": working]) == ["c", "d", "b", "a"], "active again before that, it has not moved")
+    #expect(places.nextMove(after: now) == nil)
+    #expect(ids(["c": idle]) == ["c", "d", "b", "a"])
+    #expect(ids([:], after: SidebarPlaces.linger) == ["d", "c", "b", "a"], "over those idle before it")
+    #expect(ids(["c": working]) == ["d", "c", "b", "a"], "and starts again where it stands")
+}
+
+/// Projects by Last Activity go by the time alone: a finished session nobody has opened holds none on top.
+@Test func aGreenSessionDoesNotHoldItsProjectOnTop() {
+    let projects = [sidebarProject, Project(id: "p2", name: "Second", repo: "o/s", color: nil, workspace: "/tmp")]
+    let sessions = [workspaceSession("green", created: "2026-01-01T00:00:00Z"), workspaceSession("new", created: "2026-01-01T00:00:00Z", project: "p2")]
+    let now = Date(timeIntervalSince1970: 1_768_000_000)
+    let status = ["green": SidebarSessionStatus(live: true, done: true), "new": SidebarSessionStatus(live: true)]
+    var order = SidebarOrder()
+    order.list.projectsByActivity = true
+    let rows = SidebarEntry.make(projects: projects, sessions: sessions, status: status, order: order,
+                                 activity: ["session:green": now.addingTimeInterval(-86_400), "session:new": now.addingTimeInterval(-60)], now: now)
+    #expect(rows.map(\.id).filter { $0.hasPrefix("project:") } == ["project:p2", "project:p1"])
+}
+
+/// What is not an agent at work or a message leaves an idle chat where it is, and a turn queued after another
+/// does not send a chat behind the others.
+@Test func aChatKeepsItsPlaceThroughARenameAndAQueuedTurn() {
+    func chat(_ id: String, _ state: String, turn: String, updated: String) -> ChatThreadShell {
+        ChatThreadShell(id: id, projectId: ChatProject.standalone, title: id, workingDirectory: "/tmp", createdAt: "2026-01-01T00:00:00Z",
+                        updatedAt: updated, latestTurn: .init(state: state, startedAt: turn))
+    }
+    var places = SidebarPlaces(), order = SidebarOrder()
+    order.list.sort = .priority
+    func ids(_ chats: [ChatThreadShell]) -> [String] {
+        places.note(status: [:], chats: chats, remote: [], activity: [:], now: Date(timeIntervalSince1970: 1_768_000_000))
+        return SidebarEntry.make(projects: [], sessions: [], order: order, chats: chats, places: places)
+            .first { $0.id == SidebarEntry.chatsID }?.children.compactMap(\.chatID) ?? []
+    }
+    let old = chat("old", "completed", turn: "2026-01-02T00:00:00Z", updated: "2026-01-02T00:00:00Z")
+    let new = chat("new", "completed", turn: "2026-01-03T00:00:00Z", updated: "2026-01-03T00:00:00Z")
+    #expect(ids([old, new]) == ["new", "old"])
+    #expect(ids([chat("old", "completed", turn: "2026-01-02T00:00:00Z", updated: "2026-01-04T00:00:00Z"), new]) == ["new", "old"])
+    let first = chat("old", "running", turn: "2026-01-05T00:00:00Z", updated: ""), second = chat("new", "running", turn: "2026-01-05T00:01:00Z", updated: "")
+    #expect(ids([first, second]) == ["old", "new"])
+    #expect(ids([chat("old", "running", turn: "2026-01-05T00:02:00Z", updated: ""), second]) == ["old", "new"])
 }
 
 /// One that starts working joins those already running below them, whatever its place in the manual order.
@@ -178,9 +232,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
 /// While voice control listens each session's key shows with no ⌘ held, and goes when it stops.
 @MainActor @Test func sessionKeysStayWhileVoiceControlListens() throws {
     _ = NSApplication.shared
-    let suite = "cascade-sidebar-test-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("cascade-sidebar-test")
     func sidebar(listens: Bool) -> CocoaSidebar {
         .init(entries: SidebarEntry.make(projects: [sidebarProject], sessions: [workspaceSession("first", created: "2026-01")]),
               selection: .overview, sessionShortcuts: ["first": "⌘1"], keepsSessionShortcuts: listens,
@@ -211,9 +263,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
 
 @MainActor @Test func cocoaOutlineRetainsNodesSelectionAndExpansionAcrossRefresh() throws {
     _ = NSApplication.shared
-    let suite = "cascade-sidebar-test-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("cascade-sidebar-test")
     var selected: SidebarDestination = .overview
     func sidebar(_ sessions: [WorkspaceSession], selection: SidebarDestination) -> CocoaSidebar {
         .init(entries: SidebarEntry.make(projects: [sidebarProject], sessions: sessions),
@@ -275,9 +325,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
 /// the list styles a cell's `textField` as it displays a group row, so a heading keeps none.
 @MainActor @Test func sectionHeadingKeepsTheSidebarsHeadingFont() throws {
     _ = NSApplication.shared
-    let suite = "cascade-sidebar-heading-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("cascade-sidebar-heading")
     let value = CocoaSidebar(entries: SidebarEntry.make(projects: [sidebarProject], sessions: [workspaceSession("orphan", created: nil, project: "deleted")]),
                              selection: .overview, onSelect: { _ in })
     let coordinator = CocoaSidebar.Coordinator(parent: value, preferences: preferences)
@@ -314,9 +362,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
 /// each has its dot at the trailing edge, in line with every other.
 @MainActor @Test func aSessionsNameLinesUpWithItsProjectsAndItsDotEndsTheRow() throws {
     _ = NSApplication.shared
-    let suite = "cascade-sidebar-columns-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("cascade-sidebar-columns")
     let value = CocoaSidebar(entries: SidebarEntry.make(projects: [sidebarProject], sessions: [workspaceSession("loose", created: nil, project: "deleted"),
                                                                                                workspaceSession("nested", created: nil)],
                                                                  status: ["loose": .init(live: true, done: true), "nested": .init(live: true, done: true)]),
@@ -381,9 +427,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
     #expect(entries.filter { $0.projectID != nil }.map(\.id) == ["project:p2", "project:p1", "project:p3"])
     #expect(entries.first { $0.id == "project:p1" }?.children.map(\.id) == ["session:c", "session:a", "session:b"])
     // It survives a relaunch through the app's own preferences.
-    let suite = "cascade-sidebar-order-test-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("cascade-sidebar-order-test")
     #expect(UserDefaultsSidebarOrderStore(preferences: preferences).load() == SidebarOrder())
     let arranged = SidebarOrder(projects: ["p2"], sessions: dragged, hiddenSections: ["label:sessions"],
                                 list: .init(groupsChats: false, sort: .priority, only: ["p2"], days: 7, twoLines: true))
@@ -435,9 +479,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
 
 @MainActor @Test func draggingASidebarRowMovesItAmongItsSiblingsAndKeepsItListed() throws {
     _ = NSApplication.shared
-    let suite = "cascade-sidebar-test-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("cascade-sidebar-test")
     let projects = [sidebarProject, Project(id: "p2", name: "Second", repo: "o/s", color: nil, workspace: "/tmp"),
                     Project(id: "p3", name: "Third", repo: "o/t", color: nil, workspace: "/tmp")]
     let sessions = [workspaceSession("a", created: "2026-01"), workspaceSession("b", created: "2026-02"),
@@ -534,9 +576,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
 /// kept its hover buttons beside the row the pointer went to. The list decides: one row, never a heading.
 @MainActor @Test func onlyTheRowUnderThePointerIsHovered() throws {
     _ = NSApplication.shared
-    let suite = "cascade-sidebar-test-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("cascade-sidebar-test")
     let sessions = [workspaceSession("a", created: "2026-01"), workspaceSession("b", created: "2026-02")]
     let value = CocoaSidebar(entries: SidebarEntry.make(projects: [sidebarProject], sessions: sessions),
                              selection: .overview, onSelect: { _ in })
@@ -593,9 +633,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
 /// nothing to drag has to refuse the drag itself, or a wobbly click leaves its slot empty.
 @MainActor @Test func aRowThatCannotMoveRefusesTheDragBeforeTheTableHidesIt() throws {
     _ = NSApplication.shared
-    let suite = "cascade-sidebar-test-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("cascade-sidebar-test")
     let sessions = [workspaceSession("a", created: "2026-01"),
                     workspaceSession("orphan", created: "2026-05", project: "deleted")]
     let value = CocoaSidebar(entries: SidebarEntry.make(projects: [sidebarProject], sessions: sessions),
@@ -892,9 +930,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
 /// A session running an agent offers Fork Session, which names the session and asks nothing.
 @MainActor @Test func onlyAnAgentsSessionOffersForkSession() throws {
     _ = NSApplication.shared
-    let suite = "cascade-sidebar-test-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("cascade-sidebar-test")
     let projects = [Project(id: "p1", name: "First", repo: "o/f", color: nil, workspace: "/tmp")]
     var child = workspaceSession("agent (2)", created: "2026-03"); child.forkedFrom = "agent"
     var agent = workspaceSession("agent", created: "2026-01"); agent.cli = "claude"
@@ -957,9 +993,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
 /// A stopped session offers Reattach Session, first among its session items; a live or busy one does not.
 @MainActor @Test func onlyAStoppedSessionOffersReattachSession() throws {
     _ = NSApplication.shared
-    let suite = "cascade-sidebar-test-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("cascade-sidebar-test")
     let projects = [Project(id: "p1", name: "First", repo: "o/f", color: nil, workspace: "/tmp")]
     let sessions = [workspaceSession("stopped", created: "2026-01"), workspaceSession("live", created: "2026-02"),
                     workspaceSession("busy", created: "2026-03")]
@@ -990,9 +1024,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
 /// A click that leaves a session selected hands it the keyboard; a click on a project does not.
 @MainActor @Test func clickingASessionRowFocusesItsSession() throws {
     _ = NSApplication.shared
-    let suite = "cascade-sidebar-test-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("cascade-sidebar-test")
     let projects = [Project(id: "p1", name: "First", repo: "o/f", color: nil, workspace: "/tmp")]
     let sessions = [workspaceSession("agent", created: "2026-01")]
     var focused: [String] = []
@@ -1104,9 +1136,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
 /// A project's page shows its folder selected in the sidebar, and a click on the folder still only opens or closes it.
 @MainActor @Test func aProjectPageShowsItsFolderSelected() throws {
     _ = NSApplication.shared
-    let suite = "cascade-sidebar-test-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("cascade-sidebar-test")
     var chosen: [SidebarDestination] = []
     func sidebar(_ selection: SidebarDestination) -> CocoaSidebar {
         .init(entries: SidebarEntry.make(projects: [sidebarProject], sessions: []), selection: selection,
@@ -1156,9 +1186,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
 /// A folder closed stays closed at the next launch, and one opened again is forgotten.
 @MainActor @Test func aClosedFolderStaysClosedAcrossLaunches() throws {
     _ = NSApplication.shared
-    let suite = "cascade-sidebar-test-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("cascade-sidebar-test")
     preferences.set(["project:p1"], forKey: "sidebar.collapsed")
     let sessions = [workspaceSession("a", created: "2026-01")]
     let value = CocoaSidebar(entries: SidebarEntry.make(projects: [sidebarProject], sessions: sessions),
@@ -1249,9 +1277,7 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
 /// no row ever shows two plates.
 @MainActor @Test func theListsOwnSelectionStaysHiddenAcrossSelectionsAndReloads() throws {
     _ = NSApplication.shared
-    let suite = "cascade-sidebar-test-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("cascade-sidebar-test")
     func sidebar(_ sessions: [WorkspaceSession], _ selection: SidebarDestination) -> CocoaSidebar {
         .init(entries: SidebarEntry.make(projects: [sidebarProject], sessions: sessions), selection: selection,
               onSelect: { _ in })
@@ -1376,18 +1402,14 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
     #expect(entries.map(\.id) == ["overview", "pull-requests", "automation", "label:projects", "label:sessions", "session:orphan"], "the chats fold with Tasks")
     #expect(entries.first { $0.id == "label:projects" }?.disclosure == false)
     // Kept across launches.
-    let suite = "cascade-sidebar-test-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("cascade-sidebar-test")
     UserDefaultsSidebarOrderStore(preferences: preferences).save(closed)
     #expect(UserDefaultsSidebarOrderStore(preferences: preferences).load().hiddenSections == closed.hiddenSections)
 }
 
 @MainActor @Test func closingASectionSlidesItsRowsOutAndKeepsTheRest() throws {
     _ = NSApplication.shared
-    let suite = "cascade-sidebar-test-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("cascade-sidebar-test")
     let projects = [sidebarProject, Project(id: "p2", name: "Second", repo: "o/s", color: nil, workspace: "/tmp")]
     let chat = ChatThreadShell(id: "c1", projectId: ChatProject.standalone, title: "Chat", workingDirectory: "/tmp")
     func entries(_ hidden: Set<String>) -> [SidebarEntry] {

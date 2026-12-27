@@ -1,6 +1,19 @@
---- gpui_platform_apple/src.orig/text_system.rs	2006-07-23 21:21:28
-+++ gpui_platform_apple/src/text_system.rs	2026-12-26 13:13:23
-@@ -88,6 +88,8 @@
+--- gpui_platform_apple/src.orig/text_system.rs	2026-12-26 21:30:30
++++ gpui_platform_apple/src/text_system.rs	2026-12-26 21:30:37
+@@ -48,12 +48,6 @@
+ use smallvec::SmallVec;
+ use std::{borrow::Cow, char, convert::TryFrom, ptr::NonNull, sync::Arc};
+ 
+-#[cfg(target_os = "macos")]
+-use {
+-    gpui::{Hsla, Rgba},
+-    std::sync::OnceLock,
+-};
+-
+ use crate::open_type::apply_features_and_fallbacks;
+ 
+ #[allow(non_upper_case_globals)]
+@@ -88,6 +82,8 @@
      /// CoreText rebuilds its glyph advance cache for every new `CTFont`, so `layout_line`
      /// keeps the fonts it sets instead of making a fresh one for each run of each line.
      sized_fonts: FxHashMap<(FontId, u32), CTFont>,
@@ -9,7 +22,7 @@
  }
  
  /// Font sizes can animate, so the cache is cleared rather than left to grow.
-@@ -106,6 +108,7 @@
+@@ -106,6 +102,7 @@
              has_color_glyphs: Vec::new(),
              tab_paragraph_styles: FxHashMap::default(),
              sized_fonts: FxHashMap::default(),
@@ -17,7 +30,7 @@
          }))
      }
  }
-@@ -177,7 +180,13 @@
+@@ -177,7 +174,13 @@
  
              let candidate_properties = candidates
                  .iter()
@@ -32,7 +45,54 @@
                  .collect::<SmallVec<[_; 4]>>();
  
              let ix = font_kit::matching::find_best_match(
-@@ -310,7 +319,13 @@
+@@ -236,46 +239,8 @@
+     ) -> TextRenderingMode {
+         TextRenderingMode::Grayscale
+     }
+-
+-    #[cfg(target_os = "macos")]
+-    fn glyph_dilation_for_color(&self, color: Hsla) -> u8 {
+-        // When font smoothing is enabled, CoreGraphics thickens glyph strokes by an amount that
+-        // depends on the foreground color's luminance. We replicate the logic used by CoreGraphics
+-        // to select between the different levels of dilation.
+-        if !font_smoothing_allowed_by_user() {
+-            return 0;
+-        }
+-        let rgba: Rgba = color.into();
+-        let luminance = 0.2126 * rgba.r + 0.7152 * rgba.g + 0.0722 * rgba.b;
+-        let level = ((4.0 * luminance) + 0.5).floor() as i32;
+-        level.clamp(0, 4) as u8
+-    }
+ }
+ 
+-#[cfg(target_os = "macos")]
+-fn font_smoothing_allowed_by_user() -> bool {
+-    static ALLOWED: OnceLock<bool> = OnceLock::new();
+-    *ALLOWED.get_or_init(|| {
+-        use core_foundation_sys::preferences::{
+-            CFPreferencesCopyAppValue, kCFPreferencesCurrentApplication,
+-        };
+-
+-        let key = CFString::new("AppleFontSmoothing");
+-        let value_ref = unsafe {
+-            CFPreferencesCopyAppValue(key.as_concrete_TypeRef(), kCFPreferencesCurrentApplication)
+-        };
+-        if value_ref.is_null() {
+-            return true;
+-        }
+-        let value = unsafe { CFType::wrap_under_create_rule(value_ref) };
+-        let Some(number) = value.downcast_into::<CFNumber>() else {
+-            return true;
+-        };
+-        // Only an explicit value of `0` means that font smoothing is disabled.
+-        number.to_i64() != Some(0)
+-    })
+-}
+-
+ impl AppleTextSystemState {
+     fn add_fonts(&mut self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
+         let fonts = fonts
+@@ -310,7 +275,13 @@
          let family = self
              .memory_source
              .select_family_by_name(name)
@@ -47,7 +107,7 @@
          for font in family.fonts() {
              let mut font = font.load()?;
  
-@@ -397,6 +412,9 @@
+@@ -397,6 +368,9 @@
              }
              let font_id = FontId(self.fonts.len());
              font_ids.push(font_id);
@@ -57,7 +117,24 @@
              self.font_ids_by_postscript_name
                  .insert(postscript_name, font_id);
              self.has_color_glyphs.push(has_color_glyphs(&font));
-@@ -607,6 +625,15 @@
+@@ -519,13 +493,9 @@
+             cx.set_allows_font_subpixel_quantization(false);
+             cx.set_should_subpixel_quantize_fonts(false);
+ 
+-            if cfg!(target_os = "macos") && params.dilation > 0 {
+-                let luminance = params.dilation as f64 * 0.25;
+-                cx.set_should_smooth_fonts(true);
+-                cx.set_gray_fill_color(luminance, 1.0);
+-            } else {
+-                cx.set_gray_fill_color(0.0, 1.0);
+-            }
++            // Font smoothing, on unless it is turned off, draws every stroke a sixth thicker.
++            cx.set_should_smooth_fonts(false);
++            cx.set_gray_fill_color(0.0, 1.0);
+             self.fonts[params.font_id.0]
+                 .native_font()
+                 .clone_with_font_size(f32::from(params.font_size) as CGFloat)
+@@ -607,6 +577,15 @@
                          kCTFontAttributeName,
                          &self.sized_font(run.font_id, font_size),
                      );

@@ -5,9 +5,7 @@ import Testing
 @MainActor @Suite struct SidebarAccountTests {
     @Test func mobileAppOpensTestFlightWithoutAGitHubAccount() throws {
         _ = NSApplication.shared
-        let suite = "mobile-menu-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = TestDefaults.store("mobile-menu")
         var opened: URL?
         var dismissed = false
         let menu = SidebarAccountMenu(shell: ShellStore(preferences: defaults), settings: {},
@@ -69,9 +67,7 @@ import Testing
         _ = NSApplication.shared
         let raw = #"{"login":"alex","name":"Alex Chen","html_url":"https://github.com/alex","avatar_url":"https://avatars.githubusercontent.com/u/1"}"#
         let profile = try JSONDecoder().decode(GitHubProfile.self, from: Data(raw.utf8))
-        let suite = "account-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = TestDefaults.store("account")
         let shell = ShellStore(preferences: defaults)
         let photo = try #require(NSImage(systemSymbolName: "person.circle", accessibilityDescription: nil)?.tiffRepresentation)
         shell.loadAccountPhoto = { _ in photo }

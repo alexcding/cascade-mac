@@ -139,10 +139,11 @@ of its conversation, or what its agent asks: never the commands it runs.
 
 Under the pointer, the Tasks heading shows New Project and a menu
 (`SidebarListOptions`, kept with `SidebarOrder`) of how it is listed: without the project
-or Chats folders, sorted manually, by priority or by creation date, only some projects, one agent or
+or Chats folders, sorted manually, active first or by creation date, only some projects, one agent or
 the last days, without empty projects, and in one line, the default, or two. Rows are
-dragged only in Manual Order. Priority lists those waiting on you, those
-running, then the rest by when they were last active: a finished one is as an idle one, so seeing it never moves it. While a filter is on, the menu's button is in the accent colour; it shows under the pointer only, as without one.
+dragged only in Manual Order. Active First lists those whose dot is
+lit, loading, yellow or green, by when they became so, and going from one of these to another moves none. One gone idle, as
+a green one is once looked at, stays where it is for five minutes, and if it is not lit again by then goes right under the last of them, over those idle before it (`SidebarPlaces`). While a filter is on, the menu's button is in the accent colour; it shows under the pointer only, as without one.
 
 A paired Mac's section, headed by its name, has the same rows and folders, built by the
 same code; its folders have no buttons. Its heading has the same menu, which is one for them all but for the

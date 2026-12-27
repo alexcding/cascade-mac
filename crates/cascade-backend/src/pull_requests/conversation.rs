@@ -2,6 +2,7 @@
 //! app draws it (`crates/cascade-chat-view/src/review/talk.rs`), in the same view as the changes (`changes.rs`).
 //!
 //! - `pullRequests.conversation`: the description, all that happened, the review threads, the merge box and the side.
+//! - `pullRequests.description`: the description alone, which GitHub answers in half the time: it is shown while the rest is read.
 //! - `pullRequests.options`: what a menu of the side offers: labels, people or milestones.
 //! - `pullRequests.pictures`: where the pictures of one comment are read from. GitHub signs their addresses for a few minutes.
 //! - `pullRequests.write`, for the ops here (`does`): one thing done. The app reads the conversation again after it.
@@ -40,52 +41,74 @@ fn timeline() -> String {
     format!("timelineItems(first:100,after:$after,itemTypes:[{TOLD}]){{nodes{{__typename ... on Node{{id}} ... on IssueComment{{{SAID}}} ... on PullRequestReview{{{SAID} state submittedAt}} ... on PullRequestCommit{{commit{{oid abbreviatedOid messageHeadline messageBody committedDate url author{{name avatarUrl(size:64) user{{login}}}} statusCheckRollup{{state}}}}}}{events}}} pageInfo{{hasNextPage endCursor}}}}")
 }
 
+/// The pull request's own comment, its description, with what stands over it. A pull request has not every field a comment has.
+fn opening() -> String {
+    format!("id databaseId url number title body state isDraft createdAt lastEditedAt author{WHO} authorAssociation headRefName baseRefName headRefOid viewerCanUpdate viewerCanReact viewerDidAuthor \
+        reactionGroups{{content viewerHasReacted reactors(first:10){{totalCount nodes{{... on User{{login}}}}}}}}")
+}
+
 fn head() -> String {
+    let opening = opening();
     let texts: String = ["MERGE", "SQUASH"].iter().map(|way| {
         let name = way.to_lowercase();
         format!(" {name}Headline:viewerMergeHeadlineText(mergeType:{way}) {name}Body:viewerMergeBodyText(mergeType:{way})")
     }).collect();
-    format!("id databaseId url number title body state isDraft createdAt lastEditedAt mergedAt closedAt locked activeLockReason author{WHO} mergedBy{WHO} authorAssociation headRefName baseRefName headRefOid baseRefOid isCrossRepository maintainerCanModify headRepository{{nameWithOwner}} headRef{{id}} \
-        mergeable mergeStateStatus reviewDecision viewerCanUpdate viewerCanReact viewerDidAuthor viewerCanClose viewerCanReopen viewerCanUpdateBranch viewerCanEnableAutoMerge viewerCanDisableAutoMerge viewerCanMergeAsAdmin viewerCanDeleteHeadRef viewerCanSubscribe viewerSubscription \
-        isMergeQueueEnabled isInMergeQueue mergeQueueEntry{{position}} autoMergeRequest{{mergeMethod enabledBy{{login}}}} reactionGroups{{content viewerHasReacted reactors(first:10){{totalCount nodes{{... on User{{login}}}}}}}} \
+    format!("{opening} mergedAt closedAt locked activeLockReason mergedBy{WHO} baseRefOid isCrossRepository maintainerCanModify headRepository{{nameWithOwner}} headRef{{id}} \
+        mergeable mergeStateStatus reviewDecision viewerCanClose viewerCanReopen viewerCanUpdateBranch viewerCanEnableAutoMerge viewerCanDisableAutoMerge viewerCanMergeAsAdmin viewerCanDeleteHeadRef viewerCanSubscribe viewerSubscription \
+        isMergeQueueEnabled isInMergeQueue mergeQueueEntry{{position}} autoMergeRequest{{mergeMethod enabledBy{{login}}}} \
         viewerLatestReview{{state commit{{oid}}}} assignees(first:20){{nodes{{id login avatarUrl(size:64)}}}} labels(first:50){{nodes{{id name color description}}}} milestone{{id title url}} \
         reviewRequests(first:30){{nodes{{requestedReviewer{{__typename ... on User{{login avatarUrl(size:64)}} ... on Bot{{login avatarUrl(size:64)}} ... on Mannequin{{login avatarUrl(size:64)}} ... on Team{{login:combinedSlug avatarUrl(size:64)}}}}}}}} \
         latestReviews(first:30){{nodes{{state author{WHO}}}}} latestOpinionatedReviews(first:30){{nodes{{state author{WHO}}}}} closingIssuesReferences(first:20){{nodes{{number title url state stateReason repository{{nameWithOwner}}}}}} \
         participants(first:30){{totalCount nodes{{login avatarUrl(size:64)}}}} tip:commits(last:1){{nodes{{commit{{oid {CHECKS}}}}}}}{texts}")
 }
 
+/// The description by itself, as the conversation has it.
+pub(super) async fn description(repo: &str, number: u64) -> Result<Value> {
+    let query = format!("query($owner:String!,$repo:String!,$number:Int!){{repository(owner:$owner,name:$repo){{pullRequest(number:$number){{{}}}}}}}", opening());
+    let answer = ask(&query, place(repo, number)?).await?;
+    let pull = &answer["repository"]["pullRequest"];
+    if pull.is_null() {
+        bail!("GitHub has no such pull request.");
+    }
+    Ok(json!({ "pull": pull }))
+}
+
+/// All that happened, and whether there is more than is read.
+async fn told(repo: &str, number: u64) -> Result<(Vec<Value>, bool)> {
+    let query = format!("query($owner:String!,$repo:String!,$number:Int!,$after:String){{repository(owner:$owner,name:$repo){{pullRequest(number:$number){{{}}}}}}}", timeline());
+    let (mut told, mut after) = (Vec::new(), Value::Null);
+    for _ in 0..PAGE_LIMIT {
+        let answer = ask(&query, with(place(repo, number)?, json!({ "after": after }))).await?;
+        let page = &answer["repository"]["pullRequest"]["timelineItems"];
+        told.extend(items(&page["nodes"]).cloned());
+        if page["pageInfo"]["hasNextPage"] != true {
+            return Ok((told, false));
+        }
+        after = page["pageInfo"]["endCursor"].clone();
+    }
+    Ok((told, true))
+}
+
+/// Asked for in parts, side by side: GitHub works through one query field by field, so all of it in one took a third longer.
 pub(super) async fn conversation(repo: &str, number: u64) -> Result<Value> {
-    let query = format!("query($owner:String!,$repo:String!,$number:Int!,$after:String){{viewer{{login avatarUrl(size:64)}} repository(owner:$owner,name:$repo){{viewerPermission viewerDefaultMergeMethod mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed autoMergeAllowed pullRequest(number:$number){{{} {}}}}} {LEFT}}}", head(), timeline());
+    let query = format!("query($owner:String!,$repo:String!,$number:Int!){{viewer{{login avatarUrl(size:64)}} repository(owner:$owner,name:$repo){{viewerPermission viewerDefaultMergeMethod mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed autoMergeAllowed pullRequest(number:$number){{{}}}}} {LEFT}}}", head());
     let threads = async { conversation_of(repo, number, &conversation_page(repo, number, &Value::Null).await?).await };
-    let (answer, threads, stack) = tokio::join!(async { ask(&query, place(repo, number)?).await }, threads, stack(repo, number));
-    let (answer, threads) = (answer?, threads?);
+    let (answer, told, threads, stack) = tokio::join!(async { ask(&query, place(repo, number)?).await }, told(repo, number), threads, stack(repo, number));
+    let (answer, (told, truncated), threads) = (answer?, told?, threads?);
     let repository = &answer["repository"];
     let mut pull = repository["pullRequest"].clone();
     if pull.is_null() {
         bail!("GitHub has no such pull request.");
     }
-    let mut told = pull["timelineItems"]["nodes"].as_array().cloned().unwrap_or_default();
-    let mut page = pull["timelineItems"]["pageInfo"].clone();
-    for _ in 1..PAGE_LIMIT {
-        if page["hasNextPage"] != true {
-            break;
-        }
-        let query = format!("query($owner:String!,$repo:String!,$number:Int!,$after:String){{repository(owner:$owner,name:$repo){{pullRequest(number:$number){{{}}}}}}}", timeline());
-        let more = ask(&query, with(place(repo, number)?, json!({ "after": page["endCursor"] }))).await?;
-        let more = &more["repository"]["pullRequest"]["timelineItems"];
-        told.extend(items(&more["nodes"]).cloned());
-        page = more["pageInfo"].clone();
-    }
     let checks = &pull["tip"]["nodes"][0]["commit"]["statusCheckRollup"];
     let checks = json!({ "state": checks["state"], "count": count(&checks["contexts"]["totalCount"]), "all": items(&checks["contexts"]["nodes"]).map(check).collect::<Vec<_>>() });
     if let Some(pull) = pull.as_object_mut() {
-        pull.remove("timelineItems");
         pull.remove("tip");
     }
     let permission = repository["viewerPermission"].as_str().unwrap_or("");
     let ways: Vec<&str> = [("mergeCommitAllowed", "MERGE"), ("squashMergeAllowed", "SQUASH"), ("rebaseMergeAllowed", "REBASE")].iter().filter(|(field, _)| repository[*field] == true).map(|(_, way)| *way).collect();
     let facts = json!({ "pull": pull, "rest": rest_of(&answer["rateLimit"]), "viewer": answer["viewer"], "canWrite": matches!(permission, "ADMIN" | "MAINTAIN" | "WRITE"), "canTriage": matches!(permission, "ADMIN" | "MAINTAIN" | "WRITE" | "TRIAGE"),
-                        "ways": ways, "way": repository["viewerDefaultMergeMethod"], "autoMergeAllowed": repository["autoMergeAllowed"], "told": told, "toldTruncated": page["hasNextPage"] == true, "checks": checks,
+                        "ways": ways, "way": repository["viewerDefaultMergeMethod"], "autoMergeAllowed": repository["autoMergeAllowed"], "told": told, "toldTruncated": truncated, "checks": checks,
                         // One that cannot be read is said to be unknown: merging one of a stack merges those under it.
                         "stackUnknown": stack.is_err(), "stack": stack.unwrap_or(Value::Null) });
     Ok(with(facts, threads))
@@ -368,14 +391,15 @@ mod tests {
     #[tokio::test]
     async fn a_conversation_is_all_that_happened_and_where_it_stands() {
         let first = json!({ "data": { "viewer": { "login": "me" }, "repository": { "viewerPermission": "TRIAGE", "viewerDefaultMergeMethod": "SQUASH", "mergeCommitAllowed": false, "squashMergeAllowed": true, "rebaseMergeAllowed": true, "autoMergeAllowed": true,
-            "pullRequest": { "id": "P", "timelineItems": page(vec![json!({ "id": "C1" })], true), "tip": { "nodes": [{ "commit": { "statusCheckRollup": { "state": "FAILURE", "contexts": { "totalCount": 3, "nodes": [
+            "pullRequest": { "id": "P", "tip": { "nodes": [{ "commit": { "statusCheckRollup": { "state": "FAILURE", "contexts": { "totalCount": 3, "nodes": [
                 { "__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "FAILURE", "isRequired": true, "detailsUrl": "https://x/1", "checkSuite": { "app": { "name": "GitHub Actions" }, "workflowRun": { "event": "push", "workflow": { "name": "CI" } } } },
                 { "__typename": "CheckRun", "name": "lint", "status": "IN_PROGRESS", "startedAt": "0001-01-01T00:00:00Z" },
                 { "__typename": "StatusContext", "context": "deploy", "state": "SUCCESS", "description": "Done", "targetUrl": "https://x/3" }] } } } }] } } } } });
+        let begun = json!({ "data": { "repository": { "pullRequest": { "timelineItems": page(vec![json!({ "id": "C1" })], true) } } } });
         let more = json!({ "data": { "repository": { "pullRequest": { "timelineItems": page(vec![json!({ "id": "C2" })], false) } } } });
-        // The threads are asked for beside the first page.
+        // What happened, with its further pages, and the threads are asked for beside the head.
         let runner = script(vec![("stackEntry", json!({ "data": { "repository": { "pullRequest": { "stackEntry": { "position": 1 }, "stack": { "number": 3, "size": 1, "baseRefName": "main",
-            "entries": { "nodes": [{ "position": 1, "pullRequest": { "number": 7, "title": "One", "state": "OPEN" } }] } } } } } })), ("graphql", first), ("graphql", threads()), ("graphql", more)]);
+            "entries": { "nodes": [{ "position": 1, "pullRequest": { "number": 7, "title": "One", "state": "OPEN" } }] } } } } } })), ("graphql", first), ("graphql", begun), ("graphql", more), ("graphql", threads())]);
         let said = cli::scoped(runner, conversation("o/r", 7)).await.unwrap();
         assert_eq!((&said["told"], &said["toldTruncated"]), (&json!([{ "id": "C1" }, { "id": "C2" }]), &json!(false)));
         assert_eq!((&said["ways"], &said["way"], &said["canWrite"], &said["canTriage"]), (&json!(["SQUASH", "REBASE"]), &json!("SQUASH"), &json!(false), &json!(true)));
@@ -386,7 +410,17 @@ mod tests {
         assert_eq!(checks["all"][0], json!({ "name": "test", "group": "CI", "event": "push", "state": "bad", "required": true, "words": null, "url": "https://x/1", "from": null, "to": null }));
         assert_eq!((&checks["all"][1]["state"], &checks["all"][1]["from"]), (&json!("running"), &Value::Null));
         assert_eq!((&checks["all"][2]["name"], &checks["all"][2]["state"], &checks["all"][2]["words"]), (&json!("deploy"), &json!("good"), &json!("Done")));
-        assert!(said["pull"]["timelineItems"].is_null() && said["pull"]["tip"].is_null());
+        assert!(said["pull"]["tip"].is_null());
+    }
+
+    #[tokio::test]
+    async fn a_description_is_asked_for_by_itself() {
+        let runner = script(vec![("graphql", json!({ "data": { "repository": { "pullRequest": { "id": "P", "body": "Why" } } } })), ("graphql", json!({ "data": { "repository": { "pullRequest": null } } }))]);
+        let (said, gone) = cli::scoped(runner.clone(), async { (description("o/r", 7).await, description("o/r", 8).await) }).await;
+        assert_eq!(said.unwrap(), json!({ "pull": { "id": "P", "body": "Why" } }));
+        assert!(gone.is_err());
+        let query = inputs(&runner)[0].1["query"].as_str().unwrap().to_owned();
+        assert!(query.contains(&opening()) && !query.contains("isMinimized") && !query.contains("timelineItems") && !query.contains("statusCheckRollup"));
     }
 
     #[tokio::test]

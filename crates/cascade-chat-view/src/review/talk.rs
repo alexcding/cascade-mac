@@ -45,20 +45,23 @@ fn branch(h: &Hub, name: &str) -> Div { div().min_w_0().px(px(6.)).rounded(px(6.
 impl Review {
     // MARK: Reading
 
-    /// The tab the app shows. One come back to is read again once what it has is old.
-    pub fn show(&mut self, summary: bool, cx: &mut Context<Self>) {
+    /// The tab the app shows, while someone goes on looking at it: it is read again once what it has is old.
+    pub fn show(&mut self, summary: bool, cx: &mut Context<Self>) { self.shows(summary, 30, cx) }
+    /// The person came to it: it is read again however new what it has is, which stays on screen until the answer comes.
+    pub fn visit(&mut self, summary: bool, cx: &mut Context<Self>) { self.shows(summary, 0, cx) }
+    fn shows(&mut self, summary: bool, old: u64, cx: &mut Context<Self>) {
         let tab = if summary { Tab::Talk } else { Tab::Files };
         if self.tab != tab { (self.tab, self.menu) = (tab, None); cx.notify() }
         match tab {
-            Tab::Talk => if !self.talking && (self.stale || self.due(self.talk.is_none(), self.talk_failed.is_some(), self.talked)) { self.read_talk(cx) },
-            Tab::Files => if !self.loading && self.due(self.data.is_none(), self.failed.is_some(), self.loaded) { self.load(cx) },
+            Tab::Talk => if !self.talking && (self.stale || self.due(self.unread(), self.talk_failed.is_some(), self.talked, old)) { self.read_talk(cx) },
+            Tab::Files => if !self.loading && self.due(self.data.is_none(), self.failed.is_some(), self.loaded, old) { self.load(cx) },
         }
     }
-    /// Whether what a tab shows is to be read unasked: never read, or old. While GitHub's allowance is low only what was never
-    /// tried is; the person can still ask, with Refresh or Try again.
-    fn due(&self, missing: bool, failed: bool, read: Option<Instant>) -> bool {
+    /// Whether what a tab shows is to be read unasked: never read, or older than so many seconds. While GitHub's allowance is low
+    /// only what was never tried is; the person can still ask, with Refresh or Try again.
+    fn due(&self, missing: bool, failed: bool, read: Option<Instant>, old: u64) -> bool {
         let rests = self.rests.is_some_and(|until| Instant::now() < until);
-        if missing { !(rests && failed) } else { !rests && read.is_some_and(|at| at.elapsed().as_secs() > 30) }
+        if missing { !(rests && failed) } else { !rests && read.is_some_and(|at| at.elapsed() >= Duration::from_secs(old)) }
     }
     /// Reads nothing again unasked for so many seconds.
     pub(super) fn rest(&mut self, seconds: u64) { self.rests = (seconds > 0).then(|| Instant::now() + Duration::from_secs(seconds)) }
@@ -67,11 +70,25 @@ impl Review {
     /// Turns the tab from inside, which the app hears of.
     fn turn(&mut self, tab: Tab, cx: &mut Context<Self>) {
         if self.tab == tab { return }
-        self.show(tab == Tab::Talk, cx);
+        self.visit(tab == Tab::Talk, cx);
         (self.tell)(json!({ "type": "tab", "tab": if tab == Tab::Talk { "summary" } else { "changes" } }));
     }
+    /// Whether the conversation was never read: at most its description is here.
+    pub(super) fn unread(&self) -> bool { self.talk.as_ref().is_none_or(|talk| talk.brief) }
     pub(super) fn read_talk(&mut self, cx: &mut Context<Self>) {
         (self.talking, self.stale) = (true, false);
+        // The first time, the description comes ahead of the rest. One that does not is told of by the rest.
+        if self.talk.is_none() {
+            self.talk_failed = None;
+            self.call("pullRequests.description", json!({}), |page, answer, cx| {
+                if page.talk.is_some() || page.talk_failed.is_some() { return }
+                let Some(talk) = answer.ok().and_then(|v| serde_json::from_value::<Talk>(bare(v)).ok()) else { return };
+                if let Some(author) = &talk.pull.said.author { page.want(author.avatar_url.clone(), json!({})) }
+                page.talk = Some(Rc::new(Talk { brief: true, ..talk }));
+                page.read_threads(cx);
+                page.lay_rows();
+            });
+        }
         self.asked += 1;
         let (asked, turn) = (self.asked, self.turn);
         self.call("pullRequests.conversation", json!({}), move |page, answer, cx| {
@@ -79,10 +96,10 @@ impl Review {
             if page.asked != asked { return }
             page.talking = false;
             // Something was done meanwhile that this may not have.
-            if page.turn != turn && page.talk.is_some() { page.stale = true; if page.tab == Tab::Talk && page.busy.is_empty() { page.read_talk(cx) } return }
+            if page.turn != turn && !page.unread() { page.stale = true; if page.tab == Tab::Talk && page.busy.is_empty() { page.read_talk(cx) } return }
             match answer.and_then(|v| serde_json::from_value::<Talk>(bare(v)).map_err(|e| e.to_string())) {
                 Ok(talk) => { page.talk_failed = None; page.take_talk(talk, cx) }
-                Err(said) => { page.refused(&said); if page.talk.is_none() { page.talk_failed = Some(said) } else { page.error = Some(said) } }
+                Err(said) => { page.refused(&said); if page.unread() { page.talk_failed = Some(said) } else { page.error = Some(said) } }
             }
             page.read_ahead(cx);
         });
@@ -96,7 +113,7 @@ impl Review {
             cx.background_executor().timer(std::time::Duration::from_millis(600)).await;
             _ = page.update(cx, |page, cx| {
                 if page.data.is_none() && !page.loading { page.load(cx) }
-                if page.talk.is_none() && !page.talking { page.read_talk(cx) }
+                if page.unread() && !page.talking { page.read_talk(cx) }
             });
         }).detach();
     }
@@ -221,12 +238,16 @@ impl Review {
     }
     /// A commit's changes, in the other tab.
     pub(super) fn show_commit(&mut self, oid: &str, cx: &mut Context<Self>) {
-        self.turn(Tab::Files, cx);
-        self.go(&format!("commit-{oid}"), cx)
+        // The commit is picked first, so that its changes alone are read, not all of them before.
+        (self.tab, self.menu) = (Tab::Files, None);
+        self.go(&format!("commit-{oid}"), cx);
+        self.visit(false, cx);
+        (self.tell)(json!({ "type": "tab", "tab": "changes" }));
+        cx.notify()
     }
     /// Goes to where an address's end leads on GitHub's page.
     pub(super) fn go_talk(&mut self, end: &str, cx: &mut Context<Self>) {
-        let Some(talk) = self.talk.clone() else { self.leads = Some(end.into()); return };
+        let Some(talk) = self.talk.clone().filter(|talk| !talk.brief) else { self.leads = Some(end.into()); return };
         let number = |lead: &str| end.strip_prefix(lead).and_then(|id| id.parse::<u64>().ok());
         let of = |id: u64, kind: &str| talk.told.iter().find(|e| e.said.database_id == id && e.kind == kind).map(|e| e.said.id.clone());
         let (row, lit) = if end.starts_with("issue-") { ("body".into(), talk.pull.said.id.clone()) }
@@ -344,12 +365,12 @@ impl Review {
         let now = chrono_now();
         let rows = list(self.list.clone(), move |ix, _, cx| view.upgrade().map_or_else(|| div().into_any_element(), |page| page.read(cx).row(&view, ix, now, cx))).size_full();
         div().flex_1().min_h_0().w_full().flex().child(div().called("talk").relative().flex_1().min_w_0().h_full().child(rows).vertical_scrollbar(&self.list))
-            .when(!self.narrow, |d| d.child(div().id("side").debug_selector(|| "side".into()).flex_shrink_0().w(px(296.)).h_full().overflow_y_scroll().border_l_1().border_color(h.line_soft).p(px(16.)).children(self.talk.as_ref().map(|t| self.side(me, t))))).into_any_element()
+            .when(!self.narrow, |d| d.child(div().id("side").debug_selector(|| "side".into()).flex_shrink_0().w(px(296.)).h_full().overflow_y_scroll().border_l_1().border_color(h.line_soft).p(px(16.)).children(self.talk.as_ref().filter(|t| !t.brief).map(|t| self.side(me, t))))).into_any_element()
     }
     fn row(&self, me: &Me, ix: usize, now: i64, cx: &App) -> AnyElement {
         let (h, Some(talk), Some(row)) = (&self.hub, &self.talk, self.rows.get(ix)) else { return div().into_any_element() };
         let lead = if self.narrow { 0. } else { LEAD };
-        let linked = !matches!(row, Entry::Merge | Entry::Say | Entry::Side);
+        let linked = !matches!(row, Entry::Merge | Entry::Say | Entry::Side | Entry::Wait);
         let (face, inner) = match row {
             Entry::Body => (talk.pull.said.author.as_ref(), self.said(me, Kind::Pull, &talk.pull.said, now)),
             Entry::Said(at) => (talk.told[*at].said.author.as_ref(), self.said(me, Kind::Comment, &talk.told[*at].said, now)),
@@ -359,6 +380,7 @@ impl Review {
             Entry::Merge => (None, self.merge_box(me, talk)),
             Entry::Say => (Some(&talk.viewer), self.say_box(me, talk, cx)),
             Entry::Side => (None, self.side(me, talk)),
+            Entry::Wait => (None, div().text_color(h.muted).child("Loading…")),
         };
         let own = div().relative().w_full().max_w(px(WIDE)).pl(px(lead)).pb(px(if linked { 16. } else { 24. })).when(ix == 0, |d| d.pt(px(16.)))
             .when(linked, |d| d.child(div().absolute().left(px(lead + 15.)).top(px(if ix == 0 { 16. } else { 0. })).bottom_0().w(px(2.)).bg(h.line_soft)))

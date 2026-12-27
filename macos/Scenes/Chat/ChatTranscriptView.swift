@@ -79,7 +79,7 @@ import AppKit
         library?.cover(id, 0, Float(foot))
     }
     /// The shared view's text on a Mac (`Metrics::MAC`).
-    private static let textSize: CGFloat = 16
+    private static let textSize: CGFloat = 14
 
     func toEnd() { library?.end(id) }
     /// A chat switched to opens at its end, never where it was left or on its way down.
