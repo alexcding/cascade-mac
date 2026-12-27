@@ -79,7 +79,8 @@ actor NativeProcessResourceSampler {
     }
 
     // WebKit's content, networking and GPU processes, and the other XPC services macOS
-    // starts for the app, name the app as their responsible process.
+    // starts for the app, name the app as their responsible process. So does what a program in a
+    // terminal left running when it ended, a build or dev server, which is the person's.
     private static func helpers(of owner: Int32, excluding seen: Set<Int32>) -> [ProcessResourceCounter] {
         guard let responsiblePID else { return [] }
         var pids = [Int32](repeating: 0, count: 8192)
@@ -87,10 +88,20 @@ actor NativeProcessResourceSampler {
         guard count > 0 else { return [] }
         return pids.prefix(Int(count)).compactMap { pid in
             guard pid > 1, !seen.contains(pid), responsiblePID(pid) == owner,
-                  let found = counter(pid: pid, group: .helpers, parent: nil) else { return nil }
+                  let found = counter(pid: pid, group: isOwn(pid) ? .helpers : .terminals, parent: nil) else { return nil }
             guard found.name.hasPrefix("com.apple.WebKit.") else { return found }
             return counter(pid: pid, group: .web, parent: nil)
         }
+    }
+
+    /// macOS's or the app's own program; one whose path cannot be read passes for it.
+    private static func isOwn(_ pid: Int32) -> Bool {
+        var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return true }
+        return isOwn(path: String(cString: buffer))
+    }
+    static func isOwn(path: String) -> Bool {
+        ["/System/", "/Library/Apple/", "/usr/libexec/", Bundle.main.bundlePath + "/"].contains { path.hasPrefix($0) }
     }
 
     func sample(roots: [ResourceRoot]) throws -> ResourceUsageSample {

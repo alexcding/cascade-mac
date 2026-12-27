@@ -55,6 +55,13 @@ private func resourceCounter(pid: Int32 = 20, start: UInt64 = 1, cpu: UInt64, ti
     #expect(apart.processes.filter { $0.pid == child.processIdentifier }.map(\.group) == [.app])
 }
 
+@Test func whatATerminalLeftRunningIsNotAHelper() {
+    for own in ["/System/Library/Frameworks/WebKit.framework/XPCServices/com.apple.WebKit.GPU", "/usr/libexec/xpcproxy", Bundle.main.bundlePath + "/Contents/Helpers/cascade-ptyd"] {
+        #expect(NativeProcessResourceSampler.isOwn(path: own))
+    }
+    for other in ["/opt/homebrew/bin/node", "/usr/bin/java", "/Users/me/bin/server"] { #expect(!NativeProcessResourceSampler.isOwn(path: other)) }
+}
+
 @Test func nativeResourceReadDoesNotStartMissingDaemon() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("resources-\(UUID().uuidString)")
     let socket = "/tmp/resource-\(UUID().uuidString).sock"
