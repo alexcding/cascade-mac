@@ -125,7 +125,8 @@ impl Surface {
     }
     pub fn detach(&mut self) {
         if let Some(host) = &mut self.host {
-            host.detach_surface()
+            host.detach_surface();
+            host.trim_memory(true);
         }
     }
     /// # Safety

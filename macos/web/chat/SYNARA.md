@@ -63,6 +63,10 @@ what the CLI reported (`mergeDynamicModelOptions`), behind one global, `cascadeM
 app runs it in JavaScriptCore (`Services/Chat/ChatModelCatalog.swift`) so a new chat's form lists
 and a chat's message box list models as Synara does; no page loads it, and it reaches nothing.
 
+The build evaluates the fixed tables exported by `src/modelTables.ts` once and bundles their
+JSON into this script. This keeps the contract validators out of JavaScriptCore. The picker
+still merges the CLI's live descriptors and calculates traits when the app asks for them.
+
 ## Shims
 
 A shim lives at `src/shims/<area>/<path>` and replaces `<area>`'s module at that path wherever

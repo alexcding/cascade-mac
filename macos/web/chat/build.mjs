@@ -17,6 +17,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { here, loadShims, resolveSpec, vendorRoot } from "./scripts/synara-paths.mjs";
 
@@ -197,9 +198,25 @@ for (const [source, name] of workers) {
   await build({ ...common, entryPoints: [source], outfile: join(out, name), format: "esm" });
 }
 
-// Synara's model catalogue and merge as one script the app runs in JavaScriptCore
-// (ChatModelCatalog in the app; src/modelCatalog.ts): no page loads it.
-await build({ ...common, entryPoints: [join(here, "src/modelCatalog.ts")], outfile: join(out, "ChatModelCatalog.js"), format: "iife" });
+// Only the standalone JavaScriptCore picker needs this subset of the contracts.
+// Evaluate the fixed tables once here so opening a chat skips schema initialization.
+const tables = join(temp, "modelTables.mjs");
+await build({ ...common, entryPoints: [join(srcRoot, "modelTables.ts")], outfile: tables, platform: "node", format: "esm" });
+const catalogData = join(temp, "modelTables.json");
+writeFileSync(catalogData, JSON.stringify(await import(pathToFileURL(tables))));
+const catalogContracts = {
+  name: "catalog-contracts",
+  setup(builder) {
+    builder.onResolve({ filter: /^@synara\/contracts$/ }, () => ({ path: catalogData }));
+  },
+};
+await build({
+  ...common,
+  plugins: [catalogContracts, synaraPlugin],
+  entryPoints: [join(srcRoot, "modelCatalog.ts")],
+  outfile: join(out, "ChatModelCatalog.js"),
+  format: "iife",
+});
 
 // Tailwind compiles Synara's theme and utilities; any CSS the bundle imports follows.
 const tailwindOut = join(temp, "tailwind.css");

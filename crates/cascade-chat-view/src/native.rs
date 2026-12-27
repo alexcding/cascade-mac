@@ -42,7 +42,8 @@ impl<S: Page> Mounted<S> {
     }
     pub fn detach(&mut self) {
         if let Some(h) = &mut self.host {
-            h.detach_surface()
+            h.detach_surface();
+            h.trim_memory(true);
         }
     }
     pub fn selected(&self) -> Option<String> {

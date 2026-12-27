@@ -160,6 +160,31 @@ final class ChatTranscriptTests: XCTestCase {
         chat.retire()
     }
 
+    @MainActor func testIdleChatKeepsItsPictureAndResumesScrolling() async throws {
+        let (chat, _, window, transcript, view) = try await open(try Self.long(reply: "At the end."))
+        let layer = try XCTUnwrap(view.layer as? CAMetalLayer)
+        let capture = unsafeBitCast(try XCTUnwrap(dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage")), to: Capture.self)
+        func ink() throws -> Int {
+            let image = NSBitmapImageRep(cgImage: try XCTUnwrap(capture(.null, 1 << 3, UInt32(window.windowNumber), 1)?.takeRetainedValue()))
+            return Self.inked(image, in: view.convert(view.bounds, to: nil), of: window)
+        }
+        try await Self.events(for: .milliseconds(600))
+        let full = layer.drawableSize
+        XCTAssertEqual(layer.maximumDrawableCount, 3)
+        XCTAssertTrue(chat.chat.atEnd)
+        try await Self.events(for: .seconds(3))
+        XCTAssertEqual(Self.frames(of: full), 1, "only the displayed frame stays resident")
+        XCTAssertGreaterThan(try ink(), 200)
+        try Self.wheel(view, at: view.convert(NSPoint(x: 200, y: 280), to: nil), by: 900)
+        try await Self.until { !chat.chat.atEnd }
+        XCTAssertFalse(chat.chat.atEnd)
+        XCTAssertGreaterThan(try ink(), 200)
+        transcript.toEnd()
+        try await Self.until { chat.chat.atEnd }
+        XCTAssertTrue(chat.chat.atEnd)
+        XCTAssertEqual(layer.drawableSize, full)
+    }
+
     /// Its page hidden, or taken off screen, a chat lets its frames go; seen again it is drawn at once, and stays.
     @MainActor func testAChatOutOfSightLetsItsFramesGo() async throws {
         let (chat, _, window, transcript, view) = try await open(try Self.fixture())

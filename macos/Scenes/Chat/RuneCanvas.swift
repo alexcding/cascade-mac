@@ -1,21 +1,59 @@
 import AppKit
 import QuartzCore
 import IOSurface
+import os
 
 /// Core Animation may still display an earlier drawable when Rune acquires
 /// the next one. Track the pool weakly so resizing can free unused surfaces.
 private final class RuneLayer: CAMetalLayer {
     private let surfaces = NSHashTable<IOSurface>.weakObjects()
+    private let presented = OSAllocatedUnfairLock<Int?>(initialState: nil)
+    private weak var latest: IOSurface?
+    private var latestID: Int?
+    private var idle: Task<Void, Never>?
+    private var resting = false
     override func nextDrawable() -> (any CAMetalDrawable)? {
+        idle?.cancel()
+        idle = nil
+        if resting { reclaimFrames() }
         let drawable = super.nextDrawable()
-        if let surface = drawable?.texture.iosurface { surfaces.add(surface) }
+        if let drawable, let surface = drawable.texture.iosurface {
+            surfaces.add(surface)
+            latest = surface
+            latestID = drawable.drawableID
+            drawable.addPresentedHandler { [presented] frame in
+                if frame.presentedTime > 0 { presented.withLock { $0 = frame.drawableID } }
+            }
+        }
         return drawable
     }
+    // A hover that produces no drawable should neither delay nor repeat cleanup.
+    @MainActor func restWhenIdle() {
+        guard idle == nil, latest != nil else { return }
+        idle = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            self?.releaseSpares()
+        }
+    }
+    private func releaseSpares() {
+        // A late or skipped present can leave an earlier buffer on screen.
+        guard !resting, let latest, let latestID, presented.withLock({ $0 }) == latestID else { return }
+        resting = true
+        for surface in surfaces.allObjects where surface !== latest && !surface.isInUse {
+            surface.setPurgeable(.purgeableVolatile, oldState: nil)
+        }
+    }
     func releaseFrames() {
+        idle?.cancel()
+        idle = nil
+        latest = nil
+        latestID = nil
         drawableSize = CGSize(width: 1, height: 1)
         for surface in surfaces.allObjects { surface.setPurgeable(.purgeableVolatile, oldState: nil) }
     }
     func reclaimFrames() {
+        resting = false
         for surface in surfaces.allObjects { surface.setPurgeable([], oldState: nil) }
     }
 }
@@ -97,12 +135,15 @@ private final class RuneLayer: CAMetalLayer {
     /// A host frame. Window tests also supply a clock when AppKit suspends
     /// the display link on a locked or headless Mac.
     func drawFrame(_ dt: Float) {
-        guard visible, let window, let layer = layer as? CAMetalLayer, !bounds.isEmpty else { return stop() }
+        guard visible, let window, let layer = layer as? RuneLayer, !bounds.isEmpty else { return stop() }
         let scale = window.backingScaleFactor
         layer.contentsScale = scale
         if library.frame(chat, Unmanaged.passUnretained(layer).toOpaque(), Float(bounds.width), Float(bounds.height), Float(scale), dt) {
             refresh()
-        } else { stop() }
+        } else {
+            stop()
+            layer.restWhenIdle()
+        }
     }
 
     override func updateTrackingAreas() {

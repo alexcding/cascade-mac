@@ -118,6 +118,9 @@ approval or the agent's questions stand in the box's place (`AgentPromptPanel.sw
 chat and for one of our own (`LiveChat`). A turn's changed files open the app's diff. Not in it: ⌘F, Select All, editing, reverting and
 forking from a message, undoing a turn's files, inline visuals (their tool is not offered), what voice control would read of it, and VoiceOver.
 The app owns the menus, clipboard and windows. The display link drives the Metal surface.
+On the Mac, `RuneCanvas` keeps triple buffering during interaction. After two idle seconds
+it lets macOS reclaim unused buffers once Metal confirms the latest frame reached the screen.
+Hidden views detach and call Rune's `trim_memory(true)` to release cached rendering resources.
 `src/native.rs` hosts diff and review states, with `mac/lib.rs` dispatching calls by view ID.
 
 ## The Changes diff
