@@ -35,6 +35,25 @@ import UIKit
         #expect(stage.list.view.window == nil, "with less motion it is there and gone at once")
     }
 
+    /// The screen's size may change with the list open, as it does for the pictures the system takes of an app put away.
+    @Test(arguments: [true, false]) func theChatHasAllOfTheScreenWheneverItsSizeChanged(opened: Bool) async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let stage = SidebarStageController(chat: Color.white, list: Color.clear, bar: Color.clear.frame(height: 60), open: opened)
+        stage.still = true
+        let window = UIWindow(windowScene: scene), whole = window.bounds.size
+        window.rootViewController = stage
+        window.makeKeyAndVisible()
+        for size in [CGSize(width: whole.height, height: whole.width), CGSize(width: whole.width / 2, height: whole.height / 2), whole] {
+            stage.show(true)
+            window.bounds.size = size
+            window.layoutIfNeeded()
+            #expect(stage.list.view.convert(CGPoint.zero, to: window) == .zero && stage.list.view.bounds.size == size)
+            stage.show(false)
+            window.layoutIfNeeded()
+            #expect(stage.chat.view.convert(stage.chat.view.bounds, to: window) == CGRect(origin: .zero, size: size))
+        }
+    }
+
     @Test func theBlurOutlastsAChangeOfLook() async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let window = UIWindow(windowScene: scene), blur = ProgressiveBlurView(frame: scene.effectiveGeometry.coordinateSpace.bounds)

@@ -245,3 +245,30 @@ private func permission(_ type: String, _ id: String, outcome: String? = nil, te
     #expect(throws: BackendError.self) { try ready("❯ 1. Yes\n  2. No") }
     #expect(throws: BackendError.self) { try ready(nil) }
 }
+
+/// A phone's message is typed as one from the Mac's own chat is: a question or a list stops it, and nothing else does.
+@MainActor @Test func aPhonesMessageStopsForAQuestionAlone() {
+    let turns = connectedTurns(), footer = ["", "  GPT-6.3 Astra high · ~/work", "  ← for agents · ? for shortcuts"]
+    var seen = false
+    func asks(_ rows: [String], by driver: any AgentDriver = CodexDriver(), transcript: Bool = false, atPrompt: Bool = false, typed: String? = nil) -> Bool {
+        RemoteAgentPrompt.asks(driver: driver, turns: turns, rows: rows, transcriptAsking: transcript, atPrompt: atPrompt, promptSeen: &seen, typed: typed)
+    }
+    let menu = ["› 1. Save", "  2. Cancel", "  enter select · esc back"], rule = String(repeating: "─", count: 60)
+    // What was left at the prompt, a screen being redrawn, or none read.
+    for rows in [["› Is this all done yet?"] + footer, ["Working…"], []] { #expect(!asks(rows)) }
+    #expect(!asks([rule, "❯ a draft", rule], by: ClaudeDriver()))
+    #expect(asks(menu) && asks(["❯ 1. Yes", "  2. No"], by: ClaudeDriver()))
+    seen = false
+    #expect(asks(["Continue?"], transcript: true) && !asks(["Continue?"], transcript: true, atPrompt: true))
+    #expect(!asks(["› 1. fix it", "  2. test it"] + footer, typed: "1. fix it\n2. test it"))
+    #expect(asks(menu, typed: "hello"))
+    // One may have been missed: the agent's own prompt on the screen says there is none, for the rest of the message too.
+    turns.promptsUnheard()
+    #expect(asks(["› a draft"] + footer))
+    #expect(!asks(["› Ask Codex to do anything"] + footer) && seen)
+    #expect(!asks(["› hello"] + footer, typed: "hello"))
+    // One just asked may not be drawn yet.
+    seen = false
+    turns.receivePermission(permission("agent-permission", "approval"))
+    #expect(asks(["› Ask Codex to do anything"] + footer) && !seen)
+}

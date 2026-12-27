@@ -78,11 +78,22 @@ final class SidebarStageController<Chat: View, List: View, Bar: View>: UIViewCon
     }
 
     private func fill(_ outer: UIView, with inner: UIView) {
-        // Not by its frame, which would take back how far it is moved.
-        inner.bounds = outer.bounds
-        inner.center = CGPoint(x: outer.bounds.midX, y: outer.bounds.midY)
-        inner.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         outer.addSubview(inner)
+        // What is moved is sized here at each layout: resized by itself it goes by its frame, which has how far back it
+        // went in it, and the chat was left narrower than the screen.
+        if outer === view { size(inner) } else {
+            inner.frame = outer.bounds
+            inner.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        }
+    }
+    private func size(_ part: UIView) {
+        part.bounds.size = view.bounds.size
+        part.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        for part in [behind, blur, veil.view!, over] where part.superview === view && part.bounds.size != view.bounds.size { size(part) }
     }
 
     /// Over the chat only while it is seen: away, it costs nothing.

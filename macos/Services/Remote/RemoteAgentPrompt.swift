@@ -11,9 +11,6 @@ import Foundation
         let atPrompt: Bool
     }
 
-    /// What was pasted of a message so far: its words, and its files as they are typed.
-    struct Pasted: Equatable { let text: String, files: [String] }
-
     /// Destructive handoffs require the CLI's positively identified empty, idle composer.
     static func canLeave(driver: any AgentDriver, screen: String) -> Bool {
         let rows = screen.components(separatedBy: "\n")
@@ -21,11 +18,34 @@ import Foundation
             && driver.menuReader?(rows) == nil && !TerminalText.hasMenu(in: rows, excludingPaste: nil)
     }
 
+    /// Whether the terminal shows a question or a list now, told as the Mac's own chat tells it
+    /// (`TranscriptChatModel.asksNow`). `promptSeen` is kept from one look of a message to the next: what is typed
+    /// hides the prompt that showed any question over.
+    static func asks(driver: any AgentDriver, turns: AgentTurnTracker, rows: [String], transcriptAsking: Bool,
+                     atPrompt: Bool, promptSeen: inout Bool, typed: String?) -> Bool {
+        let told = transcriptAsking || turns.mayBeAsking
+        if driver.promptLine(rows) != nil {
+            // One just asked may not be drawn yet.
+            if told, let heard = turns.heardAt, Date().timeIntervalSince(heard) < 2 { return !atPrompt }
+            promptSeen = true
+            return false
+        }
+        if told, !atPrompt, !promptSeen { return true }
+        if typed == nil, driver.menuReader?(rows) != nil { return true }
+        return TerminalText.hasMenu(in: rows, excludingPaste: typed)
+    }
+
+    /// The transcript shows the agent back at its prompt after `began`, which no hook tells of an interrupt.
+    static func returned(_ transcript: AgentTranscript?, since began: Date?) -> Bool {
+        guard let ended = TranscriptTurn.parse(transcript?.atPrompt) else { return false }
+        return began.map { ended > $0 } ?? true
+    }
+
     /// A new agent may show its input line before any turn hook fires.
     /// After paste that line may contain text. Always veto a menu or question,
     /// even when a previous hook said the terminal was idle.
     static func ready(driver: any AgentDriver, turns: AgentTurnTracker, screen: String?,
-                      transcriptAsking: Bool = false, pasted: String? = nil, files: [String] = []) throws -> Bool {
+                      transcriptAsking: Bool = false, pasted: String? = nil) throws -> Bool {
         guard turns.streamAvailable, let screen, !screen.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw BackendError.operation(String(localized: "The Mac can’t check the terminal right now. Try again when it reconnects."))
         }
@@ -38,7 +58,6 @@ import Foundation
             // A paste replaces the placeholder. A bare question or a different
             // draft must never inherit permission to press Return from a hook.
             guard let draft = driver.composerText(rows) else { return false }
-            if !files.isEmpty { return holds(draft, files: files, text: pasted) }
             func words(_ text: String) -> [Substring] { text.split(whereSeparator: \.isWhitespace) }
             return !words(pasted).isEmpty && words(draft) == words(pasted)
         }
@@ -52,17 +71,5 @@ import Foundation
             throw BackendError.operation(String(localized: "Check Terminal for a question before sending."))
         }
         return driver.promptLine(rows) != nil
-    }
-
-    /// Whether the agent's box has each file and the words, and nothing else. A picture it took shows as `[Image #1]`, any
-    /// other file as its path, which a row's end may break.
-    private static func holds(_ draft: String, files: [String], text: String) -> Bool {
-        func bare(_ text: String) -> String { text.filter { !$0.isWhitespace } }
-        var left = bare(draft)
-        for file in files {
-            guard let place = left.range(of: bare(file)) ?? left.firstRange(of: /\[Image#\d+\]/) else { return false }
-            left.removeSubrange(place)
-        }
-        return left == bare(text)
     }
 }
