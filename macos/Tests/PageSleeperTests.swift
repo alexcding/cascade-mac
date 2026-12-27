@@ -252,6 +252,26 @@ private final class TinyWeb: @unchecked Sendable {
         await store.remove(id: "scratch"); await store.stop()
     }
 
+    func testASessionsPageLoadsOnlyOnceItIsOnScreen() async throws {
+        let web = TinyWeb(), base = try await web.start(), service = SleeperWorkspace()
+        let store = ViewerStore()
+        store.prepareContext = { $0.configureWorkspace(factory: NativeWorkspaceFeatureFactory(), service: service) }
+        // As a launch finds it: the panel was shut when the app was last quit.
+        let context = store.restore(id: "scratch", url: base + "/1", title: "")
+        context.setPane(.off)
+        store.select(id: "scratch", url: "", title: "")
+        let page = try XCTUnwrap(context.activePage)
+        XCTAssertTrue(context.pane == .off && page.webView == nil, "behind the shut panel nothing loads")
+        context.setPane(.term)
+        try await loaded(page, "Page /1")
+
+        let blank = context.openBlankPage()
+        XCTAssertTrue(blank.shown && blank.webView == nil, "a New Tab has nothing to load")
+        blank.navigate(base + "/2")
+        try await loaded(blank, "Page /2")
+        await store.remove(id: "scratch"); await store.stop()
+    }
+
     func testLettingAPopupGoLeavesThePageThatOpenedItRunning() async throws {
         let web = TinyWeb(), base = try await web.start()
         let context = WorkspaceContext(id: "task:popup", sourceURL: base + "/a", title: "")
