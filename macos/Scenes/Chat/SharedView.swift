@@ -153,13 +153,16 @@ enum EditCommand: String, CaseIterable {
     func sightChanged() {
         guard let view else { return }
         // `isHiddenOrHasHiddenAncestor` says no of a view being taken out of a hidden page, still in its window.
-        let seen = view.window != nil && !sequence(first: view, next: \.superview).contains(where: \.isHidden)
-        if seen, !inSight { cameIntoSight() }
-        inSight = seen
+        let hidden = sequence(first: view, next: \.superview).filter(\.isHidden)
+        // Not before it has its size: what is drawn then is empty.
+        let seen = view.window != nil && hidden.isEmpty && !view.bounds.isEmpty
+        // A column folded for the pane beside it is no other page.
+        if view.window == nil || hidden.contains(where: { !($0.superview is NSSplitView) }) { left = true }
+        if seen, left { left = false; cameIntoSight() }
         library?.seen(Unmanaged.passUnretained(view).toOpaque(), seen)
     }
-    private var inSight = false
-    /// It is about to be drawn, having been out of sight.
+    private var left = false
+    /// It is about to be drawn, having been left for another page.
     func cameIntoSight() {}
 
     func close() {

@@ -64,8 +64,9 @@ final class ChatSurfaceHost: NSView, NSMenuItemValidation {
         guard transcript.ready else { view.isHidden = true; return }
         let arrived = view.superview !== self
         if arrived { addSubview(view); followAppearance() }
-        if view.frame != bounds { view.frame = bounds }
-        if arrived || view.isHidden { view.isHidden = false; transcript.hostChanged(); transcript.sightChanged() }
+        let sized = view.frame != bounds
+        if sized { view.frame = bounds }
+        if arrived || view.isHidden { view.isHidden = false; transcript.hostChanged(); transcript.sightChanged() } else if sized { transcript.sightChanged() }
     }
 
     override func layout() {

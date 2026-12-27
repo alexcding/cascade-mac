@@ -213,6 +213,31 @@ final class ChatTranscriptTests: XCTestCase {
         XCTAssertLessThanOrEqual(landed, 4, "one switched to is not")
     }
 
+    /// The pane beside it maximized and put back is no switch: the reader's place is kept.
+    @MainActor func testAChatFoldedForThePaneKeepsItsPlace() async throws {
+        let (chat, _, window, _, view) = try await open(try Self.long(reply: "Short."))
+        let page = try XCTUnwrap(window.contentView), layer = try XCTUnwrap(view.layer as? CAMetalLayer)
+        window.contentView = nil
+        let split = NSSplitViewController(), screen = NSViewController(), pane = NSViewController()
+        screen.view = page; pane.view = NSView()
+        for each in [screen, pane] { split.addSplitViewItem(NSSplitViewItem(viewController: each)) }
+        split.splitViewItems[0].minimumThickness = 500; split.splitViewItems[0].canCollapse = true
+        window.contentViewController = split
+        window.setContentSize(NSSize(width: 900, height: 760))
+        try await Self.until { view.window === window && view.frame.width >= 500 && chat.chat.atEnd }
+        try await Self.events(for: .milliseconds(500))
+        try Self.wheel(view, at: view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil), by: 900)
+        try await Self.until { !chat.chat.atEnd }
+        XCTAssertFalse(chat.chat.atEnd)
+        split.splitViewItems[0].isCollapsed = true
+        try await Self.events(for: .milliseconds(300))
+        XCTAssertEqual(layer.drawableSize, CGSize(width: 1, height: 1), "folded, it is out of sight")
+        split.splitViewItems[0].isCollapsed = false
+        try await Self.events(for: .milliseconds(800))
+        XCTAssertGreaterThan(layer.drawableSize.width, 500)
+        XCTAssertFalse(chat.chat.atEnd, "it is where it was left")
+    }
+
     /// The reader scrolls, goes back to the end, selects and copies, and opens a link; a reply that grows is followed.
     @MainActor func testTheReaderWorksTheConversation() async throws {
         // Never the person's own clipboard.

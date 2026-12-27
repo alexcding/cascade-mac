@@ -176,6 +176,7 @@ impl Chat {
         if writing.is_none() { self.finish(cx) }
         self.jump = self.jump.filter(|j| !sent && !fresh && j.row < count);
         if (self.held.take() == Some(true) && count < old.len()) || sent { self.follow.to_end() }
+        if sent { self.landed = None }
         self.mark();
         self.woken = true;
         self.tick(cx);
