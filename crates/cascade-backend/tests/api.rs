@@ -50,14 +50,16 @@ async fn health_identifies_the_rust_backend() {
 
 #[tokio::test]
 async fn project_task_and_dashboard_contracts_round_trip() {
-    let (app, _directory) = app();
-    let (_, project) = json_request(&app, "POST", "/api/projects", json!({"name":"Native","repo":"openai/codex","workspace":"/tmp/native","jiraProjectKey":"task"})).await;
+    let (app, directory) = app();
+    // A folder that is not there, in the test's own: one that is and is no repository is refused.
+    let workspace = directory.path().join("native").to_string_lossy().into_owned();
+    let (_, project) = json_request(&app, "POST", "/api/projects", json!({"name":"Native","repo":"openai/codex","workspace":workspace,"jiraProjectKey":"task"})).await;
     assert_eq!(project["name"], "Native");
     assert_eq!(project["repo"], "openai/codex");
     assert_eq!(project["jiraProjectKey"], "TASK");
     let id = project["id"].as_str().unwrap();
 
-    let (status, _) = json_request(&app, "POST", "/api/tasks", json!({"id":"session-1","projectId":id,"workspace":"/tmp/native","worktree":"/tmp/native.worktrees/task"})).await;
+    let (status, _) = json_request(&app, "POST", "/api/tasks", json!({"id":"session-1","projectId":id,"workspace":workspace,"worktree":format!("{workspace}.worktrees/task")})).await;
     assert_eq!(status, StatusCode::OK);
     let (_, tasks) = json_request(&app, "GET", "/api/tasks", Value::Null).await;
     assert_eq!(tasks[0]["id"], "session-1");
