@@ -7,11 +7,12 @@ struct SidebarListOptions: Codable, Equatable {
     enum Sort: String, Codable, CaseIterable {
         /// As dragged, then as created.
         case manual
-        /// Waiting on the person, then at work, then the rest by when they were last active.
+        /// Active First: those at work, waiting or done and not looked at, in the order they became so, then the idle
+        /// ones (`SidebarPlaces`). Named as it was first kept.
         case priority
         case created
 
-        /// "activity" was an order of its own once, which Priority's is but for what comes first.
+        /// "activity" was an order of its own once, which Active First's is but for what comes first.
         init(from decoder: any Decoder) throws {
             let value = try decoder.singleValueContainer().decode(String.self)
             self = Self(rawValue: value) ?? (value == "activity" ? .priority : .manual)
@@ -75,10 +76,9 @@ struct SidebarListOptions: Codable, Equatable {
         }
         submenu(String(localized: "Sort By"), "arrow.up.arrow.down", in: menu) { sort in
             sort.addItem(.sectionHeader(title: String(localized: "Sessions")))
-            for (value, title) in [(SidebarListOptions.Sort.manual, String(localized: "Manual Order")), (.priority, String(localized: "Priority")),
+            for (value, title) in [(SidebarListOptions.Sort.manual, String(localized: "Manual Order")), (.priority, String(localized: "Active First")),
                                    (.created, String(localized: "Date Created"))] {
-                let item = add(title, options.sort == value, to: sort) { $0.sort = value }
-                if value == .priority { item.subtitle = String(localized: "Waiting for you, working, then the most recent") }
+                add(title, options.sort == value, to: sort) { $0.sort = value }
             }
             if options.groupsProjects {
                 sort.addItem(.sectionHeader(title: String(localized: "Projects")))

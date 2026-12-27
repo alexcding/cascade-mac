@@ -65,6 +65,8 @@ struct SidebarSessionStatus: Equatable {
     var cli: String?
     /// Since when it is busy.
     var since: Date?
+    /// Its dot is lit: loading, yellow or green (`SidebarPlaces`).
+    var active: Bool { busy || needsInput || done }
 }
 
 /// What the sidebar draws of a chat: its agent's state, as the backend last reported it.
@@ -169,8 +171,8 @@ struct SidebarEntry: Equatable {
     /// folder is there only once there is a chat; its button starts another, as does New Task.
     ///
     /// The menu beside Tasks says how they are listed (`order.list`): without the folders, sorted, or only
-    /// some. `activity` is when each session and chat was last active, by `previewKey`; `kept`, the row
-    /// selected, is listed whatever the filters say.
+    /// some. `activity` is when each session and chat was last active, by `previewKey`; `places`, where Active
+    /// First has each; `kept`, the row selected, is listed whatever the filters say.
     ///
     /// Each paired Mac follows in a section of its own, headed by its name, of the same rows (`remoteRows`),
     /// listed as Tasks is but for which of its projects are (`order.list(on:)`).
@@ -179,16 +181,11 @@ struct SidebarEntry: Equatable {
     static func make(projects: [Project], sessions: [WorkspaceSession],
                      status: [String: SidebarSessionStatus] = [:], order: SidebarOrder = .init(),
                      chats: [ChatThreadShell] = [], remote: [SidebarRemoteSection] = [],
-                     pullRequests: Int = 0, activity: [String: Date] = [:], kept: SidebarDestination? = nil,
-                     now: Date = Date()) -> [Self] {
+                     pullRequests: Int = 0, activity: [String: Date] = [:], places: SidebarPlaces = .init(),
+                     kept: SidebarDestination? = nil, now: Date = Date()) -> [Self] {
         let list = order.list
         let projects = displayOrder(projects, dragged: order.projects)
         let since = list.since(now)
-        func moments(_ entry: Self, created: String?, updated: String? = nil, working: Bool) -> (active: Date, created: Date) {
-            let created = created.flatMap(backendTimestamp) ?? .distantPast
-            let last = entry.previewKey.flatMap { activity[$0] } ?? updated.flatMap(backendTimestamp) ?? created
-            return (working ? now : max(last, created), created)
-        }
         func row(_ session: WorkspaceSession) -> Row {
             let state = status[session.id] ?? SidebarSessionStatus(cli: session.cli)
             var tip = session.worktree
@@ -198,19 +195,16 @@ struct SidebarEntry: Equatable {
                              role: .session(state)).withTip(tip)
             entry.forked = session.forkedFrom?.isEmpty == false
             entry.twoLines = list.twoLines
-            // Date.now would differ at each build: one at work is as recent as any, and equal to the others.
-            let when = moments(entry, created: session.createdAt, working: state.busy)
-            return Row(entry: entry, project: session.projectId, cli: state.cli ?? session.cli,
-                       rank: state.needsInput ? 0 : state.busy ? 1 : 2, active: when.active, created: when.created, since: state.since)
+            return Row(entry, project: session.projectId, cli: state.cli ?? session.cli, state: state, since: state.since,
+                       last: activity[entry.id], created: session.createdAt, places: places, now: now)
         }
         func row(_ chat: ChatThreadShell) -> Row {
             // Not a project's: a row is its title alone.
             var entry = Self(id: "chat:\(chat.id)", title: chat.label, symbol: "chat", detail: chat.cwd, destination: .chat(chat.id),
                              role: .chat(.init(chat))).withTip(chat.cwd)
             entry.twoLines = list.twoLines
-            let when = moments(entry, created: chat.createdAt, updated: chat.updatedAt, working: chat.working)
-            return Row(entry: entry, project: chatsID, cli: chat.cli, rank: chat.needsInput ? 0 : chat.working ? 1 : 2,
-                       active: when.active, created: when.created, since: chat.workingSince)
+            return Row(entry, project: chatsID, cli: chat.cli, state: SidebarChatStatus(chat).session, since: chat.workingSince,
+                       last: activity[entry.id] ?? chat.lastTurnAt, created: chat.createdAt, places: places, now: now)
         }
         let open = { (id: String) in !order.hiddenSections.contains(id) }
         func label(_ id: String, _ title: String) -> Self {
@@ -249,7 +243,7 @@ struct SidebarEntry: Equatable {
             var heading = label(remotePrefix + section.peer.id, section.peer.name)
             heading.filtering = list.filters
             result.append(heading)
-            if open(heading.id) { result += remoteRows(section, list: list, kept: kept, now: now) }
+            if open(heading.id) { result += remoteRows(section, list: list, places: places, kept: kept, now: now) }
         }
         return result
     }
@@ -258,14 +252,32 @@ struct SidebarEntry: Equatable {
     private struct Row {
         var entry: SidebarEntry
         let project: String, cli: String?
-        /// Waiting on the person, running, then the rest: a finished one is as an idle one, so seeing it never moves it.
-        let rank: Int
+        /// Since when it stands among the active ones, its dot lit or out only just now (`SidebarPlaces`); nil for an idle one.
+        let began: Date?
+        /// When it was last active: now, for one at work.
         let active: Date, created: Date
         /// Whether when it was last active is known. An older paired Mac does not say, and no number of days
         /// leaves out what may have been active in them.
-        var dated = true
-        /// Since when it is at work, where that is known.
-        var since: Date?
+        let dated: Bool
+
+        init(_ entry: SidebarEntry, project: String, cli: String?, state: SidebarSessionStatus, since: Date?, last: Date?, created: String?,
+             places: SidebarPlaces, now: Date, dated: Bool = true) {
+            let created = created.flatMap(backendTimestamp) ?? .distantPast
+            (self.entry, self.project, self.cli, self.created) = (entry, project, cli, created)
+            began = places.began(entry.id) ?? (state.active ? since ?? .distantFuture : nil)
+            active = state.busy ? now : max(places.rested(entry.id) ?? created, last ?? created, created)
+            self.dated = state.busy || dated
+        }
+
+        /// Before `other` with the active ones first, by when they became so, then the idle ones, the latest first.
+        func goesFirst(over other: Row) -> Bool? {
+            switch (began, other.began) {
+            case (let a?, let b?): a == b ? nil : a < b
+            case (_?, nil): true
+            case (nil, _?): false
+            case (nil, nil): active == other.active ? nil : active > other.active
+            }
+        }
 
         func listed(by list: SidebarListOptions, since: Date?, kept: SidebarDestination?) -> Bool {
             if let kept, entry.destination == kept { return true }
@@ -276,18 +288,11 @@ struct SidebarEntry: Equatable {
     private struct Folder { let id: String, name: String, row: SidebarEntry }
 
     private static func sorted(_ rows: [Row], by sort: SidebarListOptions.Sort) -> [Self] {
-        // Those at work are as recent as each other, so one that starts goes after those already running
-        // rather than above them.
-        func recent(_ a: Row, _ b: Row) -> Bool? {
-            if a.active != b.active { return a.active > b.active }
-            let first = a.since ?? .distantFuture, second = b.since ?? .distantFuture
-            return first == second ? nil : first < second
-        }
         func before(_ a: Row, _ b: Row) -> Bool? {
             switch sort {
             case .manual: nil
             case .created: a.created == b.created ? nil : a.created > b.created
-            case .priority: a.rank != b.rank ? a.rank < b.rank : recent(a, b)
+            case .priority: a.goesFirst(over: b)
             }
         }
         return rows.enumerated().sorted { before($0.element, $1.element) ?? ($0.offset < $1.offset) }.map(\.element.entry)
@@ -347,7 +352,7 @@ struct SidebarEntry: Equatable {
     /// A paired Mac's rows, as this Mac's are: a folder for each project there, sessions of no project it
     /// listed, then its chats in theirs, listed as `list` says. No row names a path of this Mac's, so none
     /// offers Finder; a session opens its terminal there, and a chat opens read-only.
-    static func remoteRows(_ section: SidebarRemoteSection, list: SidebarListOptions = .init(),
+    static func remoteRows(_ section: SidebarRemoteSection, list: SidebarListOptions = .init(), places: SidebarPlaces = .init(),
                            kept: SidebarDestination? = nil, now: Date = Date()) -> [Self] {
         let peer = section.peer
         func row(_ session: WorkspaceSession) -> Row {
@@ -360,18 +365,16 @@ struct SidebarEntry: Equatable {
             entry.remoteAgentCLI = session.agent.driver?.cli
             // A Mac that does not say what its agents are at has nothing for a second line.
             entry.twoLines = list.twoLines && told?.said != nil
-            let created = session.createdAt.flatMap(backendTimestamp) ?? .distantPast, last = told?.lastActive
-            return Row(entry: entry, project: session.projectId, cli: state.cli, rank: state.needsInput ? 0 : state.busy ? 1 : 2,
-                       active: state.busy ? now : max(last ?? created, created), created: created, dated: state.busy || last != nil || told?.said != nil, since: state.since)
+            return Row(entry, project: session.projectId, cli: state.cli, state: state, since: state.since ?? told?.lastActive,
+                       last: told?.lastActive, created: session.createdAt, places: places, now: now,
+                       dated: told?.lastActive != nil || told?.said != nil)
         }
         func row(_ chat: ChatThreadShell) -> Row {
             let entry = Self(id: "remote-chat:\(peer.id):\(chat.id)", title: chat.label, symbol: "chat",
                              destination: .remoteChat(peer: peer.id, thread: chat.id), role: .chat(.init(chat)))
                 .withTip(String(localized: "On \(peer.name), read only"))
-            let created = chat.createdAt.flatMap(backendTimestamp) ?? .distantPast
-            let last = chat.updatedAt.flatMap(backendTimestamp) ?? created
-            return Row(entry: entry, project: chatsID, cli: chat.cli, rank: chat.needsInput ? 0 : chat.working ? 1 : 2,
-                       active: chat.working ? now : max(last, created), created: created, since: chat.workingSince)
+            return Row(entry, project: chatsID, cli: chat.cli, state: SidebarChatStatus(chat).session, since: chat.workingSince,
+                       last: chat.lastTurnAt, created: chat.createdAt, places: places, now: now)
         }
         let folders = section.projects.map { project in
             Folder(id: project.id, name: project.name,

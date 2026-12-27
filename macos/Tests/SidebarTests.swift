@@ -51,7 +51,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
     let activity = ["session:a": now.addingTimeInterval(-3_600), "session:b": now.addingTimeInterval(-5 * 86_400),
                     "session:x": now.addingTimeInterval(-7_200), "chat:c": now.addingTimeInterval(-60)]
     let status = ["a": SidebarSessionStatus(live: true, cli: "claude"), "b": SidebarSessionStatus(live: true, needsInput: true, cli: "codex"),
-                  "x": SidebarSessionStatus(live: true, busy: true, cli: "claude")]
+                  "x": SidebarSessionStatus(live: true, busy: true, cli: "claude", since: now.addingTimeInterval(-600))]
     func tasks(kept: SidebarDestination? = nil, _ change: (inout SidebarListOptions) -> Void) -> [SidebarEntry] {
         var order = SidebarOrder()
         change(&order.list)
@@ -67,9 +67,9 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
     #expect(SidebarListOptions().with { $0.hidesEmptyProjects = true }.leavesOut && !SidebarListOptions().leavesOut)
     // Sorted within each folder, or across them all without the folders.
     #expect(ids { $0.sort = .created }.prefix(3) == ["project:p1", "session:b", "session:a"])
-    #expect(ids { $0.sort = .priority }.prefix(3) == ["project:p1", "session:b", "session:a"], "one that waits on the person first")
-    #expect(ids { $0.groupsProjects = false; $0.groupsChats = false; $0.sort = .priority } == ["session:b", "session:x", "chat:c", "session:a"],
-            "then one at work, then the latest")
+    #expect(ids { $0.sort = .priority }.prefix(3) == ["project:p1", "session:b", "session:a"], "the active one first")
+    #expect(ids { $0.groupsProjects = false; $0.groupsChats = false; $0.sort = .priority } == ["session:x", "session:b", "chat:c", "session:a"],
+            "by when each became active, then the latest")
     let loose = tasks { $0.groupsProjects = false }
     #expect(loose.first { $0.id == "session:x" }?.subtitle == "Second", "without its folder a session says its project")
     #expect(ids { $0.projectsByActivity = true }.filter { $0.hasPrefix("project:") } == ["project:p2", "project:p1", "project:p3"])
@@ -110,7 +110,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
     #expect(try pick(["Two Lines"])?.twoLines == true)
     #expect(try pick(["Single Line"]) == nil, "chosen already")
     #expect(try pick(["Group By", "Chats"])?.groupsChats == false)
-    #expect(try pick(["Sort By", "Priority"])?.sort == .priority)
+    #expect(try pick(["Sort By", "Active First"])?.sort == .priority)
     #expect(try pick(["Sort By", "Last Activity"])?.projectsByActivity == true)
     #expect(try pick(["Filter", "Project", "Project"])?.only == ["p1"])
     #expect(try pick(["Filter", "Past Day"])?.days == 1)
@@ -118,21 +118,75 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
     #expect(try pick(["Filter", "Clear Filters"], from: .init(cli: "codex", days: 7)) == .init())
 }
 
-/// Sorted by priority: waiting on the person, running, then the rest, where a finished one stays as it is seen.
-@Test func seeingAFinishedSessionKeepsItsPlaceByPriority() {
+/// Active First: a row keeps its place while it is loading, yellow or green, and moves only as it goes idle.
+@Test func aRowMovesOnlyOnceItIsIdle() {
     let sessions = ["a", "b", "c", "d"].map { workspaceSession($0, created: "2026-01-01T00:00:00Z") }
-    let now = Date(timeIntervalSince1970: 1_768_000_000)
-    let activity = ["session:a": now.addingTimeInterval(-300), "session:b": now.addingTimeInterval(-60)]
+    let working = SidebarSessionStatus(live: true, busy: true), waiting = SidebarSessionStatus(live: true, busy: true, needsInput: true)
+    let done = SidebarSessionStatus(live: true, done: true), idle = SidebarSessionStatus(live: true)
+    var places = SidebarPlaces(), now = Date(timeIntervalSince1970: 1_768_000_000)
+    var status = ["a": idle, "b": idle, "c": idle, "d": idle]
     var order = SidebarOrder()
     order.list.sort = .priority
-    func ids(b: SidebarSessionStatus) -> [String] {
-        let status = ["a": SidebarSessionStatus(live: true, done: true), "b": b, "c": SidebarSessionStatus(live: true, busy: true),
-                      "d": SidebarSessionStatus(live: true, busy: true, needsInput: true)]
-        return SidebarEntry.make(projects: [sidebarProject], sessions: sessions, status: status, order: order, activity: activity, now: now)
+    func ids(_ change: [String: SidebarSessionStatus], after wait: TimeInterval = 60) -> [String] {
+        now += wait
+        status.merge(change) { $1 }
+        places.note(status: status, chats: [], remote: [], activity: [:], now: now)
+        return SidebarEntry.make(projects: [sidebarProject], sessions: sessions, status: status, order: order, places: places, now: now)
             .first { $0.id == "project:p1" }?.children.compactMap(\.sessionID) ?? []
     }
-    #expect(ids(b: SidebarSessionStatus(live: true, done: true)) == ["d", "c", "b", "a"])
-    #expect(ids(b: SidebarSessionStatus(live: true)) == ["d", "c", "b", "a"])
+    #expect(ids(["c": working]) == ["c", "a", "b", "d"])
+    #expect(ids(["b": working]) == ["c", "b", "a", "d"], "one that starts goes after the last active one")
+    #expect(ids(["d": working]) == ["c", "b", "d", "a"])
+    #expect(ids(["d": waiting]) == ["c", "b", "d", "a"], "yellow stays")
+    #expect(ids(["c": done]) == ["c", "b", "d", "a"], "green stays")
+    #expect(ids(["c": working, "d": working]) == ["c", "b", "d", "a"], "and so does one that goes on")
+    #expect(ids(["b": done]) == ["c", "b", "d", "a"])
+    #expect(ids(["b": idle]) == ["c", "b", "d", "a"], "seen, it does not move right away")
+    #expect(places.nextMove(after: now) == now + SidebarPlaces.linger)
+    #expect(ids([:], after: SidebarPlaces.linger) == ["c", "d", "b", "a"], "idle a while, it goes under the last active one")
+    #expect(places.nextMove(after: now) == nil)
+    #expect(ids(["c": idle]) == ["c", "d", "b", "a"])
+    #expect(ids(["c": working]) == ["c", "d", "b", "a"], "active again before that, it has not moved")
+    #expect(places.nextMove(after: now) == nil)
+    #expect(ids(["c": idle]) == ["c", "d", "b", "a"])
+    #expect(ids([:], after: SidebarPlaces.linger) == ["d", "c", "b", "a"], "over those idle before it")
+    #expect(ids(["c": working]) == ["d", "c", "b", "a"], "and starts again where it stands")
+}
+
+/// Projects by Last Activity go by the time alone: a finished session nobody has opened holds none on top.
+@Test func aGreenSessionDoesNotHoldItsProjectOnTop() {
+    let projects = [sidebarProject, Project(id: "p2", name: "Second", repo: "o/s", color: nil, workspace: "/tmp")]
+    let sessions = [workspaceSession("green", created: "2026-01-01T00:00:00Z"), workspaceSession("new", created: "2026-01-01T00:00:00Z", project: "p2")]
+    let now = Date(timeIntervalSince1970: 1_768_000_000)
+    let status = ["green": SidebarSessionStatus(live: true, done: true), "new": SidebarSessionStatus(live: true)]
+    var order = SidebarOrder()
+    order.list.projectsByActivity = true
+    let rows = SidebarEntry.make(projects: projects, sessions: sessions, status: status, order: order,
+                                 activity: ["session:green": now.addingTimeInterval(-86_400), "session:new": now.addingTimeInterval(-60)], now: now)
+    #expect(rows.map(\.id).filter { $0.hasPrefix("project:") } == ["project:p2", "project:p1"])
+}
+
+/// What is not an agent at work or a message leaves an idle chat where it is, and a turn queued after another
+/// does not send a chat behind the others.
+@Test func aChatKeepsItsPlaceThroughARenameAndAQueuedTurn() {
+    func chat(_ id: String, _ state: String, turn: String, updated: String) -> ChatThreadShell {
+        ChatThreadShell(id: id, projectId: ChatProject.standalone, title: id, workingDirectory: "/tmp", createdAt: "2026-01-01T00:00:00Z",
+                        updatedAt: updated, latestTurn: .init(state: state, startedAt: turn))
+    }
+    var places = SidebarPlaces(), order = SidebarOrder()
+    order.list.sort = .priority
+    func ids(_ chats: [ChatThreadShell]) -> [String] {
+        places.note(status: [:], chats: chats, remote: [], activity: [:], now: Date(timeIntervalSince1970: 1_768_000_000))
+        return SidebarEntry.make(projects: [], sessions: [], order: order, chats: chats, places: places)
+            .first { $0.id == SidebarEntry.chatsID }?.children.compactMap(\.chatID) ?? []
+    }
+    let old = chat("old", "completed", turn: "2026-01-02T00:00:00Z", updated: "2026-01-02T00:00:00Z")
+    let new = chat("new", "completed", turn: "2026-01-03T00:00:00Z", updated: "2026-01-03T00:00:00Z")
+    #expect(ids([old, new]) == ["new", "old"])
+    #expect(ids([chat("old", "completed", turn: "2026-01-02T00:00:00Z", updated: "2026-01-04T00:00:00Z"), new]) == ["new", "old"])
+    let first = chat("old", "running", turn: "2026-01-05T00:00:00Z", updated: ""), second = chat("new", "running", turn: "2026-01-05T00:01:00Z", updated: "")
+    #expect(ids([first, second]) == ["old", "new"])
+    #expect(ids([chat("old", "running", turn: "2026-01-05T00:02:00Z", updated: ""), second]) == ["old", "new"])
 }
 
 /// One that starts working joins those already running below them, whatever its place in the manual order.

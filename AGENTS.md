@@ -279,8 +279,9 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
 - **A removed session on screen gives way to its neighbour**: the next session of its project as the sidebar lists it,
   else the one before (`SidebarEntry.successor`, by the rows as they stood before its terminal stopped); the Dashboard
   only when the project has none left. The iPhone app does the same (`SessionCoordinator.neighbor`).
-- **Tasks have one order by what is going on, Priority** (`SidebarListOptions.Sort`): waiting on you, then working, then
-  the rest by last activity. Those working stand by when they began (`since`), so one resumed goes under those already at work.
+- **Tasks have one order by what is going on, Active First** (`SidebarListOptions.Sort.priority`, `SidebarPlaces`): a lit row,
+  loading, yellow or green, stands by when it became lit, and going from one of these to another never moves it. Only going idle
+  does, a green one looked at included, and only after five minutes (`linger`): right under the last lit row, over those idle before it. Never rank yellow over loading.
 - **A session can go on in another agent, any number of times** (`handoff.rs`; a session's right-click
   Continue in …, `AppViewModel.continueSession`): the same record, worktree and code, uncommitted work
   included, never through Remove, which deletes the worktree. Each stay of an agent is kept in

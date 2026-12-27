@@ -239,8 +239,9 @@ struct CocoaSidebar: NSViewRepresentable {
                     // One run of rows came or went (a section opened or closed): slid in or out.
                 } else {
                     let scrollPosition = outline.enclosingScrollView?.contentView.bounds.origin
-                    // Rows that come or go, or a choice in Tasks' menu, move to their places; a drop is in its own already.
-                    let moving = listed != value.list || Set(snapshot.flatMap(\.descendants).map(\.id)) != Set(value.entries.flatMap(\.descendants).map(\.id))
+                    // Rows that come or go, a choice in Tasks' menu, or an order that follows the agents, move to their places;
+                    // a drop is in its own already.
+                    let moving = listed != value.list || value.list.sort != .manual || value.list.projectsByActivity || Set(snapshot.flatMap(\.descendants).map(\.id)) != Set(value.entries.flatMap(\.descendants).map(\.id))
                     let before = moving ? rowsOnScreen() : [:]
                     var retained: [String: Node] = [:]
                     func reconcile(_ entry: SidebarEntry) -> Node {

@@ -22,6 +22,7 @@ struct ChatThreadShell: Decodable, Equatable, Identifiable, Sendable {
         let state: String
         var requestedAt: String? = nil
         var startedAt: String? = nil
+        var completedAt: String? = nil
     }
     struct Session: Decodable, Equatable, Sendable {
         let status: String
@@ -68,6 +69,12 @@ struct ChatThreadShell: Decodable, Equatable, Identifiable, Sendable {
     }
     /// An approval or a question waits on the person.
     var needsInput: Bool { hasPendingApprovals == true || hasPendingUserInput == true }
+    /// Its dot is lit in the sidebar.
+    var active: Bool { working || needsInput }
+    /// When its last turn ended or began. Not `updatedAt`, which a rename or its agent being put to rest moves too.
+    var lastTurnAt: Date? {
+        latestTurn.flatMap { $0.completedAt ?? $0.startedAt ?? $0.requestedAt }.flatMap(backendTimestamp)
+    }
     /// What lists call it: its title, or "New Chat" until it has one.
     var label: String {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
