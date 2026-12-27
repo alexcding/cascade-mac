@@ -325,8 +325,6 @@ private final class DictationTap: @unchecked Sendable {
     private let microphone: any DictationMicrophone
     @ObservationIgnored private var limit: Task<Void, Never>?
     private static weak var current: DictationCapture?
-    /// What must be silent while the microphone is on, or its words are taken for the person's.
-    static var starts: @MainActor () -> Void = {}
 
     init(microphone: (any DictationMicrophone)? = nil) {
         self.microphone = microphone ?? SystemDictationMicrophone()
@@ -335,7 +333,6 @@ private final class DictationTap: @unchecked Sendable {
     func start(exchange: @escaping Exchange, prepare: @escaping @MainActor () async throws -> Void = {},
                insert: @escaping @MainActor (String) async throws -> Void) {
         guard !active else { return }
-        Self.starts()
         Self.current?.cancel()
         Self.current = self
         failure = nil

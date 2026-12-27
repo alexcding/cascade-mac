@@ -58,7 +58,6 @@ pub struct Chat {
     covered: (f32, f32),
     /// The steps of the sheen gone by, and what steps them while a row moves by itself.
     step: u32,
-    spoken: Option<(String, bool)>,
     ticking: Option<Task<()>>,
     paints: Rc<Cell<u32>>,
     /// Told when text it was given has been read and wants drawing, for a host that runs the frames.
@@ -70,7 +69,7 @@ pub struct Chat {
 impl Chat {
     pub fn new(palette: Palette, metrics: Metrics, scroll: Scroll) -> Self {
         Self { palette, metrics, folder: None, scroll, above: vec![], items: vec![], states: HashMap::new(), list: ListState::new(0, ListAlignment::Top, px(400.)), live: None,
-            follow: Follow::default(), glide: Glide::default(), rail: Rail::new(&metrics), rail_moves: false, jump: None, beat: None, woken: false, entering: HashMap::new(), dragged: Default::default(), held: None, landed: None, knob: Default::default(), knob_row: None, knob_grew: false, over: 0., covered: (0., 0.), step: 0, spoken: None, ticking: None, paints: Default::default(), on_change: None, on_tick: None }
+            follow: Follow::default(), glide: Glide::default(), rail: Rail::new(&metrics), rail_moves: false, jump: None, beat: None, woken: false, entering: HashMap::new(), dragged: Default::default(), held: None, landed: None, knob: Default::default(), knob_row: None, knob_grew: false, over: 0., covered: (0., 0.), step: 0, ticking: None, paints: Default::default(), on_change: None, on_tick: None }
     }
 
     /// A conversation of words alone, as `set` takes one of everything.
@@ -620,18 +619,9 @@ impl Chat {
 
     // MARK: What moves by itself
 
-    /// The reply read aloud, by its foot's id, and whether its voice is still waited for.
-    pub fn speak(&mut self, reply: Option<(String, bool)>, cx: &mut Context<Self>) {
-        self.spoken = reply;
-        self.tick(cx);
-        cx.notify()
-    }
-    /// A row that changes by itself: the turn at work's, or a reply's whose voice is waited for.
-    fn moves(&self, item: &Item) -> bool { item.moves() || self.spoken.as_ref().is_some_and(|s| s.1 && s.0 == item.id) }
-
     /// Steps the clock of a turn at work and the sheen of what it is at, while there are any, and draws only when they show.
     fn tick(&mut self, cx: &mut Context<Self>) {
-        if self.ticking.is_some() || !self.items.iter().any(|i| self.moves(i)) { return }
+        if self.ticking.is_some() || !self.items.iter().any(|i| i.moves()) { return }
         self.ticking = Some(cx.spawn(async move |this, cx| {
             loop {
                 let Ok(Some(wait)) = this.update(cx, |this, cx| this.ticked(cx)) else { break };
@@ -640,10 +630,10 @@ impl Chat {
         }));
     }
     fn ticked(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
-        if !self.items.iter().any(|i| self.moves(i)) { self.ticking = None; return None }
+        if !self.items.iter().any(|i| i.moves()) { self.ticking = None; return None }
         let view = self.list.viewport_bounds();
         let seen = |ix: usize| self.list.bounds_for_item(ix).is_some_and(|b| b.bottom() > view.top() && b.top() < view.bottom());
-        let on = self.items.iter().enumerate().any(|(ix, i)| self.moves(i) && seen(ix));
+        let on = self.items.iter().enumerate().any(|(ix, i)| i.moves() && seen(ix));
         if on {
             self.step = (self.step + 1) % sheen::STEPS;
             if let Some(told) = &self.on_tick { told() }
@@ -659,8 +649,7 @@ impl Chat {
         let item = self.items[ix].clone();
         let first = ix == 0 && self.above.is_empty();
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0., |d| d.as_secs_f64() * 1000.);
-        let spoken = self.spoken.clone();
-        let look = Look { p: &p, m: &m, step: (!cx.reduce_motion()).then_some(self.step), now, spoken: spoken.as_ref().map(|s| (s.0.as_str(), s.1)) };
+        let look = Look { p: &p, m: &m, step: (!cx.reduce_motion()).then_some(self.step), now };
         // On a Mac as wide as the message box and right over it, whatever the text's size, between the app's `composerColumn`'s margins,
         // which leave the scroll bar its room.
         let (wide, side) = if self.scroll == Scroll::Own { (px(rail::k::COLUMN + 2. * 24.), px(24.)) } else { (u(768.), u(16.)) };

@@ -11,7 +11,6 @@ mod intent;
 use axum::{routing::post, Router};
 
 use crate::AppState;
-pub use intent::call::{read_to, Request as SpeechRequest};
 
 /// What voice control and `cascade-control` keep while the app runs.
 pub struct Voice {

@@ -44,25 +44,17 @@ final class ConversationViewModel {
     /// How many were sent from here: the chat goes to its end with each.
     private(set) var sends = 0
 
-    /// Reads a reply aloud, on this iPhone, by the Mac's Codex.
-    let reader: ReplyReader
-    /// Why it did not.
-    var unread: String?
-
     private let kept: KeptAnswers?
     private let pairing: Int
     /// The revision `kept` has.
     private var keptRevision: String?
 
-    init(mac: PairedMac, session: Session, remote: any RemoteServing, kept: KeptAnswers? = nil,
-         makePeer: @escaping ReplyReader.MakePeer = PlaybackDevice.peer) {
-        reader = ReplyReader(call: { [remote, mac] in try await remote.speech(on: mac, $0) }, makePeer: makePeer)
+    init(mac: PairedMac, session: Session, remote: any RemoteServing, kept: KeptAnswers? = nil) {
         self.kept = kept
         pairing = kept?.pairing(mac.id) ?? 0
         self.mac = mac
         self.session = session
         self.remote = remote
-        reader.failed = { [weak self] in self?.unread = $1 }
     }
 
     @ObservationIgnored private var wake: AsyncStream<Void>.Continuation?
@@ -286,9 +278,6 @@ struct ConversationView: View {
             .onChange(of: rows == nil && (model.revision != nil || model.error != nil) ? ObjectIdentifier(model) : nil, initial: true) { if $1 != nil { arrived() } }
             // What could not be drawn may be, once it is another.
             .onChange(of: model.revision) { model.renderError = nil }
-            // Nothing is heard of an app that is away.
-            .onChange(of: phase) { if phase == .background { model.reader.stop() } }
-            .alert("Couldn’t read the reply aloud", isPresented: Binding(get: { model.unread != nil }, set: { if !$0 { model.unread = nil } })) {} message: { Text(model.unread ?? "") }
             .task(id: phase == .active ? Watch(chat: ObjectIdentifier(model), retry: retry) : nil) {
                 guard phase == .active else { return }
                 await model.watch(sessions)
@@ -314,7 +303,7 @@ struct ConversationView: View {
     @ViewBuilder private func transcript(_ insets: EdgeInsets) -> some View {
         if model.renderError == nil, GPUIChat.shared != nil {
             // One view for every chat: switching to another changes what it shows.
-            ChatRowsView(reader: model.reader, spoken: model.reader.reply, thread: thread, snapshot: rows, revision: model.revision ?? "", sending: model.sent, sends: model.sends,
+            ChatRowsView(thread: thread, snapshot: rows, revision: model.revision ?? "", sending: model.sent, sends: model.sends,
                          insets: insets, covered: covered, arrived: arrived, older: model.older, loadOlder: { [model] in Task { await model.loadOlder() } },
                          renderedRevision: $renderedRevision, away: $away, jumps: jumps) { model.renderError = Self.undrawn }
                 .overlay { if empty { nothing.padding(insets) } }

@@ -1,7 +1,7 @@
 //! What a chat is made of, each thing in a row of its own: here is how each looks. `output.rs` makes them from a thread, as
 //! Alma lays out an agent's work; the window for the view by itself (`mac/page.rs`) reads them as JSON.
 //! Sizes are for text of 16 points, scaled as everything is (`Metrics::unit`).
-use crate::{Metrics, Palette, markdown::{MONO, copying, icon, icon_button}};
+use crate::{Metrics, Palette, markdown::{MONO, copying, icon}};
 use gpui_kit::{prelude::FluentBuilder as _, *};
 use serde::Deserialize;
 use std::{ops::Range, rc::Rc};
@@ -53,7 +53,7 @@ pub struct Changed { pub files: u32, pub added: u32, pub removed: u32, pub revie
 
 /// What the reader did that is the app's to answer.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Act { Toggle(String), Link(String), Copied, /** Read this reply aloud, or stop: its foot's id, a line break, its Markdown. */ Speak(String) }
+pub enum Act { Toggle(String), Link(String), Copied }
 /// Who hears of it. Without one, links open and nothing toggles.
 pub struct Acts(pub Rc<dyn Fn(Act)>);
 impl Global for Acts {}
@@ -109,8 +109,8 @@ pub(crate) mod sheen {
     }
 }
 
-/// What a row is drawn with; `spoken` is the reply read aloud, by its foot's id, and whether its voice is still waited for.
-pub(crate) struct Look<'a> { pub p: &'a Palette, pub m: &'a Metrics, pub step: Option<u32>, pub now: f64, pub spoken: Option<(&'a str, bool)> }
+/// What a row is drawn with.
+pub(crate) struct Look<'a> { pub p: &'a Palette, pub m: &'a Metrics, pub step: Option<u32>, pub now: f64 }
 impl Look<'_> {
     fn u(&self, v: f32) -> Pixels { px(v * self.m.unit) }
     /// Synara's tertiary text.
@@ -170,18 +170,10 @@ impl Look<'_> {
 
     /// Under a message: Synara's copy button and its time.
     pub fn foot(&self, id: &str, copy: &Option<String>, time: &Option<String>, right: bool, cx: &App) -> Stateful<Div> {
-        let copy = copy.clone().filter(|c| !c.is_empty());
-        let speak = copy.clone().filter(|_| !right).map(|text| {
-            let (key, state) = (id.to_string(), self.spoken.filter(|s| s.0 == id).map(|s| s.1));
-            let glyph = match state { None => "reply-speak", Some(true) => "tool-spinner", Some(false) => "reply-stop" };
-            let turn = if state == Some(true) { self.step.unwrap_or(0) as f32 / sheen::STEPS as f32 } else { 0. };
-            icon_button("speak", self.icon(glyph, GLYPH, self.p.muted).with_transformation(Transformation::rotate(percentage(turn))), BUTTON, self.p,
-                move |_, cx| act(Act::Speak(format!("{key}\n{text}")), cx))
-        });
-        let copy = copy.map(|c| div().ml(self.u(if right { 0. } else { -6.3 })).child(copying("copy", c.into(), "reply-copy", BUTTON, GLYPH, self.p, cx)));
+        let copy = copy.clone().filter(|c| !c.is_empty()).map(|c| div().ml(self.u(if right { 0. } else { -6.3 })).child(copying("copy", c.into(), "reply-copy", BUTTON, GLYPH, self.p, cx)));
         let time = time.clone().map(|t| div().text_size(self.small()).text_color(self.dim()).child(t));
         let row = div().id(SharedString::from(format!("foot:{id}"))).h(self.u(if self.m.touch { 33. } else { 23. })).flex().items_center();
-        if right { row.gap(self.u(4.)).justify_end().children(time).children(copy) } else { row.children(copy).children(speak).children(time.map(|t| t.ml(self.u(6.)))) }
+        if right { row.gap(self.u(4.)).justify_end().children(time).children(copy) } else { row.children(copy).children(time.map(|t| t.ml(self.u(6.)))) }
     }
     /// What went with the person's words, over their bubble.
     pub fn files_sent(&self, files: &[String], extras: usize) -> Option<Div> {

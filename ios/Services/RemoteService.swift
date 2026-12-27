@@ -45,8 +45,6 @@ protocol RemoteServing: Sendable {
     func report(_ drops: [ConnectionDrop], to mac: PairedMac) async throws
     func input(on mac: PairedMac, request: InputRequest) async throws -> String
     func dictate(on mac: PairedMac, frame: DictationFrame) async throws
-    /// A reply read aloud: the Mac's Codex answers this iPhone's own audio connection, says a piece, or ends it.
-    func speech(on mac: PairedMac, _ request: CallRequest) async throws -> String
     func sessions(on mac: PairedMac) async throws -> SessionSnapshot
     func states(on mac: PairedMac) async throws -> SessionReport
     @MainActor func changes(on mac: PairedMac) throws -> RemoteFeed<RemoteChanges>
@@ -108,7 +106,6 @@ struct RemoteService: RemoteServing {
         var browser: RemoteBrowserRequest?
         var compose: ComposerRequest?
         var frame: DictationFrame?
-        var speech: CallRequest?
         var input: InputRequest?
         var chat: ChatSend?
         var file: FilePiece?
@@ -217,12 +214,6 @@ struct RemoteService: RemoteServing {
 
     func check(_ mac: PairedMac) async throws {
         let _: Bool = try await perform(Request(op: "check", mac: mac))
-    }
-
-    func speech(on mac: PairedMac, _ request: CallRequest) async throws -> String {
-        struct Answer: Decodable { var sdp: String? }
-        let answer: Answer = try await perform(Request(op: "speech", mac: mac, speech: request))
-        return answer.sdp ?? ""
     }
 
     func dictate(on mac: PairedMac, frame: DictationFrame) async throws {

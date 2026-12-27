@@ -21,7 +21,6 @@ import AppKit
     let hold: @convention(c) (UInt32) -> Void
     let copy: @convention(c) (UInt32, Bool) -> Bool
     let show: @convention(c) (UInt32, UnsafeMutableRawPointer, Bool) -> Void
-    let speaking: @convention(c) (UInt32, Bytes?, Int, Bool) -> Void
     let diffOpen: Open
     let diffShow: @convention(c) (UInt32, UnsafeMutableRawPointer) -> Void
     let diffLook: @convention(c) (UInt32, Bool, UInt32, Float, Bytes?, Int) -> Void
@@ -37,7 +36,7 @@ import AppKit
 
     private init?() {
         guard let library = ChatLibrary.shared else { return nil }
-        let names = ["start", "open", "close", "moved", "seen", "folder", "look", "cover", "end", "land", "hold", "copy", "show", "speaking", "diff_open", "diff_show", "diff_look", "diff_reveal",
+        let names = ["start", "open", "close", "moved", "seen", "folder", "look", "cover", "end", "land", "hold", "copy", "show", "diff_open", "diff_show", "diff_look", "diff_reveal",
                      "review_open", "review_load", "review_tab", "review_reply", "review_picture", "review_look", "review_go", "review_key"]
         let found = names.compactMap { name in library.symbol(name).map { (name, $0) } }
         guard found.count == names.count else { return nil }
@@ -45,7 +44,7 @@ import AppKit
         func function<T>(_ name: String, _: T.Type = T.self) -> T { unsafeBitCast(functions[name]!, to: T.self) }
         open = function("open"); close = function("close"); moved = function("moved"); seen = function("seen")
         folder = function("folder"); look = function("look"); cover = function("cover"); end = function("end"); land = function("land"); hold = function("hold"); copy = function("copy")
-        show = function("show"); speaking = function("speaking")
+        show = function("show")
         diffOpen = function("diff_open"); diffShow = function("diff_show"); diffLook = function("diff_look"); diffReveal = function("diff_reveal")
         reviewOpen = function("review_open"); reviewLoad = function("review_load"); reviewTab = function("review_tab"); reviewReply = function("review_reply"); reviewPicture = function("review_picture")
         reviewLook = function("review_look"); reviewGo = function("review_go"); reviewKey = function("review_key")

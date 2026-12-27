@@ -10,7 +10,7 @@ import AppKit
     }
     static var available: Bool { library.map(FileManager.default.fileExists(atPath:)) ?? false }
 
-    /// What the reader did: `toggle`, `link`, `atEnd` or `speak`.
+    /// What the reader did: `toggle`, `link` or `atEnd`.
     var tell: (JSONValue) -> Void = { _ in }
     /// The last rows that came before there was a view.
     private var waitingRows: (rows: ChatRows.Rows, fresh: Bool)?
@@ -34,9 +34,6 @@ import AppKit
         case 3:
             atEnd = said == "1"
             tell(["kind": "atEnd", "atEnd": .bool(atEnd)])
-        case 7:
-            guard let cut = said.firstIndex(of: "\n") else { return }
-            tell(["kind": "speak", "id": .string(String(said[..<cut])), "text": .string(String(said[said.index(after: cut)...]))])
         default: break
         }
     }
@@ -84,12 +81,6 @@ import AppKit
     func toEnd() { library?.end(id) }
     /// A chat switched to opens at its end, never where it was left or on its way down.
     override func cameIntoSight() { library?.land(id) }
-    /// The reply of it read aloud, none when nil; `waits` until its voice is heard.
-    func setSpeaking(_ reply: String?, waits: Bool) {
-        guard id != 0 else { return }
-        var reply = reply ?? ""
-        reply.withUTF8 { library?.speaking(id, $0.baseAddress, $0.count, waits) }
-    }
     /// A row is about to open or close: the page stays with it.
     func hold() { library?.hold(id) }
 

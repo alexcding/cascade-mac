@@ -11,8 +11,7 @@ use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, ffi::c_void, r
 
 const M: Metrics = Metrics::MAC;
 /// `what`: 0 opened or closed the row of that key, 1 clicked a link, 2 copied something, 3 left the end ("0") or is back at it ("1"),
-/// 4 the text to copy, 5 what a diff says, as JSON (`diff.rs`), 6 what a review says or asks for, as JSON (`review/mod.rs`),
-/// 7 wants a reply read aloud, or no more: its id, a line break, its Markdown.
+/// 4 the text to copy, 5 what a diff says, as JSON (`diff.rs`), 6 what a review says or asks for, as JSON (`review/mod.rs`).
 type Told = extern "C" fn(u32, u8, *const u8, usize);
 #[derive(Clone)]
 enum Shown { Chat(Entity<Chat>), Diff(Entity<DiffPage>), Review(Entity<Review>) }
@@ -57,7 +56,7 @@ pub extern "C" fn cascade_chat_start(told: Told) {
         gpui_kit::component::init(cx);
         cx.set_global(Acts(Rc::new(move |act| {
             let id = PRESSED.get();
-            match act { Act::Toggle(key) => tell(told, id, 0, &key), Act::Link(url) => tell(told, id, 1, &url), Act::Copied => tell(told, id, 2, ""), Act::Speak(reply) => tell(told, id, 7, &reply) }
+            match act { Act::Toggle(key) => tell(told, id, 0, &key), Act::Link(url) => tell(told, id, 1, &url), Act::Copied => tell(told, id, 2, "") }
         })));
     });
     HOST.set(Some(Host { app, views: HashMap::new(), told }));
@@ -181,12 +180,6 @@ pub extern "C" fn cascade_chat_look(id: u32, dark: bool, surface: u32, body: f32
 /// What the message box covers of the view, at its top and its foot.
 #[unsafe(no_mangle)]
 pub extern "C" fn cascade_chat_cover(id: u32, top: f32, bottom: f32) { chat(id, |c, cx| c.cover(top, bottom, cx)) }
-/// The reply of it read aloud, by the id it was asked for with, none when empty; `waits` until its voice is heard.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cascade_chat_speaking(id: u32, p: *const u8, n: usize, waits: bool) {
-    let reply = unsafe { text(p, n) };
-    chat(id, |c, cx| c.speak((!reply.is_empty()).then(|| (reply.to_string(), waits)), cx))
-}
 /// Goes to the latest message.
 #[unsafe(no_mangle)]
 pub extern "C" fn cascade_chat_end(id: u32) { chat(id, |c, cx| c.to_end(cx)) }

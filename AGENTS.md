@@ -769,10 +769,6 @@ resumes if left on and sends each phrase to GPT-6.3 Astra through the Codex CLI.
   The pointer speaker uses the same WebRTC transport with a disabled
   outgoing audio track and `thread/realtime/appendSpeech`. Only one is active at a time.
   All use Codex's ChatGPT login. The direct WebSocket transport requires an API key.
-- **A reply is read aloud over a call of its own** (`Services/Voice/ReplyReader.swift`, shared with the iPhone app). The speaker
-  under a reply starts it; the backend keeps it apart from the live call, one for this Mac and one for each paired device
-  (`voice/intent/call.rs` `Calls`), so reading ends no call and no other device's reading. A phone may ask for a reading call and
-  nothing more (`/api/speech`, `voice::read_to`), and connects to Codex itself: the Mac carries none of its sound.
 - **A click on the waveform starts voice control and the red phone ends a call; a right click does nothing.** Its card (`VoiceCard`)
   opens by itself when a permission is missing or the shared screen fails: Liquid
   Glass over the sidebar's foot, never wider than the sidebar, that grows out of the button and goes back into it.
