@@ -1,5 +1,38 @@
 import Foundation
 import Observation
+import os
+
+/// How long each step of a removal took, one line for each in the system log:
+/// `/usr/bin/log show --last 1d --predicate 'category == "session-removal"'`. It names no path or task.
+struct RemovalTimes {
+    private static let log = Logger(subsystem: "com.cascade.app", category: "session-removal")
+    private let clock = ContinuousClock()
+    private let began: ContinuousClock.Instant
+    private var last: ContinuousClock.Instant
+    private var steps: [String] = []
+
+    init() { began = clock.now; last = began }
+
+    /// Ends the step that began at the last one's end; `within` is what the backend says it spent it on.
+    mutating func step(_ name: String, within: String? = nil) {
+        let now = clock.now
+        steps.append("\(name) \(Self.ms(now - last)) ms" + (within.map { " (\($0))" } ?? ""))
+        last = now
+    }
+
+    /// A step that has not ended by now is the one that failed.
+    func line(_ what: String, finished: Bool) -> String {
+        "\(what) \(finished ? "took" : "failed after") \(Self.ms(clock.now - began)) ms: \(steps.joined(separator: ", "))"
+            + (finished ? "" : "; then \(Self.ms(clock.now - last)) ms in the step that failed")
+    }
+
+    func write(_ what: String, finished: Bool) {
+        let line = line(what, finished: finished)
+        Self.log.notice("\(line, privacy: .public)")
+    }
+
+    private static func ms(_ duration: Duration) -> Int { Int(duration / .milliseconds(1)) }
+}
 
 struct SessionRemovalPlan: Sendable {
     let record: WorkspaceSession
@@ -31,18 +64,26 @@ struct SessionRemovalService: SessionRemoving {
         struct Worktree: Decodable, Sendable { let path: String }
         struct Holder: Decodable, Sendable { let command: String; let pid: Int }
         struct Holders: Decodable, Sendable { let holders: [Holder] }
+        var times = RemovalTimes(), finished = false
+        defer { times.write("Before the dialog", finished: finished) }
         let hasProject = projects.contains { $0.id == record.projectId }
         let trees: [Worktree] = hasProject
             ? try await api.get(APIClient.query(Routes.WORKTREES, ["path": record.workspace])) : []
+        times.step("list worktrees")
         let linked = trees.contains { SessionRemovalPlan.path($0.path) == SessionRemovalPlan.path(record.worktree) }
         let affected = linked ? sessions.filter { SessionRemovalPlan.path($0.worktree) == SessionRemovalPlan.path(record.worktree) } : [record]
         let holders: Holders = linked
             ? try await api.get(APIClient.query(Routes.WORKTREE_HOLDERS, ["path": record.worktree])) : Holders(holders: [])
+        times.step("open files")
+        finished = true
         return .init(record: record, sessions: affected, removesWorktree: linked,
                      holders: holders.holders.map { "\($0.command) (PID \($0.pid))" })
     }
 
     func remove(_ plan: SessionRemovalPlan) async throws {
+        struct Removed: Decodable, Sendable { let took: String? }
+        var times = RemovalTimes(), finished = false
+        defer { times.write("Removal", finished: finished) }
         // A new session may have attached to this checkout while confirmation was
         // open. Require a fresh preview so it is never stopped without disclosure.
         let current: [WorkspaceSession] = try await api.get(Routes.TASKS)
@@ -52,18 +93,23 @@ struct SessionRemovalService: SessionRemoving {
                 throw BackendError.operation(String(localized: "Tasks using this worktree changed. Close this dialog and review removal again."))
             }
         }
+        times.step("check tasks")
         try await stopTerminals(plan.pairKeys)
+        times.step("stop terminals")
         if plan.removesWorktree {
             struct Payload: Encodable, Sendable { let path: String; let worktree: String; let force: Bool }
             // Always forced, as the web app was: a dirty, locked or stale worktree must never
             // leave the session half-removed. The sheet says so before it gets here.
-            let _: OperationOK = try await api.request(Routes.WORKTREE_REMOVE, method: "POST", body:
+            let removed: Removed = try await api.request(Routes.WORKTREE_REMOVE, method: "POST", body:
                 Payload(path: plan.record.workspace, worktree: plan.record.worktree, force: true))
+            times.step("worktree", within: removed.took)
         }
         for session in plan.sessions {
-            let _: OperationOK = try await api.request(APIClient.query(Routes.TASKS, ["id": session.id]),
-                                                      method: "DELETE", body: [String: String]())
+            let removed: Removed = try await api.request(APIClient.query(Routes.TASKS, ["id": session.id]),
+                                                         method: "DELETE", body: [String: String]())
+            times.step("session", within: removed.took)
         }
+        finished = true
     }
 }
 

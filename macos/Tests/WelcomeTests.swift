@@ -109,9 +109,7 @@ actor WelcomeCLIFixture: CLISettingsService {
 
 @MainActor @Test func welcomeStoresDefaultAndRoundTripThroughUserDefaults() {
     #expect(TransientWelcomeStore().shown)
-    let suiteName = "WelcomeTests.\(UUID().uuidString)"
-    let preferences = UserDefaults(suiteName: suiteName)!
-    defer { preferences.removePersistentDomain(forName: suiteName) }
+    let preferences = TestDefaults.store("WelcomeTests")
     let store = UserDefaultsWelcomeStore(preferences: preferences)
     #expect(!store.shown)
     store.shown = true

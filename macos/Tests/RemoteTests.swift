@@ -613,9 +613,7 @@ private func event(_ json: String) throws -> ServerEvent {
 }
 
 @MainActor @Test func theMacIsKeptAwakeOnlyWhileOthersMayConnectAndThePersonAsked() async throws {
-    let suite = "RemoteKeepAwake-\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = TestDefaults.store("RemoteKeepAwake")
     let awake = RemoteKeepAwake(defaults: defaults)
     let on = RemoteStatus(enabled: true, port: 1, fingerprint: "self")
     let off = RemoteStatus(enabled: false, port: nil, fingerprint: "self")

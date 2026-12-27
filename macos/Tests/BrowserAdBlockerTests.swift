@@ -30,12 +30,7 @@ import WebKit
     Issue.record("Timed out waiting for the ad blocker")
 }
 
-@MainActor private func adBlockDefaults() -> UserDefaults {
-    let name = "adblock-tests-\(UUID().uuidString)"
-    let defaults = UserDefaults(suiteName: name)!
-    defaults.removePersistentDomain(forName: name)
-    return defaults
-}
+@MainActor private func adBlockDefaults() -> UserDefaults { TestDefaults.store("adblock-tests") }
 
 private let installedApp = URL(fileURLWithPath: "/Applications/uBlock Origin Lite.app")
 

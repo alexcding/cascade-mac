@@ -222,9 +222,7 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
 
 @MainActor @Suite struct VoiceControlTests {
     private func defaults() -> UserDefaults {
-        let name = "voice-tests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: name)!
-        defaults.removePersistentDomain(forName: name)
+        let defaults = TestDefaults.store("voice-tests")
         // The phrase-listener tests opt into that mode explicitly.
         defaults.set(false, forKey: VoiceControl.liveKey)
         return defaults
@@ -1619,8 +1617,7 @@ private enum VoiceRecordingFixture {
 /// only once your hands are still.
 @MainActor @Suite struct VoiceControlTaskTests {
     private func listening() async -> (VoiceControl, Host) {
-        let name = "voice-task-tests-\(UUID().uuidString)"
-        let voice = VoiceControl(listener: ScriptedListener(), defaults: UserDefaults(suiteName: name)!)
+        let voice = VoiceControl(listener: ScriptedListener(), defaults: TestDefaults.store("voice-task-tests"))
         let host = Host()
         voice.host = host
         voice.gather = .milliseconds(10)
@@ -1636,7 +1633,7 @@ private enum VoiceRecordingFixture {
 
     @Test func aPhraseThatOpensATaskIsTakenNotMissed() async {
         let listener = ScriptedListener(), host = Host()
-        let voice = VoiceControl(listener: listener, defaults: UserDefaults(suiteName: "voice-task-\(UUID().uuidString)")!)
+        let voice = VoiceControl(listener: listener, defaults: TestDefaults.store("voice-task"))
         voice.host = host
         voice.setEnabled(true)
         await settle { voice.status == .listening }
@@ -1754,7 +1751,7 @@ private enum VoiceRecordingFixture {
 
     @Test func anActionThatFailsStopsTheOnesAfterIt() async {
         let listener = ScriptedListener(), host = Host()
-        let voice = VoiceControl(listener: listener, defaults: UserDefaults(suiteName: "voice-task-\(UUID().uuidString)")!)
+        let voice = VoiceControl(listener: listener, defaults: TestDefaults.store("voice-task"))
         voice.host = host
         voice.setEnabled(true)
         await settle { voice.status == .listening }
@@ -1869,10 +1866,8 @@ private enum VoiceRecordingFixture {
     }
 
     @Test func switchingFastAnswersWhileListeningOpensTheNextConversationAtOnce() async {
-        let name = "voice-tests-\(UUID().uuidString)"
-        let listener = ScriptedListener(), host = Host(), store = UserDefaults(suiteName: name)!
+        let listener = ScriptedListener(), host = Host(), store = TestDefaults.store("voice-tests")
         store.set(false, forKey: VoiceControl.liveKey)
-        defer { store.removePersistentDomain(forName: name) }
         let voice = VoiceControl(listener: listener, defaults: store)
         voice.host = host
         voice.toggle()
@@ -1891,10 +1886,8 @@ private enum VoiceRecordingFixture {
     }
 
     @Test func settingsSwitchListeningOnAndOffAndOtherDefaultsDoNot() async {
-        let name = "voice-tests-\(UUID().uuidString)"
-        let listener = ScriptedListener(), host = Host(), store = UserDefaults(suiteName: name)!
+        let listener = ScriptedListener(), host = Host(), store = TestDefaults.store("voice-tests")
         store.set(false, forKey: VoiceControl.liveKey)
-        defer { store.removePersistentDomain(forName: name) }
         let voice = VoiceControl(listener: listener, defaults: store)
         voice.host = host
         // Until `restore` arms it, as the app does at launch, the switch is not followed.

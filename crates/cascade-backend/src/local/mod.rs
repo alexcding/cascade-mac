@@ -3,7 +3,7 @@
 //! router still names `local::diff`, `local::create_worktree` and the rest.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     fs,
     os::unix::{
         ffi::OsStringExt,
@@ -150,6 +150,7 @@ fn unprocessable(message: impl Into<String>) -> ApiError {
 
 mod files;
 mod git;
+mod holders;
 mod ide;
 mod patch;
 mod worktree;

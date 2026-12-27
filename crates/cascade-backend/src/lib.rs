@@ -30,6 +30,7 @@ mod session_names;
 mod sessions;
 mod settings_file;
 mod tickets;
+mod took;
 mod usage;
 mod voice;
 mod warmup;
@@ -146,6 +147,7 @@ impl AppState {
 /// is settled before the app can read Settings.
 pub async fn start_background(state: &AppState, port: u16) {
     worktrees::settle_location(state).await;
+    worktrees::clear_removed(state);
     automation::start(state).await;
     state.poller.start(state.clone());
     let wanted: integrations::Wanted =

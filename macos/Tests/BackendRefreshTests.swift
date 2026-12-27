@@ -95,9 +95,7 @@ private actor RefreshTransport: BackendTransport {
 }
 
 @MainActor @Test func sidebarFirstLayoutHasNavigationBeforeAsyncLoading() throws {
-    let suite = "sidebar-first-layout-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("sidebar-first-layout")
     let model = refreshApp(RefreshRuntime(), preferences: preferences)
     let initial = model.root.entries
     let hosting = NSHostingView(rootView: SidebarView(viewModel: model.root))
@@ -134,9 +132,7 @@ private actor RefreshTransport: BackendTransport {
 
 /// A session or chat nobody has said anything in says so: its second line is never empty.
 @MainActor @Test func aSessionWithNothingSaidYetSaysSo() async throws {
-    let suite = "refresh-unheard-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("refresh-unheard")
     let runtime = RefreshRuntime()
     await runtime.transport.addSession()
     let model = refreshApp(runtime, preferences: preferences)
@@ -148,9 +144,7 @@ private actor RefreshTransport: BackendTransport {
 
 @MainActor @Suite struct SidebarProfileEventTests {
     @Test func profileArrivalReadsOnlyTheCachedAccount() async throws {
-        let suite = "profile-events-\(UUID().uuidString)"
-        let preferences = try #require(UserDefaults(suiteName: suite))
-        defer { preferences.removePersistentDomain(forName: suite) }
+        let preferences = TestDefaults.store("profile-events")
         let runtime = RefreshRuntime(), transport = runtime.transport
         let model = refreshApp(runtime, preferences: preferences)
         await model.start()
@@ -166,9 +160,7 @@ private actor RefreshTransport: BackendTransport {
 }
 
 @MainActor @Test func snapshotEventsBatchWithoutReloadingInventoryAndLegacyEventsStillReload() async throws {
-    let suite = "refresh-events-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("refresh-events")
     let runtime = RefreshRuntime(), transport = runtime.transport
     let model = refreshApp(runtime, preferences: preferences)
     await model.start()
@@ -239,9 +231,7 @@ private actor RefreshTransport: BackendTransport {
 /// Chat events missed (the backend's `reload`, or a reconnect) have the chat list read again,
 /// even when its first listing failed and there is nothing loaded to bring up to date.
 @MainActor @Test func missedEventsReadTheChatsAgainEvenAfterAFailedListing() async throws {
-    let suite = "refresh-chats-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("refresh-chats")
     let runtime = RefreshRuntime(), transport = runtime.transport
     let model = refreshApp(runtime, preferences: preferences)
     await model.start()
@@ -260,9 +250,7 @@ private actor RefreshTransport: BackendTransport {
 }
 
 @MainActor @Test func sidebarSnapshotFollowsInventoryDraftsAndLiveAgentState() async throws {
-    let suite = "sidebar-snapshot-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("sidebar-snapshot")
     let runtime = RefreshRuntime()
     await runtime.transport.addSession()
     let model = refreshApp(runtime, preferences: preferences)
@@ -302,9 +290,7 @@ private actor RefreshTransport: BackendTransport {
 }
 
 @MainActor @Test func jiraEventsRefreshOnlyTheMatchingVisibleSnapshotAndStopCancelsQueuedEvents() async throws {
-    let suite = "refresh-jira-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("refresh-jira")
     let runtime = RefreshRuntime(), transport = runtime.transport
     let model = refreshApp(runtime, preferences: preferences)
     await model.start()
@@ -344,9 +330,7 @@ private actor RefreshTransport: BackendTransport {
 @MainActor @Test func aPageClickGoesToItsSessionOrItsProjectsStartAndNeverElsewhere() async throws {
     enum Surface: CaseIterable { case row, tray, notification }
     for surface in Surface.allCases {
-        let suite = "page-click-\(UUID().uuidString)"
-        let preferences = try #require(UserDefaults(suiteName: suite))
-        defer { preferences.removePersistentDomain(forName: suite) }
+        let preferences = TestDefaults.store("page-click")
         let runtime = RefreshRuntime(), transport = runtime.transport
         await transport.addSession()
         let desktop = ProjectPageActions()
@@ -407,9 +391,7 @@ private actor RefreshTransport: BackendTransport {
 /// to the Dashboard, where the root error shows, rather than leaving the reason invisible.
 @MainActor @Test func aFailedOutsideOpenShowsItsReasonOnTheDashboard() async throws {
     for notice in [false, true] {
-        let suite = "outside-failure-\(UUID().uuidString)"
-        let preferences = try #require(UserDefaults(suiteName: suite))
-        defer { preferences.removePersistentDomain(forName: suite) }
+        let preferences = TestDefaults.store("outside-failure")
         let runtime = RefreshRuntime(), transport = runtime.transport
         await transport.addSession()
         let model = refreshApp(runtime, preferences: preferences, desktop: ProjectPageActions())
@@ -432,9 +414,7 @@ private actor RefreshTransport: BackendTransport {
 
 /// Activity lives in the Settings window: a log row that opened brings the main window up.
 @MainActor @Test func anActivityRowThatOpensBringsTheMainWindowUp() async throws {
-    let suite = "logs-open-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("logs-open")
     let runtime = RefreshRuntime(), transport = runtime.transport
     await transport.addSession()
     let model = refreshApp(runtime, preferences: preferences, desktop: ProjectPageActions())
@@ -458,9 +438,7 @@ private actor RefreshTransport: BackendTransport {
 /// A subagent's thread is not a row of the sidebar or of Projects, but the app can go to it from
 /// its parent's chat, where it opens read-only: it follows its parent's agent.
 @MainActor @Test func aSubagentThreadOpensReadOnlyAndStaysOutOfTheLists() async throws {
-    let suite = "refresh-subagent-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("refresh-subagent")
     let runtime = RefreshRuntime()
     let model = refreshApp(runtime, preferences: preferences)
     await model.start()
@@ -485,9 +463,7 @@ private actor RefreshTransport: BackendTransport {
 /// each a `chat-shell` event for the chat on screen: the title changes and nothing else. The screen,
 /// its chat and the view that shows it are the ones New Task opened.
 @MainActor @Test func aNewChatsTitlesChangeOnlyItsTitleNotItsScreen() async throws {
-    let suite = "refresh-chat-titles-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("refresh-chat-titles")
     let runtime = RefreshRuntime()
     await runtime.transport.chatsUp("[]")
     let model = refreshApp(runtime, preferences: preferences)
@@ -531,9 +507,7 @@ private actor RefreshTransport: BackendTransport {
 }
 
 @MainActor @Test func aProjectsNewTaskShowsItsRowSelected() async throws {
-    let suite = "project-new-task-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("project-new-task")
     let runtime = RefreshRuntime()
     await runtime.transport.addSession()
     let model = refreshApp(runtime, preferences: preferences)
@@ -561,9 +535,7 @@ private actor RefreshTransport: BackendTransport {
 /// the drag on into the sidebar and then collapsed the screen's column, and the columns jumped
 /// between the two as the drag went on. AppKit asks the controller this during a drag.
 @MainActor @Test func thePanesDividerStopsAtTheScreensMinimumAndLeavesTheSidebar() async throws {
-    let suite = "split-stop-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("split-stop")
     let model = refreshApp(RefreshRuntime(), preferences: preferences)
     let window = MainWindowController(model: model)
     window.window?.moveAside(); window.window?.orderBack(nil)

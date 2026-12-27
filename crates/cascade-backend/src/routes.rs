@@ -127,22 +127,26 @@ pub async fn delete_task(
     State(state): State<AppState>,
     Query(query): Query<DeleteTaskQuery>,
 ) -> ApiResult<Value> {
+    let mut took = crate::took::Took::new();
     if let Some(id) = query.id {
         // Read before it goes; a read that fails only keeps the chats and the simulator.
         let task = state.db.task(&id).await.ok().flatten();
         crate::handoff::forget(&state, &id).await;
         state.db.delete_task(&id).await?;
+        took.step("record");
         let (worktree, made_sim) = task.map(|task| (task.worktree, task.made_sim)).unwrap_or_default();
         // A pane's chats are the worktree's, so they go once no session works there.
         if !worktree.is_empty() {
             crate::chat::delete_worktree_chats(&state, &worktree).await;
+            took.step("chats");
             // So is whatever its Simulator pane watched (Synara `handleThreadRemoved`).
             crate::device::service::owner_removed(&state, &worktree).await;
+            took.step("simulator");
         }
         discard_simulators(&state, vec![made_sim]).await;
     }
     state.publish(crate::Event::Tasks);
-    Ok(Json(json!({ "ok": true })))
+    Ok(Json(json!({ "ok": true, "took": took.told() })))
 }
 
 /// Deletes the simulators made for sessions that are gone, behind the answer since a shutdown takes

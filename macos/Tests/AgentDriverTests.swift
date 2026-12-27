@@ -97,8 +97,7 @@ import Testing
         #expect(!codex.launchCommand(sessionID: "019a", fresh: false, selection: nil, effort: nil, statusLine: nil).contains("--yolo"))
         #expect(!codex.forkCommand(from: "019a", in: "/r/b", sessionID: nil, statusLine: nil).contains("--yolo"))
         // Nothing stored is on. A store of its own: other tests read the app's while this runs.
-        let suite = "codex-yolo-\(UUID().uuidString)", defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = TestDefaults.store("codex-yolo")
         #expect(CodexDriver.readsYolo(defaults))
         defaults.set(false, forKey: CodexDriver.yoloKey)
         #expect(!CodexDriver.readsYolo(defaults))

@@ -595,6 +595,49 @@ pub(crate) async fn default_branch(dir: &str) -> String {
     "main".to_owned()
 }
 
+/// `git worktree remove`, without waiting for the files. Git deletes them one at a time before it
+/// answers, up to half a minute for a worktree that was built, so the folder is moved out of its
+/// place first and deleted from there behind the answer (`worktrees::set_aside`). Git finds it gone
+/// and only forgets the worktree; if it refuses, the folder goes back. Git does it all, as before,
+/// where it has something to look at or to refuse: a removal that is not forced, a locked worktree,
+/// a folder that is not the worktree git knows there, or the one git is run in (a project's own
+/// folder can be a linked worktree). So it does when the folder cannot be moved.
+/// `target` is the worktree as git lists it: with the folder gone git knows it by no other spelling.
+async fn take_away(app: &AppState, repo: &str, target: &str, force: bool) -> anyhow::Result<()> {
+    let folder = Path::new(target);
+    let movable = force && !resolved(Path::new(repo)).starts_with(resolved(folder));
+    let aside = if movable { worktrees::set_aside(app, folder, unlocked).await } else { None };
+    let mut args = vec!["worktree".into(), "remove".into()];
+    if force {
+        args.push("--force".into())
+    }
+    args.push(target.into());
+    let removed = git(repo, args, 60).await;
+    if let Some(aside) = aside {
+        match &removed {
+            Ok(_) => worktrees::spawn_deletion(app, target, aside),
+            Err(refused) => aside.put_back(folder).map_err(|kept| anyhow::anyhow!("{refused}\n{kept}"))?,
+        }
+    }
+    removed.map(|_| ())
+}
+
+/// Whether the folder at `path` is the worktree git knows there, and not a locked one: its `.git`
+/// names git's record of it, and the record names the folder. One the two name by relative paths is
+/// left to git: moved, it could not be told where it belongs after a quit.
+fn unlocked(path: &Path) -> bool {
+    recorded_place(path).is_some_and(|place| resolved(&place) == resolved(path))
+        && !record(path).is_some_and(|record| record.join("locked").exists())
+}
+
+/// Where git's record says the worktree now in `folder` belongs. None when git has no record of it,
+/// or names it by a relative path, which means nothing once the folder has moved.
+pub(crate) fn recorded_place(folder: &Path) -> Option<PathBuf> {
+    let link = fs::read_to_string(record(folder)?.join("gitdir")).ok()?;
+    let link = Path::new(link.trim());
+    link.is_absolute().then(|| link.parent().map(Path::to_path_buf)).flatten()
+}
+
 pub async fn remove_worktree(
     State(app): State<AppState>,
     Json(body): Json<Value>,
@@ -607,7 +650,9 @@ pub async fn remove_worktree(
         .as_str()
         .filter(|v| !v.is_empty())
         .ok_or_else(|| ApiError::bad_request("path and worktree required"))?;
+    let mut took = crate::took::Took::new();
     let trees = list_worktrees(dir).await;
+    took.step("list worktrees");
     let Some(tree) = trees
         .iter()
         .find(|w| Path::new(&w.path) == Path::new(target))
@@ -619,20 +664,21 @@ pub async fn remove_worktree(
     }
     // Collected before the removal: the folders are named after the worktree's projects.
     let derived = crate::xcode::derived_data_of(&resolve_path(target)).await;
-    let mut args = vec!["worktree".into(), "remove".into()];
-    if body["force"].as_bool().unwrap_or(false) {
-        args.push("--force".into())
-    }
-    args.push(target.into());
-    match git(dir, args, 60).await {
+    took.step("find build data");
+    match take_away(&app, dir, &tree.path, body["force"].as_bool().unwrap_or(false)).await {
         Ok(_) => {
+            took.step("folder and git");
             // What xcodebuild said about the worktree is kept by its path; nothing asks again.
             crate::xcode::forget_answers(&app, &resolve_path(target)).await;
+            took.step("Xcode answers");
             crate::device::service::owner_removed(&app, target).await;
+            took.step("simulator");
             worktrees::spawn_derived_data_removal(&app, target, derived);
+            took.step("move build data");
             // A detached worktree has no branch to delete.
             let deleted = !tree.branch.is_empty() && worktrees::remove_branch(&app, dir, &tree.branch).await;
-            Ok(Json(json!({"ok":true,"branchDeleted":deleted})))
+            took.step("branch");
+            Ok(Json(json!({"ok":true,"branchDeleted":deleted,"took":took.told()})))
         }
         Err(e) => Err(unprocessable(e.to_string())),
     }
@@ -745,12 +791,9 @@ fn subfolders(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The worktree at `path`, when it is one: its `.git` is a file saying `gitdir: <common
-/// dir>/worktrees/<name>`, absolute or, as `worktree.useRelativePaths` writes it, relative to the
-/// worktree. A checkout (whose `.git` is a folder) or any other folder is None. Its `HEAD` is there
-/// while the checkout it came from exists; the checkout is the common dir's parent, or the common
-/// dir itself for a bare repository.
-fn shared(path: PathBuf) -> Option<Shared> {
+/// Git's record of the worktree at `path`, as its `.git` file names it, there or not. None when
+/// `path` is no linked worktree.
+fn record(path: &Path) -> Option<PathBuf> {
     if !fs::symlink_metadata(path.join(".git")).is_ok_and(|meta| meta.is_file()) {
         return None;
     }
@@ -762,6 +805,16 @@ fn shared(path: PathBuf) -> Option<Shared> {
     if !named.parent().and_then(Path::file_name).is_some_and(|name| name == "worktrees") {
         return None;
     }
+    Some(named)
+}
+
+/// The worktree at `path`, when it is one: its `.git` is a file saying `gitdir: <common
+/// dir>/worktrees/<name>`, absolute or, as `worktree.useRelativePaths` writes it, relative to the
+/// worktree. A checkout (whose `.git` is a folder) or any other folder is None. Its `HEAD` is there
+/// while the checkout it came from exists; the checkout is the common dir's parent, or the common
+/// dir itself for a bare repository.
+fn shared(path: PathBuf) -> Option<Shared> {
+    let named = record(&path)?;
     let gitdir = Some(resolved(&named)).filter(|dir| dir.is_dir());
     let repo = gitdir
         .as_deref()
@@ -947,23 +1000,19 @@ pub async fn remove_leftover_worktree(
         Some(repo) => try_list_worktrees(repo)
             .await
             .map_err(|e| unprocessable(format!("git could not read {repo}: {}", error_line(&e.to_string()))))?
-            .iter()
-            .any(|tree| resolved(Path::new(&tree.path)) == target),
-        None => false,
+            .into_iter()
+            .find(|tree| resolved(Path::new(&tree.path)) == target),
+        None => None,
     };
-    if let (Some(repo), true) = (&found.repo, known) {
-        git(repo, vec!["worktree".into(), "remove".into(), "--force".into(), path.clone()], 60)
+    if let (Some(repo), Some(known)) = (&found.repo, known) {
+        take_away(&app, repo, &known.path, true)
             .await
             .map_err(|e| unprocessable(worktree_failure(&found.branch, e.to_string())))?;
         if !found.branch.is_empty() {
             deleted = worktrees::remove_branch(&app, repo, &found.branch).await;
         }
     } else {
-        let doomed = found.path.clone();
-        tokio::task::spawn_blocking(move || fs::remove_dir_all(doomed))
-            .await
-            .map_err(ApiError::internal)?
-            .map_err(|e| unprocessable(e.to_string()))?;
+        worktrees::delete_forgotten(&app, &found.path).await.map_err(|e| unprocessable(e.to_string()))?;
         if let Some(repo) = &found.repo {
             let _ = git(repo, vec!["worktree".into(), "prune".into()], 20).await;
         }
@@ -981,30 +1030,218 @@ pub async fn worktree_holders(Query(query): Query<LocalQuery>) -> ApiResult<Valu
     let Some(path) = query.path else {
         return Ok(Json(json!({"holders":[]})));
     };
-    let output = cli::run("lsof", ["-F", "pcft", "+D", &path], Duration::from_secs(8))
-        .await
-        .unwrap_or_default();
-    let mut holders = BTreeMap::new();
-    let (mut pid, mut command, mut fd) = (String::new(), String::new(), String::new());
-    for line in output.lines() {
-        let (tag, value) = line.split_at(1);
-        match tag {
-            "p" => {
-                pid = value.into();
-                command.clear();
-                fd.clear()
-            }
-            "c" => command = value.into(),
-            "f" => fd = value.into(),
-            "t" if value == "REG" && fd.chars().next().is_some_and(|c| c.is_ascii_digit()) => {
-                holders.insert(pid.clone(), command.clone());
-            }
-            _ => {}
-        }
-    }
+    // A file on a network drive that hangs can hold the look up. What is open is only told in the
+    // Remove dialog, so it opens without it.
+    let looked = tokio::task::spawn_blocking(move || holders::of(Path::new(&path)));
+    let holders = tokio::time::timeout(Duration::from_secs(5), looked).await.ok().and_then(Result::ok).unwrap_or_default();
     Ok(Json(
-        json!({"holders":holders.into_iter().map(|(pid,command)|json!({"pid":pid.parse::<i64>().unwrap_or(0),"command":command})).collect::<Vec<_>>()}),
+        json!({"holders":holders.into_iter().map(|(pid,command)|json!({"pid":pid,"command":command})).collect::<Vec<_>>()}),
     ))
+}
+
+#[cfg(test)]
+mod removal_tests {
+    use super::*;
+
+    fn run(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git").current_dir(dir).args(args)
+            .env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@t").env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@t")
+            .output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    /// A checkout with one worktree, `tree`, holding a file git does not know.
+    fn checkout(root: &Path) -> (AppState, PathBuf, PathBuf) {
+        let app = AppState::new(crate::db::Database::open(&root.join("data")).unwrap(), None);
+        let (repo, tree) = (root.join("repo"), root.join("tree"));
+        fs::create_dir(&repo).unwrap();
+        run(&repo, &["init", "-q", "-b", "main"]);
+        run(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        run(&repo, &["worktree", "add", "-q", "-b", "work", tree.to_str().unwrap()]);
+        fs::write(tree.join("notes.txt"), "draft").unwrap();
+        (app, repo, tree)
+    }
+
+    fn waiting(app: &AppState) -> usize {
+        fs::read_dir(app.db.data_dir.join("removed-worktrees")).map(|entries| entries.count()).unwrap_or(0)
+    }
+
+    async fn known(repo: &Path) -> usize {
+        list_worktrees(repo.to_str().unwrap()).await.len() - 1
+    }
+
+    #[tokio::test]
+    async fn a_removed_worktree_is_gone_at_once_and_its_files_after() {
+        let root = tempfile::tempdir().unwrap();
+        let (app, repo, tree) = checkout(&fs::canonicalize(root.path()).unwrap());
+        assert!(unlocked(&tree), "the folder is moved, not left to git");
+        take_away(&app, repo.to_str().unwrap(), tree.to_str().unwrap(), true).await.unwrap();
+        assert!(!tree.exists());
+        assert_eq!(known(&repo).await, 0);
+        let deleted = async { while waiting(&app) > 0 { tokio::time::sleep(Duration::from_millis(5)).await } };
+        tokio::time::timeout(Duration::from_secs(10), deleted).await.expect("the files are deleted behind the answer");
+    }
+
+    #[tokio::test]
+    async fn a_worktree_is_removed_however_its_path_is_written() {
+        let root = tempfile::tempdir().unwrap();
+        let (app, repo, tree) = checkout(&fs::canonicalize(root.path()).unwrap());
+        let body = json!({"path": repo, "worktree": format!("{}/", tree.display()), "force": true});
+        let Json(answer) = remove_worktree(State(app), Json(body)).await.ok().expect("removed");
+        let steps = ["list worktrees ", "folder and git ", "simulator ", "branch "];
+        assert!(steps.iter().all(|step| answer["took"].as_str().unwrap().contains(step)), "{answer}");
+        assert!(!tree.exists());
+        assert_eq!(known(&repo).await, 0);
+    }
+
+    #[tokio::test]
+    async fn a_read_only_folder_in_it_is_deleted_too_and_nothing_a_link_names() {
+        let root = tempfile::tempdir().unwrap();
+        let (app, repo, tree) = checkout(&fs::canonicalize(root.path()).unwrap());
+        let outside = root.path().join("outside");
+        for folder in [&outside, &tree.join("cache/deep")] {
+            fs::create_dir_all(folder).unwrap();
+            fs::write(folder.join("file"), "kept").unwrap();
+        }
+        std::os::unix::fs::symlink(&outside, tree.join("cache/link")).unwrap();
+        for folder in [outside.clone(), tree.join("cache/deep"), tree.join("cache")] {
+            fs::set_permissions(folder, fs::Permissions::from_mode(0o555)).unwrap();
+        }
+        take_away(&app, repo.to_str().unwrap(), tree.to_str().unwrap(), true).await.unwrap();
+        let deleted = async { while waiting(&app) > 0 { tokio::time::sleep(Duration::from_millis(5)).await } };
+        tokio::time::timeout(Duration::from_secs(10), deleted).await.expect("a read-only folder does not stay behind");
+        assert_eq!(fs::read_to_string(outside.join("file")).unwrap(), "kept");
+        assert_eq!(fs::metadata(&outside).unwrap().permissions().mode() & 0o777, 0o555);
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[tokio::test]
+    async fn what_git_refuses_stays_whole_in_its_place() {
+        let root = tempfile::tempdir().unwrap();
+        let (app, repo, tree) = checkout(&fs::canonicalize(root.path()).unwrap());
+        let (repo_path, tree_path) = (repo.to_str().unwrap(), tree.to_str().unwrap());
+        assert!(take_away(&app, repo_path, tree_path, false).await.is_err(), "not forced, and a file would be lost");
+        run(&repo, &["worktree", "lock", tree_path]);
+        assert!(take_away(&app, repo_path, tree_path, true).await.is_err(), "locked");
+        run(&repo, &["worktree", "unlock", tree_path]);
+        assert_eq!(fs::read_to_string(tree.join("notes.txt")).unwrap(), "draft");
+
+        // Another repository in the worktree's place is not the worktree.
+        fs::remove_file(tree.join(".git")).unwrap();
+        run(&tree, &["init", "-q"]);
+        assert!(take_away(&app, repo_path, tree_path, true).await.is_err());
+        assert_eq!(fs::read_to_string(tree.join("notes.txt")).unwrap(), "draft");
+        assert_eq!((known(&repo).await, waiting(&app)), (1, 0));
+    }
+
+    #[tokio::test]
+    async fn a_folder_goes_back_when_git_refuses_after_it_was_moved() {
+        let root = tempfile::tempdir().unwrap();
+        let (app, _, tree) = checkout(&fs::canonicalize(root.path()).unwrap());
+        let elsewhere = root.path().join("no-repository");
+        fs::create_dir(&elsewhere).unwrap();
+        assert!(take_away(&app, elsewhere.to_str().unwrap(), tree.to_str().unwrap(), true).await.is_err());
+        assert_eq!(fs::read_to_string(tree.join("notes.txt")).unwrap(), "draft");
+        assert_eq!(waiting(&app), 0);
+    }
+
+    #[tokio::test]
+    async fn a_project_that_is_itself_a_worktree_can_be_removed() {
+        let root = tempfile::tempdir().unwrap();
+        let (app, repo, tree) = checkout(&fs::canonicalize(root.path()).unwrap());
+        let body = json!({"path": tree, "worktree": tree, "force": true});
+        assert!(remove_worktree(State(app), Json(body)).await.is_ok());
+        assert!(!tree.exists());
+        assert_eq!(known(&repo).await, 0);
+    }
+
+    #[tokio::test]
+    async fn a_worktree_named_by_relative_paths_is_left_to_git() {
+        let root = tempfile::tempdir().unwrap();
+        let (app, repo, tree) = checkout(&fs::canonicalize(root.path()).unwrap());
+        assert!(unlocked(&tree));
+        fs::write(tree.join(".git"), "gitdir: ../repo/.git/worktrees/tree\n").unwrap();
+        fs::write(repo.join(".git/worktrees/tree/gitdir"), "../../../../tree/.git\n").unwrap();
+        assert!(!unlocked(&tree));
+        take_away(&app, repo.to_str().unwrap(), tree.to_str().unwrap(), true).await.unwrap();
+        assert!(!tree.exists());
+        assert_eq!(known(&repo).await, 0);
+    }
+
+    #[tokio::test]
+    async fn build_data_and_a_folder_git_forgot_are_out_of_their_place_at_once() {
+        let root = tempfile::tempdir().unwrap();
+        let app = AppState::new(crate::db::Database::open(&root.path().join("data")).unwrap(), None);
+        let made = ["App-a", "App-b", "forgotten"].map(|name| root.path().join(name));
+        for folder in &made {
+            fs::create_dir_all(folder.join("deep")).unwrap();
+            fs::write(folder.join("deep/file"), "").unwrap();
+            fs::set_permissions(folder.join("deep"), fs::Permissions::from_mode(0o555)).unwrap();
+        }
+        worktrees::spawn_derived_data_removal(&app, "/tree", made[..2].to_vec());
+        assert!(!made[0].exists() && !made[1].exists(), "all are moved before any is deleted");
+        worktrees::delete_forgotten(&app, &made[2]).await.unwrap();
+        assert!(!made[2].exists());
+        let deleted = async { while waiting(&app) > 0 { tokio::time::sleep(Duration::from_millis(5)).await } };
+        tokio::time::timeout(Duration::from_secs(10), deleted).await.expect("read-only folders and all");
+    }
+
+    #[tokio::test]
+    async fn a_folder_git_never_agreed_to_remove_is_never_deleted() {
+        let root = tempfile::tempdir().unwrap();
+        let (app, repo, tree) = checkout(&fs::canonicalize(root.path()).unwrap());
+        let aside = worktrees::set_aside(&app, &tree, unlocked).await.expect("moved");
+        assert_eq!(waiting(&app), 0, "not among what a start deletes");
+        // Another checkout is where the folder was, so it cannot go back: the error says where it is.
+        fs::create_dir(&tree).unwrap();
+        fs::write(tree.join(".git"), "").unwrap();
+        let error = aside.put_back(&tree).unwrap_err().to_string();
+        let kept = PathBuf::from(error.split(" is kept at ").nth(1).expect("the error names the folder"));
+        worktrees::clear_removed(&app);
+        assert_eq!(fs::read_to_string(kept.join("notes.txt")).unwrap(), "draft");
+        let told = async {
+            loop {
+                let lines = serde_json::to_string(&app.db.query_logs(None, None, 10).await.unwrap()).unwrap();
+                if lines.contains("worktree_folder_failed") && lines.contains(kept.to_str().unwrap()) { break }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), told).await.expect("Activity says where it is");
+        // Its place is free again, or the app quit before git answered: the next start puts it back.
+        fs::remove_dir_all(&tree).unwrap();
+        worktrees::clear_removed(&app);
+        assert_eq!(fs::read_to_string(tree.join("notes.txt")).unwrap(), "draft");
+        assert!(!kept.exists());
+        assert_eq!(known(&repo).await, 1);
+    }
+
+    #[tokio::test]
+    async fn what_a_late_build_writes_in_its_place_does_not_keep_a_worktree_from_removal() {
+        let root = tempfile::tempdir().unwrap();
+        let (app, repo, tree) = checkout(&fs::canonicalize(root.path()).unwrap());
+        let aside = worktrees::set_aside(&app, &tree, unlocked).await.expect("moved");
+        fs::create_dir(&tree).unwrap();
+        fs::write(tree.join("late.o"), "late").unwrap();
+        aside.put_back(&tree).unwrap();
+        assert_eq!(fs::read_to_string(tree.join("notes.txt")).unwrap(), "draft");
+        let kept: Vec<_> = subfolders(&app.db.data_dir.join("worktrees-being-removed"));
+        assert_eq!(kept.len(), 1);
+        assert_eq!(fs::read_to_string(kept[0].join("late.o")).unwrap(), "late", "nothing is thrown away");
+        take_away(&app, repo.to_str().unwrap(), tree.to_str().unwrap(), true).await.unwrap();
+        assert!(!tree.exists());
+        assert_eq!(known(&repo).await, 0);
+    }
+
+    #[tokio::test]
+    async fn what_a_quit_left_is_deleted_at_the_next_start() {
+        let root = tempfile::tempdir().unwrap();
+        let app = AppState::new(crate::db::Database::open(root.path()).unwrap(), None);
+        worktrees::clear_removed(&app);
+        fs::create_dir_all(root.path().join("removed-worktrees/left/target")).unwrap();
+        worktrees::clear_removed(&app);
+        let deleted = async { while waiting(&app) > 0 { tokio::time::sleep(Duration::from_millis(5)).await } };
+        tokio::time::timeout(Duration::from_secs(10), deleted).await.unwrap();
+    }
 }
 
 #[cfg(test)]

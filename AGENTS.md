@@ -219,7 +219,8 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
   clean install only.** The first start of this version settles `worktree_location` once
   (`worktrees.rs` `settle_location`): an install with projects or sessions keeps "Next to the
   project", and nothing stored means that too, so no install is moved. A session's worktree
-  goes when the session is removed. Settings → Worktrees → Worktree cleanup lists the rest, the
+  goes when the session is removed: moved out of its place at once (`<data>/worktrees-being-removed`, never emptied, until git agrees;
+  then `<data>/removed-worktrees`, which each start empties) and deleted behind the answer (`local::worktree` `take_away`), since git deleting a built one file by file kept Remove waiting up to half a minute. How long each step took is one line in the system log (`RemovalTimes`, category `session-removal`). Settings → Worktrees → Worktree cleanup lists the rest, the
   ones in the folder no session works in, with their sizes, and deletes each at once: only folders
   Cascade named (`worktrees::is_project_folder`, and for a leftover the exact name of its
   checkout), and never one a session claims, a stale path of it included (`local::worktree`
@@ -957,5 +958,7 @@ and `macos/scripts/bootstrap.sh` — they must agree.
   keeps `Routes.swift` honest; `cli.rs`'s tests cover process-group teardown.
 - After bootstrap has prepared Ghostty, run terminal tests with
   `cargo test --manifest-path crates/cascade-ptyd/Cargo.toml --features terminal-snapshots`.
+- A test's own `UserDefaults` comes from `TestDefaults.store(_:)` (`Tests/Helpers`), never a bare `suiteName`: each such
+  store is a file in `~/Library/Preferences` that emptying it does not delete.
 - Substitute a `Container/` factory rather than reaching for the real backend, terminal or
   file system.

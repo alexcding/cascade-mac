@@ -178,9 +178,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
 /// While voice control listens each session's key shows with no ⌘ held, and goes when it stops.
 @MainActor @Test func sessionKeysStayWhileVoiceControlListens() throws {
     _ = NSApplication.shared
-    let suite = "cascade-sidebar-test-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("cascade-sidebar-test")
     func sidebar(listens: Bool) -> CocoaSidebar {
         .init(entries: SidebarEntry.make(projects: [sidebarProject], sessions: [workspaceSession("first", created: "2026-01")]),
               selection: .overview, sessionShortcuts: ["first": "⌘1"], keepsSessionShortcuts: listens,
@@ -211,9 +209,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
 
 @MainActor @Test func cocoaOutlineRetainsNodesSelectionAndExpansionAcrossRefresh() throws {
     _ = NSApplication.shared
-    let suite = "cascade-sidebar-test-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("cascade-sidebar-test")
     var selected: SidebarDestination = .overview
     func sidebar(_ sessions: [WorkspaceSession], selection: SidebarDestination) -> CocoaSidebar {
         .init(entries: SidebarEntry.make(projects: [sidebarProject], sessions: sessions),
@@ -275,9 +271,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
 /// the list styles a cell's `textField` as it displays a group row, so a heading keeps none.
 @MainActor @Test func sectionHeadingKeepsTheSidebarsHeadingFont() throws {
     _ = NSApplication.shared
-    let suite = "cascade-sidebar-heading-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("cascade-sidebar-heading")
     let value = CocoaSidebar(entries: SidebarEntry.make(projects: [sidebarProject], sessions: [workspaceSession("orphan", created: nil, project: "deleted")]),
                              selection: .overview, onSelect: { _ in })
     let coordinator = CocoaSidebar.Coordinator(parent: value, preferences: preferences)
@@ -314,9 +308,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
 /// each has its dot at the trailing edge, in line with every other.
 @MainActor @Test func aSessionsNameLinesUpWithItsProjectsAndItsDotEndsTheRow() throws {
     _ = NSApplication.shared
-    let suite = "cascade-sidebar-columns-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("cascade-sidebar-columns")
     let value = CocoaSidebar(entries: SidebarEntry.make(projects: [sidebarProject], sessions: [workspaceSession("loose", created: nil, project: "deleted"),
                                                                                                workspaceSession("nested", created: nil)],
                                                                  status: ["loose": .init(live: true, done: true), "nested": .init(live: true, done: true)]),
@@ -381,9 +373,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
     #expect(entries.filter { $0.projectID != nil }.map(\.id) == ["project:p2", "project:p1", "project:p3"])
     #expect(entries.first { $0.id == "project:p1" }?.children.map(\.id) == ["session:c", "session:a", "session:b"])
     // It survives a relaunch through the app's own preferences.
-    let suite = "cascade-sidebar-order-test-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("cascade-sidebar-order-test")
     #expect(UserDefaultsSidebarOrderStore(preferences: preferences).load() == SidebarOrder())
     let arranged = SidebarOrder(projects: ["p2"], sessions: dragged, hiddenSections: ["label:sessions"],
                                 list: .init(groupsChats: false, sort: .priority, only: ["p2"], days: 7, twoLines: true))
@@ -435,9 +425,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
 
 @MainActor @Test func draggingASidebarRowMovesItAmongItsSiblingsAndKeepsItListed() throws {
     _ = NSApplication.shared
-    let suite = "cascade-sidebar-test-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("cascade-sidebar-test")
     let projects = [sidebarProject, Project(id: "p2", name: "Second", repo: "o/s", color: nil, workspace: "/tmp"),
                     Project(id: "p3", name: "Third", repo: "o/t", color: nil, workspace: "/tmp")]
     let sessions = [workspaceSession("a", created: "2026-01"), workspaceSession("b", created: "2026-02"),
@@ -534,9 +522,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
 /// kept its hover buttons beside the row the pointer went to. The list decides: one row, never a heading.
 @MainActor @Test func onlyTheRowUnderThePointerIsHovered() throws {
     _ = NSApplication.shared
-    let suite = "cascade-sidebar-test-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("cascade-sidebar-test")
     let sessions = [workspaceSession("a", created: "2026-01"), workspaceSession("b", created: "2026-02")]
     let value = CocoaSidebar(entries: SidebarEntry.make(projects: [sidebarProject], sessions: sessions),
                              selection: .overview, onSelect: { _ in })
@@ -593,9 +579,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
 /// nothing to drag has to refuse the drag itself, or a wobbly click leaves its slot empty.
 @MainActor @Test func aRowThatCannotMoveRefusesTheDragBeforeTheTableHidesIt() throws {
     _ = NSApplication.shared
-    let suite = "cascade-sidebar-test-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("cascade-sidebar-test")
     let sessions = [workspaceSession("a", created: "2026-01"),
                     workspaceSession("orphan", created: "2026-05", project: "deleted")]
     let value = CocoaSidebar(entries: SidebarEntry.make(projects: [sidebarProject], sessions: sessions),
@@ -892,9 +876,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
 /// A session running an agent offers Fork Session, which names the session and asks nothing.
 @MainActor @Test func onlyAnAgentsSessionOffersForkSession() throws {
     _ = NSApplication.shared
-    let suite = "cascade-sidebar-test-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("cascade-sidebar-test")
     let projects = [Project(id: "p1", name: "First", repo: "o/f", color: nil, workspace: "/tmp")]
     var child = workspaceSession("agent (2)", created: "2026-03"); child.forkedFrom = "agent"
     var agent = workspaceSession("agent", created: "2026-01"); agent.cli = "claude"
@@ -957,9 +939,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
 /// A stopped session offers Reattach Session, first among its session items; a live or busy one does not.
 @MainActor @Test func onlyAStoppedSessionOffersReattachSession() throws {
     _ = NSApplication.shared
-    let suite = "cascade-sidebar-test-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("cascade-sidebar-test")
     let projects = [Project(id: "p1", name: "First", repo: "o/f", color: nil, workspace: "/tmp")]
     let sessions = [workspaceSession("stopped", created: "2026-01"), workspaceSession("live", created: "2026-02"),
                     workspaceSession("busy", created: "2026-03")]
@@ -990,9 +970,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
 /// A click that leaves a session selected hands it the keyboard; a click on a project does not.
 @MainActor @Test func clickingASessionRowFocusesItsSession() throws {
     _ = NSApplication.shared
-    let suite = "cascade-sidebar-test-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("cascade-sidebar-test")
     let projects = [Project(id: "p1", name: "First", repo: "o/f", color: nil, workspace: "/tmp")]
     let sessions = [workspaceSession("agent", created: "2026-01")]
     var focused: [String] = []
@@ -1104,9 +1082,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
 /// A project's page shows its folder selected in the sidebar, and a click on the folder still only opens or closes it.
 @MainActor @Test func aProjectPageShowsItsFolderSelected() throws {
     _ = NSApplication.shared
-    let suite = "cascade-sidebar-test-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("cascade-sidebar-test")
     var chosen: [SidebarDestination] = []
     func sidebar(_ selection: SidebarDestination) -> CocoaSidebar {
         .init(entries: SidebarEntry.make(projects: [sidebarProject], sessions: []), selection: selection,
@@ -1156,9 +1132,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
 /// A folder closed stays closed at the next launch, and one opened again is forgotten.
 @MainActor @Test func aClosedFolderStaysClosedAcrossLaunches() throws {
     _ = NSApplication.shared
-    let suite = "cascade-sidebar-test-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("cascade-sidebar-test")
     preferences.set(["project:p1"], forKey: "sidebar.collapsed")
     let sessions = [workspaceSession("a", created: "2026-01")]
     let value = CocoaSidebar(entries: SidebarEntry.make(projects: [sidebarProject], sessions: sessions),
@@ -1249,9 +1223,7 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
 /// no row ever shows two plates.
 @MainActor @Test func theListsOwnSelectionStaysHiddenAcrossSelectionsAndReloads() throws {
     _ = NSApplication.shared
-    let suite = "cascade-sidebar-test-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("cascade-sidebar-test")
     func sidebar(_ sessions: [WorkspaceSession], _ selection: SidebarDestination) -> CocoaSidebar {
         .init(entries: SidebarEntry.make(projects: [sidebarProject], sessions: sessions), selection: selection,
               onSelect: { _ in })
@@ -1376,18 +1348,14 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
     #expect(entries.map(\.id) == ["overview", "pull-requests", "automation", "label:projects", "label:sessions", "session:orphan"], "the chats fold with Tasks")
     #expect(entries.first { $0.id == "label:projects" }?.disclosure == false)
     // Kept across launches.
-    let suite = "cascade-sidebar-test-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("cascade-sidebar-test")
     UserDefaultsSidebarOrderStore(preferences: preferences).save(closed)
     #expect(UserDefaultsSidebarOrderStore(preferences: preferences).load().hiddenSections == closed.hiddenSections)
 }
 
 @MainActor @Test func closingASectionSlidesItsRowsOutAndKeepsTheRest() throws {
     _ = NSApplication.shared
-    let suite = "cascade-sidebar-test-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("cascade-sidebar-test")
     let projects = [sidebarProject, Project(id: "p2", name: "Second", repo: "o/s", color: nil, workspace: "/tmp")]
     let chat = ChatThreadShell(id: "c1", projectId: ChatProject.standalone, title: "Chat", workingDirectory: "/tmp")
     func entries(_ hidden: Set<String>) -> [SidebarEntry] {

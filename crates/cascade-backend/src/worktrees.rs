@@ -6,7 +6,7 @@
 use std::{
     collections::HashMap,
     fs, io,
-    os::unix::ffi::OsStringExt,
+    os::unix::{ffi::OsStringExt, fs::PermissionsExt},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -523,11 +523,17 @@ pub(crate) fn spawn_derived_data_removal(app: &AppState, worktree: &str, folders
     }
     let app = app.clone();
     let worktree = worktree.to_owned();
+    // All of them before any is deleted, so the next start finishes whatever a quit cuts short.
+    let removed = removed_root(&app);
+    let folders: Vec<_> = folders
+        .into_iter()
+        .map(|folder| (moved_into(&removed, &folder).unwrap_or_else(|_| folder.clone()), folder))
+        .collect();
     tokio::spawn(async move {
-        let outcome = tokio::task::spawn_blocking(move || {
+        let outcome = behind(move || {
             folders
                 .into_iter()
-                .map(|folder| (fs::remove_dir_all(&folder).err().map(|e| e.to_string()), folder))
+                .map(|(place, folder)| (delete(&place).err().map(|e| format!("{e} (in {})", place.display())), folder))
                 .collect::<Vec<_>>()
         })
         .await
@@ -544,6 +550,148 @@ pub(crate) fn spawn_derived_data_removal(app: &AppState, worktree: &str, folders
             &json!({"worktree":worktree,"deleted":deleted,"failed":failed}),
         ).await;
     });
+}
+
+/// Runs a long delete nobody waits for on a thread of its own, at the priority macOS gives work
+/// like it: gigabytes of build output never slow the app or a build down. Nor does it hold up a
+/// quit, as the runtime's blocking threads do. None if it did not finish.
+async fn behind<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (done, finished) = tokio::sync::oneshot::channel();
+    let started = std::thread::Builder::new().name("cascade-delete".into()).spawn(move || {
+        // SAFETY: it changes this thread's own priority and nothing else.
+        unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0) };
+        let _ = done.send(work());
+    });
+    if let Err(error) = started {
+        tracing::warn!(%error, "worktree: nothing was deleted, no thread could be started");
+    }
+    finished.await.ok()
+}
+
+/// Where the folders of removed worktrees wait to be deleted. Whatever is here is deleted, so
+/// nothing comes here before git has agreed to its removal.
+fn removed_root(app: &AppState) -> PathBuf {
+    app.db.data_dir.join("removed-worktrees")
+}
+
+/// Where a worktree's folder is while git is asked. Nothing here is ever deleted.
+fn asked_root(app: &AppState) -> PathBuf {
+    app.db.data_dir.join("worktrees-being-removed")
+}
+
+/// Moves `folder` into `root` under a name of its own: one step, however much it holds. It fails
+/// for a folder on another volume.
+fn moved_into(root: &Path, folder: &Path) -> io::Result<PathBuf> {
+    fs::create_dir_all(root)?;
+    let place = root.join(uuid::Uuid::new_v4().to_string());
+    fs::rename(folder, &place)?;
+    Ok(place)
+}
+
+/// A worktree's folder moved out of its place while git is asked to forget the worktree.
+pub(crate) struct Aside(PathBuf);
+
+impl Aside {
+    /// Git refused. What a build still running wrote in the folder's place meanwhile is moved out
+    /// of the way and kept, so the worktree is whole and can be removed again. Another checkout
+    /// there is left alone: the error says where the folder is, and the next start tries again
+    /// (`clear_removed`).
+    pub(crate) fn put_back(self, folder: &Path) -> anyhow::Result<()> {
+        let back = fs::rename(&self.0, folder).or_else(|error| {
+            let written = self.0.with_file_name(uuid::Uuid::new_v4().to_string());
+            if fs::symlink_metadata(folder.join(".git")).is_ok() || fs::rename(folder, &written).is_err() {
+                return Err(error);
+            }
+            fs::rename(&self.0, folder).inspect_err(|_| drop(fs::rename(&written, folder)))
+        });
+        back.map_err(|error| {
+            anyhow::anyhow!("The folder could not be put back ({error}). Everything in it is kept at {}", self.0.display())
+        })
+    }
+}
+
+/// Moves `folder` out of its place if `may` allows it. None when it stays where it is.
+pub(crate) async fn set_aside(app: &AppState, folder: &Path, may: fn(&Path) -> bool) -> Option<Aside> {
+    let (root, folder) = (asked_root(app), folder.to_path_buf());
+    tokio::task::spawn_blocking(move || if may(&folder) { moved_into(&root, &folder).ok().map(Aside) } else { None })
+        .await
+        .ok()
+        .flatten()
+}
+
+/// Deletes a folder with all in it. What sits in a read-only folder (Go's module cache is made of
+/// them) cannot be deleted until the folder may be written to, so that is tried once it fails.
+fn delete(folder: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(folder) {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            let mut pending = vec![folder.to_path_buf()];
+            while let Some(folder) = pending.pop() {
+                let _ = fs::set_permissions(&folder, fs::Permissions::from_mode(0o700));
+                // An entry's own type: a link is no folder, and what it names is left alone.
+                let folders = fs::read_dir(&folder).into_iter().flatten().flatten().filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()));
+                pending.extend(folders.map(|entry| entry.path()));
+            }
+            fs::remove_dir_all(folder)
+        }
+        done => done,
+    }
+}
+
+/// Deletes the folder of a worktree git has forgotten, behind the answer. What a quit cuts short is
+/// finished at the next start (`clear_removed`).
+pub(crate) fn spawn_deletion(app: &AppState, worktree: &str, Aside(folder): Aside) {
+    let folder = moved_into(&removed_root(app), &folder).unwrap_or(folder);
+    delete_behind(app, worktree, folder);
+}
+
+/// Deletes a worktree's folder that git knows nothing of: out of its place at once and its files
+/// behind the answer, or where it is, and waited for, when it cannot be moved.
+pub(crate) async fn delete_forgotten(app: &AppState, folder: &Path) -> anyhow::Result<()> {
+    if let Ok(place) = moved_into(&removed_root(app), folder) {
+        delete_behind(app, &folder.to_string_lossy(), place);
+        return Ok(());
+    }
+    let folder = folder.to_path_buf();
+    Ok(tokio::task::spawn_blocking(move || delete(&folder)).await??)
+}
+
+fn delete_behind(app: &AppState, worktree: &str, folder: PathBuf) {
+    let (app, worktree) = (app.clone(), worktree.to_owned());
+    tokio::spawn(async move {
+        let place = folder.clone();
+        let Some(Err(error)) = behind(move || delete(&place)).await else { return };
+        let detail = json!({"worktree":worktree,"folder":folder,"error":format!("{}: {error}", folder.display())});
+        let _ = app.db.add_log("worktree", "error", "worktree_folder_failed", &detail).await;
+    });
+}
+
+/// Finishes what the last run did not: deletes the folders it had yet to delete, and puts back a
+/// worktree it moved and never heard from git about, as long as git still knows it and its place
+/// is free. One it cannot put back stays where it is, and Activity says where. Both are listed before anything is removed
+/// in this run, so none set aside since is touched.
+pub(crate) fn clear_removed(app: &AppState) {
+    let within = |root: PathBuf| -> Vec<PathBuf> { fs::read_dir(root).into_iter().flatten().flatten().map(|entry| entry.path()).collect() };
+    for folder in within(asked_root(app)) {
+        let back = crate::local::recorded_place(&folder).is_some_and(|place| fs::rename(&folder, place).is_ok());
+        if !back {
+            let (app, told) = (app.clone(), format!("Its removal was not finished. It is kept at {}", folder.display()));
+            tokio::spawn(async move {
+                let detail = json!({"folder":folder,"error":told});
+                let _ = app.db.add_log("worktree", "error", "worktree_folder_failed", &detail).await;
+            });
+        }
+    }
+    let left = within(removed_root(app));
+    if left.is_empty() {
+        return;
+    }
+    tokio::spawn(behind(move || {
+        for folder in left {
+            if let Err(error) = delete(&folder) {
+                tracing::warn!(folder = %folder.display(), %error, "worktree: a removed worktree's folder was not deleted");
+            }
+        }
+    }));
 }
 
 /// The mark a branch Cascade made carries in the repository's own config. Git drops the branch's
@@ -593,6 +741,17 @@ pub(crate) async fn remove_branch(app: &AppState, dir: &str, branch: &str) -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_delete_nobody_waits_for_runs_at_low_priority() {
+        let class = behind(|| {
+            let (mut class, mut relative) = (libc::qos_class_t::QOS_CLASS_DEFAULT, 0);
+            // SAFETY: it reads this thread's own priority into the two.
+            unsafe { libc::pthread_get_qos_class_np(libc::pthread_self(), &mut class, &mut relative) };
+            class as u32
+        }).await;
+        assert_eq!(class, Some(libc::qos_class_t::QOS_CLASS_UTILITY as u32));
+    }
 
     #[tokio::test]
     async fn only_a_clean_install_starts_with_cascades_folder() {

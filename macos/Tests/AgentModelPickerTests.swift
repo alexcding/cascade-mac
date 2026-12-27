@@ -88,9 +88,7 @@ private func catalog() -> AgentCatalog {
 
 /// The panel stars into the same preference the session toolbar reads its presets from.
 @Test func thePresetStoreIsTheToolbarsPreference() throws {
-    let suite = "agent-preset-store-\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = TestDefaults.store("agent-preset-store")
     let store = AgentPresetStore(defaults: defaults)
     #expect(store.presets(for: .claude).isEmpty)
     let preset = AgentPreset(selection: .init(model: "claude-opus-5-5", effort: "high"), shortcut: KeyShortcut(key: "1", command: true))

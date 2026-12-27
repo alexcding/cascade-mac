@@ -135,9 +135,7 @@ final class OpenPullRequestTests: XCTestCase {
 
     /// Links go to the browser, those in the pull request turn its tab, one of its stack opens in the page, and how it is shown is kept.
     @MainActor func testWhatTheReaderChoosesReachesTheApp() async throws {
-        let suite = "cascade-open-pull-request-\(UUID().uuidString)"
-        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { preferences.removePersistentDomain(forName: suite) }
+        let preferences = TestDefaults.store("cascade-open-pull-request")
         var opened: [String] = [], pushed: [JSONValue] = []
         let model = model(Backend(), preferences: preferences, sent: { if case .push("pullRequests", let note) = $0 { pushed.append(note) } })
         model.onAction = { if case .openLink(let url) = $0 { opened.append(url.absoluteString) } }

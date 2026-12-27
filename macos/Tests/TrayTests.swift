@@ -21,9 +21,7 @@ private actor ReviewSnapshotService: ShellDataServing {
 }
 
 @MainActor @Test(.timeLimit(.minutes(1))) func trayLoadsPendingReviewsAndUpdatesThemAfterAcknowledgment() async throws {
-    let suite = "review-snapshot-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("review-snapshot")
     let review = TrayPR(url: "https://github.com/o/r/pull/1", repo: "o/r", number: 1, title: "Review", state: "OPEN",
                         category: "review", awaitingMyReview: true, reviewPending: true, projectName: nil, ci: nil)
     var other = review; other.reviewPending = false

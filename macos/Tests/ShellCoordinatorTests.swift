@@ -8,9 +8,7 @@ import Testing
 }
 
 @MainActor @Test func shellFactoryRestoresAppearanceAndOnlyCoordinatorAppliesChanges() throws {
-    let suite = "shell-appearance-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("shell-appearance")
     preferences.set("dark", forKey: "native.theme")
     let platform = RecordingShellAppearance()
     let factory = NativeShellFeatureFactory(preferences: preferences, appearance: platform, fileIcons: nil)
@@ -35,9 +33,7 @@ import Testing
 }
 
 @MainActor @Test func shellCoordinatorRejectsReplacedBindingsAndRetirement() throws {
-    let suite = "shell-bindings-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("shell-bindings")
     let shell = ShellStore(preferences: preferences), other = ShellStore(preferences: preferences)
     let platform = RecordingShellAppearance()
     var first: ShellCoordinator? = ShellCoordinator(model: shell, appearance: platform)
@@ -63,9 +59,7 @@ import Testing
 }
 
 @MainActor @Test func shellEditorStyleReadsSavedThemesAndRefusesUnknownOnes() throws {
-    let suite = "shell-editor-style-\(UUID().uuidString)"
-    let preferences = try #require(UserDefaults(suiteName: suite))
-    defer { preferences.removePersistentDomain(forName: suite) }
+    let preferences = TestDefaults.store("shell-editor-style")
     // A dark theme saved for the light appearance, and a name no build has: both read as Default.
     preferences.set("Dracula", forKey: "native.editorThemeLight")
     preferences.set("Removed Theme", forKey: "native.editorThemeDark")
