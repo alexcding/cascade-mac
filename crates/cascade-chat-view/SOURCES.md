@@ -107,9 +107,15 @@ Two of its tests hold it to curves logged from Alma's own list.
 
 On macOS, `RuneCanvas.swift` handles pointer events, scrolling and the display link for a virtual list.
 It detaches the layer while the transcript is hidden. On iOS, `RuneChat.swift` owns one shared layer.
-`ChatRowsView.swift` keeps UIKit scrolling, gestures, selection menus and the display link. Rune measures
-the newest messages first and prepends batches as the reader scrolls back. UIKit adjusts its offset by the
-measured height of each batch. Both hosts write the selected text to their native pasteboard.
+`ChatRowsView.swift` owns the native scroll view, gestures, selection menus and `UIUpdateLink`. Layout
+pins the canvas. The update link draws the final scroll position before UIKit commits the transaction.
+The Metal layer presents in that transaction so its contents move with the scroll view.
+
+Rune measures the newest messages first. When scrolling back, `step_headless` measures each batch
+before UIKit adjusts its offset. Rune includes the space under the bars in the scroll range. UIKit's
+`contentSize` measures only the rows. Rune's `live_offset` handles the bounce beyond those insets
+and `LiveShape` paints the message rail independently of text layout. Standalone tables in completed
+phone messages use Rune's windowed Markdown rows. Both hosts copy text to the native pasteboard.
 
 ## In the Mac app
 

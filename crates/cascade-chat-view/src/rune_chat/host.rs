@@ -82,7 +82,7 @@ impl Surface {
                     .is_some_and(|last| s.items.iter().all(|row| row.id != last.id));
             s.set_page(page, fresh);
             if fresh {
-                s.over = 0.;
+                s.bounce.set([0., 0.]);
                 return;
             }
             if s.metrics.touch {
@@ -202,7 +202,14 @@ impl Surface {
                     s.step = (s.step + 1) % crate::item::sheen::STEPS;
                 }
                 busy |= s.rail.step(dt.clamp(0., 0.05) as f64);
-                clock || busy || self.rail_busy
+                // The phone rail moves independently of the transcript. Only
+                // the preview card and the sheen need the root view.
+                if s.metrics.touch {
+                    s.paint_rail();
+                    clock || (s.rail.pick().is_some() && (busy || self.rail_busy))
+                } else {
+                    clock || busy || self.rail_busy
+                }
             });
         }
         self.rail_busy = busy;
@@ -233,28 +240,23 @@ impl Surface {
         {
             let delta = now[1] - y;
             if delta.abs() > 0.25 {
-                let target = offset(host.runtime()) + delta;
+                let target = rune_offset(host.runtime()) + delta;
                 host.runtime_mut().update(|_, tx| tx.scroll_to_y("chat", target));
                 frame = host.frame();
             }
         }
         let rt = host.runtime();
         if rt.state.metrics.touch {
-            let mut range = rt.state.items.len()..0;
-            for (i, k) in rt.state.keys.iter().enumerate().skip(rt.state.before) {
-                if let Some((r, _)) = rt.presented(k)
-                    && r[1] + r[3] > rt.state.covered.0
-                    && r[1] < size.1 - rt.state.covered.1
-                {
-                    range.start = range.start.min(i);
-                    range.end = i + 1;
-                }
-            }
-            if !range.is_empty() && rt.state.rail.shown() {
+            if rt.state.rail.shown()
+                && let Some(range) = visible_rows(
+                    rt.state.before..rt.state.keys.len(),
+                    rt.state.covered.0..size.1 - rt.state.covered.1,
+                    |i| rt.presented(&rt.state.keys[i]).map(|(r, _)| r[1]..r[1] + r[3]),
+                )
+            {
                 host.runtime_mut().update_if(|s, _| {
-                    let changed = s.rail.read(range);
-                    busy |= changed;
-                    changed
+                    busy |= s.rail.read(range);
+                    false
                 });
             }
         } else {
@@ -305,10 +307,7 @@ impl Surface {
     }
     pub fn scroll(&mut self, y: f32, over: f32) {
         if let Some(h) = &mut self.host {
-            h.runtime_mut().update(|s, tx| {
-                s.over = over;
-                tx.scroll_to_y("chat", y)
-            })
+            place(h.runtime_mut(), y, over);
         }
     }
     pub fn more(&mut self, all: bool) -> f32 {
@@ -318,7 +317,9 @@ impl Surface {
         let was = self.content();
         self.edit(|s| s.before = if all { 0 } else { s.more_start(s.before, 4.) });
         if let Some(h) = &mut self.host {
-            h.frame();
+            // Measure the prepend without presenting it at the old offset.
+            // UIKit adjusts the scroll position before the next visible frame.
+            h.runtime_mut().step_headless(0.);
         }
         (self.content() - was).max(0.)
     }
@@ -468,6 +469,135 @@ impl Surface {
         }
     }
 }
-fn offset(rt: &Runtime<Chat>) -> f32 {
+fn rune_offset(rt: &Runtime<Chat>) -> f32 {
     rt.scroll_offset_f64("chat").unwrap_or_default().1 as f32
+}
+
+// UIScrollView's origin is the first row. Rune includes the top inset.
+fn offset(rt: &Runtime<Chat>) -> f32 {
+    rune_offset(rt) - if rt.state.metrics.touch { rt.state.covered.0 } else { 0. }
+}
+
+// The offset is a Rune scroll command. Only the selection handles
+// need a new root view as the text moves.
+fn place(rt: &mut Runtime<Chat>, y: f32, over: f32) {
+    let selecting = rt.touch_selection_snapshot().is_some();
+    rt.update_if(|s, tx| {
+        s.bounce.set([0., -over]);
+        tx.scroll_to_y("chat", y + s.covered.0);
+        selecting
+    });
+}
+
+// Each presented(key) walks Rune's layout tree. UIKit's loaded rows form
+// one ordered column, so seek the top and only walk the visible rows.
+fn visible_rows(
+    rows: std::ops::Range<usize>,
+    viewport: std::ops::Range<f32>,
+    mut bounds: impl FnMut(usize) -> Option<std::ops::Range<f32>>,
+) -> Option<std::ops::Range<usize>> {
+    let (mut lo, mut hi) = (rows.start, rows.end);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        // A row without a presented frame can't rule out rows above it.
+        if bounds(mid).is_some_and(|r| r.end <= viewport.start) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    let mut first = None;
+    let mut end = lo;
+    for i in lo..rows.end {
+        let Some(r) = bounds(i) else { continue };
+        if r.start >= viewport.end {
+            break;
+        }
+        if r.end > viewport.start {
+            first.get_or_insert(i);
+            end = i + 1;
+        }
+    }
+    first.map(|start| start..end)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::question;
+    use super::*;
+
+    #[test]
+    fn the_rail_skips_offscreen_rows_and_respects_both_bars() {
+        let mut probes = 0;
+        let range = visible_rows(100..4100, 100.0..700.0, |i| {
+            probes += 1;
+            let y = (i as f32 - 3800.) * 50.;
+            Some(y..y + 50.)
+        });
+        assert_eq!(range, Some(3802..3814));
+        assert!(probes < 30, "{probes} lookups for 12 visible rows");
+        assert_eq!(visible_rows(0..5, 20.0..40.0, |_| None), None);
+    }
+
+    #[test]
+    fn a_large_phone_table_windows_its_rows_without_moving_the_following_messages() {
+        let size = (420., 912.);
+        let mut chat = Chat::new(Metrics::PHONE, |_, _| {});
+        chat.configure(size, false, 0xffffff, Metrics::PHONE.body);
+        let mut table = String::from("| File | Notes |\n| --- | --- |\n");
+        for i in 0..400 {
+            table.push_str(&format!("| `Part{i}.swift` | **faster** now, by {i} and some more words that wrap in their column |\n"));
+        }
+        let first = Item {
+            id: "table".into(),
+            gap: 14.,
+            kind: Kind::Text { text: table, muted: false, live: false, inset: 0 },
+        };
+        chat.set(std::iter::once(first).chain((1..20).map(question)).collect(), true);
+        chat.before = 0;
+        fn count(el: &El) -> usize {
+            usize::from(el.role_name() == "row") + el.all_children().map(count).sum::<usize>()
+        }
+        let mut rt = Runtime::new(chat, |chat, cx| {
+            let el = view(chat, cx);
+            let rows = count(&el);
+            assert!((1..100).contains(&rows), "{rows} rows mounted");
+            el
+        }, size, rune::Env::default());
+        rt.update(|_, tx| tx.scroll_to_bottom_instant("chat"));
+        rt.frame(1. / 120.);
+        let key = rt.state.keys[19].clone();
+        assert!(rt.presented("rows").unwrap().0[3] > 20000.);
+        for _ in 0..20 {
+            let before = rt.presented(&key).unwrap().0[1];
+            let y = rt.scroll_offset_f64("chat").unwrap().1 as f32 - 120.;
+            place(&mut rt, y, 0.);
+            rt.frame(1. / 120.);
+            let after = rt.presented(&key).unwrap().0[1];
+            assert!((after - before - 120.).abs() < 1., "{before} -> {after}");
+        }
+    }
+
+    #[test]
+    fn phone_scroll_moves_the_drawn_rows_in_the_same_frame() {
+        let mut chat = Chat::new(Metrics::PHONE, |_, _| {});
+        let size = (420., 912.);
+        chat.configure(size, false, 0xffffff, Metrics::PHONE.body);
+        chat.covered = (100., 120.);
+        chat.set((0..60).map(question).collect(), true);
+        assert_ne!(chat.rail_shape.get(), rune::Shape::new());
+        chat.before = 0;
+        let mut rt = Runtime::new(chat, view, size, rune::Env::default());
+        rt.frame(1. / 60.);
+        let key = rt.state.keys[6].clone();
+        let origin = rt.presented(&key).unwrap().0[1] - 100.;
+        let bottom = rt.presented("rows").unwrap().0[3] + 120. - size.1;
+        for (y, over) in [(20., 0.), (135., 0.), (-100., -15.), (-80., 0.), (bottom, 0.), (bottom, 15.), (82., 0.)] {
+            place(&mut rt, y, over);
+            rt.frame(1. / 120.);
+            assert!((offset(&rt) - y).abs() < 1., "expected {y}, got {}", offset(&rt));
+            let actual = rt.presented(&key).unwrap().0[1];
+            assert!((origin - y - over - actual).abs() < 1., "y={y}, over={over}, {origin} -> {actual}");
+        }
+    }
 }

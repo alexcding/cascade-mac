@@ -31,7 +31,8 @@ pub struct Chat {
     folder: String,
     size: (f32, f32),
     covered: (f32, f32),
-    over: f32,
+    bounce: rune::Live<[f32; 2]>,
+    rail_shape: rune::LiveShape,
     rail: Rail,
     copied: Option<(String, std::time::Instant)>,
     step: u32,
@@ -65,7 +66,8 @@ impl Chat {
                 (780., 780.)
             },
             covered: (0., 0.),
-            over: 0.,
+            bounce: rune::Live::new([0., 0.]),
+            rail_shape: rune::LiveShape::default(),
             rail: Rail::new(&metrics),
             copied: None,
             step: 0,
@@ -107,6 +109,7 @@ impl Chat {
         dirty
     }
     fn more_start(&self, mut end: usize, screens: f32) -> usize {
+        let initial = end;
         let mut left = self.size.1 * screens;
         let letters = (self.size.0 - 32. * self.metrics.unit).max(100.) / (self.metrics.body * 0.5);
         while end > 0 && left > 0. {
@@ -117,7 +120,13 @@ impl Chat {
                     .map(|l| (l.len() as f32 / letters).ceil().max(0.5))
                     .sum()
             });
-            left -= lines * self.metrics.line() + item.gap;
+            let height = lines * self.metrics.line() + item.gap;
+            // A large reply deserves a pass of its own. On open, always
+            // include the last reply even when a small footer follows it.
+            if initial < self.items.len() && end + 1 < initial && height > left {
+                return end + 1;
+            }
+            left -= height;
         }
         end
     }
@@ -172,6 +181,10 @@ impl Chat {
             }
         }
         self.rail.set(marks);
+        // Snapshot renderers have no host clock to supply the first frame.
+        if self.metrics.touch && self.rail.shown() {
+            self.paint_rail();
+        }
         // Leave newly fetched history above the measured slice until UIKit
         // requests it. It then accounts for the entire height in one pass,
         // including the top padding and the loading indicator.
@@ -200,6 +213,17 @@ impl Chat {
             self.before.min(self.items.len().saturating_sub(1))
         };
         self.moving = self.items.iter().any(Item::moves);
+    }
+    fn paint_rail(&self) {
+        let fg = self.ink().fg;
+        let thickness = rail::k::THICK;
+        self.rail_shape.update(|mut shape| {
+            for (y, width, alpha) in self.rail.bars() {
+                let radius = thickness / 2.;
+                shape = shape.rounded_rect([0., y - radius, width, thickness], radius, fg.alpha(alpha));
+            }
+            shape
+        });
     }
     fn side(&self) -> f32 {
         if self.metrics.touch {
@@ -334,16 +358,26 @@ fn view(s: &Chat, cx: &mut Cx<Chat>) -> El {
         .virtual_row_estimates_version(s.revision)
         .on_visible_rows(|s: &mut Chat, r| s.rail.read(r.start + s.before..r.end + s.before))
     };
+    // Include the space under UIKit's bars in the scroll range. The rows
+    // themselves still measure just the document, as UIScrollView expects.
+    let rows = if m.touch {
+        col().w_full().pt(s.covered.0).pb(s.covered.1).child(rows)
+    } else {
+        rows
+    };
     let mut viewport = col()
         .key("chat")
-        .offset(0., -s.over)
         .w_full()
         .h_full()
         .scroll(ScrollSpec {
             stick_bottom: !m.touch,
         })
         .child(rows);
-    if !m.touch {
+    if m.touch {
+        // UIKit animates the bounce. Move paint and hit tests together
+        // without laying out the transcript again.
+        viewport = viewport.live_offset(&s.bounce);
+    } else {
         let ink = s.ink();
         viewport = viewport.scroll_bar_styled(
             ScrollBarStyle::native(ink.dim, ink.muted)
@@ -362,13 +396,22 @@ fn view(s: &Chat, cx: &mut Cx<Chat>) -> El {
         .child(viewport);
     if s.rail.shown() {
         let ink = s.ink();
-        for (y, w, a) in s.rail.bars() {
+        if m.touch {
             page = page.child(
-                el().absolute(s.rail.edge(), y - 1.)
-                    .size(w, 2.)
-                    .radius(1.)
-                    .fill(ink.fg.alpha(a)),
-            )
+                rune::canvas_live(&s.rail_shape)
+                    .absolute(s.rail.edge(), 0.)
+                    .size(rail::k::WIDEST, s.size.1)
+                    .a11y_hidden(),
+            );
+        } else {
+            for (y, w, a) in s.rail.bars() {
+                page = page.child(
+                    el().absolute(s.rail.edge(), y - 1.)
+                        .size(w, 2.)
+                        .radius(1.)
+                        .fill(ink.fg.alpha(a)),
+                )
+            }
         }
         if let Some(i) = s.rail.pick() {
             let mark = &s.rail.marks[i];
@@ -426,7 +469,7 @@ fn view(s: &Chat, cx: &mut Cx<Chat>) -> El {
 mod tests {
     use super::*;
 
-    fn question(n: usize) -> Item {
+    pub(super) fn question(n: usize) -> Item {
         Item {
             id: format!("turn-{n}"),
             gap: 14.,

@@ -67,7 +67,7 @@ struct ChatRowsView: UIViewControllerRepresentable {
 }
 
 /// UIKit scrolls and Rune draws: a real scroll view has the finger, the fling, the bounce and the bars' soft edges, and
-/// Rune's view stays in its window, drawing the page where the scroll view says it is, in its own layout pass, so both reach
+/// Rune's view stays in its window, drawing the page at the final scroll offset before UIKit commits, so both reach
 /// the screen in one frame. When the page follows the reply and how it glides after it are Alma's
 /// (`Chat/ChatCollectionView.swift`, MIT; `crates/cascade-chat-view/SOURCES.md`).
 @MainActor
@@ -126,6 +126,9 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
     /// Time gone by that Rune has not been told of, and whether it has a frame to draw.
     private var owed: CFTimeInterval = 0
     private var stale = true
+    #if DEBUG
+    var onFrame: (() -> Void)?
+    #endif
     private var onScreen = false
     private var sent = CGPoint(x: CGFloat.nan, y: 0)
 
@@ -406,7 +409,10 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         // From where it was it glides to where its end now is.
         if !opening, scroller.contentOffset.y != y, follow || (y >= minY && y <= maxY) { scroller.contentOffset.y = y }
         programmatic = false
-        if owns { rune.cover(Float(next.top), Float(next.bottom)) }
+        if owns {
+            rune.cover(Float(next.top), Float(next.bottom))
+            sent.x = .nan
+        }
         wake()
     }
 
@@ -429,6 +435,14 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
 
     // MARK: The beat
 
+    /// Request the display's own rate. UIKit still sets the actual cadence
+    /// according to input, power and thermal conditions.
+    static func frameRate(for view: UIView) -> CAFrameRateRange {
+        guard let screen = view.window?.windowScene?.screen else { return .default }
+        let maximum = Float(screen.maximumFramesPerSecond)
+        return CAFrameRateRange(minimum: min(60, maximum), maximum: maximum, preferred: maximum)
+    }
+
     /// The beat runs while there is something to move or draw. It is UIKit's own update, where the scroll view moves too,
     /// and the last thing done before what changed goes to the screen.
     private func wake() {
@@ -443,8 +457,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         link.addAction(to: .beforeCATransactionCommit) { [weak self] link, info in
             if let self { tick(link, info.modelTime) } else { link.isEnabled = false }
         }
-        // As measured on an iPhone Air: 120 a second while a finger scrolls, and 60 by itself, as when a reply is written.
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        link.preferredFrameRateRange = Self.frameRate(for: scroller)
         link.requiresContinuousUpdates = true
         link.isEnabled = true
         beat = CACurrentMediaTime()
@@ -473,19 +486,21 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         drift()
         guard stale || gliding || moving || short || revealing || finger != nil else { link.isEnabled = false; return }
         stale = true
-        if moving || gliding { layOut() } else { scroller.setNeedsLayout() }
+        layOut()
     }
 
-    /// A page on the move is laid out more than once in some beats. Drawn each time, the second frame is never
-    /// seen, waits for the screen to take the first and loses the next: the beat draws it, once, where it then is.
+    /// UIKit may lay out the scroll view several times per update, even without a drag.
+    /// Keep the canvas pinned and let the update link draw the final position once.
+    /// The first layout still needs to measure the page before revealing it.
     private func scrolled() {
-        if moving || gliding, link?.isEnabled == true, !opening { pin(); stale = true } else { layOut() }
+        if link?.isEnabled == true, !opening { pin(); stale = true } else { layOut() }
     }
 
     /// Rune is told where the page is, on a whole pixel.
     private func place() {
         let y = scroller.contentOffset.y
-        let on = min(max(0, scroller.contentSize.height - scroller.bounds.height), max(0, y))
+        let bottom = max(-bars.top, scroller.contentSize.height + bars.bottom - scroller.bounds.height)
+        let on = min(bottom, max(-bars.top, y))
         let pixels = max(1, traitCollection.displayScale)
         let to = CGPoint(x: (on * pixels).rounded() / pixels, y: ((y - on) * pixels).rounded() / pixels)
         if to != sent { sent = to; rune.scroll(Float(to.x), Float(to.y)) }
@@ -528,6 +543,9 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         // Put somewhere else in this very pass: drawn there.
         // Of two frames drawn in one pass the screen may show the first, so the next beat draws it again.
         if scroller.contentOffset.y != y || sent.x.isNaN { pin(); draw(); stale = true }
+        #if DEBUG
+        onFrame?()
+        #endif
         if let revision = toRender {
             toRender = nil
             DispatchQueue.main.async { [weak self, shownThread] in if let shownThread { self?.onRendered?(shownThread, revision) } }

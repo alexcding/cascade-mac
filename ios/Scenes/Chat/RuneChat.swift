@@ -62,6 +62,9 @@ final class RuneChat {
         selectAll = function("select_all"); selection = function("selection"); selected = function("selected")
         let controller = UIViewController()
         let canvas = RuneCanvas()
+        // Present the drawable with the UIScrollView bounds and the pinned
+        // canvas position that were used to render it.
+        (canvas.layer as? CAMetalLayer)?.presentsWithTransaction = true
         canvas.isUserInteractionEnabled = false
         controller.view = canvas
         self.controller = controller

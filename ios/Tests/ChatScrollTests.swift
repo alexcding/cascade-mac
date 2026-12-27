@@ -126,12 +126,14 @@ struct ChatScrollTests {
         let opened = stage.film.cut()
         #expect(opened.allSatisfy { $0.alpha == 0 || $0.alpha == 1 })
         #expect(atEnd(opened.filter { $0.alpha == 1 }))
-        #expect(opened.last?.alpha == 1)
+        let beforeUpdate = try #require(opened.last)
+        #expect(beforeUpdate.alpha == 1)
         page.take(thread: "two", snapshot: Self.thread("two", turns: 3, more: (1...more).map { "And question \($0)?" }), revision: "2", sending: [])
         try await Task.sleep(for: .milliseconds(500))
         let frames = stage.film.cut()
         #expect(atEnd(frames))
-        #expect(try #require(frames.last).content > frames[0].content + 30)
+        // The first frame after take may already include the new messages.
+        #expect(try #require(frames.last).content > beforeUpdate.content + 30)
         #expect(frames.allSatisfy { $0.alpha == 1 })
     }
 
@@ -424,6 +426,40 @@ struct ChatScrollTests {
         try await time("mix", ChatPages.mix, step: 120, for: 12)
     }
 
+    @Test func repeatedLayoutsDrawOnlyTheFinalScrollPosition() async throws {
+        let stage = try await stage()
+        defer { strike(stage) }
+        let rune = try #require(RuneChat.shared)
+        stage.page.take(thread: "layout", snapshot: Self.thread("layout", turns: 5), revision: "1", sending: [])
+        for _ in 0..<200 where stage.scroller.alpha == 0 || stage.scroller.contentSize.height == 0 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let start = stage.scroller.contentOffset.y
+        try #require(start > 300)
+        var offsets = [CGFloat]()
+        stage.page.onFrame = { offsets.append(CGFloat(rune.offset())) }
+        // Stay inside the content, beyond the bottom inset where UIKit bounces.
+        let distance = stage.scroller.contentInset.bottom + 90
+        for step in [distance / 3, distance * 2 / 3, distance] {
+            stage.scroller.contentOffset.y = start - step
+            stage.scroller.setNeedsLayout()
+            stage.scroller.layoutIfNeeded()
+        }
+        #expect(offsets.isEmpty)
+        for _ in 0..<100 where offsets.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        let drawn = try #require(offsets.first)
+        #expect(abs(drawn - (start - distance)) < 1, "drew at \(drawn), asked for \(start - distance)")
+    }
+
+    /// Many short turns exercise the message rail as earlier batches are mounted.
+    /// One long reply with the same amount of text has very few rows to search.
+    @Test func manyShortTurnsScrollInTime() async throws {
+        let replies = (0..<150).map { i in
+            ("Question \(i)", "Answer \(i) with a few **bold words**, a `code` span and a second line of text.")
+        }
+        try await time("short turns", ChatPages.thread("short turns", replies), step: 96, for: 7)
+    }
+
     private func time(_ id: String, _ snapshot: String, step: CGFloat = 30, for seconds: Double = 3) async throws {
         let stage = try await stage()
         defer { strike(stage) }
@@ -439,8 +475,8 @@ struct ChatScrollTests {
             try await Task.sleep(for: .seconds(4))
             if let idle = ChatPages.Run.footprint() { print(String(format: "SCROLL mix idle footprint %.1f MiB", idle)) }
         }
-        // A beat of a 120 Hz screen.
-        #expect(run.at(0.5) < 8.3)
+        // Keep the 120 Hz target on slower devices, and tighten it on faster ones.
+        #expect(run.at(0.5) < min(8.3, run.budget))
     }
 
     /// How much is drawn on a light page, as the sum of what is darker than it.

@@ -84,30 +84,43 @@ enum ChatPages {
         private(set) var times = [Double]()
         private let scroller: UIScrollView
         private var link: CADisplayLink?, step: CGFloat
+        private var began: CFTimeInterval?
+        let budget: Double
+        private weak var page: ChatRowsController?
         init(_ scroller: UIScrollView, step: CGFloat) {
             self.scroller = scroller
             self.step = -step
+            let rate = ChatRowsController.frameRate(for: scroller)
+            budget = 1000 / Double(rate.maximum > 0 ? rate.maximum : 60)
             super.init()
+            // Layout can finish before the UI update submits its Metal frame.
+            // Measure through the draw, including coalesced layout passes.
+            page = scroller.superview?.next as? ChatRowsController
+            page?.onFrame = { [weak self] in self?.drawn() }
             link = CADisplayLink(target: self, selector: #selector(tick))
-            link?.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+            link?.preferredFrameRateRange = rate
             link?.add(to: .main, forMode: .common)
         }
         @objc private func tick() {
             let end = scroller.contentSize.height + scroller.contentInset.bottom - scroller.bounds.height, y = scroller.contentOffset.y
             if y + step <= -scroller.contentInset.top { step = abs(step) } else if y + step >= end { step = -abs(step) }
-            let began = CACurrentMediaTime()
+            if began == nil { began = CACurrentMediaTime() }
             scroller.contentOffset.y = y + step
             scroller.setNeedsLayout()
             scroller.layoutIfNeeded()
+        }
+        private func drawn() {
+            guard let began else { return }
+            self.began = nil
             times.append((CACurrentMediaTime() - began) * 1000)
             if let mib = Self.footprint() { memory.append(mib) }
         }
-        func stop() { link?.invalidate(); times.sort(); memory.sort() }
+        func stop() { page?.onFrame = nil; link?.invalidate(); times.sort(); memory.sort() }
         func at(_ part: Double) -> Double { times[min(times.count - 1, Int(Double(times.count) * part))] }
         func report(_ name: String) -> String {
             "SCROLL " + name.padding(toLength: 15, withPad: " ", startingAt: 0)
-                + String(format: "%4d frames  median %5.1f  p90 %5.1f  p99 %5.1f  most %5.1f ms  over a beat %d  tall %.0f", times.count, at(0.5), at(0.9), at(0.99), at(1),
-                         times.filter { $0 > 8.3 }.count, scroller.contentSize.height)
+                + String(format: "%4d frames  median %5.1f  p90 %5.1f  p99 %5.1f  most %5.1f ms  over %.2f ms %d  tall %.0f", times.count, at(0.5), at(0.9), at(0.99), at(1),
+                         budget, times.filter { $0 > budget }.count, scroller.contentSize.height)
                 + (memory.isEmpty ? "" : String(format: "  footprint median %.1f max %.1f MiB", memory[memory.count / 2], memory[memory.count - 1]))
         }
     }

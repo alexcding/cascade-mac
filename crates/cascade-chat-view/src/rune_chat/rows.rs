@@ -287,6 +287,12 @@ impl Chat {
         let diagram_key = key.clone();
         let diagram_copy = copied.clone();
         let source = prepared.as_deref().unwrap_or(raw);
+        // A standalone table can use Rune's virtual body rows. Keep mixed
+        // documents materialized for the transcript's per-block styling and
+        // copy actions. Reuse the same parsed source ranges for table copy.
+        let phone_tables = (m.touch && !item.live() && source.contains('|'))
+            .then(|| crate::markup::tables(source));
+        let windowed = matches!(phone_tables.as_deref(), Some([table]) if table.trim() == source.trim());
         let md = Markdown::new(source)
             .key(format!("{}-md", self.keys[i]))
             .images(move |url| {
@@ -324,6 +330,7 @@ impl Chat {
                 ))
             })
             .scroll_wide(true)
+            .windowed(windowed)
             .wrap_anywhere(true)
             .tasks_read_only()
             .streaming(item.live())
@@ -440,7 +447,7 @@ impl Chat {
             previous = role;
         }
         if tables != 0 && !item.live() {
-            let sources = crate::markup::tables(source);
+            let sources = phone_tables.unwrap_or_else(|| crate::markup::tables(source));
             if sources.len() == tables {
                 let mut sources = sources.into_iter().enumerate();
                 for table in body
