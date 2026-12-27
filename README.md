@@ -5,9 +5,9 @@
 <h1 align="center">Cascade ADE</h1>
 
 <p align="center">
-  <strong>A native, CLI-first agentic development environment for macOS and iOS</strong><br>
-  From your iPhone or iPad, test a live web preview or control the iOS Simulator on your Mac.<br>
-  Spot a bug? Ask Claude Code or Codex to fix it in the same task.
+  <strong>A high-performance, CLI-first agentic development environment for macOS and iOS</strong><br>
+  Work with Claude Code and Codex in a native interface with Liquid Glass controls and Metal-accelerated chat.<br>
+  Stream live web previews and control your Mac’s iOS Simulator from your iPhone or iPad.
 </p>
 
 <p align="center">
@@ -24,12 +24,12 @@
 
 ## Features
 
+- ⚡ **Native on Mac, iPhone, and iPad.** Liquid Glass frames the message composer and navigation controls. The [Metal-accelerated renderer](crates/cascade-chat-view/SOURCES.md) opens long chats at the latest reply and draws only the visible lines of large diffs on Mac.
 - 📱 **[Stream live tabs to your phone](#work-remotely-from-iphone-or-ipad).** Open a signed-in web app or a `localhost` preview, then switch to Simulator to test the iOS build. One sidebar connects you to multiple Macs.
 - 🔄 **Switch agents mid-task.** Hand Claude Code’s work to Codex with a recap and all uncommitted edits. Switch back and Claude resumes its own conversation with an update on what it missed.
 - 🌿 **Fork the conversation and the code together.** Try a different fix in a new branch and worktree, starting from the saved conversation and your uncommitted changes. The original task stays intact.
 - ⌘ **Drop into the live CLI.** Press **⌘J** to switch between native chat and the same running `claude` or `codex` session in a Ghostty terminal.
 - 🧪 **[Automate test-driven fixes](#automation).** Cascade runs your test command and gives the agent up to two attempts to repair failures. A run with zero tests can’t pass.
-- ⚡ **High-performance native rendering.** Both apps use [GPUI and Metal](crates/cascade-chat-view/SOURCES.md) for chat. Long chats load the latest messages first. On Mac, Cascade draws only the visible lines of a diff.
 
 ## Try your first task
 
