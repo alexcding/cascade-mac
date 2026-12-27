@@ -94,6 +94,150 @@ final class ChatTranscriptTests: XCTestCase {
         XCTAssertNil(transcript.view, "it goes with its chat")
     }
 
+    /// The conversation stands right over the message box: what is sent ends at the box's right edge and what is answered starts at its left.
+    @MainActor func testTheConversationIsAsWideAsTheMessageBox() async throws {
+        let (chat, _, window, _, view) = try await open(try Self.fixture())
+        window.setContentSize(NSSize(width: 1200, height: 900))
+        try await Self.until { view.frame.width == 1200 }
+        let capture = unsafeBitCast(try XCTUnwrap(dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage")), to: Capture.self)
+        // Clear of the marks at its left and the scroll bar at its right, and over the box.
+        let edges = { () throws -> (left: CGFloat, right: CGFloat)? in
+            let image = NSBitmapImageRep(cgImage: try XCTUnwrap(capture(.null, 1 << 3, UInt32(window.windowNumber), 1)?.takeRetainedValue()))
+            let scale = CGFloat(image.pixelsWide) / window.frame.width
+            guard let ground = image.colorAt(x: Int(100 * scale), y: 4)?.usingColorSpace(.sRGB) else { return nil }
+            var found: [Int] = []
+            for y in stride(from: 4, to: Int(600 * scale), by: 2) {
+                for x in Int(70 * scale)..<Int(1180 * scale) {
+                    guard let here = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                    if abs(here.redComponent - ground.redComponent) + abs(here.greenComponent - ground.greenComponent) > 0.02 { found.append(x) }
+                }
+            }
+            return found.min().flatMap { left in found.max().map { (CGFloat(left) / scale, CGFloat($0 + 1) / scale) } }
+        }
+        try await Self.events(for: .milliseconds(800))
+        let found = try XCTUnwrap(try edges()), box = (1200 - ComposerMetrics.width) / 2
+        XCTAssertEqual(found.left, box, accuracy: 3)
+        XCTAssertEqual(found.right, 1200 - box, accuracy: 3)
+        chat.retire()
+    }
+
+    /// Its page hidden, or taken off screen, a chat lets its frames go; seen again it is drawn at once, and stays.
+    @MainActor func testAChatOutOfSightLetsItsFramesGo() async throws {
+        let (chat, _, window, transcript, view) = try await open(try Self.fixture())
+        let layer = try XCTUnwrap(view.layer as? CAMetalLayer), page = try XCTUnwrap(window.contentView)
+        let capture = unsafeBitCast(try XCTUnwrap(dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage")), to: Capture.self)
+        let drawn = { () throws -> Int in
+            let image = NSBitmapImageRep(cgImage: try XCTUnwrap(capture(.null, 1 << 3, UInt32(window.windowNumber), 1)?.takeRetainedValue()))
+            return Self.inked(image, in: view.convert(view.bounds, to: nil), of: window)
+        }
+        for _ in 0..<30 where try drawn() <= 200 { try await Self.events(for: .milliseconds(200)) }
+        XCTAssertGreaterThan(try drawn(), 200)
+        let full = layer.drawableSize, none = CGSize(width: 1, height: 1)
+        XCTAssertGreaterThanOrEqual(full.width, 900)
+
+        // As the workspace deck hides a session's page, then as the switch to the terminal takes it out.
+        let ways: [(String, away: () -> Void, back: () -> Void)] = [
+            ("hidden", { page.isHidden = true }, { page.isHidden = false }),
+            ("taken out", { window.contentView = nil }, { window.contentView = page }),
+        ]
+        // Several times each: a frame drawn while a view is put back is lost only now and then.
+        for (way, away, back) in ways + Array(repeating: ways, count: 4).joined() {
+            away()
+            XCTAssertEqual(layer.drawableSize, none, way)
+            // Told of its window meanwhile, it takes none.
+            transcript.hostChanged()
+            try await Self.events(for: .milliseconds(300))
+            XCTAssertEqual(layer.drawableSize, none, way)
+            back()
+            XCTAssertEqual(layer.drawableSize, full, way)
+            try await Self.events(for: .milliseconds(400))
+            XCTAssertGreaterThan(try drawn(), 200, "the conversation shows again after it was \(way)")
+        }
+        // Back from the terminal a session's chat is put in a page made anew.
+        for _ in 0..<5 {
+            window.contentView = nil
+            XCTAssertEqual(layer.drawableSize, none)
+            try await Self.events(for: .milliseconds(300))
+            let made = NSHostingView(rootView: LiveChatView(live: chat))
+            made.sizingOptions = []
+            window.contentView = made
+            try await Self.until { view.window === window && layer.drawableSize == full }
+            XCTAssertEqual(layer.drawableSize, full)
+            try await Self.events(for: .milliseconds(400))
+            XCTAssertGreaterThan(try drawn(), 200, "the conversation shows in a page made anew")
+        }
+        chat.retire()
+    }
+
+    /// Switched to, a chat is at its end from the first, wherever it was left; what was written meanwhile is gone to at once.
+    @MainActor func testAChatSwitchedToOpensAtItsEnd() async throws {
+        let (chat, thread, window, transcript, view) = try await open(try Self.long(reply: "Short."))
+        let capture = unsafeBitCast(try XCTUnwrap(dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage")), to: Capture.self)
+        let words = { () throws -> Data in
+            let image = try XCTUnwrap(capture(.null, 1 << 3, UInt32(window.windowNumber), 1)?.takeRetainedValue())
+            let scale = CGFloat(image.width) / window.frame.width
+            let part = CGRect(x: 100, y: 60, width: window.frame.width - 200, height: window.frame.height - transcript.foot - 100)
+            return try XCTUnwrap(NSBitmapImageRep(cgImage: try XCTUnwrap(image.cropping(to: part.applying(.init(scaleX: scale, y: scale))))).tiffRepresentation)
+        }
+        // How many places the page is seen at while it goes to what came.
+        let places = { () async throws -> Int in
+            var seen: [Data] = []
+            let end = ContinuousClock.now + .milliseconds(900)
+            while ContinuousClock.now < end {
+                try await Self.events(for: .milliseconds(10))
+                let now = try words()
+                if seen.last != now { seen.append(now) }
+            }
+            return seen.count
+        }
+        let reply = { (lines: Int) in try Self.long(reply: "Short." + (0..<lines).map { "\n\nMore, line \($0)." }.joined()) }
+        try await Self.events(for: .milliseconds(2500))
+        XCTAssertTrue(chat.chat.atEnd)
+        thread.thread = try reply(4); chat.changed()
+        let glided = try await places()
+
+        try Self.wheel(view, at: view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil), by: 900)
+        try await Self.until { !chat.chat.atEnd }
+        XCTAssertFalse(chat.chat.atEnd)
+        window.contentView = nil
+        try await Self.events(for: .milliseconds(300))
+        let made = NSHostingView(rootView: LiveChatView(live: chat))
+        made.sizingOptions = []
+        window.contentView = made
+        try await Self.until { chat.chat.atEnd && view.window === window && view.frame.width == 900 }
+        XCTAssertTrue(chat.chat.atEnd, "it is not where it was left")
+        thread.thread = try reply(8); chat.changed()
+        let landed = try await places()
+        XCTAssertTrue(chat.chat.atEnd)
+        XCTAssertGreaterThan(glided, 6, "a reply followed is glided after")
+        XCTAssertLessThanOrEqual(landed, 4, "one switched to is not")
+    }
+
+    /// The pane beside it maximized and put back is no switch: the reader's place is kept.
+    @MainActor func testAChatFoldedForThePaneKeepsItsPlace() async throws {
+        let (chat, _, window, _, view) = try await open(try Self.long(reply: "Short."))
+        let page = try XCTUnwrap(window.contentView), layer = try XCTUnwrap(view.layer as? CAMetalLayer)
+        window.contentView = nil
+        let split = NSSplitViewController(), screen = NSViewController(), pane = NSViewController()
+        screen.view = page; pane.view = NSView()
+        for each in [screen, pane] { split.addSplitViewItem(NSSplitViewItem(viewController: each)) }
+        split.splitViewItems[0].minimumThickness = 500; split.splitViewItems[0].canCollapse = true
+        window.contentViewController = split
+        window.setContentSize(NSSize(width: 900, height: 760))
+        try await Self.until { view.window === window && view.frame.width >= 500 && chat.chat.atEnd }
+        try await Self.events(for: .milliseconds(500))
+        try Self.wheel(view, at: view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil), by: 900)
+        try await Self.until { !chat.chat.atEnd }
+        XCTAssertFalse(chat.chat.atEnd)
+        split.splitViewItems[0].isCollapsed = true
+        try await Self.events(for: .milliseconds(300))
+        XCTAssertEqual(layer.drawableSize, CGSize(width: 1, height: 1), "folded, it is out of sight")
+        split.splitViewItems[0].isCollapsed = false
+        try await Self.events(for: .milliseconds(800))
+        XCTAssertGreaterThan(layer.drawableSize.width, 500)
+        XCTAssertFalse(chat.chat.atEnd, "it is where it was left")
+    }
+
     /// The reader scrolls, goes back to the end, selects and copies, and opens a link; a reply that grows is followed.
     @MainActor func testTheReaderWorksTheConversation() async throws {
         // Never the person's own clipboard.

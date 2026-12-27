@@ -39,6 +39,8 @@ pub mod k {
     /// This far to the right, and twice as far as along it, is a swipe and not the rail's.
     pub const SIDEWAYS: f32 = 14.;
     // Ours.
+    /// The conversation's width on a Mac, its message box's: the app's `ComposerMetrics.width`.
+    pub const COLUMN: f32 = 810.;
     /// A rail taller than its room moves within it, as a spring of 0.2 s does.
     pub const GLIDE: f64 = std::f64::consts::TAU / 0.2;
     pub const JUMP: f64 = 0.3;
@@ -128,7 +130,7 @@ impl Rail {
     }
 
     /// Whether the column leaves the rail room of its own.
-    fn roomy(&self) -> bool { !self.touch && (self.size.0 - 768. * self.unit) / 2. - k::CLEAR >= k::RAIL }
+    fn roomy(&self) -> bool { !self.touch && (self.size.0 - k::COLUMN) / 2. - k::CLEAR >= k::RAIL }
     fn edge(&self) -> f32 { if self.roomy() { k::EDGE } else { k::NEAR_EDGE } }
     fn gap(&self) -> f32 { k::GAP * self.unit }
     fn length(&self) -> f32 { 2. * k::PAD + self.marks.len().saturating_sub(1) as f32 * self.gap() }
@@ -327,7 +329,8 @@ mod tests {
         // 64 points in the middle, ten between two bars.
         assert_eq!((r.room(), r.edge()), ((318., 64.), 14.));
         assert!(!rail(1, 1000., &Metrics::MAC).shown());
-        // Beside a narrow column it keeps to the margin.
+        // Beside a narrow column it keeps to the margin, and where it would be too near the text.
+        assert_eq!((rail(5, 953., &Metrics::MAC).edge(), rail(5, 954., &Metrics::MAC).edge()), (4., 14.));
         assert_eq!(rail(5, 600., &Metrics::MAC).edge(), 4.);
     }
     #[test]

@@ -118,6 +118,8 @@ iPhone platform crates (0.3.0), is in `vendor/patches`; run `vendor/patches.sh` 
   is) it asks of the one its view is in. It takes over no run loop, menu, delegate or tabbing of the app's. Files dropped on it are its own
   only where it asks for them (`take_files`: a pull request does, a chat leaves them to the app's message box), and a drag tells it of the pointer first,
   which GPUI otherwise takes to be nowhere after a key.
+  Out of sight its layer gives up its frames, all but the last one shown, and it is drawn before it is seen again (`set_seen`).
+  Not by `setContents: nil`: the layer then shows nothing it draws later.
 
 ## What differs between the Mac and the iPhone
 

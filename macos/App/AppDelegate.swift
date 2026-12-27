@@ -122,6 +122,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.pullRequests?.looking = attention.looking
         self.attention = attention
         Task { await model.start() }
+        // The first load after an install takes macOS half a second or more, which the first chat opened would wait for.
+        Task.detached(priority: .utility) { _ = ChatLibrary.shared }
     }
 
     // A paired device left an offer in iCloud (`RemoteMeeting`), the only pushes the app has.

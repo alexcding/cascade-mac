@@ -46,6 +46,8 @@ pub struct Chat {
     dragged: Rc<Cell<bool>>,
     /// A row was pressed to open or close, and whether the end was followed then.
     held: Option<bool>,
+    /// When it was last put on screen: what comes right after is gone to at once, not glided to.
+    landed: Option<Instant>,
     /// Its knob, the row that was at the top when it was last placed, and whether more was written since.
     knob: Rc<RefCell<Knob>>,
     knob_row: Option<(Rc<Item>, ListOffset)>,
@@ -68,7 +70,7 @@ pub struct Chat {
 impl Chat {
     pub fn new(palette: Palette, metrics: Metrics, scroll: Scroll) -> Self {
         Self { palette, metrics, folder: None, scroll, above: vec![], items: vec![], states: HashMap::new(), list: ListState::new(0, ListAlignment::Top, px(400.)), live: None,
-            follow: Follow::default(), glide: Glide::default(), rail: Rail::new(&metrics), rail_moves: false, jump: None, beat: None, woken: false, entering: HashMap::new(), dragged: Default::default(), held: None, knob: Default::default(), knob_row: None, knob_grew: false, over: 0., covered: (0., 0.), step: 0, spoken: None, ticking: None, paints: Default::default(), on_change: None, on_tick: None }
+            follow: Follow::default(), glide: Glide::default(), rail: Rail::new(&metrics), rail_moves: false, jump: None, beat: None, woken: false, entering: HashMap::new(), dragged: Default::default(), held: None, landed: None, knob: Default::default(), knob_row: None, knob_grew: false, over: 0., covered: (0., 0.), step: 0, spoken: None, ticking: None, paints: Default::default(), on_change: None, on_tick: None }
     }
 
     /// A conversation of words alone, as `set` takes one of everything.
@@ -143,6 +145,7 @@ impl Chat {
             let list = ListState::new(count, ListAlignment::Top, px(400.));
             self.list = if self.scroll == Scroll::Host { list.measure_all() } else { list };
             self.list.scroll_to_end();
+            self.landed = Some(Instant::now());
             // Its size is told anew once laid out, for `reckon`.
             if self.scroll == Scroll::Own { self.watch_wheel(cx); self.rail.resize(0., 0.); }
         } else if still {
@@ -173,6 +176,7 @@ impl Chat {
         if writing.is_none() { self.finish(cx) }
         self.jump = self.jump.filter(|j| !sent && !fresh && j.row < count);
         if (self.held.take() == Some(true) && count < old.len()) || sent { self.follow.to_end() }
+        if sent { self.landed = None }
         self.mark();
         self.woken = true;
         self.tick(cx);
@@ -262,7 +266,18 @@ impl Chat {
         self.glide.stop();
         self.jump = None;
     }
-    pub fn to_end(&mut self, cx: &mut Context<Self>) { self.held = None; self.jump = None; self.follow.to_end(); cx.notify() }
+    /// It is put on screen: at its end from the first frame, wherever it was left.
+    pub fn land(&mut self, cx: &mut Context<Self>) {
+        self.held = None;
+        self.jump = None;
+        self.glide.stop();
+        self.follow = Follow::default();
+        self.landed = Some(Instant::now());
+        self.list.scroll_to_end();
+        self.woken = true;
+        cx.notify();
+    }
+    pub fn to_end(&mut self, cx: &mut Context<Self>) { self.landed = None; self.held = None; self.jump = None; self.follow.to_end(); cx.notify() }
     pub fn to_top(&mut self, past: f32, cx: &mut Context<Self>) { self.jump = None; self.follow.on = false; self.glide.stop(); self.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(past) }); cx.notify() }
     pub fn following(&self) -> bool { self.follow.on }
     pub fn near_end(&self) -> bool { self.follow.near_end }
@@ -380,7 +395,8 @@ impl Chat {
         let (y, end) = self.place();
         if !self.follow.moves() || end - y <= 0.5 { self.glide.stop(); return }
         let height = f64::from(f32::from(self.list.viewport_bounds().size.height));
-        if self.glide.on || Glide::fits(y, end, height, cx.reduce_motion()) {
+        let landing = self.landed.is_some_and(|at| at.elapsed().as_secs_f64() < motion::k::LANDING);
+        if !landing && (self.glide.on || Glide::fits(y, end, height, cx.reduce_motion())) {
             self.glide.start();
             let to = self.glide.step(y, end, dt);
             self.list.scroll_by(px((to - y) as f32));
@@ -638,14 +654,15 @@ impl Chat {
     fn row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let (p, m) = (self.palette, self.metrics);
         let u = |v: f32| px(v * m.unit);
-        let side = u(16.);
         let item = self.items[ix].clone();
         let first = ix == 0 && self.above.is_empty();
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0., |d| d.as_secs_f64() * 1000.);
         let spoken = self.spoken.clone();
         let look = Look { p: &p, m: &m, step: (!cx.reduce_motion()).then_some(self.step), now, spoken: spoken.as_ref().map(|s| (s.0.as_str(), s.1)) };
-        // The Mac's page keeps ten points at the right for its scroll bar.
-        let column = div().w_full().max_w(u(768.)).pl(side).pr(side + px(if self.scroll == Scroll::Own { 10. } else { 0. })).when(first, |d| d.pt(u(12.))).pb(u(item.gap));
+        // On a Mac as wide as the message box and right over it, whatever the text's size, between the app's `composerColumn`'s margins,
+        // which leave the scroll bar its room.
+        let (wide, side) = if self.scroll == Scroll::Own { (px(rail::k::COLUMN + 2. * 24.), px(24.)) } else { (u(768.), u(16.)) };
+        let column = div().w_full().max_w(wide).px(side).when(first, |d| d.pt(u(12.))).pb(u(item.gap));
         let said = |t: gpui_kit::base::text::TextView, cx: &App| if cx.has_global::<Acts>() { t.on_link_click(|url, _, _, cx| act(Act::Link(url.to_string()), cx)) } else { t };
         let body = match &item.kind {
             Kind::User { files, extras, copy, time, .. } => {
