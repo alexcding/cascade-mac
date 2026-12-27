@@ -572,7 +572,11 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
             let now = CACurrentMediaTime()
             // With what it grew by, or with the bars and the keyboard as they come and go.
             let furthest = height * (now - sentAt < 1 ? Self.sentGlides : refitted ? 1 : Self.glides)
-            if grew || refitted, !catching, !revealing, abs(far) > 0.5, abs(far) <= furthest, now - openedAt > Self.settles { glide() } else if !gliding || abs(far) > furthest {
+            // Measuring virtual rows can refine the end after the snapshot
+            // was drawn. Stay pinned through those corrections. Only a new
+            // snapshot or a change to the viewport should start a glide.
+            let appended = grew && toRender != nil
+            if appended || refitted, !catching, !revealing, abs(far) > 0.5, abs(far) <= furthest, now - openedAt > Self.settles { glide() } else if !gliding || abs(far) > furthest {
                 gliding = false
                 move(to: to)
             }
@@ -736,6 +740,10 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         if to >= 0 {
             gliding = false
             follow = false
+            // Rune can mount an offscreen target to measure it. Resume
+            // drawing at UIKit's position for every step of the animation.
+            sent.x = .nan
+            scroller.contentSize.height = CGFloat(rune.content())
             move(to: CGFloat(to), animated: !UIAccessibility.isReduceMotionEnabled)
         }
         wake()

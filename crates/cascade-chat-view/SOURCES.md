@@ -111,11 +111,16 @@ It detaches the layer while the transcript is hidden. On iOS, `RuneChat.swift` o
 pins the canvas. The update link draws the final scroll position before UIKit commits the transaction.
 The Metal layer presents in that transaction so its contents move with the scroll view.
 
-Rune measures the newest messages first. When scrolling back, `step_headless` measures each batch
-before UIKit adjusts its offset. Rune includes the space under the bars in the scroll range. UIKit's
-`contentSize` measures only the rows. Rune's `live_offset` handles the bounce beyond those insets
-and `LiveShape` paints the message rail independently of text layout. Standalone tables in completed
-phone messages use Rune's windowed Markdown rows. Both hosts copy text to the native pasteboard.
+Both hosts use Rune's `virtual_rows`. The phone opens with the newest messages. As the reader
+scrolls back, `step_headless` adds earlier batches before UIKit adjusts its offset. The first
+visible message anchors the viewport while Rune replaces estimated heights with measurements.
+UIKit derives `contentSize` from Rune's full scroll range minus the bars. The mounted list's
+layout rectangle can shift as Rune moves its window through a long conversation.
+
+Rune's `live_offset` handles the bounce beyond those insets and `LiveShape` paints the message
+rail independently of text layout. A rail jump can mount an offscreen message by key to measure
+its destination before UIKit animates there. Standalone tables in completed phone messages use
+Rune's windowed Markdown rows. Both hosts copy text to the native pasteboard.
 
 ## In the Mac app
 

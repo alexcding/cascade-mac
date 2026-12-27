@@ -24,6 +24,8 @@ pub struct Chat {
     // User turns in the part of the conversation that has not been fetched.
     earlier: usize,
     before: usize,
+    // First visible index in the loaded slice, excluding the phone's bars.
+    first_visible: usize,
     wrapped: HashSet<(String, usize)>,
     metrics: Metrics,
     dark: bool,
@@ -34,6 +36,7 @@ pub struct Chat {
     bounce: rune::Live<[f32; 2]>,
     rail_shape: rune::LiveShape,
     rail: Rail,
+    rail_changed: bool,
     copied: Option<(String, std::time::Instant)>,
     step: u32,
     moving: bool,
@@ -43,7 +46,8 @@ pub struct Chat {
     // placeholder frame and release them when the row leaves the conversation.
     pictures: std::cell::RefCell<std::collections::HashMap<String, Vec<rune::Image>>>,
     math: rune_kit::math::Client,
-    media_ready: Arc<AtomicBool>,
+    images_ready: Arc<AtomicBool>,
+    math_ready: Arc<AtomicBool>,
 }
 impl Chat {
     pub fn new(metrics: Metrics, tell: impl Fn(u8, &str) + 'static) -> Self {
@@ -55,6 +59,7 @@ impl Chat {
             next: 0,
             earlier: 0,
             before: 0,
+            first_visible: 0,
             wrapped: HashSet::new(),
             metrics,
             folder: String::new(),
@@ -69,44 +74,46 @@ impl Chat {
             bounce: rune::Live::new([0., 0.]),
             rail_shape: rune::LiveShape::default(),
             rail: Rail::new(&metrics),
+            rail_changed: false,
             copied: None,
             step: 0,
             moving: false,
             tell: Rc::new(tell),
             pictures: Default::default(),
             math: rune_kit::math::Client::default(),
-            media_ready: Arc::default(),
+            images_ready: Arc::default(),
+            math_ready: Arc::default(),
             images: Rc::new(rune::ImageCache::new(std::sync::Arc::new(|| {}))),
         }
     }
     fn setup_media(&mut self, wake: rune::Waker) {
-        let ready = self.media_ready.clone();
-        let notify: rune::Waker = Arc::new(move || {
-            ready.store(true, Ordering::Release);
-            wake();
-        });
-        self.math.set_waker(notify.clone());
-        self.images = Rc::new(rune::ImageCache::new(notify));
+        let notify = |ready: Arc<AtomicBool>| -> rune::Waker {
+            let wake = wake.clone();
+            Arc::new(move || {
+                ready.store(true, Ordering::Release);
+                wake();
+            })
+        };
+        self.math.set_waker(notify(self.math_ready.clone()));
+        self.images = Rc::new(rune::ImageCache::new(notify(self.images_ready.clone())));
     }
-    // A wake alone leaves the memoised message showing its first-frame
-    // placeholder. Rebuild only rows that can contain asynchronously drawn media.
     fn poll_media(&mut self) -> bool {
-        if !self.media_ready.swap(false, Ordering::Acquire) {
+        let math = self.math_ready.swap(false, Ordering::Acquire) && self.math.changed();
+        let images = self.images_ready.swap(false, Ordering::Acquire);
+        if !math && !images {
             return false;
         }
-        let math = self.math.changed();
-        let mut dirty = false;
+        // The virtual list must revisit its mounted rows. Rune tracks math
+        // completions per message, so only images need explicit invalidation.
         self.revision += 1;
-        for (item, rev) in self.items.iter().zip(&mut self.revisions) {
-            if item
-                .markdown()
-                .is_some_and(|s| s.contains("![") || (math && rune_kit::math::may_have_math(s)))
-            {
-                *rev = self.revision;
-                dirty = true;
+        if images {
+            for (item, rev) in self.items.iter().zip(&mut self.revisions) {
+                if item.markdown().is_some_and(|s| s.contains("![")) {
+                    *rev = self.revision;
+                }
             }
         }
-        dirty
+        true
     }
     fn more_start(&self, mut end: usize, screens: f32) -> usize {
         let initial = end;
@@ -274,12 +281,20 @@ impl Chat {
         let item = &self.items[i];
         let u = self.metrics.unit;
         let tick = if item.moves() { self.step } else { 0 };
-        rune::memo(self.keys[i].as_str(), (self.revisions[i], tick), || {
+        let key = self.keys[i].as_str();
+        let math = item.markdown().is_some_and(rune_kit::math::may_have_math);
+        let version = math.then(|| rune_kit::math::version(key));
+        rune::memo(key, (self.revisions[i], tick, version), || {
+            let body = if math {
+                rune_kit::math::collect(key, || self.body(i))
+            } else {
+                self.body(i)
+            };
             col()
                 .w_full()
                 .pt(if i == 0 { 12. * u } else { 0. })
                 .pb(item.gap * u)
-                .child(self.body(i))
+                .child(body)
         })
     }
 }
@@ -314,28 +329,23 @@ fn view(s: &Chat, cx: &mut Cx<Chat>) -> El {
         } else {
             0.
         };
-        rows = rows
-            .pt(s.covered.0)
-            .pb(bottom)
-            .growth(GrowthSpec::default());
-    }
-    // The phone prepends small batches. UIKit needs their measured height
-    // before it moves its content offset, including rows outside the viewport.
-    let rows = if m.touch {
-        rows.children((0..s.items.len() - s.before).map(|i| {
-            col()
-                .w_full()
-                .key(s.keys[i + s.before].as_str())
-                .child(s.message(i))
-        }))
+        rows = rows.pt(s.covered.0).pb(bottom);
     } else {
-        rows.virtual_rows(
+        // A small slice can fit one row per line on the phone. Mount it
+        // together so short back-and-forth scrolls don't repeatedly lay
+        // out horizontal code viewports. Longer lists stay windowed.
+        let lines = (s.size.1 / m.line()).ceil() as usize;
+        rows = rows.virtual_keep_mounted_up_to(lines).visible_rows_inset(s.covered.0, s.covered.1);
+    }
+    let rows = rows
+        .growth(GrowthSpec::default())
+        .virtual_rows(
             s.items.len() - s.before,
             ROW_ESTIMATE,
             |s: &Chat, i| Cow::Borrowed(&s.keys[i + s.before]),
             Chat::message,
         )
-        .virtual_rows_version(s.revision)
+        .virtual_rows_version((s.revision, s.before))
         .virtual_row_estimates(|s: &Chat, i| {
             let row = &s.items[i + s.before];
             // Match the bubble, reply and footer in rows.rs. Keep estimates
@@ -346,7 +356,10 @@ fn view(s: &Chat, cx: &mut Cx<Chat>) -> El {
                     let width = (s.size.0 - 2. * s.side()).max(100.);
                     let letters = width / (s.metrics.body * 0.5);
                     let lines = (text.len() as f32 / letters).ceil().max(1.);
-                    Some((row.gap + 4.) * s.metrics.unit + s.metrics.line() * lines)
+                    let estimate = (row.gap + 4.) * s.metrics.unit + s.metrics.line() * lines;
+                    // Code can scroll horizontally. Don't turn a long source
+                    // line into thousands of unseen screens in UIScrollView.
+                    Some(if s.metrics.touch { estimate.min(s.size.1) } else { estimate })
                 }
                 Kind::User { files, time, copy, extras: 0, .. } if files.is_empty() => {
                     let foot = if time.is_some() || copy.is_some() { FOOT_HEIGHT } else { 0. };
@@ -355,15 +368,20 @@ fn view(s: &Chat, cx: &mut Cx<Chat>) -> El {
                 _ => None,
             }
         })
-        .virtual_row_estimates_version(s.revision)
-        .on_visible_rows(|s: &mut Chat, r| s.rail.read(r.start + s.before..r.end + s.before))
-    };
+        .virtual_row_estimates_version((s.revision, s.before));
     // Include the space under UIKit's bars in the scroll range. The rows
     // themselves still measure just the document, as UIScrollView expects.
     let rows = if m.touch {
+        let rows = rows.on_visible_rows_detail(|s: &mut Chat, r| {
+            s.first_visible = r.overlapping.start;
+            // The phone rail is a LiveShape. Ask for its next animation
+            // step without rebuilding the visible Markdown on every tick.
+            s.rail_changed |= s.rail.read(s.before + s.first_visible..s.before + r.overlapping.end);
+            false
+        });
         col().w_full().pt(s.covered.0).pb(s.covered.1).child(rows)
     } else {
-        rows
+        rows.on_visible_rows(|s: &mut Chat, r| s.rail.read(r))
     };
     let mut viewport = col()
         .key("chat")
@@ -524,7 +542,7 @@ mod tests {
         let before = chat.revisions.clone();
         let _ = chat.body(1);
         assert_eq!(chat.pictures.borrow().len(), 1);
-        chat.media_ready.store(true, Ordering::Release);
+        chat.images_ready.store(true, Ordering::Release);
         assert!(chat.poll_media());
         assert_eq!(before[0], chat.revisions[0]);
         assert_ne!(before[1], chat.revisions[1]);
