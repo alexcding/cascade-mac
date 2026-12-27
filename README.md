@@ -5,8 +5,9 @@
 <h1 align="center">Cascade ADE</h1>
 
 <p align="center">
-  <strong>A high-performance, CLI-first agentic development environment for macOS and iOS</strong><br>
-  Work with Claude Code and Codex in a native interface with Liquid Glass controls and Metal-accelerated chat.<br>
+  <strong>A native, CLI-first agentic development environment for macOS and iOS</strong><br>
+  Switch between native chat and a Ghostty terminal in the same Claude Code or Codex session.<br>
+  Keep your CLI’s skills and plugins without installing them twice.<br>
   Stream live web previews and control your Mac’s iOS Simulator from your iPhone or iPad.
 </p>
 
@@ -20,15 +21,20 @@
   macOS 26+ on Apple Silicon · iOS 26+ · <a href="LICENSE">Free and open source (MIT)</a>
 </p>
 
-![Cascade showing a quiet-hours bug fix, the agent conversation, and the Swift diff with regression tests](docs/images/cascade-workspace.png)
+| Native Chat | Ghostty Terminal |
+| :---: | :---: |
+| [![Cascade Chat showing a quiet-hours fix and a table of test cases beside the Swift diff](docs/images/cascade-workspace.png)](docs/images/cascade-workspace.png) | [![Cascade’s Ghostty terminal showing the same task with CLI output and test results beside the Swift diff](docs/images/cascade-terminal.png)](docs/images/cascade-terminal.png) |
+
+Press **⌘J** on Mac to switch views without restarting the agent. Click either
+screenshot to enlarge it. Both show the same sample task with simulated CLI output.
 
 ## Features
 
-- ⚡ **Native on Mac, iPhone, and iPad.** Liquid Glass frames the message composer and navigation controls. The [Metal-accelerated renderer](crates/cascade-chat-view/SOURCES.md) opens long chats at the latest reply and draws only the visible lines of large diffs on Mac.
+- ⚡ **High-performance native chat.** Cascade mirrors the CLI’s conversation in a [Metal-accelerated chat view](crates/cascade-chat-view/SOURCES.md) with Liquid Glass controls. Follow tool calls, read formatted code and tables, and send replies straight to the running agent.
+- ⌘ **Built-in Ghostty terminal.** Use the CLI’s own menus and commands, or open another terminal in the same worktree to run tests. Your shells keep running when you close the window.
 - 📱 **[Stream live tabs to your phone](#work-remotely-from-iphone-or-ipad).** Open a signed-in web app or a `localhost` preview, then switch to Simulator to test the iOS build. One sidebar connects you to multiple Macs.
 - 🔄 **Switch agents mid-task.** Hand Claude Code’s work to Codex with a recap and all uncommitted edits. Switch back and Claude resumes its own conversation with an update on what it missed.
 - 🌿 **Fork the conversation and the code together.** Try a different fix in a new branch and worktree, starting from the saved conversation and your uncommitted changes. The original task stays intact.
-- ⌘ **Drop into the live CLI.** Press **⌘J** to switch between native chat and the same running `claude` or `codex` session in a Ghostty terminal.
 - 🧪 **[Automate test-driven fixes](#automation).** Cascade runs your test command and gives the agent up to two attempts to repair failures. A run with zero tests can’t pass.
 
 ## Try your first task
@@ -173,11 +179,20 @@ Choose **Automation → New Automation**. For a first run, leave the schedule of
 
 ## Connect your tools
 
-Interactive project tasks run directly through the
+For interactive project tasks, Cascade launches the
 [Claude Code CLI](https://code.claude.com/docs/en/cli-reference) or
-[Codex CLI](https://developers.openai.com/codex/cli/), with your existing sign-in
-and no agent SDK required. The CLI manages the conversation, slash commands,
-and session history. Project Automation uses [Agent Client Protocol (ACP) adapters](docs/ACP-WORKERS.md#set-up-an-adapter).
+[Codex CLI](https://developers.openai.com/codex/cli/) installed on your Mac.
+Chat reads the CLI’s transcript and sends your messages back to that same
+process. The CLI manages your sign-in, tools, and session history.
+
+**Keep your CLI setup.** For example, if your team’s review skill is available
+in the task’s worktree, ask the agent to use it from Chat. Your CLI decides
+which skills and plugins are enabled for that project. See
+[Claude Code plugin scopes](https://code.claude.com/docs/en/plugins/install)
+and [Codex skill discovery](https://developers.openai.com/codex/skills/).
+
+Interactive tasks need no agent SDK. Project Automation uses
+[Agent Client Protocol (ACP) adapters](docs/ACP-WORKERS.md#set-up-an-adapter).
 Standalone chats also support ACP.
 
 Open **Settings → Integrations** to check sign-ins, rerun setup, or install
