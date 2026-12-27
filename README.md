@@ -5,8 +5,8 @@
 <h1 align="center">Cascade ADE</h1>
 
 <p align="center">
-  <strong>Native macOS and iOS apps for Claude Code and Codex</strong><br>
-  Run both CLIs side by side on your Mac. Review diffs and send follow-ups from your iPhone or iPad.
+  <strong>A native, CLI-first agentic development environment for macOS and iOS</strong><br>
+  Run Claude Code and Codex in parallel on your Mac. Review diffs and guide either agent from your iPhone or iPad.
 </p>
 
 <p align="center">
@@ -22,12 +22,13 @@
 
 ## Features
 
-- ⌘ **Work from your Mac.** Use your installed CLIs and existing sign-ins. Jump between tasks with **⌘1–⌘9** and check review requests and agent usage from the menu bar.
+- ⌘ **One live session, two views.** Cascade launches your installed `claude` or `codex` CLI in a Ghostty terminal. Press **⌘J** to switch between the native chat and the live terminal without restarting the agent.
+- ⚡ **High-performance native rendering.** Both apps use [GPUI and Metal](crates/cascade-chat-view/SOURCES.md) to render chats. Long chats show the latest messages first. On Mac, Cascade draws only the visible lines of a diff.
 - 📱 **[Control tasks from your iPhone or iPad](#mobile-remote-control).** Send a follow-up, stop an agent, or test an app in your Mac’s Simulator with a tap or swipe.
 - 🌿 **Work on several branches at once.** Each project task gets its own Git worktree and terminal, so you can switch tasks without stashing changes.
 - 🔄 **Switch agents mid-task.** Let Claude Code write a fix and Codex check it. The next agent gets a recap and the same files, including uncommitted edits.
 - 🔍 **Review the diff beside the chat.** Edit files, run tests, and push commits. Leave inline comments, approve changes, or merge a GitHub pull request.
-- 🔔 **See what needs your attention.** Find agents waiting for input, failing CI checks, and review requests across repositories.
+- 🔔 **See what needs your attention.** Jump between tasks with **⌘1–⌘9**, spot failing CI checks, and check review requests and agent usage from the Mac menu bar.
 - ⚙️ **[Automate recurring work](#automation).** Run an agent against your test suite or move linked Jira tickets when a pull request merges.
 
 ## Try your first task
@@ -52,9 +53,8 @@ Removing a task also removes its worktree. Back up any changes you want to keep 
 
 > Add one test for a boundary case the current suite misses. Run it and explain the result.
 
-Press **⌘J** to switch between Chat and Terminal. When the agent is idle,
-right-click the task and choose **Continue in Claude** or **Continue in Codex**
-to get a second opinion.
+When the agent is idle, right-click the task and choose **Continue in Claude**
+or **Continue in Codex** to get a second opinion.
 
 ## Mobile remote control
 
@@ -153,8 +153,15 @@ Choose **Automation → New Automation**. For a first run, leave the schedule of
 
 ## Connect your tools
 
-Cascade uses your existing accounts. Open **Settings → Integrations** to check
-sign-ins, rerun setup, or install agent hooks for status updates and in-chat prompts.
+Interactive project tasks run directly through the
+[Claude Code CLI](https://code.claude.com/docs/en/cli-reference) or
+[Codex CLI](https://developers.openai.com/codex/cli/), with your existing sign-in
+and no agent SDK required. The CLI manages the conversation, slash commands,
+and session history. Project Automation uses [Agent Client Protocol (ACP) adapters](docs/ACP-WORKERS.md#set-up-an-adapter).
+Standalone chats also support ACP.
+
+Open **Settings → Integrations** to check sign-ins, rerun setup, or install
+agent hooks for status updates and in-chat prompts.
 
 | Tool | Setup |
 | --- | --- |
