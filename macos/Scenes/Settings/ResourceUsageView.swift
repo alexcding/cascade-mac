@@ -8,9 +8,9 @@ struct ResourceUsageView: View {
     static func tableHeight(rows: Int) -> CGFloat { 36 + CGFloat(max(rows, 3)) * 24 }
     var body: some View {
         Section {
-            HStack(spacing: 24) {
-                Text("Listed memory: \(model.memory)").accessibilityIdentifier("resources-memory")
-                Text("Listed CPU: \(model.cpu)").accessibilityIdentifier("resources-cpu")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 24) { totals }
+                VStack(alignment: .leading, spacing: 4) { totals }
             }.monospacedDigit()
             Text("CPU updates every 3 seconds while this view is active; 100% means one CPU core. Memory uses physical footprint when available.")
                 .font(.caption).foregroundStyle(Theme.textSecondary)
@@ -39,5 +39,11 @@ struct ResourceUsageView: View {
                     .accessibilityIdentifier("resources-refresh")
             }
         }
+    }
+
+    @ViewBuilder private var totals: some View {
+        Text("Cascade memory: \(model.memory)").accessibilityIdentifier("resources-memory")
+        Text("Running in terminals: \(model.terminalMemory)").accessibilityIdentifier("resources-terminal-memory")
+        Text("Listed CPU: \(model.cpu)").accessibilityIdentifier("resources-cpu")
     }
 }

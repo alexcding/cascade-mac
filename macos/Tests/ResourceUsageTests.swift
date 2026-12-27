@@ -2,9 +2,10 @@ import Darwin
 import Foundation
 import Testing
 
-private func resourceCounter(pid: Int32 = 20, start: UInt64 = 1, cpu: UInt64, time: UInt64, name: String = "Fixture") -> ProcessResourceCounter {
-    .init(pid: pid, startedSeconds: start, startedMicroseconds: 0, name: name, group: .app,
-          footprintBytes: 4096, cpuTicks: cpu, sampledTicks: time)
+private func resourceCounter(pid: Int32 = 20, start: UInt64 = 1, cpu: UInt64, time: UInt64, name: String = "Fixture",
+                             group: ResourceGroup = .app, memory: UInt64 = 4096) -> ProcessResourceCounter {
+    .init(pid: pid, startedSeconds: start, startedMicroseconds: 0, name: name, group: group,
+          footprintBytes: memory, cpuTicks: cpu, sampledTicks: time)
 }
 
 @Test func nativeResourceCPUUsesElapsedTicksAndRejectsReusedOrResetCounters() {
@@ -64,6 +65,23 @@ private func resourceCounter(pid: Int32 = 20, start: UInt64 = 1, cpu: UInt64, ti
     #expect(sample.notes.contains("PTY helper is not running."))
     #expect(!FileManager.default.fileExists(atPath: socket))
     #expect(!FileManager.default.fileExists(atPath: directory.path))
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func whatRunsInTerminalsIsNotCountedAsCascades() async throws {
+    let service = HeldResourceService()
+    let model = ResourceUsageViewModel(interval: .seconds(30))
+    model.connect(service); model.setVisible(true)
+    #expect(model.memory == model.terminalMemory, "Neither is known before the first sample")
+    for _ in 0..<100 { if await service.calls == 1 { break }; try await Task.sleep(for: .milliseconds(5)) }
+    let megabyte: UInt64 = 1 << 20
+    let groups: [(ResourceGroup, UInt64)] = [(.app, 500), (.backend, 40), (.web, 50), (.helpers, 10), (.terminals, 300), (.terminals, 200)]
+    await service.complete(.init(processes: groups.enumerated().map { index, each in
+        resourceCounter(pid: Int32(20 + index), cpu: 0, time: 1, group: each.0, memory: each.1 * megabyte)
+    }))
+    for _ in 0..<100 { if model.rows.count == groups.count { break }; try await Task.sleep(for: .milliseconds(5)) }
+    #expect(model.memory == ByteCountFormatter.string(fromByteCount: Int64(600 * megabyte), countStyle: .memory))
+    #expect(model.terminalMemory == ByteCountFormatter.string(fromByteCount: Int64(500 * megabyte), countStyle: .memory))
+    model.stop(); await service.close()
 }
 
 actor HeldResourceService: ResourceUsageService {

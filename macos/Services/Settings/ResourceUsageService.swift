@@ -167,7 +167,8 @@ struct NativeResourceUsageService: ResourceUsageService {
             try pty.validateSocket()
             let hello = try await client.connect(path: pty.socketPath)
             guard hello.pid > 1 else { throw PtyError.connection(String(localized: "Invalid PTY helper identity.")) }
-            return (ResourceRoot(pid: hello.pid, group: .terminals), nil)
+            // The helper is Cascade's own; what it runs is the person's.
+            return (ResourceRoot(pid: hello.pid, group: .helpers, descendants: .terminals), nil)
         } catch {
             if PtydHost.mayStartDaemon(after: error) { return (nil, String(localized: "PTY helper is not running.")) }
             return (nil, String(localized: "Terminal resources are unavailable: \(error.localizedDescription)"))

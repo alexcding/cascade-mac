@@ -23,10 +23,14 @@ import Observation
     @ObservationIgnored private let interval: Duration
 
     init(interval: Duration = .seconds(3)) { self.interval = interval }
-    var memory: String {
+    /// Cascade's own: the app, its web pages and helpers, and what its backend starts.
+    var memory: String { memory { $0 != .terminals } }
+    /// What the person runs in its terminals, an agent or a build, which can be many times Cascade's own.
+    var terminalMemory: String { memory { $0 == .terminals } }
+    private func memory(_ counts: (ResourceGroup) -> Bool) -> String {
         guard updatedAt != nil else { return String(localized: "Sampling…") }
         let maximum = UInt64(Int64.max)
-        let total = rows.reduce(UInt64(0)) { min(maximum, $0 + min(maximum, $1.process.footprintBytes)) }
+        let total = rows.filter { counts($0.process.group) }.reduce(UInt64(0)) { min(maximum, $0 + min(maximum, $1.process.footprintBytes)) }
         return ByteCountFormatter.string(fromByteCount: Int64(total), countStyle: .memory)
     }
     var cpu: String {
