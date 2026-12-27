@@ -2,28 +2,29 @@
   <img src="docs/images/cascade-icon.png" width="96" height="96" alt="">
 </p>
 
-<h1 align="center">Cascade ADE for Mac</h1>
+<h1 align="center">Cascade ADE</h1>
 
 <p align="center">
-  <strong>Run Claude Code and Codex side by side. Pick up the same task from your iPhone.</strong><br>
-  A free, open-source workspace for Git worktrees, code review, and pull requests.
+  <strong>Native macOS and iOS apps for Claude Code and Codex</strong><br>
+  Run both CLIs side by side on your Mac. Review diffs and send follow-ups from your iPhone or iPad.
 </p>
 
 <p align="center">
   <strong><a href="https://github.com/alexcding/cascade-mac/releases/latest">Download for Mac</a></strong> ·
+  <strong><a href="https://testflight.apple.com/join/439fh7Tj">iPhone &amp; iPad on TestFlight</a></strong> ·
   <a href="#try-your-first-task">Quick start</a> ·
-  <a href="https://testflight.apple.com/join/439fh7Tj">iPhone &amp; iPad on TestFlight</a> ·
   <a href="#build-from-source">Build from source</a> ·
   <a href="#contribute">Contribute</a><br>
-  Apple Silicon · macOS 26+ · <a href="LICENSE">MIT license</a>
+  macOS 26+ on Apple Silicon · iOS 26+ · <a href="LICENSE">Free and open source (MIT)</a>
 </p>
 
 ![Cascade showing a quiet-hours bug fix, the agent conversation, and the Swift diff with regression tests](docs/images/cascade-workspace.png)
 
 ## Features
 
-- 🌿 **Work on several branches at once.** Each project task gets its own Git worktree and terminal, so you can switch tasks without stashing changes.
+- ⌘ **Work from your Mac.** Use your installed CLIs and existing sign-ins. Jump between tasks with **⌘1–⌘9** and check review requests and agent usage from the menu bar.
 - 📱 **[Control tasks from your iPhone or iPad](#mobile-remote-control).** Send a follow-up, stop an agent, or test an app in your Mac’s Simulator with a tap or swipe.
+- 🌿 **Work on several branches at once.** Each project task gets its own Git worktree and terminal, so you can switch tasks without stashing changes.
 - 🔄 **Switch agents mid-task.** Let Claude Code write a fix and Codex check it. The next agent gets a recap and the same files, including uncommitted edits.
 - 🔍 **Review the diff beside the chat.** Edit files, run tests, and push commits. Leave inline comments, approve changes, or merge a GitHub pull request.
 - 🔔 **See what needs your attention.** Find agents waiting for input, failing CI checks, and review requests across repositories.
@@ -168,6 +169,10 @@ Cascade needs no separate account or hosted server. It stores its databases in
 See [data recovery](docs/DATA-RECOVERY.md) for backups and restores.
 
 ## Build from source
+
+Both apps use SwiftUI and share a native chat view built with Rust and GPUI.
+The Mac app also uses AppKit and runs the Rust backend in the app process.
+See the [iOS build guide](ios/README.md) to build the companion app.
 
 On an Apple Silicon Mac with macOS 26+ and Xcode 26+, run the following commands.
 
