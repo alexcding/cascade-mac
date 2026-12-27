@@ -455,16 +455,20 @@ private struct SessionDetail: View {
         }
     }
 
-    /// What a stopped task, or one that waits on an answer, is asked for over its chat.
+    /// Said over the chat of a task that is stopped, or waits on an answer: both are for the Mac.
     @ViewBuilder private var prompt: some View {
         if let session = workspace.conversation?.session, session.chatID == nil {
             if workspace.run == nil {
-                if model.answered { Button("Start Task", systemImage: "play") { present(.start(session)) }.buttonStyle(.glass) }
+                if model.answered { note("This task is stopped. Start it on your Mac.", systemImage: "stop.circle") }
             } else if model.snapshot?.states[session.id]?.needsInput == true {
-                Label("The agent is asking something. Answer it on your Mac.", systemImage: "questionmark.bubble")
-                    .font(.footnote).padding(.horizontal, 14).padding(.vertical, 8).glassEffect(.regular, in: .capsule)
+                note("The agent is asking something. Answer it on your Mac.", systemImage: "questionmark.bubble")
             }
         }
+    }
+
+    private func note(_ text: LocalizedStringKey, systemImage: String) -> some View {
+        Label(text, systemImage: systemImage)
+            .font(.footnote).padding(.horizontal, 14).padding(.vertical, 8).glassEffect(.regular, in: .capsule)
     }
 
     /// ChatGPT's menu button. An image, as glass gives symbols and images their full colour and makes shapes grey.

@@ -287,7 +287,7 @@ private struct HostSection: View {
             .buttonStyle(SidebarRow(chosen: selected))
             .accessibilityAddTraits(selected ? .isSelected : [])
             .contextMenu {
-                if session.chatID == nil { SessionMenu(session: session, state: state, select: present) }
+                if session.chatID == nil { SessionMenu(session: session, select: present) }
             }
         }
     }

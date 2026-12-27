@@ -14,15 +14,11 @@ struct NewSessionMenu: View {
 
 struct SessionMenu: View {
     let session: Session
-    let state: SessionState?
     let select: (SessionAction) -> Void
     var copied: () -> Void = {}
 
     var body: some View {
         Section {
-            if state?.terminal == nil && state?.busy != true {
-                Button("Start Task", systemImage: "play") { select(.start(session)) }
-            }
             Button("Rename", systemImage: "pencil") { select(.rename(session)) }
             if !session.cli.isEmpty {
                 Button("Fork", systemImage: "arrow.triangle.branch") { select(.fork(session)) }
@@ -70,8 +66,7 @@ struct SessionActionsSheet: View {
                 }
                 NewSessionMenu { workspace.action = $0 }
                 if let session = workspace.selected, session.chatID == nil {
-                    SessionMenu(session: session, state: model.snapshot?.states[session.id],
-                                select: { workspace.action = $0 }, copied: { dismiss() })
+                    SessionMenu(session: session, select: { workspace.action = $0 }, copied: { dismiss() })
                 }
             }
             .listSectionSpacing(14)

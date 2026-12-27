@@ -90,7 +90,6 @@ final class SessionActionModel {
         case .remove(let session):
             guard let ids = plan?.sessions else { return nil }
             return .init(op: .remove, task: session.id, args: .init(sessions: ids))
-        case .start(let session): return .init(op: .start, task: session.id)
         case .fork(let session): return .init(op: .fork, task: session.id)
         case .handoff(let session, let target):
             guard handoffProblem == nil else { return nil }
@@ -151,8 +150,6 @@ struct SessionActionView: View {
                 if let problem = form.handoffProblem, !form.busy {
                     Text(problem).foregroundStyle(.secondary)
                 }
-            case .start(let session):
-                Text("Start “\(session.label)” on \(form.sessions.mac.name)?")
             }
             if let error = form.error { Text(error).foregroundStyle(.red) }
             if form.busy { ProgressView("Waiting for Mac…") }

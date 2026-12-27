@@ -160,9 +160,6 @@ final class SessionDirectory {
 
     func completed(_ reply: CommandReply, on host: SessionHost) {
         guard hosts.contains(where: { $0 === host }) else { return }
-        if form?.host === host, case .start(let session) = form?.action {
-            select(session, on: host)
-        }
         form = nil
         host.workspace.showingActions = false
         notice = reply.warning

@@ -147,7 +147,7 @@ final class SessionCoordinator {
 }
 
 enum SessionAction: Identifiable, Hashable {
-    case create(String?), project, rename(Session), remove(Session), fork(Session), start(Session)
+    case create(String?), project, rename(Session), remove(Session), fork(Session)
     case handoff(Session, SessionAgent)
 
     var handoffID: String? {
@@ -163,7 +163,6 @@ enum SessionAction: Identifiable, Hashable {
         case .rename: "Rename Task"
         case .remove: "Remove Task"
         case .fork: "Fork Task"
-        case .start: "Start Task"
         case .handoff(_, let target): "Continue in \(target.label)"
         }
     }

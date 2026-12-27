@@ -150,7 +150,7 @@ struct ChatSummary: Decodable, Sendable {
 
 struct SessionCommand: Encodable, Sendable {
     enum Operation: String, Encodable {
-        case rename, start, removal, remove, fork, handoff, create, folders, detect
+        case rename, removal, remove, fork, handoff, create, folders, detect
         case interrupt, createProject = "create-project", switchModel = "switch-model"
     }
     struct Arguments: Encodable, Sendable {

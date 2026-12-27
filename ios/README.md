@@ -21,7 +21,7 @@ The sidebar lists the Macs that are connected; the others are in **Settings → 
 
 To switch agents, long-press a task or tap **•••**, then choose **Continue in Claude** or **Continue in Codex**. Confirm the switch once the agent has finished and any questions are answered. The updated Mac app starts the other agent in the same worktree with your uncommitted changes and a recap. Switching back resumes that agent’s conversation with an update on what it missed. Shell-only tasks and standalone chats have no handoff action.
 
-The **+** beside a Mac starts a task or adds an existing folder on that Mac as a project. Long-press a task or use **•••** to start, fork, rename or remove it. Check the list of affected tasks and whether the worktree will be deleted before confirming removal. The host checks the list again before proceeding.
+The **+** beside a Mac starts a task or adds an existing folder on that Mac as a project. Long-press a task or use **•••** to fork, rename or remove it. Check the list of affected tasks and whether the worktree will be deleted before confirming removal. The host checks the list again before proceeding.
 
 For multiple phones or tablets, choose **Show Code** again on the Mac for each device. Each pairing has its own token. Devices can connect concurrently, and removing one leaves the others connected. A message reserves the agent’s input on the Mac until it is sent, so two devices never type into each other.
 
