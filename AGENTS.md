@@ -486,10 +486,10 @@ list is (its `list` event), keeps the choice and counts each. An open pull reque
   event); there `PullRequestsSurface` shows `PullRequestPage`, a `SharedView` the page's model owns, one for both tabs, the last two
   kept and any with something unsent in it. A pull request opens with what the list knows of it, and its Summary waits for no detail.
 - **It looks and works as GitHub's does**, in GitHub's words, which are English in every language. The view reads nothing itself: it
-  tells what it wants as JSON (`Told` 6), the app asks the same RPC and answers: `pullRequests.conversation`, `options` and `pictures`
+  tells what it wants as JSON (`Told` 6), the app asks the same RPC and answers: `pullRequests.description` (first, and shown until the rest comes), `conversation`, `options` and `pictures`
   (`pull_requests/conversation.rs`), `changes`, `contents` and `blob` (`pull_requests/changes.rs`), and `write` for both. The app says
-  which tab is shown (`review_tab`); the other is read a moment after it, what is older than 30 seconds is read again when it is turned to or looked at
-  (`attend`), and Refresh in the list's menu reads both. A read never takes what is being written.
+  which tab is shown (`review_tab`); the other is read a moment after it, each is read again whenever the person comes to it (`visit`), over what it shows, and while they stay, once
+  it is older than 30 seconds (`attend`), and Refresh in the list's menu reads both. A read never takes what is being written.
   A link in the pull request turns the tab (`tab`), one of its stack opens in the page (`open`), any other goes to the browser; what is done
   that the title and the buttons tell of has the page read its detail again (`changed`), and what those buttons do is read here.
   `write` is refused to an unattended action (`VoiceGuard.changesPullRequest`), and being drawn, the view
@@ -887,7 +887,7 @@ user collapses from the divider is told back to the workspace.
   the pane shows; closing the selected tab selects the strip's last, as Raycast Agents' panel does. The strip is that panel's track: tabs share its width equally; a tab opens out from its leading edge and folds back into it on close, the others moving with its edge; past 120 points each the others go to their icons, never scrolling; and the toolbar's "+" lists what can be opened (a tool already open is selected). Diff's tab goes through the app, which loads the changes first, and over it
   the pane's next row is its review controls (`ReviewBar`: Changes/History, Commit and Push, the
   changed files' toggle); over a web page that row is its navigation and address (`.address`),
-  whose suggestions hang under it. A web page nobody sees sleeps (`PageSleeper`, as Alma's do): across every session the three
+  whose suggestions hang under it. A web page loads once it is on screen (`BrowserPage.shown`; a New Tab has no web view), and one nobody sees sleeps (`PageSleeper`, as Alma's do): across every session the three
   seen last stay loaded, for twenty minutes at most; the others give their web process back, their tab marked with a leaf, and load
   again where they were, with their history, once shown (`BrowserPage.shown`). One playing sound, in a call, downloading, asking
   something, watched by a paired device, answering a form or holding unsent text (`PageEdits`) stays awake. The Simulator has no such row: Synara's panel draws its own header; a simulator Run, or an agent's

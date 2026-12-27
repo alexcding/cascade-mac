@@ -139250,6 +139250,83 @@
         }
       }
     },
+    "The terminal couldn’t be checked as this message was typed. It was not sent: what was typed is in %@'s prompt there." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "এই বার্তা টাইপ করার সময় টার্মিনাল পরীক্ষা করা যায়নি। এটি পাঠানো হয়নি: যা টাইপ করা হয়েছিল তা সেখানে %@-এর প্রম্পটে আছে।"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo comprobar el terminal mientras se escribía este mensaje. No se envió: lo escrito está en el prompt de %@ allí."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le terminal n’a pas pu être vérifié pendant la saisie de ce message. Il n’a pas été envoyé : ce qui a été saisi se trouve dans l’invite de %@ là-bas."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "यह संदेश टाइप करते समय टर्मिनल की जाँच नहीं हो सकी। इसे भेजा नहीं गया: जो टाइप किया गया था वह वहाँ %@ के प्रॉम्प्ट में है।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Non è stato possibile controllare il terminale mentre veniva scritto questo messaggio. Non è stato inviato: quanto digitato è nel prompt di %@ lì."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このメッセージの入力中に、ターミナルを確認できませんでした。メッセージは送信されていません。入力した内容はターミナルの %@ のプロンプトにあります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 메시지를 입력하는 동안 터미널을 확인할 수 없었습니다. 메시지는 전송되지 않았습니다. 입력한 내용은 터미널의 %@ 프롬프트에 있습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não foi possível verificar o terminal enquanto esta mensagem era digitada. Ela não foi enviada: o que foi digitado está no prompt de %@ lá."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось проверить терминал во время набора этого сообщения. Сообщение не отправлено: набранный текст находится в приглашении %@ в терминале."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Terminalen kunde inte kontrolleras medan det här meddelandet skrevs. Det skickades inte: det som skrevs finns i %@s prompt där."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "输入此消息时无法检查终端。消息未发送：所输入的内容在 %@ 的终端提示中。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "輸入此訊息時無法檢查終端機。訊息未傳送：所輸入的內容在 %@ 的終端機提示中。"
+          }
+        }
+      }
+    },
     "The terminal creation profile is invalid." : {
       "localizations" : {
         "bn" : {

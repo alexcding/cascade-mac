@@ -1,3 +1,78 @@
+--- crates/base/src.orig/scroll_bounce.rs	2026-12-25 20:26:24
++++ crates/base/src/scroll_bounce.rs	2026-12-26 21:53:00
+@@ -408,6 +408,9 @@
+     claim: Option<ScrollClaim>,
+     pending_start: Option<WindowId>,
+     held: Option<HeldScroll>,
++    /// Where the person last scrolled an area here, and how many times they have.
++    moved: Option<(WindowId, Point<Pixels>)>,
++    moves: u64,
+ }
+ 
+ #[derive(Clone, Copy)]
+@@ -565,6 +568,18 @@
+     cx.default_global::<ScrollOwner>()
+         .claim
+         .is_some_and(|claim| claim.hitbox.should_handle_scroll(window))
++}
++
++/// How many scrolls of the person's a [`ScrollBounce`] has applied, and
++/// whether the last was within `bounds`. It stops the event in the capture
++/// phase, so a scrollbar over the area is not told of it otherwise.
++pub(crate) fn moved_within(bounds: Bounds<Pixels>, window: &Window, cx: &App) -> (u64, bool) {
++    cx.try_global::<ScrollOwner>().map_or((0, false), |owner| {
++        let here = owner.moved.is_some_and(|(id, position)| {
++            id == window.window_handle().window_id() && bounds.contains(&position)
++        });
++        (owner.moves, here)
++    })
+ }
+ 
+ /// Whether the current owner scrolls the state `key` identifies: a
+@@ -1045,6 +1060,11 @@
+                 let scrolled = handle.offset() != before;
+                 drop(state);
+                 cx.stop_propagation();
++                if scrolled {
++                    let owner = cx.default_global::<ScrollOwner>();
++                    owner.moved = Some((window.window_handle().window_id(), event.position));
++                    owner.moves += 1;
++                }
+                 if changed || scrolled {
+                     cx.notify(view);
+                 }
+--- crates/base/src.orig/scrollbar.rs	2026-12-25 20:26:24
++++ crates/base/src/scrollbar.rs	2026-12-26 21:53:00
+@@ -164,6 +164,8 @@
+     /// scrollbar since the last prepaint, so the next change of the offset
+     /// is the user's.
+     user_scrolled: bool,
++    /// The scrolls `scroll_bounce::moved_within` had counted at the last prepaint.
++    seen_moves: u64,
+     last_scroll_time: Option<Instant>,
+     // Last update offset
+     last_update: Instant,
+@@ -186,6 +188,7 @@
+             drag_pos: point(px(0.), px(0.)),
+             last_scroll_offset: None,
+             user_scrolled: false,
++            seen_moves: 0,
+             last_scroll_time: None,
+             last_update: now,
+             drag_update_scheduled: false,
+@@ -1497,7 +1500,11 @@
+         // (`scroll_to_item`, following a growing list, rows measured again)
+         // move the thumb without showing it, as AppKit's overlay scrollers do.
+         let current_offset = self.scroll_handle.offset();
+-        let by_user = inner.user_scrolled || inner.dragged_axis.is_some();
++        let (moves, here) = crate::scroll_bounce::moved_within(hitbox.bounds, window, cx);
++        let by_user = inner.user_scrolled
++            || inner.dragged_axis.is_some()
++            || (here && moves != inner.seen_moves);
++        inner.seen_moves = moves;
+         if by_user
+             && inner
+                 .last_scroll_offset
 --- crates/base/src.orig/text/document.rs	2026-12-25 20:26:24
 +++ crates/base/src/text/document.rs	2026-12-26 13:13:23
 @@ -43,17 +43,32 @@
@@ -757,8 +832,137 @@
 +    }
 +}
 --- crates/base/src.orig/text/inline.rs	2026-12-25 20:26:24
-+++ crates/base/src/text/inline.rs	2026-12-26 13:13:23
-@@ -1534,6 +1534,28 @@
++++ crates/base/src/text/inline.rs	2026-12-26 21:30:30
+@@ -418,7 +418,7 @@
+ pub(super) struct Inline {
+     text: SharedString,
+     links: Rc<Vec<(Range<usize>, LinkMark)>>,
+-    highlights: Vec<(Range<usize>, InlineHighlight)>,
++    highlights: Arc<[(Range<usize>, InlineHighlight)]>,
+     styled_text: StyledText,
+     /// The resolved style from a parent deferred layout, when there is one.
+     text_style: Option<TextStyle>,
+@@ -470,8 +470,54 @@
+     /// One focus handle per link, in reading order, so each link is a tab
+     /// stop that keeps its focus across frames.
+     pub(super) link_focus: Vec<gpui::FocusHandle>,
++    /// The runs of the last frame, where there are many: a long block of code
++    /// has thousands, and each frame of a scroll built them all again.
++    shaped_runs: Option<ShapedRuns>,
+ }
+ 
++/// The [`TextRun`]s made of `highlights` over `text_style`.
++#[derive(Debug)]
++struct ShapedRuns {
++    highlights: Arc<[(Range<usize>, InlineHighlight)]>,
++    text_style: TextStyle,
++    text_len: usize,
++    runs: Vec<TextRun>,
++}
++
++/// Fewer highlights than this are quicker made into runs than looked up.
++const SHAPED_RUNS_MIN: usize = 32;
++
++/// [`text_runs`], kept in `state` from frame to frame while its highlights are
++/// the very same ones.
++fn shared_text_runs(
++    state: &Mutex<InlineState>,
++    text_len: usize,
++    text_style: &TextStyle,
++    highlights: &Arc<[(Range<usize>, InlineHighlight)]>,
++) -> Vec<TextRun> {
++    if highlights.len() < SHAPED_RUNS_MIN {
++        return text_runs(text_len, text_style, highlights);
++    }
++    let Ok(mut state) = state.lock() else {
++        return text_runs(text_len, text_style, highlights);
++    };
++    if let Some(shaped) = &state.shaped_runs
++        && Arc::ptr_eq(&shaped.highlights, highlights)
++        && shaped.text_len == text_len
++        && shaped.text_style == *text_style
++    {
++        return shaped.runs.clone();
++    }
++    let runs = text_runs(text_len, text_style, highlights);
++    state.shaped_runs = Some(ShapedRuns {
++        highlights: highlights.clone(),
++        text_style: text_style.clone(),
++        text_len,
++        runs: runs.clone(),
++    });
++    runs
++}
++
+ impl PartialEq for InlineState {
+     fn eq(&self, other: &Self) -> bool {
+         self.text == other.text
+@@ -907,9 +953,10 @@
+     pub(super) fn new(
+         state: Arc<Mutex<InlineState>>,
+         links: Vec<(Range<usize>, LinkMark)>,
+-        highlights: Vec<(Range<usize>, InlineHighlight)>,
++        highlights: impl Into<Arc<[(Range<usize>, InlineHighlight)]>>,
+         link_click_handler: Option<Arc<LinkClickHandlerFn>>,
+     ) -> Self {
++        let highlights = highlights.into();
+         let text = state
+             .lock()
+             .map(|state| state.text.clone())
+@@ -1370,14 +1417,21 @@
+         let mut y = origin.y;
+         for line in lines {
+             let layout = &line.unwrapped_layout;
+-            let mut row_start = 0;
++            // The glyph a row wraps at says where it is: `x_for_index` looks for
++            // it from the line's first one, which for each row of a line of
++            // tens of thousands of characters took over 100 ms a frame.
++            let mut row_start = layout.x_for_index(0);
+             let row_ends = line
+                 .wrap_boundaries
+                 .iter()
+-                .map(|boundary| layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix].index)
+-                .chain([line.len()]);
++                .map(|boundary| {
++                    layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix]
++                        .position
++                        .x
++                })
++                .chain([layout.x_for_index(line.len())]);
+             for row_end in row_ends {
+-                let mut width = layout.x_for_index(row_end) - layout.x_for_index(row_start);
++                let mut width = row_end - row_start;
+                 row_ix += 1;
+                 if row_ix < row_count {
+                     width += line_height.half();
+@@ -1474,15 +1528,20 @@
+         // Range highlights that set a text colour recolour their text.
+         let recolored =
+             range_foreground_highlights(&self.highlights, &self.text, &self.range_backgrounds);
+-        let highlights: &[(Range<usize>, InlineHighlight)] =
+-            recolored.as_deref().unwrap_or(&self.highlights);
+-        let runs = match hovered_link {
+-            Some((range, color)) => text_runs(
++        let runs = match (hovered_link, recolored) {
++            (Some((range, color)), recolored) => text_runs(
+                 self.text.len(),
+                 &text_style,
+-                &hovered_link_highlights(highlights, &range, color),
++                &hovered_link_highlights(
++                    recolored.as_deref().unwrap_or(&self.highlights),
++                    &range,
++                    color,
++                ),
+             ),
+-            None => text_runs(self.text.len(), &text_style, highlights),
++            (None, Some(recolored)) => text_runs(self.text.len(), &text_style, &recolored),
++            (None, None) => {
++                shared_text_runs(&self.state, self.text.len(), &text_style, &self.highlights)
++            }
+         };
+ 
+         if !HAND_OVER_SHAPED_TEXT {
+@@ -1534,6 +1593,28 @@
          // `max_lines`, so this is a no-op otherwise.
          if let Some(text_view_state) = GlobalState::global(cx).text_view_state() {
              let state = text_view_state.read(cx);
@@ -787,6 +991,120 @@
              if state.max_lines.is_some()
                  && let Ok(mut line_spans) = state.line_spans.lock()
              {
+--- crates/base/src.orig/text/inline_flow.rs	2026-12-25 20:26:24
++++ crates/base/src/text/inline_flow.rs	2026-12-26 22:00:35
+@@ -734,7 +734,30 @@
+         // plain text: the whole paragraph when it has no hard break.
+         let line_rows = line_rows_of_fragments(&self.items, &layout.fragments, bounds);
+         let mut text_fragment_count = 0;
++        // A long paragraph has thousands of fragments, a few of them on
++        // screen. The ones a screen or more away are not built, unless
++        // something selected reaches them, which is copied from what each
++        // finds of it as it is painted.
++        let near = (editor.is_none() && nothing_selected(cx)).then(|| {
++            let mask = window.content_mask().bounds;
++            mask.top() - mask.size.height..mask.bottom() + mask.size.height
++        });
+         for (fragment_ix, fragment) in layout.fragments.iter().enumerate() {
++            if let (Some(near), PositionedFragment::Text { origin, size, .. }) = (&near, fragment)
++                && reveal_fragment != Some(fragment_ix)
++            {
++                let top = bounds.top() + origin.y;
++                if top > near.end || top + size.height < near.start {
++                    let state = frame_state
++                        .borrow_mut()
++                        .fragment_state(text_fragment_count);
++                    if let Ok(mut state) = state.lock() {
++                        state.selection = None;
++                    }
++                    text_fragment_count += 1;
++                    continue;
++                }
++            }
+             let flow_origin = bounds.origin
+                 + point(
+                     fragment_lefts.get(fragment_ix).copied().unwrap_or_default(),
+@@ -816,6 +839,8 @@
+                         state.set_text(text.clone());
+                     }
+ 
++                    #[cfg(test)]
++                    FLOW_PIECES.with(|pieces| pieces.set(pieces.get() + 1));
+                     let insets = code_insets(highlights, font_size, window.rem_size());
+                     let background = code_background
+                         .as_ref()
+@@ -1005,6 +1030,19 @@
+     }
+ }
+ 
++/// Whether the text view being drawn has nothing selected, nor is about to.
++fn nothing_selected(cx: &App) -> bool {
++    crate::GlobalState::global(cx)
++        .text_view_state()
++        .is_none_or(|view| {
++            let view = view.read(cx);
++            // Not where it is: a list that scrolls the view is still placing it.
++            !view.has_view_selection()
++                && !view.preserve_inline_selection
++                && !view.selection_adapter.has_selection_snapshot(cx)
++        })
++}
++
+ impl From<&InlineFlowItem> for MeasureItem {
+     fn from(item: &InlineFlowItem) -> Self {
+         match item {
+@@ -1205,6 +1243,8 @@
+ thread_local! {
+     /// How many flows were laid out (wrapped and shaped) on this thread.
+     pub(super) static FLOW_LAYOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
++    /// How many pieces of text flows were drawn from on this thread.
++    pub(super) static FLOW_PIECES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+     /// How many items, wrap fragments, spans and ranges laying out a flow's
+     /// lines looked at on this thread. A line's share must not grow with the
+     /// rest of its paragraph.
+@@ -2751,7 +2791,7 @@
+     use gpui::SharedUri;
+ 
+     mod frames {
+-        use super::super::FLOW_LAYOUTS;
++        use super::super::{FLOW_LAYOUTS, FLOW_PIECES};
+         use crate::text::{TextView, TextViewState};
+         use gpui::{
+             AppContext as _, Context, Entity, IntoElement, ParentElement as _, Pixels, Render,
+@@ -2825,6 +2865,33 @@
+             }
+ 
+             assert_eq!(layouts(), after_first_frame, "a frame that changes nothing");
++        }
++
++        /// A frame costs what is on screen, however long the paragraph is.
++        /// What is selected is found as it is painted, so then all of it is.
++        #[gpui::test]
++        fn a_long_flow_is_drawn_near_the_screen_alone(cx: &mut TestAppContext) {
++            cx.update(crate::init);
++            let text = (0..4000).map(|n| format!("`code{n}` word ")).collect::<String>();
++            let (answer, cx) = cx.add_window_view(|_, cx| Answer {
++                state: cx.new(|cx| TextViewState::markdown(&text, cx)),
++                width: px(300.),
++            });
++            cx.run_until_parked();
++            let pieces = |cx: &mut VisualTestContext| {
++                draw(cx);
++                let before = FLOW_PIECES.with(|pieces| pieces.get());
++                draw(cx);
++                FLOW_PIECES.with(|pieces| pieces.get()) - before
++            };
++            let near = pieces(cx);
++            assert!(near > 20 && near < 2000, "{near} of some 8000");
++
++            let state = answer.read_with(cx, |answer, _| answer.state.clone());
++            state.update(cx, |state, cx| state.select_all(cx));
++            assert!(pieces(cx) >= 8000, "all of what is selected");
++            state.update(cx, |state, cx| state.clear_selection(cx));
++            assert_eq!(pieces(cx), near, "and no more once it is not");
+         }
+ 
+         fn assert_bubbles_are_not_laid_out_again(widths: Vec<Pixels>, cx: &mut TestAppContext) {
 --- crates/base/src.orig/text/markdown_ext.rs	2026-12-25 20:26:24
 +++ crates/base/src/text/markdown_ext.rs	2026-12-26 13:13:23
 @@ -258,6 +258,7 @@
@@ -848,7 +1166,7 @@
 +    url.starts_with("file:") || !(url.contains("://") || url.starts_with('#') || url.starts_with("mailto:") || url.starts_with("tel:"))
  }
 --- crates/base/src.orig/text/node.rs	2026-12-25 20:26:24
-+++ crates/base/src/text/node.rs	2026-12-26 13:13:23
++++ crates/base/src/text/node.rs	2026-12-26 22:00:35
 @@ -7,21 +7,21 @@
  
  use gpui::{
@@ -875,6 +1193,24 @@
          inline::{
              Inline, InlineHighlight, InlineState, code_insets, combine_highlights, fade_highlights,
              foreground_highlights, point_in_text_selection, text_runs, text_size_ranges,
+@@ -1877,7 +1877,7 @@
+ struct ParagraphRender {
+     style: RenderStyle,
+     text: SharedString,
+-    highlights: Vec<(Range<usize>, InlineHighlight)>,
++    highlights: Arc<[(Range<usize>, InlineHighlight)]>,
+     /// Links as written, before reference resolution.
+     links: Vec<(Range<usize>, LinkMark)>,
+     /// What the view's link hook made of each link as written, `None` for a
+@@ -1995,7 +1995,7 @@
+         cx: &App,
+     ) -> (
+         SharedString,
+-        Vec<(Range<usize>, InlineHighlight)>,
++        Arc<[(Range<usize>, InlineHighlight)]>,
+         Vec<(Range<usize>, LinkMark)>,
+     ) {
+         if let Ok(cache) = self.render_cache.plain.lock()
 @@ -2034,8 +2034,10 @@
                  if let Some(link_mark) = style.link.clone() {
                      let link = node_cx.link(&link_mark, cx);
@@ -888,7 +1224,15 @@
                      }
                      links.push((inner_range.clone(), link_mark));
                      replaced.push(link);
-@@ -2347,6 +2349,8 @@
+@@ -2046,6 +2048,7 @@
+             offset += text_len;
+         }
+         let text = SharedString::from(text);
++        let highlights: Arc<[_]> = highlights.into();
+         let render = Arc::new(ParagraphRender {
+             style: RenderStyle::new(node_cx, cx),
+             text: text.clone(),
+@@ -2347,6 +2350,8 @@
  /// A table: rows of cell paragraphs and per-column alignment.
  #[derive(Debug, Clone, Default, PartialEq)]
  pub struct Table {
@@ -897,7 +1241,7 @@
      pub(crate) children: Vec<TableRow>,
      pub(crate) column_aligns: Vec<ColumnumnAlign>,
      pub(crate) span: Option<Span>,
-@@ -2609,6 +2613,121 @@
+@@ -2609,6 +2614,121 @@
      }
  }
  
@@ -1019,7 +1363,17 @@
  /// The alignment of a table column.
  #[derive(Debug, Default, Copy, Clone, PartialEq)]
  pub enum ColumnumnAlign {
-@@ -2758,7 +2877,21 @@
+@@ -2738,7 +2858,8 @@
+ /// produced them.
+ struct CachedCodeBlockHighlights {
+     highlighter: Arc<CodeBlockHighlighterFn>,
+-    styles: Vec<(Range<usize>, HighlightStyle)>,
++    /// Shared, so that each frame of a long block is not a copy of them all.
++    styles: Arc<[(Range<usize>, InlineHighlight)]>,
+ }
+ 
+ impl std::fmt::Debug for CachedCodeBlockHighlights {
+@@ -2758,7 +2879,21 @@
      }
  }
  
@@ -1041,7 +1395,26 @@
      /// Get the language of the code block.
      pub fn lang(&self) -> Option<SharedString> {
          self.lang.clone()
-@@ -2937,25 +3070,8 @@
+@@ -2856,7 +2991,7 @@
+     fn highlighted_styles(
+         &self,
+         highlighter: &Arc<CodeBlockHighlighterFn>,
+-    ) -> Vec<(Range<usize>, HighlightStyle)> {
++    ) -> Arc<[(Range<usize>, InlineHighlight)]> {
+         if let Ok(cache) = self.highlight_cache.lock()
+             && let Some(cache) = cache.as_ref()
+             && Arc::ptr_eq(&cache.highlighter, highlighter)
+@@ -2868,7 +3003,8 @@
+         let styles = highlighter(self)
+             .into_iter()
+             .filter(|(range, _)| range.start <= range.end && range.end <= code_len)
+-            .collect::<Vec<_>>();
++            .map(|(range, style)| (range, InlineHighlight::from(style)))
++            .collect::<Arc<[_]>>();
+         if let Ok(mut cache) = self.highlight_cache.lock() {
+             *cache = Some(CachedCodeBlockHighlights {
+                 highlighter: highlighter.clone(),
+@@ -2937,25 +3073,8 @@
      ) -> AnyElement {
          let style = &node_cx.render.style;
          let leaf_key = self.span.map(|span| TextLeafKey::block(span.start));
@@ -1069,6 +1442,18 @@
          let scroll_x = matches!(style.code_block().overflow.x, Some(Overflow::Scroll));
          let scroll_y = matches!(style.code_block().overflow.y, Some(Overflow::Scroll));
          let code = Inline::new(
+@@ -2967,10 +3086,7 @@
+                     .code_block_highlighter
+                     .as_ref()
+                     .map(|highlighter| self.highlighted_styles(highlighter))
+-                    .unwrap_or_default()
+-                    .into_iter()
+-                    .map(|(range, style)| (range, InlineHighlight::from(style)))
+-                    .collect(),
++                    .unwrap_or_else(|| Arc::from([])),
+                 node_cx.stream_fades(leaf_key),
+             ),
+             node_cx.link_click_handler.clone(),
 @@ -2981,26 +3097,21 @@
          // that don't wrap would paint past its edge with nothing to scroll.
          // As the only item of a flex row, the code is at least as wide as its
@@ -2149,6 +2534,26 @@
                      .into_any_element()
              }
              BlockNode::Break { .. } => div().into_any_element(),
+@@ -5122,7 +5074,7 @@
+             let (text, highlights, links) = paragraph.plain_render(&context, cx);
+             assert_eq!(text.as_ref(), "a中😀文b");
+             assert_eq!(links, vec![(8..12, link)]);
+-            for spans in [&measured, &highlights] {
++            for spans in [&measured[..], &highlights[..]] {
+                 assert_eq!(
+                     spans
+                         .iter()
+@@ -6525,8 +6477,8 @@
+         let light_styles = block.highlighted_styles(&light);
+         let dark_styles = block.highlighted_styles(&dark);
+ 
+-        assert_eq!(light_styles[0].1.color, Some(gpui::rgb(0x0000ff).into()));
+-        assert_eq!(dark_styles[0].1.color, Some(gpui::rgb(0xffff00).into()));
++        assert_eq!(light_styles[0].1.style.color, Some(gpui::rgb(0x0000ff).into()));
++        assert_eq!(dark_styles[0].1.style.color, Some(gpui::rgb(0xffff00).into()));
+         assert_eq!(block.code(), "42", "the document must survive the swap");
+     }
+ 
 --- crates/base/src.orig/text/state.rs	2026-12-25 20:26:24
 +++ crates/base/src/text/state.rs	2026-12-26 13:13:23
 @@ -35,7 +35,7 @@

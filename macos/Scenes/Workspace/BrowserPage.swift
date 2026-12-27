@@ -120,10 +120,10 @@ final class BrowserWebView: WKWebView {
     private(set) var asleep = false
     /// Its history, where each page of it was scrolled to, its session storage and its zoom, kept while it sleeps.
     @ObservationIgnored private var slept: (state: Any?, storage: Data?, zoom: CGFloat)?
-    /// On screen, here or on a paired device. A page shown wakes; one hidden is told, for it may sleep.
+    /// On screen, here or on a paired device. A page shown is loaded; one hidden is told, for it may sleep.
     @ObservationIgnored var shown = false {
         didSet {
-            if shown, asleep { materialize() }
+            if shown { loadIfNeeded() }
             guard shown != oldValue else { return }
             seen = .now
             if !shown, webView != nil { hidden() }
@@ -147,6 +147,12 @@ final class BrowserWebView: WKWebView {
     /// The parked site is what gets saved, so a tab left on its start page is not lost as blank.
     var record: WebPageRecord { .init(id: id, url: parkedURL?.absoluteString ?? url, title: title) }
 
+    /// Makes the page and loads it, unless it is there or has no address yet: a New Tab draws its own start page,
+    /// and the first web view of a launch starts WebKit's processes and the ad blocker's.
+    func loadIfNeeded() {
+        guard webView == nil, asleep || safeWebURL(record.url) != nil else { return }
+        materialize()
+    }
     @discardableResult func materialize(configuration: WKWebViewConfiguration? = nil, load: Bool = true) -> WKWebView {
         if let webView { return webView }
         hasPopupDocument = configuration != nil

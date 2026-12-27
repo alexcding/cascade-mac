@@ -91,10 +91,27 @@ pub fn read_with(
     conversation: Option<&str>,
     detailed: bool,
 ) -> Value {
+    read_part(home, agent, worktree, since, conversation, detailed, None)
+}
+
+/// Whether the turns in a conversation's end are all a reader asked for.
+pub type Enough<'a> = &'a dyn Fn(&[Value]) -> bool;
+
+/// [`read_with`], for one who may be told the end alone (`partial`), and what is before it only once they ask
+/// for more than is `enough`.
+pub fn read_part(
+    home: &Path,
+    agent: Agent,
+    worktree: &str,
+    since: Option<&str>,
+    conversation: Option<&str>,
+    detailed: bool,
+    enough: Option<Enough>,
+) -> Value {
     let Some(path) = locate(home, agent, worktree, conversation) else {
         return json!({"revision": "", "turns": []});
     };
-    read_file(&path, agent, worktree, since, detailed)
+    read_path(&path, agent, worktree, since, detailed, enough)
 }
 
 /// The worktree's transcript, as the chat view finds it.
@@ -155,8 +172,13 @@ pub fn messages(agent: Agent, worktree: &str, lines: &str) -> Vec<String> {
         .collect()
 }
 
-/// [`read_with`] of the transcript at `path`, found by the caller.
+/// [`read_with`] of the transcript at `path`.
+#[cfg(test)]
 pub fn read_file(path: &Path, agent: Agent, worktree: &str, since: Option<&str>, detailed: bool) -> Value {
+    read_path(path, agent, worktree, since, detailed, None)
+}
+
+fn read_path(path: &Path, agent: Agent, worktree: &str, since: Option<&str>, detailed: bool, enough: Option<Enough>) -> Value {
     let path = path.to_path_buf();
     let revision = fs::metadata(&path)
         .ok()
@@ -168,7 +190,9 @@ pub fn read_file(path: &Path, agent: Agent, worktree: &str, since: Option<&str>,
     if since == Some(revision.as_str()) && !revision.is_empty() {
         return json!({"revision": revision});
     }
-    let read = if detailed { Earlier::with_end(&path, agent, worktree, since.is_none()) } else { end_of(&path, agent, worktree, false).map(|end| (end, false)) };
+    let long = || fs::metadata(&path).is_ok_and(|meta| meta.len() > WINDOW);
+    let end = enough.filter(|_| long()).and_then(|enough| end_of(&path, agent, worktree, true).filter(|end| enough(&end.turns)));
+    let read = if let Some(end) = end { Some((end, true)) } else if detailed { Earlier::with_end(&path, agent, worktree, since.is_none()) } else { end_of(&path, agent, worktree, false).map(|end| (end, false)) };
     let Some((mut builder, partial)) = read else {
         return json!({"revision": revision, "turns": []});
     };

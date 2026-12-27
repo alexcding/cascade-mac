@@ -90,6 +90,15 @@ struct Transcript: Codable, Sendable {
     /// Absent on an unchanged revision. An empty string clears the displayed thread.
     let snapshot: String?
     var latestTurn: ChatSummary.Turn?
+    /// The turn it starts at, and whether the Mac has more before it. An older Mac sends all of it and says neither.
+    var from: String?
+    var earlier: Bool?
+}
+
+/// The part of a conversation to read: its last so many messages from the person with what came of them, or so many before `from`.
+struct TranscriptPart: Equatable, Sendable {
+    var last: Int
+    var from: String?
 }
 
 extension Date {

@@ -3,7 +3,7 @@ import SwiftUI
 
 /// The app with a Mac that is not there, for looking at a chat in the simulator: `CASCADE_CHAT_DEMO` names a file with a
 /// thread snapshot, read again when it changes, so that a script can write a reply into it. Each task but the first has a part
-/// of it, and what is sent comes back after as long as a Mac takes, with a turn at work.
+/// of it, and what is sent comes back after as long as a Mac takes, with a turn at work. `mix` names no file: it is `ChatPages.mix`.
 enum ChatDemo {
     static var file: String? { ProcessInfo.processInfo.environment["CASCADE_CHAT_DEMO"] }
 
@@ -149,16 +149,19 @@ enum ChatDemo {
             Task { try await Task.sleep(for: .milliseconds(600)); began = .now; said[target.task, default: []].append((files.indices.map { "[Image #\($0 + 1)]" } + [text]).joined(separator: " ")) }
         }
         /// Held until there is something new, as a Mac holds it.
-        func transcript(on mac: PairedMac, task: String, since: String?, wait: Int?) async throws -> Transcript {
+        func transcript(on mac: PairedMac, task: String, since: String?, wait: Int?, part: TranscriptPart) async throws -> Transcript {
+            // As long as a Mac over mobile data takes.
+            if part.last > 0, part.from != nil { try await Task.sleep(for: .milliseconds(700)) }
             let end = ContinuousClock.now + .seconds(wait ?? 0)
             while true {
-                let page = try read(task, since: since)
+                let page = try read(task, since: since, part: part)
                 if page.snapshot != nil || .now >= end { return page }
                 try await Task.sleep(for: .milliseconds(200))
             }
         }
-        private func read(_ task: String, since: String?) throws -> Transcript {
-            var raw = try Data(contentsOf: URL(filePath: file))
+        private func read(_ task: String, since: String?, part: TranscriptPart? = nil) throws -> Transcript {
+            var from: String?, earlier = false
+            var raw = file == "mix" ? Data(ChatPages.mix.utf8) : try Data(contentsOf: URL(filePath: file))
             if var all = try JSONSerialization.jsonObject(with: raw) as? [String: Any], var thread = all["thread"] as? [String: Any],
                var messages = thread["messages"] as? [[String: Any]] {
                 if let less = ["asks": 4, "idle": 9, "old": 14][task] { messages.removeLast(min(less, messages.count - 2)) }
@@ -168,6 +171,14 @@ enum ChatDemo {
                     thread["session"] = runs ? ["status": "running", "activeTurnId": "said"] : ["status": "ready"]
                     thread["latestTurn"] = ["turnId": "said", "state": runs ? "running" : "completed", "startedAt": began.ISO8601Format()]
                 }
+                let asks = messages.indices.filter { messages[$0]["role"] as? String == "user" }
+                if let part, !asks.isEmpty {
+                    let had = asks.firstIndex { messages[$0]["id"] as? String == part.from } ?? asks.count
+                    let first = max(0, had - part.last)
+                    from = messages[asks[min(first, asks.count - 1)]]["id"] as? String
+                    earlier = first > 0
+                    if earlier { messages.removeFirst(asks[first]) }
+                }
                 thread["id"] = task
                 thread["messages"] = messages
                 all["thread"] = thread
@@ -175,7 +186,7 @@ enum ChatDemo {
             }
             let text = String(decoding: raw, as: UTF8.self), revision = "\(text.count)-\(text.hashValue)"
             let turn = said[task] == nil ? nil : ChatSummary.Turn(state: stopped.contains(task) ? "completed" : "running", turnId: "said")
-            return Transcript(revision: revision, snapshot: revision == since ? nil : text, latestTurn: turn)
+            return Transcript(revision: revision, snapshot: revision == since ? nil : text, latestTurn: turn, from: from, earlier: earlier)
         }
     }
 }

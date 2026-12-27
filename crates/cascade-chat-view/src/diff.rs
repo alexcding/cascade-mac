@@ -328,7 +328,9 @@ impl DiffPage {
 }
 
 impl Render for DiffPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // What the kit measures in rems, the numbers' column with it, whatever size the chats have.
+        window.set_rem_size(px(16.));
         let p = self.palette;
         let page = div().id("changes").size_full().flex().flex_col().bg(p.surface).text_color(p.fg);
         let Some(read) = self.read.clone() else { return page };
@@ -379,6 +381,38 @@ mod tests {
         format!("diff --git a/{path} b/{path}\nindex 1111111..2222222 100644\n--- a/{path}\n+++ b/{path}\n{header}\n{}\n", lines.join("\n"))
     }
 
+    #[gpui::test]
+    fn it_is_laid_out_the_same_whatever_size_the_chats_have(cx: &mut gpui::TestAppContext) {
+        use gpui::{VisualTestContext, point, size};
+        cx.update(gpui_kit::component::init);
+        let mut widths = Vec::new();
+        for body in [14., 16., 22.] {
+            cx.update(|cx| crate::install(&Palette::new(false), &crate::Metrics::MAC.at(body), cx));
+            let told: Rc<std::cell::RefCell<Vec<Value>>> = Default::default();
+            let hear = told.clone();
+            let mut page = None;
+            let (_, cx) = cx.add_window_view(|window, cx| {
+                let diff = cx.new(|cx| DiffPage::new(Palette::new(false), move |said| hear.borrow_mut().push(said), cx));
+                page = Some(diff.clone());
+                gpui_kit::component::Root::new(diff, window, cx)
+            });
+            // SAFETY: the context is leaked by `add_window_view`, and lives as long as the test.
+            let cx = unsafe { &mut *(cx as *mut VisualTestContext) };
+            cx.simulate_resize(size(px(600.), px(500.)));
+            let read = of(&hunk("a.txt", "@@ -1,3 +1,3 @@", &[" 1", "-2", "+two", " 3"]));
+            page.unwrap().update(cx, |page, cx| page.show(Read { links: true, ..read }, cx));
+            // How far the number of the line put in takes a click, from the left.
+            let mut last = 0;
+            for x in 0..90 {
+                for _ in 0..2 { cx.run_until_parked(); cx.update(|window, cx| { let drawn = window.draw(cx); drawn.clear(cx) }) }
+                told.borrow_mut().clear();
+                cx.simulate_click(point(px(x as f32), px(82.)), gpui::Modifiers::default());
+                if told.borrow().iter().any(|t| t["type"] == "open") { last = x }
+            }
+            widths.push(last);
+        }
+        assert!(widths[0] >= 50 && widths.iter().all(|w| *w == widths[0]), "{widths:?}");
+    }
     #[test]
     fn splits_a_patch_into_the_blocks_the_backend_discards() {
         let expected: Vec<Value> = serde_json::from_str(include_str!("../../cascade-backend/src/local/discard-blocks.json")).unwrap();

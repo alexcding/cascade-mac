@@ -34,11 +34,12 @@ pub struct Metrics {
     pub touch: bool,
 }
 impl Metrics {
-    /// ChatGPT's page has text of 16 pixels on lines of 26, code of 12, and everything else in proportion.
-    pub const MAC: Self = Self::of(16., false);
+    /// ChatGPT's app on a Mac has text of 14 points on lines of 22.75, and everything else in proportion. Code stays at 12,
+    /// which in proportion would be too small to read.
+    pub const MAC: Self = Self::of(14., false);
     /// An iPhone's own text size.
     pub const PHONE: Self = Self::of(17., true);
-    const fn of(body: f32, touch: bool) -> Self { Self { body, code: body * 0.75, unit: body / 16., touch } }
+    const fn of(body: f32, touch: bool) -> Self { Self { body, code: body * if touch { 0.75 } else { 12. / 14. }, unit: body / 16., touch } }
     /// The same with text of `body` points.
     pub fn at(&self, body: f32) -> Self { Self::of(body, self.touch) }
     pub fn line(&self) -> f32 { self.body * 1.625 }

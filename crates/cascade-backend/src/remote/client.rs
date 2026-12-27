@@ -217,6 +217,9 @@ impl Channel {
         } else if path == "/api/speech" && body.is_some_and(|speech| speech["offer"].is_string()) {
             // Codex is started for it, and has half a minute to answer (`voice/intent.rs` `START_TIMEOUT`).
             Duration::from_secs(40)
+        } else if path == "/api/session-input/send" {
+            // The Mac waits for an agent that is starting, then types the message: given up on, it would still be sent. Its app has 65 seconds.
+            Duration::from_secs(70)
         } else { EXCHANGE };
         let mut body = body.map(Value::to_string).unwrap_or_default().into_bytes();
         if self.packed && token.is_some() && (compression::MINIMUM..=compression::REQUEST_LIMIT).contains(&body.len()) {

@@ -52,10 +52,10 @@ import UniformTypeIdentifiers
         }
     }
 
-    /// The tab on screen. It is read when it is first shown, and again when what it shows is old.
-    func show(_ tab: Tab) {
+    /// The tab on screen. It is read each time the person comes to it (`visit`), and while they stay, once what it shows is old.
+    func show(_ tab: Tab, visit: Bool = false) {
         self.tab = tab
-        if view != nil { library?.reviewTab(id, tab == .summary) }
+        if view != nil { library?.reviewTab(id, tab == .summary, visit) }
     }
     /// Reads it again; what is being written in it stays.
     func load() {

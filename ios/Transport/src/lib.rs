@@ -194,10 +194,15 @@ enum Request {
         /// Seconds the Mac may hold the read until there is something newer than `since`.
         #[serde(default)]
         wait: Option<u64>,
+        /// The part of it to read: the last so many messages, or so many before the turn `from`.
+        #[serde(default)]
+        last: Option<usize>,
+        #[serde(default)]
+        from: Option<String>,
     },
 }
 
-fn transcript_path(task: &str, since: Option<&str>, wait: Option<u64>) -> String {
+fn transcript_path(task: &str, since: Option<&str>, wait: Option<u64>, last: Option<usize>, from: Option<&str>) -> String {
     let mut path = format!(
         "/api/session-transcript?task={0}&format=thread&threadId=transcript-{0}",
         utf8_percent_encode(task, NON_ALPHANUMERIC)
@@ -208,6 +213,13 @@ fn transcript_path(task: &str, since: Option<&str>, wait: Option<u64>) -> String
     }
     if let Some(wait) = wait {
         path.push_str(&format!("&wait={wait}"));
+    }
+    if let Some(last) = last {
+        path.push_str(&format!("&last={last}"));
+    }
+    if let Some(from) = from {
+        path.push_str("&from=");
+        path.push_str(&utf8_percent_encode(from, NON_ALPHANUMERIC).to_string());
     }
     path
 }
@@ -412,8 +424,8 @@ async fn perform(request: Request) -> Result<Value> {
         Request::Agent { mac, task, models } => {
             mac.get(&format!("/api/session-agent?task={}&models={models}", utf8_percent_encode(&task, NON_ALPHANUMERIC))).await
         }
-        Request::Transcript { mac, task, since, wait } => {
-            let mut reply = mac.get(&transcript_path(&task, since.as_deref(), wait)).await?;
+        Request::Transcript { mac, task, since, wait, last, from } => {
+            let mut reply = mac.get(&transcript_path(&task, since.as_deref(), wait, last, from.as_deref())).await?;
             // Keep the full snapshot opaque. Only turn identity and lifecycle
             // are needed to associate a rendered reply with its unread receipt.
             if let Some(turn) = reply.pointer("/snapshot/thread/latestTurn").cloned() {
@@ -508,8 +520,8 @@ pub unsafe extern "C" fn cascade_mobile_free(ptr: *mut c_char) {
 #[test]
 fn transcript_parameters_are_data() {
     assert_eq!(
-        transcript_path("a&b", Some("x+1#"), None),
-        "/api/session-transcript?task=a%26b&format=thread&threadId=transcript-a%26b&since=x%2B1%23"
+        transcript_path("a&b", Some("x+1#"), None, Some(40), Some("u&1")),
+        "/api/session-transcript?task=a%26b&format=thread&threadId=transcript-a%26b&since=x%2B1%23&last=40&from=u%261"
     );
 }
 

@@ -125,6 +125,7 @@ async fn answer(app: &AppState, method: &str, params: Value) -> Result<Value> {
         "pullRequests.changes" => changes::changes(&project.repo, target.number, params).await,
         "pullRequests.contents" => changes::contents(&project.repo, params).await,
         "pullRequests.blob" => changes::blob(&project.repo, params).await,
+        "pullRequests.description" => conversation::description(&project.repo, target.number).await,
         "pullRequests.conversation" => conversation::conversation(&project.repo, target.number).await,
         "pullRequests.options" => conversation::options(&project.repo, params).await,
         "pullRequests.upload" => changes::upload(&project.repo, params).await,

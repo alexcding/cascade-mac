@@ -32,7 +32,8 @@ fn with(mut to: Value, path: &str, value: Value) -> Value { *to.pointer_mut(path
 
 impl Page {
     fn bare(cx: &mut TestAppContext, prefs: &str) -> Self {
-        cx.update(|cx| { gpui_kit::component::init(cx); crate::install(&crate::Palette::new(false), &crate::Metrics::MAC, cx) });
+        // As the app has it when no chat was opened yet: nothing of a chat's (`install`) is there.
+        cx.update(gpui_kit::component::init);
         let asked: Asked = Default::default();
         let (told, prefs, mut page) = (asked.clone(), prefs.to_string(), None);
         let (_, cx) = cx.add_window_view(|window, cx| {
@@ -205,6 +206,20 @@ fn a_file_is_marked_as_viewed_and_folds(cx: &mut TestAppContext) {
     assert!(p.shows("hunk/src/a.swift/0"));
 }
 #[gpui::test]
+fn a_file_viewed_while_the_changes_are_read_again_stays_viewed(cx: &mut TestAppContext) {
+    let mut p = Page::new(cx, vec![]);
+    p.page.update(p.cx, |page, cx| page.visit(false, cx));
+    p.click("viewed/src/a.swift");
+    p.answer("pullRequests.write", json!({}));
+    // Asked for before the mark was made, so without it.
+    p.answer("pullRequests.changes", changes(vec![]));
+    assert!(p.read(|page, _| page.viewed.contains(A) && page.folded.contains(A)));
+    // One asked for since is right about it, whatever it says.
+    p.page.update(p.cx, |page, cx| page.visit(false, cx));
+    p.answer("pullRequests.changes", changes(vec![]));
+    assert!(p.read(|page, _| !page.viewed.contains(A) && !page.folded.contains(A)));
+}
+#[gpui::test]
 fn files_viewed_on_github_start_folded_and_open_when_they_change(cx: &mut TestAppContext) {
     let mut p = Page::over(cx, "", with(changes(vec![]), "/pull/files/0/viewerViewedState", json!("VIEWED")));
     assert!(p.read(|page, _| page.folded.contains(A)));
@@ -212,6 +227,33 @@ fn files_viewed_on_github_start_folded_and_open_when_they_change(cx: &mut TestAp
     p.answer("pullRequests.changes", with(changes(vec![]), "/pull/files/0/viewerViewedState", json!("DISMISSED")));
     assert!(p.read(|page, _| !page.folded.contains(A) && !page.viewed.contains(A)));
 }
+#[gpui::test]
+fn the_scroll_bar_shows_once_the_person_scrolls(cx: &mut TestAppContext) {
+    let mut p = Page::new(cx, vec![]);
+    // As on a Mac with a trackpad.
+    p.cx.update(|_, cx| gpui_kit::component::Theme::set_scrollbar_mode(gpui_kit::component::scroll::ScrollbarMode::Scrolling, cx));
+    p.cx.simulate_resize(size(px(1340.), px(320.)));
+    p.draw();
+    // It was shown always until then, and fades by the clock.
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    p.page.update(p.cx, |_, cx| cx.notify());
+    p.cx.update(|window, _| window.refresh());
+    p.draw();
+    let top = |p: &mut Page| p.at(&format!("hunk/{A}/0")).map(|b| b.top());
+    // A bar that is not shown leaves a press on its track alone. The pointer is not moved there, which shows it too.
+    let press = |p: &mut Page| { p.cx.simulate_click(point(px(1340. - 6.), px(300.)), Modifiers::default()); p.draw() };
+    let before = top(&mut p);
+    assert!(before.is_some());
+    press(&mut p);
+    assert_eq!(top(&mut p), before);
+    p.cx.simulate_event(gpui::ScrollEvent { position: point(px(800.), px(200.)), delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-20.))), ..Default::default() });
+    p.draw();
+    let scrolled = top(&mut p);
+    assert_ne!(scrolled, before);
+    press(&mut p);
+    assert_ne!(top(&mut p), scrolled, "the bar is there, and takes the press");
+}
+
 #[gpui::test]
 fn a_file_folds_and_all_of_them(cx: &mut TestAppContext) {
     let mut p = Page::new(cx, vec![]);

@@ -1877,7 +1877,7 @@ impl std::fmt::Debug for ParagraphRenderCache {
 struct ParagraphRender {
     style: RenderStyle,
     text: SharedString,
-    highlights: Vec<(Range<usize>, InlineHighlight)>,
+    highlights: Arc<[(Range<usize>, InlineHighlight)]>,
     /// Links as written, before reference resolution.
     links: Vec<(Range<usize>, LinkMark)>,
     /// What the view's link hook made of each link as written, `None` for a
@@ -1995,7 +1995,7 @@ impl Paragraph {
         cx: &App,
     ) -> (
         SharedString,
-        Vec<(Range<usize>, InlineHighlight)>,
+        Arc<[(Range<usize>, InlineHighlight)]>,
         Vec<(Range<usize>, LinkMark)>,
     ) {
         if let Ok(cache) = self.render_cache.plain.lock()
@@ -2048,6 +2048,7 @@ impl Paragraph {
             offset += text_len;
         }
         let text = SharedString::from(text);
+        let highlights: Arc<[_]> = highlights.into();
         let render = Arc::new(ParagraphRender {
             style: RenderStyle::new(node_cx, cx),
             text: text.clone(),
@@ -2857,7 +2858,8 @@ pub struct CodeBlock {
 /// produced them.
 struct CachedCodeBlockHighlights {
     highlighter: Arc<CodeBlockHighlighterFn>,
-    styles: Vec<(Range<usize>, HighlightStyle)>,
+    /// Shared, so that each frame of a long block is not a copy of them all.
+    styles: Arc<[(Range<usize>, InlineHighlight)]>,
 }
 
 impl std::fmt::Debug for CachedCodeBlockHighlights {
@@ -2989,7 +2991,7 @@ impl CodeBlock {
     fn highlighted_styles(
         &self,
         highlighter: &Arc<CodeBlockHighlighterFn>,
-    ) -> Vec<(Range<usize>, HighlightStyle)> {
+    ) -> Arc<[(Range<usize>, InlineHighlight)]> {
         if let Ok(cache) = self.highlight_cache.lock()
             && let Some(cache) = cache.as_ref()
             && Arc::ptr_eq(&cache.highlighter, highlighter)
@@ -3001,7 +3003,8 @@ impl CodeBlock {
         let styles = highlighter(self)
             .into_iter()
             .filter(|(range, _)| range.start <= range.end && range.end <= code_len)
-            .collect::<Vec<_>>();
+            .map(|(range, style)| (range, InlineHighlight::from(style)))
+            .collect::<Arc<[_]>>();
         if let Ok(mut cache) = self.highlight_cache.lock() {
             *cache = Some(CachedCodeBlockHighlights {
                 highlighter: highlighter.clone(),
@@ -3083,10 +3086,7 @@ impl CodeBlock {
                     .code_block_highlighter
                     .as_ref()
                     .map(|highlighter| self.highlighted_styles(highlighter))
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|(range, style)| (range, InlineHighlight::from(style)))
-                    .collect(),
+                    .unwrap_or_else(|| Arc::from([])),
                 node_cx.stream_fades(leaf_key),
             ),
             node_cx.link_click_handler.clone(),
@@ -5074,7 +5074,7 @@ mod tests {
             let (text, highlights, links) = paragraph.plain_render(&context, cx);
             assert_eq!(text.as_ref(), "a中😀文b");
             assert_eq!(links, vec![(8..12, link)]);
-            for spans in [&measured, &highlights] {
+            for spans in [&measured[..], &highlights[..]] {
                 assert_eq!(
                     spans
                         .iter()
@@ -6477,8 +6477,8 @@ mod tests {
         let light_styles = block.highlighted_styles(&light);
         let dark_styles = block.highlighted_styles(&dark);
 
-        assert_eq!(light_styles[0].1.color, Some(gpui::rgb(0x0000ff).into()));
-        assert_eq!(dark_styles[0].1.color, Some(gpui::rgb(0xffff00).into()));
+        assert_eq!(light_styles[0].1.style.color, Some(gpui::rgb(0x0000ff).into()));
+        assert_eq!(dark_styles[0].1.style.color, Some(gpui::rgb(0xffff00).into()));
         assert_eq!(block.code(), "42", "the document must survive the swap");
     }
 

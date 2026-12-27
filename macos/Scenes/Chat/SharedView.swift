@@ -28,7 +28,7 @@ import AppKit
     let diffReveal: @convention(c) (UInt32, Bool, UInt32) -> Void
     let reviewOpen: @convention(c) (Bool, Bytes?, Int, UnsafeMutableRawPointer?, @convention(c) (UInt32, UnsafeMutableRawPointer?, UnsafeMutableRawPointer?) -> Void) -> UInt32
     let reviewLoad: @convention(c) (UInt32) -> Void
-    let reviewTab: @convention(c) (UInt32, _ summary: Bool) -> Void
+    let reviewTab: @convention(c) (UInt32, _ summary: Bool, _ visit: Bool) -> Void
     let reviewReply: @convention(c) (UInt32, UInt64, Bool, Bytes?, Int) -> Void
     let reviewPicture: @convention(c) (UInt32, Bytes?, Int, Bytes?, Int) -> Void
     let reviewLook: @convention(c) (UInt32, Bool, Bytes?, Int) -> Void

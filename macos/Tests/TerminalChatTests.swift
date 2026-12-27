@@ -178,6 +178,13 @@ import XCTest
                           read: { _ in ["revision": .string("t\(terminal.revision)"), "snapshot": terminal.snapshot] }),
             openLink: { terminal.links.append($0); return true },
             openFile: { path, line in terminal.opened.append("\(path) \(line ?? 0)") },
+            // Never the app's own folder of pasted images, which has room for a hundred of a kind.
+            stage: { image in
+                let file = FileManager.default.temporaryDirectory.appendingPathComponent("chat-test-\(UUID().uuidString).png")
+                guard (try? image.contents[0].data.write(to: file)) != nil else { return nil }
+                self.addTeardownBlock { try? FileManager.default.removeItem(at: file) }
+                return file.path
+            },
             interval: .milliseconds(50))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false

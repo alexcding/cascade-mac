@@ -55,7 +55,7 @@ Synara paths are under `apps/web/src`, vendored in this repository at `macos/web
 
 ### The Markdown's look
 
-All of it is in proportion to the text: 16 points on the Mac, 17 on the iPhone, and the size the person picks. At 16:
+All of it is in proportion to the text: 14 points on the Mac, as ChatGPT's app there, 17 on the iPhone, and the size the person picks; a Mac's code stays at 12 beside text of 14. At 16:
 
 | What | How |
 |---|---|
@@ -95,6 +95,9 @@ tests and examples; the others come from crates.io. What was changed in it, and 
 iPhone platform crates (0.3.0), is in `vendor/patches`; run `vendor/patches.sh` after another change to write them again.
 
 - `text/state.rs`: text up to 32 KB is read as it is set, not 4 KB, so a chat that opens has its height from the first frame.
+- `text/inline.rs`: where a wrapped line's rows end is read from the wraps, not looked for from the line's start for each: a log's one long line took 150 ms a frame on an iPhone.
+- `text/inline.rs`, `node.rs`: a text's highlights are shared and the runs made of them kept from frame to frame, where a long block of code had thousands of each built again for every one.
+- `text/inline_flow.rs`: a paragraph with inline code builds only its pieces near the screen while nothing is selected, not each of thousands in every frame.
 - `text/node.rs`, `document.rs`: margins that collapse as CSS's do (`flow_gap`), heading sizes, list markers, check boxes, quotes, links, code headers.
 - `component/highlighter/languages/{diff,json,markdown}`: a line taken out, a key and a heading's marks take the colours they have there.
 - `text/utils.rs`, `node.rs`: table columns' widths, from Synara's `lib/markdownTableLayout.ts`.
@@ -109,9 +112,11 @@ iPhone platform crates (0.3.0), is in `vendor/patches`; run `vendor/patches.sh` 
   (`scroll_to_notice`), and folding from outside. For GitHub's pull request: `diff/sheet.rs`, new, draws the diff's rows as a page of files
   (`DiffSheet`: each file's head and foot, a bar between hunks, a line's own cards, "+" over a line's number and a drag over several);
   `state.rs` and `selection.rs` tell where the reader is (`top_file`, `DiffEvent::Scrolled`) and leave what is pressed in a card alone. `component/locales/ui.yml`: what a gap between hunks says.
+- `base/scroll_bounce.rs`, `scrollbar.rs`: a diff's scroll bar shows while the person scrolls it. The wrapper that bounces the list keeps the
+  wheel to itself, so the bar never heard of it (`moved_within`).
 - `component/input/search.rs`: one icon the released `gpui-kit-assets` does not have yet; nothing here shows it.
 - `gpui_platform_apple/text_system.rs`: letter spacing (a made-up font feature, `TRAK`), and the medium weight, which
-  the font matcher missed.
+  the font matcher missed. No font smoothing, which drew every stroke a sixth thicker than ChatGPT's text.
 - `gpui_platform_ios`: `embed.rs`, a GPUI view inside another app's own view, drawn when that app says.
 - `gpui_platform_macos`: `embed.rs`, the same on a Mac, where it draws by itself: GPUI's window is made and never shown, its
   view goes into the app's window, and what GPUI asks of its window (screen, scale, key, covered or not, where the pointer

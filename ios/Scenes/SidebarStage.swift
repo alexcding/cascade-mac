@@ -23,11 +23,11 @@ struct SidebarStage<Chat: View, List: View, Bar: View>: UIViewControllerRepresen
     }
 }
 
-/// Measured off ChatGPT's, frame by frame.
+/// It goes as it came, in the other order: the chat goes back and blurs, the list is there a little after, and its words come up
+/// last; the words go first, then the list, and the chat comes clear a little after. How far is measured off ChatGPT's.
 private enum Motion {
-    static let opens: TimeInterval = 0.35, closes: TimeInterval = 0.3
-    /// The words come up a moment after they set out, and go as the list goes; the buttons, which stay where they are, go first.
-    static let words: TimeInterval = 0.3, wait: TimeInterval = 0.03, buttons: TimeInterval = 0.13
+    static let first: TimeInterval = 0.3, last: TimeInterval = 0.36
+    static let words: TimeInterval = 0.3, wait: TimeInterval = 0.03
     /// How far the list comes, of the screen's width, and how far back the chat goes.
     static let way: CGFloat = 1 / 3, back: CGFloat = 0.05
 }
@@ -78,11 +78,22 @@ final class SidebarStageController<Chat: View, List: View, Bar: View>: UIViewCon
     }
 
     private func fill(_ outer: UIView, with inner: UIView) {
-        // Not by its frame, which would take back how far it is moved.
-        inner.bounds = outer.bounds
-        inner.center = CGPoint(x: outer.bounds.midX, y: outer.bounds.midY)
-        inner.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         outer.addSubview(inner)
+        // What is moved is sized here at each layout: resized by itself it goes by its frame, which has how far back it
+        // went in it, and the chat was left narrower than the screen.
+        if outer === view { size(inner) } else {
+            inner.frame = outer.bounds
+            inner.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        }
+    }
+    private func size(_ part: UIView) {
+        part.bounds.size = view.bounds.size
+        part.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        for part in [behind, blur, veil.view!, over] where part.superview === view && part.bounds.size != view.bounds.size { size(part) }
     }
 
     /// Over the chat only while it is seen: away, it costs nothing.
@@ -113,16 +124,16 @@ final class SidebarStageController<Chat: View, List: View, Bar: View>: UIViewCon
 
     // MARK: Motion
 
-    private enum Fade { case none, words, buttons }
-    private struct Part { let layer: CALayer, path: String, at: (CGFloat) -> CGFloat; var fade = Fade.none }
+    private enum Group { case chat, list, words }
+    private struct Part { let layer: CALayer, path: String, at: (CGFloat) -> CGFloat, group: Group }
     private var parts: [Part] {
         let way = view.bounds.width * Motion.way
-        var parts = [Part(layer: behind.layer, path: "transform.scale", at: { 1 - Motion.back * $0 }),
-                     Part(layer: veil.view.layer, path: "opacity", at: { $0 }),
-                     Part(layer: over.layer, path: "transform.translation.x", at: { ($0 - 1) * way }),
-                     Part(layer: over.layer, path: "opacity", at: { $0 }, fade: .words),
-                     Part(layer: bar.view.layer, path: "opacity", at: { $0 }, fade: .buttons)]
-        parts += blur.parts.map { Part(layer: $0.layer, path: $0.path, at: $0.at) }
+        var parts = [Part(layer: behind.layer, path: "transform.scale", at: { 1 - Motion.back * $0 }, group: .chat),
+                     Part(layer: veil.view.layer, path: "opacity", at: { $0 }, group: .chat),
+                     Part(layer: over.layer, path: "transform.translation.x", at: { ($0 - 1) * way }, group: .list),
+                     Part(layer: over.layer, path: "opacity", at: { $0 }, group: .words),
+                     Part(layer: bar.view.layer, path: "opacity", at: { $0 }, group: .words)]
+        parts += blur.parts.map { Part(layer: $0.layer, path: $0.path, at: $0.at, group: .chat) }
         return parts
     }
 
@@ -152,18 +163,16 @@ final class SidebarStageController<Chat: View, List: View, Bar: View>: UIViewCon
         for part in parts {
             let now = part.layer.presentation()?.value(forKeyPath: part.path) ?? part.layer.value(forKeyPath: part.path)
             let motion: CABasicAnimation
-            if part.fade != .none, to == 1, from == 0 {
+            if part.group == .words, from == 1 - to {
                 motion = CABasicAnimation(keyPath: part.path)
                 motion.duration = Motion.words
                 motion.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                motion.beginTime = part.layer.convertTime(CACurrentMediaTime(), from: nil) + Motion.wait
-                motion.fillMode = .backwards
-            } else if part.fade == .buttons, to == 0 {
-                motion = CABasicAnimation(keyPath: part.path)
-                motion.duration = Motion.buttons
-                motion.timingFunction = CAMediaTimingFunction(name: .linear)
+                if to == 1 {
+                    motion.beginTime = part.layer.convertTime(CACurrentMediaTime(), from: nil) + Motion.wait
+                    motion.fillMode = .backwards
+                }
             } else {
-                let spring = CASpringAnimation(perceptualDuration: to == 1 ? Motion.opens : Motion.closes, bounce: 0)
+                let spring = CASpringAnimation(perceptualDuration: (part.group == .chat) == (to == 1) ? Motion.first : Motion.last, bounce: 0)
                 if abs(to - from) > 0.01 { spring.initialVelocity = speed / (to - from) }
                 spring.duration = spring.settlingDuration
                 motion = spring

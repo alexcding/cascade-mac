@@ -325,13 +325,13 @@ mod tests {
 
     #[test]
     fn stands_as_synaras_does() {
-        let r = rail(5, 1000., &Metrics::MAC);
+        let r = rail(5, 1000., &Metrics::MAC.at(16.));
         // 64 points in the middle, ten between two bars.
         assert_eq!((r.room(), r.edge()), ((318., 64.), 14.));
-        assert!(!rail(1, 1000., &Metrics::MAC).shown());
+        assert!(!rail(1, 1000., &Metrics::MAC.at(16.)).shown());
         // Beside a narrow column it keeps to the margin, and where it would be too near the text.
-        assert_eq!((rail(5, 953., &Metrics::MAC).edge(), rail(5, 954., &Metrics::MAC).edge()), (4., 14.));
-        assert_eq!(rail(5, 600., &Metrics::MAC).edge(), 4.);
+        assert_eq!((rail(5, 953., &Metrics::MAC.at(16.)).edge(), rail(5, 954., &Metrics::MAC.at(16.)).edge()), (4., 14.));
+        assert_eq!(rail(5, 600., &Metrics::MAC.at(16.)).edge(), 4.);
     }
     #[test]
     fn stands_between_the_hosts_bars() {
@@ -341,7 +341,7 @@ mod tests {
     }
     #[test]
     fn darkens_what_is_read_and_seen() {
-        let mut r = rail(4, 1000., &Metrics::MAC);
+        let mut r = rail(4, 1000., &Metrics::MAC.at(16.));
         r.read(3..7);
         settle(&mut r);
         let dark: Vec<_> = r.bars().iter().map(|b| b.2).collect();
@@ -349,7 +349,7 @@ mod tests {
     }
     #[test]
     fn swells_under_the_pointer() {
-        let mut r = rail(5, 1000., &Metrics::MAC);
+        let mut r = rail(5, 1000., &Metrics::MAC.at(16.));
         r.hover(350.);
         r.step(k::TURN / 2.);
         let half = r.bars()[2].1;
@@ -389,7 +389,7 @@ mod tests {
     }
     #[test]
     fn a_drag_goes_on_past_the_rails_end() {
-        let mut r = rail(200, 1000., &Metrics::MAC);
+        let mut r = rail(200, 1000., &Metrics::MAC.at(16.));
         r.read(0..2);
         settle(&mut r);
         let (top, tall) = r.room();

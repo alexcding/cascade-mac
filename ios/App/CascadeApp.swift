@@ -7,7 +7,7 @@ struct CascadeApp: App {
 
     private static var container: AppContainer {
         #if DEBUG
-        if let file = ChatDemo.file { return ChatDemo.container(file) }
+        if let file = ChatDemo.file { ChatPages.scrollIfAsked(); return ChatDemo.container(file) }
         #endif
         return .live()
     }

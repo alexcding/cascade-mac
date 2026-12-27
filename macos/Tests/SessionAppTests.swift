@@ -211,10 +211,11 @@ private actor SessionBackend: BackendTransport {
 }
 
 @MainActor struct RemoteChatDeliveryTests {
-    enum AfterPaste: Sendable { case unchanged, turnEnded, promptUncertain }
+    enum AfterPaste: Sendable { case unchanged, turnEnded, asked }
 
-    @Test(.timeLimit(.minutes(1)), arguments: [AfterPaste.unchanged, .turnEnded, .promptUncertain])
-    func phoneSubmitsOnlyToTheSamePrompt(_ change: AfterPaste) async throws {
+    /// Typed as the Mac's own chat types it, after whatever is at the prompt; only a question stops its Return.
+    @Test(.timeLimit(.minutes(1)), arguments: [AfterPaste.unchanged, .turnEnded, .asked])
+    func aPhonesMessageIsTypedAsTheMacsIs(_ change: AfterPaste) async throws {
         let app = try SessionHarness(sessions: ["mobile-chat"])
         defer { app.tearDown() }
         let stub = app.fixture.directory.appendingPathComponent("bin/claude")
@@ -223,9 +224,9 @@ private actor SessionBackend: BackendTransport {
         try """
             #!/bin/bash
             stty -echo -icanon -icrnl min 1 time 0
-            printf '────────────\\n❯ \\n────────────\\n'
+            printf '────────────\\n❯ a draft \\n────────────\\n'
             paste=$(dd bs=1 count=17 2>/dev/null)
-            printf '────────────\\n❯ %s\\n────────────\\n' "${paste:6:5}"
+            printf '────────────\\n❯ a draft %s\\n────────────\\n' "${paste:6:5}"
             printf '%s' "$paste" > '\(received.path).tmp'
             dd bs=1 count=1 >> '\(received.path).tmp' 2>/dev/null
             mv '\(received.path).tmp' '\(received.path)'
@@ -248,20 +249,20 @@ private actor SessionBackend: BackendTransport {
             ServerEvent(type: type, projectId: nil, id: nil, runId: target.run, cli: "claude", sessionId: "conversation-mobile-chat")
         }
         #expect(turns.receive(hook("agent-turn-start")))
-        let revision = turns.revision
         let sending = Task { try await app.model.sendRemoteChat(target, text: "hello") }
-        if change == .unchanged {
-            try await sending.value
-            #expect(input.text.isEmpty)
-            await #expect(throws: DictationFailure.self) { try await app.model.sendRemoteChat(target, text: "hello") }
-        } else {
+        if change != .unchanged {
             try await sessionEventually { FileManager.default.fileExists(atPath: received.path + ".tmp") }
             if change == .turnEnded {
                 #expect(turns.receive(hook("agent-turn-done")))
             } else {
-                turns.promptsUnheard()
+                #expect(turns.receivePermission(ServerEvent(type: "agent-permission", projectId: nil, id: "asks", runId: target.run, cli: "claude", sessionId: "conversation-mobile-chat")))
             }
-            #expect(turns.revision == revision)
+        }
+        if change != .asked {
+            try await sending.value
+            #expect(input.text.isEmpty)
+            await #expect(throws: DictationFailure.self) { try await app.model.sendRemoteChat(target, text: "hello") }
+        } else {
             await #expect(throws: DictationFailure.self) { try await sending.value }
             #expect(input.text == "hello")
             // No wait for the daemon's five-second reservation timeout.
@@ -269,7 +270,7 @@ private actor SessionBackend: BackendTransport {
         }
         try await sessionEventually { FileManager.default.fileExists(atPath: received.path) }
         let bytes = try Data(contentsOf: received)
-        let expected = try TerminalSession.paste("hello") + (change == .unchanged ? "\r" : "x")
+        let expected = try TerminalSession.paste("hello") + (change == .asked ? "x" : "\r")
         #expect(Array(bytes) == Array(expected.utf8))
         try await app.finish()
     }
@@ -284,7 +285,9 @@ private actor SessionBackend: BackendTransport {
     try """
         #!/bin/bash
         stty -echo -icanon -icrnl min 1 time 0
-        printf '────────────\\n❯ \\n────────────\\n'
+        printf '────────────\\n❯ a draft\\n────────────\\n'
+        while [ ! -e '\(received.path).clear' ]; do /bin/sleep 0.05; done
+        printf '\\033[2J\\033[H────────────\\n❯ \\n────────────\\n'
         dd bs=1 count=\(typed.utf8.count) > '\(received.path).tmp' 2>/dev/null
         mv '\(received.path).tmp' '\(received.path)'
         exec /bin/sleep 60
@@ -295,6 +298,9 @@ private actor SessionBackend: BackendTransport {
     try await sessionEventually { terminal.launchedAgentForeground != nil }
     terminal.agentTurns.setStreamAvailable(true)
     let run = try #require(terminal.termID), haiku = AgentSelection(model: "claude-haiku", effort: nil)
+    try await sessionEventually { try await app.model.remoteAgentPrompt(task: "a", run: run, pasted: nil).draft }
+    await #expect(throws: (any Error).self, "it would be sent with the draft") { try await app.model.switchRemoteAgent(task: "a", run: run, to: haiku) }
+    try Data().write(to: URL(fileURLWithPath: received.path + ".clear"))
     try await sessionEventually { try await app.model.remoteAgentPrompt(task: "a", run: run, pasted: nil).ready }
     func hook(_ type: String) -> ServerEvent {
         ServerEvent(type: type, projectId: nil, id: nil, runId: run, cli: "claude", sessionId: "conversation-a")

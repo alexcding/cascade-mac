@@ -47,6 +47,9 @@ final class PullRequestsPagesView: NSView {
 
     override func layout() {
         super.layout()
+        // A new one has no size yet when the page comes back to it. Laid out in none, the page would put the list away
+        // and tell of a gap across the whole width, then of the right one.
+        guard !bounds.isEmpty else { return }
         if let page, page.frame != bounds { page.frame = bounds }
         if let gap, pull.frame != gap.frame { pull.frame = gap.frame }
         pull.isHidden = gap == nil

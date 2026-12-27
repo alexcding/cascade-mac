@@ -129,7 +129,7 @@ import Testing
             try await input.sendChat("stale") { _ in Issue.record("Stale draft was submitted") }
         }
         let chat = ChatFixture().model()
-        var checked: [RemoteAgentPrompt.Pasted?] = []
+        var checked: [Bool] = []
         try await input.sendChat("from phone") { _ in
             try await TranscriptChatModel.sendShared(input.text, in: chat) { text, files, key, check in
                 try await check()
@@ -141,20 +141,18 @@ import Testing
                 try await check()
             } check: { checked.append($0) }
         }
-        #expect(checked.map { $0?.text } == [nil, "from phone"])
+        #expect(checked == [false, true])
         #expect(input.text.isEmpty && !chat.sending && chat.pendingPrompts == ["from phone"])
     }
 
-    /// At each look the agent's box holds what was pasted by then: the files first, but after a command.
-    @Test(arguments: [("look", [nil, "|/a.jpg", "look|/a.jpg"]), ("", [nil, "|/a.jpg"]), ("/review", [nil, "/review|", "/review|/a.jpg"])] as [(String, [String?])])
-    func filesOfAPhonesMessageAreLookedForToo(text: String, looks: [String?]) async throws {
+    @Test(arguments: ["look", "", "/review"]) func filesGoWithAPhonesMessage(text: String) async throws {
         let chat = ChatFixture().model(), file = ChatAttachment(path: "/a.jpg", name: "a.jpg")
-        var checked: [String?] = []
-        try await TranscriptChatModel.sendShared(text, files: [file], in: chat) { _, files, _, check in
-            #expect(files == [file])
-            for _ in looks { try await check() }
-        } check: { checked.append($0.map { "\($0.text)|\($0.files.joined())" }) }
-        #expect(checked == looks && chat.pendingPrompts == [TranscriptChatModel.shown(text, with: [file])])
+        var checked: [Bool] = []
+        try await TranscriptChatModel.sendShared(text, files: [file], in: chat, submit: "\t") { _, files, key, check in
+            #expect(files == [file] && key == "\t")
+            for _ in 0..<3 { try await check() }
+        } check: { checked.append($0) }
+        #expect(checked == [false, true, true] && chat.pendingPrompts == [TranscriptChatModel.shown(text, with: [file])])
     }
 
     @Test func rejectedSendKeepsOneDraftAndSuccessKeepsNewEdits() async throws {
@@ -166,7 +164,7 @@ import Testing
                 try await TranscriptChatModel.sendShared(input.text, in: chat) { _, _, _, check in
                     try await check()
                     try await check()
-                } check: { pasted in if pasted != nil { throw PtyError.inputBusy } }
+                } check: { typed in if typed { throw PtyError.inputBusy } }
             }
         }
         #expect(input.text == "review" && !chat.hasUnsent && chat.pendingPrompts.isEmpty)

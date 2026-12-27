@@ -657,6 +657,79 @@ async fn a_thread_read_since_its_revision_answers_the_revision_alone() {
     assert_eq!(written, full);
 }
 
+/// A phone reads a long conversation from its end, and what is older a part at a time.
+#[tokio::test]
+async fn a_thread_is_read_in_parts() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let app = AppState::new(crate::Database::open(dir.path()).unwrap(), None);
+    read_fixture(home.path(), None);
+    let file = crate::agents::transcript::path(home.path(), Agent::Claude, "/w/chat", Some(SESSION)).unwrap();
+    let write = |count: usize| {
+        let lines: Vec<String> = (0..count)
+            .flat_map(|n| {
+                [
+                    json!({"type": "user", "uuid": format!("u{n}"), "message": {"role": "user", "content": format!("ask {n}")}}).to_string(),
+                    json!({"type": "assistant", "uuid": format!("a{n}"), "message": {"id": format!("m{n}"), "model": "m", "content": [{"type": "text", "text": format!("answer {n}")}]}}).to_string(),
+                ]
+            })
+            .collect();
+        std::fs::write(&file, lines.join("\n") + "\n").unwrap();
+    };
+    let read = |since: Option<String>, last: Option<usize>, from: Option<&str>| {
+        let query = serde_json::from_value(json!({
+            "cli": "claude", "worktree": "/w/chat", "session": SESSION, "format": "thread", "threadId": "session-1", "since": since, "last": last, "from": from,
+        }));
+        transcript_thread_in(&app, query.unwrap(), home.path().to_path_buf())
+    };
+    let first = |answer: &Value| answer["snapshot"]["thread"]["messages"][0]["text"].clone();
+    write(50);
+    let latest = read(None, Some(20), None).await;
+    assert_eq!((first(&latest), &latest["earlier"]), (json!("ask 30"), &json!(true)));
+    let from = latest["from"].as_str().unwrap().to_owned();
+    let older = read(None, Some(25), Some(&from)).await;
+    assert_eq!((first(&older), &older["earlier"]), (json!("ask 5"), &json!(true)));
+    let all = read(None, Some(25), older["from"].as_str()).await;
+    assert_eq!((first(&all), &all["earlier"]), (json!("ask 0"), &json!(false)));
+    assert_eq!(all["snapshot"], read(None, None, None).await["snapshot"], "all of it, as it is read without parts");
+    // The part a reader has is the same one once more was said.
+    let had = latest["revision"].as_str().unwrap().to_owned();
+    assert!(read(Some(had.clone()), Some(0), Some(&from)).await.get("snapshot").is_none(), "nothing new");
+    write(53);
+    let grown = read(Some(had), Some(0), Some(&from)).await;
+    assert_eq!((first(&grown), &grown["from"]), (json!("ask 30"), &json!(from)));
+    assert_eq!(grown["snapshot"]["thread"]["messages"].as_array().unwrap().len(), 46);
+    // Another conversation took its place.
+    assert_eq!(first(&read(None, Some(0), Some("gone")).await), json!("ask 33"));
+
+    // A long one is read from its end alone, however often, until more is asked for than the end has.
+    let printed = "x".repeat(64 * 1024);
+    let lines: Vec<String> = (0..300)
+        .flat_map(|n| {
+            [
+                json!({"type": "user", "uuid": format!("u{n}"), "message": {"role": "user", "content": format!("ask {n}")}}),
+                json!({"type": "assistant", "uuid": format!("a{n}"), "message": {"id": format!("m{n}"), "model": "m", "content": [{"type": "tool_use", "id": format!("t{n}"), "name": "Bash", "input": {"command": "ls"}}]}}),
+                json!({"type": "user", "uuid": format!("r{n}"), "message": {"content": [{"type": "tool_result", "tool_use_id": format!("t{n}"), "content": printed}]}}),
+            ]
+        })
+        .map(|line| line.to_string())
+        .collect();
+    std::fs::write(&file, lines.join("\n") + "\n").unwrap();
+    let latest = read(None, Some(200), None).await;
+    let from = latest["from"].as_str().unwrap().to_owned();
+    assert_eq!((&latest["earlier"], &latest["partial"]), (&json!(true), &json!(false)));
+    let start: usize = first(&latest).as_str().unwrap()[4..].parse().unwrap();
+    assert!((220..260).contains(&start), "what its end has of them: {start}");
+    let had = latest["revision"].as_str().unwrap().to_owned();
+    assert!(read(Some(had), Some(0), Some(&from)).await.get("snapshot").is_none(), "nothing more to read for that");
+    let again = read(Some("older".into()), Some(0), Some(&from)).await;
+    assert_eq!(first(&again), first(&latest));
+    let older = read(None, Some(40), Some(&from)).await;
+    assert_eq!((first(&older), &older["earlier"]), (json!(format!("ask {}", start - 40)), &json!(true)));
+    let all = read(None, Some(300), Some(&from)).await;
+    assert_eq!((first(&all), &all["earlier"]), (json!("ask 0"), &json!(false)));
+}
+
 #[tokio::test]
 async fn an_attachment_is_read_back_as_base64_and_only_by_its_id() {
     let dir = tempfile::tempdir().unwrap();
