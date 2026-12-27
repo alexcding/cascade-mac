@@ -24,6 +24,8 @@ import WebKit
     private var capturing = false
     private let original: CGRect
     private let originalZoom: CGFloat
+    /// How far a viewer can zoom in; out, never past the page as it is laid out.
+    private static let zooms: ClosedRange<CGFloat> = 1...4
     private let autoresizing: NSView.AutoresizingMask
 
     private init(owner: String, stream: String?, context: WorkspaceContext, selected: WorkspaceTab, size: CGSize) throws {
@@ -106,6 +108,16 @@ import WebKit
         if let page, page.remoteViewport === self {
             surface.frame = original
             page.webView?.pageZoom = originalZoom
+            // Zoomed by the viewer alone: nothing here zooms so, and could not zoom it back. WebKit leaves it at its
+            // top, so where it stood is asked first and put back, but not waited for: the page may not answer.
+            if let web = page.webView, web.magnification != 1 {
+                web.evaluateJavaScript("[scrollX, scrollY]", in: nil, in: .defaultClient) { [weak web] answer in
+                    guard let web, let place = try? answer.get() as? [Double], place.count == 2 else { return }
+                    web.callAsyncJavaScript("scrollTo({ left, top, behavior: 'instant' })", arguments: ["left": place[0], "top": place[1]],
+                                            in: nil, in: .defaultClient)
+                }
+                web.setMagnification(1, centeredAt: .zero)
+            }
             page.webView.map { Self.animate($0, always: false) }
             page.remoteViewport = nil
         }
@@ -239,12 +251,12 @@ import WebKit
             guard let view else { throw Self.stale }
             let settled = address != nil && address == view.url && !view.isLoading && page?.dialogs.request == nil
             // A finger still scrolls as the page it scrolled leaves: there is nothing to do, and nothing wrong.
-            guard settled || input.scroll != nil else { throw Self.stale }
+            guard settled || !input.isTap else { throw Self.stale }
             let url = address, seen = document
             cursor = nil
             // The host may have scrolled, or a modal may have appeared, without
             // navigation or another frame request. Never click through that change.
-            if input.scroll == nil {
+            if input.isTap {
                 let current = try await snapshot(view)
                 let known = request.seen.map(pictures.contains) ?? true
                 let same = try await encoder.stillShows(current, near: CGPoint(x: input.x, y: input.y), within: 44 * scale, seen: request.seen)
@@ -275,18 +287,46 @@ import WebKit
         return RemoteBrowserFrame(cursor: cursor, tab: tab, tabs: tabs, document: capturedDocument,
                                   acceptsInput: address != nil && address == view?.url && page?.dialogs.request == nil,
                                   packet: packet?.data, parameters: packet?.parameters, unchanged: packet == nil ? true : nil,
-                                  missedTap: missedTap ? true : nil)
+                                  missedTap: missedTap ? true : nil, zooms: view == nil ? nil : true)
+    }
+
+    /// Zooms as a pinch does, what is at `x` and `y` of the view staying there. WebKit's own centring puts the page
+    /// at its top, so the place is put back after it.
+    private static func zoom(_ view: WKWebView, to scale: CGFloat, x: Double, y: Double) async throws {
+        let place = try await view.callAsyncJavaScript("return [scrollX + x * innerWidth, scrollY + y * innerHeight]",
+                                                       arguments: ["x": x, "y": y], in: nil, contentWorld: .defaultClient)
+        view.setMagnification(scale, centeredAt: .zero)
+        guard let place = place as? [Double], place.count == 2 else { return }
+        _ = try await view.callAsyncJavaScript(
+            "scrollTo({ left: left - x * innerWidth, top: top - y * innerHeight, behavior: 'instant' })",
+            arguments: ["x": x, "y": y, "left": place[0], "top": place[1]], in: nil, contentWorld: .defaultClient)
     }
 
     private func deliver(_ input: RemoteBrowserRequest.Input, to view: WKWebView) async throws {
-        if let scroll = input.scroll {
-            // Scroll the innermost scrollable container at the drag origin.
+        if !input.isTap {
+            if let zoom = input.zoom {
+                let scale = min(Self.zooms.upperBound, max(Self.zooms.lowerBound, view.magnification * zoom))
+                if scale != view.magnification { try await Self.zoom(view, to: scale, x: input.x, y: input.y) }
+            }
+            guard input.scroll != nil || input.scrollX != nil else { return }
+            // Each way scrolls the innermost container at the drag origin that scrolls that way. Zoomed in, one at its
+            // end gives way to what it is in, or a finger on it could not move the page. A page as it is laid out
+            // goes sideways only for a finger that mostly does, so that one going down it moves nothing else.
             _ = try await view.callAsyncJavaScript("""
-                let e = document.elementFromPoint(x * innerWidth, y * innerHeight);
-                while (e && (e.scrollHeight <= e.clientHeight || !/auto|scroll/.test(getComputedStyle(e).overflowY)))
-                    e = e.parentElement;
-                (e || window).scrollBy(0, dy * innerHeight);
-                """, arguments: ["x": input.x, "y": input.y, "dy": scroll], in: nil, contentWorld: .defaultClient)
+                const zoomed = scale > 1, at = document.elementFromPoint(x * innerWidth, y * innerHeight);
+                const right = dx * innerWidth, down = dy * innerHeight;
+                const scroller = (size, room, flow, start, by) => {
+                    let e = at;
+                    while (e && (e[size] <= e[room] || !/auto|scroll/.test(getComputedStyle(e)[flow])
+                                 || (zoomed && (by < 0 ? e[start] <= 0 : e[start] + e[room] >= e[size] - 1))))
+                        e = e.parentElement;
+                    return e || window;
+                };
+                if (down) scroller('scrollHeight', 'clientHeight', 'overflowY', 'scrollTop', down).scrollBy(0, down);
+                if (right && (zoomed || Math.abs(right) > Math.abs(down)))
+                    scroller('scrollWidth', 'clientWidth', 'overflowX', 'scrollLeft', right).scrollBy(right, 0);
+                """, arguments: ["x": input.x, "y": input.y, "dx": input.scrollX ?? 0, "dy": input.scroll ?? 0,
+                                 "scale": view.magnification], in: nil, contentWorld: .defaultClient)
             return
         }
         // Target this web view directly, including cross-origin frames. Never post

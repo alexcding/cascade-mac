@@ -136,9 +136,9 @@ extension Destination {
         case .sessionWorkspaceCoordinator(let coordinator):
             return SessionWorkspaceToolbar(context: coordinator.context, model: coordinator.model).toolbar
         case .chatCoordinator(let coordinator):
-            // The agent's mark and the chat's title.
+            // The chat's title.
             let model = coordinator.model
-            return WindowToolbar(leading: [.init("title", style: .plain, priority: .high) { ChatToolbarTitle(model: model) }])
+            return WindowToolbar(leading: [.init("title", style: .title, priority: .high) { ChatToolbarTitle(model: model) }])
         case .remoteTerminal(let model):
             // The session, and the Mac it runs on; Terminal / Chat as for a session here.
             var toolbar = WindowToolbar(leading: [.title(String(localized: "\(model.title) · \(model.macName)"))])
@@ -146,10 +146,12 @@ extension Destination {
                 toolbar.trailing = [.agentMode(showsChat: model.showsChat) { model.setChatShown($0) }]
             }
             if model.browserRead != nil {
-                let label = String(localized: "Tabs")
-                toolbar.trailing.append(.button("remote-browser", label: label, symbol: "square.on.square", help: label) { _ in
-                    model.toggleBrowser()
-                })
+                // Its tabs are in the context pane, as a session's here are.
+                let shown = model.showsPane
+                let label = shown ? String(localized: "Hide Context Pane") : String(localized: "Show Context Pane")
+                toolbar.pane = [.button("pane-visibility", label: label, symbol: "sidebar.right", help: label) { _ in
+                    model.setPaneShown(!model.showsPane)
+                }]
             }
             return toolbar
         case .terminal(let root), .session(_, let root):

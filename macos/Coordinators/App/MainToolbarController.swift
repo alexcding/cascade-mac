@@ -152,12 +152,12 @@ import SwiftUI
         identifiers += [.flexibleSpace] + run(toolbar.sidebar) + [.sidebarTrackingSeparator]
         identifiers += run(toolbar.leading)
         // Beside a bar that fills there is no slack to centre the middle in.
-        let balanced = !toolbar.center.isEmpty && !toolbar.leading.contains(where: \.fills)
+        let balanced = !toolbar.center.isEmpty && !toolbar.leading.contains(where: \.takesRoom)
         if balanced { identifiers.append(.leadingBalance) }
         // With no middle, the space after the leading items is our own, to measure where the
         // trailing ones begin: a picker has no view to measure. Beside a middle, the system's, so the
         // two share the slack evenly and the balance works out.
-        if !toolbar.leading.contains(where: \.fills) { identifiers.append(toolbar.center.isEmpty ? .roomSpacer : .flexibleSpace) }
+        if !toolbar.leading.contains(where: \.takesRoom) { identifiers.append(toolbar.center.isEmpty ? .roomSpacer : .flexibleSpace) }
         if !toolbar.center.isEmpty { identifiers += run(toolbar.center) + [.flexibleSpace] }
         if balanced { identifiers.append(.trailingBalance) }
         identifiers += run(toolbar.trailing)
@@ -203,7 +203,7 @@ import SwiftUI
             Self.configure(button.item, label: label, symbol: button.symbol == symbol ? nil : symbol, help: help)
             if button.item.isEnabled != item.enabled { button.item.isEnabled = item.enabled }
             buttons[item.id] = (button.item, symbol, press)
-        case .glass, .plain, .fill:
+        case .glass, .plain, .title, .fill:
             hosts[item.id]?.rootView = AnyView(item.content.environment(room))
         }
     }
@@ -286,7 +286,7 @@ import SwiftUI
             item.autovalidates = false
             item.isEnabled = spec.enabled
             buttons[spec.id] = (item, symbol, press)
-        case .glass, .plain, .fill:
+        case .glass, .plain, .title, .fill:
             item = NSToolbarItem(itemIdentifier: identifier)
             let host = NSHostingView(rootView: AnyView(spec.content.environment(room)))
             // Content may draw past its measured width, into the room `ToolbarRoom` reports.
@@ -303,7 +303,7 @@ import SwiftUI
                 ])
                 host.setContentHuggingPriority(.init(1), for: .horizontal)
             }
-            item.view = host
+            if case .title = spec.style { item.view = TitleRoom(host) } else { item.view = host }
             // A middle item's content changing width, or the items either side of it, re-centres it.
             host.postsFrameChangedNotifications = true
             NotificationCenter.default.addObserver(self, selector: #selector(layoutChanged(_:)),
@@ -502,11 +502,43 @@ import SwiftUI
 }
 
 /// The toolbar's room, from `MainToolbarController`. `afterLeading` is the width free after the
-/// leading items: a leading item may draw into it, as the build title does its session name, but
+/// leading items: a leading item may draw into it, but
 /// nothing measured may depend on it, since an item that grew with it would take the room it was
 /// told of.
 @MainActor @Observable final class ToolbarRoom {
     var afterLeading: CGFloat = 0
+}
+
+/// A title's place in the toolbar: all the room its section has left, the title at its start as wide as it is and
+/// cut only past the end. An item as wide as its title goes to the overflow menu when it does not fit, and one the
+/// toolbar may squeeze shares the free room with the space after it, cut with half of that still empty.
+private final class TitleRoom: NSView {
+    init(_ title: NSView) {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        title.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(title)
+        (title as? NSHostingView<AnyView>)?.sizingOptions = .intrinsicContentSize
+        title.setContentHuggingPriority(.required, for: .horizontal)
+        // Under what the toolbar measures an item's least width at (`fittingSizeCompression`), or that is the whole title.
+        title.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        NSLayoutConstraint.activate([
+            title.leadingAnchor.constraint(equalTo: leadingAnchor),
+            title.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
+            title.topAnchor.constraint(equalTo: topAnchor),
+            title.bottomAnchor.constraint(equalTo: bottomAnchor),
+            widthAnchor.constraint(greaterThanOrEqualToConstant: 60),
+            widthAnchor.constraint(lessThanOrEqualToConstant: 10_000),
+        ])
+        setContentHuggingPriority(.init(1), for: .horizontal)
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    /// Past the title the toolbar is empty, and the window is dragged by it.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        return hit === self ? nil : hit
+    }
 }
 
 private extension NSToolbarItem.Identifier {
@@ -518,6 +550,8 @@ private extension NSToolbarItem.Identifier {
 
 private extension WindowToolbarItem {
     var fills: Bool { if case .fill = style { true } else { false } }
+    /// Whether it takes the room its section has left, so no space is needed after it.
+    var takesRoom: Bool { if case .title = style { true } else { fills } }
     /// Drawn in the toolbar's own capsule: a picker's group is, like a hosted glass item.
     var glass: Bool {
         switch style {

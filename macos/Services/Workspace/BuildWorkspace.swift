@@ -379,7 +379,7 @@ protocol BuildServing: Sendable {
     private var notRunnable: String {
         if schemes.isEmpty { return String(localized: "The project has no scheme to run.") }
         if hasSavedDestination, !picked, scheme != saved.scheme || !schemes.contains(scheme) {
-            return String(localized: "The scheme \(saved.scheme) is not in the project. Choose one in the run destination menu.")
+            return String(localized: "The scheme \(saved.scheme) is not in the project. Choose one in the Scheme menu.")
         }
         if simulators.isEmpty { return String(localized: "\(scheme) has no run destination.") }
         return String(localized: "The run destination is not available. Connect it and refresh, or choose another in the run destination menu.")

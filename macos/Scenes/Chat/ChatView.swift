@@ -117,13 +117,10 @@ final class ChatSurfaceHost: NSView, NSMenuItemValidation {
     }
 }
 
-/// The toolbar's title for a chat: the agent's mark, then the chat's title.
+/// The toolbar's title for a chat: its title alone. The message box says which agent answers.
 struct ChatToolbarTitle: View {
     let model: ChatViewModel
     var body: some View {
-        PageTitle(title: model.title) {
-            if let cli = model.cli { AgentMark(key: cli, size: 16) }
-        }
-        .help(model.cwd)
+        PageTitle(title: model.title).help(model.cwd)
     }
 }

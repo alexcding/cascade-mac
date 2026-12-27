@@ -476,19 +476,21 @@ private struct CompactFileTab: View {
 }
 
 /// A tool's tab in the strip: the Files explorer, which browses the worktree and opens each file
-/// picked in it in a tab of its own, Diff, or the Simulator.
-private struct CompactToolTab: View {
+/// picked in it in a tab of its own, Diff, or the Simulator. Also any tab of a paired Mac's session
+/// (`RemoteSessionPane`), which is not closed from here.
+struct CompactToolTab: View {
     let title: String
     let symbol: String
     let active: Bool
     let iconOnly: Bool
+    var closable = true
     @FocusState.Binding var editing: Bool
     let select: () -> Void
     let close: () -> Void
     var body: some View {
         CompactTabShell(label: title, placeholder: "", closeTitle: String(localized: "Close \(title)"), help: title,
                         active: active,
-                        closable: true, iconOnly: iconOnly, editable: false, text: .constant(""), editing: $editing,
+                        closable: closable, iconOnly: iconOnly, editable: false, text: .constant(""), editing: $editing,
                         moveHighlight: { _ in false }, submit: { false }, select: select, close: close) {
             Image(systemName: symbol).font(.system(size: 13)).foregroundStyle(Theme.textTertiary)
         } accessories: { _ in EmptyView() }

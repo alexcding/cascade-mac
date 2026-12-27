@@ -444,3 +444,15 @@ import Testing
     #expect(shell.captureViewport == nil)
     #expect(!shell.surface.isSurfaceVisible)
 }
+
+/// An Xcode session's toolbar leads with its title alone: the IDE, Run and the run destination are in the title's menu.
+@MainActor @Test func aBuildableSessionLeadsWithItsTitleAlone() {
+    let context = WorkspaceContext(id: "task:title", sourceURL: "", title: "")
+    let service = WorkspaceFixture(), model = SessionWorkspaceViewModel(context: context, service: service)
+    service.state.session = WorkspaceSession(id: "title", projectId: "p", workspace: "/tmp", worktree: "/tmp/title", title: "Title",
+                                             branch: "title", url: "", createdAt: nil)
+    service.state.project = Project(id: "p", name: "Project", repo: "", color: nil, workspace: "/tmp", ide: "xcode")
+    #expect(SessionWorkspaceToolbar(context: context, model: model).toolbar.leading.map(\.id) == ["build-title"])
+    service.state.project?.ide = "vscode"
+    #expect(SessionWorkspaceToolbar(context: context, model: model).toolbar.leading.map(\.id) == ["title"])
+}

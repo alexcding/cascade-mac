@@ -175,8 +175,11 @@ final class ComposerViewModel {
     }
 
     func moved(to phase: ScenePhase) {
-        if phase == .background { left() }
-        else if phase == .inactive, voice.phase == .listening { voice.cancel() }
+        // Control Center or a banner over the app ends nothing: it listens until it is stopped.
+        guard phase == .background else { return }
+        let heard = voice.active ? text : draft
+        left()
+        draft = heard
     }
 
     /// Audio uploads and draft synchronization have independent lifetimes.
@@ -341,7 +344,7 @@ extension DictationCapture {
     /// Older paired Macs return just the transcript on the input channel.
     func finalTranscript(_ reply: String) -> String {
         guard let result = try? JSONDecoder().decode(DictationResult.self, from: Data(reply.utf8)) else { return reply }
-        if result.needsReview { requireReview() }
+        if result.needsReview { requireReview(result.failure) }
         return result.text
     }
 }

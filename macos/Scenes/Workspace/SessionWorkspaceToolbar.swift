@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The toolbar of a workspace, a session's or the scratch terminal's: the IDE icon and title, or
-/// Run with the run destination and the build title, flat at the leading edge; Terminal / Chat at the trailing edge, and
+/// the build title, whose menu has the IDE, Run and the run destination, flat at the leading edge; Terminal / Chat at the trailing edge, and
 /// nothing in the middle: the agent shows its model and context itself. Beside a terminal the
 /// pane's own section is New Tab, Maximize Panel and the pane's toggle in one capsule, at the window's
 /// edge; the pane draws its tabs itself, under the toolbar (`SessionWorkspacePane`). Maximized, the screen's
@@ -59,13 +59,10 @@ import SwiftUI
 
     private var leading: [WindowToolbarItem] {
         if model.showsBuildActions {
-            return [
-                item("run") { SessionWorkspaceRunButton(model: model) },
-                item("build-title", style: .plain, priority: .high) { SessionWorkspaceBuildTitle(model: model) },
-            ]
+            return [item("build-title", style: .title, priority: .high) { SessionWorkspaceBuildTitle(model: model) }]
         }
-        return [item("title", style: .plain, priority: .high) {
-            PageTitle(title: model.title, font: .headline) {
+        return [item("title", style: .title, priority: .high) {
+            PageTitle(title: model.title) {
                 if model.session != nil {
                     SessionWorkspaceEditorButton(model: model)
                 } else if let url = model.activePageURL {

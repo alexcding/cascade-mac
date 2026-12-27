@@ -1,6 +1,9 @@
 import AVFoundation
 import Foundation
 import Observation
+#if os(iOS)
+import UIKit
+#endif
 
 /// A distinct start action prevents an old Mac from interpreting AAC as PCM.
 /// Audio uploads only receive an acknowledgement. Finish includes the encoder tail.
@@ -46,6 +49,8 @@ struct DictationSend: Codable, Sendable {
 struct DictationResult: Codable, Sendable {
     let text: String
     let needsReview: Bool
+    /// Why there is no more of it, when some could not be written.
+    var failure: String?
 }
 
 /// Preserve what the person corrected. Only the part spoken after that
@@ -102,7 +107,12 @@ struct DictationFailure: LocalizedError {
     let errorDescription: String?
     /// Nothing was said, rather than something going wrong.
     private(set) var silent = false
-    init(_ message: String) { errorDescription = message }
+    /// What was written before it went wrong.
+    let written: String?
+    init(_ message: String, written: String? = nil) {
+        errorDescription = message
+        self.written = written
+    }
 
     static var silence: DictationFailure {
         var failure = DictationFailure("No speech was detected. Try again.")
@@ -158,7 +168,7 @@ struct DictationWave: Equatable {
 /// One converter per tap, used only from the tap's serial audio callback.
 /// No engine-owned buffers escape the callback.
 private final class DictationTap: @unchecked Sendable {
-    let converter: AVAudioConverter
+    private(set) var converter: AVAudioConverter
     let output: AsyncThrowingStream<Data, Error>.Continuation
 
     init(format: AVAudioFormat, output: AsyncThrowingStream<Data, Error>.Continuation) throws {
@@ -173,6 +183,8 @@ private final class DictationTap: @unchecked Sendable {
 
     func receive(_ buffer: AVAudioPCMBuffer, _: AVAudioTime) {
         guard buffer.frameLength > 0 else { return }
+        // Another microphone, on an engine that went on running.
+        if buffer.format != converter.inputFormat, let next = AVAudioConverter(from: buffer.format, to: converter.outputFormat) { converter = next }
         let count = AVAudioFrameCount(Double(buffer.frameLength) * 16_000 / converter.inputFormat.sampleRate) + 64
         guard buffer.format == converter.inputFormat,
               let converted = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: count),
@@ -288,11 +300,11 @@ private final class DictationTap: @unchecked Sendable {
     private(set) var requiresReview = false
     /// Off once the recording failed or needs a look: its words are kept, and a late Send does not send them.
     private(set) var sendable = true
-    func requireReview() {
+    func requireReview(_ reason: String? = nil) {
         requiresReview = true
         sendable = false
         shouldSend = false
-        failure = "The transcript changed. Review both versions before sending."
+        failure = reason ?? "The transcript changed. Review both versions before sending."
     }
     var preview: String {
         get { draft.text }
@@ -354,7 +366,7 @@ private final class DictationTap: @unchecked Sendable {
                 let stream = try microphone.start()
                 phase = .listening
                 limit = Task {
-                    try? await Task.sleep(for: .seconds(120))
+                    try? await Task.sleep(for: .seconds(DictationAAC.longest))
                     if !Task.isCancelled { finish() }
                 }
                 for try await bytes in stream {
@@ -363,18 +375,21 @@ private final class DictationTap: @unchecked Sendable {
                     try sending.add(await encoder.encode(bytes))
                 }
                 try Task.checkCancellation()
+                // The microphone was taken, by a call: what was said is kept.
+                if phase == .listening { finish() }
                 let tail = try await encoder.encode(Data(), finishing: true)
                 let text = try await sending.finish(tail)
                 try Task.checkCancellation()
                 upload = nil
                 guard !Self.singleLine(text).isEmpty else { throw DictationFailure.silence }
                 draft.receive(text)
-                if draft.needsReview { requireReview() }
+                if draft.needsReview, !requiresReview { requireReview() }
                 let words = Self.singleLine(draft.text)
                 guard !words.isEmpty else { throw DictationFailure.silence }
                 try await insert(words)
             } catch {
                 upload?.cancel()
+                if !Task.isCancelled, let written = (error as? DictationFailure)?.written, !written.isEmpty { draft.receive(written) }
                 let silent = (error as? DictationFailure)?.silent == true && preview.isEmpty
                 if !Task.isCancelled, !(silent && onSilence?() == true) {
                     sendable = false
@@ -449,6 +464,10 @@ private final class DictationTap: @unchecked Sendable {
 @MainActor private final class SystemDictationMicrophone: DictationMicrophone {
     private var engine: AVAudioEngine?
     private var output: AsyncThrowingStream<Data, Error>.Continuation?
+    private var changes: Task<Void, Never>?
+    #if os(iOS)
+    private var interruption: Task<Void, Never>?
+    #endif
 
     func permission() async -> Bool {
         #if os(iOS)
@@ -463,20 +482,46 @@ private final class DictationTap: @unchecked Sendable {
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.record, mode: .measurement)
         try session.setActive(true)
+        // It listens until it is stopped: the screen locking itself would end it and lose the words.
+        UIApplication.shared.isIdleTimerDisabled = true
         #endif
         let engine = AVAudioEngine()
         self.engine = engine
-        let node = engine.inputNode
-        let format = node.outputFormat(forBus: 0)
         let (stream, output) = AsyncThrowingStream<Data, Error>.makeStream(bufferingPolicy: .bufferingOldest(20))
-        let tap = try DictationTap(format: format, output: output)
-        node.installTap(onBus: 0, bufferSize: AVAudioFrameCount(format.sampleRate / 5), format: nil, block: tap.receive)
+        try tap(engine, output)
         self.output = output
+        // A headset put on or taken off stops the engine: it goes on with the microphone there is now. One that
+        // goes on by itself in another format is `DictationTap`'s to follow.
+        changes = Task { [weak self] in
+            for await _ in NotificationCenter.default.notifications(named: .AVAudioEngineConfigurationChange, object: engine).map({ _ in () }) {
+                guard let self, self.engine === engine, !engine.isRunning else { continue }
+                do {
+                    engine.inputNode.removeTap(onBus: 0)
+                    try tap(engine, output)
+                    try engine.start()
+                } catch { output.finish(throwing: error) }
+            }
+        }
+        #if os(iOS)
+        interruption = Task {
+            for await note in NotificationCenter.default.notifications(named: AVAudioSession.interruptionNotification)
+                .map({ $0.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt })
+            where note == AVAudioSession.InterruptionType.began.rawValue { output.finish() }
+        }
+        #endif
         try engine.start()
         return stream
     }
 
+    private func tap(_ engine: AVAudioEngine, _ output: AsyncThrowingStream<Data, Error>.Continuation) throws {
+        let format = engine.inputNode.outputFormat(forBus: 0)
+        let tap = try DictationTap(format: format, output: output)
+        engine.inputNode.installTap(onBus: 0, bufferSize: AVAudioFrameCount(format.sampleRate / 5), format: nil, block: tap.receive)
+    }
+
     func stop() {
+        changes?.cancel()
+        changes = nil
         guard let engine else { return }
         engine.stop()
         if output != nil { engine.inputNode.removeTap(onBus: 0) }
@@ -484,6 +529,9 @@ private final class DictationTap: @unchecked Sendable {
         output = nil
         self.engine = nil
         #if os(iOS)
+        interruption?.cancel()
+        interruption = nil
+        UIApplication.shared.isIdleTimerDisabled = false
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         #endif
     }
