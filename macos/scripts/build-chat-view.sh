@@ -16,7 +16,8 @@ if [[ ! -f "$library" || ! -d "$licenses" || "$(cat "$stamp" 2>/dev/null || true
   built="$("$crate/library.sh" mac "$profile")"
   rm -f "$stamp"
   mkdir -p "$(dirname "$library")" "$licenses"
-  cp "$crate"/licenses/* "$licenses/"
+  # Incremental builds reuse the bundle, including notices for removed dependencies.
+  /usr/bin/rsync -a --delete "$crate/licenses/" "$licenses/"
   cp "$built" "$library.tmp"
   /usr/bin/install_name_tool -id @rpath/libCascadeChatView.dylib "$library.tmp" 2>/dev/null
   /usr/bin/codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" --timestamp=none "$library.tmp"

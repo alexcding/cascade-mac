@@ -36,8 +36,7 @@ image paths, file icons, code labels and the Synara rules for note links and mal
 
 Chat, diffs, pull requests and their Mac snapshots use `MAC_FONT_SMOOTHING`.
 Rune's `FontSmoothing::Off` keeps anti-aliased edges while disabling the additional
-stroke dilation. This matches the GPUI Core Graphics configuration. To compare the
-two settings on a fixed fixture, run `rune-page` with `--font-smoothing on` and
+stroke dilation. To compare the two settings on a fixed fixture, run `rune-page` with `--font-smoothing on` and
 `--font-smoothing off` at the same scale.
 
 ### iOS system fonts
@@ -51,12 +50,8 @@ Rune's [font loader](https://github.com/anomalyco/rune/blob/591bc516d500b169855c
 copies files unless it recognizes their canonical paths as immutable. The patch recognizes the iOS system's
 FontServices CorePrivate directory. For simulator paths prefixed by a runtime root, it requires both a system
 font directory and a local read-only volume, checked on the open descriptor. Other paths retain Rune's original
-policy. The glyphs still come from the same fonts. On a Rune upgrade, repeat the cold fallback-font test and
-the mixed scroll test in `rune/README.md` to check whether the override can be retired.
-
-The comparison tools extract the original GPUI implementation from Git history.
-See [the benchmark notes](rune/README.md) for the pinned revision and workloads.
-The two renderers can differ in text shaping, table widths, alerts, diagrams and syntax colouring.
+policy. The glyphs still come from the same fonts. On a Rune upgrade, run `fallbackFontsKeepTheChatFootprintSmall` and
+`aPageOfEveryKindTogetherScrollsInTime` in `ios/Tests/ChatScrollTests.swift` to check whether the override can be retired.
 
 ## File by file
 
@@ -187,6 +182,3 @@ cargo run --locked --release --no-default-features --features snapshots --bin ru
 Set `DARK=1` for the dark palette. For a phone use `PHONE=1` and `--size 393x852`.
 `ITEMS` accepts another JSON list. The Mac's `ChatTranscriptTests` and the iOS `ChatScrollTests`
 exercise the actual app hosts. Run the shared renderer tests with `cargo test --lib --all-features`.
-
-See [the benchmark notes](rune/README.md) for Mac and iPhone measurements and limitations.
-Those workloads measure conversation scrolling. They do not measure pull request performance.

@@ -587,7 +587,7 @@ impl Chat {
             }
             Kind::Text { muted, inset, .. } => col()
                 .w_full()
-                // GPUI snaps the initial text inset down to the device grid.
+                // Snap the first text inset down to the Retina pixel grid.
                 .pt(if i == 0 {
                     (26. * u * 2.).floor() / 2. - 12. * u
                 } else {

@@ -1,4 +1,4 @@
-//! File names, code fence labels and local image sources used by both renderers.
+//! File names, code fence labels and local image sources used by the chat and review views.
 use crate::icons::{BY_EXT, BY_NAME};
 
 pub fn file_icon(path: &str) -> &'static str {
