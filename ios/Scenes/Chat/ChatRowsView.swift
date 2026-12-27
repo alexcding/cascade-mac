@@ -44,7 +44,7 @@ struct ChatRowsView: UIViewControllerRepresentable {
         _away = away
     }
 
-    func makeUIViewController(context: Context) -> ChatRowsController { ChatRowsController(gpui: GPUIChat.shared!) }
+    func makeUIViewController(context: Context) -> ChatRowsController { ChatRowsController(rune: RuneChat.shared!) }
 
     func updateUIViewController(_ controller: ChatRowsController, context: Context) {
         controller.onAway = { if away != $0 { away = $0 } }
@@ -66,8 +66,8 @@ struct ChatRowsView: UIViewControllerRepresentable {
     static func dismantleUIViewController(_ controller: ChatRowsController, coordinator: ()) { controller.rest() }
 }
 
-/// UIKit scrolls and GPUI draws: a real scroll view has the finger, the fling, the bounce and the bars' soft edges, and
-/// GPUI's view stays in its window, drawing the page where the scroll view says it is, in its own layout pass, so both reach
+/// UIKit scrolls and Rune draws: a real scroll view has the finger, the fling, the bounce and the bars' soft edges, and
+/// Rune's view stays in its window, drawing the page where the scroll view says it is, in its own layout pass, so both reach
 /// the screen in one frame. When the page follows the reply and how it glides after it are Alma's
 /// (`Chat/ChatCollectionView.swift`, MIT; `crates/cascade-chat-view/SOURCES.md`).
 @MainActor
@@ -83,8 +83,6 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
     private static let settles: CFTimeInterval = 0.6
     /// How long after it opened what the Mac answers is what was written while it was not looked at.
     private static let catchesUp: CFTimeInterval = 3
-    /// How long a chat that opens waits for its last replies to be read, at most, in seconds.
-    private static let unread = 1.0
     /// How many screens of older messages are kept laid out over what is on screen.
     private static let ahead: CGFloat = 3
 
@@ -101,14 +99,14 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
     private let wheel = UIActivityIndicatorView(style: .medium)
     private var bars = UIEdgeInsets.zero, room: CGFloat = 0
     var fontSize: Binding<Int>?
-    var textSize: CGFloat = 17 { didSet { if textSize != oldValue { gpui.size(Float(textSize)); wake() } } }
+    var textSize: CGFloat = 17 { didSet { if textSize != oldValue { rune.size(Float(textSize)); wake() } } }
 
     private final class Scroller: UIScrollView {
         var laidOut: (() -> Void)?
         override func layoutSubviews() { super.layoutSubviews(); laidOut?() }
     }
 
-    private let gpui: GPUIChat
+    private let rune: RuneChat
     private let scroller = Scroller()
     private var thread: String?, revision: String?, snapshot: String?, sending: [SentMessage] = []
     private var reading: Task<Void, Never>?
@@ -125,7 +123,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
 
     private var link: UIUpdateLink?
     private var beat: CFTimeInterval = 0
-    /// Time gone by that GPUI has not been told of, and whether it has a frame to draw.
+    /// Time gone by that Rune has not been told of, and whether it has a frame to draw.
     private var owed: CFTimeInterval = 0
     private var stale = true
     private var onScreen = false
@@ -153,10 +151,10 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
     private var loupe: UITextLoupeSession?
     private let picked = UIImpactFeedbackGenerator(style: .light)
 
-    init(gpui: GPUIChat) { self.gpui = gpui; super.init(nibName: nil, bundle: nil) }
+    init(rune: RuneChat) { self.rune = rune; super.init(nibName: nil, bundle: nil) }
     required init?(coder: NSCoder) { fatalError() }
 
-    private var owns: Bool { gpui.controller?.parent === self }
+    private var owns: Bool { rune.controller?.parent === self }
     private var inset: UIEdgeInsets { scroller.contentInset }
     private var minY: CGFloat { -inset.top }
     private var maxY: CGFloat { max(minY, scroller.contentSize.height + inset.bottom - scroller.bounds.height) }
@@ -194,22 +192,27 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         holding.minimumPressDuration = 0.4
         holding.delegate = self
         self.holding = holding
-        for gesture in [tap, hold, pinch, grip, holding] { scroller.addGestureRecognizer(gesture) }
+        // UIKit keeps vertical scroll physics. Only horizontal drags are
+        // delivered to Rune's code and table viewports.
+        let horizontal = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
+        horizontal.maximumNumberOfTouches = 1
+        horizontal.delegate = self
+        scroller.panGestureRecognizer.require(toFail: horizontal)
+        for gesture in [tap, hold, pinch, grip, holding, horizontal] { scroller.addGestureRecognizer(gesture) }
         view.addSubview(scroller)
         view.addInteraction(menu)
         claim()
-        NotificationCenter.default.addObserver(self, selector: #selector(opened), name: GPUIChat.ready, object: nil)
+        give()
     }
 
     override func viewWillAppear(_ animated: Bool) { super.viewWillAppear(animated); claim(); reread() }
     override func viewDidAppear(_ animated: Bool) { super.viewDidAppear(animated); onScreen = true; wake() }
     override func viewDidDisappear(_ animated: Bool) { super.viewDidDisappear(animated); rest() }
     func rest() { onScreen = false; link?.isEnabled = false; link = nil }
-    @objc private func opened() { claim(); give() }
 
-    /// GPUI has one view: the chat last shown has it.
+    /// Rune has one view: the chat last shown has it.
     private func claim() {
-        guard isViewLoaded, let controller = gpui.controller else { return }
+        guard isViewLoaded, let controller = rune.controller else { return }
         if controller.parent !== self {
             controller.willMove(toParent: nil)
             controller.view.removeFromSuperview()
@@ -222,14 +225,14 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
             sent.x = .nan
             pin()
         }
-        gpui.acted = { [weak self] in self?.did($0) }
-        gpui.stirred = { [weak self] in self?.wake() }
-        gpui.size(Float(textSize))
-        gpui.cover(Float(bars.top), Float(bars.bottom))
+        rune.acted = { [weak self] in self?.did($0) }
+        rune.stirred = { [weak self] in self?.wake() }
+        rune.size(Float(textSize))
+        rune.cover(Float(bars.top), Float(bars.bottom))
     }
 
     private func pin() {
-        guard owns, let drawn = gpui.controller?.view else { return }
+        guard owns, let drawn = rune.controller?.view else { return }
         let frame = CGRect(origin: scroller.contentOffset, size: scroller.bounds.size)
         if drawn.frame != frame { UIView.performWithoutAnimation { drawn.frame = frame } }
     }
@@ -284,7 +287,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         if let revision = next.revision { shownRevision = revision }
         // It keeps its place over what changes: that is where the page is now, not where it was last drawn, a fling ago.
         if !fresh, !follow, !opening { place() }
-        gpui.show(next.rows, fresh: fresh)
+        rune.show(next.rows, fresh: fresh)
         filling = true
         if let revision = next.revision { toRender = revision }
         if !fresh, !follow { hold() }
@@ -319,7 +322,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
     /// Lays out more of the chat over what it has; what is on screen stays there.
     private func fill(all: Bool = false) {
         guard filling, owns, shownThread != nil, !opening else { return }
-        let added = CGFloat(gpui.more(all))
+        let added = CGFloat(rune.more(all))
         guard added >= 0 else { filling = false; return }
         programmatic = true
         // A page shorter than the screen stands at its top: with more over it, it is at its end.
@@ -338,8 +341,8 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
     /// The page stays on what is being read when rows over it came or went: the view knows where that is now.
     private func hold() {
         guard !opening, sent.y == 0, scroller.bounds.height > 0 else { return }
-        _ = gpui.frame(0)
-        let height = CGFloat(gpui.content()), y = CGFloat(gpui.offset())
+        _ = rune.frame(0)
+        let height = CGFloat(rune.content()), y = CGFloat(rune.offset())
         guard height > 0 else { return }
         programmatic = true
         scroller.contentSize = CGSize(width: scroller.bounds.width, height: height)
@@ -349,7 +352,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         lastContent = height
     }
 
-    private func did(_ act: GPUIChat.Act) {
+    private func did(_ act: RuneChat.Act) {
         guard owns else { return }
         switch act {
         case .toggle(let key):
@@ -403,7 +406,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         // From where it was it glides to where its end now is.
         if !opening, scroller.contentOffset.y != y, follow || (y >= minY && y <= maxY) { scroller.contentOffset.y = y }
         programmatic = false
-        if owns { gpui.cover(Float(next.top), Float(next.bottom)) }
+        if owns { rune.cover(Float(next.top), Float(next.bottom)) }
         wake()
     }
 
@@ -453,7 +456,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         owed += max(0, min(0.1, now - beat))
         beat = now
         // Its last replies are read first: what is seen of it is all there, at its end.
-        if revealing, !gpui.reading() || now - openedAt > Self.unread {
+        if revealing {
             revealing = false
             scroller.alpha = 1
             if let shownThread { DispatchQueue.main.async { [weak self] in self?.onArrived?(shownThread) } }
@@ -479,20 +482,20 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         if moving || gliding, link?.isEnabled == true, !opening { pin(); stale = true } else { layOut() }
     }
 
-    /// GPUI is told where the page is, on a whole pixel.
+    /// Rune is told where the page is, on a whole pixel.
     private func place() {
         let y = scroller.contentOffset.y
         let on = min(max(0, scroller.contentSize.height - scroller.bounds.height), max(0, y))
         let pixels = max(1, traitCollection.displayScale)
         let to = CGPoint(x: (on * pixels).rounded() / pixels, y: ((y - on) * pixels).rounded() / pixels)
-        if to != sent { sent = to; gpui.scroll(Float(to.x), Float(to.y)) }
+        if to != sent { sent = to; rune.scroll(Float(to.x), Float(to.y)) }
     }
     private func draw() {
         // A chat that opens stands at its end by itself; where the page still is, is where the one before was.
         if !opening { place() }
         let past = owed
         owed = 0
-        stale = gpui.frame(Float(past))
+        stale = rune.frame(Float(past))
     }
 
     private func layOut() {
@@ -502,7 +505,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         pin()
         guard shownThread != nil else { return }
         draw()
-        let height = CGFloat(gpui.content())
+        let height = CGFloat(rune.content())
         guard height > 0 else { return }
         let size = CGSize(width: scroller.bounds.width, height: height)
         if abs(height - scroller.contentSize.height) > 0.25 || scroller.contentSize.width != size.width {
@@ -510,7 +513,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
             scroller.contentSize = size
             // A long reply is read behind the page, and is as tall as it is only then. The view stays on what it shows;
             // the page goes down by what came over that, or it would be somewhere else in the chat.
-            let over = CGFloat(gpui.offset()) - sent.x
+            let over = CGFloat(rune.offset()) - sent.x
             if !opening, abs(over) > 0.5 {
                 scroller.contentOffset.y += over
                 lastY = scroller.contentOffset.y
@@ -580,7 +583,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
             glideLast = now
             return
         }
-        var next = gpui.spring(y, &velocity, to, false, min(0.05, now - glideLast))
+        var next = rune.spring(y, &velocity, to, false, min(0.05, now - glideLast))
         if (next - to) * (y - to) <= 0 || abs(next - to) < 0.25 { next = to }
         glideLast = now
         glideAt = next
@@ -642,9 +645,9 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
     @objc private func tapped(_ gesture: UITapGestureRecognizer) {
         if selecting { deselect(); return }
         view.window?.endEditing(true)
-        guard owns, let drawn = gpui.controller?.view else { return }
+        guard owns, let drawn = rune.controller?.view else { return }
         let at = gesture.location(in: drawn)
-        gpui.tap(Float(at.x), Float(at.y))
+        rune.tap(Float(at.x), Float(at.y))
         wake()
     }
 
@@ -660,18 +663,32 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         }
     }
 
+    func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+        guard let pan = gesture as? UIPanGestureRecognizer else { return true }
+        let velocity = pan.velocity(in: scroller)
+        return abs(velocity.x) > abs(velocity.y)
+    }
+
+    @objc private func panned(_ pan: UIPanGestureRecognizer) {
+        guard owns, let drawn = rune.controller?.view else { return }
+        let at = pan.location(in: drawn)
+        rune.pan(Float(at.x), Float(at.y), Float(pan.translation(in: drawn).x))
+        pan.setTranslation(.zero, in: drawn)
+        wake()
+    }
+
     func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         if gesture === grip || gesture === holding {
-            guard owns, let drawn = gpui.controller?.view else { return false }
+            guard owns, let drawn = rune.controller?.view else { return false }
             let at = touch.location(in: drawn)
-            let on = selecting ? gpui.selectHandle(Float(at.x), Float(at.y)) : -1
+            let on = selecting ? rune.selectHandle(Float(at.x), Float(at.y)) : -1
             if gesture === grip { end = on >= 0 ? on == 1 : nil }
             return gesture === grip ? on >= 0 : on < 0
         }
         guard gesture === railHold else { return true }
-        guard owns, let drawn = gpui.controller?.view else { return false }
+        guard owns, let drawn = rune.controller?.view else { return false }
         var at = [Float](repeating: 0, count: 4)
-        guard gpui.rail(&at) else { return false }
+        guard rune.rail(&at) else { return false }
         let point = touch.location(in: drawn)
         let strip = CGRect(x: CGFloat(at[0]), y: CGFloat(at[1]), width: CGFloat(at[2]), height: CGFloat(at[3]))
         guard strip.contains(point) else { return false }
@@ -681,7 +698,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
     }
 
     @objc private func railed(_ gesture: UILongPressGestureRecognizer) {
-        guard owns, let drawn = gpui.controller?.view else { return }
+        guard owns, let drawn = rune.controller?.view else { return }
         let phase: UInt8
         switch gesture.state {
         case .began:
@@ -696,7 +713,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         default: phase = 3
         }
         let at = gesture.location(in: drawn), was = railPick
-        let to = gpui.railTouch(phase, Float(at.x), Float(at.y), &railPick)
+        let to = rune.railTouch(phase, Float(at.x), Float(at.y), &railPick)
         if phase < 2, railPick != was, railPick >= 0 { railTick.selectionChanged() }
         if to >= 0 {
             gliding = false
@@ -715,21 +732,21 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
 
     /// A finger that rests on text selects the word, and more as it moves.
     @objc private func held(_ gesture: UILongPressGestureRecognizer) {
-        guard owns, let drawn = gpui.controller?.view else { return }
+        guard owns, let drawn = rune.controller?.view else { return }
         let at = gesture.location(in: drawn)
         switch gesture.state {
         case .began:
             menu.dismissMenu()
-            selecting = gpui.select(0, Float(at.x), Float(at.y))
+            selecting = rune.select(0, Float(at.x), Float(at.y))
             guard selecting else { return }
             begin(at, in: drawn)
         case .changed where finger != nil:
             finger = at
-            _ = gpui.select(1, Float(at.x), Float(at.y))
+            _ = rune.select(1, Float(at.x), Float(at.y))
             loupe?.move(to: at, withCaretRect: .null, trackingCaret: false)
         case .ended, .cancelled, .failed:
             guard finger != nil else { return }
-            selecting = gpui.select(2, Float(at.x), Float(at.y))
+            selecting = rune.select(2, Float(at.x), Float(at.y))
             letGo()
         default: break
         }
@@ -738,19 +755,19 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
 
     /// One of its two ends is dragged.
     @objc private func gripped(_ gesture: UILongPressGestureRecognizer) {
-        guard owns, let drawn = gpui.controller?.view, let end else { return }
+        guard owns, let drawn = rune.controller?.view, let end else { return }
         let at = gesture.location(in: drawn)
         switch gesture.state {
         case .began:
             menu.dismissMenu()
-            gpui.selectDrag(0, end, Float(at.x), Float(at.y))
+            rune.selectDrag(0, end, Float(at.x), Float(at.y))
             begin(at, in: drawn)
         case .changed:
             finger = at
-            gpui.selectDrag(1, end, Float(at.x), Float(at.y))
+            rune.selectDrag(1, end, Float(at.x), Float(at.y))
             loupe?.move(to: at, withCaretRect: .null, trackingCaret: false)
         default:
-            gpui.selectDrag(2, end, Float(at.x), Float(at.y))
+            rune.selectDrag(2, end, Float(at.x), Float(at.y))
             self.end = nil
             letGo()
         }
@@ -781,22 +798,22 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         let by = finger.y < top ? max(-12, (finger.y - top) / 4) : finger.y > bottom ? min(12, (finger.y - bottom) / 4) : 0
         guard by != 0 else { return }
         move(to: scroller.contentOffset.y + by)
-        if let end { gpui.selectDrag(1, end, Float(finger.x), Float(finger.y)) } else { _ = gpui.select(1, Float(finger.x), Float(finger.y)) }
+        if let end { rune.selectDrag(1, end, Float(finger.x), Float(finger.y)) } else { _ = rune.select(1, Float(finger.x), Float(finger.y)) }
     }
 
     private func deselect() {
         guard selecting else { return }
         selecting = false
         menu.dismissMenu()
-        gpui.selectAll(false)
+        rune.selectAll(false)
         wake()
     }
 
     private func offerMenu() {
-        guard selecting, finger == nil, owns, let drawn = gpui.controller?.view else { return }
+        guard selecting, finger == nil, owns, let drawn = rune.controller?.view else { return }
         scroller.setNeedsLayout()
         scroller.layoutIfNeeded()
-        guard let frame = gpui.selectionFrame else { return }
+        guard let frame = rune.selectionFrame else { return }
         let at = view.convert(CGPoint(x: frame.midX, y: frame.minY), from: drawn)
         menu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: at))
     }
@@ -805,13 +822,13 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         UIMenu(children: [
             UIAction(title: String(localized: "Copy")) { [weak self] _ in
                 guard let self else { return }
-                let words = gpui.selectedText
+                let words = rune.selectedText
                 if !words.isEmpty { UIPasteboard.general.string = words }
                 deselect()
             },
             UIAction(title: String(localized: "Select All")) { [weak self] _ in
                 guard let self else { return }
-                gpui.selectAll(true)
+                rune.selectAll(true)
                 wake()
                 DispatchQueue.main.async { self.offerMenu() }
             },
@@ -819,7 +836,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
     }
 
     func editMenuInteraction(_ interaction: UIEditMenuInteraction, targetRectFor configuration: UIEditMenuConfiguration) -> CGRect {
-        guard let drawn = gpui.controller?.view, let frame = gpui.selectionFrame else { return .null }
+        guard let drawn = rune.controller?.view, let frame = rune.selectionFrame else { return .null }
         // Clear of the ends' knobs.
         return view.convert(frame.insetBy(dx: 0, dy: -14), from: drawn)
     }

@@ -30,13 +30,13 @@ struct ChatScrollTests {
     private struct Stage { let window: UIWindow, page: ChatRowsController, scroller: UIScrollView, film: Film }
 
     private func stage() async throws -> Stage {
-        let gpui = try #require(GPUIChat.shared)
+        let rune = try #require(RuneChat.shared)
         let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let window = UIWindow(windowScene: scene)
-        let page = ChatRowsController(gpui: gpui)
+        let page = ChatRowsController(rune: rune)
         window.rootViewController = page
         window.isHidden = false
-        for _ in 0..<100 where gpui.controller == nil { try await Task.sleep(for: .milliseconds(50)) }
+        for _ in 0..<100 where rune.controller == nil { try await Task.sleep(for: .milliseconds(50)) }
         page.take(EdgeInsets(top: 100, leading: 0, bottom: 120, trailing: 0))
         let scroller = try #require(page.view.subviews.first { $0 is UIScrollView } as? UIScrollView)
         return Stage(window: window, page: page, scroller: scroller, film: Film(scroller))
@@ -174,7 +174,7 @@ struct ChatScrollTests {
     @Test func everyChatSwitchedToIsAtItsEnd() async throws {
         let stage = try await stage()
         defer { strike(stage) }
-        let page = stage.page, scroller = stage.scroller, gpui = try #require(GPUIChat.shared)
+        let page = stage.page, scroller = stage.scroller, rune = try #require(RuneChat.shared)
         let code = Markdown.long.reply + "\n\n" + Markdown.code.reply
         func chat(_ id: String, _ more: Int) -> String {
             let messages = (0..<14 + more).flatMap { turn in
@@ -194,7 +194,7 @@ struct ChatScrollTests {
             let frames = stage.film.cut().filter { $0.alpha == 1 }
             let off = frames.filter { abs($0.y - $0.end) >= 1 }
             #expect(!frames.isEmpty && off.isEmpty, "round \(round) of \(id): \(off.count) of \(frames.count) frames off the end, by \(off.map { Int($0.end - $0.y) }.max() ?? 0)")
-            #expect(abs(CGFloat(gpui.offset()) - scroller.contentOffset.y) < 130, "round \(round) of \(id): drawn at \(gpui.offset()), the page is at \(scroller.contentOffset.y)")
+            #expect(abs(CGFloat(rune.offset()) - scroller.contentOffset.y) < 130, "round \(round) of \(id): drawn at \(rune.offset()), the page is at \(scroller.contentOffset.y)")
             page.scrollViewWillBeginDragging(scroller)
             for _ in 0..<8 { scroller.contentOffset.y -= 160; try await Task.sleep(for: .milliseconds(16)) }
             page.scrollViewDidEndDragging(scroller, willDecelerate: false)
@@ -329,30 +329,30 @@ struct ChatScrollTests {
     @Test func aFingerThatRestsOnTextSelectsIt() async throws {
         let stage = try await stage()
         defer { strike(stage) }
-        let gpui = try #require(GPUIChat.shared)
+        let rune = try #require(RuneChat.shared)
         stage.page.take(thread: "words", snapshot: Self.thread("words", turns: 10), revision: "1", sending: [])
         try await Task.sleep(for: .seconds(1.5))
-        #expect(!gpui.select(0, 1, 2))
+        #expect(!rune.select(0, 1, 2))
         let y = Float(stage.scroller.bounds.height - 260)
-        let x = try #require(stride(from: Float(40), to: 200, by: 12).first { gpui.select(0, $0, y) || gpui.select(0, $0, y + 14) })
-        _ = gpui.select(2, x, y)
+        let x = try #require(stride(from: Float(40), to: 200, by: 12).first { rune.select(0, $0, y) || rune.select(0, $0, y + 14) })
+        _ = rune.select(2, x, y)
         try await Task.sleep(for: .milliseconds(200))
-        let word = gpui.selectedText
+        let word = rune.selectedText
         #expect(!word.isEmpty && !word.contains(" "))
-        let frame = try #require(gpui.selectionFrame)
+        let frame = try #require(rune.selectionFrame)
         #expect(frame.width > 4 && frame.height > 10)
         // Its end is dragged on, and all of the message is taken.
-        #expect(gpui.selectHandle(Float(frame.maxX), Float(frame.maxY + 4)) == 1)
-        gpui.selectDrag(0, true, Float(frame.maxX), Float(frame.maxY + 4))
-        gpui.selectDrag(1, true, Float(frame.maxX), Float(frame.maxY + 80))
-        gpui.selectDrag(2, true, Float(frame.maxX), Float(frame.maxY + 80))
+        #expect(rune.selectHandle(Float(frame.maxX), Float(frame.maxY + 4)) == 1)
+        rune.selectDrag(0, true, Float(frame.maxX), Float(frame.maxY + 4))
+        rune.selectDrag(1, true, Float(frame.maxX), Float(frame.maxY + 80))
+        rune.selectDrag(2, true, Float(frame.maxX), Float(frame.maxY + 80))
         try await Task.sleep(for: .milliseconds(200))
-        #expect(gpui.selectedText.count > word.count + 20)
-        gpui.selectAll(true)
+        #expect(rune.selectedText.count > word.count + 20)
+        rune.selectAll(true)
         try await Task.sleep(for: .milliseconds(200))
-        #expect(gpui.selectedText.hasPrefix("Paragraph 0"))
-        gpui.selectAll(false)
-        #expect(gpui.selectedText.isEmpty)
+        #expect(rune.selectedText.hasPrefix("Paragraph 0"))
+        rune.selectAll(false)
+        #expect(rune.selectedText.isEmpty)
     }
 
     /// Its last line has a light going over it for as long as the agent works.
@@ -372,6 +372,28 @@ struct ChatScrollTests {
         let most = try #require(inks.max()), least = try #require(inks.min())
         #expect(least > 0 && Double(least) < Double(most) * 0.8, "\(inks)")
     }
+
+    #if targetEnvironment(simulator)
+    /// Run alone for a cold font cache. Copying even one of the system font
+    /// collections onto the heap used to add 59 or 133 MiB to a one-line reply.
+    @Test func fallbackFontsKeepTheChatFootprintSmall() async throws {
+        let stage = try await stage()
+        defer { strike(stage) }
+        var samples = [Double]()
+        for (id, reply) in [("plain", "hello"), ("chinese", "测试中文和表情"), ("emoji", "hello 🎉"), ("back", "hello")] {
+            let snapshot = ChatPages.thread(id, [("question", reply)])
+            stage.page.take(thread: id, snapshot: snapshot, revision: "1", sending: [])
+            try await Task.sleep(for: .seconds(1))
+            #expect(stage.scroller.contentSize.height > 0)
+            let mib = try #require(ChatPages.Run.footprint())
+            samples.append(mib)
+            print(String(format: "FONT %@ %.1f MiB", id, mib))
+        }
+        let first = try #require(samples.first)
+        let peak = try #require(samples.max())
+        #expect(peak - first < 32, "Fallback font footprint grew by \(peak - first) MiB")
+    }
+    #endif
 
     // MARK: How long a frame takes
 
@@ -413,6 +435,10 @@ struct ChatScrollTests {
         run.stop()
         try #require(run.times.count > 60)
         print(run.report(id))
+        if id == "mix" {
+            try await Task.sleep(for: .seconds(4))
+            if let idle = ChatPages.Run.footprint() { print(String(format: "SCROLL mix idle footprint %.1f MiB", idle)) }
+        }
         // A beat of a 120 Hz screen.
         #expect(run.at(0.5) < 8.3)
     }

@@ -9,6 +9,19 @@ pub unsafe fn text<'a>(p: *const u8, n: usize) -> &'a str {
     if n == 0 { "" } else { unsafe { std::str::from_utf8(std::slice::from_raw_parts(p, n)).unwrap_or("") } }
 }
 
+/// Swift keeps this opaque until the renderer takes it. Earlier turns have
+/// a place on the scrollbar but need no rows, layout or message bodies.
+pub struct Page {
+    pub items: Vec<crate::Item>,
+    pub earlier: usize,
+}
+
+impl crate::Output {
+    pub fn page(&self, day: impl Fn(f64) -> String) -> Page {
+        Page { items: self.items(day), earlier: self.earlier }
+    }
+}
+
 #[macro_export]
 macro_rules! thread_functions {
     () => {
@@ -31,11 +44,11 @@ macro_rules! thread_functions {
         /// What it shows, for the host's own function that shows them, or `chat_items_free`. `day` writes the time of day of milliseconds since 1970
         /// into the room it is given, and says how much it wrote.
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn chat_thread_items(thread: *const $crate::Output, day: extern "C" fn(f64, *mut u8, usize) -> usize) -> *mut Vec<$crate::Item> {
+        pub unsafe extern "C" fn chat_thread_items(thread: *const $crate::Output, day: extern "C" fn(f64, *mut u8, usize) -> usize) -> *mut $crate::thread::Page {
             let day = |at: f64| { let mut room = [0u8; 64]; let n = day(at, room.as_mut_ptr(), room.len()).min(room.len()); String::from_utf8_lossy(&room[..n]).into_owned() };
-            Box::into_raw(Box::new(unsafe { (*thread).items(day) }))
+            Box::into_raw(Box::new(unsafe { (*thread).page(day) }))
         }
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn chat_items_free(items: *mut Vec<$crate::Item>) { drop(unsafe { Box::from_raw(items) }) }
+        pub unsafe extern "C" fn chat_items_free(items: *mut $crate::thread::Page) { drop(unsafe { Box::from_raw(items) }) }
     };
 }

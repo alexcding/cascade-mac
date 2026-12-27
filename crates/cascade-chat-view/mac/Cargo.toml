@@ -1,6 +1,6 @@
 [package]
 name = "chat-view-mac"
-description = "The chat view as a library the Mac app loads (libcascade_chat_view_mac.dylib), over a C ABI; in a window of its own, to compare with Synara's page; and the benchmark."
+description = "Rune chat, diff and pull request views for the Mac app, exposed through a C ABI."
 version = "0.1.0"
 edition = "2024"
 publish = false
@@ -9,26 +9,9 @@ publish = false
 name = "cascade_chat_view_mac"
 path = "lib.rs"
 crate-type = ["cdylib"]
-[[bin]]
-name = "chat-page"
-path = "page.rs"
-[[bin]]
-name = "chat-bench"
-path = "bench.rs"
-[[bin]]
-name = "diff-page"
-path = "diff.rs"
-[[bin]]
-name = "review-page"
-path = "review.rs"
 [dependencies]
 cascade-chat-view = { path = ".." }
-gpui-kit = "=1.1.0"
-gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "runtime_shaders"] }
-gpui_platform_macos = "=0.3.0"
-libc = "0.2"
 serde_json = "1"
-raw-window-handle = "0.6"
 [profile.release]
 opt-level = 3
 debug = false
@@ -39,13 +22,3 @@ lto = "fat"
 codegen-units = 1
 incremental = false
 strip = "symbols"
-[profile.ship.package]
-merman = { opt-level = "z" }
-merman-core = { opt-level = "z" }
-merman-render = { opt-level = "z" }
-merman-model = { opt-level = "z" }
-[patch.crates-io]
-gpui-base = { path = "../vendor/gpui-kit/crates/base" }
-gpui-component = { path = "../vendor/gpui-kit/crates/component" }
-gpui_platform_apple = { path = "../vendor/gpui-platform-apple" }
-gpui_platform_macos = { path = "../vendor/gpui-platform-macos" }

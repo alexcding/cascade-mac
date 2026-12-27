@@ -292,7 +292,7 @@ struct ConversationView: View {
     private var rows: String? { empty ? (model.sent.isEmpty || model.revision == nil ? nil : #"{"id":""}"#) : model.snapshot }
 
     @ViewBuilder private var problem: some View {
-        if let error = model.error ?? model.renderError ?? (GPUIChat.shared == nil ? Self.undrawn : nil) {
+        if let error = model.error ?? model.renderError ?? (RuneChat.shared == nil ? Self.undrawn : nil) {
             Text(error).font(.footnote).foregroundStyle(.secondary)
             Button("Try Again") { model.renderError = nil; away = false; retry += 1 }
         }
@@ -300,7 +300,7 @@ struct ConversationView: View {
 
     /// `insets`: what the bars cover of it, as it runs under them.
     @ViewBuilder private func transcript(_ insets: EdgeInsets) -> some View {
-        if model.renderError == nil, GPUIChat.shared != nil {
+        if model.renderError == nil, RuneChat.shared != nil {
             // One view for every chat: switching to another changes what it shows.
             ChatRowsView(thread: thread, snapshot: rows, revision: model.revision ?? "", sending: model.sent, sends: model.sends,
                          insets: insets, covered: covered, arrived: arrived, older: model.older, loadOlder: { [model] in Task { await model.loadOlder() } },

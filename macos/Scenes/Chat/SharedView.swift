@@ -1,18 +1,18 @@
 import AppKit
 
-/// The chat view the Mac and the iPhone share, drawn by GPUI (`crates/cascade-chat-view`, its C functions in `mac/lib.rs`):
+/// The chat view the Mac and the iPhone share, drawn by Rune (`crates/cascade-chat-view`, its C functions in `mac/lib.rs`):
 /// a library in the app, loaded behind the launch or when the first chat is shown. The Mac's Changes diff
 /// (`DiffPage`) and an open pull request (`PullRequestPage`) are in it too.
 @MainActor final class ChatViewLibrary {
     static let shared = ChatViewLibrary()
     typealias Bytes = UnsafePointer<UInt8>
 
-    typealias Open = @convention(c) (Bool, UInt32, UnsafeMutableRawPointer?, @convention(c) (UInt32, UnsafeMutableRawPointer?, UnsafeMutableRawPointer?) -> Void) -> UInt32
 
-    let open: Open
+    let create: @convention(c) () -> UInt32
+    let frame: @convention(c) (UInt32, UnsafeMutableRawPointer, Float, Float, Float, Float) -> Bool
+    let pointer: @convention(c) (UInt32, UInt8, Float, Float, Float, Float) -> Void
+    let detach: @convention(c) (UInt32) -> Void
     let close: @convention(c) (UInt32) -> Void
-    let moved: @convention(c) (UnsafeMutableRawPointer) -> Void
-    let seen: @convention(c) (UnsafeMutableRawPointer, Bool) -> Void
     let folder: @convention(c) (UInt32, Bytes?, Int) -> Void
     let look: @convention(c) (UInt32, Bool, UInt32, Float) -> Void
     let cover: @convention(c) (UInt32, Float, Float) -> Void
@@ -21,11 +21,13 @@ import AppKit
     let hold: @convention(c) (UInt32) -> Void
     let copy: @convention(c) (UInt32, Bool) -> Bool
     let show: @convention(c) (UInt32, UnsafeMutableRawPointer, Bool) -> Void
-    let diffOpen: Open
+    let diffOpen: @convention(c) (Bool, UInt32) -> UInt32
     let diffShow: @convention(c) (UInt32, UnsafeMutableRawPointer) -> Void
     let diffLook: @convention(c) (UInt32, Bool, UInt32, Float, Bytes?, Int) -> Void
     let diffReveal: @convention(c) (UInt32, Bool, UInt32) -> Void
-    let reviewOpen: @convention(c) (Bool, Bytes?, Int, UnsafeMutableRawPointer?, @convention(c) (UInt32, UnsafeMutableRawPointer?, UnsafeMutableRawPointer?) -> Void) -> UInt32
+    let reviewOpen: @convention(c) (Bool, Bytes?, Int) -> UInt32
+    let caret: @convention(c) (UInt32, UnsafeMutablePointer<Float>) -> Void
+    let reviewFiles: @convention(c) (UInt32, Float, Float, Bytes?, Int) -> Bool
     let reviewLoad: @convention(c) (UInt32) -> Void
     let reviewTab: @convention(c) (UInt32, _ summary: Bool, _ visit: Bool) -> Void
     let reviewReply: @convention(c) (UInt32, UInt64, Bool, Bytes?, Int) -> Void
@@ -36,13 +38,14 @@ import AppKit
 
     private init?() {
         guard let library = ChatLibrary.shared else { return nil }
-        let names = ["start", "open", "close", "moved", "seen", "folder", "look", "cover", "end", "land", "hold", "copy", "show", "diff_open", "diff_show", "diff_look", "diff_reveal",
+        let names = ["start", "create", "frame", "pointer", "detach", "close", "caret", "review_files", "folder", "look", "cover", "end", "land", "hold", "copy", "show", "diff_open", "diff_show", "diff_look", "diff_reveal",
                      "review_open", "review_load", "review_tab", "review_reply", "review_picture", "review_look", "review_go", "review_key"]
         let found = names.compactMap { name in library.symbol(name).map { (name, $0) } }
         guard found.count == names.count else { return nil }
         let functions = Dictionary(uniqueKeysWithValues: found)
         func function<T>(_ name: String, _: T.Type = T.self) -> T { unsafeBitCast(functions[name]!, to: T.self) }
-        open = function("open"); close = function("close"); moved = function("moved"); seen = function("seen")
+        create = function("create"); frame = function("frame"); pointer = function("pointer"); detach = function("detach")
+        close = function("close"); reviewFiles = function("review_files"); caret = function("caret")
         folder = function("folder"); look = function("look"); cover = function("cover"); end = function("end"); land = function("land"); hold = function("hold"); copy = function("copy")
         show = function("show")
         diffOpen = function("diff_open"); diffShow = function("diff_show"); diffLook = function("diff_look"); diffReveal = function("diff_reveal")
@@ -63,13 +66,13 @@ enum EditCommand: String, CaseIterable {
     var key: String { rawValue }
 }
 
-/// A view GPUI draws in the app: a chat's conversation (`ChatTranscript`), the changes (`DiffPage`) or a pull request
+/// A Rust view in the app: a chat's conversation (`ChatTranscript`), the changes (`DiffPage`) or a pull request
 /// (`PullRequestPage`). Its model has it; a view only attaches it (`ChatSurface`).
 @MainActor class SharedView {
     private struct Weak { weak var shared: SharedView? }
     private static var open: [UInt32: Weak] = [:]
 
-    /// Its view, once GPUI has made it.
+    /// Its view, once it has been made.
     private(set) var view: NSView?
     /// It has been given something to show.
     fileprivate(set) var ready = false
@@ -84,31 +87,18 @@ enum EditCommand: String, CaseIterable {
     private(set) var dark: Bool
     private(set) var surface: UInt32
 
-    /// Without the library, in a test that has none, it takes what it is given and draws nothing.
-    init(_ make: (ChatViewLibrary) -> (Bool, UInt32, UnsafeMutableRawPointer?, @convention(c) (UInt32, UnsafeMutableRawPointer?, UnsafeMutableRawPointer?) -> Void) -> UInt32) {
+    init(review: Bool = false, make: (ChatViewLibrary, Bool, UInt32) -> UInt32) {
         library = ChatViewLibrary.shared
         dark = NSApplication.shared.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         surface = dark ? 0 : 0xffffff
         guard let library else { return }
-        id = make(library)(dark, surface, nil) { id, _, view in
-            MainActor.assumeIsolated {
-                guard let shared = SharedView.open[id]?.shared else { return }
-                let view = view.map { Unmanaged<NSView>.fromOpaque($0).takeUnretainedValue() }
-                // GPUI is still at work: what waited goes to it after.
-                DispatchQueue.main.async { shared.made(view) }
-            }
-        }
+        id = make(library, dark, surface)
+        guard id != 0 else { return }
         Self.open[id] = Weak(shared: self)
-    }
-
-    private func made(_ view: NSView?) {
-        guard id != 0, let view else { return }
-        view.removeFromSuperview()
-        view.autoresizingMask = []
-        self.view = view
+        let canvas = RuneCanvas(id: id, library: library, review: review)
+        view = canvas
         paint()
         opened()
-        onPlace()
     }
 
     /// The view is there: what waited for it is given to it.
@@ -120,6 +110,11 @@ enum EditCommand: String, CaseIterable {
 
     fileprivate static func told(_ id: UInt32, _ what: UInt8, _ said: String) {
         guard let shared = open[id]?.shared else { return }
+        if what == 7 { (shared.view as? RuneCanvas)?.refresh(); return }
+        if what == 10, let delay = Double(said) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak shared] in shared?.hostChanged() }
+            return
+        }
         guard what == 4 else { return shared.told(what, said) }
         pasteboard.clearContents()
         pasteboard.setString(said, forType: .string)
@@ -146,13 +141,9 @@ enum EditCommand: String, CaseIterable {
     var isEditable: Bool { false }
 
     /// The view is in another window, or its window was covered, shown, made key or moved to another screen.
-    func hostChanged() {
-        guard let view else { return }
-        library?.moved(Unmanaged.passUnretained(view).toOpaque())
-    }
+    func hostChanged() { (view as? RuneCanvas)?.refresh() }
 
-    /// The view may have gone out of sight or come back, by itself or with what it is in. Out of sight it pays for none
-    /// of its three frames, each 23 MB on a large window; back, it is drawn at once, so it is never on screen empty.
+    /// Hidden surfaces detach from Metal while retaining their state.
     func sightChanged() {
         guard let view else { return }
         // `isHiddenOrHasHiddenAncestor` says no of a view being taken out of a hidden page, still in its window.
@@ -162,7 +153,7 @@ enum EditCommand: String, CaseIterable {
         // A column folded for the pane beside it is no other page.
         if view.window == nil || hidden.contains(where: { !($0.superview is NSSplitView) }) { left = true }
         if seen, left { left = false; cameIntoSight() }
-        library?.seen(Unmanaged.passUnretained(view).toOpaque(), seen)
+        (view as? RuneCanvas)?.setVisible(seen)
         self.seen = seen
         onSight(seen && drawn)
     }
@@ -178,16 +169,12 @@ enum EditCommand: String, CaseIterable {
     }
     private func end() {
         guard id != 0 else { return }
-        if let view {
-            // Its frames go now, and not whenever AppKit lets go of its layer.
-            library?.seen(Unmanaged.passUnretained(view).toOpaque(), false)
-            view.removeFromSuperview()
-        }
+        (view as? RuneCanvas)?.setVisible(false)
+        view?.removeFromSuperview()
         view = nil
         SharedView.open[id] = nil
         library?.close(id)
         id = 0
     }
-    /// One nobody closed goes too: GPUI holds its window until it is told.
     isolated deinit { end() }
 }

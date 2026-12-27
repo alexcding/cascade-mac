@@ -153,12 +153,11 @@ final class ChatLibrary: @unchecked Sendable {
 
     #if os(iOS)
     static let path = Bundle.main.privateFrameworksPath.map { $0 + "/CascadeChatView.framework/CascadeChatView" }
-    private static let prefix = "gpui_chat_"
     #else
     /// The app's; a test has the built app's.
     nonisolated(unsafe) static var path = Bundle.main.privateFrameworksPath.map { $0 + "/libCascadeChatView.dylib" }
-    private static let prefix = "cascade_chat_"
     #endif
+    private static let prefix = "cascade_chat_"
     /// One of the platform's own functions, which are the main thread's.
     func symbol(_ name: String) -> Pointer? { dlsym(handle, Self.prefix + name) }
 }

@@ -17,7 +17,7 @@ case "$profile" in ship|release) ;; *) echo "$usage" >&2; exit 2 ;; esac
 case "$platform" in
   mac) folder=mac other=ios target="" sdk=macosx name=libcascade_chat_view_mac.dylib oldest="" build="${CASCADE_CHAT_VIEW_TARGET:-$root/macos/.build/chat-view}" ;;
   ios|ios-sim)
-    folder=ios other=mac name=libgpui_chat.dylib oldest="${IPHONEOS_DEPLOYMENT_TARGET:?set IPHONEOS_DEPLOYMENT_TARGET}"
+    folder=ios other=mac name=librune_chat.dylib oldest="${IPHONEOS_DEPLOYMENT_TARGET:?set IPHONEOS_DEPLOYMENT_TARGET}"
     build="${CASCADE_CHAT_VIEW_TARGET:-$root/ios/.build/chat-view}"
     if [[ "$platform" == ios ]]; then target=aarch64-apple-ios sdk=iphoneos; else target=aarch64-apple-ios-sim sdk=iphonesimulator; fi ;;
   *) echo "$usage" >&2; exit 2 ;;
@@ -95,7 +95,11 @@ if [[ -e "$built" || -e "$given" ]]; then
     | while IFS= read -r file; do touch -c "$crate/$file"; done
 fi
 printf '%s\n' "$now" > "$given"
-clean cargo build --lib --profile "$profile" --locked --target-dir "$build" ${target:+--target "$target"} >&2
+if [[ "$folder" == ios ]]; then
+  clean ./build.sh "$target" "$profile" "$build" >&2
+else
+  clean cargo build --lib --profile "$profile" --locked --target-dir "$build" >&2
+fi
 
 # A source edited while it was being built is in neither fingerprint for certain: that library is used once and not kept.
 if [[ "$(fingerprint)" != "$print" ]]; then

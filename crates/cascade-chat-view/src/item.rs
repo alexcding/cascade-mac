@@ -1,10 +1,7 @@
 //! What a chat is made of, each thing in a row of its own: here is how each looks. `output.rs` makes them from a thread, as
 //! Alma lays out an agent's work; the window for the view by itself (`mac/page.rs`) reads them as JSON.
 //! Sizes are for text of 16 points, scaled as everything is (`Metrics::unit`).
-use crate::{Metrics, Palette, markdown::{MONO, copying, icon}};
-use gpui_kit::{prelude::FluentBuilder as _, *};
 use serde::Deserialize;
-use std::{ops::Range, rc::Rc};
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Item {
@@ -54,15 +51,6 @@ pub struct Changed { pub files: u32, pub added: u32, pub removed: u32, pub revie
 /// What the reader did that is the app's to answer.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act { Toggle(String), Link(String), Copied }
-/// Who hears of it. Without one, links open and nothing toggles.
-pub struct Acts(pub Rc<dyn Fn(Act)>);
-impl Global for Acts {}
-/// ChatGPT's buttons under a reply, measured on its iPhone app with text of 17: each has 31.7 points, its icon 19.1, and the
-/// first one's icon begins where the text does.
-const BUTTON: f32 = 29.8;
-const GLYPH: f32 = 18.;
-pub(crate) fn act(what: Act, cx: &App) { if let Some(acts) = cx.try_global::<Acts>() { (acts.0.clone())(what) } }
-
 impl Item {
     /// The items of a JSON list. One this does not know shows nothing and keeps its place, as what comes later is told by it.
     pub fn list(json: &str) -> Vec<Item> {
@@ -106,137 +94,6 @@ pub(crate) mod sheen {
     pub fn band(letters: usize, step: u32) -> (f32, f32) {
         let (n, spread) = (letters.max(1) as f32, 8.);
         ((-spread + (n + 2. * spread) * step as f32 / STEPS as f32) / n, spread / n)
-    }
-}
-
-/// What a row is drawn with.
-pub(crate) struct Look<'a> { pub p: &'a Palette, pub m: &'a Metrics, pub step: Option<u32>, pub now: f64 }
-impl Look<'_> {
-    fn u(&self, v: f32) -> Pixels { px(v * self.m.unit) }
-    /// Synara's tertiary text.
-    fn dim(&self) -> Hsla { self.p.muted.opacity(0.8) }
-    /// `color` as it looks on the page. GPUI lays a highlight's colour over the text's own, so a see-through one never makes it fainter.
-    fn solid(&self, color: Hsla) -> Hsla { Hsla { a: 1., ..self.p.surface.blend(color) } }
-    fn small(&self) -> Pixels { px(self.m.body * 0.875) }
-    /// A line of a list, not of prose: `leading-5`.
-    fn tight(&self) -> Pixels { px((self.m.body * 1.45).round()) }
-    fn icon(&self, name: &str, size: f32, color: Hsla) -> Svg { icon(name, self.u(size), color) }
-    fn counts(&self, added: u32, removed: u32) -> Option<Div> {
-        (added + removed > 0).then(|| div().flex().flex_shrink_0().gap(self.u(4.)).child(div().text_color(self.p.success).child(format!("+{added}"))).child(div().text_color(self.p.destructive).child(format!("-{removed}"))))
-    }
-    /// The room at the left of what a run of tool calls holds.
-    fn inset(&self, inset: u8) -> Pixels { self.u(20. * inset as f32) }
-    fn press(&self, id: &str, key: &Option<String>, row: Div) -> Stateful<Div> {
-        let row = row.id(SharedString::from(format!("press:{id}")));
-        match key.clone() {
-            Some(key) => { let fg = self.p.fg; row.cursor_pointer().hover(move |s| s.text_color(fg)).on_click(move |_, _, cx| act(Act::Toggle(key.clone()), cx)) }
-            None => row,
-        }
-    }
-    /// The sheen is the page's own colour laid over the words, not a colour for each letter: letters of two colours are
-    /// set apart from each other without their kerning, and a word moved as the band went over it.
-    fn words(&self, parts: &[Part], sheen: Option<u32>) -> Div {
-        let text: String = parts.iter().map(|p| p.text.as_str()).collect();
-        let mut marks: Vec<(Range<usize>, HighlightStyle)> = vec![];
-        let line = div().relative().overflow_hidden();
-        if let Some(step) = sheen {
-            let (middle, spread) = sheen::band(text.chars().count(), step);
-            let (none, most) = (self.p.surface.opacity(0.), self.p.surface.opacity(sheen::FADE));
-            let half = |at: f32, from: Hsla, to: Hsla| div().absolute().top_0().bottom_0().left(relative(at)).w(relative(spread)).bg(linear_gradient(90., linear_color_stop(from, 0.), linear_color_stop(to, 1.)));
-            return line.child(text).child(half(middle - spread, none, most)).child(half(middle, most, none));
-        }
-        let mut at = 0;
-        for p in parts {
-            let color = if p.failed { Some(self.p.destructive) } else if p.strong { Some(self.p.fg.opacity(0.85)) } else if p.faint { Some(self.p.muted.opacity(0.55)) } else { None };
-            let color = color.map(|c| self.solid(c));
-            if color.is_some() { marks.push((at..at + p.text.len(), HighlightStyle { color, font_weight: p.strong.then_some(FontWeight::MEDIUM), ..Default::default() })) }
-            at += p.text.len();
-        }
-        line.child(StyledText::new(text).with_highlights(marks))
-    }
-
-    /// Under a finished turn, as Alma's: how long it worked, when it ended, its copy button, and at the end what it changed.
-    pub fn end(&self, item: &Item, cx: &App) -> Stateful<Div> {
-        let Kind::Foot { copy, time, worked, changed } = &item.kind else { return div().id("end") };
-        let dim = |text: String| div().flex_shrink_0().text_size(self.small()).text_color(self.dim()).child(text);
-        let worked = worked.clone().map(|w| div().ml(self.u(if time.is_some() { 4. } else { 6. })).child(dim(if time.is_some() { format!("· Worked for {w}") } else { format!("Worked for {w}") })));
-        let changed = changed.as_ref().map(|c| {
-            let row = div().ml_auto().flex().flex_shrink_0().gap(self.u(6.)).text_size(self.small()).text_color(self.dim())
-                .child(if c.files == 1 { "1 file".to_string() } else { format!("{} files", c.files) }).children(self.counts(c.added, c.removed));
-            self.press(&format!("{}:changed", item.id), &c.review, row)
-        });
-        self.foot(&item.id, copy, time, false, cx).w_full().children(worked).children(changed)
-    }
-
-    /// Under a message: Synara's copy button and its time.
-    pub fn foot(&self, id: &str, copy: &Option<String>, time: &Option<String>, right: bool, cx: &App) -> Stateful<Div> {
-        let copy = copy.clone().filter(|c| !c.is_empty()).map(|c| div().ml(self.u(if right { 0. } else { -6.3 })).child(copying("copy", c.into(), "reply-copy", BUTTON, GLYPH, self.p, cx)));
-        let time = time.clone().map(|t| div().text_size(self.small()).text_color(self.dim()).child(t));
-        let row = div().id(SharedString::from(format!("foot:{id}"))).h(self.u(if self.m.touch { 33. } else { 23. })).flex().items_center();
-        if right { row.gap(self.u(4.)).justify_end().children(time).children(copy) } else { row.children(copy).children(time.map(|t| t.ml(self.u(6.)))) }
-    }
-    /// What went with the person's words, over their bubble.
-    pub fn files_sent(&self, files: &[String], extras: usize) -> Option<Div> {
-        let more = (extras > 0).then(|| if extras == 1 { "1 more attachment".to_string() } else { format!("{extras} more attachments") });
-        (!files.is_empty() || more.is_some()).then(|| div().flex().flex_wrap().justify_end().gap(self.u(6.)).pb(self.u(6.)).children(files.iter().cloned().chain(more).map(|name| {
-            div().flex().items_center().gap(self.u(6.)).max_w_full().px(self.u(10.)).py(self.u(6.)).rounded(self.u(10.)).border_1().border_color(self.p.border).text_size(self.small()).line_height(self.tight())
-                .child(self.icon("tool-paperclip", 13., self.dim())).child(div().min_w_0().truncate().child(name))
-        })))
-    }
-
-    /// Everything but Markdown.
-    pub fn draw(&self, item: &Item) -> AnyElement {
-        let (p, id) = (self.p, item.id.as_str());
-        match &item.kind {
-            Kind::Line { parts, icon, inset, toggle, open, chevron, shimmer, added, removed, state } => {
-                let sheen = self.step.filter(|_| *shimmer);
-                let row = div().flex().items_center().gap(self.u(6.)).py(self.u(2.)).max_w_full().text_color(self.dim()).line_height(self.tight())
-                    .children(icon.as_deref().map(|name| div().size(self.u(16.)).flex().flex_shrink_0().items_center().justify_center().child(self.icon(name, if self.m.touch { 16. } else { 14. }, self.dim()))))
-                    .child(div().min_w_0().truncate().child(self.words(parts, sheen)))
-                    .children(self.counts(*added, *removed))
-                    .children(self.standing(*state, *inset == 0))
-                    .when(*chevron, |d| d.child(self.turning(*open)));
-                self.within(item, *inset).flex().child(self.press(id, toggle, row)).into_any_element()
-            }
-            Kind::Thought { text, inset } => self.within(item, *inset).child(div().w_full().italic().text_size(self.small()).line_height(self.tight()).text_color(p.muted).child(text.clone())).into_any_element(),
-            Kind::Working { text, since } => {
-                let part = Part::of(match since { Some(at) => format!("{text}{}", clock(self.now - at)), None => text.clone() });
-                div().w_full().flex().text_color(self.dim()).line_height(self.tight()).child(self.words(&[part], self.step.filter(|_| since.is_some()))).into_any_element()
-            }
-            Kind::Divider { text } => div().w_full().flex().items_center().gap(self.u(16.)).py(self.u(12.)).text_size(self.small()).text_color(self.dim())
-                .child(self.rule().flex_1()).child(div().min_w_0().truncate().child(text.clone())).child(self.rule().flex_1()).into_any_element(),
-            Kind::Banner { title, text } => div().w_full().px(self.u(14.)).py(self.u(10.)).rounded(self.u(12.)).border_1().border_color(p.destructive.opacity(0.25)).bg(p.destructive.opacity(0.06))
-                .child(div().flex().items_center().gap(self.u(6.)).font_weight(FontWeight::MEDIUM).text_color(p.destructive).child(self.icon("tool-circle-alert", 14., p.destructive)).child(title.clone()))
-                .child(div().text_color(p.muted).child(text.clone())).into_any_element(),
-            Kind::Detail { title, text, note, failed, inset } => self.within(item, *inset).child(
-                div().w_full().overflow_hidden().rounded(self.u(10.)).bg(p.code).px(self.u(12.)).py(self.u(8.))
-                    .children(title.clone().map(|t| div().pb(self.u(4.)).text_size(self.small()).line_height(self.tight()).text_color(self.dim()).child(t)))
-                    .child(div().font_family(MONO).text_size(px(self.m.code)).line_height(px(self.m.code * 1.6)).text_color(if *failed { p.destructive } else { p.muted }).child(text.clone()))
-                    .children(note.clone().map(|t| div().pt(self.u(4.)).text_size(self.small()).text_color(self.dim()).child(t))),
-            ).into_any_element(),
-            Kind::Note { text } => div().w_full().text_size(self.small()).text_color(self.dim()).child(text.clone()).into_any_element(),
-            _ => div().into_any_element(),
-        }
-    }
-    /// What belongs to a run of steps stands in from it, along a line at its left that goes on to the next of them.
-    fn within(&self, item: &Item, inset: u8) -> Div {
-        let more = if item.gap < 10. { -item.gap } else { 0. };
-        div().relative().w_full().pl(self.inset(inset)).when(inset > 0 && item.id.starts_with(crate::output::OURS), |d| {
-            d.child(div().absolute().left(self.u(6.)).top_0().bottom(self.u(more)).w(self.u(2.)).bg(self.p.fg.opacity(0.1)))
-        })
-    }
-    /// How a call stands: it runs, failed, or is done. A run of them that is done says nothing of it.
-    fn standing(&self, state: State, run: bool) -> Option<Svg> {
-        match state {
-            State::Runs => Some(self.icon("tool-spinner", 12., self.dim()).with_transformation(Transformation::rotate(percentage(self.step.unwrap_or(0) as f32 / sheen::STEPS as f32)))),
-            State::Failed => Some(self.icon("tool-circle-alert", 13., if run { self.dim() } else { self.p.destructive })),
-            State::Done if !run => Some(self.icon("tool-check", 12., self.dim())),
-            _ => None,
-        }
-    }
-    fn rule(&self) -> Div { div().h(px(1.)).w_full().bg(self.p.border) }
-    fn turning(&self, open: bool) -> Svg {
-        self.icon("tool-chevron-right", 12., self.dim()).when(open, |s| s.with_transformation(Transformation::rotate(percentage(0.25))))
     }
 }
 

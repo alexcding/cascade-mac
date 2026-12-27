@@ -1,7 +1,7 @@
 //! What the Changes tab shows, without its drawing: the pull request as the backend tells it (`pull_requests/changes.rs`),
 //! its patch as files with their hidden lines, the tree of them, and what a filter and a range of commits leave.
 use crate::diff::{Parsed, Status, lines_of, parse};
-use gpui_kit::component::diff::DiffFile;
+use crate::sheet::DiffFile;
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -168,7 +168,7 @@ pub fn files(patch: &str, space: bool) -> Vec<File> {
         }).collect();
         let path = if p.new.is_empty() { p.old.clone() } else { p.new.clone() };
         let mut file = File { old: p.old.clone(), status: p.status.unwrap_or(Status::Modified), binary: p.binary, adds: p.adds, dels: p.dels, mode: p.mode.clone(), hunks, note: None,
-            shown: lines_of(&path, None).unwrap_or_else(|| DiffFile::parse("diff --git a/x b/x\n").unwrap().remove(0)), between: Vec::new(), tail: 0, contents: None, gaps: HashMap::new(), all: false, loaded: false, path };
+            shown: lines_of(&path, None).unwrap_or_default(), between: Vec::new(), tail: 0, contents: None, gaps: HashMap::new(), all: false, loaded: false, path };
         file.build(space);
         file
     }).fold(Vec::new(), |mut all: Vec<File>, file| {
@@ -487,7 +487,7 @@ pub fn ago(iso: &str, now: i64) -> String {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
-    use gpui_kit::component::diff::DiffSide;
+    use crate::sheet::DiffSide;
 
     const TWO: &str = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -30,3 +30,4 @@ fn b\n l30\n+new\n l31\n l32\n@@ -40,4 +41,3 @@ fn c\n l40\n-l41\n l42\n l43\n";
     fn whole() -> Arc<Vec<String>> {

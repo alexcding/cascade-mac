@@ -12,8 +12,6 @@ import AppKit
 
     /// What the reader did: `toggle`, `link`, `atEnd` or `nearTop`.
     var tell: (JSONValue) -> Void = { _ in }
-    /// The last rows that came before there was a view.
-    private var waitingRows: (rows: ChatRows.Rows, fresh: Bool)?
     /// What the message box covers of its foot.
     private(set) var foot: CGFloat = 0
     /// Each it was told; for tests.
@@ -25,12 +23,7 @@ import AppKit
     private var settled = false
     override var drawn: Bool { ready && settled }
 
-    init() { super.init { $0.open } }
-
-    override func opened() {
-        placed()
-        if let (rows, fresh) = waitingRows { waitingRows = nil; give(rows, fresh: fresh) }
-    }
+    init() { super.init { library, _, _ in library.create() } }
 
     override func told(_ what: UInt8, _ said: String) {
         switch what {
@@ -47,14 +40,19 @@ import AppKit
 
     /// The conversation's rows; `fresh` opens it at its end.
     func show(_ rows: ChatRows.Rows, fresh: Bool, folder: String) {
+        guard view != nil else { return }
         if self.folder != folder {
             self.folder = folder
-            if view != nil { give(folder: folder) }
+            give(folder: folder)
         }
-        if view == nil { waitingRows = (rows, fresh || waitingRows?.fresh == true) } else { give(rows, fresh: fresh) }
+        if let items = rows.take() {
+            library?.show(id, items, fresh)
+            refresh()
+        }
         shown()
     }
-    private func give(_ rows: ChatRows.Rows, fresh: Bool) { if let items = rows.take() { library?.show(id, items, fresh) } }
+
+    private func refresh() { (view as? RuneCanvas)?.refresh() }
 
     func setFoot(_ foot: CGFloat) {
         guard foot != self.foot else { return }
@@ -78,15 +76,17 @@ import AppKit
         guard view != nil else { return }
         library?.look(id, dark, surface, Float(Self.textSize * zoom))
         give(folder: folder)
+        refresh()
     }
     private func placed() {
         guard view != nil else { return }
         library?.cover(id, 0, Float(foot))
+        refresh()
     }
     /// The shared view's text on a Mac (`Metrics::MAC`).
     private static let textSize: CGFloat = 14
 
-    func toEnd() { library?.end(id) }
+    func toEnd() { library?.end(id); refresh() }
     /// A chat switched to is where it was left. One left at its end is at the end there is now, never on its way down.
     override func cameIntoSight() { if atEnd { library?.land(id) } }
     /// A row is about to open or close: the page stays with it.

@@ -1,6 +1,6 @@
 # Where this comes from
 
-`cascade-chat-view` draws a chat's conversation with GPUI, on the Mac and the iPhone alike. **How a message looks began as Synara's,
+`cascade-chat-view` draws a chat's conversation with Rune, on the Mac and the iPhone alike. **How a message looks began as Synara's,
 its Markdown is now ChatGPT's, one style for both apps. How it moves is Alma's.** This file says which part is from what.
 
 | | From | Version | Licence |
@@ -9,19 +9,13 @@ its Markdown is now ChatGPT's, one style for both apps. How it moves is Alma's.*
 | Markdown: rules, file icons, alerts | [Synara](https://github.com/Emanuele-web04/synara) | 2.6.0, commit `5f6ef87843675327a740eafb743483983a1e2671` | MIT |
 | Message rail: look, animation, card | Synara's trail; worked by a finger as Alma's | as above | MIT |
 | Motion: letters coming out, the page gliding after them, when it follows | Alma (`src/ios-native/Alma`) | 0.4.3078 | MIT |
-| Drawing and layout | GPUI 0.3.0, GPUI Kit 1.1.0 (patched, below) | | Apache-2.0 |
-| Maths | [RaTeX](https://github.com/erweixin/RaTeX), a Rust port of KaTeX, which Synara uses | 0.1.16 | MIT |
-| Diagrams | [merman](https://github.com/Latias94/merman), which redoes Mermaid 12.4.1, the release Synara uses | 0.14.0 | MIT or Apache-2.0; its ELK layout EPL-2.0 |
-| Code colours | tree-sitter, in ChatGPT's light and dark code colours | | MIT |
+| Chat, patch and review rendering | [Rune and Rune Kit](https://github.com/anomalyco/rune/tree/591bc516d500b169855c176a50eab40f38c11dec) | `591bc516` | MIT |
 
-Synara's, Alma's and Octicons' licences are in `licenses/`, GPUI's and the Kit's beside their code in `vendor/`.
-
-The folders: `src/` is the view; `mac/` the library the Mac app loads (`lib.rs`; `macos/scripts/build-chat-view.sh` in the
-app's build) and a window for it by itself (`chat-page`, `chat-bench`); `ios/` the library an
-iPhone app loads (`ios/build.sh` by itself, `ios/scripts/build-chat-view.sh` in the app's build). **Both of Cascade's
-apps draw every chat with it.** It needs the Rust that `rust-toolchain.toml` names, newer than the rest of Cascade does;
-rustup installs that one beside the others and leaves the default as it is. Both apps get the library from `library.sh`, which keeps
-each one it builds under a fingerprint of all that went into it and builds only what it has not kept; `library-test.sh` checks that.
+Licences and notices are kept in `licenses/`. The Mac library in `mac/lib.rs` hosts
+chat, local diffs and pull requests. The iPhone library in `ios/lib.rs` enables just
+the conversation renderer. Each app packages its library with `scripts/build-chat-view.sh`.
+Both use the compiler pinned by `rust-toolchain.toml`. The shared build script
+`library.sh` fingerprints the sources and tools. Run `library-test.sh` to check cache invalidation.
 
 What to draw is a list of items (`item.rs`): each a kind, its words and the room under it. `output.rs` makes it from a
 thread as Cascade's backend gives it, laid out as Alma lays out an agent's work (`Agents/AgentChatItems.swift`): a run of tool
@@ -30,25 +24,52 @@ took and what it changed. A message sent while a turn is at work stands after th
 own chat, which the Mac app opens. Both apps call it through the same C functions (`thread.rs`) and the same Swift
 (`macos/Services/Chat/ChatRows.swift`).
 
+## Conversation renderer
+
+`src/rune_chat.rs` builds the conversation and keeps rows keyed across streaming updates. `src/rune_chat/rows.rs`
+draws the eleven row types with Rune Kit Markdown, syntax highlighting, math and Mermaid. The original
+SVG assets, message grouping, zoom metrics, rail and thread reader are shared. `src/markup.rs` handles local
+image paths, file icons, code labels and the Synara rules for note links and malformed table separators.
+`src/rune_chat/host.rs` drives a Rune `LayerHost` on the native view's Metal layer. Neither app opens a Rune window.
+
+### Mac text anti-aliasing
+
+Chat, diffs, pull requests and their Mac snapshots use `MAC_FONT_SMOOTHING`.
+Rune's `FontSmoothing::Off` keeps anti-aliased edges while disabling the additional
+stroke dilation. This matches the GPUI Core Graphics configuration. To compare the
+two settings on a fixed fixture, run `rune-page` with `--font-smoothing on` and
+`--font-smoothing off` at the same scale.
+
+### iOS system fonts
+
+Use Xcode or `ios/build.sh` for iOS. A plain `cargo build` uses upstream Rune without the local patch.
+`ios/rune-fonts.py` finds the locked `rune-text-fonts` crate through Cargo metadata, copies it into
+the build directory and applies `ios/rune-fonts.patch` with a [Cargo path override](https://doc.rust-lang.org/cargo/reference/overriding-dependencies.html#paths-overrides).
+The checkout in Cargo's cache stays untouched. The Mac has no override.
+
+Rune's [font loader](https://github.com/anomalyco/rune/blob/591bc516d500b169855c176a50eab40f38c11dec/crates/rune-text-fonts/src/fonts/system_fonts/mmap.rs)
+copies files unless it recognizes their canonical paths as immutable. The patch recognizes the iOS system's
+FontServices CorePrivate directory. For simulator paths prefixed by a runtime root, it requires both a system
+font directory and a local read-only volume, checked on the open descriptor. Other paths retain Rune's original
+policy. The glyphs still come from the same fonts. On a Rune upgrade, repeat the cold fallback-font test and
+the mixed scroll test in `rune/README.md` to check whether the override can be retired.
+
+The comparison tools extract the original GPUI implementation from Git history.
+See [the benchmark notes](rune/README.md) for the pinned revision and workloads.
+The two renderers can differ in text shaping, table widths, alerts, diagrams and syntax colouring.
+
 ## File by file
 
 Synara paths are under `apps/web/src`, vendored in this repository at `macos/web/chat/vendor/synara`.
 
 | Here | From |
 |---|---|
-| `markdown.rs` `style`, `Palette`, `code_theme`, `view_user` | ChatGPT's page, see "The Markdown's look" |
-| `markdown.rs` `fence`, `code_header` | `lib/codeFence.ts`; its look is ChatGPT's |
-| `markdown.rs` `alert` | GitHub alerts in `components/ChatMarkdown.tsx` |
-| `markdown.rs` `Marks`, `file_icon` | the icons of files, `lib/linkChips.ts` |
-| `diagram.rs` | `components/MermaidDiagram.tsx`, `MermaidDiagramViewer.tsx`; drawn by merman |
+| `rune_chat/rows.rs` | ChatGPT typography, work rows and controls rendered with Rune Kit |
+| `markup.rs`, `synara.rs`, `dollars.rs` | Synara link chips, tables, line breaks, image rows and math delimiter rules |
 | `icons.rs`, `icons/` | Synara's central icons (generated list) |
 | `icons/tool-*` | the icons of Synara's work rows, by the names `output.rs` gives |
 | `icons/reply-*` | our own drawings of the buttons under a reply, to the sizes of ChatGPT's iPhone app (`item.rs` `BUTTON`) |
-| `item.rs`, the rows in `chat.rs` | `components/chat/MessagesTimeline.tsx`, `TimelineWorkEntryRow.tsx`: work rows, details, changed files, dividers |
-| `bar.rs` | macOS's own overlay scroll bar: 7 points, 11 with a track under the pointer, gone at rest; or always there where System Settings says so |
-| `math.rs` | KaTeX's 1.21 times the text; laid out by RaTeX |
-| `chat.rs` `row` | `components/chat/MessagesTimeline.tsx`: bubble, column width, space between rows |
-| `chat.rs` `grew`, `keep_up`, `watch_wheel` | Alma `Chat/ChatCollectionView.swift` |
+| `item.rs`, the rows in `rune_chat/rows.rs` | `components/chat/MessagesTimeline.tsx`, `TimelineWorkEntryRow.tsx`: work rows, details, changed files, dividers |
 | `motion.rs` | Alma; each constant names its file (`k`) |
 | `rail.rs` | `components/chat/MessageTrail.tsx`, `messageTrail.logic.ts`: bars, swell, 90 ms turns, card, where a click lands |
 | `rail.rs` `touch`, `HOLD`, `SIDEWAYS`, `TOUCH` | Alma `Chat/TurnRail.swift`: a finger holds, slides and lets go |
@@ -73,7 +94,7 @@ All of it is in proportion to the text: 14 points on the Mac, as ChatGPT's app t
 | The person's bubble | corners of 22, 16 and 10 inside; `#e9e9e9` at 50%, dark `#333` at 85% |
 
 Ours alone: the copy button under a table, the button that wraps code, a file link's icon, and GitHub's alerts, which stand as quotes in
-their own colour. Theirs underlines links with dots, which GPUI cannot draw, and has a button that runs Python.
+their own colour. Theirs underlines links with dots, and has a button that runs Python.
 
 ### Motion (`motion.rs`)
 
@@ -87,53 +108,13 @@ their own colour. Theirs underlines links with dots, which GPUI cannot draw, and
 
 Two of its tests hold it to curves logged from Alma's own list.
 
-## The kit's patches
-
-GPUI Kit draws Markdown, but not as ChatGPT does or by Synara's rules, so the copy in `vendor/gpui-kit` is changed. It is 1.1.0 at commit
-`f168e6f`, only the two crates changed here, without their
-tests and examples; the others come from crates.io. What was changed in it, and in GPUI's Apple and
-iPhone platform crates (0.3.0), is in `vendor/patches`; run `vendor/patches.sh` after another change to write them again.
-
-- `text/state.rs`: text up to 32 KB is read as it is set, not 4 KB, so a chat that opens has its height from the first frame.
-- `text/inline.rs`: where a wrapped line's rows end is read from the wraps, not looked for from the line's start for each: a log's one long line took 150 ms a frame on an iPhone.
-- `text/inline.rs`, `node.rs`: a text's highlights are shared and the runs made of them kept from frame to frame, where a long block of code had thousands of each built again for every one.
-- `text/inline_flow.rs`: a paragraph with inline code builds only its pieces near the screen while nothing is selected, not each of thousands in every frame.
-- `text/node.rs`, `document.rs`: margins that collapse as CSS's do (`flow_gap`), heading sizes, list markers, check boxes, quotes, links, code headers.
-- `component/highlighter/languages/{diff,json,markdown}`: a line taken out, a key and a heading's marks take the colours they have there.
-- `text/utils.rs`, `node.rs`: table columns' widths, from Synara's `lib/markdownTableLayout.ts`.
-- `text/format/dollars.rs`: which dollars are maths, from `protectLiteralMarkdownDollars` in `ChatMarkdown.tsx`.
-- `text/format/synara.rs`: table repair, `[[notes]]`, `<br>` and pictures on lines of their own, from
-  `lib/markdownTableRepair.ts`, `remarkWikiLinks.ts`, `remarkHtmlBreaks.ts` and `remarkImageRows.ts`; and the person's
-  line breaks (`remark-breaks`). The repair keeps the text's length, so a selection still finds its place in the source.
-- `text/{state,inline,stream_fade}.rs`: a reveal the host drives (`set_reveal`), which `motion.rs` moves.
-- `text/{node,text_view,state}.rs`: `code_block_body`, which puts a diagram where a block's code would be.
-- `component/diff/{mod,state,document}.rs`, for the Changes diff: a click on a line's number (`on_line_number_click`), something drawn over a
-  line (`render_line_overlay`), files read again with the reader's place and the colours kept (`refresh_files`), going to a notice's file
-  (`scroll_to_notice`), and folding from outside. For GitHub's pull request: `diff/sheet.rs`, new, draws the diff's rows as a page of files
-  (`DiffSheet`: each file's head and foot, a bar between hunks, a line's own cards, "+" over a line's number and a drag over several);
-  `state.rs` and `selection.rs` tell where the reader is (`top_file`, `DiffEvent::Scrolled`) and leave what is pressed in a card alone. `component/locales/ui.yml`: what a gap between hunks says.
-- `base/scroll_bounce.rs`, `scrollbar.rs`: a diff's scroll bar shows while the person scrolls it. The wrapper that bounces the list keeps the
-  wheel to itself, so the bar never heard of it (`moved_within`).
-- `component/input/search.rs`: one icon the released `gpui-kit-assets` does not have yet; nothing here shows it.
-- `gpui_platform_apple/text_system.rs`: letter spacing (a made-up font feature, `TRAK`), and the medium weight, which
-  the font matcher missed. No font smoothing, which drew every stroke a sixth thicker than ChatGPT's text.
-- `gpui_platform_ios`: `embed.rs`, a GPUI view inside another app's own view, drawn when that app says.
-- `gpui_platform_macos`: `embed.rs`, the same on a Mac, where it draws by itself: GPUI's window is made and never shown, its
-  view goes into the app's window, and what GPUI asks of its window (screen, scale, key, covered or not, where the pointer
-  is) it asks of the one its view is in. It takes over no run loop, menu, delegate or tabbing of the app's. Files dropped on it are its own
-  only where it asks for them (`take_files`: a pull request does, a chat leaves them to the app's message box), and a drag tells it of the pointer first,
-  which GPUI otherwise takes to be nowhere after a key.
-  Out of sight its layer gives up its frames, and it is drawn before it is seen again (`set_seen`). The last one shown the layer keeps,
-  whatever its size is made: an empty frame shown in its place does not free it, nor another device or frame count. So that one is made
-  volatile (`metal_renderer.rs`, `release_frames`; `texture_memory.rs`), and costs nothing. Not by `setContents: nil`: the layer then shows nothing it draws later.
-
 ## What differs between the Mac and the iPhone
 
-Only `Metrics` (sizes, and `touch`) and `Scroll`. On the Mac the view scrolls itself. On the iPhone the app's own scroll
-view does, for a finger's fling and bounce, and tells the view where it stands; so its scroll bar is iOS's own, and the Mac's is
-`bar.rs`, which counts a row not laid out yet as an average one and moves its knob as far as the page moved (`Knob`), so it does not jump when
-such a row turns out taller. Copying goes through GPUI's clipboard on
-both; text is selected with the pointer on the Mac only.
+On macOS, `RuneCanvas.swift` handles pointer events, scrolling and the display link for a virtual list.
+It detaches the layer while the transcript is hidden. On iOS, `RuneChat.swift` owns one shared layer.
+`ChatRowsView.swift` keeps UIKit scrolling, gestures, selection menus and the display link. Rune measures
+the newest messages first and prepends batches as the reader scrolls back. UIKit adjusts its offset by the
+measured height of each batch. Both hosts write the selected text to their native pasteboard.
 
 ## In the Mac app
 
@@ -141,16 +122,16 @@ Every chat is this view, filling its pane (`macos/Scenes/Chat/ChatTranscriptView
 approval or the agent's questions stand in the box's place (`AgentPromptPanel.swift`). `TerminalChat` holds the two, for a terminal session's
 chat and for one of our own (`LiveChat`). A turn's changed files open the app's diff. Not in it: ⌘F, Select All, editing, reverting and
 forking from a message, undoing a turn's files, inline visuals (their tool is not offered), what voice control would read of it, and VoiceOver.
-Text is selected with the pointer and copied with Edit → Copy (`cascade_chat_copy`; the app writes the clipboard). GPUI runs inside the app here, so the
-vendored `gpui-platform-macos` (`embed.rs`) leaves what is the whole app's alone: its menus, delegate, appearance, notifications, activation and quitting.
+The app owns the menus, clipboard and windows. The display link drives the Metal surface.
+`src/native.rs` hosts diff and review states, with `mac/lib.rs` dispatching calls by view ID.
 
 ## The Changes diff
 
-`diff.rs`, on the Mac only, is the working changes, a commit's patch and a chat turn's: GPUI Kit's own `diff`, which reads the patch, lays
-the lines out and draws only those on screen. Ours: what a file of no text says (binary, a new mode, a rename), the untracked files as a list at
-the end, the numbers that open a line, and Discard over a block, which goes by its place in the patch as the backend splits it
-(`local/patch.rs`). The app gives it a snapshot as JSON, read on a worker (`cascade_chat_diff_read`), and hears back as JSON (`Told` 5).
-Colours are this view's palette and the text the app's code font. `PATCH=file.patch OUT=out.png diff-page` (in `mac/`) draws one.
+`diff.rs` reads the working tree, commit or chat patch on a worker. `diff/page.rs` renders a virtual
+list with foldable files, line links, discard controls, binary notices and untracked files.
+A discard carries the snapshot revision and file, hunk and block indices from the same fixture
+as the backend's `local/patch.rs`. `sheet.rs` supplies line numbers and syntax highlighting to
+both diff views. Paired edits highlight the changed middle between the shared prefix and suffix.
 
 ## GitHub's pull request
 
@@ -164,50 +145,48 @@ In Summary: the description and comments (written, edited, deleted, hidden, quot
 their threads and the lines they are on, commits, what happened, the checks, the merge in each of its ways (at once, when it is ready, past the rules,
 through a queue), its stack, updating and deleting the branch, drafts, closing, and the side: reviewers, assignees, labels, milestone, linked issues,
 notifications (`gh` needs its `notifications` scope), locking. Not in it: restoring a branch (GitHub's API has no way), Projects, and videos, which are links.
-GitHub's Markdown is made the kit's by `told.rs` `clean`; a picture's width is told at the end of its address, which the kit's patch reads.
+GitHub Markdown passes through `told.rs` before Rune Kit renders it.
+`card.rs` applies Primer typography and colours. `input.rs` connects Rune text editors to AppKit
+keyboard commands, paste, input methods and file drops. `sheet_view.rs` lays out virtual rows.
 
 In Changes: the commit range, the tree and its filters, unified and split, whitespace, Viewed, folding, hidden lines, pictures before and after,
 comments on a line, lines or a file, at once or in a review, replies, edits, reactions, hiding, resolving, suggestions one by one or in a batch,
 the review and its verdict, line links and GitHub's keys. What is being written holds the lines it was begun on: when they read otherwise
 (new commits, other commits chosen) it is not sent until its lines are picked again, and one whose file or thread is no longer shown stands over the diff.
 With only some commits shown, what GitHub would put on another line is not sent, and the box says why. Not in it: the "Only files owned by you" filter (it needs CODEOWNERS), a rendered
-Markdown diff, and outdated threads, which are in Summary. Words changed in a line are marked by the kit's own reading of
-the two lines, which now and then differs from GitHub's.
+Markdown diff, and outdated threads, which are in Summary.
 
-`BACKEND= PROJECT= REPO= NUMBER= DO='wait 3000; shot a.png' review-page` (in `mac/`) opens one over a running backend, at its Summary with `SUMMARY=1`; `READ=1` writes nothing. With `SAMPLE=folder` it answers from that folder's `changes.json` and `conversation.json` instead and asks nobody; `cost name` and `fling frames` in `DO` then print what the main thread spent, on each answer and each frame, and the memory. Making a highlighter reads its language's rules, tens of milliseconds, so a thread's lines are coloured in the background, one highlighter a language (`Review::light`). Its tests
-work it as a person does (`review/tests.rs`, `review/tests/talk.rs`), and need a debug build.
+Run `cargo test --locked --lib` for Rune pointer and keyboard tests with mock replies.
+The Mac's `OpenPullRequestTests` and `DiffPageTests` also exercise the Swift bridge.
+To capture a tab from a local JSON response without connecting to GitHub, run
+`REVIEW=/path/to/changes.json cargo run --locked --all-features --bin rune-page -- --size 1050x760 --settle --snap /tmp/files.png`.
+For Summary use a conversation response and add `SUMMARY=1`. These captures omit the app's outer
+header and any avatars or files that would require network access.
+
+On a Mac where display links are paused, set `TEST_RUNNER_CASCADE_CHAT_CLOCK=1` for the test clock.
 
 ## The rail
 
 A bar for each message the person sent. At the left, where Synara has it, on both; Alma's phone app has its own
 at the right. On the Mac the pointer works it as in Synara: over it the bars swell and the card shows, a click goes to the
 message; pressed, it is dragged as Alma's is, off to the side too, and goes to the message it is let go on. On the iPhone it is the same under a finger: the host gives
-it one that touches the bars at once, or one that has rested beside them, on `gpui_chat_rail`'s strip, for `HOLD` seconds
-(`gpui_chat_rail_touch`), and scrolls where it says; and it tells what its own bars cover (`gpui_chat_cover`), for the rail to stand between them. Ours alone: a rail taller than its room keeps the message being read in
+it one that touches the bars at once, or one that has rested beside them, on `cascade_chat_rail`'s strip, for `HOLD` seconds
+(`cascade_chat_rail_touch`), and scrolls where it says; and it tells what its own bars cover (`cascade_chat_cover`), for the rail to stand between them. Ours alone: a rail taller than its room keeps the message being read in
 view, a finger reaches all of it, and beside a narrow column it stands in the text's margin where Synara hides it. Left out:
 the bars moving with a microphone's level, and working it from the keyboard.
 
-## Known differences from the two
+## Checking the conversation
 
-- Tree-sitter reads code itself; some words take another of the palette's colours than their page gives them, or none (JavaScript's variables).
-- A picture that cannot be read shows its description, not Synara's card with Retry and Download. One on the web is never
-  fetched.
-- The right edge always leaves the scroller its 10 points; Synara's page takes them back when it does not scroll.
-- A dashed table row is repaired only where the new one fits in as many characters: a head of up to twice its cells.
-- Diagrams: merman measures words a little differently, so boxes can be a few points off; there is no full-screen button, a
-  zoomed one is dragged with the pointer only, and the rarest kinds (C4's and architecture's icons, Wardley, …) stay code.
-- Not here yet: skill and mention chips, right-to-left text.
+From `crates/cascade-chat-view`, capture the Rune conversation with the shared fixture.
 
-## Checking it
+```sh
+cargo run --locked --release --no-default-features --features snapshots --bin rune-page -- \
+  --size 780x780 --scale 2 --settle --snap /tmp/rune.png --tree /tmp/rune.json
+```
 
-`MD=file.md OUT=out.png chat-page` (in `mac/`) draws a message by itself; `DARK=1`, `PHONE=1`, `W=` and `H=` say how.
-`THREAD=thread.json UP=1` turns the wheel up through a whole chat and prints where the scroll bar goes. `STREAM=1` has `chat-page` write the message as an agent does. `chat-bench` measures streaming, scrolling, switching, memory and idling.
+Set `DARK=1` for the dark palette. For a phone use `PHONE=1` and `--size 393x852`.
+`ITEMS` accepts another JSON list. The Mac's `ChatTranscriptTests` and the iOS `ChatScrollTests`
+exercise the actual app hosts. Run the shared renderer tests with `cargo test --lib --all-features`.
 
-Read its processor use beside a run of an older build made at the same time: on a busy Mac both come out at up to twice as much. The memory
-it prints holds about 225 MB of the graphics driver's own on an M4 Max: any program that draws with Metal has it while it draws, and it is
-given back some two seconds after the last frame.
-
-## Size
-
-The iPhone's library, as `ios/build.sh` makes it, is 72 MB, 19.5 MB zipped. About 39 MB of it is the grammars that colour
-code (Kotlin, C#, Swift, Scala and C++ are half of that; each is a feature of `gpui-component`), and about 8 MB merman.
+See [the benchmark notes](rune/README.md) for Mac and iPhone measurements and limitations.
+Those workloads measure conversation scrolling. They do not measure pull request performance.

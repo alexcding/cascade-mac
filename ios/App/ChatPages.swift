@@ -67,6 +67,20 @@ enum ChatPages {
 
     /// Scrolls the page a step at each beat, and times what it takes to lay out and draw it there.
     @MainActor final class Run: NSObject {
+        // TASK_VM_INFO counts the whole app. Sample after timing layout
+        // so the measurement itself stays outside the reported step time.
+        private var memory = [Double]()
+        static func footprint() -> Double? {
+            var info = task_vm_info_data_t()
+            var count = mach_msg_type_number_t(MemoryLayout.size(ofValue: info) / MemoryLayout<integer_t>.size)
+            let result = withUnsafeMutablePointer(to: &info) {
+                $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                    task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+                }
+            }
+            guard result == KERN_SUCCESS else { return nil }
+            return Double(info.phys_footprint) / 1048576
+        }
         private(set) var times = [Double]()
         private let scroller: UIScrollView
         private var link: CADisplayLink?, step: CGFloat
@@ -86,13 +100,15 @@ enum ChatPages {
             scroller.setNeedsLayout()
             scroller.layoutIfNeeded()
             times.append((CACurrentMediaTime() - began) * 1000)
+            if let mib = Self.footprint() { memory.append(mib) }
         }
-        func stop() { link?.invalidate(); times.sort() }
+        func stop() { link?.invalidate(); times.sort(); memory.sort() }
         func at(_ part: Double) -> Double { times[min(times.count - 1, Int(Double(times.count) * part))] }
         func report(_ name: String) -> String {
             "SCROLL " + name.padding(toLength: 15, withPad: " ", startingAt: 0)
                 + String(format: "%4d frames  median %5.1f  p90 %5.1f  p99 %5.1f  most %5.1f ms  over a beat %d  tall %.0f", times.count, at(0.5), at(0.9), at(0.99), at(1),
                          times.filter { $0 > 8.3 }.count, scroller.contentSize.height)
+                + (memory.isEmpty ? "" : String(format: "  footprint median %.1f max %.1f MiB", memory[memory.count / 2], memory[memory.count - 1]))
         }
     }
 

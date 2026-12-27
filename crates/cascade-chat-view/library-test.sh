@@ -7,6 +7,8 @@ work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 crate="$work/repo/crates/cascade-chat-view"
 mkdir -p "$crate"/{src,mac,ios,vendor/kit} "$work/repo/macos/scripts" "$work/home/.cargo/bin"
 cp "$here/library.sh" "$crate/"; cp "$here/../../macos/scripts/cargo-env.sh" "$work/repo/macos/scripts/"
+cp "$here/ios/build.sh" "$crate/ios/"
+echo 'print("paths = []")' > "$crate/ios/rune-fonts.py"
 for file in src/lib.rs mac/lib.rs ios/lib.rs vendor/kit/lib.rs Cargo.lock SOURCES.md; do echo "// $file" > "$crate/$file"; done
 echo target/ > "$crate/.gitignore"
 git -C "$work/repo" init -q; git -C "$work/repo" add -A
@@ -18,10 +20,10 @@ cat > "$work/home/.cargo/bin/cargo" <<'C'
 echo x >> "$HOME/builds"
 while [[ $# -gt 0 ]]; do case "$1" in --profile) p="$2" ;; --target-dir) d="$2" ;; --target) t="$2/" ;; esac; shift; done
 [[ ! -f "$HOME/fails" ]] || exit 1
-mkdir -p "$d/${t:-}$p"; lib="$d/${t:-}$p/libgpui_chat.dylib"
+mkdir -p "$d/${t:-}$p"; lib="$d/${t:-}$p/librune_chat.dylib"
 [[ ! -f "$lib" || -n "$(find ../src lib.rs ../vendor ../Cargo.lock -type f -newer "$lib")" ]] || exit 0
 cat ../src/lib.rs lib.rs ../vendor/kit/lib.rs > /tmp/$$.lib
-for n in libcascade_chat_view_mac.dylib libgpui_chat.dylib; do cp /tmp/$$.lib "$d/${t:-}$p/$n"; done; rm /tmp/$$.lib
+for n in libcascade_chat_view_mac.dylib librune_chat.dylib; do cp /tmp/$$.lib "$d/${t:-}$p/$n"; done; rm /tmp/$$.lib
 [[ ! -f "$HOME/edits" ]] || echo "// typed meanwhile" >> ../src/lib.rs
 C
 printf '#!/bin/bash\nv="$(cat "$HOME/rust")" || exit 1; echo "rustc $v"\n' > "$work/home/.cargo/bin/rustc"; echo 1.101.0 > "$work/home/rust"

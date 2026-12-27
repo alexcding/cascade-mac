@@ -126,10 +126,10 @@ xcodebuild test -project macos/Cascade.xcodeproj -scheme Cascade \
 **Terminal** (`crates/opencode-terminal`) uses OpenCode's Rune terminal surface and PTY service.
 Shells survive a self-relaunch or unexpected app exit. Quit and update restart stop them.
 
-**Chat view** (`crates/cascade-chat-view`): every chat's conversation, drawn with GPUI by one view for the Mac and the iPhone,
+**Chat view** (`crates/cascade-chat-view`): every chat's conversation, drawn with Rune by one view for the Mac and the iPhone,
 with Alma's motion and one style for both apps, which need not match Synara's. The Mac's Changes diff ("The Changes diff") and an open pull request ("The Pull Requests page") are in it too. It reads a thread itself and lays its work out as Alma does
 (`src/output.rs`); both apps give it one through `Services/Chat/ChatRows.swift`. There is no web page behind a chat, and none to fall back
-to. `SOURCES.md` there says what is from where and how the vendored GPUI Kit is patched. Built, it is kept on the
+to. `SOURCES.md` there says what is from where and how Rune is embedded. Built, it is kept on the
 Mac that built it under a fingerprint of its source (`library.sh`), so a build that finds the same source takes it from there. See "The chat screen".
 
 **App** (`macos/`): see the native architecture sections below. In short — `App/`
@@ -394,8 +394,8 @@ Do not add another page, and do not give a page any other way to reach the backe
 
 ## The Changes diff
 
-The working changes, a commit's patch in History and a chat turn's changed files are one view, `crates/cascade-chat-view/src/diff.rs`: GPUI
-Kit's `diff`, with what it lacks patched into the vendored copy (`SOURCES.md`). It has no web page. `DiffViewModel` owns it (`DiffPage`,
+The working changes, a commit's patch in History and a chat turn's changed files are one Rune view in
+`crates/cascade-chat-view/src/diff/page.rs`. The patch reader in `diff.rs` also feeds the pull request diff. It has no web page. `DiffViewModel` owns it (`DiffPage`,
 a `SharedView` as a chat's `ChatTranscript` and an open pull request's `PullRequestPage` are; `ChatSurface` attaches any), loads the snapshot through `APIClient`, reads it on a
 worker (`DiffReading`) and gives it over; the view tells `files`, `open` and `discard`. Hiding keeps it, `disconnect` closes it. A
 Discard names its block by its place in the patch, so `diff.rs` and the backend's `local/patch.rs` must split a patch the same way:
@@ -484,7 +484,7 @@ list is (its `list` event), keeps the choice and counts each. An open pull reque
   Return would answer; with no session, New Task opens on the pull request.
 - **Voice control changes no pull request.** `VoiceGuard.check` refuses the page's actions, comments and
   renames while an unattended action runs, as it refuses a chat's approvals.
-- **An open pull request is GitHub's page of it, drawn by GPUI**: Summary its "Conversation" and Changes its "Files changed"
+- **An open pull request is GitHub's page of it, drawn by Rune**: Summary its "Conversation" and Changes its "Files changed"
   (`crates/cascade-chat-view/src/review`, "GitHub's pull request" in its `SOURCES.md`), read and written through `gh` alone. There is
   no web page of GitHub's and nothing to sign in to. Synara's page keeps the list, the title and state over Summary, and the top bar's
   actions; it has no Timeline tab. Under its tabs it leaves a gap and tells where that is, whose, and when a menu covers it (its `gap`

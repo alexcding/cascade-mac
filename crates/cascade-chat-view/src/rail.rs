@@ -3,9 +3,9 @@
 //! (`src/ios-native/Alma/Chat/TurnRail.swift`, at the right there): held a moment, slid along, let go on a message.
 //!
 //! What it does is worked out here from times and places alone; `view` draws it.
-use crate::{Metrics, Palette, motion::spring};
-use gpui_kit::{FontWeight, prelude::FluentBuilder as _, *};
-use std::{cell::Cell, ops::Range, rc::Rc};
+use crate::{Metrics, motion::spring};
+type SharedString = std::sync::Arc<str>;
+use std::ops::Range;
 
 pub mod k {
     // Synara, in points and seconds.
@@ -73,7 +73,7 @@ pub enum Touch { Began, Moved, Ended, Cancelled }
 
 #[derive(Default)]
 pub struct Rail {
-    marks: Vec<Mark>,
+    pub(crate) marks: Vec<Mark>,
     /// The message being read, and those in view.
     current: Option<usize>,
     seen: Range<usize>,
@@ -95,7 +95,6 @@ pub struct Rail {
     /// How far down its own length a rail taller than its room is.
     scroll: f32,
     speed: f64,
-    card: Rc<Cell<f32>>,
     pub still: bool,
 }
 
@@ -132,18 +131,18 @@ impl Rail {
     }
 
     /// Whether the column leaves the rail room of its own.
-    fn roomy(&self) -> bool { !self.touch && (self.size.0 - k::COLUMN) / 2. - k::CLEAR >= k::RAIL }
-    fn edge(&self) -> f32 { if self.roomy() { k::EDGE } else { k::NEAR_EDGE } }
+    pub(crate) fn roomy(&self) -> bool { !self.touch && (self.size.0 - k::COLUMN) / 2. - k::CLEAR >= k::RAIL }
+    pub(crate) fn edge(&self) -> f32 { if self.roomy() { k::EDGE } else { k::NEAR_EDGE } }
     fn gap(&self) -> f32 { k::GAP * self.unit }
     fn length(&self) -> f32 { 2. * k::PAD + self.marks.len().saturating_sub(1) as f32 * self.gap() }
     /// What of the page the rail has: from, and how tall.
-    fn room(&self) -> (f32, f32) { let (top, open) = (self.covered.0, (self.size.1 - self.covered.0 - self.covered.1).max(0.)); let tall = self.length().min(open * k::TALLEST); (top + (open - tall) / 2., tall) }
+    pub(crate) fn room(&self) -> (f32, f32) { let (top, open) = (self.covered.0, (self.size.1 - self.covered.0 - self.covered.1).max(0.)); let tall = self.length().min(open * k::TALLEST); (top + (open - tall) / 2., tall) }
     fn end(&self) -> f32 { self.length() - self.room().1 }
     /// Down its own length.
-    fn y(&self, i: usize) -> f32 { k::PAD + i as f32 * self.gap() }
+    pub(crate) fn y(&self, i: usize) -> f32 { k::PAD + i as f32 * self.gap() }
     /// Where a rail taller than its room is on its way to: round the message being read, or, under a finger, so that all of
     /// it is within the finger's reach. A pointer has the wheel for that.
-    fn goal(&self) -> f32 {
+    pub(crate) fn goal(&self) -> f32 {
         let (top, tall) = self.room();
         match self.at {
             Some(at) if self.finger => self.end() * ((at - top) / tall).clamp(0., 1.),
@@ -161,14 +160,14 @@ impl Rail {
     }
 
     /// Where the pointer or a finger takes the rail.
-    pub fn strip(&self) -> Option<Bounds<Pixels>> {
+    pub fn rect(&self) -> Option<[f32;4]> {
         if !self.shown() { return None }
         let (top, tall) = self.room();
         // On a phone past its ends too, as Alma's.
         let past = if self.touch { 44f32.min(top) } else { 0. };
         // With no room of its own it keeps to the text's margin.
         let wide = if self.touch { k::TOUCH } else if self.roomy() { k::RAIL } else { 26. };
-        Some(Bounds::new(point(px(0.), px(top - past)), size(px(wide), px(tall + 2. * past))))
+        Some([0., top - past, wide, tall + 2. * past])
     }
     /// A finger that has taken the rail, or a pointer that pressed it, at a place in the page. Gives the message to go to when it is let go on one.
     pub fn touch(&mut self, phase: Touch, x: f32, y: f32) -> Option<usize> {
@@ -227,7 +226,7 @@ impl Rail {
     }
 
     /// The bars on the page: where each is, how wide, how dark.
-    fn bars(&self) -> Vec<(f32, f32, f32)> {
+    pub(crate) fn bars(&self) -> Vec<(f32, f32, f32)> {
         let (top, tall) = self.room();
         // Fades at an end it goes on past (`scroll-fade-y`).
         let fade = (tall * 0.12).min(40.);
@@ -240,41 +239,6 @@ impl Rail {
         }).collect()
     }
 
-    /// Everything it draws, over the whole page and taking no clicks.
-    pub fn view(&self, p: &Palette, m: &Metrics) -> Option<AnyElement> {
-        if !self.shown() { return None }
-        let (bars, ink, left) = (self.bars(), p.fg, self.edge());
-        let drawn = canvas(|_, _, _| (), move |b, _, window, _| for (y, w, dark) in &bars {
-            let at = Bounds::new(b.origin + point(px(left), px(y - k::THICK / 2.)), size(px(*w), px(k::THICK)));
-            window.paint_quad(fill(at, ink.opacity(*dark)).corner_radii(px(k::THICK / 2.)));
-        }).absolute().size_full();
-        Some(div().absolute().top_0().left_0().size_full().child(drawn).children(self.card(p, m)).into_any_element())
-    }
-
-    /// The message under the pointer and how its reply starts, beside its bar.
-    fn card(&self, p: &Palette, m: &Metrics) -> Option<Div> {
-        let i = self.pick?;
-        let mark = self.marks.get(i)?;
-        let left = if self.roomy() { k::RAIL } else { k::NEAR_EDGE + k::WIDEST } + k::CARD_GAP;
-        let wide = (k::CARD * m.unit).min(self.size.0 - left - 8.);
-        if wide < 80. { return None }
-        let (top, tall) = self.room();
-        // As tall as it was last drawn, to keep it on the page. It is held by its middle, so only an end shows a change.
-        let half = self.card.get().max(56.) / 2. + 4.;
-        let y = (top + (self.y(i) - self.goal()).clamp(0., tall)).clamp(self.covered.0 + half, (self.covered.0 + half).max(self.size.1 - self.covered.1 - half));
-        let (seen, u, line) = (self.card.clone(), |v: f32| px(v * m.unit), px(m.body * 1.375));
-        let shadow = |y: f32, blur: f32, spread: f32| BoxShadow { color: black().opacity(0.1), offset: point(px(0.), px(y)), blur_radius: px(blur), spread_radius: px(spread), inset: false };
-        let card = div().relative().w(px(wide)).rounded(u(14.)).border_1().border_color(p.border).p(u(8.))
-            .bg(if p.dark { rgb(0x202020) } else { rgb(0xffffff) }).shadow(vec![shadow(20., 25., -5.), shadow(8., 10., -6.)])
-            .text_size(px(m.body)).line_height(line)
-            .child(div().w_full().line_clamp(2).text_ellipsis().font_weight(FontWeight::MEDIUM).text_color(p.fg).child(mark.text.clone()))
-            .when(!mark.reply.is_empty(), |d| d.child(div().w_full().mt(u(4.)).line_clamp(3).text_ellipsis().text_color(p.muted).child(mark.reply.clone())))
-            .child(canvas(move |b, window, _| {
-                let tall = f32::from(b.size.height);
-                if (seen.replace(tall) - tall).abs() > 0.5 { window.request_animation_frame() }
-            }, |_, _, _, _| ()).absolute().top_0().left_0().size_full());
-        Some(div().absolute().left(px(left)).top(px(y - 200.)).h(px(400.)).flex().items_center().child(card))
-    }
 }
 
 /// The page on its way to a message.
@@ -373,7 +337,7 @@ mod tests {
         r.touch(Touch::Moved, 15., y(&r, 3));
         assert_eq!(r.touch(Touch::Ended, 15., y(&r, 3)), Some(3));
         assert_eq!(r.pick(), None);
-        assert_eq!(r.strip().unwrap().origin.x, gpui_kit::px(0.));
+        assert_eq!(r.rect().unwrap()[0], 0.);
         // Sideways it was a swipe, and goes nowhere.
         r.touch(Touch::Began, 10., 350.);
         r.touch(Touch::Moved, 30., 352.);

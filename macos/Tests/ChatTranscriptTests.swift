@@ -105,6 +105,34 @@ final class ChatTranscriptTests: XCTestCase {
         XCTAssertNil(transcript.view, "it goes with its chat")
     }
 
+    /// AppKit can commit a new window size before the next display-link tick.
+    /// The layer must already have a drawable at the new size in that transaction.
+    @MainActor func testResizeDoesNotStretchThePreviousFrame() async throws {
+        let (_, _, window, _, view) = try await open(try Self.long(reply: "A line that wraps as the window narrows."))
+        let layer = try XCTUnwrap(view.layer as? CAMetalLayer)
+        try await Self.events(for: .milliseconds(300))
+        let scale = window.backingScaleFactor
+        for size in [CGSize(width: 660, height: 620), CGSize(width: 1060, height: 800), CGSize(width: 760, height: 710)] {
+            window.setContentSize(size)
+            window.contentView?.layoutSubtreeIfNeeded()
+            XCTAssertEqual(view.bounds.size, size)
+            XCTAssertEqual(layer.drawableSize, CGSize(width: size.width * scale, height: size.height * scale))
+            try await Self.events(for: .milliseconds(40))
+        }
+        // The title bar's zoom action runs outside a manual edge drag.
+        window.styleMask = [.titled, .resizable]
+        window.contentView?.layoutSubtreeIfNeeded()
+        let original = window.frame.size
+        for zoomed in [true, false] {
+            window.zoom(nil)
+            window.contentView?.layoutSubtreeIfNeeded()
+            XCTAssertEqual(window.frame.size != original, zoomed)
+            XCTAssertEqual(layer.drawableSize, view.convertToBacking(view.bounds).size)
+            XCTAssertFalse(layer.presentsWithTransaction, "ordinary scrolling should stay asynchronous")
+            try await Self.events(for: .milliseconds(350))
+        }
+    }
+
     /// The conversation stands right over the message box: what is sent ends at the box's right edge and what is answered starts at its left.
     @MainActor func testTheConversationIsAsWideAsTheMessageBox() async throws {
         let (chat, _, window, _, view) = try await open(try Self.fixture())
@@ -277,7 +305,10 @@ final class ChatTranscriptTests: XCTestCase {
         XCTAssertEqual(atEnd(), false)
         XCTAssertFalse(chat.chat.atEnd, "the button to the end shows")
 
-        try await Self.click(window, view, stride(from: CGFloat(206), to: 386, by: 9).map { NSPoint(x: foot.x + $0 / 2, y: foot.y + $0) })
+        // Start past the short second paragraph. The gap between paragraphs
+        // can put the first point on that line, where a mid-word start would
+        // correctly copy only part of the sentence.
+        try await Self.click(window, view, stride(from: CGFloat(206), to: 386, by: 9).map { NSPoint(x: foot.x + 210, y: foot.y + $0) })
         XCTAssertTrue(window.firstResponder === view, "a press in the conversation gives it the keyboard, not \(String(describing: window.firstResponder))")
         if let folder = ProcessInfo.processInfo.environment["CASCADE_CHAT_SHOTS"] { try Self.picture(of: window, to: folder, "selected.png") }
         // As Edit → Copy asks for it: the first of the view and what is behind it that can.
@@ -610,9 +641,19 @@ final class ChatTranscriptTests: XCTestCase {
     }
 
     /// A while in which the app takes its events, as a running app does: a window hears only so that it is on screen.
+    @MainActor private static func stepCanvases(_ view: NSView) {
+        if let canvas = view as? RuneCanvas { canvas.drawFrame(1 / 60) }
+        else { for child in view.subviews { stepCanvases(child) } }
+    }
+
     @MainActor static func events(for time: Duration) async throws {
+        let manual = ProcessInfo.processInfo.environment["CASCADE_CHAT_CLOCK"] == "1"
         let end = ContinuousClock.now + time
         while ContinuousClock.now < end {
+            // A covered test window receives no display link callbacks.
+            for window in NSApp.windows where window.isVisible && (manual || !window.occlusionState.contains(.visible)) {
+                if let content = window.contentView { stepCanvases(content) }
+            }
             while let event = NSApp.nextEvent(matching: .any, until: nil, inMode: .default, dequeue: true) { NSApp.sendEvent(event) }
             try await Task.sleep(for: .milliseconds(10))
         }

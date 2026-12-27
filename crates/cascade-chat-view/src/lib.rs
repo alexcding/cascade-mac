@@ -1,25 +1,32 @@
-//! The chat's conversation, drawn by GPUI: one view for the Mac and the iPhone; and the Mac's Changes diff (`diff.rs`).
-//! A host gives it a [`Metrics`] and a [`Palette`]; everything else is the same on both.
-extern crate gpui_kit as gpui;
-mod bar;
-mod chat;
-mod diagram;
+//! The chat's conversation, drawn by Rune: one view for the Mac and the iPhone; and the Mac's Rune review surfaces.
+//! Both hosts feed the same conversation rows, theme and [`Metrics`] to Rune.
+#[cfg(feature = "rune")]
+pub mod rune_chat;
+pub use item::Act;
+#[cfg(feature = "review")]
 pub mod diff;
+#[cfg(feature = "review")]
+pub mod sheet;
+#[cfg(feature = "review")]
+pub mod native;
 mod icons;
 mod item;
-mod markdown;
-mod math;
+mod markup;
 pub mod motion;
 pub mod output;
 pub use output::{Output, Sent};
 pub mod rail;
+#[cfg(feature = "review")]
 pub mod review;
 pub mod thread;
 #[doc(hidden)]
 pub use serde_json;
-pub use chat::*;
-pub use item::{Act, Acts, Changed, Item, Kind, Part, State, clock};
-pub use markdown::*;
+pub use item::{Changed, Item, Kind, Part, State, clock};
+
+/// Match the original Mac view. Rune's Off keeps grayscale anti-aliasing
+/// and skips the extra outline dilation that thickens every glyph on macOS.
+#[cfg(feature = "rune")]
+pub const MAC_FONT_SMOOTHING: rune::FontSmoothing = rune::FontSmoothing::Off;
 
 /// What differs between the platforms' type.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -43,15 +50,14 @@ impl Metrics {
     /// The same with text of `body` points.
     pub fn at(&self, body: f32) -> Self { Self::of(body, self.touch) }
     pub fn line(&self) -> f32 { self.body * 1.625 }
-    pub fn rem(&self) -> gpui_kit::Pixels { gpui_kit::px(16. * self.unit) }
 }
 
-/// Synara's rules live in the kit's parser; their tests run with this package's.
+/// Synara Markdown normalization and parser fixtures.
 #[cfg(test)]
 #[allow(dead_code)]
-#[path = "../vendor/gpui-kit/crates/base/src/text/format/dollars.rs"]
 mod dollars;
-#[cfg(test)]
+#[cfg(any(test, feature = "rune"))]
+type SharedString=std::sync::Arc<str>;
+#[cfg(any(test, feature = "rune"))]
 #[allow(dead_code)]
-#[path = "../vendor/gpui-kit/crates/base/src/text/format/synara.rs"]
 mod synara;

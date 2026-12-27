@@ -43,7 +43,7 @@ ended, and the commands of that turn with it (`end_commands`). One left running 
 ## What changes, and what does not
 
 ```
-Chat view (GPUI) + message box (SwiftUI), Mac and iPhone      stays
+Chat view (Rune) + message box (SwiftUI), Mac and iPhone      stays
 Chat engine: threads, queue, history, checkpoints             stays   crates/cascade-chat/src/orchestration
 Driver: turns what a CLI says into ProviderRuntimeEvents      CHANGES crates/cascade-chat/src/provider
 Claude / Codex CLI                                            stays, with an adapter program in front

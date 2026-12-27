@@ -44,11 +44,9 @@ import UniformTypeIdentifiers
     init(_ pull: Pull, url: URL, preferences: String) {
         self.pull = pull
         self.url = url
-        super.init { library in
-            { dark, _, to, made in
-                var preferences = preferences
-                return preferences.withUTF8 { library.reviewOpen(dark, $0.baseAddress, $0.count, to, made) }
-            }
+        super.init(review: true) { library, dark, _ in
+            var preferences = preferences
+            return preferences.withUTF8 { library.reviewOpen(dark, $0.baseAddress, $0.count) }
         }
     }
 
@@ -81,7 +79,7 @@ import UniformTypeIdentifiers
     /// The Edit menu's commands, as the keys they stand for: the view answers no menu of the app's.
     override func edit(_ command: EditCommand) -> Bool {
         guard view != nil else { return false }
-        give(command.key, library?.reviewKey)
+        (view as? RuneCanvas)?.edit(command)
         return true
     }
 

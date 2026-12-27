@@ -212,7 +212,7 @@ See [data recovery](docs/DATA-RECOVERY.md) for backups and restores.
 
 ## Build from source
 
-Both apps use SwiftUI and share a native chat view built with Rust and GPUI.
+Both apps use SwiftUI and share a native chat view built with Rust and Rune. Rune also draws the Mac’s working changes, commit patches and open pull requests.
 The Mac app also uses AppKit and runs the Rust backend in the app process.
 See the [iOS build guide](ios/README.md) to build the companion app.
 

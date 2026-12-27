@@ -26,7 +26,7 @@ final class DiffReading: @unchecked Sendable {
     private var waiting: DiffReading?
     private var font = CodeFont(size: 12)
 
-    init() { super.init { $0.diffOpen } }
+    init() { super.init { library, dark, surface in library.diffOpen(dark, surface) } }
 
     override func opened() { if let waiting { self.waiting = nil; show(waiting) } }
 

@@ -2,7 +2,7 @@
 //! letter, the page gliding after it, and when the page follows at all.
 //!
 //! Time and sizes in, values out: nothing here knows a platform, a view or a
-//! clock. The glue for GPUI is at the end. Distances are points, times seconds,
+//! clock. Distances are points, times seconds,
 //! offsets grow downward. "Alma" is `src/ios-native/Alma`.
 
 /// Every constant, and where in Alma it is from.
@@ -217,19 +217,6 @@ pub fn unfinished(text: &str) -> usize {
     let rest = &text[line + at..];
     let open = match rest.find(']') { None => true, Some(end) => rest[end..].starts_with("](") && !rest[end..].contains(')') };
     if open && rest.len() < 400 { line + at } else { text.len() }
-}
-
-// MARK: GPUI
-
-/// What the text view takes (`TextViewState::set_reveal`, added to the kit).
-impl From<Ink> for gpui_kit::component::text::StreamReveal {
-    fn from(i: Ink) -> Self { Self { front: i.front, solid: i.solid, closing: i.closing, lift: i.lift, tail: k::TAIL } }
-}
-/// A reply cut to the lines the front has reached: `text` keeps its own height
-/// and `height` of it shows.
-pub fn cut(text: impl gpui_kit::IntoElement, height: f32) -> gpui_kit::Div {
-    use gpui_kit::*;
-    div().relative().w_full().h(px(height)).overflow_hidden().child(div().absolute().top_0().left_0().w_full().child(text))
 }
 
 #[cfg(test)]

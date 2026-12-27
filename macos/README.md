@@ -236,7 +236,7 @@ the app refreshes snapshots when viewed and the backend polls for active automat
 
 ## Diff and editor
 
-Working changes are drawn with GPUI by the library the chats are drawn by (`crates/cascade-chat-view`,
+Working changes are drawn with Rune by the library the chats are drawn by (`crates/cascade-chat-view`,
 `src/diff.rs`), with no web page. `DiffViewModel` loads the snapshot through an injected service and gives it to
 the view (`DiffPage`). File-open and discard
 intents return to Swift, which owns loading, confirmations, and mutations.

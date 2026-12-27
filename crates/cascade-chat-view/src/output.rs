@@ -53,7 +53,7 @@ struct Pending { sent: Sent, had: usize, there: bool }
 
 /// A conversation, with what the reader opened in it.
 #[derive(Default)]
-pub struct Output { id: String, events: Vec<Event>, changes: HashMap<String, Changed>, working: Option<f64>, waits: Option<&'static str>, folder: String, pending: Vec<Pending>, opened: HashSet<String> }
+pub struct Output { id: String, pub(crate) earlier: usize, events: Vec<Event>, changes: HashMap<String, Changed>, working: Option<f64>, waits: Option<&'static str>, folder: String, pending: Vec<Pending>, opened: HashSet<String> }
 
 fn text<'a>(v: &'a Value, key: &str) -> &'a str { v[key].as_str().unwrap_or_default() }
 
@@ -206,6 +206,7 @@ impl Output {
         }
         // Older messages that now come before the first there was are no arrival, whatever they say.
         let first = self.events.iter().find(|e| matches!(e.what, What::User { .. } | What::Words { .. })).map(|e| e.id.clone());
+        self.earlier = all["earlierSaid"].as_array().map_or(0, Vec::len);
         self.take(thread);
         let older = first.and_then(|id| self.events.iter().position(|e| e.id == id)).unwrap_or(0);
         for i in 0..self.pending.len() { self.pending[i].had += Self::says(&self.events[..older], &self.pending[i].sent) }

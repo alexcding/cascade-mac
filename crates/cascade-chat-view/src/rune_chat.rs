@@ -1,0 +1,579 @@
+//! Conversation shared by the two native hosts. UIKit owns the phone's scroll
+//! physics. On a Mac Rune owns scrolling and keeps the tail pinned.
+use crate::{
+    Item, Kind, Metrics,
+    rail::{self, Mark, Rail},
+};
+use rune::{AppSpec, Color, Cx, El, GrowthSpec, ScrollSpec, TextStyle, col, el, text};
+use rune_kit::{ScrollBar, ScrollBarStyle};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::{borrow::Cow, collections::HashSet, rc::Rc};
+mod host;
+pub(crate) mod rows;
+pub use host::Surface;
+
+pub struct Chat {
+    items: Vec<Item>,
+    keys: Vec<String>,
+    revisions: Vec<u64>,
+    revision: u64,
+    next: usize,
+    // User turns in the part of the conversation that has not been fetched.
+    earlier: usize,
+    before: usize,
+    wrapped: HashSet<(String, usize)>,
+    metrics: Metrics,
+    dark: bool,
+    surface: u32,
+    folder: String,
+    size: (f32, f32),
+    covered: (f32, f32),
+    over: f32,
+    rail: Rail,
+    copied: Option<(String, std::time::Instant)>,
+    step: u32,
+    moving: bool,
+    tell: Rc<dyn Fn(u8, &str)>,
+    images: Rc<rune::ImageCache>,
+    // ImageCache stores weak references. Retain each row's handles across the
+    // placeholder frame and release them when the row leaves the conversation.
+    pictures: std::cell::RefCell<std::collections::HashMap<String, Vec<rune::Image>>>,
+    math: rune_kit::math::Client,
+    media_ready: Arc<AtomicBool>,
+}
+impl Chat {
+    pub fn new(metrics: Metrics, tell: impl Fn(u8, &str) + 'static) -> Self {
+        Self {
+            items: vec![],
+            keys: vec![],
+            revisions: vec![],
+            revision: 0,
+            next: 0,
+            earlier: 0,
+            before: 0,
+            wrapped: HashSet::new(),
+            metrics,
+            folder: String::new(),
+            dark: false,
+            surface: 0xffffff,
+            size: if metrics.touch {
+                (390., 850.)
+            } else {
+                (780., 780.)
+            },
+            covered: (0., 0.),
+            over: 0.,
+            rail: Rail::new(&metrics),
+            copied: None,
+            step: 0,
+            moving: false,
+            tell: Rc::new(tell),
+            pictures: Default::default(),
+            math: rune_kit::math::Client::default(),
+            media_ready: Arc::default(),
+            images: Rc::new(rune::ImageCache::new(std::sync::Arc::new(|| {}))),
+        }
+    }
+    fn setup_media(&mut self, wake: rune::Waker) {
+        let ready = self.media_ready.clone();
+        let notify: rune::Waker = Arc::new(move || {
+            ready.store(true, Ordering::Release);
+            wake();
+        });
+        self.math.set_waker(notify.clone());
+        self.images = Rc::new(rune::ImageCache::new(notify));
+    }
+    // A wake alone leaves the memoised message showing its first-frame
+    // placeholder. Rebuild only rows that can contain asynchronously drawn media.
+    fn poll_media(&mut self) -> bool {
+        if !self.media_ready.swap(false, Ordering::Acquire) {
+            return false;
+        }
+        let math = self.math.changed();
+        let mut dirty = false;
+        self.revision += 1;
+        for (item, rev) in self.items.iter().zip(&mut self.revisions) {
+            if item
+                .markdown()
+                .is_some_and(|s| s.contains("![") || (math && rune_kit::math::may_have_math(s)))
+            {
+                *rev = self.revision;
+                dirty = true;
+            }
+        }
+        dirty
+    }
+    fn more_start(&self, mut end: usize, screens: f32) -> usize {
+        let mut left = self.size.1 * screens;
+        let letters = (self.size.0 - 32. * self.metrics.unit).max(100.) / (self.metrics.body * 0.5);
+        while end > 0 && left > 0. {
+            end -= 1;
+            let item = &self.items[end];
+            let lines = item.markdown().map_or(1., |t| {
+                t.lines()
+                    .map(|l| (l.len() as f32 / letters).ceil().max(0.5))
+                    .sum()
+            });
+            left -= lines * self.metrics.line() + item.gap;
+        }
+        end
+    }
+    fn set_page(&mut self, page: crate::thread::Page, fresh: bool) {
+        self.earlier = page.earlier;
+        self.set(page.items, fresh);
+    }
+    pub fn set(&mut self, items: Vec<Item>, fresh: bool) {
+        self.revision += 1;
+        // Only unique, surviving IDs keep a mount and its measurements.
+        let mut old = std::collections::HashMap::new();
+        if !fresh {
+            for (i, item) in self.items.iter().enumerate() {
+                old.insert(&item.id, i);
+            }
+        } else {
+            self.wrapped.clear();
+            self.copied = None;
+        }
+        let mut keys = Vec::with_capacity(items.len());
+        let mut revisions = Vec::with_capacity(items.len());
+        let mut marks: Vec<Mark> = vec![];
+        for (row, item) in items.iter().enumerate() {
+            let i = old.remove(&item.id);
+            keys.push(match i {
+                Some(i) => self.keys[i].clone(),
+                None => {
+                    self.next += 1;
+                    format!("m{}", self.next)
+                }
+            });
+            revisions.push(
+                i.filter(|&i| self.items[i] == *item && (i == 0) == (row == 0))
+                    .map_or(self.revision, |i| self.revisions[i]),
+            );
+            if matches!(item.kind, Kind::Text { muted: true, .. }) {
+                continue;
+            }
+            let Some(t) = item.markdown().map(rail::preview) else {
+                continue;
+            };
+            if item.is_user() {
+                marks.push(Mark {
+                    row,
+                    text: if t.is_empty() { "Attachment".into() } else { t },
+                    reply: "".into(),
+                })
+            } else if !t.is_empty()
+                && let Some(last) = marks.last_mut()
+            {
+                last.reply = t
+            }
+        }
+        self.rail.set(marks);
+        // Leave newly fetched history above the measured slice until UIKit
+        // requests it. It then accounts for the entire height in one pass,
+        // including the top padding and the loading indicator.
+        if !fresh
+            && self.metrics.touch
+            && let Some(first) = self.keys.get(self.before)
+            && let Some(at) = keys.iter().position(|key| key == first)
+        {
+            self.before = at;
+        }
+        if !self.pictures.get_mut().is_empty() {
+            let keep: HashSet<_> = keys
+                .iter()
+                .zip(&items)
+                .filter(|(_, item)| item.markdown().is_some_and(|s| s.contains("![")))
+                .map(|(key, _)| key)
+                .collect();
+            self.pictures.get_mut().retain(|key, _| keep.contains(key));
+        }
+        self.items = items;
+        self.keys = keys;
+        self.revisions = revisions;
+        self.before = if fresh && self.metrics.touch {
+            self.more_start(self.items.len(), 2.5)
+        } else {
+            self.before.min(self.items.len().saturating_sub(1))
+        };
+        self.moving = self.items.iter().any(Item::moves);
+    }
+    fn side(&self) -> f32 {
+        if self.metrics.touch {
+            (16. * self.metrics.unit).max((self.size.0 - 736. * self.metrics.unit) / 2.)
+        } else {
+            24f32.max((self.size.0 - rail::k::COLUMN) / 2.)
+        }
+    }
+    // Reserve the earlier turns' share of the track.
+    // Rune still scrolls and hit-tests only the real rows. Once the thumb
+    // reaches its minimum size, split the remaining travel between turns.
+    fn history_track(&self) -> f32 {
+        let loaded = self.rail.marks().len();
+        if self.earlier == 0 || loaded == 0 {
+            return 0.;
+        }
+        let track = (self.size.1 - 2. * BAR_INSET).max(0.);
+        let earlier = self.earlier as f32;
+        let total = earlier + loaded as f32;
+        let per_turn = ROW_ESTIMATE * self.items.len() as f32 / loaded as f32;
+        let visible = (self.size.1 / per_turn).min((loaded - 1) as f32);
+        (track * earlier / total)
+            .min((track - MIN_THUMB).max(0.) * earlier / (total - visible))
+    }
+    fn invalidate(&mut self) {
+        self.revision += 1;
+        self.revisions.fill(self.revision);
+    }
+    pub fn configure(&mut self, size: (f32, f32), dark: bool, surface: u32, body: f32) {
+        if self.rail.placed() && (self.size, self.dark, self.surface, self.metrics.body) == (size, dark, surface, body) {
+            return;
+        }
+        if self.metrics.body != body {
+            self.metrics = self.metrics.at(body);
+            let mut rail = Rail::new(&self.metrics);
+            rail.set(std::mem::take(&mut self.rail.marks));
+            rail.cover(self.covered.0, self.covered.1);
+            self.rail = rail;
+        }
+        self.size = size;
+        self.rail.resize(size.0, size.1);
+        self.dark = dark;
+        self.surface = surface;
+        self.invalidate();
+    }
+    fn message(&self, i: usize) -> El {
+        let i = i + self.before;
+        let item = &self.items[i];
+        let u = self.metrics.unit;
+        let tick = if item.moves() { self.step } else { 0 };
+        rune::memo(self.keys[i].as_str(), (self.revisions[i], tick), || {
+            col()
+                .w_full()
+                .pt(if i == 0 { 12. * u } else { 0. })
+                .pb(item.gap * u)
+                .child(self.body(i))
+        })
+    }
+}
+pub fn spec() -> AppSpec<Chat> {
+    let mut spec = AppSpec::new(
+        "Cascade Chat",
+        (780., 780.),
+        || Chat::new(Metrics::MAC, |_, _| {}),
+        view,
+    );
+    spec.setup = Some(Chat::setup_media);
+    spec.poll = Some(|s, _, _| s.poll_media());
+    spec
+}
+const ROW_ESTIMATE: f32 = 80.;
+const FOOT_HEIGHT: f32 = 23.;
+const BAR_INSET: f32 = 4.;
+const MIN_THUMB: f32 = 32.;
+
+fn view(s: &Chat, cx: &mut Cx<Chat>) -> El {
+    let m = s.metrics;
+    // A Mac drag may begin in the whitespace between two messages.
+    // Let the list own the selection, including unmounted virtual rows.
+    let mut rows = col()
+        .key("rows")
+        .w_full()
+        .px(s.side())
+        .selection_group(!m.touch);
+    if !m.touch {
+        let bottom = if s.covered.1 > 0. {
+            s.covered.1 + 64. * m.body / Metrics::MAC.body
+        } else {
+            0.
+        };
+        rows = rows
+            .pt(s.covered.0)
+            .pb(bottom)
+            .growth(GrowthSpec::default());
+    }
+    // The phone prepends small batches. UIKit needs their measured height
+    // before it moves its content offset, including rows outside the viewport.
+    let rows = if m.touch {
+        rows.children((0..s.items.len() - s.before).map(|i| {
+            col()
+                .w_full()
+                .key(s.keys[i + s.before].as_str())
+                .child(s.message(i))
+        }))
+    } else {
+        rows.virtual_rows(
+            s.items.len() - s.before,
+            ROW_ESTIMATE,
+            |s: &Chat, i| Cow::Borrowed(&s.keys[i + s.before]),
+            Chat::message,
+        )
+        .virtual_rows_version(s.revision)
+        .virtual_row_estimates(|s: &Chat, i| {
+            let row = &s.items[i + s.before];
+            // Match the bubble, reply and footer in rows.rs. Keep estimates
+            // constant-time per row, leaving actual wrapping to Rune.
+            match &row.kind {
+                Kind::Foot { .. } => Some((row.gap + FOOT_HEIGHT) * s.metrics.unit),
+                Kind::Text { text, .. } => {
+                    let width = (s.size.0 - 2. * s.side()).max(100.);
+                    let letters = width / (s.metrics.body * 0.5);
+                    let lines = (text.len() as f32 / letters).ceil().max(1.);
+                    Some((row.gap + 4.) * s.metrics.unit + s.metrics.line() * lines)
+                }
+                Kind::User { files, time, copy, extras: 0, .. } if files.is_empty() => {
+                    let foot = if time.is_some() || copy.is_some() { FOOT_HEIGHT } else { 0. };
+                    Some((row.gap + 20. + foot) * s.metrics.unit + s.metrics.line())
+                }
+                _ => None,
+            }
+        })
+        .virtual_row_estimates_version(s.revision)
+        .on_visible_rows(|s: &mut Chat, r| s.rail.read(r.start + s.before..r.end + s.before))
+    };
+    let mut viewport = col()
+        .key("chat")
+        .offset(0., -s.over)
+        .w_full()
+        .h_full()
+        .scroll(ScrollSpec {
+            stick_bottom: !m.touch,
+        })
+        .child(rows);
+    if !m.touch {
+        let ink = s.ink();
+        viewport = viewport.scroll_bar_styled(
+            ScrollBarStyle::native(ink.dim, ink.muted)
+                .track_inset(BAR_INSET)
+                .min_thumb(MIN_THUMB)
+                .track_offset(s.history_track(), 0.)
+                .width(7.)
+                .hover_width(11.)
+                .inside(),
+        );
+    }
+    let mut page = col()
+        .w_full()
+        .h_full()
+        .fill(Color::srgb(s.surface))
+        .child(viewport);
+    if s.rail.shown() {
+        let ink = s.ink();
+        for (y, w, a) in s.rail.bars() {
+            page = page.child(
+                el().absolute(s.rail.edge(), y - 1.)
+                    .size(w, 2.)
+                    .radius(1.)
+                    .fill(ink.fg.alpha(a)),
+            )
+        }
+        if let Some(i) = s.rail.pick() {
+            let mark = &s.rail.marks[i];
+            let y = s.rail.room().0 + s.rail.y(i) - s.rail.goal();
+            page = page.child(
+                col()
+                    .absolute(s.rail.edge() + 38., (y - 40.).min(s.size.1 - 130.).max(0.))
+                    .w(256.)
+                    .px(12.)
+                    .py(12.)
+                    .gap(6.)
+                    .fill(Color::srgb(s.surface))
+                    .border(1., ink.border)
+                    .radius(12.)
+                    .child(
+                        text(mark.text.as_ref())
+                            .font(TextStyle::new(m.body, 500.))
+                            .color(ink.fg)
+                            .wrap(),
+                    )
+                    .child(
+                        text(mark.reply.as_ref())
+                            .font(TextStyle::new(m.body * 0.875, 400.))
+                            .color(ink.muted)
+                            .wrap(),
+                    ),
+            );
+        }
+    }
+    if m.touch
+        && let Some(sel) = cx.touch_selection_snapshot()
+    {
+        for (anchor, start) in [(Some(sel.start), true), (sel.end, false)] {
+            if let Some(a) = anchor.filter(|a| a.visible) {
+                let blue = Color::srgb(0x007aff);
+                page = page
+                    .child(
+                        el().absolute(a.x - 1., a.top)
+                            .size(2., a.bottom - a.top)
+                            .fill(blue),
+                    )
+                    .child(
+                        el().absolute(a.x - 5., if start { a.top - 9. } else { a.bottom - 1. })
+                            .size(10., 10.)
+                            .radius(5.)
+                            .fill(blue),
+                    );
+            }
+        }
+    }
+    page
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn question(n: usize) -> Item {
+        Item {
+            id: format!("turn-{n}"),
+            gap: 14.,
+            kind: Kind::User {
+                text: n.to_string(),
+                files: vec![],
+                extras: 0,
+                copy: None,
+                time: None,
+            },
+        }
+    }
+    #[test]
+    fn cached_numbered_lists_keep_marker_weight_and_body_ink() {
+        fn check(chat: &Chat, _: &mut Cx<Chat>) -> El {
+            fn read(el: &El, ink: Color) -> usize {
+                let marker = el.role_name() == "list-marker";
+                if let Some(t) = &el.text {
+                    assert_eq!(t.style.weight, if marker { 600. } else { 400. });
+                    assert_eq!(t.color, ink);
+                }
+                usize::from(marker)
+                    + el.all_children()
+                        .map(|child| read(child, ink))
+                        .sum::<usize>()
+            }
+            let body = chat.body(0);
+            assert_eq!(read(&body, chat.ink().fg), 3);
+            body
+        }
+        let mut chat = Chat::new(Metrics::MAC, |_, _| {});
+        chat.set(
+            Item::list(r#"[{"id":"1","kind":"text","text":"9. One\n10. Two\n    1. Nested"}]"#),
+            true,
+        );
+        let mut rt = rune::Runtime::new(chat, check, (700., 400.), rune::Env::default());
+        rt.frame(1. / 60.);
+        rt.update(|chat, _| chat.dark = true);
+        rt.frame(1. / 60.);
+    }
+
+    #[test]
+    fn a_media_wake_rebuilds_the_image_row_and_releases_removed_handles() {
+        let mut chat = Chat::new(Metrics::MAC, |_, _| {});
+        chat.set(
+            Item::list(
+                r#"[{"id":"1","kind":"text","text":"Plain"},
+            {"id":"2","kind":"text","text":"![icon](data:image/png;base64,iVBORw0KGgo=)"}]"#,
+            ),
+            true,
+        );
+        let before = chat.revisions.clone();
+        let _ = chat.body(1);
+        assert_eq!(chat.pictures.borrow().len(), 1);
+        chat.media_ready.store(true, Ordering::Release);
+        assert!(chat.poll_media());
+        assert_eq!(before[0], chat.revisions[0]);
+        assert_ne!(before[1], chat.revisions[1]);
+        assert!(!chat.poll_media());
+        chat.set(vec![chat.items[0].clone()], false);
+        assert!(chat.pictures.borrow().is_empty());
+    }
+
+    #[test]
+    fn earlier_turns_reserve_track_only_until_the_full_thread_arrives() {
+        let mut output = crate::Output::default();
+        let mut chat = Chat::new(Metrics::MAC, |_, _| {});
+        for (earlier, reserved) in [(r#"[{"id":"old","text":"hi"}]"#, true), ("[]", false)] {
+            let json = format!(r#"{{"earlierSaid":{earlier},"thread":{{"id":"t","messages":[{{"id":"q","role":"user","text":"hello"}}]}}}}"#);
+            assert!(output.read(&json));
+            chat.set_page(output.page(|_| String::new()), false);
+            assert_eq!(chat.history_track() > 0., reserved);
+        }
+    }
+
+    #[test]
+    fn scrollbar_represents_the_whole_conversation_while_paging() {
+        for total in [100, 500] {
+            let mut chat = Chat::new(Metrics::MAC, |_, _| {});
+            chat.configure((800., 600.), false, 0xffffff, 14.);
+            let page = move |loaded| crate::thread::Page {
+                earlier: total - loaded,
+                items: (total - loaded..total).map(question).collect(),
+            };
+            chat.set_page(page(20), true);
+            let mut rt = rune::Runtime::new(chat, view, (800., 600.), rune::Env::default());
+            rt.update(|_, tx| tx.scroll_to_bottom_instant("chat"));
+            rt.pointer_move(400., 300.);
+            for _ in 0..15 { rt.frame(1. / 60.); }
+            rt.update(|_, tx| tx.scroll_to_y("chat", 240.));
+            for _ in 0..15 { rt.frame(1. / 60.); }
+            let before = rt.presented("thumb").unwrap().0;
+            rt.update(|chat, _| chat.set_page(page(30), false));
+            for _ in 0..15 {
+                rt.frame(1. / 60.);
+                let after = rt.presented("thumb").unwrap().0;
+                assert!(before[3] > 0. && (before[3] - after[3]).abs() < 1., "{before:?} -> {after:?}");
+                assert!((before[1] - after[1]).abs() < 2., "{before:?} -> {after:?}");
+            }
+            let [x, y, w, h] = rt.presented("thumb").unwrap().0;
+            let (x, y) = (x + w / 2., y + h / 2.);
+            rt.pointer_move(x, y);
+            rt.frame(1. / 60.);
+            rt.pointer_down(x, y);
+            rt.pointer_move(x, 10.);
+            rt.pointer_up(x, 10.);
+            rt.frame(1. / 60.);
+            assert!(rt.scroll_offset_f64("chat").unwrap().1 < 1.);
+        }
+    }
+
+    #[test]
+    fn a_rail_jump_keeps_its_message_key_when_older_messages_arrive() {
+        let mut chat = Chat::new(Metrics::MAC, |_, _| {});
+        chat.set((10..30).map(question).collect(), true);
+        // Rune targets the key, even for a row outside the viewport.
+        let target = chat.keys[chat.rail.marks[2].row].clone();
+        chat.set((0..30).map(question).collect(), false);
+        assert_eq!(chat.keys[chat.rail.marks[12].row], target);
+        chat.set((20..30).map(question).collect(), false);
+        assert!(!chat.keys.contains(&target));
+    }
+
+    #[test]
+    fn older_history_waits_for_the_scroll_views_next_batch() {
+        let mut chat = Chat::new(Metrics::PHONE, |_, _| {});
+        chat.set((40..60).map(question).collect(), true);
+        let visible = chat.keys[chat.before..].to_vec();
+        chat.set((20..60).map(question).collect(), false);
+        assert_eq!(&chat.keys[chat.before..], &visible);
+        assert_eq!(chat.rail.marks.len(), 40);
+        assert!(chat.more_start(chat.before, 4.) < chat.before);
+    }
+    #[test]
+    fn a_stream_update_preserves_other_mounts_and_invalidates_the_changed_row() {
+        let mut chat = Chat::new(Metrics::MAC, |_, _| {});
+        chat.set(vec![question(0), question(1)], true);
+        let keys = chat.keys.clone();
+        let versions = chat.revisions.clone();
+        let mut next = chat.items.clone();
+        next[1].gap = 22.;
+        chat.set(next, false);
+        assert_eq!(chat.keys, keys);
+        assert_eq!(chat.revisions[0], versions[0]);
+        assert_ne!(chat.revisions[1], versions[1]);
+        chat.set(vec![question(0), question(0)], true);
+        assert_ne!(chat.keys[0], keys[0]);
+        assert_ne!(chat.keys[0], chat.keys[1]);
+    }
+}

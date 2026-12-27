@@ -23,7 +23,6 @@ if [ ! -f "$framework/CascadeChatView" ] || [ "$(cat "$framework/fingerprint" 2>
     cp "$built" "$framework/CascadeChatView"
     mkdir "$framework/Licenses"
     cp "$crate"/licenses/* "$framework/Licenses/"
-    cp "$crate/vendor/gpui-kit/LICENSE-APACHE" "$framework/Licenses/GPUI-LICENSE-APACHE"
     /usr/bin/install_name_tool -id @rpath/CascadeChatView.framework/CascadeChatView "$framework/CascadeChatView"
     /usr/libexec/PlistBuddy -c "Add :CFBundleExecutable string CascadeChatView" -c "Add :CFBundleIdentifier string com.alexcding.cascades.chatview" \
         -c "Add :CFBundleName string CascadeChatView" -c "Add :CFBundlePackageType string FMWK" -c "Add :CFBundleInfoDictionaryVersion string 6.0" \

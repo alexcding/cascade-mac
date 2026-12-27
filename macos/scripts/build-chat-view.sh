@@ -17,7 +17,6 @@ if [[ ! -f "$library" || ! -d "$licenses" || "$(cat "$stamp" 2>/dev/null || true
   rm -f "$stamp"
   mkdir -p "$(dirname "$library")" "$licenses"
   cp "$crate"/licenses/* "$licenses/"
-  cp "$crate/vendor/gpui-kit/LICENSE-APACHE" "$licenses/GPUI-LICENSE-APACHE"
   cp "$built" "$library.tmp"
   /usr/bin/install_name_tool -id @rpath/libCascadeChatView.dylib "$library.tmp" 2>/dev/null
   /usr/bin/codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" --timestamp=none "$library.tmp"
