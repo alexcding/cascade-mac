@@ -82,6 +82,8 @@ import AppKit
     private static let textSize: CGFloat = 16
 
     func toEnd() { library?.end(id) }
+    /// A chat switched to opens at its end, never where it was left or on its way down.
+    override func cameIntoSight() { library?.land(id) }
     /// The reply of it read aloud, none when nil; `waits` until its voice is heard.
     func setSpeaking(_ reply: String?, waits: Bool) {
         guard id != 0 else { return }

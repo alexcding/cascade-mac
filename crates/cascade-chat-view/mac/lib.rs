@@ -150,6 +150,9 @@ pub extern "C" fn cascade_chat_close(id: u32) {
 /// The view was put in a window or taken out of one, or that window was covered, shown, made key or moved to another screen.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cascade_chat_moved(view: *mut c_void) { unsafe { gpui_platform_macos::embed::host_changed(view.cast()) } }
+/// The view went out of sight, and lets its frames go, or is seen again, and is drawn before this returns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cascade_chat_seen(view: *mut c_void, seen: bool) { unsafe { gpui_platform_macos::embed::set_seen(view.cast(), seen) } }
 // A conversation read into rows by the crate's own code (`thread.rs`), as in the iPhone's library.
 cascade_chat_view::thread_functions!();
 /// Shows the rows `chat_thread_items` made, and takes them; `fresh` opens the chat at its end, else what changed is drawn again.
@@ -187,6 +190,9 @@ pub unsafe extern "C" fn cascade_chat_speaking(id: u32, p: *const u8, n: usize, 
 /// Goes to the latest message.
 #[unsafe(no_mangle)]
 pub extern "C" fn cascade_chat_end(id: u32) { chat(id, |c, cx| c.to_end(cx)) }
+/// It is about to be seen again: it opens at its end.
+#[unsafe(no_mangle)]
+pub extern "C" fn cascade_chat_land(id: u32) { chat(id, |c, cx| c.land(cx)) }
 /// A row of it is about to open or close: the page stays with it.
 #[unsafe(no_mangle)]
 pub extern "C" fn cascade_chat_hold(id: u32) { chat(id, |c, _| c.hold()) }

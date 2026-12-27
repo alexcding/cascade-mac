@@ -773,6 +773,8 @@ struct MacWindowState {
     // The parent window if this window is a sheet (Dialog kind)
     sheet_parent: Option<*mut AnyObject>,
     native_views: native_views::NativeViews,
+    // The view is out of sight and holds no frames (`set_seen`).
+    frames_released: bool,
 }
 
 impl MacWindowState {
@@ -1280,6 +1282,7 @@ impl MacWindow {
                     cursor_visible,
                     frame_source,
                     renderer,
+                    frames_released: false,
                     request_frame_callback: None,
                     event_callback: None,
                     activate_callback: None,
@@ -3460,6 +3463,59 @@ pub(crate) fn host_changed(view: &AnyObject) {
         .detach();
 }
 
+/// Out of sight the layer gives up its frames, which it would keep at the view's full size. Seen again, the view is drawn
+/// before this returns, so it is never on screen empty.
+pub(crate) fn set_seen(view: &AnyObject, seen: bool) {
+    let Some(window_state) = (unsafe { window_state_if_set(view) }) else {
+        return;
+    };
+    let mut lock = window_state.lock();
+    if lock.frames_released != seen {
+        return;
+    }
+    lock.frames_released = !seen;
+    if !seen {
+        // A layer lets its frames go when their size changes, all but the one it shows.
+        lock.renderer.update_drawable_size(Size {
+            width: 1.into(),
+            height: 1.into(),
+        });
+        return;
+    }
+    let drawable_size = lock.content_size().to_device_pixels(lock.scale_factor());
+    lock.renderer.update_drawable_size(drawable_size);
+    let executor = lock.foreground_executor.clone();
+    drop(lock);
+    draw_now(&window_state);
+    // A frame given to a view that is only now being put in its window can be lost, and nothing else would draw it again.
+    executor
+        .spawn(async move {
+            if !window_state.lock().frames_released {
+                draw_now(&window_state);
+            }
+        })
+        .detach();
+}
+
+/// Draws the view whole, whether or not anything in it changed, and shows it with what AppKit is changing now.
+fn draw_now(window_state: &Rc<Mutex<MacWindowState>>) {
+    let mut lock = window_state.lock();
+    let Some(mut callback) = lock.request_frame_callback.take() else {
+        return;
+    };
+    lock.renderer.set_presents_with_transaction(true);
+    drop(lock);
+    callback(RequestFrameOptions {
+        require_presentation: true,
+        force_render: true,
+        signal_source: FrameRequestSource::NativeCallback,
+        ..Default::default()
+    });
+    let mut lock = window_state.lock();
+    lock.request_frame_callback = Some(callback);
+    lock.renderer.set_presents_with_transaction(false);
+}
+
 fn visibility(state: &MacWindowState) -> WindowVisibility {
     let is_visible = state
         .native_window()
@@ -3652,7 +3708,9 @@ fn update_window_scale_factor(window_state: &Rc<Mutex<MacWindowState>>) {
         }
     }
 
-    lock.renderer.update_drawable_size(drawable_size);
+    if !lock.frames_released {
+        lock.renderer.update_drawable_size(drawable_size);
+    }
 
     if let Some(mut callback) = lock.resize_callback.take() {
         let content_size = lock.content_size();
@@ -3859,7 +3917,9 @@ extern "C" fn set_frame_size(this: &AnyObject, _: Sel, size: NSSize) {
 
     let scale_factor = lock.scale_factor();
     let drawable_size = new_size.to_device_pixels(scale_factor);
-    lock.renderer.update_drawable_size(drawable_size);
+    if !lock.frames_released {
+        lock.renderer.update_drawable_size(drawable_size);
+    }
 
     if let Some(mut callback) = lock.resize_callback.take() {
         let content_size = lock.content_size();

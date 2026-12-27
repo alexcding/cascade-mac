@@ -92,7 +92,7 @@ actor ChatRows {
     }
 }
 
-/// The chat view's library (the iPhone app's is a framework), loaded when a chat is first shown, and those of its functions that any
+/// The chat view's library (the iPhone app's is a framework), loaded when a chat is first shown or, on the Mac, behind the launch, and those of its functions that any
 /// thread may call (`crates/cascade-chat-view/src/thread.rs`).
 final class ChatLibrary: @unchecked Sendable {
     static let shared = ChatLibrary()

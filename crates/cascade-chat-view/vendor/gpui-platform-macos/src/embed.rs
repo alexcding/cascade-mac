@@ -35,3 +35,13 @@ pub unsafe fn host_changed(view: *mut AnyObject) {
         crate::window::host_changed(view);
     }
 }
+
+/// The view went out of sight, by itself or with what it is in, or is seen again.
+///
+/// # Safety
+/// `view` is a live view of a window of GPUI's, on the main thread, and GPUI is not at work.
+pub unsafe fn set_seen(view: *mut AnyObject, seen: bool) {
+    if let Some(view) = unsafe { view.as_ref() } {
+        crate::window::set_seen(view, seen);
+    }
+}

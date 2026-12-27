@@ -47,6 +47,8 @@ pub mod k {
     /// The entrance of a message sent: Alma's `Motion.snappy`, a spring of 0.28 seconds with no bounce, and when it is over.
     pub const ENTER: f64 = std::f64::consts::TAU / 0.28;
     pub const ENTER_TIME: f64 = 0.4;
+    /// Ours: for this long after it is put on screen a chat goes to its end at once, while what was written meanwhile is read.
+    pub const LANDING: f64 = 2.;
 }
 
 /// Where a critically damped spring is `dt` on from `y` going at `v`: exact, so

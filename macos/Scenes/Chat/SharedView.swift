@@ -1,7 +1,7 @@
 import AppKit
 
 /// The chat view the Mac and the iPhone share, drawn by GPUI (`crates/cascade-chat-view`, its C functions in `mac/lib.rs`):
-/// a library in the app, loaded when the first chat is shown. The Mac's Changes diff
+/// a library in the app, loaded behind the launch or when the first chat is shown. The Mac's Changes diff
 /// (`DiffPage`) and an open pull request (`PullRequestPage`) are in it too.
 @MainActor final class ChatViewLibrary {
     static let shared = ChatViewLibrary()
@@ -12,10 +12,12 @@ import AppKit
     let open: Open
     let close: @convention(c) (UInt32) -> Void
     let moved: @convention(c) (UnsafeMutableRawPointer) -> Void
+    let seen: @convention(c) (UnsafeMutableRawPointer, Bool) -> Void
     let folder: @convention(c) (UInt32, Bytes?, Int) -> Void
     let look: @convention(c) (UInt32, Bool, UInt32, Float) -> Void
     let cover: @convention(c) (UInt32, Float, Float) -> Void
     let end: @convention(c) (UInt32) -> Void
+    let land: @convention(c) (UInt32) -> Void
     let hold: @convention(c) (UInt32) -> Void
     let copy: @convention(c) (UInt32, Bool) -> Bool
     let show: @convention(c) (UInt32, UnsafeMutableRawPointer, Bool) -> Void
@@ -35,14 +37,14 @@ import AppKit
 
     private init?() {
         guard let library = ChatLibrary.shared else { return nil }
-        let names = ["start", "open", "close", "moved", "folder", "look", "cover", "end", "hold", "copy", "show", "speaking", "diff_open", "diff_show", "diff_look", "diff_reveal",
+        let names = ["start", "open", "close", "moved", "seen", "folder", "look", "cover", "end", "land", "hold", "copy", "show", "speaking", "diff_open", "diff_show", "diff_look", "diff_reveal",
                      "review_open", "review_load", "review_tab", "review_reply", "review_picture", "review_look", "review_go", "review_key"]
         let found = names.compactMap { name in library.symbol(name).map { (name, $0) } }
         guard found.count == names.count else { return nil }
         let functions = Dictionary(uniqueKeysWithValues: found)
         func function<T>(_ name: String, _: T.Type = T.self) -> T { unsafeBitCast(functions[name]!, to: T.self) }
-        open = function("open"); close = function("close"); moved = function("moved");
-        folder = function("folder"); look = function("look"); cover = function("cover"); end = function("end"); hold = function("hold"); copy = function("copy")
+        open = function("open"); close = function("close"); moved = function("moved"); seen = function("seen")
+        folder = function("folder"); look = function("look"); cover = function("cover"); end = function("end"); land = function("land"); hold = function("hold"); copy = function("copy")
         show = function("show"); speaking = function("speaking")
         diffOpen = function("diff_open"); diffShow = function("diff_show"); diffLook = function("diff_look"); diffReveal = function("diff_reveal")
         reviewOpen = function("review_open"); reviewLoad = function("review_load"); reviewTab = function("review_tab"); reviewReply = function("review_reply"); reviewPicture = function("review_picture")
@@ -145,6 +147,20 @@ enum EditCommand: String, CaseIterable {
         guard let view else { return }
         library?.moved(Unmanaged.passUnretained(view).toOpaque())
     }
+
+    /// The view may have gone out of sight or come back, by itself or with what it is in. Out of sight it keeps one
+    /// frame of its three, each 23 MB on a large window; back, it is drawn at once, so it is never on screen empty.
+    func sightChanged() {
+        guard let view else { return }
+        // `isHiddenOrHasHiddenAncestor` says no of a view being taken out of a hidden page, still in its window.
+        let seen = view.window != nil && !sequence(first: view, next: \.superview).contains(where: \.isHidden)
+        if seen, !inSight { cameIntoSight() }
+        inSight = seen
+        library?.seen(Unmanaged.passUnretained(view).toOpaque(), seen)
+    }
+    private var inSight = false
+    /// It is about to be drawn, having been out of sight.
+    func cameIntoSight() {}
 
     func close() {
         end()

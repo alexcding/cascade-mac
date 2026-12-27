@@ -60,7 +60,8 @@ enum ComposerMetrics {
     static let rowControl: CGFloat = 28
     static let rowPadding: CGFloat = 10
     static let font: CGFloat = 15
-    /// The widest a sheet is, in every chat, New Task and a pane's form. With one line in it, it is 110 high.
+    /// The widest a sheet is, in every chat, New Task and a pane's form. With one line in it, it is 110 high. The conversation over it is as wide
+    /// (`chat.rs` `row`).
     static let width: CGFloat = 810
     /// The text's room before it grows: two lines (`ComposerScrollView.minLines`).
     static let fieldHeight: CGFloat = 36

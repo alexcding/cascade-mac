@@ -50,8 +50,10 @@ final class ChatSurfaceHost: NSView, NSMenuItemValidation {
     override var isFlipped: Bool { true }
 
     func show(_ transcript: SharedView?) {
+        let last = self.transcript
         self.transcript = transcript
         for view in subviews where view !== transcript?.view { view.removeFromSuperview() }
+        if last !== transcript { last?.sightChanged() }
         transcript?.onPlace = { [weak self] in self?.place() }
         place()
     }
@@ -63,7 +65,7 @@ final class ChatSurfaceHost: NSView, NSMenuItemValidation {
         let arrived = view.superview !== self
         if arrived { addSubview(view); followAppearance() }
         if view.frame != bounds { view.frame = bounds }
-        if arrived || view.isHidden { view.isHidden = false; transcript.hostChanged() }
+        if arrived || view.isHidden { view.isHidden = false; transcript.hostChanged(); transcript.sightChanged() }
     }
 
     override func layout() {
@@ -93,11 +95,16 @@ final class ChatSurfaceHost: NSView, NSMenuItemValidation {
     }
     func validateMenuItem(_ item: NSMenuItem) -> Bool { item.action != #selector(copy(_:)) || transcript?.isEditable == true || transcript?.hasSelection == true }
 
+    /// A chat of a session not shown stays in the window, hidden with its page.
+    override func viewDidHide() { super.viewDidHide(); transcript?.sightChanged() }
+    override func viewDidUnhide() { super.viewDidUnhide(); transcript?.sightChanged() }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         for each in watched { NotificationCenter.default.removeObserver(each) }
         watched = []
         transcript?.hostChanged()
+        transcript?.sightChanged()
         guard let window else { return }
         let names = [NSWindow.didChangeOcclusionStateNotification, NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
                      NSWindow.didChangeScreenNotification, NSWindow.didChangeBackingPropertiesNotification]
