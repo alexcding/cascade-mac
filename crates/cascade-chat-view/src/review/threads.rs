@@ -441,7 +441,7 @@ impl Review {
         let review = comment.id.clone();
         let dismisses = kind == Whose::Review && self.talk.as_ref().and_then(|t| t.told.iter().find(|e| e.said.id == review)).is_some_and(|e| self.can_dismiss(&e.state));
         let body = div().py(px(8.)).child(item(h, "link", lead("link"), "Copy link", false).on_click(on(me, move |p, _, cx| p.copy("link", url.clone(), cx))))
-            .when(thread.is_none_or(|t| t.viewer_can_reply), |d| d.child(item(h, "quote", lead("quote"), "Quote reply", false).on_click(on(me, move |p, w, cx| p.start(tid.clone(), &quote, w, cx)))))
+            .when(thread.map_or(!self.unread(), |t| t.viewer_can_reply), |d| d.child(item(h, "quote", lead("quote"), "Quote reply", false).on_click(on(me, move |p, w, cx| p.start(tid.clone(), &quote, w, cx)))))
             .when(comment.viewer_can_update || comment.viewer_can_minimize || comment.viewer_can_delete, |d| d.child(rule(h)))
             .when(comment.viewer_can_update, |d| d.child(item(h, "edit", lead("pencil"), "Edit", false).on_click(on(me, move |p, w, cx| p.start(if kind == Whose::Thread { Place::Edit(edit.clone()) } else { Place::Rewrite(kind, edit.clone()) }, &words, w, cx)))))
             .when(comment.viewer_can_minimize, |d| d.child(if comment.is_minimized {

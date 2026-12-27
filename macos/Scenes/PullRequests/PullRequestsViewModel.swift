@@ -107,6 +107,7 @@ struct PullRequestAgentRequest: Equatable, Sendable {
             guard shown != oldValue else { return }
             if shown { startPage() }
             pushContext()
+            if shown, let gap, let open { visit(open, gap.tab, back: true) }
         }
     }
     /// Someone is looking at the main window (`AttentionMonitor`).
@@ -207,9 +208,17 @@ struct PullRequestAgentRequest: Equatable, Sendable {
         self.gap = gap
         // A move or a menu over it leaves it be.
         guard let gap, before?.tab != gap.tab || before?.pull != gap.pull else { return }
+        let again = kept.contains { $0.pull == gap.pull }
         let page = keep(gap.pull, gap.url)
         open = page
-        page.show(gap.tab)
+        if again { visit(page, gap.tab, back: before?.pull != gap.pull) } else { page.show(gap.tab) }
+    }
+
+    /// The person came to a tab of a pull request kept: it is read again, and when they come `back` to the pull request, so are
+    /// the title and buttons the web page has over it.
+    private func visit(_ page: PullRequestPage, _ tab: Tab, back: Bool) {
+        page.show(tab, visit: true)
+        if back { note(place("changed", page.pull)) }
     }
 
     /// A pull request's page: the one kept, or a new one.

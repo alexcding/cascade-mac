@@ -646,3 +646,88 @@ fn a_narrow_page_has_its_side_at_the_end(cx: &mut TestAppContext) {
     p.draw();
     assert!(!p.shows("side") && p.shows("row/side") && p.shows("pick/label"));
 }
+/// It ended the app: a chat's view had made what the button over a block of code reads, and a pull request's had not.
+#[gpui::test]
+fn code_is_drawn_with_no_chat_opened_before(cx: &mut TestAppContext) {
+    let code = "Try\n```rust\nfn a() {}\n```\n";
+    let mut p = Page::summary(cx, with(talk(vec![words("IssueComment", "C1", code, json!({}))]), "/pull/body", json!(code)));
+    assert!(p.shows("row/body") && p.shows("row/C1"));
+    p.wait(1);
+    p.answer("pullRequests.changes", changes(vec![thread("T1", 31, vec![comment("c1", code)])]));
+    p.page.update(p.cx, |page, cx| page.show(false, cx));
+    p.draw();
+}
+#[gpui::test]
+fn the_description_is_shown_before_the_rest_has_come(cx: &mut TestAppContext) {
+    let mut p = Page::bare(cx, "");
+    p.page.update(p.cx, |page, cx| { page.data = None; page.loading = false; page.show(true, cx) });
+    p.answer("pullRequests.description", json!({ "pull": pull(json!({ "body": "Why" }))["pull"] }));
+    assert!(p.shows("row/body") && p.shows("row/wait") && !p.shows("row/merge") && !p.shows("row/say"));
+    p.answer("pullRequests.conversation", pull(json!({ "body": "Why, edited since" })));
+    assert!(p.shows("row/body") && p.shows("row/merge") && !p.shows("row/wait"));
+    assert_eq!(p.read(|page, _| page.talk.as_ref().unwrap().pull.said.body.clone()), "Why, edited since");
+    // Read again, all of it comes at once over what is there.
+    p.page.update(p.cx, |page, cx| page.refresh(cx));
+    assert_eq!(p.times("pullRequests.description"), 1);
+}
+#[gpui::test]
+fn a_description_that_comes_late_or_alone_is_not_the_conversation(cx: &mut TestAppContext) {
+    let mut p = Page::summary(cx, pull(json!({ "body": "New" })));
+    p.answer("pullRequests.description", json!({ "pull": pull(json!({ "body": "Old" }))["pull"] }));
+    assert_eq!(p.read(|page, _| page.talk.as_ref().unwrap().pull.said.body.clone()), "New");
+    let mut p = Page::bare(p.cx, "");
+    p.page.update(p.cx, |page, cx| page.show(true, cx));
+    p.answer("pullRequests.description", json!({ "pull": pull(json!({}))["pull"] }));
+    p.fail("pullRequests.conversation", "No network");
+    assert!(p.shows("again") && !p.shows("row/body"));
+}
+#[gpui::test]
+fn each_visit_reads_again_over_what_is_shown(cx: &mut TestAppContext) {
+    let mut p = Page::summary(cx, talk(vec![]));
+    p.page.update(p.cx, |page, cx| page.show(true, cx));
+    assert_eq!(p.times("pullRequests.conversation"), 1, "a look at what is new asks nothing");
+    p.page.update(p.cx, |page, cx| page.visit(true, cx));
+    p.draw();
+    assert_eq!(p.times("pullRequests.conversation"), 2);
+    assert!(p.shows("row/body") && p.shows("row/merge"), "what was there stays meanwhile");
+    // The same visit told twice is read once.
+    p.page.update(p.cx, |page, cx| page.visit(true, cx));
+    assert_eq!(p.times("pullRequests.conversation"), 2);
+}
+#[gpui::test]
+fn with_the_description_alone_nothing_is_offered_that_cannot_be_done(cx: &mut TestAppContext) {
+    let mut p = Page::new(cx, vec![]);
+    p.page.update(p.cx, |page, cx| page.read_talk(cx));
+    p.answer("pullRequests.description", json!({ "pull": pull(json!({}))["pull"] }));
+    assert!(p.read(|page, _| page.unread() && page.talk.is_some()));
+    // Whether files may be added is known from the changes.
+    p.pick(1, 1);
+    dropped(&mut p, "box-1", &["/x/a.png"]);
+    assert_eq!(p.times("pullRequests.upload"), 1);
+    p.page.update(p.cx, |page, cx| page.show(true, cx));
+    p.draw();
+    p.click("more/PR");
+    assert!(p.shows("link") && !p.shows("quote"), "the box it is quoted in is not there yet");
+}
+#[gpui::test]
+fn the_first_conversation_is_taken_though_a_file_was_viewed_meanwhile(cx: &mut TestAppContext) {
+    let mut p = Page::new(cx, vec![]);
+    p.page.update(p.cx, |page, cx| page.read_talk(cx));
+    p.answer("pullRequests.description", json!({ "pull": pull(json!({}))["pull"] }));
+    p.click("viewed/src/a.swift");
+    p.answer("pullRequests.write", json!({}));
+    p.answer("pullRequests.conversation", talk(vec![]));
+    assert!(p.read(|page, _| !page.unread()));
+}
+#[gpui::test]
+fn a_commit_pressed_in_the_summary_is_read_once(cx: &mut TestAppContext) {
+    let mut p = Page::new(cx, vec![]);
+    p.page.update(p.cx, |page, cx| page.show(true, cx));
+    p.answer("pullRequests.conversation", talk(vec![]));
+    let oid = p.read(|page, _| page.data.as_ref().unwrap().pull.commits[0].oid.clone());
+    p.page.update(p.cx, |page, cx| page.show_commit(&oid, cx));
+    p.draw();
+    assert_eq!(p.times("pullRequests.changes"), 2, "the first read, and the commit's");
+    assert_eq!(p.last("pullRequests.changes")["params"]["head"], json!(oid));
+    assert_eq!(p.told("tab").unwrap()["tab"], "changes");
+}

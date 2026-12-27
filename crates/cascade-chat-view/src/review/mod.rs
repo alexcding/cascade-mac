@@ -56,6 +56,8 @@ pub struct Review {
     /// The commits shown, by their places; none for all.
     range: Option<(usize, usize)>, picking: Option<(usize, usize)>,
     filter: Filter, search: Entity<InputState>, shut: HashSet<String>, viewed: HashSet<String>, folded: HashSet<String>,
+    /// The files marked as viewed or not since the changes were last asked for, whose answer may not have it.
+    marked: HashMap<String, bool>,
     menu: Option<Menu>, editors: Vec<Editor>, made: usize, flipped: HashSet<String>,
     texts: HashMap<String, (String, Entity<TextViewState>)>, pictures: HashMap<String, Option<Arc<Image>>>, missing: HashSet<String>,
     calls: HashMap<u64, Then>, called: u64, busy: HashSet<String>, error: Option<String>,
@@ -112,7 +114,7 @@ impl Review {
         window.focus(&focus, cx);
         Self {
             tell: Rc::new(tell), hub, family: MONO.into(), size: 12., data: None, loading: false, loads: 0, failed: None, files: Vec::new(), at: HashMap::new(), state, prefs, range: None, picking: None,
-            filter: Filter::default(), search, shut: HashSet::new(), viewed: HashSet::new(), folded: HashSet::new(), menu: None, editors: Vec::new(), made: 0, flipped: HashSet::new(), texts: HashMap::new(), pictures: HashMap::new(), missing: HashSet::new(),
+            filter: Filter::default(), search, shut: HashSet::new(), viewed: HashSet::new(), marked: HashMap::new(), folded: HashSet::new(), menu: None, editors: Vec::new(), made: 0, flipped: HashSet::new(), texts: HashMap::new(), pictures: HashMap::new(), missing: HashSet::new(),
             calls: HashMap::new(), called: 0, busy: HashSet::new(), error: None, verdict: "COMMENT", batch: Vec::new(), headline, message, copied: None, focus, leaves: UniformListScrollHandle::new(),
             dragging: false, wrote: false, leads: None, seen: None, threads: Vec::new(), pending: None, turn: 0, tab: Tab::Files, ahead: false,
             talk: None, talking: false, talk_failed: None, asked: 0, stale: false, talked: None, loaded: None, rests: None, tried: 0, narrow: false, rows: Vec::new(), keys: Vec::new(), list: ListState::new(0, ListAlignment::Top, px(800.)), hunks: HashMap::new(), lit: None, shots: Default::default(),
@@ -195,6 +197,8 @@ impl Review {
     pub fn load(&mut self, cx: &mut Context<Self>) {
         self.loading = true;
         self.loads += 1;
+        let busy = &self.busy;
+        self.marked.retain(|path, _| busy.contains(&format!("viewed/{path}")));
         let (loads, turn) = (self.loads, self.turn);
         let (range, commits) = (self.range, self.data.as_ref().map(|d| d.pull.commits.as_slice()).unwrap_or_default());
         let mut params = json!({});
@@ -235,7 +239,8 @@ impl Review {
             self.data = Some(changes);
             return self.load(cx)
         }
-        let viewed: HashSet<String> = changes.pull.files.iter().filter(|f| f.viewer_viewed_state == "VIEWED").map(|f| f.path.clone()).collect();
+        let mut viewed: HashSet<String> = changes.pull.files.iter().filter(|f| f.viewer_viewed_state == "VIEWED").map(|f| f.path.clone()).collect();
+        for (path, on) in &self.marked { if *on { viewed.insert(path.clone()); } else { viewed.remove(path); } }
         // A file viewed is folded, and one with new changes since is not viewed and opens again.
         let (fold, unfold): (Vec<_>, Vec<_>) = (viewed.difference(&self.viewed).cloned().collect(), self.viewed.difference(&viewed).cloned().collect());
         self.viewed = viewed;
@@ -428,6 +433,7 @@ impl Review {
     }
     fn mark(&mut self, path: &str, on: bool, cx: &mut Context<Self>) {
         if on { self.viewed.insert(path.into()); } else { self.viewed.remove(path); }
+        self.marked.insert(path.into(), on);
         self.set_fold(path, on, cx);
         if self.filter.no_viewed { self.lay(false, cx) }
         cx.notify();
@@ -735,7 +741,7 @@ impl Render for Review {
         let error = self.error.as_ref().map(|said| div().flex().flex_shrink_0().items_center().gap(px(8.)).mx(px(MARGIN)).my(px(8.)).px(px(12.)).py(px(8.)).rounded(px(6.)).border_1().border_color(h.bad.opacity(0.4)).bg(h.bad.opacity(0.1))
             .child(oct("alert", 16., h.bad)).child(div().flex_1().min_w_0().child(said.clone())).child(icon_button(&h, "unsay", "x", 24.).on_click(on(&me, |p, _, cx| { p.error = None; cx.notify() }))));
         let middle = |content: Div| div().flex_1().flex().flex_col().items_center().justify_center().gap(px(12.)).child(content);
-        let (there, failed, title) = if self.tab == Tab::Talk { (self.talk.is_some(), &self.talk_failed, "This pull request cannot be loaded") } else { (self.data.is_some(), &self.failed, "Changes cannot be loaded") };
+        let (there, failed, title) = if self.tab == Tab::Talk { (!self.unread() || (self.talk.is_some() && self.talk_failed.is_none()), &self.talk_failed, "This pull request cannot be loaded") } else { (self.data.is_some(), &self.failed, "Changes cannot be loaded") };
         if !there {
             return other_theme(match failed {
                 Some(said) => page.child(middle(div().flex().flex_col().items_center().gap(px(8.)).max_w(px(480.)).child(oct("alert", 24., h.muted)).child(div().font_weight(FontWeight::SEMIBOLD).child(title))

@@ -63,6 +63,8 @@ pub struct Event {
 #[derive(Deserialize, Default, Clone)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Talk {
+    /// Only the description is here yet; the rest is being read.
+    #[serde(skip)] pub brief: bool,
     /// Seconds for which GitHub's allowance is too low to read again unasked.
     pub rest: u64,
     pub pull: Brief, pub viewer: Person, pub can_write: bool, pub can_triage: bool, pub ways: Vec<String>, pub way: String, pub told: Vec<Event>, pub told_truncated: bool, pub checks: Checks, pub threads: Vec<Thread>, pub pending: Option<Pending>, pub stack: Option<Stack>, pub stack_unknown: bool,
@@ -98,12 +100,12 @@ pub fn bare(value: Value) -> Value {
 // MARK: Rows
 
 #[derive(Clone, PartialEq, Debug)]
-pub enum Entry { Body, Said(usize), Review(usize), Commits(Vec<usize>), Event(Vec<usize>), Merge, Say, Side }
+pub enum Entry { Body, Said(usize), Review(usize), Commits(Vec<usize>), Event(Vec<usize>), Merge, Say, Side, Wait }
 impl Entry {
     /// What it is, whatever its place.
     pub fn key(&self, talk: &Talk) -> String {
         match self {
-            Self::Body => "body".into(), Self::Merge => "merge".into(), Self::Say => "say".into(), Self::Side => "side".into(),
+            Self::Body => "body".into(), Self::Merge => "merge".into(), Self::Say => "say".into(), Self::Side => "side".into(), Self::Wait => "wait".into(),
             Self::Said(ix) | Self::Review(ix) => talk.told[*ix].said.id.clone(),
             Self::Commits(all) | Self::Event(all) => all.iter().map(|ix| talk.told[*ix].said.id.as_str()).collect::<Vec<_>>().join("+"),
         }
@@ -115,6 +117,7 @@ fn together(a: &Event, b: &Event) -> bool {
     kin(&a.kind) > 0 && kin(&a.kind) == kin(&b.kind) && a.actor.as_ref().map(|p| &p.login) == b.actor.as_ref().map(|p| &p.login) && span(&a.said.created_at, &b.said.created_at).is_some_and(|s| s < 3600)
 }
 pub fn rows(talk: &Talk, narrow: bool) -> Vec<Entry> {
+    if talk.brief { return vec![Entry::Body, Entry::Wait] }
     let mut out = vec![Entry::Body];
     for (ix, event) in talk.told.iter().enumerate() {
         match event.kind.as_str() {

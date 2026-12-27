@@ -52,7 +52,7 @@ impl Review {
         cx.defer(move |cx| _ = root.update(cx, |_, window, cx| me.update(cx, |p, cx| then(p, window, cx))))
     }
 
-    fn may_add(&self) -> bool { self.talk.as_ref().map(|t| t.can_write).or(self.data.as_ref().map(|d| d.can_write)).unwrap_or(false) }
+    fn may_add(&self) -> bool { self.talk.as_ref().filter(|t| !t.brief).map(|t| t.can_write).or(self.data.as_ref().map(|d| d.can_write)).unwrap_or(false) }
     fn add_files(&mut self, id: usize, files: Vec<(PathBuf, String)>, window: &mut Window, cx: &mut Context<Self>) {
         let may = self.may_add();
         let Some(editor) = self.editors.iter_mut().find(|e| e.id == id && !e.sending) else { return };

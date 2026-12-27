@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import WebKit
 import XCTest
 @testable import Cascade
 
@@ -169,6 +170,20 @@ final class OpenPullRequestTests: XCTestCase {
         XCTAssertEqual(pushed, [["kind": "changed", "projectId": "p", "repository": "o/r", "number": 7]])
     }
 
+    @MainActor func testComingBackToAPullRequestReadsItsTitleAndButtonsAgain() throws {
+        var pushed: [JSONValue] = []
+        let model = model(Backend(), sent: { if case .push("pullRequests", let note) = $0 { pushed.append(note) } })
+        func told() -> [JSONValue] { defer { pushed = [] }; return pushed.filter { $0["kind"] == "changed" }.compactMap { $0["number"] } }
+        gap(model, 7, tab: "summary"); gap(model, 8, tab: "summary")
+        XCTAssertEqual(told(), [], "the page has just read one opened for the first time")
+        gap(model, 7, tab: "summary")
+        XCTAssertEqual(told(), [7])
+        gap(model, 7, tab: "changes")
+        XCTAssertEqual(told(), [], "its other tab is no other visit")
+        model.shown = false; model.shown = true
+        XCTAssertEqual(told(), [7], "from another screen of the app")
+    }
+
     /// Nothing of the page asks for a sign-in: a pull request is read through `gh` alone.
     @MainActor func testThereIsNoWebPageOfGitHubs() throws {
         let model = model(Backend())
@@ -184,6 +199,20 @@ final class OpenPullRequestTests: XCTestCase {
         gap(model, nil)
         pages.show(page: model.webView, pull: model.open, gap: model.gap)
         XCTAssertTrue(pages.pull.isHidden)
+    }
+
+    /// Coming back to the page makes a new view for it, which has no size at first: laid out in none, the web page would put its
+    /// list away and tell of a gap in the wrong place before the right one.
+    @MainActor func testComingBackNeverSqueezesThePage() {
+        let model = model(Backend()), page = WKWebView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+        gap(model, 7, tab: "summary")
+        let pages = PullRequestsPagesView(frame: .zero)
+        pages.show(page: page, pull: model.open, gap: model.gap)
+        XCTAssertEqual(page.frame.size, NSSize(width: 900, height: 600))
+        pages.setFrameSize(NSSize(width: 1000, height: 700))
+        pages.layoutSubtreeIfNeeded()
+        XCTAssertEqual(page.frame.size, NSSize(width: 1000, height: 700))
+        XCTAssertEqual(pages.pull.frame, NSRect(x: 0, y: 60, width: 900, height: 540))
     }
 
     // MARK: What is kept
@@ -275,7 +304,7 @@ final class OpenPullRequestTests: XCTestCase {
         try await ChatTranscriptTests.until { model.open?.writing == false }
         XCTAssertEqual(model.open?.writing, false)
 
-        // Left, it is out of the window; come back to, it is as it was, and not read again at once.
+        // Left, it is out of the window; come back to, it is as it was, and read again.
         let reads = backend.calls("pullRequests.changes").count, open = model.open
         gap(model, nil)
         try await ChatTranscriptTests.events(for: .milliseconds(100))
@@ -283,11 +312,13 @@ final class OpenPullRequestTests: XCTestCase {
         gap(model, 7)
         try await ChatTranscriptTests.until { view.window === window }
         XCTAssertTrue(model.open === open && view.window === window)
-        XCTAssertEqual(backend.calls("pullRequests.changes").count, reads)
+        try await ChatTranscriptTests.until { backend.calls("pullRequests.changes").count > reads }
+        try await ChatTranscriptTests.events(for: .milliseconds(200))
+        XCTAssertEqual(backend.calls("pullRequests.changes").count, reads + 1)
         // Refresh, in the list's menu, reads it.
         model.receive(message: ["kind": "request", "id": "1", "method": "githubInbox.list", "params": ["forceRefresh": true]])
-        try await ChatTranscriptTests.until { backend.calls("pullRequests.changes").count > reads }
-        XCTAssertEqual(backend.calls("pullRequests.changes").count, reads + 1)
+        try await ChatTranscriptTests.until { backend.calls("pullRequests.changes").count > reads + 1 }
+        XCTAssertEqual(backend.calls("pullRequests.changes").count, reads + 2)
     }
 
     /// Summary comes first and the changes behind it, in one view, and what the page's own buttons did is read.
@@ -305,6 +336,15 @@ final class OpenPullRequestTests: XCTestCase {
         gap(model, 7)
         try await ChatTranscriptTests.events(for: .milliseconds(200))
         XCTAssertTrue(model.open?.view === view, "the other tab is the same view")
+        // Each time the person comes to it, however lately it was read; a look while they stay asks nothing.
+        for visit in 1...2 {
+            gap(model, nil); gap(model, 7, tab: "summary")
+            try await ChatTranscriptTests.until { backend.calls("pullRequests.conversation").count > reads + visit }
+            model.attend()
+            try await ChatTranscriptTests.events(for: .milliseconds(200))
+            XCTAssertEqual(backend.calls("pullRequests.conversation").count, reads + 1 + visit)
+        }
+        XCTAssertEqual(backend.calls("pullRequests.description").count, 1, "what is there stays until all of it comes")
     }
 
     /// A file dragged from the Finder, as macOS tells a view of one.
