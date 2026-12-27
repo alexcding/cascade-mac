@@ -3475,15 +3475,11 @@ pub(crate) fn set_seen(view: &AnyObject, seen: bool) {
     }
     lock.frames_released = !seen;
     if !seen {
-        // A layer lets its frames go when their size changes, all but the one it shows.
-        lock.renderer.update_drawable_size(Size {
-            width: 1.into(),
-            height: 1.into(),
-        });
+        lock.renderer.release_frames();
         return;
     }
     let drawable_size = lock.content_size().to_device_pixels(lock.scale_factor());
-    lock.renderer.update_drawable_size(drawable_size);
+    lock.renderer.reclaim_frames(drawable_size);
     let executor = lock.foreground_executor.clone();
     drop(lock);
     draw_now(&window_state);

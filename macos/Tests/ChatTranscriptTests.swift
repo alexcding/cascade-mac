@@ -135,6 +135,8 @@ final class ChatTranscriptTests: XCTestCase {
         let full = layer.drawableSize, none = CGSize(width: 1, height: 1)
         XCTAssertGreaterThanOrEqual(full.width, 900)
 
+        XCTAssertGreaterThan(Self.frames(of: full), 0)
+
         // As the workspace deck hides a session's page, then as the switch to the terminal takes it out.
         let ways: [(String, away: () -> Void, back: () -> Void)] = [
             ("hidden", { page.isHidden = true }, { page.isHidden = false }),
@@ -148,6 +150,8 @@ final class ChatTranscriptTests: XCTestCase {
             transcript.hostChanged()
             try await Self.events(for: .milliseconds(300))
             XCTAssertEqual(layer.drawableSize, none, way)
+            for _ in 0..<20 where Self.frames(of: full) > 0 { try await Self.events(for: .milliseconds(100)) }
+            XCTAssertEqual(Self.frames(of: full), 0, "no frame is kept while it is \(way)")
             back()
             XCTAssertEqual(layer.drawableSize, full, way)
             try await Self.events(for: .milliseconds(400))
@@ -389,6 +393,28 @@ final class ChatTranscriptTests: XCTestCase {
             thread["session"] = .object(session)
         }
         return .object(thread)
+    }
+
+    /// How many pictures of this size the process pays for, a layer's frames among them: one macOS may take costs nothing.
+    private static func frames(of size: CGSize) -> Int {
+        // A row is a little longer than its pixels.
+        let bytes = Int(size.width * size.height) * 4, sizes = bytes...(bytes + bytes / 20)
+        var address: mach_vm_address_t = 0, found = 0
+        while true {
+            var length: mach_vm_size_t = 0, depth: natural_t = 1024
+            var info = vm_region_submap_info_64()
+            var count = mach_msg_type_number_t(MemoryLayout<vm_region_submap_info_64>.size / MemoryLayout<natural_t>.size)
+            let result = withUnsafeMutablePointer(to: &info) {
+                $0.withMemoryRebound(to: Int32.self, capacity: Int(count)) { mach_vm_region_recurse(mach_task_self_, &address, &length, &depth, $0, &count) }
+            }
+            guard result == KERN_SUCCESS else { return found }
+            if info.user_tag == UInt32(VM_MEMORY_IOSURFACE), sizes.contains(Int(length)) {
+                var state = VM_PURGABLE_NONVOLATILE
+                // Reads its state and changes nothing.
+                if mach_vm_purgable_control(mach_task_self_, address, VM_PURGABLE_GET_STATE, &state) != KERN_SUCCESS || state & VM_PURGABLE_STATE_MASK == VM_PURGABLE_NONVOLATILE { found += 1 }
+            }
+            address += length
+        }
     }
 
     /// A press at the first of `points`, dragged over the rest and let go, told to the window alone: the pointer stays where it is.

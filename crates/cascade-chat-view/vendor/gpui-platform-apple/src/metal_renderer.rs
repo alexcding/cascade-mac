@@ -127,6 +127,8 @@ pub struct MetalRenderer {
     opaque: bool,
     /// Whether the last scene drawn to the layer let native views show through it.
     shows_native_views: bool,
+    /// What the layer was last given to show.
+    shown_texture: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
     command_queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
     path_tiles_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     shadows_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
@@ -394,6 +396,7 @@ impl MetalRenderer {
             is_unified_memory,
             opaque,
             shows_native_views: false,
+            shown_texture: None,
             command_queue,
             path_tiles_pipeline_state,
             shadows_pipeline_state,
@@ -447,6 +450,26 @@ impl MetalRenderer {
         }
     }
 
+    /// Gives up the layer's frames. Its next drawable size lets go of all but the last it showed, which it keeps until it
+    /// has shown several more. That one is only made volatile: it costs nothing, and macOS takes it if it needs the memory.
+    pub fn release_frames(&mut self) {
+        self.update_drawable_size(Size {
+            width: 1.into(),
+            height: 1.into(),
+        });
+        if let Some(texture) = &self.shown_texture {
+            crate::texture_memory::set_volatile(texture, true);
+        }
+    }
+
+    /// Takes frames again after `release_frames`. The one it kept is held to what it shows, should the layer hand it out.
+    pub fn reclaim_frames(&mut self, size: Size<DevicePixels>) {
+        if let Some(texture) = self.shown_texture.take() {
+            crate::texture_memory::set_volatile(&texture, false);
+        }
+        self.update_drawable_size(size);
+    }
+
     pub fn update_transparency(&mut self, transparent: bool) {
         self.opaque = !transparent;
         if let Some(layer) = &self.layer {
@@ -498,6 +521,7 @@ impl MetalRenderer {
             }
         };
 
+        self.shown_texture = Some(texture);
         if self.presents_with_transaction {
             command_buffer.commit();
             command_buffer.waitUntilScheduled();

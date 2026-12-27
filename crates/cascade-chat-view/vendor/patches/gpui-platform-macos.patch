@@ -1,5 +1,5 @@
 --- gpui_platform_macos/src.orig/embed.rs	1969-12-31 19:00:00
-+++ gpui_platform_macos/src/embed.rs	2026-12-26 18:59:34
++++ gpui_platform_macos/src/embed.rs	2026-12-27 06:42:17
 @@ -0,0 +1,47 @@
 +//! GPUI inside another Mac app: its windows are never shown. The app takes a window's view (its raw window handle's
 +//! `ns_view`), puts it among its own, and tells it when the window it is in changes.
@@ -49,7 +49,7 @@
 +    }
 +}
 --- gpui_platform_macos/src.orig/events.rs	2006-07-23 21:21:28
-+++ gpui_platform_macos/src/events.rs	2026-12-26 17:17:06
++++ gpui_platform_macos/src/events.rs	2026-12-27 06:42:17
 @@ -117,7 +117,7 @@
  
  pub(crate) unsafe fn platform_input_from_native(
@@ -210,7 +210,7 @@
  
                      pressed_button: None,
 --- gpui_platform_macos/src.orig/gpui_platform_macos.rs	2006-07-23 21:21:28
-+++ gpui_platform_macos/src/gpui_platform_macos.rs	2026-12-26 17:17:06
++++ gpui_platform_macos/src/gpui_platform_macos.rs	2026-12-27 06:42:17
 @@ -6,6 +6,7 @@
  
  mod display;
@@ -220,7 +220,7 @@
  mod keyboard;
  mod pasteboard;
 --- gpui_platform_macos/src.orig/platform.rs	2006-07-23 21:21:28
-+++ gpui_platform_macos/src/platform.rs	2026-12-26 17:17:06
++++ gpui_platform_macos/src/platform.rs	2026-12-27 06:42:17
 @@ -487,7 +487,7 @@
      // Before the app finishes launching there is no delegate yet;
      // `did_finish_launching` registers the observers then.
@@ -325,7 +325,7 @@
              let app: *mut AnyObject = msg_send![APP_CLASS, sharedApplication];
              let mut state = self.0.lock();
 --- gpui_platform_macos/src.orig/system_notifications.rs	2006-07-23 21:21:28
-+++ gpui_platform_macos/src/system_notifications.rs	2026-12-26 17:17:06
++++ gpui_platform_macos/src/system_notifications.rs	2026-12-27 06:42:17
 @@ -101,6 +101,11 @@
          }
          self.initialized = true;
@@ -339,7 +339,7 @@
          // does not contact the notification service.
          if NSBundle::mainBundle().bundleIdentifier().is_none() {
 --- gpui_platform_macos/src.orig/window/native_views.rs	2006-07-23 21:21:28
-+++ gpui_platform_macos/src/window/native_views.rs	2026-12-26 17:17:06
++++ gpui_platform_macos/src/window/native_views.rs	2026-12-27 06:42:17
 @@ -806,7 +806,7 @@
      if !lock.native_views.is_showing_any() || lock.native_views.delivering_press_kept_by_gpui {
          return None;
@@ -393,7 +393,7 @@
              _ => None,
          }
 --- gpui_platform_macos/src.orig/window.rs	2006-07-23 21:21:28
-+++ gpui_platform_macos/src/window.rs	2026-12-26 18:59:34
++++ gpui_platform_macos/src/window.rs	2026-12-27 07:04:33
 @@ -259,6 +259,10 @@
              );
  
@@ -754,7 +754,7 @@
          // AppKit unhides the cursor on the next mouse movement; mirror that here.
          if matches!(
              event,
-@@ -3307,6 +3441,81 @@
+@@ -3307,6 +3441,77 @@
      }
  }
  
@@ -792,15 +792,11 @@
 +    }
 +    lock.frames_released = !seen;
 +    if !seen {
-+        // A layer lets its frames go when their size changes, all but the one it shows.
-+        lock.renderer.update_drawable_size(Size {
-+            width: 1.into(),
-+            height: 1.into(),
-+        });
++        lock.renderer.release_frames();
 +        return;
 +    }
 +    let drawable_size = lock.content_size().to_device_pixels(lock.scale_factor());
-+    lock.renderer.update_drawable_size(drawable_size);
++    lock.renderer.reclaim_frames(drawable_size);
 +    let executor = lock.foreground_executor.clone();
 +    drop(lock);
 +    draw_now(&window_state);
@@ -836,7 +832,7 @@
  fn visibility(state: &MacWindowState) -> WindowVisibility {
      let is_visible = state
          .native_window()
-@@ -3336,6 +3545,10 @@
+@@ -3336,6 +3541,10 @@
              let window_state = window_state.clone();
              async move {
                  let mut state = window_state.lock();
@@ -847,7 +843,7 @@
                  let visibility = visibility(&state);
                  if state.last_visibility == Some(visibility) {
                      return;
-@@ -3352,7 +3565,10 @@
+@@ -3352,7 +3561,10 @@
  }
  
  extern "C" fn window_did_change_occlusion_state(this: &AnyObject, _: Sel, _: *mut AnyObject) {
@@ -859,7 +855,7 @@
      let mut lock = window_state.lock();
      if lock
          .native_window()
-@@ -3375,7 +3591,7 @@
+@@ -3375,7 +3587,7 @@
      drop(lock);
      // The only visibility source: AppKit posts this for covering, minimizing,
      // hiding, Space switches, and display sleep alike.
@@ -868,7 +864,7 @@
  }
  
  /// Replaces the view's `CADisplayLink` when its window becomes visible.
-@@ -3492,7 +3708,9 @@
+@@ -3492,7 +3704,9 @@
          }
      }
  
@@ -879,7 +875,7 @@
  
      if let Some(mut callback) = lock.resize_callback.take() {
          let content_size = lock.content_size();
-@@ -3699,7 +3917,9 @@
+@@ -3699,7 +3913,9 @@
  
      let scale_factor = lock.scale_factor();
      let drawable_size = new_size.to_device_pixels(scale_factor);
@@ -890,7 +886,7 @@
  
      if let Some(mut callback) = lock.resize_callback.take() {
          let content_size = lock.content_size();
-@@ -3997,6 +4217,11 @@
+@@ -3997,6 +4213,11 @@
      }
  }
  
@@ -902,7 +898,7 @@
  extern "C" fn accepts_first_mouse(this: &AnyObject, _: Sel, _: *mut AnyObject) -> Bool {
      let window_state = unsafe { get_window_state(this) };
      let mut lock = window_state.as_ref().lock();
-@@ -4054,6 +4279,13 @@
+@@ -4054,6 +4275,13 @@
      let window_state = unsafe { get_window_state(this) };
      let position = drag_event_position(&window_state, dragging_info);
      let paths = external_paths_from_event(dragging_info);
@@ -916,7 +912,7 @@
      if let Some(event) = paths.map(|paths| FileDropEvent::Entered { position, paths })
          && send_file_drop_event(window_state, event)
      {
-@@ -4209,6 +4441,22 @@
+@@ -4209,6 +4437,22 @@
  
  /// Sends the specified FileDropEvent using `PlatformInput::FileDrop` to the window
  /// state and updates the window state according to the event passed.
@@ -939,7 +935,7 @@
  fn send_file_drop_event(
      window_state: Rc<Mutex<MacWindowState>>,
      file_drop_event: FileDropEvent,
-@@ -4239,7 +4487,7 @@
+@@ -4239,7 +4483,7 @@
      dragging_info: *mut AnyObject,
  ) -> Point<Pixels> {
      let drag_location: NSPoint = unsafe { msg_send![dragging_info, draggingLocation] };

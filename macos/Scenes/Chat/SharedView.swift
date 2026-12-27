@@ -148,8 +148,8 @@ enum EditCommand: String, CaseIterable {
         library?.moved(Unmanaged.passUnretained(view).toOpaque())
     }
 
-    /// The view may have gone out of sight or come back, by itself or with what it is in. Out of sight it keeps one
-    /// frame of its three, each 23 MB on a large window; back, it is drawn at once, so it is never on screen empty.
+    /// The view may have gone out of sight or come back, by itself or with what it is in. Out of sight it pays for none
+    /// of its three frames, each 23 MB on a large window; back, it is drawn at once, so it is never on screen empty.
     func sightChanged() {
         guard let view else { return }
         // `isHiddenOrHasHiddenAncestor` says no of a view being taken out of a hidden page, still in its window.
