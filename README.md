@@ -6,13 +6,15 @@
 
 <p align="center">
   <strong>A native, CLI-first agentic development environment for macOS and iOS</strong><br>
-  Run Claude Code and Codex in parallel on your Mac. Review diffs and guide either agent from your iPhone or iPad.
+  From your iPhone or iPad, test a live web preview or control the iOS Simulator on your Mac.<br>
+  Spot a bug? Ask Claude Code or Codex to fix it in the same task.
 </p>
 
 <p align="center">
   <strong><a href="https://github.com/alexcding/cascade-mac/releases/latest">Download for Mac</a></strong> ·
   <strong><a href="https://testflight.apple.com/join/439fh7Tj">iPhone &amp; iPad on TestFlight</a></strong> ·
   <a href="#try-your-first-task">Quick start</a> ·
+  <a href="#work-remotely-from-iphone-or-ipad">Remote setup</a> ·
   <a href="#build-from-source">Build from source</a> ·
   <a href="#contribute">Contribute</a><br>
   macOS 26+ on Apple Silicon · iOS 26+ · <a href="LICENSE">Free and open source (MIT)</a>
@@ -22,14 +24,12 @@
 
 ## Features
 
-- ⌘ **One live session, two views.** Cascade launches your installed `claude` or `codex` CLI in a Ghostty terminal. Press **⌘J** to switch between the native chat and the live terminal without restarting the agent.
-- ⚡ **High-performance native rendering.** Both apps use [GPUI and Metal](crates/cascade-chat-view/SOURCES.md) to render chats. Long chats show the latest messages first. On Mac, Cascade draws only the visible lines of a diff.
-- 📱 **[Control tasks from your iPhone or iPad](#mobile-remote-control).** Send a follow-up, stop an agent, or test an app in your Mac’s Simulator with a tap or swipe.
-- 🌿 **Work on several branches at once.** Each project task gets its own Git worktree and terminal, so you can switch tasks without stashing changes.
-- 🔄 **Switch agents mid-task.** Let Claude Code write a fix and Codex check it. The next agent gets a recap and the same files, including uncommitted edits.
-- 🔍 **Review the diff beside the chat.** Edit files, run tests, and push commits. Leave inline comments, approve changes, or merge a GitHub pull request.
-- 🔔 **See what needs your attention.** Jump between tasks with **⌘1–⌘9**, spot failing CI checks, and check review requests and agent usage from the Mac menu bar.
-- ⚙️ **[Automate recurring work](#automation).** Run an agent against your test suite or move linked Jira tickets when a pull request merges.
+- 📱 **[Stream live tabs to your phone](#work-remotely-from-iphone-or-ipad).** Open a signed-in web app or a `localhost` preview, then switch to Simulator to test the iOS build. One sidebar connects you to multiple Macs.
+- 🔄 **Switch agents mid-task.** Hand Claude Code’s work to Codex with a recap and all uncommitted edits. Switch back and Claude resumes its own conversation with an update on what it missed.
+- 🌿 **Fork the conversation and the code together.** Try a different fix in a new branch and worktree, starting from the saved conversation and your uncommitted changes. The original task stays intact.
+- ⌘ **Drop into the live CLI.** Press **⌘J** to switch between native chat and the same running `claude` or `codex` session in a Ghostty terminal.
+- 🧪 **[Automate test-driven fixes](#automation).** Cascade runs your test command and gives the agent up to two attempts to repair failures. A run with zero tests can’t pass.
+- ⚡ **High-performance native rendering.** Both apps use [GPUI and Metal](crates/cascade-chat-view/SOURCES.md) for chat. Long chats load the latest messages first. On Mac, Cascade draws only the visible lines of a diff.
 
 ## Try your first task
 
@@ -56,31 +56,50 @@ Removing a task also removes its worktree. Back up any changes you want to keep 
 When the agent is idle, right-click the task and choose **Continue in Claude**
 or **Continue in Codex** to get a second opinion.
 
-## Mobile remote control
+## Work remotely from iPhone or iPad
 
-Your agents keep running on your Mac. With the
-[iPhone and iPad app](https://testflight.apple.com/join/439fh7Tj), you can
-work across several paired Macs from one sidebar.
+Your Mac runs the agents, development server, and Simulator. The
+[iPhone and iPad app](https://testflight.apple.com/join/439fh7Tj) streams the
+open tabs for the task you select and sends your gestures back to the Mac.
 
-1. On the Mac, open **Settings → Remote**, enable **Allow other Macs to connect**, and click **Show Code**.
-2. On the same network, tap **Pair a Mac → Scan QR Code** on your phone or tablet. To pair another Mac, enter the six-digit code in its **Settings → Remote**.
-3. Open a task to send a follow-up, dictate a message, or attach a photo or file. Your draft syncs with the Mac. Use the tabs button beside **•••** to see the task’s open tabs.
+### Pair your devices
 
-| From your phone or tablet | What you can do |
+1. On your Mac, open **Settings → Remote**, enable **Allow other Macs to connect**, and click **Show Code**.
+2. On the same network, tap **Pair a Mac → Scan QR Code** on your iPhone or iPad. Repeat for each Mac you want in the sidebar.
+3. Leave Cascade open and keep the Mac awake. To work across networks, enable **[Connect from anywhere](docs/remote/08-anywhere.md)** in **Settings → Remote** on iCloud-enabled builds. iCloud helps the devices find each other, then they connect directly.
+
+Pair only devices you trust. A streamed web page uses your Mac’s signed-in
+account. Revoke a device’s access in **Settings → Remote** on the Mac.
+
+### Test a change away from your desk
+
+On your Mac, open a local preview in the task’s **Web Page** tab or run an
+iOS app in **Simulator**. On your phone, open that task and tap the tabs
+button beside **•••**.
+
+| Open on mobile | What you can do |
 | --- | --- |
-| Agent tasks | Start a task or stop an agent mid-reply. Long-press a task to fork it or switch agents. |
-| Model picker | Check usage and context size. Change the model or reasoning effort when the agent is idle. |
-| Web tabs | Tap, scroll, and pinch to zoom a page using the Mac’s sign-in. |
-| Simulator | Tap and swipe with one finger to test an app running in the Mac’s iOS Simulator. |
-| Files and diffs | View the Mac’s open tabs, including unsaved edits. |
+| Web Page | Test a `localhost` preview without exposing the dev server. Tap, scroll, or pinch to zoom the page running on your Mac. |
+| Simulator | Tap and swipe with one finger to reproduce a bug in the running iOS app. |
+| Chat | Attach a screenshot or dictate what went wrong. Stop the agent mid-turn, or change models when it’s idle. |
+| Files and Diff | Inspect the Mac’s open files and changes, including unsaved edits. These tabs are view-only. |
 
-Answer agent questions and approvals on the Mac. Standalone chats are read-only
-on mobile. Pair only trusted devices and keep the host Mac awake. You can revoke
-access for each device in **Settings → Remote**.
+For example, if a checkout button disappears in landscape, switch back to
+**Chat** and ask *“Keep the checkout button visible in landscape. Add a
+regression test and tell me when I can try it again.”* Reopen the tab to
+check the fix once the updated build is running.
 
-See the [mobile guide](ios/README.md#connect) for more controls. On iCloud-enabled
-builds, [Connect from anywhere](docs/remote/08-anywhere.md) lets your devices
-find each other across networks and connect directly. Turn on **Settings → Notifications** on mobile for alerts when an agent finishes or needs input.
+[Live tab streaming](docs/remote/07-browser.md) supports up to 60 fps on Wi-Fi
+and uses less data on cellular. Turn on **Settings → Notifications** on
+supported mobile builds for alerts when an agent finishes or needs input.
+
+Long-press a task to fork it or switch agents. You can create a new task on
+mobile. Use the Mac to restart stopped tasks and answer questions or approval
+prompts. Standalone chats are read-only on mobile. See the
+[mobile guide](ios/README.md#connect) for details.
+
+To connect from another Mac, enter the six-digit pairing code in its
+**Settings → Remote**. Open the task’s side pane to see its remote tabs.
 
 ## Explore the workspace
 
@@ -95,6 +114,7 @@ find each other across networks and connect directly. Turn on **Settings → Not
 <summary><strong>Chat, terminals, and worktrees</strong></summary>
 
 - Start a project task from a prompt, branch, GitHub issue, pull request, or Jira ticket. Choose **New Task → Chat** to work directly in a project or scratch folder without creating a branch.
+- Open **+ → Chat** beside an agent to get a second opinion. The new chat starts with context from the task and keeps a separate conversation in the same worktree.
 - Mention files with `@`, use `/` for commands, attach images, and cycle through model presets with **⌘D**. Search past conversations by message, title, project, or branch.
 - Sort **Tasks** by **Active First** to keep running tasks, questions, and unread replies at the top. Closing the window keeps terminals running. Quitting Cascade or restarting for an update stops them.
 - In **Settings → Worktrees**, choose where worktrees live, whether to fetch first, and which ignored files to copy. Repositories can provide a `.worktreeinclude` file and projects can run a setup script.
@@ -106,7 +126,7 @@ find each other across networks and connect directly. Turn on **Settings → Not
 
 Open **+** beside a task to browse files, inspect commit history in **Diff**,
 start another terminal, or preview a local site in **Web Page**. Each task
-remembers its tabs. You can also open the worktree in your preferred IDE or Git client.
+remembers its tabs. Press **⌘1–⌘9** to jump between tasks. You can also open the worktree in your preferred IDE or Git client.
 Customize fonts, file icons, and keyboard shortcuts in **Settings**.
 
 For Xcode projects, choose a scheme and destination in the task title and
@@ -119,8 +139,8 @@ can interact with the app in the **Simulator** tab.
 <summary><strong>Pull requests, GitHub issues, and Jira</strong></summary>
 
 **Pull Requests** brings together PRs you opened, were assigned, or were asked
-to review. Inspect checks, comments, and changes, or hand review feedback to
-an agent. Press **⇧⌘U** for review requests and usage in the menu bar.
+to review. Check CI, comment on individual lines, approve changes, or merge
+from Cascade. Press **⇧⌘U** for review requests and usage in the menu bar.
 
 **Dashboard → Tickets** combines GitHub issues and Jira tickets. Start a task
 from a ticket or enable the sprint board in project settings to manage a sprint
@@ -149,7 +169,7 @@ Choose **Automation → New Automation**. For a first run, leave the schedule of
 
 - **[Project Automation](docs/ACP-WORKERS.md)** runs an agent in a fresh worktree and checks its edits with your test command. The agent gets up to two chances to fix failing tests. Choose **Run Now**, then inspect the results in **Runs**.
 - **Scheduled Automation** starts a terminal session on a schedule, such as a daily report.
-- **Event Automation** reacts to GitHub or Jira events. For example, when a PR merges into a release branch, move its linked tickets and set a Fix Version. Dry-run the rule on a sample event before enabling it.
+- **Event Automation** can retry failed CI jobs once per commit, move a Jira ticket back to **In Progress** when a reviewer requests changes, or set its Fix Version and close it on merge. Dry-run a rule on a sample event before enabling it.
 
 ## Connect your tools
 
