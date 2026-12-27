@@ -110,6 +110,7 @@ private struct SidebarRow: ButtonStyle {
 
 /// The tasks and chats of every Mac, over the chat, as ChatGPT's sidebar lists its own.
 struct SessionSidebar: View {
+    static let swipeEdge: CGFloat = 44
     let directory: SessionDirectory
 
     var body: some View {
@@ -128,7 +129,9 @@ struct SessionSidebar: View {
         .scrollEdgeEffectStyle(.soft, for: .all)
         .scrollDismissesKeyboard(.immediately)
         .refreshable { await directory.refreshAll() }
-        .onTapGesture { directory.sidebar = false }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .contentShape(.rect)
+        .onTapGesture { directory.dismissOverlay() }
         .safeAreaBar(edge: .top, spacing: 0) { Color.clear.frame(height: 1) }
         // `SidebarBar` is over it there, and does not move with it.
         .safeAreaBar(edge: .bottom, spacing: 0) { Color.clear.frame(height: SidebarBar.height) }
@@ -205,16 +208,14 @@ private struct HostSection: View {
     let directory: SessionDirectory
     let host: SessionHost
     @AppStorage("sidebar.previews") private var previews = false
-    @State private var collapsed = Set<String>()
-    @State private var folded = false
     private var model: SessionsViewModel { host.model }
 
     var body: some View {
         let query = directory.search.trimmingCharacters(in: .whitespacesAndNewlines)
         let search = model.mac.name.localizedCaseInsensitiveContains(query) ? "" : query
-        let open = !folded || !query.isEmpty
+        let open = !host.folded || !query.isEmpty
         HStack(spacing: 0) {
-            Button { folded.toggle() } label: {
+            Button { host.folded.toggle() } label: {
                 HStack(spacing: 8) {
                     Image(systemName: model.symbol).frame(width: 26)
                     VStack(alignment: .leading) {
@@ -254,10 +255,10 @@ private struct HostSection: View {
     }
 
     @ViewBuilder private func section(_ title: String, id: String, items: [Session]) -> some View {
-        let open = !collapsed.contains(id) || !directory.search.isEmpty
+        let open = !host.collapsedGroups.contains(id) || !directory.search.isEmpty
         Button {
             if items.isEmpty { present(.create(id)) }
-            else if open { collapsed.insert(id) } else { collapsed.remove(id) }
+            else if open { host.collapsedGroups.insert(id) } else { host.collapsedGroups.remove(id) }
         } label: {
             HStack(spacing: 8) {
                 Text(title).lineLimit(1)

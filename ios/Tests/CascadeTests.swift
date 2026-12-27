@@ -928,6 +928,31 @@ actor Remote: RemoteServing {
         #expect(list.monitored.isEmpty)
     }
 
+    @Test func splitSidebarKeepsTheChatVisibleAndTheMacsConnected() {
+        let other = PairedMac(id: "other", name: "Mini", address: "mini.local:8000", token: "other")
+        let app = AppCoordinator()
+        app.focus(mac)
+        let list = SessionDirectory(macs: [mac, other], app: app, container: container)
+        let first = list.hosts[0], second = list.hosts[1]
+        list.sidebar = true
+        list.select(session, on: first)
+        #expect(list.arriving == session.id)
+        list.split = true
+        list.arrived(session.id)
+        #expect(list.sidebar && list.arriving == nil && list.showsDetail(of: first))
+
+        list.select(session, on: second)
+        list.dismissOverlay()
+        #expect(list.sidebar && list.arriving == nil && list.showsDetail(of: second))
+        #expect(list.monitored.count == 2)
+        list.sidebar = false
+        #expect(list.monitored.map { $0.model.mac } == [other])
+        #expect(list.showsDetail(of: second))
+        list.sidebar = true
+        list.split = false
+        #expect(!list.sidebar && list.showsDetail(of: second))
+    }
+
     /// The sidebar goes once the chat picked is there, or after a moment; one picked before it is not waited for.
     @Test func theSidebarStaysUntilThePickedChatIsThere() async throws {
         let other = PairedMac(id: "other", name: "Mini", address: "mini.local:8000", token: "other")

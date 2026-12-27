@@ -70,6 +70,90 @@ struct ChatScrollTests {
     /// Whether the page is at its end in every frame.
     private func atEnd(_ frames: [Film.Frame]) -> Bool { frames.allSatisfy { abs($0.y - $0.end) < 1 } }
 
+    @Test func resizingKeepsTheDetail() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        guard scene.traitCollection.horizontalSizeClass == .regular else { return }
+        let remote = Remote()
+        remote.events.continuation.yield(RemoteChanges(full: true))
+        await remote.have(turns: [Self.thread("s", turns: 30)])
+        await remote.setState(SessionState(live: true, busy: true, needsInput: false, runId: "live", said: "", active: nil))
+        let microphone = Microphone()
+        let voice = DictationCapture(microphone: microphone)
+        var attached = false
+        let container = AppContainer(remote: remote, store: Store(), discovery: Discovery(), reach: ReachStore(),
+                                     makeDictation: { attached = true; return voice })
+        let connections = container.connections()
+        await connections.load()
+        let app = AppCoordinator()
+        app.focus(try #require(connections.macs.first))
+        let window = UIWindow(windowScene: scene)
+        let host = UIHostingController(rootView: SessionsView(connections: connections, app: app, container: container)
+            .environment(\.scenePhase, .active))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let rune = try #require(RuneChat.shared)
+        func settle(at location: SourceLocation = #_sourceLocation, _ ready: () -> Bool) async throws {
+            for _ in 0..<100 where !ready() { try await Task.sleep(for: .milliseconds(50)) }
+            try #require(ready(), sourceLocation: location)
+        }
+
+        let short = min(window.bounds.width, window.bounds.height)
+        let long = max(window.bounds.width, window.bounds.height)
+        window.bounds.size = CGSize(width: short, height: long)
+        try await settle { rune.controller?.view.window === window }
+        let page = try #require(rune.controller?.parent as? ChatRowsController)
+        let split = try #require(page.splitViewController)
+        let detail = try #require(page.navigationController?.view)
+        try await settle { split.transitionCoordinator == nil && split.displayMode == .secondaryOnly }
+        let scroller = try #require(page.view.subviews.first { $0 is UIScrollView } as? UIScrollView)
+        try await settle { scroller.contentOffset.y > long }
+        try #require(attached)
+        voice.start(exchange: { _ in "" }, insert: { _ in })
+        defer { voice.cancel() }
+        try await settle { voice.phase == .listening }
+        page.scrollViewWillBeginDragging(scroller)
+        scroller.contentOffset.y -= long
+        page.scrollViewDidEndDragging(scroller, willDecelerate: false)
+        split.show(.primary)
+        try await settle { split.transitionCoordinator == nil && split.displayMode == .oneOverSecondary && detail.accessibilityElementsHidden }
+
+        window.bounds.size = CGSize(width: long, height: short)
+        try await settle { split.transitionCoordinator == nil && split.displayMode == .oneBesideSecondary && !detail.accessibilityElementsHidden }
+        #expect(rune.controller?.parent === page)
+        try await settle { scroller.bounds.width < long && scroller.bounds.height <= short }
+        #expect(scroller.contentOffset.y + scroller.bounds.height < scroller.contentSize.height)
+        split.hide(.primary)
+        try await settle { split.transitionCoordinator == nil && split.displayMode == .secondaryOnly }
+        #expect(!detail.accessibilityElementsHidden)
+
+        window.bounds.size = CGSize(width: short, height: long)
+        try await settle { split.transitionCoordinator == nil && split.preferredSplitBehavior == .overlay }
+        split.show(.primary)
+        try await settle { split.transitionCoordinator == nil && split.displayMode == .oneOverSecondary && detail.accessibilityElementsHidden }
+        split.hide(.primary)
+        try await settle { split.transitionCoordinator == nil && split.displayMode == .secondaryOnly && !detail.accessibilityElementsHidden }
+        #expect(rune.controller?.parent === page)
+        try await settle { scroller.bounds.height > short }
+        #expect(scroller.contentOffset.y + scroller.bounds.height < scroller.contentSize.height)
+        #expect(voice.phase == .listening && !microphone.stopped)
+    }
+
+    @Test func loadingAnOffscreenDetailLeavesTheCanvasWithTheVisibleChat() throws {
+        let rune = try #require(RuneChat.shared)
+        let visible = ChatRowsController(rune: rune)
+        visible.loadViewIfNeeded()
+        visible.beginAppearanceTransition(true, animated: false)
+        visible.endAppearanceTransition()
+        defer {
+            visible.beginAppearanceTransition(false, animated: false)
+            visible.endAppearanceTransition()
+        }
+        let temporary = ChatRowsController(rune: rune)
+        temporary.loadViewIfNeeded()
+        #expect(rune.controller?.parent === visible)
+    }
+
     @Test func aChatOpensAtItsEndAndTheRestComesAsItIsNeared() async throws {
         let stage = try await stage()
         defer { strike(stage) }

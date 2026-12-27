@@ -201,11 +201,15 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         for gesture in [tap, hold, pinch, grip, holding, horizontal] { scroller.addGestureRecognizer(gesture) }
         view.addSubview(scroller)
         view.addInteraction(menu)
-        claim()
-        give()
     }
 
-    override func viewWillAppear(_ animated: Bool) { super.viewWillAppear(animated); claim(); reread() }
+    // A split view can load a temporary detail while resizing. Only a chat that appears takes the shared canvas.
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        claim()
+        give()
+        reread()
+    }
     override func viewDidAppear(_ animated: Bool) { super.viewDidAppear(animated); onScreen = true; wake() }
     override func viewDidDisappear(_ animated: Bool) { super.viewDidDisappear(animated); rest() }
     func rest() { onScreen = false; link?.isEnabled = false; link = nil }
