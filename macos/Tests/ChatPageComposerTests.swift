@@ -436,15 +436,6 @@ private struct CoveredBox: View {
     #expect(edited.caret == edited.text.utf16.count - 1)
 }
 
-@Test func aHypothesisReplacesOnlyTheUnfinishedPhrase() {
-    var transcript = DictationTranscript()
-    transcript.receive("Review", final: false)
-    transcript.receive("Review this.", final: true)
-    transcript.receive(" And then", final: false)
-    transcript.receive(" Then run tests.", final: true)
-    #expect(transcript.text == "Review this. Then run tests.")
-}
-
 @MainActor @Test func theMacRejectsStaleEditsAndSeparatesChatAndTerminal() throws {
     let chat = SessionInput(), terminal = SessionInput()
     let target = InputTarget(task: "task", run: "run", mode: .chat)

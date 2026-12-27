@@ -484,13 +484,15 @@ set up by the Mac (`/api/speech` on the paired listener, a reading call only) an
 ## Dictation
 
 End any live call and turn off sidebar Voice Control before using the Mac microphone. Click the mic in a
-message box to record: the words are written in the box at the caret as they are said, where they can be
-corrected, and the voice shows as a wave in the row under them. Nothing opens over the box. The check stops and
+message box to record: the words are written in the box at the caret a phrase at a time, a few seconds after each
+pause, where they can be corrected, and the voice shows as a wave in the row under them. Nothing opens over the box. The check stops and
 keeps the text, the arrow or Return stops and sends it, and the cross or Escape takes the words back. When the
-recording ends its own transcript replaces the live words, keeping what was corrected (`ComposerDictation`). Only
+recording ends only its last phrase is waited for, and what was corrected is kept (`ComposerDictation`). Only
 a change among the words corrects them: text written beside them is the person's, and the cross leaves it. The words
-stand still while text is selected. Return with nothing said sends what was typed. Switching chats, or a list of the agent's over the box, ends it. A
-noisy room or an unavailable speech language can limit the live words.
+stand still while text is selected. Return with nothing said sends what was typed. Switching chats, or a list of the agent's over the box, ends it. Codex
+writes them all, in the languages they are said in, mixed ones too; no recogniser of Apple's is used. A noisy room
+hides the pauses, and the live words then come in longer pieces. Phrases go to Codex as they are said, so the cross
+takes back words that have been sent. When Codex gives no answer four times in a row, the recording ends and says so.
 
 A terminal's mic is at its bottom trailing corner, with the wave beside it while it listens. The words are typed at
 the prompt as they are said, and a word heard differently is taken back with Backspace and typed again
@@ -502,9 +504,10 @@ into. A paired phone dictating there ends the Mac's own dictation. Words that co
 
 `DictationCapture.swift` and `DictationAAC.swift` are shared with iOS. Each device
 encodes 16 kHz mono audio as AAC-LC at 24 kbps. Stop and Send flush the encoder's
-last packets with the finish request. The Mac decodes the packets for SpeechAnalyzer
-previews and packages the original AAC into a temporary M4A file without re-encoding.
-It removes the file after the local `/api/voice/transcribe` call.
+last packets with the finish request. The Mac decodes the packets only to hear
+where the pauses are (`VoiceGate`); a voice that runs on is cut at a breath, after 20 seconds at most. At each pause it packages that phrase's original AAC into a temporary M4A file
+without re-encoding, one phrase at a time, and at the end what no phrase has covered (`Recognition`).
+It removes each file after the local `/api/voice/transcribe` call.
 The backend gives GPT-6.3 Astra only that file
 and transcription instructions in a fresh Codex thread. No screenshot or session
 context is included. The existing Voice fast-tier setting applies.

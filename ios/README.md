@@ -33,19 +33,20 @@ Under a reply are two buttons: one copies it, the other reads it aloud, and stop
 
 Open a live session and tap the microphone at the right of the message box. Send stands
 beside it once something is written. The first tap asks for microphone access. While it
-listens the words show in grey as they are heard, over a cross, your voice as a moving
+listens the words show in grey a few seconds after each pause, over a cross, your voice as a moving
 wave, a square and an arrow. They go in where the cursor was, and the rest of the draft
 waits. A keyboard that is up stays up, without its suggestions, and the words can be
 corrected with it as you speak. The
 square stops and keeps the draft. The arrow stops and sends it after transcription, also
 when pressed while the last words are being written.
-**Cancel**, in the place of **+**, discards the recording.
-A take lasts up to two minutes. Switching sessions or leaving the app cancels capture.
+**Cancel**, in the place of **+**, takes the words back. Phrases already spoken have been sent to Codex by then.
+It listens until you stop it, pauses included, for up to an hour, and keeps the screen on meanwhile. Leaving
+the app or a phone call ends it and keeps the words written so far. Switching sessions discards them.
 
 The phone compresses audio to 24 kbps AAC-LC (16 kHz mono) before sending it one way
-over the paired connection to the Mac. The Mac previews the words using its installed
-speech language and sends the same AAC in an M4A file to GPT-6.3 Astra
-through Codex for the final transcript. Use the current Mac app with its default embedded
+over the paired connection to the Mac. The Mac sends each phrase, as you pause,
+to GPT-6.3 Astra through Codex, so when you stop only the last phrase is waited for.
+You can mix languages. Use the current Mac app with its default embedded
 backend and a Codex CLI signed in with access to that model. If transcription fails,
 review the available preview and send it manually.
 

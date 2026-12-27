@@ -6,6 +6,8 @@ enum DictationAAC {
     static let frames = 1_024
     static let maxPacket = 768
     static let bitRate = 24_000
+    /// The person ends a recording. This many seconds only ends one that was forgotten.
+    static let longest = 3_600
 
     static func formats() throws -> (pcm: AVAudioFormat, aac: AVAudioFormat) {
         guard let pcm = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: false),
@@ -75,7 +77,7 @@ actor DictationAACEncoder {
 }
 
 #if os(macOS)
-/// Decode once for live speech recognition. Keep the original packets for
+/// Decode once, to hear where the pauses are. Keep the original packets for
 /// Astra so there is no second lossy encode when the person presses Send.
 final class DictationAACDecoder {
     private let converter: AVAudioConverter
@@ -90,7 +92,7 @@ final class DictationAACDecoder {
     func append(_ batch: [Data]) throws -> Data {
         let invalid = DictationFailure("Invalid or excessive AAC dictation audio.")
         guard (1...16).contains(batch.count),
-              (packets.count + batch.count) * DictationAAC.frames <= 125 * 16_000,
+              (packets.count + batch.count) * DictationAAC.frames <= (DictationAAC.longest + 5) * 16_000,
               batch.allSatisfy({ (1...DictationAAC.maxPacket).contains($0.count) }) else { throw invalid }
         var pcm = Data()
         for packet in batch {

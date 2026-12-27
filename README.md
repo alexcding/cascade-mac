@@ -139,9 +139,9 @@ Choose **Stop** to review your draft or **Send** to submit it. In Terminal,
 **Send** runs the command, so review it first. A paired iPhone or iPad can
 also stream dictation to the Mac.
 
-The Mac uses an installed Apple speech model for previews and sends the finished
-recording to GPT-6.3 Astra for transcription through your Codex CLI. This uses
-your ChatGPT plan. Dictation sends no screenshots or session context.
+The Mac sends each phrase, as you pause, to GPT-6.3 Astra for transcription
+through your Codex CLI, so you can mix languages. Cancel removes the text, but
+phrases already spoken have been sent. This uses your ChatGPT plan. Dictation sends no screenshots or session context.
 
 **Live Voice Control.** Click the sidebar waveform to start a call with Codex.
 Ask a question, switch tasks, or discuss a draft and say “type that here”.
