@@ -279,7 +279,6 @@ final class ComposerViewModel {
 
     func dictate() {
         guard canDictate else { return }
-        conversation.reader.stop()
         dictatesInline = focused
         let original = draft
         var place: Int?

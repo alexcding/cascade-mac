@@ -84,8 +84,6 @@ actor Remote: RemoteServing {
         notes.append(wanted)
     }
     func report(_ drops: [ConnectionDrop], to mac: PairedMac) { reported += drops }
-    private(set) var spoken: [CallRequest] = []
-    func speech(on mac: PairedMac, _ request: CallRequest) async throws -> String { spoken.append(request); return "answer" }
     private(set) var dictationFrames: [DictationFrame] = []
     func dictate(on mac: PairedMac, frame: DictationFrame) async throws {
         checkedMacs.append(mac)
@@ -268,6 +266,21 @@ actor Remote: RemoteServing {
     private let remote = Remote()
     private var container: AppContainer {
         AppContainer(remote: remote, store: store, discovery: Discovery(), reach: ReachStore())
+    }
+
+    @Test func aMacIsDrawnAsItIs() {
+        let symbols = ["Mac Studio (2025)": "macstudio", "Mac mini (2024)": "macmini", "MacBook Pro (14-inch, M4, 2024)": "macbook", "MacBook Air (13-inch, M4, 2025)": "macbook",
+                       "iMac (24-inch, 2024)": "desktopcomputer", "Mac Pro (2023)": "macpro.gen3"]
+        for (model, symbol) in symbols {
+            #expect(MacReach.symbol(model) == symbol)
+            #expect(UIImage(systemName: symbol) != nil, "\(symbol)")
+        }
+        #expect(MacReach.symbol(nil) == "desktopcomputer")
+        // An older Mac says nothing of it but its name.
+        #expect(MacReach.symbol(nil, name: "Chen’s Mac Studio") == "macstudio")
+        #expect(MacReach.symbol(nil, name: "Home Mac mini") == "macmini")
+        #expect(MacReach.symbol("MacBook Air (13-inch, M4, 2025)", name: "Mac mini") == "macbook")
+        #expect((try? JSONDecoder().decode(MacReach.self, from: Data(#"{"addresses":["a:1"]}"#.utf8))) == MacReach(addresses: ["a:1"]))
     }
 
     @Test func eachRunHasItsOwnMessageBoxAndTheDraftOutlivesIt() {

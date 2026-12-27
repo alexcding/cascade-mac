@@ -77,7 +77,6 @@ enum ChatDemo {
             if let next = request.replacement { draft = next }
             return draft
         }
-        func speech(on mac: PairedMac, _ request: CallRequest) -> String { "" }
         func dictate(on mac: PairedMac, frame: DictationFrame) { if frame.action == .startAAC { heard = 0 } }
         func sessions(on mac: PairedMac) -> SessionSnapshot {
             SessionSnapshot(projects: [.init(id: "p", name: "Cascade")],

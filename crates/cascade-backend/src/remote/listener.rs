@@ -173,7 +173,6 @@ pub(crate) fn router(state: AppState, pairing: Pairing) -> Router {
         .route("/api/session-input/send", post(send_chat).layer(DefaultBodyLimit::max(160 * 1024)))
         .route("/api/session-input/file", post(send_file))
         .route("/api/dictation/send", post(send_dictation).layer(DefaultBodyLimit::max(160 * 1024)))
-        .route("/api/speech", post(speech).layer(DefaultBodyLimit::max(96 * 1024)))
         .route("/api/dictation", post(dictation).layer(DefaultBodyLimit::max(48 * 1024)))
         // Decode authenticated requests before JSON extraction. Pairing and streams stay separate.
         // A device packs any body worth it, so every route that takes one goes above this.
@@ -412,16 +411,6 @@ async fn send_dictation(State(state): State<AppState>, Extension(Client(id)): Ex
     let bytes = json!({ "delivery": delivery }).to_string();
     let _ = super::dictation::exchange(&state.remote.dictation, &id, bytes.as_bytes()).await?;
     Ok(Json(json!(true)))
-}
-
-/// A reply read aloud on the device: this Mac's Codex answers the device's own audio connection, and the sound goes straight to it.
-async fn speech(State(state): State<AppState>, Extension(Client(id)): Extension<Client>, Json(request): Json<crate::voice::SpeechRequest>) -> Result<Json<Value>, ApiError> {
-    // Listening before looking again, as `stream` does: one removed while a reply is read to it hears no more.
-    let revocations = state.remote.revocations();
-    if !store::client_exists(&state.db, &id).await? {
-        return Err(ApiError::status(StatusCode::UNAUTHORIZED, "unauthorized"));
-    }
-    crate::voice::read_to(&state, &id, request, revoked(state.db.clone(), id.clone(), revocations)).await.map(Json)
 }
 
 async fn dictation(State(state): State<AppState>, Extension(Client(id)): Extension<Client>, Json(frame): Json<Value>) -> Result<Json<Value>, ApiError> {

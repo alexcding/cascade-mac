@@ -29,7 +29,6 @@ fn stirred(beats: u32) { AWAKE.set(AWAKE.get().max(beats)); if let Some(told) = 
 fn chat<R: Default>(f: impl FnOnce(&mut Chat, &mut Context<Chat>) -> R) -> R {
     HOST.with_borrow(|h| h.as_ref().and_then(|h| h.view.as_ref().map(|v| h.app.update(|cx| v.0.update(cx, f)))).unwrap_or_default())
 }
-unsafe fn text<'a>(p: *const u8, n: usize) -> &'a str { if n == 0 { "" } else { unsafe { std::str::from_utf8(std::slice::from_raw_parts(p, n)).unwrap_or("") } } }
 
 /// The page's colour in a light and a dark app, as 0xrrggbb, for one that is not the palette's. Before `gpui_chat_start`.
 #[unsafe(no_mangle)]
@@ -133,24 +132,16 @@ pub extern "C" fn gpui_chat_select_all(all: bool) {
     wake();
     in_window(|window, cx| if all { TextSelection::select_all(window, cx); TextSelection::close_edit_menu(window, cx) } else { TextSelection::clear(window, cx) })
 }
-/// Who hears what the reader did in the view: `what` 0 opened or closed the row of that key, 1 tapped a link, 2 copied something,
-/// 3 wants a reply read aloud, or no more: its id, a line break, its Markdown.
+/// Who hears what the reader did in the view: `what` 0 opened or closed the row of that key, 1 tapped a link, 2 copied something.
 /// Until this is called links open by themselves. It is called back while the view is at work, so it answers later.
 #[unsafe(no_mangle)]
 pub extern "C" fn gpui_chat_on_act(told: extern "C" fn(u8, *const u8, usize)) {
     HOST.with_borrow(|h| if let Some(h) = h {
         h.app.update(|cx| cx.set_global(Acts(std::rc::Rc::new(move |act| {
-            let (what, said) = match act { Act::Toggle(key) => (0, key), Act::Link(url) => (1, url), Act::Copied => (2, String::new()), Act::Speak(reply) => (3, reply) };
+            let (what, said) = match act { Act::Toggle(key) => (0, key), Act::Link(url) => (1, url), Act::Copied => (2, String::new()) };
             told(what, said.as_ptr(), said.len())
         }))))
     })
-}
-/// The reply read aloud, by the id it was asked for with, none when empty; `waits` until its voice is heard.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gpui_chat_speaking(p: *const u8, n: usize, waits: bool) {
-    wake();
-    let id = if n == 0 { "" } else { unsafe { std::str::from_utf8(std::slice::from_raw_parts(p, n)).unwrap_or("") } };
-    chat(|c, cx| c.speak((!id.is_empty()).then(|| (id.to_string(), waits)), cx))
 }
 /// Who is told that the view has something to draw though nobody asked: text that was read, a clock that went on.
 #[unsafe(no_mangle)]

@@ -4,8 +4,6 @@ import UIKit
 /// The conversation, drawn by the view the Mac shares, under everything else on the screen. The page's bars lie over it and
 /// it passes behind them, blurred by the system's own soft edges.
 struct ChatRowsView: UIViewControllerRepresentable {
-    let reader: ReplyReader
-    let spoken: ReplyReader.Reply?
     let thread: String
     /// Nil until it is known.
     let snapshot: String?
@@ -28,10 +26,8 @@ struct ChatRowsView: UIViewControllerRepresentable {
     @AppStorage("chat.fontSize") private var fontSize = 17
     @Environment(\.openURL) private var openURL
 
-    init(reader: ReplyReader, spoken: ReplyReader.Reply?, thread: String, snapshot: String?, revision: String, sending: [SentMessage], sends: Int, insets: EdgeInsets, covered: Bool = false, arrived: @escaping () -> Void = {}, older: Older = .none, loadOlder: @escaping () -> Void = {}, renderedRevision: Binding<String?>, away: Binding<Bool>,
+    init(thread: String, snapshot: String?, revision: String, sending: [SentMessage], sends: Int, insets: EdgeInsets, covered: Bool = false, arrived: @escaping () -> Void = {}, older: Older = .none, loadOlder: @escaping () -> Void = {}, renderedRevision: Binding<String?>, away: Binding<Bool>,
          jumps: Int, failed: @escaping () -> Void) {
-        self.reader = reader
-        self.spoken = spoken
         self.thread = thread
         self.snapshot = snapshot
         self.revision = revision
@@ -55,7 +51,6 @@ struct ChatRowsView: UIViewControllerRepresentable {
         controller.onRendered = { [thread] in if $0 == thread { renderedRevision = $1 } }
         controller.onFailed = failed
         controller.onLink = { openURL($0) }
-        controller.onSpeak = { [reader] in reader.toggle($0, markdown: $1) }
         controller.fontSize = $fontSize
         controller.textSize = CGFloat(fontSize) * scale
         controller.take(insets)
@@ -66,7 +61,6 @@ struct ChatRowsView: UIViewControllerRepresentable {
         controller.covered = covered
         controller.onOlder = loadOlder
         controller.older = older
-        controller.spoken = .some(spoken)
     }
 
     static func dismantleUIViewController(_ controller: ChatRowsController, coordinator: ()) { controller.rest() }
@@ -101,9 +95,6 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
     /// While it is covered the chat before stays, so there is no empty page behind what covers it.
     var covered = false { didSet { if oldValue, !covered, shownThread == nil || revealing { scroller.alpha = 0 } } }
     var onLink: ((URL) -> Void)?
-    var onSpeak: ((_ reply: String, _ markdown: String) -> Void)?
-    /// The reply read aloud; nil before the view, which every chat has in turn, was told.
-    var spoken: ReplyReader.Reply?? { didSet { if let spoken, spoken != oldValue { gpui.speak(spoken); wake() } } }
     /// Older messages are asked for as the reader comes near the first; they are waited for over it, with a wheel that turns.
     var onOlder: (() -> Void)?
     var older = ChatRowsView.Older.none { didSet { if older != oldValue { wake() } } }
@@ -375,7 +366,6 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
             }
         case .link(let address):
             if let url = URL(string: address), ["https", "http"].contains(url.scheme?.lowercased() ?? "") { onLink?(url) }
-        case .speak(let id, let markdown): onSpeak?(id, markdown)
         case .copied: UINotificationFeedbackGenerator().notificationOccurred(.success)
         }
     }

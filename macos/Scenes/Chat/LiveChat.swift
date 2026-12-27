@@ -100,7 +100,7 @@ import Observation
     func rest(_ resting: Bool) {
         guard !retired, resting != self.resting else { return }
         self.resting = resting
-        if resting { chat.stopReading() } else if stale || wantsOlder || thread == nil { read() }
+        if !resting, stale || wantsOlder || thread == nil { read() }
     }
 
     private func read() {

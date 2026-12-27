@@ -206,8 +206,6 @@ pub const ICONS: &[(&str, &[u8])] = &[
     ("reference", include_bytes!("../icons/reference.svg")),
     ("replay", include_bytes!("../icons/replay.svg")),
     ("reply-copy", include_bytes!("../icons/reply-copy.svg")),
-    ("reply-speak", include_bytes!("../icons/reply-speak.svg")),
-    ("reply-stop", include_bytes!("../icons/reply-stop.svg")),
     ("review", include_bytes!("../icons/review.svg")),
     ("robot", include_bytes!("../icons/robot.svg")),
     ("robot-3", include_bytes!("../icons/robot-3.svg")),

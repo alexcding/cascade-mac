@@ -473,14 +473,6 @@ as Quit. Cancelling a save cancels termination. See
 [data recovery](../docs/DATA-RECOVERY.md) for checkpoints and restoring app data;
 worktree files and unsaved editor buffers require separate preservation.
 
-## Reading a reply aloud
-
-Under each reply of a chat are Copy and a speaker, which reads the reply with ChatGPT Voice through the Codex sign-in
-and stops it when pressed again. `ReplyReader` takes the Markdown's marks out (`SpokenText`; code blocks are not read),
-sends it a piece at a time over a call of its own (`CallRequest.reading`, `voice/intent/call.rs`) and hangs up after the last. The
-microphone is off for it. One reply is read at a time on each device, and it ends no live call. A paired phone's call is
-set up by the Mac (`/api/speech` on the paired listener, a reading call only) and then runs from the phone itself.
-
 ## Dictation
 
 End any live call and turn off sidebar Voice Control before using the Mac microphone. Click the mic in a

@@ -89,7 +89,6 @@ final class SessionCoordinator {
             drafts[old.session.id] = old.draft.isEmpty && old.files.isEmpty && !old.sending ? nil : old.delivery
         }
         if changed {
-            conversation?.reader.stop()
             conversation = session.map(conversation(of:))
             if let session, let saved = drafts[session.id] { conversation?.delivery = saved }
         } else if let session {

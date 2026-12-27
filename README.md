@@ -160,7 +160,7 @@ in **Dashboard → Board**.
 Use the microphone to dictate a draft in one or more languages. As you pause,
 your Mac sends each phrase to Codex for transcription using your ChatGPT plan.
 Cancel removes the text, but the phrases have already been sent. In Terminal,
-**Send** runs the command. To hear a reply aloud, click the speaker below it.
+**Send** runs the command.
 
 Click the sidebar waveform to talk to Codex and switch tasks by voice.
 Live calls stream microphone audio until muted or disconnected. Review screen

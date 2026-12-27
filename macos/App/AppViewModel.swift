@@ -2385,11 +2385,6 @@ public final class AppViewModel {
             api = connectedAPI
             DictationService.shared.api = connectedAPI
             DictationService.shared.voice = voice
-            DictationCapture.starts = { TerminalChat.reader.stop() }
-            TerminalChat.reader.call = { [weak self] request in
-                guard let self else { throw PtyError.closed }
-                return try await self.voiceCall(request)
-            }
             DictationService.shared.compose = { [weak self] request in
                 guard let self else { throw PtyError.closed }
                 return try await self.remoteCompose(request)

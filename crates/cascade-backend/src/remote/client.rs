@@ -214,9 +214,6 @@ impl Channel {
         // Of dictation only its end waits for a model turn. Audio chunks stay short.
         let timeout = if path == "/api/dictation" && body.is_some_and(|frame| frame["action"] == "finish") {
             Duration::from_secs(70)
-        } else if path == "/api/speech" && body.is_some_and(|speech| speech["offer"].is_string()) {
-            // Codex is started for it, and has half a minute to answer (`voice/intent.rs` `START_TIMEOUT`).
-            Duration::from_secs(40)
         } else if path == "/api/session-input/send" {
             // The Mac waits for an agent that is starting, then types the message: given up on, it would still be sent. Its app has 65 seconds.
             Duration::from_secs(70)

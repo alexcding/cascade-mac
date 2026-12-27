@@ -1487,25 +1487,12 @@ async fn dictation_is_private_to_the_paired_request_and_bounded() {
     assert_eq!(call(&status, "POST", path, Some(&token), Some(large)).await.0, 413);
 }
 
-/// A device has replies read to it and gets nothing else of the voice: no call, no control of this Mac.
 #[tokio::test]
-async fn a_device_may_have_a_reply_read_and_nothing_more() {
+async fn a_paired_device_can_read_the_mac_model_but_cannot_start_speech() {
     let dir = tempfile::tempdir().unwrap();
     let (state, status) = listening(dir.path()).await;
     let (_, token) = store::add_client(&state.db, "Phone").await.unwrap();
-    let ask = |more: Value| {
-        let mut body = json!({"id": uuid::Uuid::new_v4().to_string(), "speaker": true, "reading": true});
-        body.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
-        body
-    };
-    let path = "/api/speech";
-    assert_eq!(call(&status, "POST", path, None, Some(ask(json!({})))).await.0, 401);
-    for refused in [json!({"control": true}), json!({"reading": false})] {
-        assert_eq!(call(&status, "POST", path, Some(&token), Some(ask(refused))).await.0, 403);
-    }
-    // Nothing is being read: there is no one to say it, and an end of it is no error.
-    assert_ne!(call(&status, "POST", path, Some(&token), Some(ask(json!({"text": "hello"})))).await.0, 200);
-    assert_eq!(call(&status, "POST", path, Some(&token), Some(ask(json!({})))).await.0, 200);
+    assert_eq!(call(&status, "POST", "/api/speech", Some(&token), Some(json!({}))).await.0, 404);
     let (code, reach) = call(&status, "GET", "/api/reach", Some(&token), None).await;
     assert!(code == 200 && (reach["model"].is_null() || reach["model"].as_str().is_some_and(|model| !model.is_empty())), "{reach}");
     println!("model: {}", reach["model"]);

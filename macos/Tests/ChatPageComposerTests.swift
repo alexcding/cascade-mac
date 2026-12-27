@@ -184,17 +184,6 @@ import UniformTypeIdentifiers
 
 /// One at a time: the microphone is one dictation's, and another begun ends it.
 @MainActor @Suite(.serialized) struct DictationInTheMessageTests {
-    @Test func whatIsReadAloudStopsBeforeTheMicrophoneOpens() async throws {
-        let mic = Dictated(), box = Box(dictation: mic.dictation), was = DictationCapture.starts
-        var phases = [DictationCapture.Phase]()
-        DictationCapture.starts = { phases.append(mic.dictation.capture.phase) }
-        defer { DictationCapture.starts = was }
-        try await mic.begin(in: box.composer)
-        mic.dictation.start(in: box.composer)
-        #expect(phases == [.idle])
-        mic.dictation.cancel()
-    }
-
     @Test func dictationIsWrittenInTheMessageAsItIsSaid() async throws {
         let mic = Dictated(), box = Box(dictation: mic.dictation), composer = box.composer
         box.text("Check tests", cursor: 6)
