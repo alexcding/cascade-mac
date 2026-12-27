@@ -171,6 +171,10 @@ public final class AppViewModel {
     @ObservationIgnored var latestWanted: (sessions: Set<String>, chats: Set<String>) = ([], [])
     @ObservationIgnored var latestTask: Task<Void, Never>?
     @ObservationIgnored var workingTask: Task<Void, Never>?
+    /// Where Active First has each row.
+    @ObservationIgnored private var sidebarPlaces = SidebarPlaces()
+    /// Lists the rows again when one that went idle is due to move.
+    @ObservationIgnored private var sidebarMove: Task<Void, Never>?
     private(set) var sidebarEntries = SidebarEntry.make(projects: [], sessions: [])
     /// Every session in sidebar order, folded sections' included: what ⌘1–9, ⌘0 and ⌘[ ] count,
     /// so folding a section never renumbers the rest. A folded project's sessions were always counted.
@@ -319,6 +323,7 @@ public final class AppViewModel {
             }
         }
         if sidebarEntries != entries { sidebarEntries = entries }
+        awaitSidebarMove()
         var unfolded = sidebarOrder
         unfolded.hiddenSections = []
         let order = sidebarOrder.hiddenSections.isEmpty ? entries : makeSidebarEntries(order: unfolded)
@@ -328,6 +333,20 @@ public final class AppViewModel {
         sidebarLayout = order.compactMap(\.remoteGroup)
         revealSelection()
         reportSessionStates()
+    }
+
+    /// Nothing changes when a row has been idle long enough to move, so it is waited for.
+    private func awaitSidebarMove() {
+        sidebarMove?.cancel()
+        sidebarMove = nil
+        let now = Date()
+        guard sidebarOrder.list.sort == .priority, let next = sidebarPlaces.nextMove(after: now) else { return }
+        sidebarMove = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(next.timeIntervalSince(now))) } catch { return }
+            guard let self else { return }
+            sidebarNeedsLoad = true
+            scheduleSidebarLoad()
+        }
     }
 
     /// Projects' lanes follow the sessions and their terminals, the agents' calls too: in a loop of
@@ -439,9 +458,11 @@ public final class AppViewModel {
                 activity["session:\(session.id)", default: heard] = max(heard, activity["session:\(session.id)"] ?? heard)
             }
         }
+        let remote = remoteSections()
+        sidebarPlaces.note(status: status, chats: talks, remote: remote, activity: activity, now: Date())
         return SidebarEntry.make(projects: projects, sessions: sessions, status: status, order: order, chats: talks,
-                                 remote: remoteSections(), pullRequests: dashboard?.prs.listed(pullRequests?.filter ?? .everything) ?? 0,
-                                 activity: activity, kept: order.leavesOut ? sidebarSelection : nil)
+                                 remote: remote, pullRequests: dashboard?.prs.listed(pullRequests?.filter ?? .everything) ?? 0,
+                                 activity: activity, places: sidebarPlaces, kept: order.leavesOut ? sidebarSelection : nil)
     }
     var activeTerminalKey: String? {
         switch selection {
@@ -2752,6 +2773,7 @@ public final class AppViewModel {
         await backendRuntime.stopEvents()
         eventRefreshTask?.cancel()
         usageWatch?.cancel(); usageWatch = nil
+        sidebarMove?.cancel(); sidebarMove = nil
         await eventRefreshTask?.value
         eventRefreshTask = nil
         pendingRefreshEvents.removeAll()
