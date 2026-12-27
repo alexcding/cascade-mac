@@ -418,7 +418,7 @@ pub(super) fn text_size_ranges(
 pub(super) struct Inline {
     text: SharedString,
     links: Rc<Vec<(Range<usize>, LinkMark)>>,
-    highlights: Vec<(Range<usize>, InlineHighlight)>,
+    highlights: Arc<[(Range<usize>, InlineHighlight)]>,
     styled_text: StyledText,
     /// The resolved style from a parent deferred layout, when there is one.
     text_style: Option<TextStyle>,
@@ -470,6 +470,52 @@ pub(crate) struct InlineState {
     /// One focus handle per link, in reading order, so each link is a tab
     /// stop that keeps its focus across frames.
     pub(super) link_focus: Vec<gpui::FocusHandle>,
+    /// The runs of the last frame, where there are many: a long block of code
+    /// has thousands, and each frame of a scroll built them all again.
+    shaped_runs: Option<ShapedRuns>,
+}
+
+/// The [`TextRun`]s made of `highlights` over `text_style`.
+#[derive(Debug)]
+struct ShapedRuns {
+    highlights: Arc<[(Range<usize>, InlineHighlight)]>,
+    text_style: TextStyle,
+    text_len: usize,
+    runs: Vec<TextRun>,
+}
+
+/// Fewer highlights than this are quicker made into runs than looked up.
+const SHAPED_RUNS_MIN: usize = 32;
+
+/// [`text_runs`], kept in `state` from frame to frame while its highlights are
+/// the very same ones.
+fn shared_text_runs(
+    state: &Mutex<InlineState>,
+    text_len: usize,
+    text_style: &TextStyle,
+    highlights: &Arc<[(Range<usize>, InlineHighlight)]>,
+) -> Vec<TextRun> {
+    if highlights.len() < SHAPED_RUNS_MIN {
+        return text_runs(text_len, text_style, highlights);
+    }
+    let Ok(mut state) = state.lock() else {
+        return text_runs(text_len, text_style, highlights);
+    };
+    if let Some(shaped) = &state.shaped_runs
+        && Arc::ptr_eq(&shaped.highlights, highlights)
+        && shaped.text_len == text_len
+        && shaped.text_style == *text_style
+    {
+        return shaped.runs.clone();
+    }
+    let runs = text_runs(text_len, text_style, highlights);
+    state.shaped_runs = Some(ShapedRuns {
+        highlights: highlights.clone(),
+        text_style: text_style.clone(),
+        text_len,
+        runs: runs.clone(),
+    });
+    runs
 }
 
 impl PartialEq for InlineState {
@@ -907,9 +953,10 @@ impl Inline {
     pub(super) fn new(
         state: Arc<Mutex<InlineState>>,
         links: Vec<(Range<usize>, LinkMark)>,
-        highlights: Vec<(Range<usize>, InlineHighlight)>,
+        highlights: impl Into<Arc<[(Range<usize>, InlineHighlight)]>>,
         link_click_handler: Option<Arc<LinkClickHandlerFn>>,
     ) -> Self {
+        let highlights = highlights.into();
         let text = state
             .lock()
             .map(|state| state.text.clone())
@@ -1370,14 +1417,21 @@ impl Inline {
         let mut y = origin.y;
         for line in lines {
             let layout = &line.unwrapped_layout;
-            let mut row_start = 0;
+            // The glyph a row wraps at says where it is: `x_for_index` looks for
+            // it from the line's first one, which for each row of a line of
+            // tens of thousands of characters took over 100 ms a frame.
+            let mut row_start = layout.x_for_index(0);
             let row_ends = line
                 .wrap_boundaries
                 .iter()
-                .map(|boundary| layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix].index)
-                .chain([line.len()]);
+                .map(|boundary| {
+                    layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix]
+                        .position
+                        .x
+                })
+                .chain([layout.x_for_index(line.len())]);
             for row_end in row_ends {
-                let mut width = layout.x_for_index(row_end) - layout.x_for_index(row_start);
+                let mut width = row_end - row_start;
                 row_ix += 1;
                 if row_ix < row_count {
                     width += line_height.half();
@@ -1474,15 +1528,20 @@ impl Element for Inline {
         // Range highlights that set a text colour recolour their text.
         let recolored =
             range_foreground_highlights(&self.highlights, &self.text, &self.range_backgrounds);
-        let highlights: &[(Range<usize>, InlineHighlight)] =
-            recolored.as_deref().unwrap_or(&self.highlights);
-        let runs = match hovered_link {
-            Some((range, color)) => text_runs(
+        let runs = match (hovered_link, recolored) {
+            (Some((range, color)), recolored) => text_runs(
                 self.text.len(),
                 &text_style,
-                &hovered_link_highlights(highlights, &range, color),
+                &hovered_link_highlights(
+                    recolored.as_deref().unwrap_or(&self.highlights),
+                    &range,
+                    color,
+                ),
             ),
-            None => text_runs(self.text.len(), &text_style, highlights),
+            (None, Some(recolored)) => text_runs(self.text.len(), &text_style, &recolored),
+            (None, None) => {
+                shared_text_runs(&self.state, self.text.len(), &text_style, &self.highlights)
+            }
         };
 
         if !HAND_OVER_SHAPED_TEXT {

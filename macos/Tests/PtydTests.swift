@@ -117,6 +117,11 @@ private final class EventLog: @unchecked Sendable {
     let files = ["/tmp/a.jpg", "/tmp/b.pdf"].map { ChatAttachment(path: $0, name: $0) }
     try await TranscriptChatModel.typing(into: { session }, agentPgid: try #require(foreground.pgid))("with files", files, "\r", {})
     #expect(try await log.receives("\u{1b}[200~/tmp/a.jpg \u{1b}[201~\u{1b}[200~/tmp/b.pdf \u{1b}[201~\u{1b}[200~with files\u{1b}[201~\r"))
+    // A command sent mid-turn goes by the key that queues it, and leaves the prompt free for the next.
+    for text in ["/compact", "/review"] {
+        try await TranscriptChatModel.typing(into: { session }, agentPgid: try #require(foreground.pgid))(text, [], "\t", {})
+        #expect(try await log.receives("\u{1b}[200~\(text)\u{1b}[201~\t"))
+    }
     try await session.submitToAgent([.line("/model"), .key("2")])
     #expect(try await log.receives("\u{1b}[200~/model\u{1b}[201~\r2"))
     for type in ["agent-turn-start", "agent-turn-done"] {

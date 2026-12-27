@@ -10,8 +10,6 @@ final class GPUIChat {
 
     /// GPUI's view, once it has opened (`ready`).
     private(set) var controller: UIViewController?
-    /// A chat was drawn in it.
-    var drawn = false
     /// What the reader did in it.
     enum Act { case toggle(String), link(String), copied, speak(id: String, markdown: String) }
     var acted: ((Act) -> Void)?
@@ -25,6 +23,7 @@ final class GPUIChat {
     /// How tall the chat is, and where in it the view stands.
     let content: @convention(c) () -> Float
     let offset: @convention(c) () -> Float
+    let reading: @convention(c) () -> Bool
     /// One beat, that long after the last; true while there is more to draw.
     let frame: @convention(c) (Float) -> Bool
     let tap: @convention(c) (Float, Float) -> Void
@@ -47,13 +46,13 @@ final class GPUIChat {
 
     private init?() {
         guard let library = ChatLibrary.shared else { return nil }
-        let names = ["start", "items", "on_act", "scroll", "content", "offset", "frame", "tap", "spring", "cover", "rail", "rail_touch", "size", "page", "on_wake",
+        let names = ["start", "items", "on_act", "scroll", "content", "offset", "reading", "frame", "tap", "spring", "cover", "rail", "rail_touch", "size", "page", "on_wake",
                      "more", "select", "select_handle", "select_drag", "select_all", "selection", "selected", "speaking"]
         let found = names.compactMap { name in library.symbol(name).map { (name, $0) } }
         guard found.count == names.count else { return nil }
         let functions = Dictionary(uniqueKeysWithValues: found)
         func function<T>(_ name: String, _: T.Type = T.self) -> T { unsafeBitCast(functions[name]!, to: T.self) }
-        setItems = function("items"); scroll = function("scroll"); content = function("content"); offset = function("offset")
+        setItems = function("items"); scroll = function("scroll"); content = function("content"); offset = function("offset"); reading = function("reading")
         frame = function("frame"); tap = function("tap"); spring = function("spring"); cover = function("cover")
         rail = function("rail"); railTouch = function("rail_touch"); size = function("size")
         more = function("more"); select = function("select"); selectHandle = function("select_handle"); selectDrag = function("select_drag")

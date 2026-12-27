@@ -111,23 +111,20 @@ import SwiftUI
     }
 
     private func observePane() {
-        let target = withObservationTracking {
+        let (open, folded, shown) = withObservationTracking {
             _ = coordinator.shownDeckWorkspace?.model.showsTerminal
-            _ = coordinator.inspectorWorkspace?.model.paneMaximized
-            return coordinator.inspectorWorkspace
+            return (coordinator.showsPaneColumn, coordinator.inspectorWorkspace?.model.paneMaximized == true, coordinator.paneOwner)
         } onChange: { [weak self] in
             Task { @MainActor in self?.observePane() }
         }
         applyTitlebar()
         // Shown or hidden in its own workspace, the pane slides, as an inspector does. Anything
         // else — another workspace, a screen with no pane — switches at once, as the toolbar does.
-        let shown = coordinator.shownDeckWorkspace.map(ObjectIdentifier.init)
         let animated = shown != nil && shown == shownWorkspace && view.window?.isVisible == true
         shownWorkspace = shown
-        let collapsed = target == nil
+        let collapsed = !open
         expectedCollapsed = collapsed
         // The screen's column folds for a maximized pane and comes back with it restored or shut.
-        let folded = target?.model.paneMaximized == true
         if contentItem.isCollapsed != folded {
             if animated && paneItem.isCollapsed == collapsed { contentItem.animator().isCollapsed = folded }
             else { contentItem.isCollapsed = folded }
@@ -150,6 +147,7 @@ import SwiftUI
     /// both start below it — so it has no use for the effect. Every other screen keeps it.
     private func applyTitlebar() {
         view.window?.titlebarAppearsTransparent = coordinator.shownDeckWorkspace?.model.showsTerminal == true
+            || coordinator.shownRemoteSession != nil
     }
 
     /// The pane's divider stops where the screen's column reaches its minimum. Past that point AppKit
@@ -171,6 +169,7 @@ import SwiftUI
     private func paneCollapsedChanged(_ collapsed: Bool) {
         guard collapsed != expectedCollapsed else { return }
         expectedCollapsed = collapsed
+        if let remote = coordinator.shownRemoteSession { return remote.setPaneShown(!collapsed) }
         guard let workspace = coordinator.shownDeckWorkspace, workspace.model.canToggleContext else {
             // Nothing to show: the column goes back.
             paneItem.isCollapsed = true
@@ -261,10 +260,20 @@ private struct MainPaneColumn: View {
     var body: some View {
         SessionWorkspaceDeck(workspaces: coordinator.deckWorkspaces, shown: coordinator.inspectorWorkspace, part: .pane)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Theme.paneBackground)
-        .overlay(alignment: .leading) {
-            Rectangle().fill(Theme.border).frame(width: Theme.Size.hairline).accessibilityHidden(true)
-        }
-        .ignoresSafeArea(.container, edges: .top)
+            .background(Theme.paneBackground)
+            .ignoresSafeArea(.container, edges: .top)
+            // A paired Mac's session has no workspace here: its pane stands over the deck, there while
+            // the column shuts too, so the last session's is not seen in its place. Outside the line
+            // above, which would leave it no safe area to draw its strip in.
+            .overlay {
+                if let remote = coordinator.shownRemoteSession {
+                    RemoteSessionPane(model: remote).id(ObjectIdentifier(remote))
+                        .background(Theme.paneBackground)
+                }
+            }
+            .overlay(alignment: .leading) {
+                Rectangle().fill(Theme.border).frame(width: Theme.Size.hairline).accessibilityHidden(true)
+                    .ignoresSafeArea(.container, edges: .top)
+            }
     }
 }

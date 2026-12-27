@@ -95,6 +95,9 @@ tests and examples; the others come from crates.io. What was changed in it, and 
 iPhone platform crates (0.3.0), is in `vendor/patches`; run `vendor/patches.sh` after another change to write them again.
 
 - `text/state.rs`: text up to 32 KB is read as it is set, not 4 KB, so a chat that opens has its height from the first frame.
+- `text/inline.rs`: where a wrapped line's rows end is read from the wraps, not looked for from the line's start for each: a log's one long line took 150 ms a frame on an iPhone.
+- `text/inline.rs`, `node.rs`: a text's highlights are shared and the runs made of them kept from frame to frame, where a long block of code had thousands of each built again for every one.
+- `text/inline_flow.rs`: a paragraph with inline code builds only its pieces near the screen while nothing is selected, not each of thousands in every frame.
 - `text/node.rs`, `document.rs`: margins that collapse as CSS's do (`flow_gap`), heading sizes, list markers, check boxes, quotes, links, code headers.
 - `component/highlighter/languages/{diff,json,markdown}`: a line taken out, a key and a heading's marks take the colours they have there.
 - `text/utils.rs`, `node.rs`: table columns' widths, from Synara's `lib/markdownTableLayout.ts`.

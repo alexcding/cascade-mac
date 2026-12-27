@@ -429,3 +429,113 @@ private func decodeBrowserFrames(_ frames: [RemoteBrowserFrame]) throws {
     #expect(try await !encoder.stillShows(now, near: still, within: 10, seen: "2"), "too long ago to know")
     #expect(try await encoder.stillShows(now, near: still, within: 10, seen: "3"), "as many as may be on their way")
 }
+
+/// A pinch on the viewer zooms the page itself, about the fingers, and a drag then moves it both ways.
+@MainActor @Test(.timeLimit(.minutes(1))) func aPinchZoomsThePageOnItsMacAndADragMovesIt() async throws {
+    let store = ViewerStore()
+    defer { withExtendedLifetime(store) {} }
+    let context = store.restore(id: "task:zoom", url: "https://example.test/", title: "Example")
+    let page = try #require(context.activePage)
+    let web = page.materialize(load: false)
+    defer { page.evict() }
+    web.frame = CGRect(x: 0, y: 0, width: 780, height: 450)
+    web.loadHTMLString("""
+        <style>body { margin:0; height:3000px } button { position:absolute; left:250px; top:300px; width:60px; height:60px }</style>
+        <button onclick="window.taps++">Hi</button><script>window.taps = 0</script>
+        """, baseURL: URL(string: "https://example.test/"))
+    for _ in 0..<200 where web.isLoading { try await Task.sleep(for: .milliseconds(20)) }
+    var request = RemoteBrowserRequest(task: "zoom", width: 400, height: 700)
+    var frame = try await BrowserViewport.frame(in: context, viewer: "phone", request: request)
+    #expect(frame.zooms == true)
+    func send(_ input: RemoteBrowserRequest.Input) async throws {
+        request.tab = frame.tab
+        request.cursor = frame.cursor
+        request.input = input
+        frame = try await BrowserViewport.frame(in: context, viewer: "phone", request: request)
+    }
+    func number(_ script: String) async throws -> Double { try #require(try await web.evaluateJavaScript(script) as? Double) }
+    // About the button's middle, which stays where it was in the view.
+    let x = 280.0 / 400, y = 330.0 / 700
+    try await send(.init(x: x, y: y, scroll: 0, zoom: 2))
+    #expect(web.magnification == 2)
+    #expect(try await number("window.taps") == 0, "a pinch is no click")
+    #expect(abs(try await number("(280 - scrollX) / innerWidth") - x) < 0.01)
+    #expect(abs(try await number("(330 - scrollY) / innerHeight") - y) < 0.01)
+    // Without the pinch the page has nowhere to go sideways.
+    let before = (try await number("scrollX"), try await number("scrollY"))
+    try await send(.init(x: 0.5, y: 0.5, scroll: 0.1, scrollX: -0.1))
+    #expect(abs(try await number("scrollX") - before.0 + 20) < 1.5)
+    #expect(abs(try await number("scrollY") - before.1 - 35) < 1.5)
+    try await send(.init(x: 0.5, y: 0.5, scroll: -0.1, scrollX: 0.1))
+    try await send(.init(x: x, y: y))
+    #expect(try await number("window.taps") == 1, "a tap lands where the zoomed page shows it")
+    // No further in than four times, nor out past the page as it is laid out.
+    try await send(.init(x: 0.5, y: 0.5, zoom: 10))
+    #expect(web.magnification == 4)
+    try await send(.init(x: 0.5, y: 0.5, zoom: 0.1))
+    #expect(web.magnification == 1)
+    try await send(.init(x: 0.5, y: 0.5, zoom: 3))
+    try await send(.init(x: 0.5, y: 0.5, scroll: 1))
+    let top = try await number("scrollY")
+    #expect(top > 0)
+    context.remotePanel?.end()
+    #expect(web.magnification == 1, "this Mac has its page back at once, whatever the page is doing")
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(abs(try await number("scrollY") - top) < 1.5, "and where it was")
+}
+
+/// An older Mac refuses an input it does not know: it is sent what it always was.
+@MainActor @Test(.timeLimit(.minutes(1)), arguments: [true, false]) func aPinchIsSentOnlyToAMacThatZooms(zooms: Bool) async throws {
+    let bitmap = try #require(CGContext(data: nil, width: 400, height: 800, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    let picture = try #require(bitmap.makeImage())
+    let encoder = BrowserEncoder()
+    let model = RemoteBrowserModel()
+    model.size = CGSize(width: 400, height: 800)
+    model.present = { _, _ in }
+    var asked = [RemoteBrowserRequest]()
+    let stream = Task { @MainActor in
+        await model.stream(task: "one") { request in
+            guard request.close != true else { return RemoteBrowserFrame(cursor: "", tab: "", tabs: []) }
+            let packet = try await encoder.encode(picture, reset: request.cursor == nil, lowData: false, skipIdentical: false)
+            return await MainActor.run {
+                asked.append(request)
+                if asked.count == 2 {
+                    model.move(at: CGPoint(x: 100, y: 200), by: .zero, zoom: 1.5)
+                    model.move(at: CGPoint(x: 200, y: 400), by: CGSize(width: 40, height: 80), zoom: 2)
+                }
+                return RemoteBrowserFrame(cursor: "\(asked.count)", tab: "page", tabs: [], document: "page", acceptsInput: true,
+                                          packet: packet?.data, parameters: packet?.parameters, zooms: zooms ? true : nil)
+            }
+        }
+    }
+    for _ in 0..<500 where asked.count < 3 { try await Task.sleep(for: .milliseconds(10)) }
+    stream.cancel()
+    await stream.value
+    try #require(asked.count >= 3)
+    let input = try #require(asked[2].input)
+    #expect(abs((input.scroll ?? 0) - 0.1) < 0.001)
+    #expect(input.zoom == (zooms ? 3 : nil) && input.scrollX == (zooms ? 0.1 : nil))
+}
+
+/// A trackpad over the picture: two fingers move the page the way they would a web view here, and a pinch zooms about the pointer.
+@MainActor @Test func aTrackpadMovesAndPinchesThePictureUnderThePointer() {
+    final class Fingers: NSEvent {
+        override var locationInWindow: NSPoint { NSPoint(x: 30, y: 180) }
+        override var hasPreciseScrollingDeltas: Bool { true }
+        override var scrollingDeltaX: CGFloat { -4 }
+        override var scrollingDeltaY: CGFloat { -10 }
+        override var magnification: CGFloat { 0.25 }
+    }
+    let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 100, height: 200), styleMask: .borderless, backing: .buffered, defer: true)
+    window.isReleasedWhenClosed = false
+    let view = BrowserVideoSurface.Host(frame: CGRect(x: 0, y: 0, width: 100, height: 200))
+    window.contentView = view
+    var told = [(CGPoint, CGSize, CGFloat)]()
+    view.move = { told.append(($0, $1, $2)) }
+    view.scrollWheel(with: Fingers())
+    view.magnify(with: Fingers())
+    #expect(told.map(\.0) == [CGPoint(x: 30, y: 20), CGPoint(x: 30, y: 20)], "from the top")
+    #expect(told.map(\.1) == [CGSize(width: 4, height: 10), .zero])
+    #expect(told.map(\.2) == [1, 1.25])
+}

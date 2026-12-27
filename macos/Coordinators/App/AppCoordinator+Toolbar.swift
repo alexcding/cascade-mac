@@ -30,4 +30,18 @@ extension AppCoordinator {
     var inspectorWorkspace: SessionWorkspaceCoordinator? {
         shownDeckWorkspace.flatMap { $0.model.showsInspector ? $0 : nil }
     }
+
+    /// The paired Mac's session on screen, when its tabs can be shown: the pane column is then its own.
+    var shownRemoteSession: RemoteTerminalModel? {
+        guard case .remoteTerminal(let model) = root, model.browserRead != nil else { return nil }
+        return model
+    }
+
+    /// Whether the window's pane column is open.
+    var showsPaneColumn: Bool { inspectorWorkspace != nil || shownRemoteSession?.showsPane == true }
+
+    /// Whose pane the column is, to tell its opening from a switch to another's.
+    var paneOwner: ObjectIdentifier? {
+        shownDeckWorkspace.map(ObjectIdentifier.init) ?? shownRemoteSession.map(ObjectIdentifier.init)
+    }
 }

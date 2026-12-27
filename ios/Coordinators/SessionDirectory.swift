@@ -23,7 +23,19 @@ final class SessionDirectory {
     private let container: AppContainer
     private let app: AppCoordinator
     private(set) var hosts = [SessionHost]()
-    var sidebar = false
+    var sidebar = false {
+        didSet {
+            guard !sidebar, arriving != nil else { return }
+            arriving = nil
+            patience?.cancel()
+            search = ""
+        }
+    }
+    /// The task picked in the sidebar, which stays over its chat until that is there.
+    private(set) var arriving: String?
+    @ObservationIgnored private var patience: Task<Void, Never>?
+    /// How long it stays for a chat that has yet to come: a tap is answered by then, with a page that loads.
+    static let waits: Duration = .milliseconds(350)
     var search = ""
     var form: Form?
     var notice: String?
@@ -103,12 +115,27 @@ final class SessionDirectory {
 
     func select(_ session: Session, on host: SessionHost) {
         app.wanted = nil
+        let shown = active === host && host.workspace.selected?.id == session.id
+        let waits = sidebar && !shown && (session.chatID != nil || !session.cli.isEmpty)
+        // Before the Mac is another, which closes the sidebar by itself.
+        arriving = waits ? session.id : nil
+        patience?.cancel()
         if active !== host { active?.workspace.select(nil, run: nil) }
         app.focus(host.model.mac)
         host.workspace.select(session, run: host.model.snapshot?.states[session.id]?.terminal)
-        sidebar = false
-        search = ""
+        guard waits else {
+            sidebar = false
+            search = ""
+            return
+        }
+        patience = Task { [weak self] in
+            guard (try? await Task.sleep(for: Self.waits)) != nil else { return }
+            self?.arrived(session.id)
+        }
     }
+
+    /// The chat of this task is there, or is known to have nothing to show: the sidebar uncovers it.
+    func arrived(_ session: String) { if arriving == session { sidebar = false } }
 
     /// Shows the task a tapped notification is about, once its Mac lists it. One that is gone, or of a Mac
     /// forgotten, is given up.

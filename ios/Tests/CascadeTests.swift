@@ -217,8 +217,17 @@ actor Remote: RemoteServing {
         return SessionSnapshot(projects: [.init(id: "p", name: "Cascade")], tasks: tasks, states: sessionStates, sidebar: sidebar)
     }
 
-    func transcript(on mac: PairedMac, task: String, since: String?, wait: Int?) throws -> Transcript {
+    /// The turns a conversation read in parts has, the oldest first; none, and it is an older Mac's.
+    var turns = [String](), parts = [TranscriptPart]()
+    func have(turns: [String]) { self.turns = turns }
+    func transcript(on mac: PairedMac, task: String, since: String?, wait: Int?, part: TranscriptPart) throws -> Transcript {
         cursors.append(since)
+        parts.append(part)
+        if !turns.isEmpty {
+            let first = max(0, (turns.firstIndex { $0 == part.from } ?? turns.count) - part.last)
+            return Transcript(revision: transcriptVersion, snapshot: since == transcriptVersion ? nil : turns[first...].joined(separator: " "),
+                              latestTurn: latestTurn, from: turns[first], earlier: first > 0)
+        }
         return Transcript(revision: transcriptVersion, snapshot: since == transcriptVersion ? nil : "snapshot",
                           latestTurn: latestTurn)
     }
@@ -890,6 +899,7 @@ actor Remote: RemoteServing {
         #expect(first.workspace.composer == nil)
         #expect(second.workspace.conversation?.mac == other)
         #expect(second.workspace.conversation?.draft == "")
+        list.arrived(session.id)
         #expect(list.monitored.map { $0.model.mac } == [other])
         second.workspace.conversation?.draft = "second draft"
         list.select(session, on: first)
@@ -899,6 +909,45 @@ actor Remote: RemoteServing {
         app.settings = true
         #expect(!list.showsDetail(of: first))
         #expect(list.monitored.isEmpty)
+    }
+
+    /// The sidebar goes once the chat picked is there, or after a moment; one picked before it is not waited for.
+    @Test func theSidebarStaysUntilThePickedChatIsThere() async throws {
+        let other = PairedMac(id: "other", name: "Mini", address: "mini.local:8000", token: "other")
+        let app = AppCoordinator()
+        app.focus(mac)
+        let list = SessionDirectory(macs: [mac, other], app: app, container: container), host = list.hosts[0]
+        func task(_ id: String, cli: String = "claude") -> Session { Session(id: id, projectId: "p", name: id, title: "", branch: id, worktree: "/work/\(id)", cli: cli) }
+        func pick(_ task: Session, on host: SessionHost) { list.sidebar = true; list.search = "a"; list.select(task, on: host) }
+        let gone = { !list.sidebar && list.arriving == nil && list.search == "" }
+
+        pick(task("a"), on: host)
+        #expect(list.sidebar && list.search == "a" && host.workspace.selected?.id == "a", "it loads behind the list")
+        list.select(task("b"), on: host)
+        list.arrived("a")
+        #expect(list.sidebar && list.arriving == "b")
+        list.arrived("b")
+        #expect(gone())
+
+        // The same again, and one with no chat: there is nothing to wait for.
+        pick(task("b"), on: host)
+        #expect(gone())
+        pick(task("shell", cli: ""), on: host)
+        #expect(gone())
+
+        // A Mac that does not answer, here another one.
+        pick(task("c"), on: list.hosts[1])
+        #expect(list.sidebar && app.macID == other.id)
+        for _ in 0..<200 where list.sidebar { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(gone())
+
+        // Put away by hand meanwhile, and opened again: it stays open.
+        pick(task("d"), on: list.hosts[1])
+        list.sidebar = false
+        #expect(gone())
+        list.sidebar = true
+        try await Task.sleep(for: SessionDirectory.waits * 2)
+        #expect(list.sidebar)
     }
 
     @Test func offlineMacDoesNotBlockSessionsAndActionsOnAnotherMac() async throws {

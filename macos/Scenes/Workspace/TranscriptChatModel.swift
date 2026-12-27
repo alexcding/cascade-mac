@@ -166,7 +166,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     @ObservationIgnored private var commandAt: Date?
     @ObservationIgnored private var menuUp = false
     /// How long a message waits for an agent that is starting to be seen at its prompt.
-    private static let startsWithin: TimeInterval = 8
+    static let startsWithin: TimeInterval = 8
     /// The terminal's rows; nil when it has none to show.
     @ObservationIgnored private let screen: () async -> [String]?
     @ObservationIgnored private let remoteDriver: (any AgentDriver)?
@@ -691,8 +691,9 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
 
     /// The paired device keeps the draft until acknowledgement. Use the same delivery and
     /// pending-message handling as a local send, without returning another copy on failure.
-    static func sendShared(_ draft: String, files: [ChatAttachment] = [], in chat: TranscriptChatModel?, deliver: Deliver,
-                           check: @escaping @MainActor (RemoteAgentPrompt.Pasted?) async throws -> Void) async throws {
+    /// `check` looks at the terminal before each key, told whether any of the message is typed yet.
+    static func sendShared(_ draft: String, files: [ChatAttachment] = [], in chat: TranscriptChatModel?, submit: String = "\r",
+                           deliver: Deliver, check: @escaping @MainActor (_ typed: Bool) async throws -> Void) async throws {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let message = Message(text: text, files: files)
         if let chat {
@@ -706,16 +707,11 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
             chat?.sharedSend = nil
             if chat?.outgoing?.id == message.id { chat?.outgoing = nil }
         }
-        // What the agent's box should hold at each look: nothing, then what `typing` pastes first, then all of it.
-        let all = RemoteAgentPrompt.Pasted(text: text, files: files.map(\.path))
-        var looks: [RemoteAgentPrompt.Pasted?] = [nil, all]
-        if !files.isEmpty, !text.isEmpty {
-            looks.insert(text.hasPrefix("/") ? .init(text: text, files: []) : .init(text: "", files: all.files), at: 1)
-        }
-        try await deliver(text, files, "\r") {
-            try await check(looks[0])
+        var typed = false
+        try await deliver(text, files, submit) {
+            try await check(typed)
             if let chat, chat.retired || chat.stopTyping || chat.permission != nil { throw PtyError.inputBusy }
-            if looks.count > 1 { looks.removeFirst() }
+            typed = true
         }
         if let chat, !chat.retired { chat.sent(message) }
     }

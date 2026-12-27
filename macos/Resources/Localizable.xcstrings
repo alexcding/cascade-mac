@@ -24660,83 +24660,6 @@
         }
       }
     },
-    "Build and run %@" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ বিল্ড করে চালান"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Compilar y ejecutar %@"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Compiler et exécuter %@"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ बिल्ड करके चलाएँ"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Compila ed esegui %@"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ をビルドして実行"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ 빌드 및 실행"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Compilar e executar %@"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Собрать и запустить %@"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bygg och kör %@"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "构建并运行 %@"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "建置並執行 %@"
-          }
-        }
-      }
-    },
     "Calls: %lld · Errors: %lld" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -30583,82 +30506,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "選擇專案資料夾以在此專案中開始工作階段。"
-          }
-        }
-      }
-    },
-    "Choose the scheme and the run destination" : {
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "স্কিম ও রান গন্তব্য বেছে নিন"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Elige el esquema y el destino de ejecución"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Choisir le schéma et la destination d’exécution"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "स्कीम और रन गंतव्य चुनें"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Scegli lo schema e la destinazione di esecuzione"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "スキームと実行先を選択"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "스킴과 실행 대상 선택"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Escolha o esquema e o destino de execução"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Выберите схему и место запуска"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Välj schema och körmål"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "选择方案和运行目标"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "選擇方案和執行目標"
           }
         }
       }
@@ -116125,9 +115972,6 @@
         }
       }
     },
-    "Scroll down" : {
-
-    },
     "Scroll to latest message" : {
       "localizations" : {
         "bn" : {
@@ -116203,9 +116047,6 @@
           }
         }
       }
-    },
-    "Scroll up" : {
-
     },
     "Search" : {
       "extractionState" : "manual",
@@ -120733,6 +120574,83 @@
         }
       }
     },
+    "Show Build Log" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "বিল্ড লগ দেখান"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostrar registro de compilación"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Afficher le journal de compilation"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "बिल्ड लॉग दिखाएँ"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostra il registro di compilazione"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ビルドログを表示"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "빌드 로그 표시"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostrar registro de compilação"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Показать журнал сборки"
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Visa byggloggen"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示构建日志"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "顯示建置記錄"
+          }
+        }
+      }
+    },
     "Show Code" : {
       "localizations" : {
         "bn" : {
@@ -121650,83 +121568,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在指標下方顯示文字"
-          }
-        }
-      }
-    },
-    "Show the build log" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "বিল্ড লগ দেখান"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mostrar registro de compilación"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Afficher le journal de compilation"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "बिल्ड लॉग दिखाएँ"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mostra il registro di compilazione"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ビルドログを表示"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "빌드 로그 표시"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mostrar registro de compilação"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Показать журнал сборки"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Visa byggloggen"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "显示构建日志"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "顯示建置記錄"
           }
         }
       }
@@ -126409,83 +126250,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "停止共享"
-          }
-        }
-      }
-    },
-    "Stop the build" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "bn" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "বিল্ড থামান"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Detener la compilación"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Arrêter la compilation"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "बिल्ड रोकें"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Interrompi la compilazione"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ビルドを停止"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "빌드 중지"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Parar a compilação"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Остановить сборку"
-          }
-        },
-        "sv" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Stoppa bygget"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "停止构建"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "停止建置"
           }
         }
       }
@@ -138394,78 +138158,78 @@
         }
       }
     },
-    "The scheme %@ is not in the project. Choose one in the run destination menu." : {
+    "The scheme %@ is not in the project. Choose one in the Scheme menu." : {
       "localizations" : {
         "bn" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ স্কিমটি প্রকল্পে নেই। চালনার গন্তব্য মেনু থেকে একটি বেছে নিন।"
+            "value" : "%@ স্কিমটি প্রকল্পে নেই। স্কিম মেনু থেকে একটি বেছে নিন।"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "El esquema %@ no está en el proyecto. Elige uno en el menú de destino de ejecución."
+            "value" : "El esquema %@ no está en el proyecto. Elige uno en el menú Esquema."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Le schéma %@ n’est pas dans le projet. Choisissez-en un dans le menu de destination d’exécution."
+            "value" : "Le schéma %@ n’est pas dans le projet. Choisissez-en un dans le menu Schéma."
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "स्कीम %@ प्रोजेक्ट में नहीं है। रन गंतव्य मेन्यू में कोई एक चुनें।"
+            "value" : "स्कीम %@ प्रोजेक्ट में नहीं है। स्कीम मेन्यू में कोई एक चुनें।"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Lo schema %@ non è nel progetto. Scegline uno nel menu della destinazione di esecuzione."
+            "value" : "Lo schema %@ non è nel progetto. Scegline uno nel menu Schema."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "スキーム %@ はプロジェクトにありません。実行先メニューから選択してください。"
+            "value" : "スキーム %@ はプロジェクトにありません。スキームメニューから選択してください。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "프로젝트에 %@ 스킴이 없습니다. 실행 대상 메뉴에서 선택하세요."
+            "value" : "프로젝트에 %@ 스킴이 없습니다. 스킴 메뉴에서 선택하세요."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "O esquema %@ não está no projeto. Escolha um no menu de destino de execução."
+            "value" : "O esquema %@ não está no projeto. Escolha um no menu Esquema."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Схемы %@ нет в проекте. Выберите схему в меню места запуска."
+            "value" : "Схемы %@ нет в проекте. Выберите схему в меню «Схема»."
           }
         },
         "sv" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Schemat %@ finns inte i projektet. Välj ett i menyn för körmål."
+            "value" : "Schemat %@ finns inte i projektet. Välj ett i menyn Schema."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "项目中没有方案 %@。请在运行目标菜单中选取一个。"
+            "value" : "项目中没有方案 %@。请在方案菜单中选取一个。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "專案中沒有配置 %@。請在執行目標選單中選擇一個。"
+            "value" : "專案中沒有配置 %@。請在配置選單中選擇一個。"
           }
         }
       }
@@ -139482,6 +139246,83 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "終端機無法依序套用網格變更。"
+          }
+        }
+      }
+    },
+    "The terminal couldn’t be checked as this message was typed. It was not sent: what was typed is in %@'s prompt there." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "bn" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "এই বার্তা টাইপ করার সময় টার্মিনাল পরীক্ষা করা যায়নি। এটি পাঠানো হয়নি: যা টাইপ করা হয়েছিল তা সেখানে %@-এর প্রম্পটে আছে।"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo comprobar el terminal mientras se escribía este mensaje. No se envió: lo escrito está en el prompt de %@ allí."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le terminal n’a pas pu être vérifié pendant la saisie de ce message. Il n’a pas été envoyé : ce qui a été saisi se trouve dans l’invite de %@ là-bas."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "यह संदेश टाइप करते समय टर्मिनल की जाँच नहीं हो सकी। इसे भेजा नहीं गया: जो टाइप किया गया था वह वहाँ %@ के प्रॉम्प्ट में है।"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Non è stato possibile controllare il terminale mentre veniva scritto questo messaggio. Non è stato inviato: quanto digitato è nel prompt di %@ lì."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このメッセージの入力中に、ターミナルを確認できませんでした。メッセージは送信されていません。入力した内容はターミナルの %@ のプロンプトにあります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 메시지를 입력하는 동안 터미널을 확인할 수 없었습니다. 메시지는 전송되지 않았습니다. 입력한 내용은 터미널의 %@ 프롬프트에 있습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não foi possível verificar o terminal enquanto esta mensagem era digitada. Ela não foi enviada: o que foi digitado está no prompt de %@ lá."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось проверить терминал во время набора этого сообщения. Сообщение не отправлено: набранный текст находится в приглашении %@ в терминале."
+          }
+        },
+        "sv" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Terminalen kunde inte kontrolleras medan det här meddelandet skrevs. Det skickades inte: det som skrevs finns i %@s prompt där."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "输入此消息时无法检查终端。消息未发送：所输入的内容在 %@ 的终端提示中。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "輸入此訊息時無法檢查終端機。訊息未傳送：所輸入的內容在 %@ 的終端機提示中。"
           }
         }
       }

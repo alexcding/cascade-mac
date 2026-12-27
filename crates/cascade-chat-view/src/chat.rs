@@ -599,6 +599,8 @@ impl Chat {
 
     /// The host's scroll view, as this has it.
     pub fn offset(&self) -> f32 { self.place().0 as f32 }
+    /// A long reply it lays out is still being read: it has no height yet.
+    pub fn reading(&self, cx: &App) -> bool { self.states.values().any(|s| s.read(cx).is_parsing()) }
     /// A light or dark page.
     pub fn paint_as(&mut self, palette: Palette, cx: &mut Context<Self>) { self.palette = palette; cx.notify() }
 

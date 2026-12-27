@@ -496,7 +496,7 @@ fn write_part(input: &Mutex<Input>, client: &Arc<()>, mut data: &[u8], returning
   let deadline = Instant::now() + Duration::from_secs(2);
   let mut inp = input.lock().unwrap();
   if returning {
-    if data != b"\r" || !inp.owner().is_some_and(|owner| Arc::ptr_eq(&owner, client)) {
+    if !matches!(data, b"\r" | b"\t") || !inp.owner().is_some_and(|owner| Arc::ptr_eq(&owner, client)) {
       return Err("no matching submission in progress".into());
     }
   } else if inp.owner().is_some() {
@@ -533,7 +533,8 @@ fn write_part(input: &Mutex<Input>, client: &Arc<()>, mut data: &[u8], returning
 }
 
 fn write_chat(input: &Mutex<Input>, client: &Arc<()>, data: &[u8], foreground: impl Fn() -> bool) -> Result<(), String> {
-  write_part(input, client, data, data == b"\r", foreground)
+  // A tab sends too: it is the key that leaves a command in Codex's own queue while it works.
+  write_part(input, client, data, matches!(data, b"\r" | b"\t"), foreground)
 }
 
 // Drain the input queue with non-blocking writes. Returns true when something is still queued.
@@ -629,7 +630,11 @@ mod input_tests {
     write_chat(&input, &next.chat, b"\r", || true).unwrap();
     // The socket may stay open after Return.
     write_chat(&input, &other.chat, b"two", || true).unwrap();
-    assert_eq!(*bytes.lock().unwrap(), b"abone\rtwo");
+    // So does the key that queues it.
+    assert!(write_chat(&input, &next.chat, b"\t", || true).is_err());
+    write_chat(&input, &other.chat, b"\t", || true).unwrap();
+    write_chat(&input, &next.chat, b"three", || true).unwrap();
+    assert_eq!(*bytes.lock().unwrap(), b"abone\rtwo\tthree");
   }
 
   #[test]

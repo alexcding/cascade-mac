@@ -7,13 +7,18 @@ struct ChatRowsView: UIViewControllerRepresentable {
     let reader: ReplyReader
     let spoken: ReplyReader.Reply?
     let thread: String
-    /// Nil until it is known; the chat before stays for the moment that takes.
+    /// Nil until it is known.
     let snapshot: String?
     let revision: String
     /// Sent and not in the snapshot yet, and how many were ever sent from here.
     let sending: [SentMessage], sends: Int
     /// What the page's bars and the keyboard cover.
     let insets: EdgeInsets
+    /// Something is over it until this chat is there, which is told.
+    let covered: Bool, arrived: () -> Void
+    /// Whether the Mac has more of it, before the first message here.
+    enum Older { case none, more, loading }
+    let older: Older, loadOlder: () -> Void
     /// It cannot be drawn.
     let failed: () -> Void
     @Binding var renderedRevision: String?
@@ -23,7 +28,7 @@ struct ChatRowsView: UIViewControllerRepresentable {
     @AppStorage("chat.fontSize") private var fontSize = 17
     @Environment(\.openURL) private var openURL
 
-    init(reader: ReplyReader, spoken: ReplyReader.Reply?, thread: String, snapshot: String?, revision: String, sending: [SentMessage], sends: Int, insets: EdgeInsets, renderedRevision: Binding<String?>, away: Binding<Bool>,
+    init(reader: ReplyReader, spoken: ReplyReader.Reply?, thread: String, snapshot: String?, revision: String, sending: [SentMessage], sends: Int, insets: EdgeInsets, covered: Bool = false, arrived: @escaping () -> Void = {}, older: Older = .none, loadOlder: @escaping () -> Void = {}, renderedRevision: Binding<String?>, away: Binding<Bool>,
          jumps: Int, failed: @escaping () -> Void) {
         self.reader = reader
         self.spoken = spoken
@@ -33,6 +38,10 @@ struct ChatRowsView: UIViewControllerRepresentable {
         self.sending = sending
         self.sends = sends
         self.insets = insets
+        self.covered = covered
+        self.arrived = arrived
+        self.older = older
+        self.loadOlder = loadOlder
         self.failed = failed
         self.jumps = jumps
         _renderedRevision = renderedRevision
@@ -51,7 +60,12 @@ struct ChatRowsView: UIViewControllerRepresentable {
         controller.textSize = CGFloat(fontSize) * scale
         controller.take(insets)
         controller.take(jumps: jumps, sends: sends, of: thread)
+        controller.onArrived = { [thread] in if $0 == thread { arrived() } }
+        if covered { controller.covered = true }
         controller.take(thread: thread, snapshot: snapshot, revision: revision, sending: sending)
+        controller.covered = covered
+        controller.onOlder = loadOlder
+        controller.older = older
         controller.spoken = .some(spoken)
     }
 
@@ -73,16 +87,28 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
     private static let sentGlides: CGFloat = 1.5, sentRest: CGFloat = 0.4
     /// A chat that opened is put at its end, not glided there, for as long as its bars and its text take to settle.
     private static let settles: CFTimeInterval = 0.6
-    /// How long a chat gives way to the next, and how long one that is not known yet is waited for before it goes.
-    private static let fade: TimeInterval = 0.18, patience: Duration = .milliseconds(200)
+    /// How long after it opened what the Mac answers is what was written while it was not looked at.
+    private static let catchesUp: CFTimeInterval = 3
+    /// How long a chat that opens waits for its last replies to be read, at most, in seconds.
+    private static let unread = 1.0
+    /// How many screens of older messages are kept laid out over what is on screen.
+    private static let ahead: CGFloat = 3
 
     var onAway: ((Bool) -> Void)?
     var onRendered: ((_ thread: String, _ revision: String) -> Void)?
     var onFailed: (() -> Void)?
+    var onArrived: ((_ thread: String) -> Void)?
+    /// While it is covered the chat before stays, so there is no empty page behind what covers it.
+    var covered = false { didSet { if oldValue, !covered, shownThread == nil || revealing { scroller.alpha = 0 } } }
     var onLink: ((URL) -> Void)?
     var onSpeak: ((_ reply: String, _ markdown: String) -> Void)?
     /// The reply read aloud; nil before the view, which every chat has in turn, was told.
     var spoken: ReplyReader.Reply?? { didSet { if let spoken, spoken != oldValue { gpui.speak(spoken); wake() } } }
+    /// Older messages are asked for as the reader comes near the first; they are waited for over it, with a wheel that turns.
+    var onOlder: (() -> Void)?
+    var older = ChatRowsView.Older.none { didSet { if older != oldValue { wake() } } }
+    private let wheel = UIActivityIndicatorView(style: .medium)
+    private var bars = UIEdgeInsets.zero, room: CGFloat = 0
     var fontSize: Binding<Int>?
     var textSize: CGFloat = 17 { didSet { if textSize != oldValue { gpui.size(Float(textSize)); wake() } } }
 
@@ -96,14 +122,15 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
     private var thread: String?, revision: String?, snapshot: String?, sending: [SentMessage] = []
     private var reading: Task<Void, Never>?
     /// The rows given to the view, and those waiting for it to be this chat's.
-    private var shownThread: String?
+    private var shownThread: String?, shownRevision: String?
     private var waiting: (rows: ChatRows.Rows, thread: String, revision: String?)?
     private var toRender: String?
     private var jumps: Int?, sends: (count: Int, thread: String)?
     private var openedAt: CFTimeInterval = 0, sentAt: CFTimeInterval = 0
     /// There may be more of the chat over what is laid out.
     private var filling = false
-    private var emptying: Task<Void, Never>?
+    /// A chat that opened is drawn, and seen from the next beat on: until then the screen may still have the one before.
+    private var revealing = false
 
     private var link: UIUpdateLink?
     private var beat: CFTimeInterval = 0
@@ -114,6 +141,8 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
     private var sent = CGPoint(x: CGFloat.nan, y: 0)
 
     private var follow = true, away = false, opening = true
+    /// The chat opened as last seen here and the Mac has yet to say how it is now; and that is what is being laid out.
+    private var behind = false, catching = false
     private var gliding = false, glideLast: CFTimeInterval = 0, glideAt: CGFloat = 0, velocity = 0.0
     /// The scroll view is being moved by us, not by a finger.
     private var programmatic = false
@@ -157,6 +186,8 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         scroller.bottomEdgeEffect.isHidden = true
         scroller.delegate = self
         scroller.laidOut = { [weak self] in self?.scrolled() }
+        wheel.accessibilityLabel = "Loading older messages"
+        scroller.addSubview(wheel)
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
         tap.cancelsTouchesInView = false
         let hold = UILongPressGestureRecognizer(target: self, action: #selector(railed(_:)))
@@ -203,7 +234,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         gpui.acted = { [weak self] in self?.did($0) }
         gpui.stirred = { [weak self] in self?.wake() }
         gpui.size(Float(textSize))
-        gpui.cover(Float(inset.top), Float(inset.bottom))
+        gpui.cover(Float(bars.top), Float(bars.bottom))
     }
 
     private func pin() {
@@ -216,24 +247,25 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
 
     func take(thread: String, snapshot: String?, revision: String, sending: [SentMessage]) {
         guard self.thread != thread || self.revision != revision || self.sending != sending || (self.snapshot == nil) != (snapshot == nil) else { return }
-        if self.thread != thread { reading?.cancel(); waiting = nil }
+        if self.thread != thread { clear() }
         self.thread = thread
         self.snapshot = snapshot
         self.revision = revision
         self.sending = sending
-        if snapshot != nil { read() } else { reading?.cancel(); waiting = nil; empty() }
+        if snapshot != nil { read() } else { clear() }
     }
 
-    /// What is shown goes once the next chat is waited for, or this one has nothing any more.
-    private func empty() {
-        emptying?.cancel()
-        emptying = Task { [weak self] in
-            try? await Task.sleep(for: Self.patience)
-            guard !Task.isCancelled, let self, snapshot == nil else { return }
-            // Shown no longer: going back to it opens it again.
-            shownThread = nil
-            UIView.animate(withDuration: Self.fade) { self.scroller.alpha = 0 }
-        }
+    /// Another chat was picked, or this one has nothing any more: what is shown goes, at once unless it is covered, and what
+    /// comes is loaded from nothing.
+    private func clear() {
+        reading?.cancel()
+        waiting = nil
+        shownThread = nil
+        revealing = false
+        gliding = false
+        filling = false
+        deselect()
+        if !covered { scroller.alpha = 0 }
     }
 
     /// Reads the snapshot into rows, off the main thread; only the newest one's are shown.
@@ -257,7 +289,10 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         waiting = nil
         let fresh = shownThread != next.thread
         shownThread = next.thread
-        if fresh { open() }
+        if fresh { open() } else if let revision = next.revision, revision != shownRevision { catchUp() }
+        if let revision = next.revision { shownRevision = revision }
+        // It keeps its place over what changes: that is where the page is now, not where it was last drawn, a fling ago.
+        if !fresh, !follow, !opening { place() }
         gpui.show(next.rows, fresh: fresh)
         filling = true
         if let revision = next.revision { toRender = revision }
@@ -265,24 +300,29 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         wake()
     }
 
-    /// Another chat takes the view: the one before fades over it.
+    /// A chat is loaded: it is there at its end, with nothing moving.
     private func open() {
-        emptying?.cancel()
         deselect()
         opening = true
+        behind = true
+        catching = false
         gliding = false
         follow = true
         openedAt = CACurrentMediaTime()
+        sent.x = .nan
         setAway(false)
-        if scroller.isDecelerating || scroller.isDragging { scroller.panGestureRecognizer.isEnabled = false; scroller.panGestureRecognizer.isEnabled = true }
-        guard gpui.drawn, onScreen, view.window != nil else { scroller.alpha = 1; return }
-        if scroller.alpha > 0, let before = view.snapshotView(afterScreenUpdates: false) {
-            before.isUserInteractionEnabled = false
-            view.addSubview(before)
-            UIView.animate(withDuration: Self.fade, delay: 0, options: .curveEaseOut) { before.alpha = 0 } completion: { _ in before.removeFromSuperview() }
-        } else {
-            UIView.animate(withDuration: Self.fade) { self.scroller.alpha = 1 }
-        }
+        // A fling in the chat before would go on in this one, and leave it somewhere over its end.
+        scroller.stopScrollingAndZooming()
+        programmatic = false
+        if scroller.isDragging { scroller.panGestureRecognizer.isEnabled = false; scroller.panGestureRecognizer.isEnabled = true }
+    }
+
+    /// What was written while the chat was not looked at belongs to how it opens: it is at its new end at once, not glided there.
+    private func catchUp() {
+        guard behind else { return }
+        behind = false
+        catching = follow && !moving && CACurrentMediaTime() - openedAt < Self.catchesUp && CACurrentMediaTime() - sentAt > 1
+        if catching { gliding = false }
     }
 
     /// Lays out more of the chat over what it has; what is on screen stays there.
@@ -291,8 +331,11 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         let added = CGFloat(gpui.more(all))
         guard added >= 0 else { filling = false; return }
         programmatic = true
-        let y = scroller.contentOffset.y + added
+        // A page shorter than the screen stands at its top: with more over it, it is at its end.
+        let short = maxY <= minY
+        var y = scroller.contentOffset.y + added
         scroller.contentSize.height += added
+        if short { y = maxY }
         scroller.contentOffset.y = y
         lastY = y
         lastContent = scroller.contentSize.height
@@ -361,16 +404,34 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
     func take(_ insets: EdgeInsets) {
         loadViewIfNeeded()
         let next = UIEdgeInsets(top: insets.top, left: 0, bottom: insets.bottom, right: 0)
-        guard abs(next.top - inset.top) > 0.5 || abs(next.bottom - inset.bottom) > 0.5 else { return }
+        guard abs(next.top - bars.top) > 0.5 || abs(next.bottom - bars.bottom) > 0.5 else { return }
+        bars = next
         let y = scroller.contentOffset.y
         programmatic = true
-        scroller.contentInset = next
+        scroller.contentInset = UIEdgeInsets(top: next.top + room, left: 0, bottom: next.bottom, right: 0)
         scroller.verticalScrollIndicatorInsets = next
         // From where it was it glides to where its end now is.
         if !opening, scroller.contentOffset.y != y, follow || (y >= minY && y <= maxY) { scroller.contentOffset.y = y }
         programmatic = false
         if owns { gpui.cover(Float(next.top), Float(next.bottom)) }
         wake()
+    }
+
+    /// Room over the first message for the wheel. It goes once it is out of sight, or what the Mac last sent is shown and nothing
+    /// of that is left to come over it.
+    private func makeRoom() {
+        let wanted: CGFloat = older == .none ? 0 : 44
+        wheel.center = CGPoint(x: scroller.bounds.midX, y: -wanted / 2)
+        guard wanted != room, wanted > 0 || scroller.contentOffset.y >= -bars.top
+            || shownThread == thread && shownRevision == revision && !filling && !moving else { return }
+        room = wanted
+        if wanted > 0 { wheel.startAnimating() } else { wheel.stopAnimating() }
+        let y = scroller.contentOffset.y
+        programmatic = true
+        scroller.contentInset.top = bars.top + wanted
+        if scroller.contentOffset.y != y { scroller.contentOffset.y = y }
+        programmatic = false
+        scroller.setNeedsLayout()
     }
 
     // MARK: The beat
@@ -401,12 +462,23 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         guard owns else { return }
         owed += max(0, min(0.1, now - beat))
         beat = now
+        // Its last replies are read first: what is seen of it is all there, at its end.
+        if revealing, !gpui.reading() || now - openedAt > Self.unread {
+            revealing = false
+            scroller.alpha = 1
+            if let shownThread { DispatchQueue.main.async { [weak self] in self?.onArrived?(shownThread) } }
+        }
         if gliding { glide(now) }
-        // More of the chat while nothing else goes on, or before the reader is at the first of it.
-        let near = scroller.contentOffset.y < scroller.bounds.height
-        if filling, near || !moving && !gliding && now - openedAt > Self.settles { fill() }
+        // Its latest is all that is laid out, and what is older as the reader comes near it: at once a screen from the first of
+        // it, and some screens ahead while nothing else goes on.
+        let over = scroller.contentOffset.y / max(1, scroller.bounds.height)
+        let short = filling && over < Self.ahead
+        if short, !revealing, over < 1 || !moving && !gliding && now - openedAt > Self.settles { fill() }
+        // All that is here is laid out and the first of it is near: the Mac is asked for more.
+        if older == .more, !filling, shownThread != nil, !opening, !revealing, over < 1 { older = .loading; onOlder?() }
+        makeRoom()
         drift()
-        guard stale || gliding || moving || filling || finger != nil else { link.isEnabled = false; return }
+        guard stale || gliding || moving || short || revealing || finger != nil else { link.isEnabled = false; return }
         stale = true
         if moving || gliding { layOut() } else { scroller.setNeedsLayout() }
     }
@@ -417,13 +489,17 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         if moving || gliding, link?.isEnabled == true, !opening { pin(); stale = true } else { layOut() }
     }
 
-    /// GPUI is told where the page is, on a whole pixel, and draws.
-    private func draw() {
+    /// GPUI is told where the page is, on a whole pixel.
+    private func place() {
         let y = scroller.contentOffset.y
         let on = min(max(0, scroller.contentSize.height - scroller.bounds.height), max(0, y))
         let pixels = max(1, traitCollection.displayScale)
         let to = CGPoint(x: (on * pixels).rounded() / pixels, y: ((y - on) * pixels).rounded() / pixels)
         if to != sent { sent = to; gpui.scroll(Float(to.x), Float(to.y)) }
+    }
+    private func draw() {
+        // A chat that opens stands at its end by itself; where the page still is, is where the one before was.
+        if !opening { place() }
         let past = owed
         owed = 0
         stale = gpui.frame(Float(past))
@@ -442,16 +518,25 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         if abs(height - scroller.contentSize.height) > 0.25 || scroller.contentSize.width != size.width {
             programmatic = true
             scroller.contentSize = size
+            // A long reply is read behind the page, and is as tall as it is only then. The view stays on what it shows;
+            // the page goes down by what came over that, or it would be somewhere else in the chat.
+            let over = CGFloat(gpui.offset()) - sent.x
+            if !opening, abs(over) > 0.5 {
+                scroller.contentOffset.y += over
+                lastY = scroller.contentOffset.y
+                lastContent += over
+                if gliding { glideAt += over }
+            }
             programmatic = false
         }
         let y = scroller.contentOffset.y
         keepUp()
+        catching = false
         // Put somewhere else in this very pass: drawn there.
         // Of two frames drawn in one pass the screen may show the first, so the next beat draws it again.
         if scroller.contentOffset.y != y || sent.x.isNaN { pin(); draw(); stale = true }
         if let revision = toRender {
             toRender = nil
-            gpui.drawn = true
             DispatchQueue.main.async { [weak self, shownThread] in if let shownThread { self?.onRendered?(shownThread, revision) } }
         }
     }
@@ -466,6 +551,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
         lastContent = content; lastHeight = height; lastInset = inset
         if opening {
             opening = false
+            revealing = true
             move(to: maxY)
             return
         }
@@ -475,7 +561,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
             let now = CACurrentMediaTime()
             // With what it grew by, or with the bars and the keyboard as they come and go.
             let furthest = height * (now - sentAt < 1 ? Self.sentGlides : refitted ? 1 : Self.glides)
-            if grew || refitted, abs(far) > 0.5, abs(far) <= furthest, now - openedAt > Self.settles { glide() } else if !gliding || abs(far) > furthest {
+            if grew || refitted, !catching, !revealing, abs(far) > 0.5, abs(far) <= furthest, now - openedAt > Self.settles { glide() } else if !gliding || abs(far) > furthest {
                 gliding = false
                 move(to: to)
             }
@@ -701,7 +787,7 @@ final class ChatRowsController: UIViewController, UIScrollViewDelegate, UIGestur
     /// A finger that selects near an edge takes the page along.
     private func drift() {
         guard let finger, !moving else { return }
-        let top = inset.top + 44, bottom = scroller.bounds.height - inset.bottom - 44
+        let top = bars.top + 44, bottom = scroller.bounds.height - inset.bottom - 44
         let by = finger.y < top ? max(-12, (finger.y - top) / 4) : finger.y > bottom ? min(12, (finger.y - bottom) / 4) : 0
         guard by != 0 else { return }
         move(to: scroller.contentOffset.y + by)

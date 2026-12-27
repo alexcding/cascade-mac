@@ -124,6 +124,13 @@ private struct ToolbarBrandIcon: View {
         return image
     }
 
+    /// At a menu item's size: a menu draws an image as large as it says it is.
+    static func menuImage(forEditor id: String?) -> NSImage? {
+        guard let id, let icon = image(forEditor: id)?.copy() as? NSImage else { return nil }
+        icon.size = NSSize(width: 16, height: 16)
+        return icon
+    }
+
     private static func location(of application: String) -> URL? {
         let folders = [URL(fileURLWithPath: "/Applications"),
                        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications"),
@@ -507,48 +514,78 @@ struct SessionWorkspaceEditorButton: View {
     }
 }
 
-/// Run and the run destination in one capsule. Run turns into Stop while a build holds the
-/// terminal, as Xcode's does, so one place both starts and stops it; the gear's menu picks the
-/// scheme and the destination, each saved as it is picked.
-struct SessionWorkspaceRunButton: View {
+/// What the build title drops: the worktree in its IDE, Run, and a menu each for the scheme and the
+/// run destination. Run turns into Stop while a build holds the terminal, as Xcode's does, so one
+/// place both starts and stops it.
+private struct SessionWorkspaceBuildMenu: View {
     let model: SessionWorkspaceViewModel
+    let showLog: () -> Void
 
     var body: some View {
         let running = model.build?.running == true
-        // A direct run has no sheet, so the button is what shows it has started, or is still
-        // finding its lists.
+        // Started, or still finding its lists.
         let starting = model.build?.starting == true || model.build?.preparing == true
-        // The stock navigation style is what draws one capsule with the system's divider; the
-        // automatic style splits the pair into two glass circles.
-        ControlGroup {
+        Group {
+            if let title = model.editorLabel {
+                Button(action: model.openEditor) {
+                    Label { Text(title) } icon: {
+                        if let icon = InstalledAppIcon.menuImage(forEditor: model.editorID) { Image(nsImage: icon) }
+                        else { Image(systemName: "hammer") }
+                    }
+                }
+                .disabled(!model.canOpenExternal)
+                .accessibilityIdentifier("build-open-editor")
+            }
             if running {
                 Button(String(localized: "Stop"), systemImage: "stop.fill") { Task { await model.stopBuild() } }
-                    .help(String(localized: "Stop the build"))
                     .accessibilityIdentifier("build-stop")
             } else {
                 Button(String(localized: "Run \(model.runScheme)"), systemImage: "play.fill", action: model.run)
-                    .help(String(localized: "Build and run \(model.runScheme)"))
                     .disabled(starting || !model.canRun)
                     .accessibilityIdentifier("build-run")
             }
-            Menu {
-                SessionWorkspaceRunDestinationMenu(model: model)
-            } label: {
-                Label(String(localized: "Run Destination"), systemImage: "gear")
+            // A build never takes a pane, so this is the way to its log, where a failure is read: there once a build
+            // has made one. Not while one is starting: the viewer and the build would both find no shell and each create one.
+            if model.buildTerminal != nil {
+                Button(String(localized: "Show Build Log"), systemImage: "text.alignleft", action: showLog)
+                    .disabled(model.build?.starting == true)
+                    .accessibilityIdentifier("build-log")
             }
-            .menuIndicator(.hidden)
-            .accessibilityIdentifier("build-destination")
-            .help(String(localized: "Choose the scheme and the run destination"))
+            Divider()
+            Group {
+                Menu(String(localized: "Scheme"), systemImage: "square.stack.3d.up") {
+                    SessionWorkspaceSchemeMenu(model: model)
+                }
+                .accessibilityIdentifier("build-scheme")
+                Menu(String(localized: "Run Destination"), systemImage: "iphone") {
+                    SessionWorkspaceRunDestinationMenu(model: model)
+                }
+                .accessibilityIdentifier("build-destination")
+            }
             .disabled(!model.canRun || starting || running)
         }
-        .controlGroupStyle(.navigation)
-        .labelStyle(.iconOnly)
-        .task(id: model.canRun) { model.prepareRun() }
+        // macOS 27 leaves a menu's icons out unless they are asked for.
+        .labelStyle(.titleAndIcon)
     }
 }
 
-/// The gear's menu: the scheme and the destination, a check on each chosen one. A pick is saved
-/// at once; there is nothing to confirm.
+/// The schemes, a check on the chosen one. A pick is saved at once; there is nothing to confirm.
+private struct SessionWorkspaceSchemeMenu: View {
+    let model: SessionWorkspaceViewModel
+
+    var body: some View {
+        if let build = model.build, !build.schemes.isEmpty {
+            Picker(String(localized: "Scheme"), selection: Binding(get: { build.scheme }, set: model.chooseScheme)) {
+                ForEach(build.schemes, id: \.self) { Text($0).tag($0) }
+            }
+            .pickerStyle(.inline).labelsHidden()
+        } else {
+            SessionWorkspaceRunListsStatus(model: model)
+        }
+    }
+}
+
+/// The chosen scheme's destinations, a check on the chosen one. A pick is saved at once.
 private struct SessionWorkspaceRunDestinationMenu: View {
     let model: SessionWorkspaceViewModel
 
@@ -568,16 +605,23 @@ private struct SessionWorkspaceRunDestinationMenu: View {
 
     var body: some View {
         if let build = model.build {
-            if let error = build.error { Text(error) }
-            Picker(String(localized: "Scheme"), selection: Binding(get: { build.scheme }, set: model.chooseScheme)) {
-                ForEach(build.schemes, id: \.self) { Text($0).tag($0) }
-            }
-            .pickerStyle(.inline)
             // Apart, as Xcode lists them: a device and its namesake simulator read alike.
             destinations(String(localized: "Devices"), build.hardware)
             destinations(String(localized: "Simulators"), build.simulatorsOnly)
+        }
+        SessionWorkspaceRunListsStatus(model: model)
+    }
+}
+
+/// How the lists of schemes and destinations stand, and Refresh, which reads both again.
+private struct SessionWorkspaceRunListsStatus: View {
+    let model: SessionWorkspaceViewModel
+
+    var body: some View {
+        if let build = model.build {
+            if let error = build.error { Text(error) }
             // Run's own error says this already.
-            if build.destinationUnavailable, build.error == nil {
+            else if build.destinationUnavailable {
                 Text(String(localized: "This destination is not connected. Refresh, or choose another."))
             }
             if build.loading || build.warmingLists { Text(String(localized: "Loading destinations…")) }
@@ -594,91 +638,78 @@ private struct SessionWorkspaceRunDestinationMenu: View {
     }
 }
 
-/// Xcode's activity view for a buildable session: the IDE icon beside the scheme over the session
-/// title. The icon and the text both open the worktree in the IDE.
+/// A buildable session's title: the session's name alone, a button that drops its build menu. Beside it, what its IDE or its last Run has to say.
 struct SessionWorkspaceBuildTitle: View {
     let model: SessionWorkspaceViewModel
-    @Environment(ToolbarRoom.self) private var room: ToolbarRoom?
+    @State private var showsLog = false
 
     var body: some View {
         HStack(spacing: 8) {
-            SessionWorkspaceEditorButton(model: model, height: 22)
-            Button(action: model.openEditor) {
-                // Measured as wide as the scheme and no wider, so a long session title neither moves
-                // the agent's controls nor widens the button. The line itself is drawn over its
-                // place, running on into the free toolbar after the title and not clickable there.
-                SchemeWidthStack {
-                    Text(model.runScheme).font(.headline).lineLimit(1)
-                        .frame(maxWidth: 320, alignment: .leading)
-                    // The line's height, held by text that draws nothing: the line itself may animate.
-                    Text(verbatim: " ").font(.subheadline).lineLimit(1).hidden()
-                }
-                .contentShape(Rectangle())
-                .overlay {
-                    GeometryReader { proxy in
-                        subtitle
-                            .frame(width: proxy.size.width + overhang, alignment: .leading)
-                            .frame(height: proxy.size.height, alignment: .bottom)
+            TitleMenu {
+                SessionWorkspaceBuildMenu(model: model) { showsLog = true }
+            } label: {
+                HStack(spacing: 6) {
+                    WidthCap(width: PageTitle<EmptyView>.maxWidth) {
+                        Text(model.title).font(.windowTitle).lineLimit(1).truncationMode(.tail)
                     }
-                    .allowsHitTesting(false)
+                    Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(Theme.textSecondary)
+                        .accessibilityHidden(true)
                 }
             }
-            .buttonStyle(.plain)
-            // The line is drawn where the pointer never reaches it, so its explanation is the button's.
-            // Not disabled without an IDE: the scheme and title would grey out. `openEditor` refuses.
-            .help(model.warmup.running || model.warmup.failed
-                ? SessionWorkspaceWarmupLine.help(model.warmup)
-                : model.build.flatMap { $0.quietError ? nil : $0.error } ?? model.editorLabel ?? "")
-            SessionWorkspaceBuildLogButton(model: model)
+            .help(model.title)
+            .accessibilityIdentifier("build-menu")
+            .task(id: model.canRun) { model.prepareRun() }
+            .popover(isPresented: $showsLog, arrowEdge: .bottom) {
+                if let build = model.buildTerminal {
+                    TerminalPane(session: build).id(build.id)
+                        .frame(width: BuildLog.size.width, height: BuildLog.size.height)
+                }
+            }
+            // Short of room, what is beside the name gives way first.
+            .layoutPriority(1)
+            status
         }
-        .padding(.leading, 8)
+        // Where every screen's title starts.
+        .padding(.leading, PageTitle<EmptyView>.leadingInset)
     }
 
-    /// While the worktree is being prepared, that is the more useful subtitle: the session's name
-    /// is in the sidebar, the reason Run is slow is not.
-    @ViewBuilder private var subtitle: some View {
+    /// Why Run is slow or did not start: nothing else shows it.
+    @ViewBuilder private var status: some View {
         if model.warmup.running || model.warmup.failed {
-            SessionWorkspaceWarmupLine(state: model.warmup)
+            WidthCap(width: 280) { SessionWorkspaceWarmupLine(state: model.warmup) }
+                .help(SessionWorkspaceWarmupLine.help(model.warmup))
         } else if let error = model.build?.error, model.build?.quietError == false {
-            // Why the last run did not start: nothing else shows it, and the gear's menu is where
-            // another scheme or destination is picked.
-            Label(error, systemImage: "exclamationmark.triangle.fill")
-                .font(.subheadline).foregroundStyle(Theme.danger)
-                .lineLimit(1).truncationMode(.tail)
-        } else {
-            Text(model.title).font(.subheadline).foregroundStyle(Theme.textSecondary)
-                .lineLimit(1).truncationMode(.tail)
+            // The title's menu is where another scheme or destination is picked.
+            WidthCap(width: 280) {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.subheadline).foregroundStyle(Theme.danger)
+                    .lineLimit(1).truncationMode(.tail)
+            }
+                .help(error)
         }
-    }
-
-    /// The free toolbar past the title; none while the log button stands beside the text, since the
-    /// line would run under it.
-    private var overhang: CGFloat {
-        SessionWorkspaceBuildLogButton.shows(model) ? 0 : room?.afterLeading ?? 0
     }
 }
 
-/// A leading-aligned column as wide as its first view: every line under it is offered that
-/// width alone, and truncates to it.
-private struct SchemeWidthStack: Layout {
+/// As wide as its content up to `width`. A frame's `maxWidth` takes the whole of it once offered,
+/// which leaves a gap after a short line.
+private struct WidthCap: Layout {
+    let width: CGFloat
+
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard let first = subviews.first else { return .zero }
-        let top = first.sizeThatFits(proposal)
-        let below = subviews.dropFirst().map { $0.sizeThatFits(ProposedViewSize(width: top.width, height: nil)).height }
-        return CGSize(width: top.width, height: top.height + below.reduce(0, +))
+        subviews.first?.sizeThatFits(capped(proposal)) ?? .zero
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var y = bounds.minY
-        for subview in subviews {
-            let size = subview.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
-            subview.place(at: CGPoint(x: bounds.minX, y: y), proposal: ProposedViewSize(width: bounds.width, height: size.height))
-            y += size.height
-        }
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    }
+
+    private func capped(_ proposal: ProposedViewSize) -> ProposedViewSize {
+        ProposedViewSize(width: min(proposal.width ?? .infinity, width), height: proposal.height)
     }
 }
 
-/// The worktree's IDE preparation, in the line the session title usually holds. A fresh
+/// The worktree's IDE preparation, beside the session title. A fresh
 /// checkout resolves its package graph before anything can build, and a build that waits on it
 /// silently reads as a hang; the glyph turns for as long as the work is real.
 private struct SessionWorkspaceWarmupLine: View {
@@ -709,46 +740,5 @@ private struct SessionWorkspaceWarmupLine: View {
 
     private static func angle(at date: Date) -> Double {
         date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: turn) / turn * 360
-    }
-}
-
-/// A build never takes a pane, so this is the way to its log: a spinner while it runs, a log
-/// glyph once it has ended, since that is where a failure is read. The log is a popover.
-private struct SessionWorkspaceBuildLogButton: View {
-    let model: SessionWorkspaceViewModel
-    @State private var presented = false
-
-    /// Once the app is launched the build is over; it still holds the terminal, so Stop stays.
-    static func busy(_ model: SessionWorkspaceViewModel) -> Bool {
-        model.build?.starting == true || model.build?.preparing == true
-            || (model.build?.running == true && model.build?.launched != true)
-    }
-
-    static func shows(_ model: SessionWorkspaceViewModel) -> Bool { busy(model) || model.buildTerminal != nil }
-
-    var body: some View {
-        let busy = Self.busy(model)
-        if Self.shows(model) {
-            Button { presented.toggle() } label: {
-                Group {
-                    if busy { ProgressView().controlSize(.small) }
-                    else { Image(systemName: "text.alignleft").foregroundStyle(Theme.textSecondary) }
-                }
-                .frame(width: 18, height: 18)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help(String(localized: "Show the build log"))
-            // Not while a build is starting: the viewer and the build would both find no shell and
-            // each create one.
-            .disabled(model.buildTerminal == nil || model.build?.starting == true)
-            .accessibilityIdentifier("build-log")
-            .popover(isPresented: $presented, arrowEdge: .bottom) {
-                if let build = model.buildTerminal {
-                    TerminalPane(session: build).id(build.id)
-                        .frame(width: BuildLog.size.width, height: BuildLog.size.height)
-                }
-            }
-        }
     }
 }

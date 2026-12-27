@@ -506,7 +506,7 @@ extension WorkspaceServing {
         context.setPane(.term)
     }
     func run() { if canRun { onAction(.run) } }
-    /// The run destination menu's lists, loaded when the Run capsule appears so the menu opens on them.
+    /// The run destination menu's lists, loaded when the build title appears so the menu opens on them.
     func prepareRun() { if canRun { onAction(.prepareRun) } }
     /// A pick in the run destination menu, saved at once.
     func chooseScheme(_ scheme: String) {
