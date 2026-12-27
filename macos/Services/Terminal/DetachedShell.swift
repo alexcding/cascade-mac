@@ -2,11 +2,7 @@ import AppKit
 
 /// A daemon shell driven with no view at all: created, typed into and polled over the socket.
 ///
-/// A `TerminalSession` cannot do this. It measures geometry and colors from its Ghostty
-/// surface before it asks for a shell, and Ghostty only builds a surface for a view that is
-/// in a window, so a terminal nobody is looking at could never start. The daemon itself asks
-/// for none of that: `create` defaults its grid, records output into its own VT whether or
-/// not anyone is attached, and answers `foreground` from the PTY. A `TerminalSession` with the
+/// The service can start before Rune has a measured grid. A `TerminalSession` with the
 /// same pair key adopts the shell later, from the daemon's snapshot, when someone opens it.
 @MainActor final class DetachedShell {
     /// The grid a new shell starts at. Nothing measures it, so whoever will show the shell says
@@ -14,7 +10,7 @@ import AppKit
     /// output that is already there.
     var grid: (cols: UInt16, rows: UInt16) = (120, 32)
 
-    /// What `size` holds in `font`, by AppKit's metrics. Ghostty pads its cells a little
+    /// What `size` holds in `font`, by AppKit's metrics. Rune pads its cells a little
     /// differently, so this lands within a column or two, which is what avoids the re-wrap.
     static func grid(fitting size: CGSize, font: CodeFont) -> (cols: UInt16, rows: UInt16) {
         let points = CGFloat(font.size)
@@ -61,13 +57,9 @@ import AppKit
                 let age = Date().timeIntervalSince1970 * 1000 - Double(existing.created)
                 if age >= 0, age < 1000 { try await Task.sleep(for: .milliseconds(Int(1000 - age))) }
             } else {
-                try hello.validateIdentityResponseOwner()
-                try hello.validateShellIntegration()
-                // Geometry and colors are the view's to give, so neither is claimed here: the
-                // daemon only takes ownership of them together with measured values.
+                try hello.validateSnapshots()
                 let info: PtyInfo = try await client.request(.init(op: "create", opts: .init(
-                    cwd: cwd, shell: shellPath, paired: true, pairKey: pairKey,
-                    stateResponseOwner: PtyHello.identityResponseOwnerVersion, terminalProfile: try .current())))
+                    cwd: cwd, shell: shellPath, paired: true, pairKey: pairKey)))
                 let _: Bool? = try await client.request(.init(op: "resize", term: info.id, cols: grid.cols, rows: grid.rows))
                 termID = info.id
                 // A shell that just started is still reading its startup files, and a line typed

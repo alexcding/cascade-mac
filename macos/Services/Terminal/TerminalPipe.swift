@@ -1,8 +1,7 @@
 import Foundation
-import GhosttyTerminal
 
 // Output travels from the socket straight to this bounded pipeline, never through
-// observable app state. Ghostty parses on its own serial queue; the drain fence is
+// observable app state. OpenCode parses on its worker thread; the drain fence is
 // waited on a worker, so parsing and replay cannot block the UI actor.
 final class TerminalPipe: @unchecked Sendable {
     struct Diagnostics: Codable, Sendable {
@@ -41,9 +40,7 @@ final class TerminalPipe: @unchecked Sendable {
     /// Told when the person types or pastes, while something is being written at the prompt for them.
     private var typingWatch: (@Sendable () -> Void)?
     private var typed = false
-    private var latestViewport: InMemoryTerminalViewport?
-    private var ownsGeometryResponses = false
-    private var ownsAppearanceResponses = false
+    private var latestViewport: PtyGeometry?
     /// Another Mac's terminal (`TerminalSession.remote`): its size is that Mac's, so this pipe never
     /// asks to change it, and the view shows the terminal at the size it is given. Its colours are
     /// this Mac's theme: the ones that Mac's app gave it are not applied here, as its font is not.
@@ -56,11 +53,21 @@ final class TerminalPipe: @unchecked Sendable {
     /// reconnects and starts again from the terminal's current screen; behind on its very first
     /// screen, it shows the error, as any first connect that fails does.
     private var guest = false
-    private var latestAppearance: PtyAppearance?
+    private var theme: PtyTheme?
     private let busy: @Sendable () -> Void
     private let error: @Sendable (String) -> Void
     private let exited: @Sendable (Int) -> Void
-    private(set) var memory: InMemoryTerminalSession!
+    private var stream: TerminalStream?
+    var hasStream: Bool { lock.withLock { stream != nil } }
+    func install(_ stream: TerminalStream) { lock.withLock { self.stream = stream } }
+    func drain() async {
+        await withCheckedContinuation { continuation in
+            outputQueue.async { [self] in
+                _ = lock.withLock { stream }?.drain()
+                continuation.resume()
+            }
+        }
+    }
     var isClosed: Bool { lock.withLock { failed } }
     var diagnostics: Diagnostics {
         lock.withLock { .init(queuedBytes: queuedBytes, queuedEvents: queuedEvents,
@@ -72,17 +79,25 @@ final class TerminalPipe: @unchecked Sendable {
         busy = onBusy
         error = onError
         exited = onExit
-        memory = InMemoryTerminalSession(write: { [weak self] in self?.write($0) }, resize: { [weak self] in
-            self?.resize($0)
-        }, appearance: { [weak self] in self?.appearanceChanged($0) }, suppressesPixelOnlyResizes: false)
     }
 
-    func bind(client: PtydClient, id: String, geometryOwned: Bool = false, appearanceOwned: Bool = false, guest: Bool = false) {
+    var currentTheme: PtyTheme? { lock.withLock { theme } }
+
+    func setTheme(_ value: PtyTheme) {
+        lock.withLock {
+            guard theme != value else { return }
+            theme = value
+            guard !failed, !guest, let termID else { return }
+            client?.fire(.init(op: "theme", term: termID, theme: value))
+        }
+    }
+
+    func bind(client: PtydClient, id: String, guest: Bool = false) {
         lock.lock()
         self.client = client; termID = id
         self.guest = guest
-        ownsGeometryResponses = geometryOwned
-        ownsAppearanceResponses = appearanceOwned
+        // A reattached shell may still have the previous window's palette.
+        if !guest, let theme { client.fire(.init(op: "theme", term: id, theme: theme)) }
         input?.close()
         input = TerminalInputQueue(send: { data in
             let _: Bool? = try await client.request(.init(op: "write", term: id, bytes: data))
@@ -93,47 +108,12 @@ final class TerminalPipe: @unchecked Sendable {
         lock.unlock()
     }
 
-    @MainActor
-    func prepareAppearance() throws -> PtyAppearance {
-        guard memory.enableAppearanceCallbacks(), let appearance = lock.withLock({ latestAppearance }) else {
-            throw PtyError.connection(String(localized: "The native terminal could not provide its configured colors."))
-        }
-        try appearance.validate()
-        return appearance
-    }
-
-    private func appearanceChanged(_ values: [UInt32]) {
-        let appearance = PtyAppearance(values: values)
-        lock.lock(); defer { lock.unlock() }
-        guard !failed, latestAppearance != appearance else { return }
-        do { try appearance.validate() }
-        catch { failLocked(error.localizedDescription); return }
-        latestAppearance = appearance
-        guard ownsAppearanceResponses, !guest, let client, let termID else { return }
-        client.sendAcknowledged(.init(op: "appearance", term: termID, appearance: appearance)) { [weak self] result in
-            guard case .failure(let error) = result, let self else { return }
-            self.lock.lock(); self.failLocked(error.localizedDescription); self.lock.unlock()
-        }
-    }
-
-    func synchronizeAppearance() async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            lock.lock(); defer { lock.unlock() }
-            guard !failed, ownsAppearanceResponses, let client, let termID, let latestAppearance else {
-                continuation.resume(throwing: PtyError.closed); return
-            }
-            client.sendAcknowledged(.init(op: "appearance", term: termID, appearance: latestAppearance)) { result in
-                continuation.resume(with: result.map { _ in () })
-            }
-        }
-    }
-
     func measuredGeometry() async throws -> PtyGeometry {
         for _ in 0..<100 {
             let (failed, viewport) = lock.withLock { (self.failed, latestViewport) }
             guard !failed else { throw PtyError.closed }
             if let viewport, viewport.cellWidthPixels > 0, viewport.cellHeightPixels > 0 {
-                let geometry = PtyGeometry(viewport)
+                let geometry = viewport
                 try geometry.validate()
                 return geometry
             }
@@ -190,56 +170,16 @@ final class TerminalPipe: @unchecked Sendable {
         else { scheduleLocked(event) }
     }
 
-    @MainActor
-    func attach(_ snapshot: PtySnapshot, daemonOwnsStateResponses: Bool = false, daemonOwnsIdentityResponses: Bool = false, daemonOwnsGeometryResponses: Bool = false, daemonOwnsAppearanceResponses: Bool = false, onReady: @escaping @Sendable () -> Void) async throws {
+    func attach(_ snapshot: PtySnapshot, onReady: @escaping @Sendable () -> Void) async throws {
         try snapshot.header.validate()
-        guard daemonOwnsGeometryResponses == (snapshot.header.geometry != nil),
-              !daemonOwnsGeometryResponses || daemonOwnsIdentityResponses else {
-            throw PtyError.connection(String(localized: "The terminal snapshot geometry does not match its response owner."))
+        guard let stream = lock.withLock({ self.stream }), snapshot.bytes.count == snapshot.header.size else {
+            throw PtyError.closed
         }
-        guard daemonOwnsAppearanceResponses == (snapshot.header.appearance != nil) else {
-            throw PtyError.connection(String(localized: "The terminal snapshot appearance does not match its response owner."))
-        }
-        guard snapshot.bytes.count == snapshot.header.size else {
-            throw PtyError.connection(String(localized: "The terminal snapshot is incomplete."))
-        }
-        guard memory.restoreSnapshot(snapshot.bytes) else {
-            throw PtyError.connection(String(localized: "The terminal snapshot could not be imported; the shell is still running."))
-        }
-        if daemonOwnsGeometryResponses {
-            guard memory.enableHostGeometryResponses() else {
-                throw PtyError.connection(String(localized: "Terminal geometry response ownership could not be configured."))
-            }
-        } else if daemonOwnsIdentityResponses {
-            guard memory.enableHostIdentityResponses() else {
-                throw PtyError.connection(String(localized: "Terminal identity response ownership could not be configured."))
-            }
-        } else if daemonOwnsStateResponses, !memory.enableHostStateResponses() {
-            throw PtyError.connection(String(localized: "Terminal state response ownership could not be configured."))
-        }
-        if let appearance = snapshot.header.appearance {
-            let ownColors = lock.withLock { guest }
-            guard ownColors || memory.applyHostAppearance(appearance.values), memory.enableHostAppearanceResponses() else {
-                throw PtyError.connection(String(localized: "Terminal color response ownership could not be configured."))
-            }
-        }
-        let memory = memory!
-        // Metadata uses Ghostty's bounded app mailbox. Keep draining it while
-        // the worker publishes, including when an occluded surface has no ticks.
-        let ticker = Task { @MainActor in
-            while !Task.isCancelled {
-                _ = memory.flushSnapshotMetadataCallbacks()
-                do { try await Task.sleep(for: .milliseconds(10)) }
-                catch { return }
-            }
-        }
-        let published = await Task.detached(operation: { memory.publishSnapshotMetadata() }).value
-        ticker.cancel()
-        guard published,
-              memory.flushSnapshotMetadataCallbacks() else {
-            throw PtyError.connection(String(localized: "The restored terminal metadata could not be published."))
-        }
-        try Task.checkCancellation()
+        let pixels = lock.withLock { latestViewport }
+        stream.resize(snapshot.header.cols, snapshot.header.rows, width: pixels?.cellWidthPixels ?? 8,
+                      height: pixels?.cellHeightPixels ?? 17)
+        stream.feed(snapshot.bytes)
+        guard stream.drain() else { throw PtyError.timeout }
         finishSnapshotAttachment(snapshot.header, onReady: onReady)
     }
 
@@ -253,7 +193,7 @@ final class TerminalPipe: @unchecked Sendable {
         // must be delivered while the UI still gates user interaction.
         replaying = false
         for event in buffered {
-            if (event.ev == "data" || event.ev == "resize" || event.ev == "appearance"), let state = event.stateSeq, state <= header.stateSeq {
+            if (event.ev == "data" || event.ev == "resize"), let state = event.stateSeq, state <= header.stateSeq {
                 consumedLocked(event.bytes?.count ?? 0)
             } else { scheduleLocked(event) }
             if failed { break }
@@ -268,63 +208,15 @@ final class TerminalPipe: @unchecked Sendable {
         }
     }
 
-    func attach(_ attachment: PtyAttachment, onReady: @escaping @Sendable () -> Void) {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !failed else { return }
-        do { try attachment.validateReplay() }
-        catch { failLocked(error.localizedDescription); return }
-        lastSequence = attachment.seq
-        let replay = attachment.bytes
-        queuedBytes += replay.count
-        peakQueuedBytes = max(peakQueuedBytes, queuedBytes)
-        guard queuedBytes <= 8 * 1024 * 1024 else { failLocked(String(localized: "Terminal attachment exceeded its buffer limit.")); return }
-        if queuedBytes > 1024 * 1024 && !paused && !guest { flowLocked(true) }
-        outputQueue.async { [self] in
-            memory.receive(replay)
-            memory.waitForPendingOutput()
-            lock.lock()
-            guard !failed else { lock.unlock(); return }
-            replaying = false
-            consumedLocked(replay.count, event: false)
-            lock.unlock()
-            onReady()
-        }
-        for event in buffered {
-            if event.ev == "data", (event.seq ?? 0) <= attachment.seq {
-                consumedLocked(event.bytes?.count ?? 0)
-            } else { scheduleLocked(event) }
-        }
-        buffered.removeAll()
-        attaching = false
-    }
-
     private func scheduleLocked(_ event: PtyEvent) {
         guard !failed else { return }
-        if let state = lastStateSequence, event.ev == "data" || event.ev == "resize" || event.ev == "appearance" {
+        if let state = lastStateSequence, event.ev == "data" || event.ev == "resize" {
             guard let next = event.stateSeq, let sequence = event.seq else {
                 failLocked(String(localized: "The terminal daemon omitted ordered state metadata.")); return
             }
             guard next > state else { consumedLocked(event.bytes?.count ?? 0); return }
             guard state < UInt64.max, next == state + 1 else {
                 failLocked(String(localized: "Terminal state sequence gap; reattachment required.")); return
-            }
-            if event.ev == "appearance" {
-                guard ownsAppearanceResponses, sequence == lastSequence, let appearance = event.appearance else {
-                    failLocked(String(localized: "The terminal returned an invalid ordered appearance change.")); return
-                }
-                do { try appearance.validate() } catch { failLocked(error.localizedDescription); return }
-                lastStateSequence = next
-                let ownColors = guest
-                outputQueue.async { [self] in
-                    lock.lock(); let active = !failed; lock.unlock()
-                    guard active else { return }
-                    let applied = ownColors || memory.applyHostAppearance(appearance.values)
-                    lock.lock(); defer { lock.unlock() }
-                    if !applied { failLocked(String(localized: "The terminal could not apply its ordered color change.")) }
-                    consumedLocked(0)
-                }
-                return
             }
             if event.ev == "resize" {
                 guard sequence == lastSequence, let cols = event.cols, let rows = event.rows,
@@ -333,28 +225,10 @@ final class TerminalPipe: @unchecked Sendable {
                     failLocked(String(localized: "The terminal daemon returned an invalid ordered resize.")); return
                 }
                 lastStateSequence = next
-                guard ownsGeometryResponses == (event.geometry != nil) else {
-                    failLocked(String(localized: "The terminal daemon changed geometry response ownership during a resize.")); return
-                }
-                if let geometry = event.geometry {
-                    do { try geometry.validate() }
-                    catch { failLocked(error.localizedDescription); return }
-                    guard geometry.cols == cols, geometry.rows == rows else {
-                        failLocked(String(localized: "The terminal daemon returned inconsistent resize geometry.")); return
-                    }
-                }
+                let stream = self.stream, pixels = latestViewport
                 outputQueue.async { [self] in
-                    lock.lock(); let active = !failed; lock.unlock()
-                    guard active else { return }
-                    let applied: Bool
-                    if let geometry = event.geometry {
-                        applied = memory.applyHostGeometry(columns: cols, rows: rows,
-                            cellWidthPixels: geometry.cellWidthPixels, cellHeightPixels: geometry.cellHeightPixels)
-                    } else { applied = memory.applyHostGridSize(columns: cols, rows: rows) }
-                    if !applied {
-                        lock.lock(); failLocked(String(localized: "The terminal could not apply its ordered grid change.")); lock.unlock()
-                    }
-                    lock.lock(); consumedLocked(0); lock.unlock()
+                    stream?.resize(cols, rows, width: pixels?.cellWidthPixels ?? 8, height: pixels?.cellHeightPixels ?? 17)
+                    lock.withLock { consumedLocked(0) }
                 }
                 return
             }
@@ -370,14 +244,15 @@ final class TerminalPipe: @unchecked Sendable {
             outputQueue.async { [self] in
                 lock.lock(); let active = !failed; lock.unlock()
                 guard active else { return }
-                memory.receive(bytes)
-                memory.waitForPendingOutput()
+                guard let stream = lock.withLock({ self.stream }) else { return }
+                stream.feed(bytes)
+                if !stream.waitForStream() { lock.withLock { failLocked("OpenCode output stalled.") }; return }
                 lock.lock(); consumedLocked(bytes.count); lock.unlock()
             }
         } else if event.ev == "exit" {
             ended = true
             outputQueue.async { [self] in
-                memory.waitForPendingOutput()
+                _ = lock.withLock { stream }?.drain()
                 lock.lock(); replaying = true; consumedLocked(0); lock.unlock()
                 exited(event.exitCode ?? 0)
             }
@@ -439,7 +314,16 @@ final class TerminalPipe: @unchecked Sendable {
         return [UInt8(ascii: "R"), UInt8(ascii: "c"), UInt8(ascii: "n"), UInt8(ascii: "t"), UInt8(ascii: "y"), UInt8(ascii: "M")].contains(final)
     }
 
-    private func write(_ data: Data) {
+    func personIsTyping() {
+        let told = lock.withLock { () -> (@Sendable () -> Void)? in
+            guard let typingWatch, !typed else { return nil }
+            typed = true
+            return typingWatch
+        }
+        told?()
+    }
+
+    func write(_ data: Data) {
         lock.lock()
         // The drain fence keeps replies to historical terminal queries from being
         // injected into the live shell after the replay has supposedly finished.
@@ -454,26 +338,20 @@ final class TerminalPipe: @unchecked Sendable {
         lock.lock(); inputEnqueues -= 1; lock.unlock()
     }
 
-    private func resizeRequestLocked(_ viewport: InMemoryTerminalViewport) throws -> PtyRequest {
-        var request = PtyRequest(op: "resize", term: termID, cols: viewport.columns, rows: viewport.rows)
-        if ownsGeometryResponses {
-            let geometry = PtyGeometry(viewport)
-            try geometry.validate()
-            request.geometry = geometry
-        }
-        return request
+    private func resizeRequestLocked(_ viewport: PtyGeometry) throws -> PtyRequest {
+        try viewport.validate()
+        return PtyRequest(op: "resize", term: termID, cols: viewport.cols, rows: viewport.rows)
     }
 
-    private func resize(_ viewport: InMemoryTerminalViewport) {
-        guard viewport.columns > 0, viewport.rows > 0 else { return }
+    func resize(_ viewport: PtyGeometry) {
+        guard viewport.cols > 0, viewport.rows > 0 else { return }
         lock.lock()
         defer { lock.unlock() }
         let previous = latestViewport
         latestViewport = viewport
         guard !failed, !guest, termID != nil, let client else { return }
         if let previous {
-            let unchanged = ownsGeometryResponses ? PtyGeometry(previous) == PtyGeometry(viewport)
-                : previous.columns == viewport.columns && previous.rows == viewport.rows
+            let unchanged = previous.cols == viewport.cols && previous.rows == viewport.rows
             if unchanged { return }
         }
         do {

@@ -30,14 +30,14 @@ struct PtydConfiguration: Sendable {
     /// A run given its own data folder gets its own daemon, named for that folder, so quitting it
     /// never stops the installed app's shells.
     static func defaultSocket(environment: [String: String], dataDirectory: String? = nil) throws -> String {
-        // Temporary M1 isolation: the established app uses cascade-ptyd.sock.
+        // Keep the OpenCode endpoint independent of older installed helpers.
         let name = dataDirectory.map { path in
             // FNV-1a: stable across launches, unlike `hashValue`. Fixed width, so the name's length
             // never depends on the folder.
             let key = URL(fileURLWithPath: path).standardizedFileURL.path
             let hash = String(key.utf8.reduce(UInt64(0xcbf29ce484222325)) { ($0 ^ UInt64($1)) &* 0x100000001b3 }, radix: 16)
-            return "cascade-native-ptyd-\(String(repeating: "0", count: 16 - hash.count))\(hash).sock"
-        } ?? "cascade-native-ptyd.sock"
+            return "cascade-oc-ptyd-\(String(repeating: "0", count: 16 - hash.count))\(hash).sock"
+        } ?? "cascade-oc-ptyd.sock"
         let candidate = environment["TMPDIR"] ?? ""
         let directory: String
         // Leaves the socket path well under the 104 bytes `validateSocket` allows, whatever the name.
@@ -176,9 +176,9 @@ actor PtydHost {
     private func terminate(client: PtydClient, hello: PtyHello) async throws {
         let current: PtyHello = try await client.request(.init(op: "hello"))
         guard current.pid == hello.pid, current.pid > 1 else { throw PtyError.connection(String(localized: "PTY daemon identity changed during Quit.")) }
-        let _: Int = try await client.request(.init(op: "killAll"))
-        // killAll schedules asynchronous teardown. Let the daemon reap children
-        // and close each master before terminating it, instead of racing that work.
+        // The helper waits for all shells in parallel, including a three-second
+        // grace period for children that ignore SIGHUP. Verify before signalling.
+        let _: Int = try await client.request(.init(op: "killAll"), timeout: 10)
         for _ in 0..<50 {
             let remaining: [PtyInfo] = try await client.request(.init(op: "list"))
             if remaining.isEmpty {

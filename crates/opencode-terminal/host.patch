@@ -1,0 +1,210 @@
+diff --git a/packages/desktop/crates/terminal/src/pty.rs b/packages/desktop/crates/terminal/src/pty.rs
+index 0bc2d38..26c25ef 100644
+--- a/packages/desktop/crates/terminal/src/pty.rs
++++ b/packages/desktop/crates/terminal/src/pty.rs
+@@ -99,6 +99,7 @@ pub enum SessionStatus {
+ }
+ 
+ pub(crate) enum WorkerCmd {
++    StreamFence(Sender<()>),
+     WriteRaw(Vec<u8>),
+     Key(KeyInput),
+     Mouse(MouseInput),
+@@ -180,6 +181,7 @@ impl EventQueue {
+ }
+ 
+ pub(crate) struct SharedState {
++    pub(crate) encoded_input: Lock<Vec<u8>>,
+     pub(crate) snapshot: Lock<Arc<TerminalSnapshot>>,
+     pub(crate) handoff: Handoff,
+     /// Bumped by every publish and status change, so a view can tell it changed without reading.
+@@ -204,6 +206,7 @@ impl SharedState {
+             snapshot: Lock::new(snapshot), handoff: Handoff::default(), generation: AtomicU64::new(0),
+             read_at: AtomicU64::new(0), status: Lock::new(status), retryable_failure: AtomicBool::new(false), selected_text: Lock::new(None),
+             events: EventQueue { inner: Lock::new(Vec::new()), has_events: AtomicBool::new(false) },
++            encoded_input: Lock::new(Vec::new()),
+             pending_mouse_move: Lock::new(None), has_pending_mouse_move: AtomicBool::new(false), mouse_move_gen: AtomicU64::new(0), cursor: AtomicI64::new(cursor),
+             revealed: AtomicBool::new(revealed), worker_cache_bytes: AtomicUsize::new(0),
+         }
+@@ -243,6 +246,19 @@ pub struct StreamHandle {
+ }
+ 
+ impl StreamHandle {
++    pub fn resize(&self, cols: u16, rows: u16, cell_w_px: u32, cell_h_px: u32) {
++        self.inbox.send(WorkerCmd::Resize { cols, rows, cell_w_px, cell_h_px });
++    }
++    // Bound queued output without requesting a visual snapshot for every chunk.
++    pub fn wait_for_stream(&self) -> bool {
++        let (tx, rx) = mpsc::channel();
++        self.inbox.send(WorkerCmd::StreamFence(tx)) && rx.recv_timeout(Duration::from_secs(2)).is_ok()
++    }
++    pub fn drain(&self) -> bool {
++        let (tx, rx) = mpsc::channel();
++        self.inbox.send(WorkerCmd::Show(tx)) && rx.recv_timeout(Duration::from_secs(2)).is_ok()
++    }
++
+     pub fn feed(&self, bytes: impl AsRef<[u8]>) {
+         self.inbox.send(WorkerCmd::Output(bytes.as_ref().to_vec()));
+     }
+@@ -427,6 +443,10 @@ impl TerminalSession {
+         self.inbox.send(WorkerCmd::WriteRaw(bytes.into()));
+     }
+ 
++    pub fn take_input(&self) -> Vec<u8> {
++        std::mem::take(&mut *self.shared.encoded_input.lock())
++    }
++
+     pub fn send_key(&self, key: KeyInput) {
+         self.flush_pending_mouse_move();
+         self.inbox.send(WorkerCmd::Key(key));
+@@ -554,7 +574,7 @@ fn epoch() -> Instant {
+ }
+ 
+ /// Nanoseconds since the first call in this process, never 0.
+-fn monotonic_ns() -> u64 {
++pub(crate) fn monotonic_ns() -> u64 {
+     (epoch().elapsed().as_nanos() as u64).max(1)
+ }
+ 
+diff --git a/packages/desktop/crates/terminal/src/pty_worker.rs b/packages/desktop/crates/terminal/src/pty_worker.rs
+index 2019c5a..3fb6ac8 100644
+--- a/packages/desktop/crates/terminal/src/pty_worker.rs
++++ b/packages/desktop/crates/terminal/src/pty_worker.rs
+@@ -118,6 +118,7 @@ pub(crate) fn apply_worker_cmd(
+             screen.note_user_input(Instant::now());
+             return true;
+         }
++        WorkerCmd::StreamFence(reply) => { reply.send(()).ok(); return true; }
+         WorkerCmd::Nudge | WorkerCmd::Show(_) => return true,
+         WorkerCmd::Shutdown => return false,
+         WorkerCmd::Scroll(op) => screen.core.scroll(op),
+@@ -190,7 +191,7 @@ pub(crate) fn run_stream_worker(
+         sink.clear();
+         while let Some(cmd) = next.take() {
+             match cmd {
+-                WorkerCmd::Show(reply) => show = Some(reply),
++                WorkerCmd::Show(reply) => { show = Some(reply); break; }
+                 WorkerCmd::Resize { mut cols, mut rows, mut cell_w_px, mut cell_h_px } => {
+                     while let Ok(queued) = rx.try_recv() {
+                         match queued {
+@@ -223,9 +224,15 @@ pub(crate) fn run_stream_worker(
+                     dirty.mark_output();
+                 }
+                 cmd => {
++                    let user = matches!(&cmd, WorkerCmd::Key(_) | WorkerCmd::Mouse(_) |
++                        WorkerCmd::MouseMove(_) | WorkerCmd::Paste(_) | WorkerCmd::WriteRaw(_));
++                    sink.clear();
+                     if !apply_worker_cmd(cmd, &mut screen, &shared, &mut sink, &mut dirty) {
+                         return;
+                     }
++                    if user && !sink.is_empty() {
++                        shared.encoded_input.lock().append(&mut sink);
++                    }
+                 }
+             }
+             if fed >= COALESCE_MAX_BYTES || burst.elapsed() >= COALESCE_BUDGET {
+@@ -248,6 +255,7 @@ pub(crate) fn run_stream_worker(
+             DirtyKind::None => screen.woke(&shared, &waker),
+         }
+         if let Some(reply) = show {
++            shared.handoff.read(super::pty::monotonic_ns());
+             screen.show(&shared, &waker, reply);
+         }
+         if !more {
+diff --git a/packages/desktop/features/terminal-surface/src/grid/metrics.rs b/packages/desktop/features/terminal-surface/src/grid/metrics.rs
+index aaf4778..36fe16b 100644
+--- a/packages/desktop/features/terminal-surface/src/grid/metrics.rs
++++ b/packages/desktop/features/terminal-surface/src/grid/metrics.rs
+@@ -37,7 +37,7 @@ pub fn terminal_font_style(knobs: &Knobs) -> (u8, TextStyle) {
+     let custom = CUSTOM.get();
+     // A typed family measures apart from the knob's faces.
+     let choice = if custom.is_some() { 200 } else { knobs.get(&TERM_FONT).round() as u8 };
+-    let size = knobs.get(&TERM_SIZE).clamp(10.0, 22.0);
++    let size = knobs.get(&TERM_SIZE).clamp(6.0, 96.0);
+     // ghostty-web's cell: the face's ascent and descent, 18 px at Desktop's 14 px.
+     let lh = (size * 1.3).round();
+     let family = match choice {
+@@ -48,7 +48,7 @@ pub fn terminal_font_style(knobs: &Knobs) -> (u8, TextStyle) {
+         3 => Family::Named("OpenMono, OpenMono Icons"),
+         _ => Family::Named("CommitMono, OpenMono, OpenMono Icons"),
+     };
+-    let mut st = TextStyle::new(size, 400.0).lh(lh);
++    let mut st = TextStyle::new(size, knobs.get(&crate::TERM_WEIGHT)).lh(lh);
+     st.family = family;
+     // Disable ligatures/contextual alternates that could shift cell widths on grid runs.
+     st.features = "'calt' 0, 'liga' 0";
+@@ -114,6 +114,10 @@ fn measure(choice: u8, style: TextStyle, scale: f32) -> MetricVal {
+     let ch = if choice == 3 {
+         let px = style.size * scale;
+         ((px * 0.965).round() + (px * 0.22).round()).max(1.0) / scale
++    } else if matches!(style.family, Family::Named(list) if list.split(',').next().is_some_and(|n| n.trim_matches('"') == "SF Mono")) {
++        // SF Mono's ascent and descent are 1950 and 494 units per 2048 em.
++        // CoreText rounds the combined height once, in backing pixels.
++        (style.size * scale * (2444.0 / 2048.0)).round().max(1.0) / scale
+     } else {
+         style.line_px().max(style.size.ceil() + 2.0)
+     };
+diff --git a/packages/desktop/features/terminal-surface/src/lib.rs b/packages/desktop/features/terminal-surface/src/lib.rs
+index 0b4736c..aeaf93f 100644
+--- a/packages/desktop/features/terminal-surface/src/lib.rs
++++ b/packages/desktop/features/terminal-surface/src/lib.rs
+@@ -92,10 +92,12 @@ pub const TERM_FONT: Knob = Knob::choice(
+     "Desktop's bundled OpenMono with Nerd Fonts icons",
+ ]);
+ 
+-pub const TERM_SIZE: Knob = Knob::new("Font size", 11.0, 18.0, 14.0)
++pub const TERM_SIZE: Knob = Knob::new("Font size", 6.0, 96.0, 14.0)
+     .step(0.5)
+     .about("Terminal font size in points");
+ 
++pub const TERM_WEIGHT: Knob = Knob::new("Weight", 400.0, 700.0, 400.0);
++
+ pub const TERMINAL_KNOBS: &[Knob] = &[TERM_FONT, TERM_SIZE];
+ 
+ /// Knob group registered by the host app in its `⌥⇧⌘K` tuning panel.
+@@ -264,6 +266,8 @@ impl TerminalTab {
+ 
+     /// Asks the session for the pane's grid when it changed (the worker debounces it).
+     pub fn ensure_fit(&self, cols: u16, rows: u16, cw_px: u32, ch_px: u32) {
++        // Stream geometry is ordered with the incoming PTY bytes.
++        if matches!(&self.backend, TabBackend::Stream(_)) { return; }
+         if !self.session.is_attached() {
+             self.fit.set(mount::Fit::Unmeasured);
+             return;
+diff --git a/packages/process-daemon/src/service.rs b/packages/process-daemon/src/service.rs
+index e3884c0..8fd1a24 100644
+--- a/packages/process-daemon/src/service.rs
++++ b/packages/process-daemon/src/service.rs
+@@ -527,6 +527,11 @@ impl TerminalService {
+         })
+     }
+ 
++    // Query the actor that owns the master. Never guess from a cached process name.
++    pub fn foreground_group(&self, id: TerminalId) -> Result<i32> {
++        self.pty(id)?.request(ActorMessage::Foreground)
++    }
++
+     pub fn snapshot(&self, id: TerminalId) -> Result<TerminalSnapshot> {
+         self.pty(id)?
+             .request(|reply| ActorMessage::Snapshot { reply })
+@@ -1170,6 +1175,7 @@ fn await_reply<T>(reply: &Receiver<Result<T>>, actor_done: &Receiver<()>) -> Res
+ }
+ 
+ enum ActorMessage {
++    Foreground(Reply<Result<i32>>),
+     /// `newlines` counts the `\n` bytes of `bytes` that reached the output
+     /// file; always 0 for PTYs.
+     Output {
+@@ -1575,6 +1581,12 @@ fn run_actor(config: ActorConfig) -> Result<()> {
+                 })();
+                 let _ = reply.send(result);
+             }
++            Ok(ActorMessage::Foreground(reply)) => {
++                let _ = reply.send(master.get().and_then(|m| {
++                    m.process_group_leader().filter(|pgid| *pgid > 0)
++                        .ok_or_else(|| anyhow!("terminal has no foreground process group"))
++                }));
++            }
+             Ok(ActorMessage::Snapshot { reply }) => {
+                 let _ = reply.send(
+                     emulator(&mut terminal).and_then(|terminal| make_snapshot(terminal, &info)),

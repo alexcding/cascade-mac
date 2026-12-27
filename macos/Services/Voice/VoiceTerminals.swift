@@ -1,9 +1,6 @@
 import AppKit
 
-/// Each terminal's view, with how to write to its PTY. A terminal takes no `insertText` from
-/// outside a key press (Ghostty pastes only while a key event is being handled, and the plain
-/// NSResponder call goes nowhere), so voice and `cascade-control` type into one as the app's own
-/// Send does: by writing to the shell. `TerminalSession` registers each view it makes.
+/// Voice and cascade-control write directly to the shell through the registered session.
 @MainActor enum VoiceTerminals {
     private static let writers = NSMapTable<NSView, Writer>.weakToStrongObjects()
 

@@ -1,0 +1,201 @@
+--- a/packages/process-daemon/src/service.rs
++++ b/packages/process-daemon/src/service.rs
+@@ -284,6 +284,13 @@
+     pub metadata: PipeMetadata,
+ }
+ 
++/// Default foreground, background, cursor and the 16 ANSI colors in RGB order.
++#[derive(Clone, Copy, Deserialize)]
++pub struct PtyTheme {
++    pub colors: [u32; 19],
++    pub dark: bool,
++}
++
+ pub struct TerminalService {
+     terminals: Mutex<HashMap<TerminalId, Arc<TerminalHandle>>>,
+     /// Failed-command escalation outlives record deletion. Shutdown waits for it.
+@@ -311,10 +318,22 @@
+     }
+ 
+     pub fn create_pty(&self, request: CreatePty) -> Result<ProcessInfo> {
++        self.create_pty_with_theme(request, None)
++    }
++
++    pub fn set_theme(&self, id: TerminalId, theme: PtyTheme) -> Result<()> {
++        self.pty(id)?.request(|reply| ActorMessage::Theme { theme, reply })
++    }
++
++    pub fn create_pty_with_theme(
++        &self,
++        request: CreatePty,
++        theme: Option<PtyTheme>,
++    ) -> Result<ProcessInfo> {
+         validate_size(request.cols, request.rows)?;
+         validate_program(&request.program)?;
+         let replay_capacity = self.replay_capacity;
+-        self.insert(|id, order| TerminalHandle::spawn_pty(id, order, request, replay_capacity))
++        self.insert(|id, order| TerminalHandle::spawn_pty(id, order, request, replay_capacity, theme))
+     }
+ 
+     /// Starts a pipe process.
+@@ -799,7 +818,7 @@
+     writes: Sender<WriterMessage>,
+     info: &Arc<RwLock<ProcessInfo>>,
+     replay_capacity: usize,
+-    (cols, rows): (u16, u16),
++    (cols, rows, theme): (u16, u16, Option<PtyTheme>),
+ ) -> Result<ActorStart> {
+     let (actor_tx, actor_rx) = bounded(ACTOR_QUEUE_CAPACITY);
+     // Disconnecting this channel wakes every cancellable queue operation,
+@@ -823,6 +842,7 @@
+                 replay_capacity,
+                 cols,
+                 rows,
++                theme,
+                 init_tx,
+             });
+             if let Err(error) = result {
+@@ -877,6 +897,7 @@
+         order: u64,
+         request: CreatePty,
+         replay_capacity: usize,
++        theme: Option<PtyTheme>,
+     ) -> Result<Self> {
+         let pty_system = native_pty_system();
+         let pair = pty_system
+@@ -952,7 +973,7 @@
+             writer_tx,
+             &info,
+             replay_capacity,
+-            (request.cols, request.rows),
++            (request.cols, request.rows, theme),
+         );
+         let actor = match actor {
+             Ok(actor) => actor,
+@@ -1248,6 +1269,10 @@
+         rows: Option<u16>,
+         reply: Reply<Result<TerminalRows>>,
+     },
++    Theme {
++        theme: PtyTheme,
++        reply: Reply<Result<()>>,
++    },
+     Rename {
+         title: Option<String>,
+         reply: Reply<Result<()>>,
+@@ -1368,6 +1393,7 @@
+     replay_capacity: usize,
+     cols: u16,
+     rows: u16,
++    theme: Option<PtyTheme>,
+     init_tx: std_mpsc::SyncSender<std::result::Result<(), String>>,
+ }
+ 
+@@ -1382,6 +1408,7 @@
+         replay_capacity,
+         cols,
+         rows,
++        theme,
+         init_tx,
+     } = config;
+     #[cfg(windows)]
+@@ -1396,6 +1423,11 @@
+         ProcessMode::Pipe => None,
+     };
+ 
++    // Install defaults before the reader can deliver the child's first query.
++    if let Some(theme) = theme {
++        emulator(&mut terminal)?.set_theme(theme)?;
++    }
++    let mut dark = theme.map(|t| t.dark);
+     let create_title = info
+         .read()
+         .map_err(|_| anyhow!("terminal info lock poisoned"))?
+@@ -1653,6 +1685,18 @@
+                 })();
+                 let _ = reply.send(result);
+             }
++            Ok(ActorMessage::Theme { theme, reply }) => {
++                let result = (|| {
++                    let terminal = emulator(&mut terminal)?;
++                    terminal.set_theme(theme)?;
++                    if dark.replace(theme.dark) != Some(theme.dark) && terminal.reports_scheme()? {
++                        let report = if theme.dark { b"\x1b[?997;1n" } else { b"\x1b[?997;2n" };
++                        queue_write(&writes, &shutdown, report.to_vec())?;
++                    }
++                    Ok(())
++                })();
++                let _ = reply.send(result);
++            }
+             Ok(ActorMessage::Rename { title, reply }) => {
+                 let result = refresh_title(
+                     &info,
+@@ -2515,6 +2559,7 @@
+                 replay_capacity: 4096,
+                 cols: 80,
+                 rows: 24,
++                theme: None,
+                 init_tx,
+             })
+             .unwrap()
+--- a/packages/process-daemon/src/service/pipe.rs
++++ b/packages/process-daemon/src/service/pipe.rs
+@@ -170,7 +170,7 @@
+         &info,
+         // The output file is the only buffer.
+         0,
+-        (0, 0),
++        (0, 0, None),
+     ) {
+         Ok(actor) => actor,
+         Err(error) => {
+--- a/packages/process-daemon/src/ghostty/mod.rs
++++ b/packages/process-daemon/src/ghostty/mod.rs
+@@ -97,6 +97,47 @@
+         let mut terminal = terminal;
+         terminal.vt_write(b"\x1b[?2027h");
+         Ok(terminal)
++    }
++
++    pub fn set_theme(&mut self, theme: crate::service::PtyTheme) -> Result<()> {
++        // GhosttyTerminalColorSchemeFn writes GhosttyColorScheme (light = 0, dark = 1).
++        unsafe extern "C" fn scheme<const DARK: bool>(
++            _: ffi::GhosttyTerminal, _: *mut c_void, out: *mut i32,
++        ) -> bool {
++            unsafe { out.write(i32::from(DARK)) };
++            true
++        }
++        let callback = if theme.dark { scheme::<true> as *const c_void }
++            else { scheme::<false> as *const c_void };
++        let rgb = theme.colors.map(|n| [(n >> 16) as u8, (n >> 8) as u8, n as u8]);
++        // SAFETY: GhosttyColorRgb is three consecutive bytes. The setters copy
++        // each value, and both callbacks have static lifetime. Keep indices 16..255.
++        unsafe {
++            let mut palette: [[u8; 3]; 256] = self.get(ffi::GHOSTTY_TERMINAL_DATA_COLOR_PALETTE_DEFAULT)?;
++            palette[..16].copy_from_slice(&rgb[3..]);
++            for (key, ptr) in [
++                (ffi::GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, rgb[0].as_ptr().cast()),
++                (ffi::GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, rgb[1].as_ptr().cast()),
++                (ffi::GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, rgb[2].as_ptr().cast()),
++                (ffi::GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, palette.as_ptr().cast()),
++                (ffi::GHOSTTY_TERMINAL_OPT_COLOR_SCHEME, callback),
++            ] {
++                check(ffi::ghostty_terminal_set(self.raw.as_ptr(), key, ptr))?;
++            }
++        }
++        Ok(())
++    }
++
++    pub fn reports_scheme(&self) -> Result<bool> {
++        unsafe extern "C" {
++            fn ghostty_terminal_mode_get(
++                terminal: ffi::GhosttyTerminal, mode: u16, out: *mut bool,
++            ) -> ffi::GhosttyResult;
++        }
++        let mut enabled = false;
++        // SAFETY: GHOSTTY_MODE_COLOR_SCHEME_REPORT is DEC private mode 2031.
++        check(unsafe { ghostty_terminal_mode_get(self.raw.as_ptr(), 2031, &mut enabled) })?;
++        Ok(enabled)
+     }
+ 
+     pub fn vt_write(&mut self, bytes: &[u8]) {

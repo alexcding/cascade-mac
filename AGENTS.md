@@ -12,7 +12,7 @@ runs agent sessions in worktrees, and auto-transitions Jira tickets when a PR me
 
 The app and backend have two main languages:
 
-- **Swift** (`macos/`) — SwiftUI + AppKit client: dashboard, Cocoa sidebar, Ghostty
+- **Swift** (`macos/`) — SwiftUI + AppKit client: dashboard, Cocoa sidebar, OpenCode
   terminals, Sprint board, diff and editor surfaces, menu-bar tray.
 - **Rust** (`crates/`) — the API, poller, CLI integrations and SQLite stores, linked
   **into the app** as a static library and called over a C ABI.
@@ -76,14 +76,13 @@ Xcode 26+. The Rust backend requires Rust 1.88+.
 
 The shared scheme's build pre-action runs `macos/scripts/bootstrap.sh`, which is
 idempotent and does everything else: installs rustup into `~/.cargo` if missing,
-downloads the pinned Ghostty VT runtime, and `cargo build --release`s the backend and the
-PTY helper. Its log is `macos/.build/bootstrap.log`.
+builds the pinned OpenCode terminal and PTY service, and builds the backend in release mode. Its log is `macos/.build/bootstrap.log`.
 
 ```bash
 # Rust alone, without Xcode
 cargo build   --manifest-path crates/cascade-backend/Cargo.toml
 cargo test    --manifest-path crates/cascade-backend/Cargo.toml
-cargo build   --manifest-path crates/cascade-ptyd/Cargo.toml --features terminal-snapshots
+crates/opencode-terminal/build.sh
 
 # Native app unit tests
 xcodebuild test -project macos/Cascade.xcodeproj -scheme Cascade \
@@ -124,9 +123,8 @@ xcodebuild test -project macos/Cascade.xcodeproj -scheme Cascade \
 - `db.rs` + `schema_durable.sql` / `schema_cache.sql` / `schema_logs.sql` - the three
   SQLite stores.
 
-**Terminal** (`crates/cascade-ptyd`, `crates/cascade-vt`): a detached PTY daemon and the
-headless Ghostty VT engine used for terminal snapshots. Shells can outlive an
-unexpected app exit; explicit Quit and update restart stop them.
+**Terminal** (`crates/opencode-terminal`) uses OpenCode's Rune terminal surface and PTY service.
+Shells survive a self-relaunch or unexpected app exit. Quit and update restart stop them.
 
 **Chat view** (`crates/cascade-chat-view`): every chat's conversation, drawn with GPUI by one view for the Mac and the iPhone,
 with Alma's motion and one style for both apps, which need not match Synara's. The Mac's Changes diff ("The Changes diff") and an open pull request ("The Pull Requests page") are in it too. It reads a thread itself and lays its work out as Alma does
@@ -934,26 +932,12 @@ with `!retired`, including the ones that only set appearance or visibility.
 
 ## The terminal stack
 
-Three pieces, deliberately separate:
-
-- **`crates/cascade-ptyd`** — a detached daemon that owns the PTYs. It has its own session,
-  so shells can survive an unexpected app exit. Closing the main window keeps sessions
-  running; explicit Quit and update restart stop the daemon and shells through
-  `AppViewModel.prepareToTerminate`. The app talks to it over a Unix socket
-  (`Services/Terminal/PtydClient.swift`, launched by `PtydHost.swift`).
-  A link a program in a terminal opens (its `BROWSER`, set by the daemon) goes to the panel of that
-  terminal's session and never switches to it (`TerminalSession.programOpenedLink`); only a link
-  the person clicks shows its session (`openLink`).
-- **GhosttyTerminal** — a prebuilt XCFramework from
-  `github.com/alexcding/ghostty-terminal-spm`, pinned to an exact tag in the pbxproj. This
-  is the on-screen rendering surface.
-- **`crates/cascade-vt`** — the headless Ghostty VT engine, used for terminal snapshots.
-  Its `build.rs` asserts that the daemon and the renderer were built from the same patched
-  Ghostty, because a snapshot written by one is read by the other.
-
-`macos/patches/ghostty/*.patch` are the Ghostty source patches both sides build against.
-When they change, cut a new tag in the package repo and bump it in **both** the pbxproj
-and `macos/scripts/bootstrap.sh` — they must agree.
+The [OpenCode integration guide](crates/opencode-terminal/README.md) covers the source pin,
+patches, packaging and lifecycle. `WorkspaceTerminalView` hosts Rune on a Metal layer.
+`PtydHost` starts OpenCode's PTY service through the `cascade-ptyd` socket adapter.
+The service owns terminal replies and checkpoints. A link a program opens through
+`BROWSER` goes to the session's panel without switching sessions. Only a link the
+person clicks shows its session.
 
 ## Tests
 
@@ -961,11 +945,11 @@ and `macos/scripts/bootstrap.sh` — they must agree.
   `CascadeUITests`. The shared test plan runs the first alone. The UI tests move the real pointer and
   bring the app to the front, so they are a plan of their own, `CascadeUI`, run when nobody is
   working at the Mac. A unit test that needs its window drawn shows it with `showAside`, on
-  another monitor where there is one. `GhosttySnapshotTests/` is a separate SPM package and is in no plan.
+  another monitor where there is one.
 - Rust: `cargo test --manifest-path crates/cascade-backend/Cargo.toml`. `route_contract`
   keeps `Routes.swift` honest; `cli.rs`'s tests cover process-group teardown.
-- After bootstrap has prepared Ghostty, run terminal tests with
-  `cargo test --manifest-path crates/cascade-ptyd/Cargo.toml --features terminal-snapshots`.
+- After bootstrap, run the OpenCode service smoke test with
+  `python3 crates/opencode-terminal/smoke.py macos/.build/opencode/cascade-ptyd`.
 - A test's own `UserDefaults` comes from `TestDefaults.store(_:)` (`Tests/Helpers`), never a bare `suiteName`: each such
   store is a file in `~/Library/Preferences` that emptying it does not delete.
 - Substitute a `Container/` factory rather than reaching for the real backend, terminal or

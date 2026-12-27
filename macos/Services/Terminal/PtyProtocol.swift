@@ -31,79 +31,19 @@ struct PtyInfo: Codable, Sendable, Identifiable {
     let hasContext: Bool
     let pid: UInt32
     let created: UInt64
-    var stateResponseOwner: String? = nil
-    var terminalProfile: PtyTerminalProfile? = nil
-    var geometryResponseOwner: String? = nil
-    var appearanceResponseOwner: String? = nil
-
-    func validateStateResponseOwner() throws {
-        if let appearanceResponseOwner, appearanceResponseOwner != PtyHello.appearanceResponseOwnerVersion || geometryResponseOwner == nil {
-            throw PtyError.connection(String(localized: "This shell has an incompatible appearance owner. The existing shell has been preserved."))
-        }
-        if let geometryResponseOwner {
-            guard geometryResponseOwner == PtyHello.geometryResponseOwnerVersion,
-                  stateResponseOwner == PtyHello.identityResponseOwnerVersion else {
-                throw PtyError.connection(String(localized: "This shell has an incompatible terminal geometry owner. The existing shell has been preserved."))
-            }
-        }
-        if stateResponseOwner == PtyHello.stateResponseOwnerVersion && terminalProfile == nil { return }
-        guard stateResponseOwner == PtyHello.identityResponseOwnerVersion, let terminalProfile else {
-            throw PtyError.connection(String(localized: "This shell uses an older terminal response owner. Save its work and close it explicitly before creating a new terminal. The existing shell has been preserved."))
-        }
-        try terminalProfile.validate()
-    }
 }
 
 struct PtyHello: Decodable, Sendable {
-    static let stateResponseOwnerVersion = "daemon-state-v1"
-    static let identityResponseOwnerVersion = "daemon-identity-v1"
-    static let appearanceResponseOwnerVersion = "daemon-appearance-v1"
-    static let geometryResponseOwnerVersion = "daemon-geometry-graphics-v2"
     let `protocol`: UInt32
     let pid: Int32
     let dataEncoding: String?
     let acknowledgedInput: Bool?
     var snapshotRevision: String? = nil
-    var stateResponseOwner: String? = nil
-    var identityResponseOwner: String? = nil
-    var shellIntegration: Bool? = nil
-    var geometryResponseOwner: String? = nil
     var startupCommand: Bool? = nil
 
     func validateStartupCommand() throws {
         guard startupCommand == true else {
             throw PtyError.connection(String(localized: "This PTY helper cannot start the agent in its shell. Save your work, quit Cascade explicitly, rebuild the helper, and reopen. Existing shells have been preserved."))
-        }
-    }
-
-    var appearanceResponseOwner: String? = nil
-    func validateAppearanceResponseOwner() throws {
-        guard appearanceResponseOwner == Self.appearanceResponseOwnerVersion else {
-            throw PtyError.connection(String(localized: "This PTY helper cannot preserve configured terminal colors. Existing shells have been preserved; rebuild the helper after saving your work and quitting explicitly."))
-        }
-    }
-
-    func validateGeometryResponseOwner() throws {
-        guard geometryResponseOwner == Self.geometryResponseOwnerVersion else {
-            throw PtyError.connection(String(localized: "This PTY helper cannot preserve terminal pixel geometry. Save your work, quit Cascade explicitly, rebuild the helper, and reopen. Existing shells have been preserved."))
-        }
-    }
-
-    func validateShellIntegration() throws {
-        guard shellIntegration == true else {
-            throw PtyError.connection(String(localized: "This PTY helper cannot preserve native shell integration. Save your work, quit Cascade explicitly, rebuild the helper, and reopen. Existing shells have been preserved."))
-        }
-    }
-
-    func validateIdentityResponseOwner() throws {
-        guard identityResponseOwner == Self.identityResponseOwnerVersion else {
-            throw PtyError.connection(String(localized: "This PTY helper cannot preserve the native terminal identity. Save your work, quit Cascade explicitly, rebuild the helper, and reopen. Existing shells have been preserved."))
-        }
-    }
-
-    func validateStateResponseOwner() throws {
-        guard stateResponseOwner == Self.stateResponseOwnerVersion else {
-            throw PtyError.connection(String(localized: "This PTY helper cannot own terminal state replies. Save your work, quit Cascade explicitly, rebuild the helper, and reopen. Existing shells have been preserved."))
         }
     }
 
@@ -126,23 +66,6 @@ struct PtyHello: Decodable, Sendable {
     }
 }
 
-struct PtyAttachment: Decodable, Sendable {
-    let bytes: Data
-    let seq: UInt64
-    let live: Bool
-    let truncated: Bool?
-
-    func validateReplay() throws {
-        guard live else { throw PtyError.connection(String(localized: "The terminal exited before attachment.")) }
-        guard let truncated else {
-            throw PtyError.connection(String(localized: "This PTY helper cannot report incomplete history. Rebuild the helper before reattaching."))
-        }
-        guard !truncated else {
-            throw PtyError.connection(String(localized: "Terminal history was truncated; the screen cannot be restored reliably. The shell is still running. Full-state restoration is required."))
-        }
-    }
-}
-
 struct PtyEvent: Decodable, Sendable {
     let ev: String
     let id: String
@@ -155,7 +78,21 @@ struct PtyEvent: Decodable, Sendable {
     var cols: UInt16? = nil
     var rows: UInt16? = nil
     var geometry: PtyGeometry? = nil
-    var appearance: PtyAppearance? = nil
+}
+
+/// The same defaults Rune draws, in foreground, background, cursor and ANSI order.
+struct PtyTheme: Encodable, Equatable, Sendable {
+    let dark: Bool
+    let colors: [UInt32]
+
+    init(_ palette: TerminalColors) {
+        colors = palette.rgb
+        // Either appearance picker accepts any theme. Report the actual
+        // background's luma so the scheme agrees with the OSC 11 reply.
+        let background = colors[1]
+        let r = background >> 16, g = (background >> 8) & 255, b = background & 255
+        dark = 299 * r + 587 * g + 114 * b < 128_000
+    }
 }
 
 struct PtyRequest: Encodable, Sendable {
@@ -164,13 +101,9 @@ struct PtyRequest: Encodable, Sendable {
         var shell: String?
         var paired = false
         var pairKey: String
-        var stateResponseOwner: String? = nil
-        var terminalProfile: PtyTerminalProfile? = nil
-        var geometryResponseOwner: String? = nil
         var geometry: PtyGeometry? = nil
-        var appearanceResponseOwner: String? = nil
-        var appearance: PtyAppearance? = nil
         var startupCommand: String? = nil
+        var theme: PtyTheme? = nil
     }
     var id: UInt64?
     var op: String
@@ -186,11 +119,11 @@ struct PtyRequest: Encodable, Sendable {
     var rows: UInt16?
     var pause: Bool?
     var opts: Options?
+    var theme: PtyTheme?
     var snapshotRevision: String?
     var token: UInt64?
     var offset: Int?
     var geometry: PtyGeometry?
-    var appearance: PtyAppearance?
 }
 
 // Stream framing is independent of socket reads. Decode only complete UTF-8 JSON

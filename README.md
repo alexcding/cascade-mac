@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>A native, CLI-first agentic development environment for macOS and iOS</strong><br>
-  Switch between native chat and a Ghostty terminal in the same Claude Code or Codex session.<br>
+  Switch between native chat and an OpenCode terminal in the same Claude Code or Codex session.<br>
   Keep your CLI’s skills and plugins without installing them twice.<br>
   Stream live web previews and control your Mac’s iOS Simulator from your iPhone or iPad.
 </p>
@@ -21,9 +21,9 @@
   macOS 26+ on Apple Silicon · iOS 26+ · <a href="LICENSE">Free and open source (MIT)</a>
 </p>
 
-| Native Chat | Ghostty Terminal |
+| Native Chat | OpenCode Terminal |
 | :---: | :---: |
-| [![Cascade Chat showing a quiet-hours fix and a table of test cases beside the Swift diff](docs/images/cascade-workspace.png)](docs/images/cascade-workspace.png) | [![Cascade’s Ghostty terminal showing the same task with CLI output and test results beside the Swift diff](docs/images/cascade-terminal.png)](docs/images/cascade-terminal.png) |
+| [![Cascade Chat showing a quiet-hours fix and a table of test cases beside the Swift diff](docs/images/cascade-workspace.png)](docs/images/cascade-workspace.png) | [![Cascade’s terminal showing the same task with CLI output and test results beside the Swift diff](docs/images/cascade-terminal.png)](docs/images/cascade-terminal.png) |
 
 Press **⌘J** on Mac to switch views without restarting the agent. Click either
 screenshot to enlarge it. Both show the same sample task with simulated CLI output.
@@ -31,7 +31,7 @@ screenshot to enlarge it. Both show the same sample task with simulated CLI outp
 ## Features
 
 - ⚡ **High-performance native chat.** Cascade mirrors the CLI’s conversation in a [Metal-accelerated chat view](crates/cascade-chat-view/SOURCES.md) with Liquid Glass controls. Follow tool calls, read formatted code and tables, and send replies straight to the running agent.
-- ⌘ **Built-in Ghostty terminal.** Use the CLI’s own menus and commands, or open another terminal in the same worktree to run tests. Your shells keep running when you close the window.
+- ⌘ **Built-in OpenCode terminal.** Use the CLI’s own menus and commands, or open another terminal in the same worktree to run tests. Your shells keep running when you close the window.
 - 📱 **[Stream live tabs to your phone](#work-remotely-from-iphone-or-ipad).** Open a signed-in web app or a `localhost` preview, then switch to Simulator to test the iOS build. One sidebar connects you to multiple Macs.
 - 🔄 **Switch agents mid-task.** Hand Claude Code’s work to Codex with a recap and all uncommitted edits. Switch back and Claude resumes its own conversation with an update on what it missed.
 - 🌿 **Fork the conversation and the code together.** Try a different fix in a new branch and worktree, starting from the saved conversation and your uncommitted changes. The original task stays intact.
@@ -122,7 +122,7 @@ To connect from another Mac, enter the six-digit pairing code in its
 - Start a project task from a prompt, branch, GitHub issue, pull request, or Jira ticket. Choose **New Task → Chat** to work directly in a project or scratch folder without creating a branch.
 - Open **+ → Chat** beside an agent to get a second opinion. The new chat starts with context from the task and keeps a separate conversation in the same worktree.
 - Mention files with `@`, use `/` for commands, attach images, and cycle through model presets with **⌘D**. Search past conversations by message, title, project, or branch.
-- Sort **Tasks** by **Active First** to keep running tasks, questions, and unread replies at the top. Closing the window keeps terminals running. Quitting Cascade or restarting for an update stops them.
+- Sort **Tasks** by **Active First** to keep running tasks, questions, and unread replies at the top. Closing the window keeps terminals running. Terminals stop when Cascade exits, including after a crash or an update restart.
 - In **Settings → Worktrees**, choose where worktrees live, whether to fetch first, and which ignored files to copy. Repositories can provide a `.worktreeinclude` file and projects can run a setup script.
 
 </details>
@@ -225,7 +225,7 @@ open macos/Cascade.xcodeproj
 ```
 
 Select **Cascade → My Mac** and press **⌘R**. The first build needs network
-access. It prepares Ghostty, the Rust backend, the terminal helper, and the
+access. It prepares OpenCode’s Rune terminal, the Rust backend, the terminal helper, and the
 shared chat view. The build installs Rust through rustup if Cargo is missing.
 The backend needs Rust 1.88+ and the chat view uses its own pinned toolchain.
 Check `macos/.build/bootstrap.log` if setup fails.
@@ -242,14 +242,14 @@ makes a useful first contribution.
 
 [Mac app guide](macos/README.md) · [Test commands](macos/README.md#verify) ·
 [Rust backend](docs/BACKEND-ARCHITECTURE.md) · [Mobile app](ios/README.md) ·
-[Terminal snapshots](crates/cascade-ptyd/SNAPSHOTS.md) · [Packaging](macos/README.md#direct-distribution-packaging)
+[Terminal integration](crates/opencode-terminal/README.md) · [Packaging](macos/README.md#direct-distribution-packaging)
 
 ## License and acknowledgments
 
 Cascade is [MIT licensed](LICENSE). You can use, modify, and share it, including commercially.
 
 Thanks to [Ghostty](https://github.com/ghostty-org/ghostty),
-[GhosttyTerminal](https://github.com/alexcding/ghostty-terminal-spm),
+[OpenCode](https://github.com/anomalyco/opencode), [Rune](https://github.com/anomalyco/rune),
 [CodeEditSourceEditor](https://github.com/CodeEditApp/CodeEditSourceEditor),
 [Sparkle](https://github.com/sparkle-project/Sparkle),
 [SFSymbolsPickerForSwiftUI](https://github.com/alessiorubicini/SFSymbolsPickerForSwiftUI),

@@ -275,7 +275,7 @@ extension AppViewModel: VoiceHosting {
             return "the text field \(name.map { "“\($0)”" } ?? "(unnamed)")\(field.stringValue.isEmpty ? ", empty" : " = \(field.stringValue.prefix(60))")"
         }
         let kind = String(describing: type(of: responder))
-        if kind.localizedCaseInsensitiveContains("terminal") || kind.localizedCaseInsensitiveContains("ghostty") { return "the terminal" }
+        if AppControl.isTerminal(responder) { return "the terminal" }
         if responder is WKWebView { return "a web page (the diff or a site): type into \"\" goes there" }
         if responder is ComposerTextView { return "a message box" }
         if responder is NSTextView { return "a text area" }

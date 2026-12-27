@@ -36,7 +36,10 @@ struct VoicePicture: Equatable, Sendable {
     }
 
     private static func image(of view: NSView) async -> CIImage? {
-        // Ghostty draws into a surface it hands its layer.
+        if let terminal = view as? WorkspaceTerminalView {
+            guard let frame = await terminal.capture() else { return nil }
+            return CIImage(cgImage: frame)
+        }
         guard let contents = view.layer?.contents, CFGetTypeID(contents as CFTypeRef) == IOSurfaceGetTypeID() else { return nil }
         return CIImage(ioSurface: contents as! IOSurfaceRef)
     }

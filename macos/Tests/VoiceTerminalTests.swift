@@ -1,6 +1,5 @@
 import AppKit
 import CoreImage
-import GhosttyTerminal
 import Testing
 import WebKit
 @testable import Cascade
@@ -51,9 +50,9 @@ import WebKit
 
     // MARK: A real terminal
 
-    /// A Ghostty terminal in a window, whose program is `answer`: it is given each key written to it.
+    /// An OpenCode terminal in a window, whose program is `answer`: it is given each key written to it.
     @MainActor private final class Shown {
-        let view: WorkspaceTerminalView, window: NSWindow, state: TerminalViewState, memory: InMemoryTerminalSession
+        let view: WorkspaceTerminalView, window: NSWindow, state: TerminalViewState, memory: TerminalStream
         var written: [String] = []
         var opened: [String] = []
         var answer: (String) -> String? = { _ in nil }
@@ -62,27 +61,23 @@ import WebKit
         init() async throws {
             _ = NSApplication.shared
             let mouse = mouse
-            memory = InMemoryTerminalSession(write: { mouse.append($0) }, resize: { _ in })
-            state = TerminalViewState(terminalConfiguration: TerminalStyle(font: CodeFont(size: 13)).resolve().configuration)
+            state = TerminalViewState()
             view = WorkspaceTerminalView(frame: NSRect(x: 0, y: 0, width: 640, height: 320))
-            view.delegate = state; view.controller = state.controller
-            view.configuration = .init(backend: .inMemory(memory), fontSize: 13)
+            view.send = mouse.append
+            state.mount(view)
+            memory = try #require(view.stream)
             window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false; window.contentView = view
             view.layoutSubtreeIfNeeded()
-            for _ in 0..<150 where state.surfaceSize == nil || state.surface == nil { try await Task.sleep(for: .milliseconds(20)) }
-            try await Task.sleep(for: .milliseconds(150))
-            try #require(state.surface != nil && state.surfaceSize != nil)
             view.openLink = { [weak self] url, _, _ in self?.opened.append(url) }
-            let memory = memory
-            VoiceTerminals.register(view, text: { await Task.detached { memory.waitForPendingOutput(); return memory.readViewportText() }.value }) { [weak self] keys in
+            VoiceTerminals.register(view, text: { [weak view] in view?.text() }) { [weak self] keys in
                 self?.written.append(keys)
                 if let drawn = self?.answer(keys) { self?.show(drawn) }
             }
         }
         func show(_ text: String) {
-            memory.receive("\u{1b}[2J\u{1b}[H" + text.replacingOccurrences(of: "\n", with: "\r\n"))
-            memory.waitForPendingOutput(); state.controller.tick()
+            memory.feed(Data(("\u{1b}[2J\u{1b}[H" + text.replacingOccurrences(of: "\n", with: "\r\n")).utf8))
+            _ = memory.drain()
         }
         func close() { window.contentView = nil; window.close() }
     }
@@ -227,7 +222,7 @@ import WebKit
     // MARK: Pictures
 
     @Test(.timeLimit(.minutes(1))) func aPictureIsOfTheViewAloneAndGoesOnceAnswered() async throws {
-        // As Ghostty's view is: its layer shows a surface.
+        // Use a layer-backed view like the terminal surface.
         let surface = try #require(IOSurface(properties: [.width: 800, .height: 600, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA]))
         let view = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
         view.wantsLayer = true

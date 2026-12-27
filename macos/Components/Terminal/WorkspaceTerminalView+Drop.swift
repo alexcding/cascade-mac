@@ -1,5 +1,4 @@
 import AppKit
-import GhosttyTerminal
 
 /// A drop of files or an image, typed as its paths the way ⌘V types a copied one.
 extension WorkspaceTerminalView {

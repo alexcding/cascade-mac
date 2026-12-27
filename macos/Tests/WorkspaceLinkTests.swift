@@ -1,6 +1,5 @@
 import AppKit
 import Foundation
-import GhosttyTerminal
 import Testing
 
 @Test func workspaceLinksResolveLocalLocationsWithoutExecutingSchemes() throws {
@@ -34,28 +33,4 @@ import Testing
     for path in ["../outside.swift", "Sources/../../outside.swift", "/tmp/outside.swift", "escape.swift", ""] {
         #expect(throws: (any Error).self) { try WorkingFileLocation.resolve(path, line: 1, root: root.path) }
     }
-}
-
-@MainActor private final class LinkDelegateFixture: TerminalSurfaceViewDelegate, TerminalSurfaceTitleDelegate, TerminalSurfacePwdDelegate, TerminalSurfaceCloseDelegate {
-    var title = "", directory = "", closed = false
-    func terminalDidChangeTitle(_ title: String) { self.title = title }
-    func terminalDidChangeWorkingDirectory(_ path: String) { directory = path }
-    func terminalDidClose(processAlive: Bool) { closed = processAlive }
-}
-
-@MainActor @Test func terminalLinkAdapterPreservesDelegateAndCurrentDirectory() {
-    _ = NSApplication.shared
-    let view = WorkspaceTerminalView(frame: .zero), recipient = LinkDelegateFixture()
-    view.delegate = recipient
-    var opened: (String, String?, Bool)?
-    view.openLink = { opened = ($0, $1, $2) }
-    view.terminalDidChangeTitle("Working")
-    view.terminalDidChangeWorkingDirectory("/work/new-directory")
-    view.terminalDidRequestOpenURL("file:///work/a.swift#L5", kind: .text)
-    view.terminalDidClose(processAlive: true)
-    #expect(recipient.title == "Working" && recipient.directory == "/work/new-directory" && recipient.closed)
-    #expect(opened?.0 == "file:///work/a.swift#L5" && opened?.1 == "/work/new-directory")
-    #expect(view.delegate === recipient)
-    view.delegate = nil
-    #expect(view.delegate == nil)
 }

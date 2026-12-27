@@ -1,5 +1,5 @@
 {
-  "originHash" : "2ba37124fc1cba4407ef5271ff8989d90c5fc416fd61b653f6a5b9fb452e4fba",
+  "originHash" : "2b4404fc808e03fe74ee031791ee6b77ebdb3d72f0bf8a2dc8e8b928b0c8eecc",
   "pins" : [
     {
       "identity" : "codeeditlanguages",
@@ -35,24 +35,6 @@
       "state" : {
         "revision" : "d7ac3f11f22ec2e820187acce8f3a3fb7aa8ddec",
         "version" : "0.12.1"
-      }
-    },
-    {
-      "identity" : "displaylink",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/Lakr233/DisplayLink.git",
-      "state" : {
-        "revision" : "41bea2661e04bebcb1c4f15fc0b6197850100fdd",
-        "version" : "3.0.1"
-      }
-    },
-    {
-      "identity" : "ghostty-terminal-spm",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/alexcding/ghostty-terminal-spm",
-      "state" : {
-        "revision" : "8e3d9d989731604bf132b2f7a61ef63e13a53623",
-        "version" : "2.2.2026113001-cascade.2"
       }
     },
     {

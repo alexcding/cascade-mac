@@ -11,10 +11,8 @@ struct AppCoordinatorView: View {
     var body: some View {
         ZStack {
             let shown = coordinator.shownDeckWorkspace
-            // A session's workspace, or the terminal's, is built once and kept in the deck, the
-            // way a Ghostty tab keeps its window: a switch shows one and hides the last, and
-            // nothing is taken down or rebuilt. Anything else — a screen — is
-            // built from `root` while it is selected, and only then.
+            // The deck keeps workspaces mounted across tab switches. Other screens
+            // are built from `root` only while selected.
             SessionWorkspaceDeck(workspaces: coordinator.deckWorkspaces, shown: shown)
             if shown == nil { coordinator.root.view() }
         }

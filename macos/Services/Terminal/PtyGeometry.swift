@@ -1,16 +1,10 @@
 import Foundation
-import GhosttyTerminal
 
 struct PtyGeometry: Codable, Sendable, Equatable {
     let cols: UInt16
     let rows: UInt16
     let cellWidthPixels: UInt32
     let cellHeightPixels: UInt32
-
-    init(_ viewport: InMemoryTerminalViewport) {
-        cols = viewport.columns; rows = viewport.rows
-        cellWidthPixels = viewport.cellWidthPixels; cellHeightPixels = viewport.cellHeightPixels
-    }
 
     func validate() throws {
         guard cols > 0, rows > 0, cols <= 4096, rows <= 4096,

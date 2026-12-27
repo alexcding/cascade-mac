@@ -29,8 +29,7 @@ import Testing
     let remote = TerminalSession(pairKey: "session-r", cwd: "/elsewhere", paired: true)
     remote.remote = RemoteTerminalSource(name: "Mac mini", socket: { socket })
     let view = WorkspaceTerminalView(frame: NSRect(x: 0, y: 0, width: 1400, height: 700))
-    view.delegate = remote.surface; view.controller = remote.surface.controller
-    view.configuration = remote.surface.configuration
+    remote.surface.mount(view)
     let remoteWindow = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
     remoteWindow.isReleasedWhenClosed = false; remoteWindow.contentView = view
     view.layoutSubtreeIfNeeded(); view.setSurfaceVisible(false)
@@ -57,7 +56,7 @@ import Testing
 
     func grid(of term: String) async throws -> [UInt16] {
         let snapshot = try await PtySnapshotDownloader(client: control).fetch(term: term)
-        let geometry = try #require(snapshot.header.geometry)
+        let geometry = snapshot.header
         return [geometry.cols, geometry.rows]
     }
 }

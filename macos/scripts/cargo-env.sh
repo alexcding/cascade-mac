@@ -12,8 +12,7 @@
 # through one fixed environment puts every caller on the same fingerprint.
 #
 # PATH is a literal, not the caller's: Xcode's build phase puts its own toolchain
-# dirs ahead of the login PATH, and cascade-vt/build.rs compiles its shim with a
-# bare `cc`/`ar`, so system /usr/bin wins for everyone. RUSTUP_TOOLCHAIN is
+# dirs ahead of the login PATH, so system /usr/bin wins for everyone. RUSTUP_TOOLCHAIN is
 # deliberately NOT forwarded — the artifacts the app links should not change
 # because a shell exported a nightly override. RUSTC_WRAPPER (sccache) is
 # forwarded: it changes cache hits, never output.

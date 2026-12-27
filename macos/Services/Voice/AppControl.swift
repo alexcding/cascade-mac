@@ -141,7 +141,7 @@ struct UIElement: Equatable, Sendable, Encodable {
         var view = responder as? NSView
         while let current = view {
             let kind = String(describing: Swift.type(of: current))
-            if kind.localizedCaseInsensitiveContains("terminal") || kind.localizedCaseInsensitiveContains("ghostty") { return true }
+            if kind.localizedCaseInsensitiveContains("terminal") { return true }
             view = current.superview
         }
         return false

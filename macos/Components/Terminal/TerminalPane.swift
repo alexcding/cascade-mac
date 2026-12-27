@@ -1,5 +1,4 @@
 import SwiftUI
-import GhosttyTerminal
 
 /// The emulator surface, full-bleed. Failures draw *over* it rather than above it, so the
 /// terminal keeps one size — and therefore one PTY geometry — no matter what state it is in.

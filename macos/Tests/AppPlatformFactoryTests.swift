@@ -113,7 +113,7 @@ private actor RecordingTerminalControl: TerminalRuntimeControlling {
     let factory = NativeAppPlatformFactory(configuration: { throw BackendError.configuration("Injected isolated terminal failure") })
     let session = factory.terminal(.init(key: "isolated", directory: "/tmp", paired: true))
     let view = WorkspaceTerminalView(frame: NSRect(x: 0, y: 0, width: 640, height: 320))
-    view.delegate = session.surface; view.controller = session.surface.controller; view.configuration = session.surface.configuration
+    session.surface.mount(view)
     let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false; window.contentView = view
     defer { window.contentView = nil; window.close() }

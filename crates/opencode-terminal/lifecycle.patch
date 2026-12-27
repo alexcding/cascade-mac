@@ -1,0 +1,57 @@
+--- a/packages/process-daemon/src/service.rs
++++ b/packages/process-daemon/src/service.rs
+@@ -644,7 +644,13 @@
+             .ok_or_else(|| anyhow!("process {id} not found"))
+     }
+ 
+-    pub(crate) fn shutdown(&self) {
++    /// Notify the host after the PTY's final output and exit have been published.
++    pub fn on_pty_exit(&self, id: TerminalId, notify: impl FnOnce() + Send + 'static) -> Result<()> {
++        self.pty(id)?.actor_tx.send(ActorMessage::PtyExit(Box::new(notify)))
++            .map_err(|_| anyhow!("terminal actor stopped"))
++    }
++
++    pub fn shutdown(&self) {
+         let terminals = self
+             .terminals
+             .lock()
+@@ -1208,6 +1214,7 @@
+     ReaderFailed(String),
+     WriterFailed(String),
+     ChildExited(Result<Option<u32>, String>),
++    PtyExit(Box<dyn FnOnce() + Send>),
+     /// A pipe process ended by a signal; the value is the signal's name.
+     ChildKilled(String),
+     /// Writing the `output_path` file failed; it stops at this point.
+@@ -1404,6 +1411,7 @@
+     let mut child_exit = None::<std::result::Result<(Option<u32>, Option<String>), String>>;
+     let mut reader_eof = false;
+     let mut final_exit = None::<ProcessExit>;
++    let mut notify_exit = None;
+     let mut waiters = Vec::<Sender<ProcessExit>>::new();
+     let mut output_lines = 0_u64;
+     let mut pending_message = None;
+@@ -1762,6 +1770,13 @@
+                             generation,
+                         },
+                     );
++                }
++            }
++            Ok(ActorMessage::PtyExit(notify)) => {
++                if final_exit.is_some() {
++                    notify();
++                } else {
++                    notify_exit = Some(notify);
+                 }
+             }
+             Ok(ActorMessage::Wait { reply }) => match &final_exit {
+@@ -1853,6 +1868,9 @@
+                 StreamEvent::Exited(exit.clone()),
+             );
+             final_exit = Some(exit);
++            if let Some(notify) = notify_exit.take() {
++                notify();
++            }
+         }
+     };
+     // Release senders blocked on the actor queue before closing ConPTY. Its

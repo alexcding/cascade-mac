@@ -1,7 +1,7 @@
 import Foundation
 
 struct PtySnapshot: Sendable {
-    static let revision = "4344d66ff2b8c9d865bc648d5ae4f96abed3757a-cascade-appearance-v3"
+    static let revision = "opencode-pty-9-vt"
     static let limit = 192 * 1024 * 1024
     static let chunkBytes = 128 * 1024
 
@@ -14,19 +14,9 @@ struct PtySnapshot: Sendable {
         let cols: UInt16
         let rows: UInt16
         let revision: String
-        var geometry: PtyGeometry? = nil
-        var appearance: PtyAppearance? = nil
 
         func validate() throws {
-            try appearance?.validate()
-            if appearance != nil, geometry == nil { throw PtyError.connection(String(localized: "Snapshot appearance requires native geometry ownership.")) }
-            if let geometry {
-                try geometry.validate()
-                guard geometry.cols == cols, geometry.rows == rows else {
-                    throw PtyError.connection(String(localized: "The snapshot geometry does not match its grid dimensions."))
-                }
-            }
-            guard token > 0, size > 0, size <= PtySnapshot.limit,
+            guard token > 0, size >= 0, size <= PtySnapshot.limit,
                   chunkBytes == PtySnapshot.chunkBytes, revision == PtySnapshot.revision,
                   seq <= stateSeq, stateSeq < UInt64.max,
                   cols > 0, rows > 0, cols <= 4096, rows <= 4096,

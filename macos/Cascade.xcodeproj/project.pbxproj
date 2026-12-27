@@ -7,8 +7,6 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		4415510CF7AF502B0F5DD509 /* GhosttyTerminal in Frameworks */ = {isa = PBXBuildFile; productRef = 8C68B63441EC81D6CFAE1507 /* GhosttyTerminal */; };
-		4E7DF3CF4810B4EC38A55D12 /* GhosttyTerminal in Frameworks */ = {isa = PBXBuildFile; productRef = C55F686B0B0D671AF14E3A3D /* GhosttyTerminal */; };
 		5F5B00000000000000000011 /* SFSymbolsPicker in Frameworks */ = {isa = PBXBuildFile; productRef = 5F5B00000000000000000021 /* SFSymbolsPicker */; };
 		5F5B00000000000000000012 /* SFSymbolsPicker in Frameworks */ = {isa = PBXBuildFile; productRef = 5F5B00000000000000000022 /* SFSymbolsPicker */; };
 		5F5B00000000000000000013 /* SFSymbolsPicker in Frameworks */ = {isa = PBXBuildFile; productRef = 5F5B00000000000000000023 /* SFSymbolsPicker */; };
@@ -17,11 +15,7 @@
 		5F5B00000000000000000033 /* SFSafeSymbols in Frameworks */ = {isa = PBXBuildFile; productRef = 5F5B00000000000000000043 /* SFSafeSymbols */; };
 		62D68FC07EABB6B4C6958926 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = 3847F04EE724731C9EFB5B91 /* Sparkle */; };
 		728A6AA42A2A9D55ABD412B4 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = 0A01EF5361B23C1FC613C721 /* Sparkle */; };
-		7AAB4F2B3EBA9D918EF3C7D0 /* GhosttyTerminal in Frameworks */ = {isa = PBXBuildFile; productRef = 904836571D4D28F3C2E7EB04 /* GhosttyTerminal */; };
 		7F05583EB11B7BDAB70F064F /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = 1A5E96BC02299C04C288CFCB /* Sparkle */; };
-		A1B2C3D40000000000000011 /* GhosttyTheme in Frameworks */ = {isa = PBXBuildFile; productRef = A1B2C3D40000000000000001 /* GhosttyTheme */; };
-		A1B2C3D40000000000000012 /* GhosttyTheme in Frameworks */ = {isa = PBXBuildFile; productRef = A1B2C3D40000000000000002 /* GhosttyTheme */; };
-		A1B2C3D40000000000000013 /* GhosttyTheme in Frameworks */ = {isa = PBXBuildFile; productRef = A1B2C3D40000000000000003 /* GhosttyTheme */; };
 		BBCC00000000000000000031 /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = BBCC00000000000000000041 /* WebRTC */; };
 		BBCC00000000000000000032 /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = BBCC00000000000000000042 /* WebRTC */; };
 		BBCC00000000000000000033 /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = BBCC00000000000000000043 /* WebRTC */; };
@@ -32,6 +26,13 @@
 
 /* Begin PBXContainerItemProxy section */
 		8BC265752DEDD3F500F279A4 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 8BC265542DEDD3F400F279A4 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 8BC2655B2DEDD3F400F279A4;
+			remoteInfo = Cascade;
+		};
+		C45200752DEDD3F500F279A4 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 8BC265542DEDD3F400F279A4 /* Project object */;
 			proxyType = 1;
@@ -163,8 +164,6 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				7AAB4F2B3EBA9D918EF3C7D0 /* GhosttyTerminal in Frameworks */,
-				A1B2C3D40000000000000012 /* GhosttyTheme in Frameworks */,
 				7F05583EB11B7BDAB70F064F /* Sparkle in Frameworks */,
 				CE5E00000000000000000011 /* CodeEditSourceEditor in Frameworks */,
 				5F5B00000000000000000011 /* SFSymbolsPicker in Frameworks */,
@@ -177,8 +176,6 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				4415510CF7AF502B0F5DD509 /* GhosttyTerminal in Frameworks */,
-				A1B2C3D40000000000000011 /* GhosttyTheme in Frameworks */,
 				728A6AA42A2A9D55ABD412B4 /* Sparkle in Frameworks */,
 				CE5E00000000000000000012 /* CodeEditSourceEditor in Frameworks */,
 				5F5B00000000000000000012 /* SFSymbolsPicker in Frameworks */,
@@ -198,8 +195,6 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				4E7DF3CF4810B4EC38A55D12 /* GhosttyTerminal in Frameworks */,
-				A1B2C3D40000000000000013 /* GhosttyTheme in Frameworks */,
 				62D68FC07EABB6B4C6958926 /* Sparkle in Frameworks */,
 				CE5E00000000000000000013 /* CodeEditSourceEditor in Frameworks */,
 				5F5B00000000000000000013 /* SFSymbolsPicker in Frameworks */,
@@ -277,8 +272,6 @@
 			);
 			name = CascadeTerminalStress;
 			packageProductDependencies = (
-				C55F686B0B0D671AF14E3A3D /* GhosttyTerminal */,
-				A1B2C3D40000000000000003 /* GhosttyTheme */,
 				3847F04EE724731C9EFB5B91 /* Sparkle */,
 				CE5E00000000000000000023 /* CodeEditSourceEditor */,
 				5F5B00000000000000000023 /* SFSymbolsPicker */,
@@ -315,8 +308,6 @@
 			);
 			name = Cascade;
 			packageProductDependencies = (
-				8C68B63441EC81D6CFAE1507 /* GhosttyTerminal */,
-				A1B2C3D40000000000000001 /* GhosttyTheme */,
 				0A01EF5361B23C1FC613C721 /* Sparkle */,
 				CE5E00000000000000000022 /* CodeEditSourceEditor */,
 				5F5B00000000000000000022 /* SFSymbolsPicker */,
@@ -361,6 +352,7 @@
 			buildRules = (
 			);
 			dependencies = (
+				C45200762DEDD3F500F279A4 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				0402D689C52ABEA7C2FFFCF3 /* Coordinators */,
@@ -375,8 +367,6 @@
 			);
 			name = CascadeTests;
 			packageProductDependencies = (
-				904836571D4D28F3C2E7EB04 /* GhosttyTerminal */,
-				A1B2C3D40000000000000002 /* GhosttyTheme */,
 				1A5E96BC02299C04C288CFCB /* Sparkle */,
 				CE5E00000000000000000021 /* CodeEditSourceEditor */,
 				5F5B00000000000000000021 /* SFSymbolsPicker */,
@@ -429,7 +419,6 @@
 			mainGroup = 8BC265532DEDD3F400F279A4;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
-				0C764A1CC6D6A03E30F22A99 /* XCRemoteSwiftPackageReference "ghostty-terminal-spm" */,
 				EE43D3F9D8985BBC71A54EEC /* XCRemoteSwiftPackageReference "Sparkle" */,
 				CE5E00000000000000000001 /* XCRemoteSwiftPackageReference "CodeEditSourceEditor" */,
 				5F5B00000000000000000001 /* XCRemoteSwiftPackageReference "SFSymbolsPickerForSwiftUI" */,
@@ -539,6 +528,11 @@
 			target = 8BC2655B2DEDD3F400F279A4 /* Cascade */;
 			targetProxy = 8BC265752DEDD3F500F279A4 /* PBXContainerItemProxy */;
 		};
+		C45200762DEDD3F500F279A4 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 8BC2655B2DEDD3F400F279A4 /* Cascade */;
+			targetProxy = C45200752DEDD3F500F279A4 /* PBXContainerItemProxy */;
+		};
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
@@ -552,16 +546,19 @@
 					"$(inherited)",
 					"@loader_path/../Frameworks",
 					"@executable_path",
+					"$(PROJECT_DIR)/.build/opencode/lib",
 					"@loader_path/Frameworks",
 				);
 				LIBRARY_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(PROJECT_DIR)/../crates/cascade-backend/target/release",
+					"$(PROJECT_DIR)/.build/opencode/lib",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lcascade_backend",
+					"-lcascade_terminal",
 					"-lcompression",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.alexcding.cascade.terminalstress;
@@ -585,16 +582,19 @@
 					"$(inherited)",
 					"@loader_path/../Frameworks",
 					"@executable_path",
+					"$(PROJECT_DIR)/.build/opencode/lib",
 					"@loader_path/Frameworks",
 				);
 				LIBRARY_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(PROJECT_DIR)/../crates/cascade-backend/target/release",
+					"$(PROJECT_DIR)/.build/opencode/lib",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lcascade_backend",
+					"-lcascade_terminal",
 					"-lcompression",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.alexcding.cascade.tests;
@@ -617,16 +617,19 @@
 					"$(inherited)",
 					"@loader_path/../Frameworks",
 					"@executable_path",
+					"$(PROJECT_DIR)/.build/opencode/lib",
 					"@loader_path/Frameworks",
 				);
 				LIBRARY_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(PROJECT_DIR)/../crates/cascade-backend/target/release",
+					"$(PROJECT_DIR)/.build/opencode/lib",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lcascade_backend",
+					"-lcascade_terminal",
 					"-lcompression",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.alexcding.cascade.terminalstress;
@@ -664,10 +667,12 @@
 				LIBRARY_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(PROJECT_DIR)/../crates/cascade-backend/target/release",
+					"$(PROJECT_DIR)/.build/opencode/lib",
 				);
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lcascade_backend",
+					"-lcascade_terminal",
 					"-lcompression",
 				);
 				SWIFT_VERSION = 6.0;
@@ -684,10 +689,12 @@
 				LIBRARY_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(PROJECT_DIR)/../crates/cascade-backend/target/release",
+					"$(PROJECT_DIR)/.build/opencode/lib",
 				);
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lcascade_backend",
+					"-lcascade_terminal",
 					"-lcompression",
 				);
 				SWIFT_VERSION = 6.0;
@@ -726,16 +733,19 @@
 					"$(inherited)",
 					"@loader_path/../Frameworks",
 					"@executable_path",
+					"$(PROJECT_DIR)/.build/opencode/lib",
 					"@loader_path/Frameworks",
 				);
 				LIBRARY_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(PROJECT_DIR)/../crates/cascade-backend/target/release",
+					"$(PROJECT_DIR)/.build/opencode/lib",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lcascade_backend",
+					"-lcascade_terminal",
 					"-lcompression",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.alexcding.cascade.tests;
@@ -799,14 +809,6 @@
 /* End XCConfigurationList section */
 
 /* Begin XCRemoteSwiftPackageReference section */
-		0C764A1CC6D6A03E30F22A99 /* XCRemoteSwiftPackageReference "ghostty-terminal-spm" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/alexcding/ghostty-terminal-spm";
-			requirement = {
-				kind = exactVersion;
-				version = "2.2.2026113001-cascade.2";
-			};
-		};
 		5F5B00000000000000000001 /* XCRemoteSwiftPackageReference "SFSymbolsPickerForSwiftUI" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/alessiorubicini/SFSymbolsPickerForSwiftUI";
@@ -895,31 +897,6 @@
 			package = 5F5B00000000000000000002 /* XCRemoteSwiftPackageReference "SFSafeSymbols" */;
 			productName = SFSafeSymbols;
 		};
-		8C68B63441EC81D6CFAE1507 /* GhosttyTerminal */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 0C764A1CC6D6A03E30F22A99 /* XCRemoteSwiftPackageReference "ghostty-terminal-spm" */;
-			productName = GhosttyTerminal;
-		};
-		904836571D4D28F3C2E7EB04 /* GhosttyTerminal */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 0C764A1CC6D6A03E30F22A99 /* XCRemoteSwiftPackageReference "ghostty-terminal-spm" */;
-			productName = GhosttyTerminal;
-		};
-		A1B2C3D40000000000000001 /* GhosttyTheme */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 0C764A1CC6D6A03E30F22A99 /* XCRemoteSwiftPackageReference "ghostty-terminal-spm" */;
-			productName = GhosttyTheme;
-		};
-		A1B2C3D40000000000000002 /* GhosttyTheme */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 0C764A1CC6D6A03E30F22A99 /* XCRemoteSwiftPackageReference "ghostty-terminal-spm" */;
-			productName = GhosttyTheme;
-		};
-		A1B2C3D40000000000000003 /* GhosttyTheme */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 0C764A1CC6D6A03E30F22A99 /* XCRemoteSwiftPackageReference "ghostty-terminal-spm" */;
-			productName = GhosttyTheme;
-		};
 		BBCC00000000000000000041 /* WebRTC */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = BBCC00000000000000000002 /* XCRemoteSwiftPackageReference "WebRTC" */;
@@ -934,11 +911,6 @@
 			isa = XCSwiftPackageProductDependency;
 			package = BBCC00000000000000000002 /* XCRemoteSwiftPackageReference "WebRTC" */;
 			productName = WebRTC;
-		};
-		C55F686B0B0D671AF14E3A3D /* GhosttyTerminal */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 0C764A1CC6D6A03E30F22A99 /* XCRemoteSwiftPackageReference "ghostty-terminal-spm" */;
-			productName = GhosttyTerminal;
 		};
 		CE5E00000000000000000021 /* CodeEditSourceEditor */ = {
 			isa = XCSwiftPackageProductDependency;

@@ -1,5 +1,4 @@
 import Foundation
-import GhosttyTerminal
 
 /// The files paired devices add to their messages. Each is kept where the terminal keeps what is pasted into it, in a folder
 /// of its own, and goes as those do, a day later. A device names its own files only, by the id it sent them under.

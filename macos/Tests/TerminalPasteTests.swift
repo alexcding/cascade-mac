@@ -1,6 +1,5 @@
 import AppKit
 import Foundation
-import GhosttyTerminal
 import Testing
 import UniformTypeIdentifiers
 
@@ -18,7 +17,7 @@ private final class InputBytes: @unchecked Sendable {
     return board
 }
 
-@MainActor @Test func pastedPathsReadTheWayGhosttyPastesThem() {
+@MainActor @Test func terminalPasteEscapesPathsAndPrefersFileURLs() {
     #expect(TerminalPastePayload.escape("/tmp/a test(1).txt") == "/tmp/a\\ test\\(1\\).txt")
     #expect(TerminalPastePayload.escape("/tmp/日本語.txt") == "/tmp/日本語.txt")
     // A file copied in Finder carries its display name as the string too;
@@ -44,8 +43,7 @@ private final class InputBytes: @unchecked Sendable {
 
 /// A clipboard holding only bytes — a screenshot, an image copied out of a web
 /// page — has no path to paste. Cmd+V stages it as a file and the path reaches
-/// the pty like any other paste; everything else stays on ghostty's own paste
-/// binding.
+/// the PTY like any other paste.
 @MainActor @Test(.timeLimit(.minutes(1))) func terminalStagesPastedBytesAsFiles() async throws {
     _ = NSApplication.shared
     let staging = FileManager.default.temporaryDirectory.appendingPathComponent("paste-\(UUID().uuidString)")
@@ -57,23 +55,16 @@ private final class InputBytes: @unchecked Sendable {
     }
     let bytes = Data("pretend this is a screenshot".utf8)
     let input = InputBytes()
-    let memory = InMemoryTerminalSession(write: { input.append($0) }, resize: { _ in })
     let state = TerminalViewState()
     let view = WorkspaceTerminalView(frame: NSRect(x: 0, y: 0, width: 640, height: 320))
-    view.delegate = state
-    view.controller = state.controller
-    view.configuration = .init(backend: .inMemory(memory), fontSize: 13)
+    view.send = input.append
+    state.mount(view)
     let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     window.contentView = view
     defer { window.contentView = nil; window.close() }
     view.layoutSubtreeIfNeeded()
-    for _ in 0 ..< 100 {
-        if state.surface != nil { break }
-        try await Task.sleep(for: .milliseconds(20))
-    }
-    try #require(state.surface != nil)
-    view.setSurfaceVisible(false)
+    try #require(view.stream != nil)
 
     func pasted() async throws -> String {
         var bytes = Data()
@@ -105,8 +96,7 @@ private final class InputBytes: @unchecked Sendable {
     #expect(view.performKeyEquivalent(with: try pressCommandV()))
     #expect(try await pasted() == staging.appendingPathComponent("image-1.png").path)
 
-    // Text and file URLs stay ghostty's own paste binding's business: that
-    // path answers the key, and nothing is written to disk on the way.
+    // Text and file URLs go directly to the terminal without staging a file.
     TerminalPastePayload.clipboard = pasteboard { $0.setString("echo hello", forType: .string) }
     _ = view.performKeyEquivalent(with: try pressCommandV())
     try await Task.sleep(for: .milliseconds(120))

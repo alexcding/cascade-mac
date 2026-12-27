@@ -1,7 +1,6 @@
 import AppKit
 import Darwin
 import Foundation
-import GhosttyTerminal
 
 private struct TerminalStressSample: Codable {
     let elapsedSeconds: Double
@@ -24,7 +23,7 @@ private struct TerminalStressReport: Encodable {
     let helperConfiguration: String
     let scope = "Native TerminalSession/WorkspaceTerminalView harness; not full-app or key-to-display benchmark"
     let clock = "ContinuousClock; latency ends when parsed viewport contains the echoed key marker"
-    let ghosttyRevision = "4344d66ff2b8c9d865bc648d5ae4f96abed3757a"
+    let snapshotRevision = PtySnapshot.revision
     let workload = "One interactive visible terminal, one hidden Unicode/ANSI flood, eight hidden 10 Hz tickers"
     let machine: String
     let operatingSystem: String
@@ -64,7 +63,7 @@ public enum TerminalStressHarness {
         for name in ["flood", "ticker"] {
             try FileManager.default.createSymbolicLink(at: directory.appendingPathComponent(name), withDestinationURL: executable)
         }
-        let config = PtydConfiguration(executable: helperURL ?? root.appendingPathComponent("crates/cascade-ptyd/target/debug/cascade-ptyd"),
+        let config = PtydConfiguration(executable: helperURL ?? root.appendingPathComponent("macos/.build/opencode/cascade-ptyd"),
             directory: directory, socketPath: directory.appendingPathComponent("daemon.sock").path)
         let host = PtydHost(configuration: config)
         let control = PtydClient(onEvent: { _ in })
@@ -84,7 +83,7 @@ public enum TerminalStressHarness {
                 let session = TerminalSession(pairKey: "stress-\(index)", cwd: directory.path, configuration: config,
                                               shellPath: directory.appendingPathComponent(mode).path)
                 let view = WorkspaceTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 480))
-                view.delegate = session.surface; view.controller = session.surface.controller; view.configuration = session.surface.configuration
+                session.surface.mount(view)
                 let window = NSWindow(contentRect: view.frame, styleMask: [.titled, .closable], backing: .buffered, defer: false)
                 window.title = "Cascade isolated terminal stress"
                 window.isReleasedWhenClosed = false; window.contentView = view
@@ -103,10 +102,10 @@ public enum TerminalStressHarness {
             try stressRequire(windows[0].occlusionState.contains(.visible), "The interactive benchmark window must be visible")
             let controlInfo: [PtyInfo] = try await control.request(.init(op: "list"))
             try stressRequire(controlInfo.count == 10)
-            try stressRequire(controlInfo.allSatisfy { $0.geometryResponseOwner == PtyHello.geometryResponseOwnerVersion })
+            try stressRequire(controlInfo.allSatisfy { $0.pid > 0 })
             func submittedFrames() throws -> [UInt64] {
                 try sessions.enumerated().map { index, session in
-                    guard let count = session.surface.surface?.submittedFrameCount else {
+                    guard let count = session.surface.attachedPlatformView?.submittedFrameCount else {
                         throw BackendError.operation("Missing native render diagnostics for terminal \(index)")
                     }
                     return count
@@ -134,6 +133,8 @@ public enum TerminalStressHarness {
                 if sequence == 3 {
                     let observer = PtydClient(onEvent: { _ in })
                     _ = try await observer.connect(path: config.socketPath)
+                    guard let term = sessions[1].termID else { throw PtyError.closed }
+                    _ = try await PtySnapshotDownloader(client: observer).fetch(term: term)
                     let _: Bool? = try await observer.request(.init(op: "flow", term: sessions[1].termID, pause: true))
                     pauseOwner = observer
                     pausedFloodBytes = sessions[1].outputDiagnostics.receivedBytes
@@ -146,10 +147,13 @@ public enum TerminalStressHarness {
                 }
                 let marker = String(format: "INPUT:%08d", sequence)
                 let sent = clock.now
-                try stressRequire(views[0].sendKey(.enter))
+                guard let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                        windowNumber: windows[0].windowNumber, context: nil, characters: "\r",
+                        charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36) else { throw PtyError.closed }
+                views[0].keyDown(with: key)
                 var found = false
                 for _ in 0..<1000 {
-                        if await sessions[0].viewportText()?.contains(marker) == true { found = true; break }
+                    if await sessions[0].viewportText()?.contains(marker) == true { found = true; break }
                     try await Task.sleep(for: .milliseconds(2))
                 }
                 try stressRequire(found, "Interactive terminal did not echo a key while the hidden terminal flooded")

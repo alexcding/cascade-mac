@@ -1,5 +1,4 @@
 import AppKit
-import GhosttyTerminal
 
 /// The terminals on screen, worked as a person would: the links, pictures and choices they show are
 /// read from their text (`TerminalText`), and clicked through the terminal's own mouse handling, or
@@ -71,8 +70,8 @@ import GhosttyTerminal
         }
         try Task.checkCancellation()
         let cell = Self.cell(of: view, rows: rows.count)
-        let row = min(rows.count - 1, max(0, Int(y * view.bounds.height / cell.height)))
-        guard let place = TerminalText.find(words, in: rows, near: row, column: max(0, Int(x * view.bounds.width / cell.width))) else {
+        let row = min(rows.count - 1, max(0, Int((y * view.bounds.height - view.gridInset) / cell.height)))
+        guard let place = TerminalText.find(words, in: rows, near: row, column: max(0, Int((x * view.bounds.width - view.gridInset) / cell.width))) else {
             throw AppControl.Failure.unknown(words.isEmpty ? id : words)
         }
         // A prompt's choice is picked as when named, if it was there at the look.
@@ -93,8 +92,6 @@ import GhosttyTerminal
         var opened = false
         view.openLink = { opened = true; open($0, $1, $2) }
         defer { view.openLink = open }
-        // Ghostty looks for a link only when the pointer comes to another cell, so it leaves first.
-        (view.delegate as? TerminalViewState)?.surface?.sendMousePos(x: -1, y: -1, modifiers: captured ? [.super_, .shift] : .super_)
         try Self.click(item, in: view, rows: rows, flags: captured ? [.command, .shift] : .command)
         if opened { return }
         guard captured else { throw Failure.nothingThere }
@@ -102,7 +99,7 @@ import GhosttyTerminal
     }
 
     private static func captured(_ view: WorkspaceTerminalView) -> Bool {
-        (view.delegate as? TerminalViewState)?.isMouseCaptured ?? false
+        view.isMouseCaptured
     }
 
     /// Whether it may answer a prompt of an agent that is, or may be, asking there: anything done in
@@ -179,10 +176,10 @@ import GhosttyTerminal
         await VoiceTerminals.writer(for: view)?.text()?.components(separatedBy: "\n")
     }
 
-    /// A cell's size in points, as the terminal says it; its padding, two points, is less than a cell.
+    /// A cell's size in points, from the OpenCode grid.
     private static func cell(of view: WorkspaceTerminalView, rows: Int) -> NSSize {
         let scale = view.window?.backingScaleFactor ?? 2
-        if let grid = (view.delegate as? TerminalViewState)?.surfaceSize, grid.cellWidthPixels > 0, grid.cellHeightPixels > 0 {
+        if let grid = view.grid, grid.cellWidthPixels > 0, grid.cellHeightPixels > 0 {
             return NSSize(width: CGFloat(grid.cellWidthPixels) / scale, height: CGFloat(grid.cellHeightPixels) / scale)
         }
         let height = view.bounds.height / CGFloat(max(1, rows))
@@ -192,8 +189,8 @@ import GhosttyTerminal
     private static func frame(of item: TerminalText.Item, in view: WorkspaceTerminalView, rows: Int) -> NSRect? {
         guard let window = view.window else { return nil }
         let cell = cell(of: view, rows: rows)
-        let top = CGFloat(item.row) * cell.height
-        let rect = NSRect(x: CGFloat(item.column) * cell.width, y: view.isFlipped ? top : view.bounds.height - top - cell.height,
+        let top = view.gridInset + CGFloat(item.row) * cell.height
+        let rect = NSRect(x: view.gridInset + CGFloat(item.column) * cell.width, y: view.isFlipped ? top : view.bounds.height - top - cell.height,
                           width: CGFloat(item.width) * cell.width, height: cell.height)
         return window.convertToScreen(view.convert(rect, to: nil))
     }

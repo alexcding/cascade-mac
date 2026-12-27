@@ -1,17 +1,14 @@
-import GhosttyTheme
 import SwiftUI
 
-/// Settings → Terminal: the font, the glyph rendering and the colour theme of the Ghostty
-/// surface. These settings are the whole of its configuration; nothing is read from a Ghostty
-/// config file or inherited from an installed Ghostty app. Ordered as Text Editor is: preview, font,
-/// theme, then what only this surface has.
+/// Font, rendering, theme and text bindings for the OpenCode surface.
 struct TerminalSettingsView: View {
     let fonts: FontSettingsViewModel
     let shell: ShellStore
 
     var body: some View {
         SettingsPreviewSection(identifier: "terminal") { dark in
-            TerminalThemeSample(name: dark ? shell.terminalDarkTheme : shell.terminalLightTheme, font: shell.font(.term))
+            TerminalThemeSample(theme: .resolved(dark ? shell.terminalDarkTheme : shell.terminalLightTheme, dark: dark),
+                                style: shell.terminalStyle)
         }
         FontSettingsView(model: fonts, shell: shell, kinds: [.term])
         theme
@@ -26,9 +23,9 @@ struct TerminalSettingsView: View {
 
     @ViewBuilder private var rendering: some View {
         Section("Rendering") {
-            SettingsRow(title: String(localized: "Font smoothing"),
+            SettingsRow(title: String(localized: "Thicker text"),
                         caption: String(localized: "Make terminal text thicker. Turn off for thinner strokes.")) {
-                Toggle("Font smoothing", isOn: Binding(get: { shell.terminalFontThicken }, set: shell.setTerminalFontThicken))
+                Toggle("Thicker text", isOn: Binding(get: { shell.terminalFontThicken }, set: shell.setTerminalFontThicken))
                     .labelsHidden().accessibilityIdentifier("settings-terminal-thicken")
             }
             if shell.terminalFontThicken {
@@ -44,8 +41,8 @@ struct TerminalSettingsView: View {
                                             range: Double(TerminalStyle.thickenStrengthRange.lowerBound)...Double(TerminalStyle.thickenStrengthRange.upperBound))
                     }
                 } label: {
-                    Text("Smoothing strength: \(shell.terminalFontThickenStrength)")
-                    Text("Low values thicken subtly; high values read as bold.")
+                    Text("Weight adjustment: \(shell.terminalFontThickenStrength)")
+                    Text("Available weights depend on the font. The default font has regular and bold.")
                 }
             }
         }
@@ -54,7 +51,7 @@ struct TerminalSettingsView: View {
     // MARK: - Theme
 
     /// One theme per appearance, so the terminal follows the app between light and dark the same
-    /// way the rest of the window does. Default is the palette the terminal package ships with.
+    /// way the rest of the window does. Defaults match the original Cascade themes.
     @ViewBuilder private var theme: some View {
         Section("Theme") {
             themeRow(title: String(localized: "Dark"), identifier: "dark", selection: shell.terminalDarkTheme) { shell.setTerminalTheme(dark: $0) }
@@ -77,9 +74,7 @@ struct TerminalSettingsView: View {
 
 // MARK: - Keybindings
 
-/// Settings → Terminal → Keybindings: Ghostty `keybind` lines the user owns. Each row is one
-/// binding in Ghostty's own syntax (`shift+enter=text:\x1b\r`). A row is committed with Return,
-/// never on blur: an unfinished draft stays a draft until the user says it is done.
+/// Each row commits on Return so unfinished bindings stay local.
 struct TerminalKeybindsSection: View {
     let shell: ShellStore
 
@@ -125,7 +120,7 @@ struct TerminalKeybindsSection: View {
         } header: {
             Text("Keybindings")
         } footer: {
-            Text("Ghostty keybind syntax: modifiers and key, then “=”, then an action. `text:` sends the bytes that follow, with `\\x1b` escapes; the defaults make Shift+Return insert a newline and Shift+Delete clear the line. Press Return to save a row.")
+            Text("Enter modifiers and a key followed by “=text:” and the text to send. Use `\\x1b` for Escape. The defaults make Shift+Return insert a newline and Shift+Delete clear the line. Press Return to save a row.")
         }
         .onAppear { rows = shell.terminalKeybinds.map { Row(text: $0) } }
         .onChange(of: shell.terminalKeybinds) { _, next in
@@ -146,16 +141,21 @@ struct TerminalKeybindsSection: View {
     }
 }
 
-/// A short shell session drawn in a theme's own colours. Default is Ghostty's built-in palette,
-/// which the terminal uses for both appearances. Font smoothing is the renderer's and is not shown.
+/// A short shell session drawn in the selected theme.
 private struct TerminalThemeSample: View {
-    let name: String
-    let font: CodeFont
+    let theme: TerminalColors
+    let style: TerminalStyle
 
-    /// Ghostty's defaults, for the empty theme name.
-    private static let defaultBackground = "#282C34", defaultForeground = "#FFFFFF"
-    private static let defaultPalette = ["#1D1F21", "#CC6666", "#B5BD68", "#F0C674", "#81A2BE", "#B294BB", "#8ABEB7", "#C5C8C6",
-                                         "#666666", "#D54E53", "#B9CA4A", "#E7C547", "#7AA6DA", "#C397D8", "#70C0B1", "#EAEAEA"]
+    // The sample is SwiftUI text. Match the face choices of the bundled
+    // regular/bold pair and the intermediate weights available in SF Mono.
+    private var sampleWeight: Font.Weight {
+        let weight = style.renderWeight
+        if style.renderFamily == "JetBrains Mono" { return weight > 500 ? .bold : .regular }
+        if weight > 600 { return .bold }
+        if weight > 500 { return .semibold }
+        return weight > 400 ? .medium : .regular
+    }
+
     /// nil is the foreground; a number is an ANSI palette index.
     private static let lines: [[(String, Int?)]] = [
         [("~/Workspace/cascade", 4), (" on ", nil), ("main", 5), (" ✔", 2)],
@@ -166,21 +166,18 @@ private struct TerminalThemeSample: View {
         [("test result: ", nil), ("ok", 10), (". 42 passed; ", nil), ("0 failed", 8)],
     ]
 
-    private var theme: GhosttyThemeDefinition? { name.isEmpty ? nil : GhosttyThemeCatalog.theme(named: name) }
-    private func palette(_ index: Int) -> String { theme?.palette[index] ?? Self.defaultPalette[index] }
-
     private static func color(_ hex: String) -> Color {
         let value = UInt32(hex.trimmingCharacters(in: CharacterSet(charactersIn: "#")), radix: 16) ?? 0
         return Color(nsColor: CodeTheme.color(value))
     }
 
     private var sample: AttributedString {
-        let foreground = Self.color(theme?.foreground ?? Self.defaultForeground)
+        let foreground = Self.color(theme.foreground)
         var result = AttributedString()
         for (index, line) in Self.lines.enumerated() {
             for (text, slot) in line {
                 var part = AttributedString(text)
-                part.foregroundColor = slot.map { Self.color(palette($0)) } ?? foreground
+                part.foregroundColor = slot.map { Self.color(theme.palette[$0]) } ?? foreground
                 result += part
             }
             if index < Self.lines.count - 1 { result += AttributedString("\n") }
@@ -190,17 +187,17 @@ private struct TerminalThemeSample: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(sample).font(font.sampleFont).lineSpacing(CGFloat(font.size) * 0.2)
+            Text(sample).font(style.font.sampleFont.weight(sampleWeight)).lineSpacing(CGFloat(style.font.size) * 0.2)
             HStack(spacing: 3) {
                 ForEach(0..<16, id: \.self) { index in
-                    RoundedRectangle(cornerRadius: 3).fill(Self.color(palette(index))).frame(width: 16, height: 10)
+                    RoundedRectangle(cornerRadius: 3).fill(Self.color(theme.palette[index])).frame(width: 16, height: 10)
                 }
             }
             .accessibilityHidden(true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
-        .background(Self.color(theme?.background ?? Self.defaultBackground))
+        .background(Self.color(theme.background))
         .accessibilityLabel("Terminal theme preview")
         .accessibilityIdentifier("settings-terminal-preview")
     }

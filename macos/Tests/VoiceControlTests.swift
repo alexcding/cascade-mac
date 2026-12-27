@@ -1925,8 +1925,8 @@ private enum VoiceRecordingFixture {
     }
 
     @Test func aTerminalIsKnownByItsViewOrOneAroundIt() {
-        final class GhosttySurfaceView: NSView {}
-        let terminal = GhosttySurfaceView()
+        final class TerminalSurfaceView: NSView {}
+        let terminal = TerminalSurfaceView()
         let inside = NSView()
         terminal.addSubview(inside)
         #expect(AppControl.isTerminal(terminal))
@@ -1937,8 +1937,8 @@ private enum VoiceRecordingFixture {
 
     @Test func aTerminalIsTypedIntoThroughItsShellTextFirstThenReturn() async throws {
         // A terminal takes no insertText from outside a key press: what is typed is written to it.
-        final class GhosttySurfaceView: NSView {}
-        let terminal = GhosttySurfaceView(), inside = NSView()
+        final class TerminalSurfaceView: NSView {}
+        let terminal = TerminalSurfaceView(), inside = NSView()
         terminal.addSubview(inside)
         var written: [String] = []
         VoiceTerminals.register(terminal) { written.append($0) }

@@ -1,0 +1,92 @@
+--- a/packages/process-daemon/src/service.rs
++++ b/packages/process-daemon/src/service.rs
+@@ -446,6 +446,27 @@
+         Ok(())
+     }
+ 
++    /// Read lifecycle without waiting for each PTY to refresh its foreground job.
++    pub fn running(&self, id: TerminalId) -> Result<bool> {
++        Ok(self.pty(id)?.info().lifecycle == TerminalLifecycle::Running)
++    }
++
++    /// Run a host submission in queue order on the PTY's sole writer.
++    pub fn with_writer(
++        &self,
++        id: TerminalId,
++        deadline: Instant,
++        submit: impl FnOnce(&mut dyn Write, std::os::fd::OwnedFd) -> Result<()> + Send + 'static,
++    ) -> Result<()> {
++        let (reply, result) = bounded(1);
++        self.pty(id)?.actor_tx.try_send(ActorMessage::HostWrite(Box::new(submit), reply))
++            .map_err(|_| anyhow!("terminal input unavailable"))?;
++        result.recv_deadline(deadline).map_err(|error| match error {
++            crossbeam_channel::RecvTimeoutError::Timeout => anyhow!("submission stalled"),
++            crossbeam_channel::RecvTimeoutError::Disconnected => anyhow!("terminal writer stopped"),
++        })?
++    }
++
+     pub fn write(&self, id: TerminalId, bytes: Vec<u8>) -> Result<()> {
+         self.write_for(id, None, bytes)
+     }
+@@ -1182,6 +1203,7 @@
+         bytes: Vec<u8>,
+         newlines: u64,
+     },
++    HostWrite(HostWrite, Reply<Result<()>>),
+     ReaderEof,
+     ReaderFailed(String),
+     WriterFailed(String),
+@@ -1271,8 +1293,11 @@
+         )
+     }
+ }
++
++type HostWrite = Box<dyn FnOnce(&mut dyn Write, std::os::fd::OwnedFd) -> Result<()> + Send>;
+ 
+ enum WriterMessage {
++    HostWrite(HostWrite, std::os::fd::OwnedFd, Reply<Result<()>>),
+     Bytes(Vec<u8>),
+ }
+ 
+@@ -1439,6 +1464,19 @@
+                             StreamEvent::TitleChanged { title },
+                         );
+                     }
++                }
++            }
++            Ok(ActorMessage::HostWrite(submit, reply)) => {
++                let queued = (|| -> Result<()> {
++                    authorize_controller(&controller, None)?;
++                    let raw = master.get()?.as_raw_fd().ok_or_else(|| anyhow!("no PTY master"))?;
++                    // The actor owns the master for the duration of this borrow.
++                    let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(raw) }.try_clone_to_owned()?;
++                    writes.try_send(WriterMessage::HostWrite(submit, fd, reply.clone()))
++                        .map_err(|_| anyhow!("terminal writer unavailable"))
++                })();
++                if let Err(error) = queued {
++                    let _ = reply.send(Err(error));
+                 }
+             }
+             Ok(ActorMessage::Write {
+@@ -2044,6 +2082,10 @@
+             },
+         };
+         let result = match message {
++            WriterMessage::HostWrite(submit, fd, reply) => {
++                let _ = reply.send(submit(writer.as_mut(), fd));
++                continue;
++            }
+             WriterMessage::Bytes(bytes) => writer.write_all(&bytes).and_then(|_| writer.flush()),
+         };
+         if let Err(error) = result {
+@@ -3043,7 +3085,9 @@
+         let (_shutdown_tx, shutdown) = bounded(0);
+         forward_replies(&mut terminal, &writes, &shutdown).unwrap();
+         for expected in [b"\x1b[0n".as_slice(), b"\x1b[1;1R".as_slice()] {
+-            let WriterMessage::Bytes(bytes) = reader.try_recv().unwrap();
++            let WriterMessage::Bytes(bytes) = reader.try_recv().unwrap() else {
++                panic!("expected terminal reply bytes");
++            };
+             assert_eq!(bytes, expected);
+         }
+         assert!(reader.try_recv().is_err());

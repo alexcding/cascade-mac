@@ -1,6 +1,6 @@
+import Darwin
 import Foundation
 import Observation
-import GhosttyTerminal
 
 @MainActor @Observable
 final class TerminalSession: Identifiable {
@@ -78,7 +78,7 @@ final class TerminalSession: Identifiable {
         noticeDismissed = false
     }
     @ObservationIgnored private var pipe: TerminalPipe!
-    /// The NSView Ghostty draws into. The view owns the surface — grid, scrollback,
+    /// The NSView OpenCode draws into. The view owns the surface — grid, scrollback,
     /// parser — so the session keeps it alive across SwiftUI mounting it and taking it
     /// down again as the sidebar selection moves; a fresh view per mount would start an
     /// empty terminal. One per `surfaceGeneration`, mirroring how `BrowserPage` keeps its
@@ -139,22 +139,9 @@ final class TerminalSession: Identifiable {
         surfaceGeneration = UUID()
         let generation = surfaceGeneration
         platformView = nil
-        var resolved = style.resolve()
-        var issues = resolved.issues
-        surface = TerminalViewState(theme: resolved.theme, terminalConfiguration: resolved.configuration)
-        // A line Ghostty rejects discards the whole config, font and theme included, and the
-        // package quietly falls back to its stock config. Keybinds are the only free-form
-        // input, so drop them and rebuild rather than lose the styling.
-        if let issue = surface.controller.lastConfigurationIssue {
-            if !style.keybinds.isEmpty {
-                resolved = style.withoutKeybinds.resolve()
-                surface = TerminalViewState(theme: resolved.theme, terminalConfiguration: resolved.configuration)
-                issues.append(String(localized: "Ghostty rejected the terminal keybinds, so they are off until fixed in Settings: \(issue)"))
-            } else {
-                issues.append(issue)
-            }
-        }
-        styleError = issues.isEmpty ? nil : issues.joined(separator: " ")
+        surface = TerminalViewState()
+        surface.style = style
+        styleError = style.issues.isEmpty ? nil : style.issues.joined(separator: " ")
         surface.isSurfaceVisible = wasVisible
         inputNotice = nil
         pipe = TerminalPipe(onBusy: { [weak self] in
@@ -174,13 +161,13 @@ final class TerminalSession: Identifiable {
                 self.agentTurns.invalidate()
             }
         })
-        surface.configuration = .init(backend: .inMemory(pipe.memory))
+        surface.pipe = pipe
         surface.makePlatformView = { [weak self] in
             if let view = self?.platformView { return view }
             let view = WorkspaceTerminalView(frame: .zero)
             view.openLink = { [weak self] raw, directory, external in
                 guard let self, self.surfaceGeneration == generation else { return }
-                self.openLink(raw, directory ?? self.cwd, external)
+                self.openLink(raw, directory ?? self.shellDirectory ?? self.cwd, external)
             }
             view.refusesFocus = { [weak self] in self?.coveredByChat == true }
             view.visibilityChanged = { [weak self] in
@@ -191,45 +178,26 @@ final class TerminalSession: Identifiable {
             VoiceTerminals.register(view, text: { [weak self] in await self?.viewportText() }, asking: { [weak self] in self?.agentTurns.mayBeAsking ?? false }) { [weak self] in try await self?.writeAgentInput($0) }
             return view
         }
-        surface.onClose = { [weak self] _ in
-            guard let self, self.surfaceGeneration == generation else { return }
-            self.connectionState = .exited(nil); self.ready = false
-            self.agentTurns.invalidate()
+    }
+
+    /// Stock shells need not emit OSC 7. Look up the live local shell only
+    /// when a link is opened, including after reattaching to the same PID.
+    var shellDirectory: String? {
+        guard remote == nil, ready, let shellPID, let pid = Int32(exactly: shellPID) else { return nil }
+        var info = proc_vnodepathinfo()
+        let size = Int32(MemoryLayout.size(ofValue: info))
+        guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size) == size else { return nil }
+        return withUnsafeBytes(of: info.pvi_cdir.vip_path) { bytes in
+            guard bytes.first == 47 else { return nil }
+            return String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
         }
     }
 
     func setStyle(_ value: TerminalStyle) {
         guard style != value else { return }
-        let previous = style
-        let resolved = value.resolve()
-        var issues = resolved.issues
-        // Changing surface.configuration would rebuild the emulator. Reconfigure
-        // its controller in place, preserving parser/surface and daemon ownership.
-        //
-        // The difference is checked here first because setTerminalConfiguration also returns
-        // false for a configuration equal to the one already applied. Calling it unguarded
-        // reports "could not apply" for every style change that leaves the font alone — a
-        // theme switch, say — which is the opposite of what happened.
-        if resolved.configuration != surface.terminalConfiguration,
-           !surface.setTerminalConfiguration(resolved.configuration) {
-            let issue = surface.controller.lastConfigurationIssue ?? String(localized: "Could not apply the terminal font.")
-            // Same recovery as makeSurface: keep the font and theme, shed the keybinds.
-            if !value.keybinds.isEmpty, surface.setTerminalConfiguration(value.withoutKeybinds.resolve().configuration) {
-                issues.append(String(localized: "Ghostty rejected the terminal keybinds, so they are off until fixed in Settings: \(issue)"))
-            } else {
-                issues.append(issue)
-            }
-        }
-        if resolved.theme != surface.theme, !surface.setTheme(resolved.theme) {
-            issues.append(surface.controller.lastConfigurationIssue ?? String(localized: "Could not apply the terminal theme."))
-        }
         style = value
-        styleError = issues.isEmpty ? nil : issues.joined(separator: " ")
-        // A prior native zoom action marks the size as manually adjusted; reset
-        // to the newly configured size so future preference updates keep working.
-        // Only a font change needs it: resetting after a theme or smoothing change
-        // would throw away a zoom the surface was legitimately holding.
-        if previous.font != value.font { _ = surface.performBindingAction("reset_font_size") }
+        surface.style = value
+        styleError = value.issues.isEmpty ? nil : value.issues.joined(separator: " ")
     }
 
     func start() async {
@@ -245,16 +213,11 @@ final class TerminalSession: Identifiable {
 
     private func connect(reconnecting: Bool) async throws {
         let generation = surfaceGeneration
-        // The engine must exist before replay; the package's pre-surface buffer
-        // drops old bytes past 1 MiB and is not a substitute for our flow control.
-        for _ in 0..<50 {
-            if surface.surface != nil { break }
+        // A mounted Rune pane supplies the stream and measured grid.
+        for _ in 0..<50 where !pipe.hasStream {
             try await Task.sleep(for: .milliseconds(100))
         }
-        guard surface.surface != nil else { throw PtyError.connection(String(localized: "Ghostty could not create a native surface.")) }
-        guard pipe.memory.enableGeometryCallbacks() else {
-            throw PtyError.connection(String(localized: "Ghostty could not report complete terminal geometry."))
-        }
+        guard pipe.hasStream else { throw PtyError.connection(String(localized: "OpenCode could not create the Metal surface.")) }
         let remote = self.remote
         let config = remote == nil ? try configuration ?? configurationProvider() : nil
         let host = config.map { PtydHost(configuration: $0) }
@@ -285,11 +248,9 @@ final class TerminalSession: Identifiable {
         try hello?.validateByteTransport()
         try hello?.validateInputAcknowledgements()
         try hello?.validateSnapshots()
-        try hello?.validateStateResponseOwner()
         let negotiated: PtyHello = try await client.request(.init(op: "hello", dataEncoding: "base64",
                                                                   snapshotRevision: PtySnapshot.revision))
         try negotiated.validateSnapshots()
-        try negotiated.validateStateResponseOwner()
         try Task.checkCancellation()
         let terminals: [PtyInfo] = try await client.request(.init(op: "list"))
         let info: PtyInfo
@@ -306,57 +267,26 @@ final class TerminalSession: Identifiable {
         } else if let remote {
             throw PtyError.connection(String(localized: "This session's terminal is not running on \(remote.name). Start it there."))
         } else {
-            try negotiated.validateIdentityResponseOwner()
-            try negotiated.validateShellIntegration()
-            try negotiated.validateGeometryResponseOwner()
-            try negotiated.validateAppearanceResponseOwner()
-            let profile = try PtyTerminalProfile.current()
             let geometry = try await pipe.measuredGeometry()
-            let appearance = try pipe.prepareAppearance()
             let command = try await startupCommand?()
             if command != nil { try negotiated.validateStartupCommand() }
             try Task.checkCancellation()
             info = try await client.request(.init(op: "create", opts: .init(
                 cwd: cwd, shell: shellPath, paired: paired, pairKey: pairKey,
-                stateResponseOwner: PtyHello.identityResponseOwnerVersion, terminalProfile: profile,
-                geometryResponseOwner: PtyHello.geometryResponseOwnerVersion, geometry: geometry,
-                appearanceResponseOwner: PtyHello.appearanceResponseOwnerVersion, appearance: appearance,
-                startupCommand: command)))
+                geometry: geometry,
+                startupCommand: command, theme: pipe.currentTheme)))
             created = true
             if command != nil { agentStartedAt = Date(); await startupCommandStarted?() }
         }
-        guard !created || info.geometryResponseOwner == PtyHello.geometryResponseOwnerVersion else {
-            throw PtyError.connection(String(localized: "The PTY helper did not preserve the requested terminal geometry owner. The created shell has been preserved."))
-        }
-        guard !created || info.appearanceResponseOwner == PtyHello.appearanceResponseOwnerVersion else {
-            throw PtyError.connection(String(localized: "The PTY helper did not preserve native color ownership. The created shell has been preserved."))
-        }
-        try info.validateStateResponseOwner()
-        if info.stateResponseOwner == PtyHello.identityResponseOwnerVersion {
-            try negotiated.validateIdentityResponseOwner()
-        }
-        if info.geometryResponseOwner != nil { try negotiated.validateGeometryResponseOwner() }
         shellPID = info.pid
         if termID != info.id { chatInput.reset(); lineInput.reset() }
         termID = info.id
         agentTurns.bind(terminalID: info.id)
-        if info.appearanceResponseOwner != nil {
-            try negotiated.validateAppearanceResponseOwner()
-            _ = try pipe.prepareAppearance()
-        }
-        pipe.bind(client: client, id: info.id, geometryOwned: info.geometryResponseOwner != nil,
-                  appearanceOwned: info.appearanceResponseOwner != nil, guest: remote != nil)
-        // Another Mac's terminal keeps its size and colours: the snapshot brings both.
-        if remote == nil {
-            if info.appearanceResponseOwner != nil { try await pipe.synchronizeAppearance() }
-            try await pipe.synchronizeGrid()
-        }
+        pipe.bind(client: client, id: info.id, guest: remote != nil)
+        if remote == nil { try await pipe.synchronizeGrid() }
         connectionState = .restoring
         let snapshot = try await PtySnapshotDownloader(client: client).fetch(term: info.id)
-        try await pipe.attach(snapshot, daemonOwnsStateResponses: true,
-                              daemonOwnsIdentityResponses: info.stateResponseOwner == PtyHello.identityResponseOwnerVersion,
-                              daemonOwnsGeometryResponses: info.geometryResponseOwner != nil,
-                              daemonOwnsAppearanceResponses: info.appearanceResponseOwner != nil) { [weak self] in
+        try await pipe.attach(snapshot) { [weak self] in
             Task { @MainActor in
                 guard let self, self.started, self.surfaceGeneration == generation, self.error == nil else { return }
                 self.connectionState = .connected
@@ -579,7 +509,7 @@ final class TerminalSession: Identifiable {
         }
     }
 
-    /// Read the daemon's active grid even if Ghostty is scrolled or hidden.
+    /// Read the daemon's active grid even if the Rune view is scrolled or hidden.
     /// An older daemon cannot verify the prompt, so never fall back to history.
     func liveGridText() async -> String? {
         guard ready, let client, let termID else { return nil }
@@ -604,11 +534,8 @@ final class TerminalSession: Identifiable {
     }
 
     func viewportText() async -> String? {
-        let memory = pipe.memory!
-        return await Task.detached {
-            memory.waitForPendingOutput()
-            return memory.readViewportText()
-        }.value
+        await pipe.drain()
+        return surface.attachedPlatformView?.text()
     }
 }
 

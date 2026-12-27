@@ -1,19 +1,5 @@
 #!/usr/bin/env bash
-# Prepares everything the Cascade Xcode scheme needs, so Run in Xcode is the only
-# step: a Rust toolchain, the prebuilt Ghostty VT runtime, and the Rust backend +
-# PTY helper the scheme launches. Idempotent: re-running after a successful
-# bootstrap only performs a fast cargo no-op build.
-#
-# Xcode runs this twice per build. The scheme's Build pre-action does the
-# first-time work, and a Run Script phase re-runs it so any failure lands in the
-# build log with the real error.
-#
-# The GhosttyTerminal Swift package itself needs nothing here: the project pulls
-# github.com/alexcding/ghostty-terminal-spm, whose binary target is a prebuilt
-# XCFramework attached to its release. The same release carries the headless VT
-# runtime (libghostty-vt) that crates/cascade-vt links; it is downloaded below.
-# build-ghostty-vt.py / build-ghostty-native.py remain the from-source path for
-# working on the Ghostty patches.
+# Build the embedded backend and OpenCode terminal components.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -21,10 +7,6 @@ MACOS="$ROOT/macos"
 BUILD="$MACOS/.build"
 LOG="$BUILD/bootstrap.log"
 mkdir -p "$BUILD"
-
-# Must match the ghostty-terminal-spm tag the Xcode project pins.
-GHOSTTY_RELEASE="2.2.2026113001-cascade.2"
-VT_RUNTIME_URL="https://github.com/alexcding/ghostty-terminal-spm/releases/download/$GHOSTTY_RELEASE/ghostty-vt-runtime.zip"
 
 # Xcode pre-actions run with a bare environment; tools may live in the usual places.
 export PATH="$HOME/.cargo/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
@@ -49,23 +31,8 @@ if ! command -v cargo >/dev/null 2>&1; then
   command -v cargo >/dev/null 2>&1 || fail "cargo not found after installing rustup"
 fi
 
-# 2. The prebuilt Ghostty VT runtime for the pinned release. A from-source build
-#    (build-ghostty-vt.py) lands in the same place; delete the .release stamp's
-#    directory or rerun that script to switch between the two.
-RUNTIME="$BUILD/ghostty-vt/runtime"
-STAMP="$BUILD/ghostty-vt/runtime.release"
-if [[ ! -f "$RUNTIME/lib/libghostty-vt.a" || "$(cat "$STAMP" 2>/dev/null || true)" != "$GHOSTTY_RELEASE" ]]; then
-  log "Downloading the Ghostty VT runtime $GHOSTTY_RELEASE"
-  mkdir -p "$BUILD/ghostty-vt"
-  ZIP="$BUILD/ghostty-vt/runtime.zip"
-  curl -fsSL "$VT_RUNTIME_URL" -o "$ZIP" || fail "download failed: $VT_RUNTIME_URL"
-  rm -rf "$RUNTIME" "$BUILD/ghostty-vt/runtime.tmp"
-  mkdir -p "$BUILD/ghostty-vt/runtime.tmp"
-  ditto -x -k "$ZIP" "$BUILD/ghostty-vt/runtime.tmp" || fail "could not unpack $ZIP"
-  mv "$BUILD/ghostty-vt/runtime.tmp/runtime" "$RUNTIME" && rm -rf "$BUILD/ghostty-vt/runtime.tmp" "$ZIP"
-  [[ -f "$RUNTIME/lib/libghostty-vt.a" ]] || fail "the runtime archive had no lib/libghostty-vt.a"
-  echo "$GHOSTTY_RELEASE" > "$STAMP"
-fi
+log "Building OpenCode terminal and PTY service"
+"$ROOT/crates/opencode-terminal/build.sh" "${TARGET_BUILD_DIR:+$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH}" || fail "OpenCode build failed"
 
 # 3. The backend static library the app links (crates/cascade-backend/src/ffi.rs) and
 #    the PTY helper the shared scheme's launch arguments point at.
@@ -92,8 +59,6 @@ fi
 
 log "Building the Rust backend library and PTY helper (release)"
 cargo_build build --manifest-path "$ROOT/crates/cascade-backend/Cargo.toml" --release --locked || fail "cascade-backend build failed"
-cargo_build build --manifest-path "$ROOT/crates/cascade-ptyd/Cargo.toml" --release --features terminal-snapshots --locked \
-  || fail "cascade-ptyd build failed"
 if [[ -n "$CHAT_VIEW" ]]; then
   wait "$CHAT_VIEW" || { CHAT_VIEW=""; fail "could not build the shared chat view"; }
   CHAT_VIEW=""
@@ -106,7 +71,7 @@ fi
 #    build phase: as a scheme pre-action there is no bundle yet.
 if [[ -n "${TARGET_BUILD_DIR:-}" && -n "${CONTENTS_FOLDER_PATH:-}" ]]; then
   HELPERS="$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers"
-  HELPER="$ROOT/crates/cascade-ptyd/target/release/cascade-ptyd"
+  HELPER="$BUILD/opencode/cascade-ptyd"
   if ! cmp -s "$HELPER" "$HELPERS/cascade-ptyd"; then
     log "Bundling the PTY helper into $CONTENTS_FOLDER_PATH/Helpers"
     mkdir -p "$HELPERS"

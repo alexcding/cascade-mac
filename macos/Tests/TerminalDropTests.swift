@@ -1,6 +1,5 @@
 import AppKit
 import Foundation
-import GhosttyTerminal
 import Testing
 
 private func pasteboard() -> NSPasteboard {

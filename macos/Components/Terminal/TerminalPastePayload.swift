@@ -1,24 +1,19 @@
 import AppKit
-import GhosttyTerminal
 import UniformTypeIdentifiers
 
-/// What a paste hands the terminal, read the way Ghostty's macOS app reads a
-/// pasteboard: URLs first — a file URL as its shell-escaped path, any other
+/// Read pasteboard URLs first — a file URL as its shell-escaped path, any other
 /// verbatim — then the string. A file copied in Finder carries both its URL and
 /// its display name, and taking the string first pastes the name.
 ///
 /// Data with no path of its own — a screenshot, an image copied out of a web
 /// page — is written under `TerminalFileStaging.directory` first, so what
-/// reaches the shell is always a path it can open. The package stages the same
-/// way for its UIKit paste; only the reader differs.
+/// reaches the shell is always a path it can open.
 enum TerminalPastePayload {
     /// The pasteboard a paste reads: the general one everywhere but tests,
     /// which must not write a screenshot into the user's own clipboard.
     @MainActor static var clipboard: NSPasteboard = .general
 
-    /// The pasteboard as text, with no side effects. Mirrors the package's
-    /// `read_clipboard` reader, so what this sees is what ghostty's own paste
-    /// binding would paste.
+    /// The pasteboard as text, with no side effects.
     static func text(from pasteboard: NSPasteboard) -> String? {
         text(
             string: pasteboard.string(forType: .string),
@@ -160,5 +155,19 @@ enum TerminalPastePayload {
             }
         }
         return nil
+    }
+}
+
+@MainActor enum TerminalFileStaging {
+    static var directory = FileManager.default.temporaryDirectory.appendingPathComponent("cascade-paste", isDirectory: true)
+    static func removeStaleFiles() {
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
+        let cutoff = Date.now.addingTimeInterval(-86400)
+        for file in files {
+            if let date = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, date < cutoff {
+                try? fm.removeItem(at: file)
+            }
+        }
     }
 }

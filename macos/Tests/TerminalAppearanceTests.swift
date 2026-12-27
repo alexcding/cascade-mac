@@ -1,65 +1,118 @@
 import AppKit
-import Combine
-import GhosttyTerminal
-import SwiftUI
 import Testing
 
-@MainActor @Test(.timeLimit(.minutes(1)), arguments: [false, true])
-func terminalAppearanceDoesNotPublishInsideNativeAttachment(swiftUI: Bool) async throws {
+@MainActor @Test func appearanceChangesKeepTheOpenCodeStream() throws {
     _ = NSApplication.shared
-    let memory = InMemoryTerminalSession(write: { _ in }, resize: { _ in })
     let state = TerminalViewState()
-    state.adopt(terminalColorScheme: .dark)
     let view = WorkspaceTerminalView(frame: NSRect(x: 0, y: 0, width: 640, height: 320))
-    view.delegate = state; view.controller = state.controller
-    state.configuration = .init(backend: .inMemory(memory))
-    view.configuration = state.configuration
-    let hosting = NSHostingView(rootView: TerminalSurfaceView(context: state))
-    hosting.frame = view.frame; hosting.sizingOptions = []
-    let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-    window.isReleasedWhenClosed = false; window.appearance = NSAppearance(named: .aqua)
+    state.mount(view)
+    let stream = try #require(view.stream)
+    stream.feed(Data("unchanged".utf8))
+    try #require(stream.drain())
+    let small = try #require(view.grid)
+    if small.cellWidthPixels == 16 {
+        state.style = TerminalStyle(font: CodeFont(family: "SF Mono", size: 13))
+        #expect(view.grid?.cellHeightPixels == 31)
+    }
+    view.appearance = NSAppearance(named: .darkAqua)
+    state.style = TerminalStyle(font: CodeFont(size: 18), darkTheme: "Xcode Dark")
+    view.appearance = NSAppearance(named: .aqua)
+    let large = try #require(view.grid)
+    #expect(large.cellHeightPixels > small.cellHeightPixels && large.rows < small.rows)
+    #expect(view.stream === stream)
+    #expect(view.text()?.contains("unchanged") == true)
+}
+
+/// The worker can reapply the host palette when it first polls for output.
+/// Check the pixels after that poll as well as after a live appearance change.
+@MainActor @Test func runePromptKeepsContrastAcrossAppearances() async throws {
+    _ = NSApplication.shared
+    let state = TerminalViewState()
+    let view = WorkspaceTerminalView(frame: NSRect(x: 0, y: 0, width: 320, height: 120))
+    let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.alphaValue = 0
+    window.ignoresMouseEvents = true
+    window.contentView = view
+    window.orderFront(nil)
     defer { window.contentView = nil; window.close() }
-    var attaching = true
-    var stacks: [[String]] = []
-    let observation = state.objectWillChange.sink {
-        if attaching { stacks.append(Array(Thread.callStackSymbols.prefix(20))) }
-    }
-    window.contentView = swiftUI ? hosting : view
-    window.contentView?.layoutSubtreeIfNeeded()
-    attaching = false
-    #expect(stacks.isEmpty, "Synchronous attachment publication: \(stacks.map { $0.joined(separator: "\n") }.joined(separator: "\n---\n"))")
-    for _ in 0..<50 {
-        if state.effectiveColorScheme == .light { break }
-        try await Task.sleep(for: .milliseconds(10))
-    }
-    #expect(state.effectiveColorScheme == .light)
-    let surface = try #require(state.surface)
-    attaching = true
-    window.appearance = NSAppearance(named: .darkAqua)
-    window.appearance = NSAppearance(named: .aqua)
-    window.appearance = NSAppearance(named: .darkAqua)
-    attaching = false
-    for _ in 0..<50 {
-        if state.effectiveColorScheme == .dark { break }
-        try await Task.sleep(for: .milliseconds(10))
-    }
-    #expect(state.effectiveColorScheme == .dark)
-    #expect(state.surface === surface)
-    #expect(stacks.isEmpty)
-    do {
-        attaching = true
-        window.appearance = NSAppearance(named: .aqua)
-        window.contentView = nil
-        attaching = false
-        try await Task.sleep(for: .milliseconds(30))
-        #expect(state.effectiveColorScheme == .dark) // A detached view cannot apply queued appearance.
-        window.contentView = swiftUI ? hosting : view
-        window.contentView?.layoutSubtreeIfNeeded()
-        for _ in 0..<50 {
-            if state.effectiveColorScheme == .light { break }
-            try await Task.sleep(for: .milliseconds(10))
+    view.appearance = NSAppearance(named: .aqua)
+    state.mount(view)
+    let stream = try #require(view.stream)
+    stream.feed(Data("\u{1b}[?25lTerminal prompt".utf8))
+
+    func verify(light: Bool) async throws {
+        try #require(stream.drain())
+        _ = await view.capture()
+        try #require(stream.drain())
+        let image = try #require(await view.capture())
+        let bitmap = NSBitmapImageRep(cgImage: image)
+        let background = try #require(bitmap.colorAt(x: 0, y: 0)?.usingColorSpace(.sRGB))
+        #expect(background.alphaComponent > 0.99)
+        #expect(light ? background.redComponent > 0.9 : background.redComponent < 0.25)
+        var ink = 0
+        for y in 0..<min(image.height, 72) {
+            for x in 0..<min(image.width, 280) {
+                guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                if abs(pixel.redComponent - background.redComponent) > 0.5 { ink += 1 }
+            }
         }
-        #expect(state.effectiveColorScheme == .light && state.surface === surface)
+        #expect(ink > 40, "The prompt should be legible against the pane background")
     }
-    withExtendedLifetime(observation) {}
+    try await verify(light: true)
+    state.style = TerminalStyle(darkTheme: "Xcode Dark", lightTheme: "Xcode Light")
+    view.appearance = NSAppearance(named: .darkAqua)
+    try await verify(light: false)
+    view.appearance = NSAppearance(named: .aqua)
+    try await verify(light: true)
+}
+
+/// A palette or weight change must repaint rows even when no PTY output arrives.
+@MainActor @Test func terminalRestylesExistingRowsInLightMode() async throws {
+    _ = NSApplication.shared
+    let state = TerminalViewState()
+    state.style = TerminalStyle(font: CodeFont(family: "SF Mono", size: 13), thickenStrength: 0)
+    let view = WorkspaceTerminalView(frame: NSRect(x: 0, y: 0, width: 320, height: 120))
+    let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.alphaValue = 0
+    window.ignoresMouseEvents = true
+    window.contentView = view
+    window.orderFront(nil)
+    defer { window.contentView = nil; window.close() }
+    view.appearance = NSAppearance(named: .aqua)
+    state.mount(view)
+    let stream = try #require(view.stream)
+    stream.feed(Data("\u{1b}[?25lTerminal sample \u{1b}[31mMMMM".utf8))
+
+    func sample() async throws -> (background: CGFloat, ink: CGFloat, red: CGFloat) {
+        try #require(stream.drain())
+        _ = await view.capture()
+        try #require(stream.drain())
+        let image = try #require(await view.capture())
+        let bitmap = NSBitmapImageRep(cgImage: image)
+        let background = try #require(bitmap.colorAt(x: 0, y: 0)?.usingColorSpace(.sRGB))
+        var ink: CGFloat = 0
+        var red: CGFloat = 0
+        for y in 0..<min(image.height, 64) {
+            for x in 0..<min(image.width, 400) {
+                guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                ink += background.greenComponent - pixel.greenComponent
+                red = max(red, pixel.redComponent - pixel.greenComponent)
+            }
+        }
+        return (background.redComponent, ink, red)
+    }
+
+    let initial = try await sample()
+    state.style.lightTheme = "Xcode Light"
+    let regular = try await sample()
+    #expect(regular.background > initial.background)
+    #expect(regular.red > initial.red)
+    state.style.thickenStrength = 255
+    let bold = try await sample()
+    #expect(bold.ink > regular.ink * 1.1)
+    state.style.thickenStrength = 0
+    let restored = try await sample()
+    #expect(abs(restored.ink - regular.ink) < 1)
 }

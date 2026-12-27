@@ -76,7 +76,7 @@ xcodebuild -project ios/Cascade.xcodeproj -scheme Cascade \
   -derivedDataPath ios/.build/xcode test
 cargo test --locked --manifest-path ios/Transport/Cargo.toml
 cargo test --manifest-path crates/cascade-backend/Cargo.toml --lib remote::
-cargo test --manifest-path crates/cascade-ptyd/Cargo.toml --lib
+python3 crates/opencode-terminal/smoke.py macos/.build/opencode/cascade-ptyd
 ```
 
 ## Continuous integration

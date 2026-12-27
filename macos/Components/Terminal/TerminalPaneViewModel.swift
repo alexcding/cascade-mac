@@ -11,7 +11,7 @@ import Observation
 
 /// Presentation policy for one pane, without owning or stopping the detached shell.
 ///
-/// A pane SwiftUI takes down leaves its window, and a Ghostty view that does stops drawing by
+/// A pane SwiftUI takes down leaves its window, and a Rune view that does stops drawing by
 /// itself. What is left here is what the package does not track — the style to draw with, a
 /// window the close button has ordered out, a session the workspace deck keeps mounted but
 /// hidden, and handing the shell focus once it is ready — applied after the current update

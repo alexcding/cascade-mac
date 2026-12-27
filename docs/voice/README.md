@@ -187,7 +187,7 @@ Voice control's own (all new):
 | `macos/App/Voice/AppViewModel+Control.swift` | `cascade-control`'s side; startup (sweeps old recordings) |
 | `macos/Components/Voice/` | The sidebar button, its card, the Settings section |
 | `macos/Resources/AppControl/cascade-control` | The CLI, installed into `~/.cascade/bin` |
-| `macos/Tests/VoiceControlTests.swift`, `VoiceTerminalTests.swift` | All the app's voice tests; the second clicks in a real Ghostty terminal and a real page |
+| `macos/Tests/VoiceControlTests.swift`, `VoiceTerminalTests.swift` | All the app's voice tests; the second clicks in a real OpenCode terminal and a real page |
 | `docs/voice/bench/` | The benchmarks below |
 
 One-line hooks in shared files: `lib.rs` (`mod voice`, the `voice` field with `Voice::new`, `.merge(voice::routes())`),
@@ -368,7 +368,7 @@ Known gaps:
 - Clicking in a terminal and a chat is tested against real views and Astra's answers were checked with
   `click-bench.py`, but it was not yet tried by voice in front of a running Claude or Codex.
 - A path or address wrapped onto a second row is listed with its first row's part only; clicking it
-  opens the whole, as Ghostty reads it.
+  opens the whole, as the terminal reads it.
 - Not yet tried end to end with a real voice since: early answers, warm-up, AAC, the live speech
   check, replies under the pointer, the real pointer, tasks, `say`, and the review fixes.
 - The prompt-injection guard is in code and unit-tested (`VoiceGuard`, `inDialog`, `isTerminal`,
@@ -397,7 +397,7 @@ Build and launch a debug copy beside the installed app (from `macos/`; never tou
 xcodebuild build -project Cascade.xcodeproj -scheme Cascade -derivedDataPath .build/xcode
 P=$PWD; open -n --env CASCADE_WORKTREES_DIR=$P/.build/dev-worktrees \
   .build/xcode/Build/Products/Debug/Cascade.app --args --backend-root "$P/.." \
-  --ptyd-path "$P/../crates/cascade-ptyd/target/release/cascade-ptyd" --data-dir "$P/.build/dev-data"
+  --ptyd-path "$P/.build/opencode/cascade-ptyd" --data-dir "$P/.build/dev-data"
 ```
 
 Then click the waveform at the foot of the sidebar. The status, what

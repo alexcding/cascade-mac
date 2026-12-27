@@ -100,7 +100,7 @@ struct APISettingsService: SettingsService {
 
 /// General holds the app appearance, startup and behaviour preferences; Browser is the embedded
 /// browser's data and ad blocking; Terminal is
-/// everything the Ghostty surface is configured from, including its own font; Text Editor is the
+/// everything the terminal surface is configured from, including its own font; Text Editor is the
 /// code font, the code themes and the editor's preview; Worktrees is where a session's worktree
 /// is made and what it gets on the way; CLIs carries every tool connection
 /// including Jira; System is the read-only diagnostics; Activity is the event log, which has its

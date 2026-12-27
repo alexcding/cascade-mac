@@ -882,16 +882,23 @@ extension TranscriptChatModel {
     /// first, pasted as a drop onto the terminal pastes them, then the text, then the key that sends it.
     static func typing(into terminal: @escaping @MainActor () -> TerminalSession?, agentPgid: Int32? = nil) -> Deliver {
         { text, files, submit, clear in
-            guard let terminal = terminal() else { throw BackendError.operation(String(localized: "The terminal is not open.")) }
+            guard let terminal = terminal(), let run = terminal.termID else { throw BackendError.operation(String(localized: "The terminal is not open.")) }
+            // Pin the destination for the entire message, including every file.
+            // A reattached terminal may have no recorded launch on this Mac.
+            let surface = terminal.surfaceGeneration
+            let expected = agentPgid ?? terminal.launchedAgentForeground?.pgid
+            let foreground = try await terminal.foregroundProcess()
+            guard !foreground.atShell, let group = foreground.pgid, group > 1,
+                  expected == nil || expected == group else {
+                throw PtyError.connection(String(localized: "The agent is no longer in the foreground. Check the terminal before sending."))
+            }
             // A message ending in an @ mention gets a space, which closes the file list the
             // CLI opened for it: Enter on that list picks a file instead of sending.
             let text = ChatCompletion.endsInMention(text) ? text + " " : text
             // With the agent gone, or never come, its shell would run the message as a command.
             let ready = { @MainActor in
                 try await clear()
-                // The daemon checks the reserved agent group atomically with each paired write.
-                if agentPgid != nil { return }
-                guard try await !terminal.atShell() else { throw PtyError.connection(String(localized: "No agent is running in this terminal.")) }
+                guard terminal.termID == run, terminal.surfaceGeneration == surface else { throw PtyError.closed }
             }
             // A command must open the line, so its files follow it, as its arguments. Any
             // other message has them go first, pasted as a drop onto the terminal pastes
@@ -906,13 +913,16 @@ extension TranscriptChatModel {
             // Pasted, one line too: typed at this speed, Codex takes the Enter as a line break
             // (`TerminalSession.paste`). Claude Code takes an Enter that follows a paste of
             // several lines closely as part of it, so that Enter waits longer.
-            var reservedRun: String?
+            var reserved = false
             // A paste holds the terminal for its Return: the next one of the message takes its place.
             let paste = { @MainActor (data: String) in
-                if let run = reservedRun { await terminal.releaseAgentReservation(run: run) }
-                let run = terminal.termID
-                try await terminal.writeAgentInput(data, agentPgid: agentPgid)
-                if agentPgid != nil { reservedRun = run }
+                if reserved {
+                    await terminal.releaseAgentReservation(run: run)
+                    reserved = false
+                }
+                guard terminal.termID == run, terminal.surfaceGeneration == surface else { throw PtyError.closed }
+                try await terminal.writeAgentInput(data, agentPgid: group)
+                reserved = true
             }
             let attach = { @MainActor in
                 guard !paths.isEmpty else { return }
@@ -932,9 +942,9 @@ extension TranscriptChatModel {
                 }
                 if command { try await attach() }
                 try await ready()
-                try await terminal.writeAgentInput(submit, agentPgid: agentPgid)
+                try await terminal.writeAgentInput(submit, agentPgid: group)
             } catch {
-                if let reservedRun { await terminal.releaseAgentReservation(run: reservedRun) }
+                if reserved { await terminal.releaseAgentReservation(run: run) }
                 throw error
             }
         }

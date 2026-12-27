@@ -157,8 +157,6 @@ import Observation
                                          "\(kind.rawValue)_font_size": preferences.string(forKey: "native.\(kind.rawValue)_font_size") ?? String(kind.defaultSize)])
             }
             terminalCodeFont = savedFont(.term); documentCodeFont = savedFont(.diff)
-            // Thickening defaults on: without it libghostty renders noticeably thinner than the
-            // standalone Ghostty app, which is the state this setting exists to correct.
             terminalFontThicken = preferences.string(forKey: "native.terminalThicken") != "off"
             terminalFontThickenStrength = TerminalStyle.clampThickenStrength(preferences.string(forKey: "native.terminalThickenStrength"))
             terminalDarkTheme = preferences.string(forKey: "native.terminalThemeDark") ?? ""

@@ -1,7 +1,6 @@
 import Darwin
 import AppKit
 import Foundation
-import GhosttyTerminal
 import Testing
 
 private final class FailureMessages: @unchecked Sendable {
@@ -21,30 +20,9 @@ private final class FailureMessages: @unchecked Sendable {
     for updates in [["cols": 0], ["rows": 4097], ["cellWidthPixels": 0], ["cellHeightPixels": 2731], ["cellWidthPixels": Int(UInt32.max)]] {
         #expect(throws: PtyError.self) { try geometry(updates).validate() }
     }
-    var header = PtySnapshot.Header(token: 1, size: 10, chunkBytes: PtySnapshot.chunkBytes,
-        seq: 0, stateSeq: 0, cols: 80, rows: 24, revision: PtySnapshot.revision, geometry: try geometry([:]))
-    try header.validate()
-    header.geometry = try geometry(["cols": 81])
-    #expect(throws: PtyError.self) { try header.validate() }
-    let json = "{\"id\":\"x\",\"cwd\":\"/tmp\",\"title\":\"x\",\"paired\":false,\"pairKey\":\"x\",\"hasContext\":false,\"pid\":1,\"created\":0,\"stateResponseOwner\":\"daemon-state-v1\",\"geometryResponseOwner\":\"daemon-geometry-v1\"}"
-    let info = try JSONDecoder().decode(PtyInfo.self, from: Data(json.utf8))
-    #expect(throws: PtyError.self) { try info.validateStateResponseOwner() }
-    var hello = PtyHello(protocol: 2, pid: 1, dataEncoding: "base64", acknowledgedInput: true)
-    #expect(throws: PtyError.self) { try hello.validateGeometryResponseOwner() }
-    hello.geometryResponseOwner = "future-owner"
-    #expect(throws: PtyError.self) { try hello.validateGeometryResponseOwner() }
-    hello.geometryResponseOwner = PtyHello.geometryResponseOwnerVersion
-    try hello.validateGeometryResponseOwner()
-}
-
-@Test func incompleteReplayIsRejectedAndOldHelpersAreDetected() throws {
-    func decode(_ fields: String) throws -> PtyAttachment {
-        try JSONDecoder().decode(PtyAttachment.self, from: Data("{\"bytes\":\"aGlzdG9yeQ==\",\"seq\":9,\(fields)}".utf8))
-    }
-    try decode("\"live\":true,\"truncated\":false").validateReplay()
-    #expect(throws: PtyError.self) { try decode("\"live\":true,\"truncated\":true").validateReplay() }
-    #expect(throws: PtyError.self) { try decode("\"live\":true").validateReplay() }
-    #expect(throws: PtyError.self) { try decode("\"live\":false,\"truncated\":false").validateReplay() }
+    let invalid = PtySnapshot.Header(token: 1, size: 10, chunkBytes: PtySnapshot.chunkBytes,
+        seq: 0, stateSeq: 0, cols: 80, rows: 24, revision: "incompatible")
+    #expect(throws: PtyError.self) { try invalid.validate() }
 }
 
 @Test func legacyHelperCannotSilentlyDowngradeNativeTerminalBytes() throws {

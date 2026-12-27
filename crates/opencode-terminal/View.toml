@@ -1,0 +1,19 @@
+[package]
+name = "cascade-terminal"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+opencode-feature-terminal-surface = { path = "upstream/packages/desktop/features/terminal-surface" }
+terminal = { path = "upstream/packages/desktop/crates/terminal" }
+opencode-ui = { path = "upstream/packages/desktop/crates/opencode-ui" }
+opencode-kit = { path = "upstream/packages/desktop/crates/opencode-kit" }
+opencode-kernel = { path = "upstream/packages/desktop/crates/opencode-kernel" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false, features = ["metal-backend", "animated", "cpu-boot", "desktop-shell", "devtools", "hunspell", "json", "layer-effects", "media", "partial-damage", "retained-paint", "text-edit", "text-full", "uber-shaders", "virtual-list"] }
+# Reading saved font size and weight requires live values. No knob panel is mounted.
+rune-knobs = { features = ["panel"], git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
+
+[lib]
+crate-type = ["cdylib"]
+path = "view.rs"

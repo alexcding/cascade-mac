@@ -10,7 +10,7 @@ import Foundation
 struct DaemonFixture {
     let directory = URL(fileURLWithPath: "/tmp/th-term-\(UUID().uuidString.prefix(12))")
     var config: PtydConfiguration {
-        PtydConfiguration(executable: TestPaths.checkout.appendingPathComponent("crates/cascade-ptyd/target/debug/cascade-ptyd"),
+        PtydConfiguration(executable: TestPaths.checkout.appendingPathComponent("macos/.build/opencode/cascade-ptyd"),
                           directory: directory, socketPath: directory.appendingPathComponent("pty.sock").path)
     }
     /// Named zsh: it is the only shell the daemon starts an agent in.
@@ -47,8 +47,7 @@ struct DaemonFixture {
 /// A pane's surface in an offscreen window: measured, never drawn.
 @MainActor func mountOffscreen(_ session: TerminalSession) -> NSWindow {
     let view = WorkspaceTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 420))
-    view.delegate = session.surface; view.controller = session.surface.controller
-    view.configuration = session.surface.configuration
+    session.surface.mount(view)
     let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false; window.contentView = view
     view.layoutSubtreeIfNeeded(); view.setSurfaceVisible(false)

@@ -429,15 +429,15 @@ import Testing
     shell.applyPresentation(focus: false)
     #expect(shell.surface.isSurfaceVisible)
     let initial = try await PanelSnapshot.capture(viewport.surface, scale: 1)
-    let before = try #require(shell.surface.surface?.submittedFrameCount)
+    let before = try #require(shell.surface.attachedPlatformView?.submittedFrameCount)
     try await shell.writeAgentInput("echo UPDATED_$((40+2))\r")
     for _ in 0..<100 {
         if let text = await shell.liveGridText(), text.contains("UPDATED_42"),
-           (shell.surface.surface?.submittedFrameCount ?? 0) > before { break }
+           (shell.surface.attachedPlatformView?.submittedFrameCount ?? 0) > before { break }
         try await Task.sleep(for: .milliseconds(20))
     }
     #expect(await shell.liveGridText()?.contains("UPDATED_42") == true)
-    #expect(try #require(shell.surface.surface?.submittedFrameCount) > before)
+    #expect(try #require(shell.surface.attachedPlatformView?.submittedFrameCount) > before)
     let updated = try await PanelSnapshot.capture(viewport.surface, scale: 1)
     #expect(!CFEqual(initial.dataProvider?.data, updated.dataProvider?.data))
     viewport.end()

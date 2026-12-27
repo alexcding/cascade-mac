@@ -23,7 +23,7 @@ struct LockedPanelSurface: NSViewRepresentable {
     }
 }
 
-/// Only the task's content view. WebKit and Ghostty draw in separate layers
+/// Only the task's content view. WebKit and Rune draw in separate layers
 /// that AppKit's normal bitmap cache cannot include.
 @MainActor enum PanelSnapshot {
     private static let images = CIContext()
@@ -56,7 +56,9 @@ struct LockedPanelSurface: NSViewRepresentable {
             let frame = rect(view, view.bounds), clip = region.intersection(frame)
             guard !clip.isEmpty else { return }
             let image: CGImage?
-            if let web = view as? WKWebView {
+            if let terminal = view as? WorkspaceTerminalView {
+                image = await terminal.capture()
+            } else if let web = view as? WKWebView {
                 let config = WKSnapshotConfiguration()
                 config.afterScreenUpdates = false
                 let snapshot = try await web.takeSnapshot(configuration: config)

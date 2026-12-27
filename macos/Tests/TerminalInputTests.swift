@@ -110,39 +110,11 @@ private final class InputErrors: @unchecked Sendable {
     #expect(errors.all.isEmpty)
 }
 
-@Test func terminalStateResponseOwnershipRequiresBothHelperAndShellAgreement() throws {
-    let decoder = JSONDecoder()
-    for owner in ["", "future-owner"] {
-        let hello = try decoder.decode(PtyHello.self, from: Data("{\"protocol\":2,\"pid\":123,\"stateResponseOwner\":\"\(owner)\"}".utf8))
-        #expect(throws: PtyError.self) { try hello.validateStateResponseOwner() }
-    }
-    let current = try decoder.decode(PtyHello.self, from: Data(#"{"protocol":2,"pid":123,"stateResponseOwner":"daemon-state-v1"}"#.utf8))
-    try current.validateStateResponseOwner()
-    var info = PtyInfo(id: "original", cwd: "/tmp", title: "Shell", paired: false, pairKey: "session", hasContext: true, pid: 123, created: 1)
-    #expect(throws: PtyError.self) { try info.validateStateResponseOwner() }
-    info.stateResponseOwner = PtyHello.stateResponseOwnerVersion
-    try info.validateStateResponseOwner()
-}
-
-@Test func nativeIdentityRequiresACreationProfileAndMatchingHelperCapability() throws {
-    let decoder = JSONDecoder()
-    let old = try decoder.decode(PtyHello.self, from: Data(#"{"protocol":2,"pid":123}"#.utf8))
-    #expect(throws: PtyError.self) { try old.validateIdentityResponseOwner() }
-    #expect(throws: PtyError.self) { try old.validateShellIntegration() }
-    let current = try decoder.decode(PtyHello.self, from: Data(#"{"protocol":2,"pid":123,"identityResponseOwner":"daemon-identity-v1","shellIntegration":true}"#.utf8))
-    try current.validateIdentityResponseOwner()
-    try current.validateShellIntegration()
-    var info = PtyInfo(id: "original", cwd: "/tmp", title: "Shell", paired: false, pairKey: "session", hasContext: true, pid: 123, created: 1)
-    info.stateResponseOwner = PtyHello.identityResponseOwnerVersion
-    #expect(throws: PtyError.self) { try info.validateStateResponseOwner() }
-    for invalid in [PtyTerminalProfile(version: "bad\u{1B}version", terminfoDirectory: "/tmp"),
-                    PtyTerminalProfile(version: "1.0", terminfoDirectory: "relative"),
-                    PtyTerminalProfile(version: "1.0", terminfoDirectory: "/tmp", resourcesDirectory: "relative")] {
-        info.terminalProfile = invalid
-        #expect(throws: PtyError.self) { try info.validateStateResponseOwner() }
-    }
-    info.terminalProfile = PtyTerminalProfile(version: "1.0-test", terminfoDirectory: "/tmp/owned-terminfo")
-    try info.validateStateResponseOwner()
+@Test func openCodeRequiresMatchingCheckpointFormat() throws {
+    var hello = PtyHello(protocol: 2, pid: 1, dataEncoding: "base64", acknowledgedInput: true)
+    #expect(throws: PtyError.self) { try hello.validateSnapshots() }
+    hello.snapshotRevision = PtySnapshot.revision
+    try hello.validateSnapshots()
 }
 
 @MainActor @Test func terminalLivenessUsesConnectionStateRatherThanTranslatedStatus() {

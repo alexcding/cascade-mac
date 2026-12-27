@@ -17,7 +17,7 @@ open macos/Cascade.xcodeproj
 
 Select **Cascade → My Mac** and press **⌘R**. The shared scheme runs
 [`bootstrap.sh`](scripts/bootstrap.sh), which installs Rust through rustup if Cargo
-is missing, downloads the pinned Ghostty VT runtime, and builds the Rust backend
+is missing, builds the pinned OpenCode terminal, and builds the Rust backend
 and PTY helper. It also bundles the PTY helper during the app build. The first run
 needs network access; subsequent builds are incremental. Bootstrap logs are in
 `macos/.build/bootstrap.log`.
@@ -55,21 +55,17 @@ macos/
   Resources/             Assets, build settings, status-line script, and the bundled pages
   Tests/                 CascadeTests and the two test plans
   UITests/               CascadeUITests
-  GhosttySnapshotTests/   Separate package for terminal bridge tests
   Tools/TerminalStress/  Optional terminal benchmark
 ```
 
 `Cascade`, `CascadeTests`, `CascadeUITests`, and `CascadeTerminalStress` are Xcode targets.
 Unit tests compile the application source folders with the app entry point and
 delegate excluded; they have no application test host. The stress target uses a
-separate scheme. `GhosttySnapshotTests` is a separate Swift package outside the
-test plans.
+separate scheme.
 
-The app's direct package dependencies are GhosttyTerminal, CodeEditSourceEditor,
+The app's direct Swift package dependencies are CodeEditSourceEditor,
 Sparkle, and SFSymbolsPickerForSwiftUI with SFSafeSymbols (the project icon picker). Their versions are pinned in the Xcode project and resolved package
-file. The Ghostty package supplies the prebuilt rendering framework; bootstrap
-fetches the matching headless runtime. See the
-[Ghostty patch guide](patches/ghostty/README.md) when changing either side.
+file. Bootstrap builds the [OpenCode terminal](../crates/opencode-terminal/README.md).
 
 The [native architecture guide](../AGENTS.md#native-app-architecture) explains
 coordinators, factories, view-model actions, and how to add a screen.
@@ -97,12 +93,12 @@ For debugging, set launch arguments in the Xcode scheme:
 | `--ptyd-path /absolute/path/to/cascade-ptyd` | Uses a particular terminal helper build. |
 | `--pty-socket /absolute/path/to/socket` | Selects a terminal daemon socket. It has no environment equivalent: `CASCADE_PTYD_SOCK` is only how the app tells the daemon it starts where to listen. |
 
-A different data directory alone does **not** isolate terminal sessions. Use a
-separate private socket for manual tests: explicit Quit stops the connected
-terminal daemon and its shells. Socket paths must be absolute and shorter than
-104 UTF-8 bytes. The current default socket filename is `cascade-native-ptyd.sock`;
-terminal metadata is stored under `ptyd-native-spike` in the selected data directory.
-These internal names are retained for compatibility.
+The default socket is `cascade-oc-ptyd.sock`. An explicit data directory gets
+its own socket named with a hash of that directory. For manual tests use a
+private data directory or a separate private socket, since explicit Quit
+stops the connected daemon and its shells. Socket paths must be absolute and
+shorter than 104 UTF-8 bytes. The helper writes its log under
+`ptyd-native-spike` in the selected data directory.
 
 The default data directory is `~/Library/Application Support/Cascade`. `cascade.db`
 holds durable projects, sessions, tabs, and settings; `data.db` holds refreshable
@@ -266,28 +262,24 @@ with Option-click, the external browser.
 
 ## Terminal stack
 
-GhosttyTerminal renders the native terminal. `cascade-ptyd` owns detached PTYs and
-communicates with the app over a Unix socket. `cascade-vt` maintains headless Ghostty
-state for snapshots. The daemon and renderer must use matching patched Ghostty
-revisions; update both the Xcode package pin and bootstrap release together.
+OpenCode's desktop terminal renders through Rune on an AppKit Metal layer.
+The bundled helper uses OpenCode's PTY service for shells, terminal replies and
+checkpoints. Its Unix socket carries local and paired Mac sessions. The helper
+keeps shells alive through self-relaunch and unexpected app exits. Quit and update restart stop them.
 
-Attachment negotiates the snapshot format, imports a bounded capture into a fresh
-surface, and drains newer events before enabling input. Socket I/O and parsing
-run off the main actor. Native transport preserves bytes with base64 framing,
-including UTF-8 sequences split across messages. Snapshot v4 includes terminal
-history, parser state, glyphs, and Kitty graphics.
+A fresh surface loads a checkpoint and drains subsequent events before enabling
+input. A transient disconnect can reconnect to the same shell when all input has
+been acknowledged. Pending or failed input is never replayed. See the
+[terminal integration guide](../crates/opencode-terminal/README.md) for details.
 
-The daemon owns negotiated terminal replies so detached shells can keep working.
-Shell integration resources and terminfo are retained independently of the app's
-location; user dotfiles are not rewritten. Invalid snapshots and incompatible
-helpers are rejected without silently replacing a running shell.
+With the terminal focused, ⌘F searches the screen and scrollback. Return or
+⌘G moves to an older match, Shift reverses direction and Escape closes search.
+⌘K clears the screen. ⌘↑ and ⌘↓ jump to the top and bottom of the scrollback.
+Use Option with ← or → to move by word and Command to move to a line boundary.
 
-A transient disconnect can reconnect to the same shell when all input has been
-acknowledged. Pending or failed input is never replayed. Rebuilding the helper
-does not upgrade an already-running daemon; use an isolated socket to test a new
-helper. Full protocol details are in
-[terminal snapshots](../crates/cascade-ptyd/SNAPSHOTS.md) and the
-[headless runtime guide](../crates/cascade-vt/README.md).
+The default font is JetBrains Mono Regular at 13 pt. The default themes are
+Alabaster in light mode and Afterglow in dark mode. Settings → Terminal keeps
+your existing font and theme choices. Debug has its own saved preferences.
 
 ## Settings, menu bar, and notifications
 
@@ -297,7 +289,7 @@ helper. Full protocol details are in
 - **Worktrees** controls location, fetching the base branch, copying ignored
   files, and cleanup of unused worktrees in Cascade’s folder.
 - **Terminal** and **Text Editor** configure their own fonts and themes. Terminal
-  settings come from Cascade, rather than an installed Ghostty app's configuration.
+  settings come from Cascade.
 - **Integrations** probes CLI installation and sign-in state, installs/removes
   agent hooks, and configures polling and Jira. Hook changes preserve unrelated
   configuration. The first-launch guide can be reopened here.
@@ -342,7 +334,7 @@ dependencies, then run the checks appropriate to your change:
 
 ```bash
 cargo test --manifest-path crates/cascade-backend/Cargo.toml
-cargo test --manifest-path crates/cascade-ptyd/Cargo.toml --features terminal-snapshots
+python3 crates/opencode-terminal/smoke.py macos/.build/opencode/cascade-ptyd
 
 xcodebuild test -project macos/Cascade.xcodeproj -scheme Cascade \
   -destination 'platform=macOS,arch=arm64' -derivedDataPath macos/.build/xcode \
@@ -368,11 +360,6 @@ simulator-touch tests in [`SimulatorTouchUITests.swift`](UITests/SimulatorTouchU
 need booted simulators and the `TEST_RUNNER_SIMTOUCH_*` variables its setup reads; without them they
 skip, so a successful invocation is not proof of their coverage.
 
-[`GhosttySnapshotTests`](GhosttySnapshotTests/Package.swift) is a separate package
-for bridge work. It expects a prepared local Ghostty package, selected through
-`CASCADE_GHOSTTY_PACKAGE` or the path documented in its manifest. Follow the
-[patch guide](patches/ghostty/README.md) when working on that runtime.
-
 ### Terminal stress benchmark
 
 Run this only when intentionally measuring terminal behavior, with no concurrent
@@ -385,7 +372,7 @@ xcodebuild build -project macos/Cascade.xcodeproj -scheme CascadeTerminalStress 
   -derivedDataPath macos/.build/terminal-stress
 macos/.build/terminal-stress/Build/Products/Release/CascadeTerminalStress \
   --seconds 600 --root "$PWD" \
-  --helper "$PWD/crates/cascade-ptyd/target/release/cascade-ptyd" \
+  --helper "$PWD/macos/.build/opencode/cascade-ptyd" \
   --report /tmp/cascade-terminal-stress.json
 ```
 
@@ -418,9 +405,7 @@ The bundle script checks framework resolution, builds the Rust crates, copies th
 PTY helper, `codex-acp`, provider artwork, and dependency licenses, and ad-hoc signs the app.
 `build-codex-acp.sh` downloads `codex-acp` from npm and Bun from GitHub the first time, at
 pinned versions and checksums. The backend is linked into the app executable;
-`Contents/Helpers` contains `cascade-ptyd` and `codex-acp`, not a separate backend executable. If using another derived-data
-location, set `CASCADE_GHOSTTY_PACKAGE` to its Ghostty package checkout so the script
-can find dependency licenses.
+`Contents/Helpers` contains `cascade-ptyd` and `codex-acp`, not a separate backend executable. OpenCode licenses are copied by the terminal build.
 
 For a local package, select an output directory that does not already exist:
 

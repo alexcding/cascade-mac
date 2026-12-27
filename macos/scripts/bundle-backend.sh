@@ -10,10 +10,10 @@ python3 "$ROOT/macos/scripts/check-runtime-frameworks.py" "$APP"
 # bootstrap.sh already compiled instead of invalidating it (see cargo-env.sh).
 . "$ROOT/macos/scripts/cargo-env.sh"
 cargo_build build --locked --release --manifest-path "$ROOT/crates/cascade-backend/Cargo.toml"
-cargo_build build --locked --release --manifest-path "$ROOT/crates/cascade-ptyd/Cargo.toml" --features terminal-snapshots
+"$ROOT/crates/opencode-terminal/build.sh" "$APP/Contents"
 
 mkdir -p "$APP/Contents/Helpers" "$APP/Contents/Resources/Licenses"
-cp "$ROOT/crates/cascade-ptyd/target/release/cascade-ptyd" "$APP/Contents/Helpers/cascade-ptyd"
+cp "$ROOT/macos/.build/opencode/cascade-ptyd" "$APP/Contents/Helpers/cascade-ptyd"
 # The backend is linked into the app binary now; drop a helper left by an older bundle.
 rm -f "$APP/Contents/Helpers/cascade-backend" "$APP/Contents/Helpers/cascade-node" "$APP/Contents/Resources/Licenses/Node-LICENSE"
 
@@ -27,20 +27,12 @@ cp -R "$ROOT/macos/Resources/ProviderImages/." "$APP/Contents/Resources/CascadeI
 
 cp "$ROOT/macos/licenses/Sparkle-LICENSE" "$APP/Contents/Resources/Licenses/Sparkle-LICENSE"
 cp "$ROOT/macos/licenses/Lucide-LICENSE" "$APP/Contents/Resources/Licenses/Lucide-LICENSE"
-# The GhosttyTerminal package checkout SwiftPM made for the Xcode build (the
-# derived-data path the README's release build uses), unless one is given.
-GHOSTTY_PKG="${CASCADE_GHOSTTY_PACKAGE:-$ROOT/macos/.build/xcode/SourcePackages/checkouts/ghostty-terminal-spm}"
-test -f "$GHOSTTY_PKG/LICENSE-ghostty" || { echo "GhosttyTerminal checkout not found at $GHOSTTY_PKG; set CASCADE_GHOSTTY_PACKAGE" >&2; exit 1; }
-cp "$GHOSTTY_PKG/LICENSE-ghostty" "$APP/Contents/Resources/Licenses/Ghostty-LICENSE"
-cp "$GHOSTTY_PKG/LICENSE" "$APP/Contents/Resources/Licenses/GhosttyTerminal-LICENSE"
-cp "$GHOSTTY_PKG/Sources/GhosttyTheme/LICENSE" "$APP/Contents/Resources/Licenses/GhosttyTheme-LICENSE"
-
 # The file editor: CodeEditSourceEditor and what it links. Each is copied from the checkout SwiftPM
-# made, next to GhosttyTerminal's. CodeEditLanguages and CodeEditSymbols publish no license file at
+# made. CodeEditLanguages and CodeEditSymbols publish no license file at
 # their pinned versions (0.1.20, 0.2.3); they are CodeEditApp's, whose other packages are MIT, but
 # that is unconfirmed — settle it with upstream before a public release. The project icon picker's
 # two packages, SFSafeSymbols and SFSymbolsPickerForSwiftUI, come from the same checkouts.
-PACKAGES="$(dirname "$GHOSTTY_PKG")"
+PACKAGES="${CASCADE_PACKAGES:-$ROOT/macos/.build/xcode/SourcePackages/checkouts}"
 for entry in CodeEditSourceEditor:LICENSE.md CodeEditTextView:LICENSE.md TextFormation:LICENSE TextStory:LICENSE \
              Rearrange:LICENSE SwiftTreeSitter:LICENSE tree-sitter:LICENSE swift-collections:LICENSE.txt \
              SFSafeSymbols:LICENSE SFSymbolsPickerForSwiftUI:LICENSE; do

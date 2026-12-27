@@ -1,5 +1,4 @@
 import AppKit
-import GhosttyTerminal
 
 /// A drop onto a terminal, read the way ⌘V reads the clipboard (`TerminalPastePayload`): dropped
 /// files type their shell-escaped paths, and an image with no file of its own — one dragged off a
