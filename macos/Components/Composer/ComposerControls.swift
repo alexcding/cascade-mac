@@ -26,18 +26,104 @@ enum ComposerMetrics {
     static let foot: CGFloat = 16
 }
 
-/// What a message box, or what stands in its place, is made of, behind its content. The system's glass with nothing over it: a
-/// wash hides its rim and what shows through, and it reads as a blur. How frosted it is, is the person's own (System Settings,
-/// Appearance, Liquid Glass). What is behind it is faint in the glass's own shape, so nothing of that shows past its corners.
-final class ComposerGlass: PaintedView {
-    init() {
-        super.init(NSColor.windowBackgroundColor.faded(0.7))
-        radius = ComposerMetrics.radius
-        layer?.cornerCurve = .continuous
+/// What a message box, what stands in its place, or the session's glass menu is made of, behind its content, so the text and
+/// marks on it keep their own colours. The system's clear glass, lightly in the page's own colour, as clear glass alone is grey on
+/// a plain page, with a soft shadow round it and, on a light page, a line for the edges that page hides (`GlassRim`). How frosted
+/// it is, is the person's own (System Settings, Appearance, Liquid Glass). `faint`: what is behind it is faint in the glass's own
+/// shape, so nothing of that shows past its corners.
+final class ComposerGlass: NSView {
+    init(radius: CGFloat = ComposerMetrics.radius, faint: Bool = true) {
+        super.init(frame: .zero)
+        GlassShadow(radius: radius).fill(self)
+        if faint {
+            let page = PaintedView(NSColor.windowBackgroundColor.faded(0.7))
+            page.radius = radius
+            page.layer?.cornerCurve = .continuous
+            page.fill(self)
+        }
         let glass = NSGlassEffectView()
-        glass.cornerRadius = ComposerMetrics.radius
+        glass.style = .clear
+        glass.tintColor = NSColor.windowBackgroundColor.faded(0.3)
+        glass.cornerRadius = radius
         glass.fill(self)
+        GlassRim(radius: radius).fill(self)
         setAccessibilityElement(false)
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+}
+
+/// A soft shadow round a sheet of clear glass. Only outside the shape: under it, it would show through the glass and grey it.
+private final class GlassShadow: NSView {
+    private let radius: CGFloat
+    private let hole = CAShapeLayer()
+    init(radius: CGFloat) {
+        self.radius = radius
+        super.init(frame: .zero)
+        wantsLayer = true
+        hole.fillRule = .evenOdd
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override var wantsUpdateLayer: Bool { true }
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func setFrameSize(_ size: NSSize) { super.setFrameSize(size); needsDisplay = true }
+    override func updateLayer() {
+        guard let layer else { return }
+        let shape = CGPath.sheet(bounds, radius: radius), round = CGMutablePath()
+        round.addRect(bounds.insetBy(dx: -40, dy: -40))
+        round.addPath(shape)
+        hole.path = round
+        layer.mask = hole
+        layer.masksToBounds = false
+        layer.shadowPath = shape
+        layer.shadowColor = Theme.palette.glassShadow.nsColor.withAlphaComponent(1).cgColor
+        layer.shadowOpacity = Float(Theme.palette.glassShadow.nsColor.usingColorSpace(.sRGB)?.alphaComponent ?? 0)
+        layer.shadowRadius = 12
+        layer.shadowOffset = CGSize(width: 0, height: 4)
+    }
+}
+
+/// The top and bottom edge of a sheet of glass on a light page. Glass lights them white, which a white page hides, while its
+/// sides show: a fine line stands in for them, gone by the end of the corners, where the glass's own edge goes on.
+private final class GlassRim: NSView {
+    private let radius: CGFloat
+    private let line = CAShapeLayer(), fade = CAGradientLayer()
+    init(radius: CGFloat) {
+        self.radius = radius
+        super.init(frame: .zero)
+        wantsLayer = true
+        line.fillColor = nil
+        line.lineWidth = 0.5
+        line.mask = fade
+        layer?.addSublayer(line)
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override var wantsUpdateLayer: Bool { true }
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func setFrameSize(_ size: NSSize) { super.setFrameSize(size); needsDisplay = true }
+    override func updateLayer() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        line.isHidden = effectiveAppearance.isDark || bounds.height < 1
+        guard !line.isHidden else { return }
+        // Out over the glass's white rim, which is just outside its shape and would show as a white line round this one.
+        line.frame = bounds.insetBy(dx: 0, dy: -0.5)
+        line.path = .sheet(line.bounds.insetBy(dx: 0.25, dy: 0.25), radius: radius)
+        line.strokeColor = Theme.palette.glassRim.nsColor.cgColor
+        // The glass draws less of its own edge the further round a corner, as measured on the page.
+        fade.frame = line.bounds
+        let corner = min(0.5, radius / line.bounds.height), stops: [(CGFloat, CGFloat)] = [(0, 1), (0.12, 0.6), (0.5, 0.36), (1, 0)]
+        fade.locations = (stops.map { $0.0 * corner } + stops.reversed().map { 1 - $0.0 * corner }).map { NSNumber(value: Double($0)) }
+        fade.colors = (stops + stops.reversed()).map { CGColor(gray: 0, alpha: $0.1) }
+    }
+}
+
+private extension CGPath {
+    static func sheet(_ rect: CGRect, radius: CGFloat) -> CGPath {
+        let round = max(0, min(radius, rect.width / 2, rect.height / 2))
+        return CGPath(roundedRect: rect, cornerWidth: round, cornerHeight: round, transform: nil)
     }
 }
 

@@ -1,10 +1,11 @@
 import AppKit
 
-/// A buildable session's title: the session's name alone, a button that drops its build menu. Beside it, what its IDE or its last Run has to say.
+/// A buildable session's title: its project's name and its own, a button that drops its build menu. Beside it, what its IDE or its last Run has to say.
 final class SessionWorkspaceBuildTitle: NSView, NSPopoverDelegate {
     private let model: SessionWorkspaceViewModel
     private lazy var name = TitleButton { [weak self] in self?.drop() }
-    private let status = NSStackView(), glyph = NSImageView(), words = NSTextField(labelWithString: "")
+    private let status = NSStackView(), spinner = NSProgressIndicator(), glyph = NSImageView(), words = NSTextField(labelWithString: "")
+    private let project = TitleProject()
     private var turning = false
     private var log: NSPopover?
     private var observing: [Observing] = []
@@ -20,9 +21,13 @@ final class SessionWorkspaceBuildTitle: NSView, NSPopoverDelegate {
         words.setContentCompressionResistancePriority(.init(1), for: .horizontal)
         name.setContentCompressionResistancePriority(.init(2), for: .horizontal)
         status.spacing = 4
-        [glyph, words].forEach(status.addArrangedSubview)
-        let row = NSStackView(views: [name, status])
+        spinner.style = .spinning
+        spinner.controlSize = .mini
+        project.press = { [weak self] in self?.name.performClick(nil) }
+        [spinner, glyph, words].forEach(status.addArrangedSubview)
+        let row = NSStackView(views: [project, name, status])
         row.spacing = 8
+        row.setCustomSpacing(TitleProject.gap, after: project)
         row.detachesHiddenViews = true
         row.translatesAutoresizingMaskIntoConstraints = false
         addSubview(row)
@@ -42,14 +47,24 @@ final class SessionWorkspaceBuildTitle: NSView, NSPopoverDelegate {
         log?.close()
     }
 
-    /// Beside the name, why Run is slow or did not start: nothing else shows it.
+    /// Beside the name, why Run is slow or did not start, and how Auto Rename goes: nothing else shows it.
     private func show() {
         name.words = model.title
-        name.toolTip = model.title
+        project.show(model.projectName)
+        let whole = model.projectName.map { "\($0) / \(model.title)" } ?? model.title
+        name.toolTip = whole
+        project.toolTip = whole
+        spinner.isHidden = !model.naming
+        glyph.isHidden = model.naming
+        if model.naming { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
         let warmup = model.warmup, error = model.build?.quietError == false ? model.build?.error : nil
         // A fresh checkout resolves its package graph before anything can build, and a build that waits on it
         // silently reads as a hang; the glyph turns for as long as the work is real.
-        if warmup.running || warmup.failed {
+        if model.naming {
+            say(String(localized: "Asking the agent for a name…"), symbol: "sparkles", size: 10, ink: Theme.palette.textSecondary.nsColor, tint: Theme.palette.accent.nsColor, help: "")
+        } else if let error = model.namingError {
+            say(error, symbol: "exclamationmark.triangle.fill", size: 11, ink: Theme.palette.danger.nsColor, tint: Theme.palette.danger.nsColor, help: error)
+        } else if warmup.running || warmup.failed {
             say(warmup.failed ? String(localized: "\(warmup.displayLabel) failed") : String(localized: "\(warmup.displayLabel)…"),
                 symbol: warmup.failed ? "exclamationmark.triangle.fill" : "arrow.triangle.2.circlepath", size: 10, ink: Theme.palette.textSecondary.nsColor,
                 tint: warmup.failed ? Theme.palette.danger.nsColor : Theme.palette.accent.nsColor,
@@ -58,7 +73,7 @@ final class SessionWorkspaceBuildTitle: NSView, NSPopoverDelegate {
             // The title's menu is where another scheme or destination is picked.
             say(error, symbol: "exclamationmark.triangle.fill", size: 11, ink: Theme.palette.danger.nsColor, tint: Theme.palette.danger.nsColor, help: error)
         } else { status.isHidden = true }
-        turn(warmup.running)
+        turn(warmup.running && !model.naming && model.namingError == nil)
     }
     private func say(_ text: String, symbol: String, size: CGFloat, ink: NSColor, tint: NSColor, help: String) {
         status.isHidden = false
@@ -79,7 +94,9 @@ final class SessionWorkspaceBuildTitle: NSView, NSPopoverDelegate {
     private func drop() {
         let menu = SessionBuildMenu(model: model) { [weak self] in self?.showLog() }
         guard window != nil else { return }
-        menu.popUp(positioning: nil, at: NSPoint(x: -8, y: name.isFlipped ? name.bounds.maxY + 6 : -6), in: name)
+        // Under where the title starts, its project's name where there is one.
+        let start: NSView = project.isHidden ? name : project
+        menu.popUp(positioning: nil, at: NSPoint(x: -8, y: start.isFlipped ? start.bounds.maxY + 6 : -6), in: start)
     }
     private func showLog() {
         guard let build = model.buildTerminal, name.window != nil else { return }
@@ -182,6 +199,14 @@ final class SessionWorkspaceBuildTitle: NSView, NSPopoverDelegate {
             item.isEnabled = model.canRun && !starting && !running
             items.append(named(item, identifier))
         }
+        // The session itself, as its sidebar row's menu has it, and Auto Rename, which has the agent name it.
+        items += [.separator(),
+                  named(MenuCommand(model.pinned ? String(localized: "Unpin") : String(localized: "Pin"), symbol: model.pinned ? "pin.slash" : "pin") { [model] in model.togglePin() }, "session-pin"),
+                  named(MenuCommand(String(localized: "Rename…"), symbol: "pencil") { [model] in
+                      guard let id = model.session?.id else { return }
+                      SessionRenamePrompt.show(name: model.title, over: NSApp.mainWindow, suggest: { try await model.suggestName(id) }) { model.rename(id, to: $0) }
+                  }, "session-rename"),
+                  named(MenuCommand(String(localized: "Auto Rename"), symbol: "sparkles", enabled: !model.naming) { [model] in Task { await model.autoRename() } }, "session-auto-rename")]
         return items
     }
 

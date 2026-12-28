@@ -65,6 +65,8 @@ struct SessionNameUnavailable: LocalizedError {
         /// The Chats folder's New Chat: New Task, on its Chat side.
         case newChat
         case moveProject(String, before: String?), moveSession(String, before: String?)
+        /// A project, session or chat pinned or unpinned, or a pinned one moved, by its row (`SidebarEntry.pinKey`).
+        case togglePin(String), movePinned(String, before: String?)
         case reconnect, openTerminal, removeSession(String), openGitClient(String)
         case renameSession(String, name: String), forkSession(String), focusSession(String)
         case reattachSession(String)
@@ -163,6 +165,9 @@ struct SessionNameUnavailable: LocalizedError {
     func moveProject(_ id: String, before: String?) { onAction(.moveProject(id, before: before)) }
     /// Drops a session before its sibling `before`, or last in its project when nil.
     func moveSession(_ id: String, before: String?) { onAction(.moveSession(id, before: before)) }
+    /// Drops a pinned row before `before` in the Pinned section, or at its end when nil.
+    func movePinned(_ key: String, before: String?) { onAction(.movePinned(key, before: before)) }
+    func togglePin(_ key: String) { onAction(.togglePin(key)) }
     func reconnect() { onAction(.reconnect) }
     func openSettings() { onAction(.command(.settings)) }
     func newSession() { if canCreateSession { onAction(.command(.newSession)) } }

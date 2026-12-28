@@ -124,7 +124,10 @@ final class SessionCoordinator {
         guard let selected, let group = listed.first(where: { $0.sessions.contains { $0.id == selected.id } })?.sessions,
               let index = group.firstIndex(where: { $0.id == selected.id }) else { return nil }
         let near = (group[(index + 1)...] + group[..<index].reversed()).compactMap { old in rows.first { $0.id == old.id } }
-        return near.first { $0.projectId == selected.projectId && ($0.chatID == nil) == (selected.chatID == nil) } ?? near.first
+        // A pinned one stands apart from its project's others, which come before another project's.
+        let others = listed.flatMap(\.sessions).compactMap { old in rows.first { $0.id == old.id } }
+        return (near + others).first { $0.id != selected.id && $0.projectId == selected.projectId && ($0.chatID == nil) == (selected.chatID == nil) }
+            ?? near.first
     }
 
     func reconcile(_ model: SessionsViewModel) {

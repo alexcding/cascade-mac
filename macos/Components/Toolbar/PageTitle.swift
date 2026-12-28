@@ -23,12 +23,15 @@ final class PageTitle: NSView {
         var press: (() -> Void)?
     }
     var title = "" { didSet { if title != oldValue { label.stringValue = title } } }
+    /// The project a session is in, quiet before its name.
+    var project: String? { didSet { if project != oldValue { before.show(project) } } }
     var icon: Icon? { didSet { showIcon() } }
     /// What it takes shown whole.
-    var wholeWidth: CGFloat { Self.leadingInset + min(ceil(label.intrinsicContentSize.width), Self.maxWidth) + (icon == nil ? 0 : 26) }
+    var wholeWidth: CGFloat { Self.leadingInset + min(ceil(label.intrinsicContentSize.width), Self.maxWidth) + (icon == nil ? 0 : 26) + before.wholeWidth }
 
     private let label = NSTextField(labelWithString: "")
     private let picture = IconButton()
+    private let before = TitleProject()
 
     init() {
         super.init(frame: .zero)
@@ -36,10 +39,11 @@ final class PageTitle: NSView {
         label.lineBreakMode = .byTruncatingTail
         label.allowsExpansionToolTips = true
         // Under what the toolbar measures an item's least width at, or that is the whole title.
-        label.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        label.setContentCompressionResistancePriority(.init(2), for: .horizontal)
         picture.isHidden = true
-        let row = NSStackView(views: [picture, label])
+        let row = NSStackView(views: [picture, before, label])
         row.spacing = 8
+        row.setCustomSpacing(TitleProject.gap, after: before)
         row.detachesHiddenViews = true
         row.translatesAutoresizingMaskIntoConstraints = false
         addSubview(row)
@@ -79,4 +83,39 @@ final class PageTitle: NSView {
         /// One that opens nothing is a picture.
         override func hitTest(_ point: NSPoint) -> NSView? { press == nil ? nil : super.hitTest(point) }
     }
+}
+
+/// The project a session is in, quiet before its name with a slash between. Short of room, it gives way first.
+final class TitleProject: NSStackView {
+    static let gap: CGFloat = 6, maxWidth: CGFloat = 160
+    private let name = NSTextField(labelWithString: ""), slash = NSTextField(labelWithString: "/")
+    /// What a press on it does, where the title is a button.
+    var press: (() -> Void)?
+    /// What it takes shown whole, with the gap after it.
+    var wholeWidth: CGFloat { isHidden ? 0 : min(ceil(name.intrinsicContentSize.width), Self.maxWidth) + ceil(slash.intrinsicContentSize.width) + Self.gap * 2 }
+
+    init() {
+        super.init(frame: .zero)
+        spacing = Self.gap
+        for label in [name, slash] { label.font = PageTitle.font; addArrangedSubview(label) }
+        name.textColor = Theme.palette.textSecondary.nsColor
+        slash.textColor = Theme.palette.textTertiary.nsColor
+        slash.setAccessibilityElement(false)
+        name.lineBreakMode = .byTruncatingTail
+        name.allowsExpansionToolTips = true
+        // No wider than its words, or the title would stand apart from it.
+        setHuggingPriority(.init(900), for: .horizontal)
+        // Before the title it precedes, and as that is, under what the toolbar measures an item's least width at.
+        name.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        name.widthAnchor.constraint(lessThanOrEqualToConstant: Self.maxWidth).isActive = true
+        isHidden = true
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func show(_ project: String?) {
+        name.stringValue = project ?? ""
+        isHidden = project == nil
+    }
+    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : press == nil ? super.hitTest(point) : self }
+    override func mouseDown(with event: NSEvent) { if let press { press() } else { super.mouseDown(with: event) } }
 }

@@ -510,7 +510,6 @@ extension AppViewModel {
             showTerminal: showTerminal,
             // Only a web link is followed: a file it names is on the other Mac.
             openLink: { url in ["http", "https"].contains(url.scheme?.lowercased()) ? openLink(url) : true },
-            fork: nil,
             takesFiles: false,
             placeholder: session.agent.chatPlaceholder,
             interval: .milliseconds(500))

@@ -114,6 +114,8 @@ struct SidebarEntry: Equatable {
     /// The paired Mac whose section this heads.
     var remotePeer: String? { id.hasPrefix(Self.remotePrefix) ? String(id.dropFirst(Self.remotePrefix.count)) : nil }
     static let remotePrefix = "label:remote:"
+    /// A paired Mac's row, not this Mac's.
+    var remote: Bool { id.hasPrefix("remote-") }
     /// A folder, a project's or the chats', which a click opens and closes.
     var folds: Bool { role == .project }
     /// A folder with a button that starts something in it: a paired Mac's has none here.
@@ -150,6 +152,8 @@ struct SidebarEntry: Equatable {
     var badge = 0
     /// A session's or chat's row of two lines: its name, and what it is at (`SidebarPreview`).
     var twoLines = false
+    /// Listed first, in Pinned or at the top of its paired Mac's section, rather than among the others.
+    var pinned = false
     /// Tasks' or a paired Mac's heading while its list leaves some out (`SidebarListOptions.filters`).
     var filtering = false
 
@@ -160,11 +164,15 @@ struct SidebarEntry: Equatable {
     /// What a session's menu names it by: this Mac's session id, or a paired Mac's session row id
     /// (`AppViewModel.remoteSession(_:)` reads it back).
     var sessionKey: String? { sessionID ?? (id.hasPrefix("remote-session:") ? id : nil) }
+    /// What Pin and Unpin name the row by, a project's, a session's or a chat's, this Mac's or a paired one's; nil for
+    /// one that cannot be pinned.
+    var pinKey: String? { isThread || projectID != nil || id.hasPrefix("remote-project:") ? id : nil }
     var chatID: String? { if case .chat(let id) = destination { id } else { nil } }
 
-    /// Dashboard, Pull Requests and Automation, then the Tasks heading with the projects, each a folder of
+    /// Dashboard, Pull Requests and Automation, then what is pinned under a heading of its own while anything is
+    /// (`pinnedRows`), listed nowhere else, then the Tasks heading with the projects, each a folder of
     /// its sessions. Headings are flat rows, not groups, but each shows or hides the rows after it up to the
-    /// next heading: a click closes Tasks, Sessions or a paired Mac's section (`order.hiddenSections`).
+    /// next heading: a click closes Pinned, Tasks, Sessions or a paired Mac's section (`order.hiddenSections`).
     ///
     /// After the projects come the chats in a folder of their own, a bubble where a project has its folder:
     /// every one of them, a project's or not, newest first (as `chats` comes), each by its title alone. That
@@ -212,7 +220,7 @@ struct SidebarEntry: Equatable {
             heading.disclosure = open(id)
             return heading
         }
-        let every = displayOrder(sessions, dragged: order.sessions).map { row($0) }
+        var every = displayOrder(sessions, dragged: order.sessions).map { row($0) }
         let projectIDs = Set(projects.map(\.id))
         var result: [Self] = [
             .init(id: "overview", title: String(localized: "Dashboard"), symbol: "dashboard", destination: .overview),
@@ -220,16 +228,22 @@ struct SidebarEntry: Equatable {
                   destination: .pullRequests, badge: pullRequests),
             .init(id: "automation", title: String(localized: "Automation"), symbol: "automation", destination: .automation)
         ]
+        var talks = chats.map { row($0) }
+        var folders = projects.map { project in
+            Folder(id: project.id, name: project.name, row: folder("project:\(project.id)", project.name, symbol: project.symbol, detail: project.workspace,
+                                                                   destination: .project(project.id), []))
+        }
+        let pinned = pinnedRows(order.pinned, from: &folders, sessions: &every, chats: &talks, by: list, since: since, kept: kept)
+        if !pinned.isEmpty {
+            result.append(label(pinnedID, String(localized: "Pinned")))
+            if open(pinnedID) { result += pinned }
+        }
         // Always there: with filters that leave nothing, its menu is the way back.
         var heading = label(projectsID, String(localized: "Tasks"))
         heading.filtering = list.filters
         result.append(heading)
         if open(projectsID) {
-            let folders = projects.map { project in
-                Folder(id: project.id, name: project.name, row: folder("project:\(project.id)", project.name, symbol: project.symbol, detail: project.workspace,
-                                                                       destination: .project(project.id), []))
-            }
-            result += listing(folders, sessions: every, chats: chats.map { row($0) }, chatsID: chatsID, by: list, since: since, kept: kept)
+            result += listing(folders, sessions: every, chats: talks, chatsID: chatsID, by: list, since: since, kept: kept)
         }
         // Sessions whose project was deleted stay, under a heading of their own: listed bare after the
         // projects they read as the last project's.
@@ -243,7 +257,7 @@ struct SidebarEntry: Equatable {
             var heading = label(remotePrefix + section.peer.id, section.peer.name)
             heading.filtering = list.filters
             result.append(heading)
-            if open(heading.id) { result += remoteRows(section, list: list, places: places, kept: kept, now: now) }
+            if open(heading.id) { result += remoteRows(section, list: list, pinned: order.pinned, places: places, kept: kept, now: now) }
         }
         return result
     }
@@ -298,6 +312,39 @@ struct SidebarEntry: Equatable {
         return rows.enumerated().sorted { before($0.element, $1.element) ?? ($0.offset < $1.offset) }.map(\.element.entry)
     }
 
+    /// The rows `pins` names, in that order, taken out of what is left to list: a project whole, a folder of its
+    /// sessions that are not pinned themselves, and a session or a chat as a row of its own, a session with its
+    /// project after its name. Pinned, a row is listed whatever is filtered; a folder's sessions still go by the
+    /// agent and the days asked for.
+    private static func pinnedRows(_ pins: [String], from folders: inout [Folder], sessions: inout [Row], chats: inout [Row],
+                                   by list: SidebarListOptions, since: Date?, kept: SidebarDestination?) -> [Self] {
+        guard !pins.isEmpty else { return [] }
+        let keys = Set(pins)
+        let names = Dictionary(folders.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        var rows: [String: Self] = [:]
+        for row in sessions + chats where keys.contains(row.entry.id) {
+            var entry = row.entry
+            entry.subtitle = names[row.project] ?? ""
+            rows[entry.id] = entry
+        }
+        sessions.removeAll { keys.contains($0.entry.id) }
+        chats.removeAll { keys.contains($0.entry.id) }
+        let anyProject = list.with { $0.only = nil }
+        for folder in folders where keys.contains(folder.row.id) {
+            var entry = folder.row
+            entry.children = sorted(sessions.filter { $0.project == folder.id && $0.listed(by: anyProject, since: since, kept: kept) }, by: list.sort)
+            rows[entry.id] = entry
+        }
+        let whole = Set(folders.filter { keys.contains($0.row.id) }.map(\.id))
+        sessions.removeAll { whole.contains($0.project) }
+        folders.removeAll { whole.contains($0.id) }
+        return pins.compactMap { key in
+            var entry = rows.removeValue(forKey: key)
+            entry?.pinned = true
+            return entry
+        }
+    }
+
     /// What a heading has under it, this Mac's Tasks or a paired Mac's, as `list` says: the projects' folders, then
     /// what is listed without one, then the chats' folder. `strays`: sessions of no project in `folders` are listed too.
     private static func listing(_ folders: [Folder], sessions: [Row], chats: [Row], chatsID: String, by list: SidebarListOptions,
@@ -349,10 +396,10 @@ struct SidebarEntry: Equatable {
         folder(id, String(localized: "Chats"), symbol: "chat", chats)
     }
 
-    /// A paired Mac's rows, as this Mac's are: a folder for each project there, sessions of no project it
+    /// A paired Mac's rows, as this Mac's are: what is pinned on this Mac, then a folder for each project there, sessions of no project it
     /// listed, then its chats in theirs, listed as `list` says. No row names a path of this Mac's, so none
     /// offers Finder; a session opens its terminal there, and a chat opens read-only.
-    static func remoteRows(_ section: SidebarRemoteSection, list: SidebarListOptions = .init(), places: SidebarPlaces = .init(),
+    static func remoteRows(_ section: SidebarRemoteSection, list: SidebarListOptions = .init(), pinned: [String] = [], places: SidebarPlaces = .init(),
                            kept: SidebarDestination? = nil, now: Date = Date()) -> [Self] {
         let peer = section.peer
         func row(_ session: WorkspaceSession) -> Row {
@@ -376,16 +423,21 @@ struct SidebarEntry: Equatable {
             return Row(entry, project: chatsID, cli: chat.cli, state: SidebarChatStatus(chat).session, since: chat.workingSince,
                        last: chat.lastTurnAt, created: chat.createdAt, places: places, now: now)
         }
-        let folders = section.projects.map { project in
+        var folders = section.projects.map { project in
             Folder(id: project.id, name: project.name,
                    row: folder("remote-project:\(peer.id):\(project.id)", project.name, symbol: Project.symbol(for: project.icon), []))
         }
-        return listing(folders, sessions: section.sessions.map { row($0) }, chats: section.chats.map { row($0) },
-                       chatsID: "remote-chats:\(peer.id)", by: list, since: list.since(now), kept: kept, strays: true, made: section.made)
+        var sessions = section.sessions.map { row($0) }, chats = section.chats.map { row($0) }
+        let since = list.since(now)
+        let first = pinnedRows(pinned, from: &folders, sessions: &sessions, chats: &chats, by: list, since: since, kept: kept)
+        return first + listing(folders, sessions: sessions, chats: chats,
+                       chatsID: "remote-chats:\(peer.id)", by: list, since: since, kept: kept, strays: true, made: section.made)
     }
 
     /// The session to show once those `removed` are gone, `shown` among them: the next in its folder as `entries` list
-    /// it, else the one before. Without folders, the nearest of its project (`project`), else the nearest. Nil with none left.
+    /// it, else the one before. Without folders, the nearest of its project (`project`); a pinned one gives way to its
+    /// project's elsewhere too. Else the nearest,
+    /// but for a pinned one, whose neighbours are any project's. Nil with none left.
     static func successor(of shown: SidebarDestination, without removed: Set<SidebarDestination>, in entries: [Self],
                           project: (SidebarDestination) -> String?) -> SidebarDestination? {
         // Each folder's rows, and the rows of no folder under each heading.
@@ -396,11 +448,18 @@ struct SidebarEntry: Equatable {
         guard let list = rows.first(where: { $0.contains(shown) }), let index = list.firstIndex(of: shown) else { return nil }
         let left = (list[(index + 1)...] + list[..<index].reversed()).filter { !removed.contains($0) }
         let home = project(shown)
-        return left.first { project($0) == home } ?? left.first
+        if let near = left.first(where: { project($0) == home }) { return near }
+        // Pinned rows and their folder are apart: the project may have others under another heading.
+        let elsewhere = home == nil ? nil : rows.lazy.joined().first { !removed.contains($0) && $0 != shown && project($0) == home }
+        // Those pinned beside it are any project's, and no neighbours of it.
+        let pinned = entries.contains { $0.pinned && $0.destination == shown }
+        return elsewhere ?? (pinned ? nil : left.first)
     }
 
     /// The Chats folder's id.
     static let chatsID = "chats"
+    /// The Pinned heading's id.
+    static let pinnedID = "label:pinned"
     /// The Tasks heading's id: it offers New Project under the pointer.
     static let projectsID = "label:projects"
 

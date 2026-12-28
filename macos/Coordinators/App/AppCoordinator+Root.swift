@@ -15,6 +15,8 @@ import Foundation
     func openTerminal()
     func moveProject(_ id: String, before: String?)
     func moveSession(_ id: String, before: String?)
+    func movePinned(_ key: String, before: String?)
+    func togglePin(_ key: String)
     func makeSessionRemoval(_ id: String) -> SessionRemovalViewModel?
     func openGitClient(_ id: String)
     /// A paired Mac's session's terminal screen, or nil while that Mac has not listed it.
@@ -42,6 +44,8 @@ extension RootCoordinating {
     func toggleSection(_ id: String) {}
     func moveProject(_ id: String, before: String?) {}
     func moveSession(_ id: String, before: String?) {}
+    func movePinned(_ key: String, before: String?) {}
+    func togglePin(_ key: String) {}
     func setSidebarList(_ list: SidebarListOptions, on peer: String?) {}
     func newRemoteProject(on peer: String) {}
     func makeSessionRemoval(_ id: String) -> SessionRemovalViewModel? { nil }
@@ -91,6 +95,8 @@ extension AppCoordinator {
         case .toggleSection(let id): rootRuntime?.toggleSection(id)
         case .moveProject(let id, let before): rootRuntime?.moveProject(id, before: before)
         case .moveSession(let id, let before): rootRuntime?.moveSession(id, before: before)
+        case .movePinned(let key, let before): rootRuntime?.movePinned(key, before: before)
+        case .togglePin(let key): rootRuntime?.togglePin(key)
         case .reconnect: Task { [weak rootRuntime] in await rootRuntime?.reconnect() }
         case .openTerminal: rootRuntime?.openTerminal()
         case .removeSession(let id): presentRemoval { rootRuntime?.makeSessionRemoval(id) }

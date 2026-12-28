@@ -62,8 +62,9 @@ import AppKit
         if model.showsBuildActions {
             return [WindowToolbarItem("build-title", style: .title, key: context.id, priority: .high) { [model] in SessionWorkspaceBuildTitle(model: model) }]
         }
-        let title = model.title, icon = icon
+        let project = model.projectName, title = model.title, icon = icon
         return [WindowToolbarItem("title", style: .title, key: context.id, priority: .high) { PageTitle() } update: { page in
+            page.project = project
             page.title = title
             page.icon = icon
         }]

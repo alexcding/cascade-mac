@@ -194,8 +194,6 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     @ObservationIgnored private let openLink: (URL) -> Bool
     /// Opens a file the conversation names, at a line when it gives one.
     @ObservationIgnored private let openFile: (_ path: String, _ line: Int?) -> Void
-    /// Fork Session: a new session carrying this conversation on; none for another Mac's session.
-    @ObservationIgnored private let forkSession: (() -> Void)?
     /// Files on this Mac can go with a message: not to another Mac's agent, which cannot read them.
     let takesFiles: Bool
     @ObservationIgnored private let thread: Thread
@@ -257,7 +255,6 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
          showTerminal: @escaping () -> Void = {},
          openLink: @escaping (URL) -> Bool = { _ in false },
          openFile: @escaping (_ path: String, _ line: Int?) -> Void = { _, _ in },
-         fork: (() -> Void)? = {},
          takesFiles: Bool = true,
          placeholder: String? = nil,
          stage: @escaping (TerminalPastePayload.Stageable) async -> String? = { await TerminalPastePayload.stage($0) },
@@ -278,7 +275,6 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         self.showTerminal = showTerminal
         self.openLink = openLink
         self.openFile = openFile
-        self.forkSession = fork
         self.takesFiles = takesFiles
         self.stage = stage
         self.interval = interval
@@ -290,11 +286,6 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     func zoom(_ delta: Double?) {
         if !retired { ChatPageZoom.step(delta) }
     }
-
-    /// Fork Session is offered once the agent has answered: there is a conversation to carry on.
-    var forks: Bool { forkSession != nil }
-    var canFork: Bool { !retired && forks && turns.contains { $0.role == .assistant } }
-    func fork() { if canFork { forkSession?() } }
 
     /// Polls only while shown. An unchanged transcript answers with its revision alone.
     func appear() {

@@ -32,6 +32,9 @@ final class TranscriptChatOverlay: PaintedView {
     private let agent: SessionAgent
     private let state: () -> State
     private var page: TerminalChatPage?
+    private var quick: SessionQuickMenu?
+    /// Wide enough for the glass menu beside the conversation.
+    private var roomy: Bool { SessionQuickMenu.fits(bounds.width) }
     private var observing: [Observing] = []
     private var gone = false
 
@@ -49,6 +52,10 @@ final class TranscriptChatOverlay: PaintedView {
             Observing(reading: { chat.native }) { [weak self] in self?.show($0) },
             Observing(reading: { (state().active, chat.focusRequest, chat.native != nil) }) { [weak self] _ in self?.takeKeyboard() },
         ]
+        // Once the conversation is drawn: glass put up over a view with nothing in it yet stays grey.
+        if let workspace {
+            observing.append(Observing(changed: { chat.native?.inSight == true && workspace.session != nil }) { [weak self] in self?.offer($0) })
+        }
         // A session of this Mac tells its chat itself, on screen or not.
         if workspace == nil { observing.append(Observing(reading: state) { chat.take($0) }) }
     }
@@ -72,6 +79,24 @@ final class TranscriptChatOverlay: PaintedView {
             }
         }
         page?.fill(self)
+        if let quick { addSubview(quick) }
+    }
+
+    // MARK: The glass menu
+
+    private func offer(_ on: Bool) {
+        guard on != (quick != nil) else { return }
+        quick?.removeFromSuperview()
+        quick = on ? workspace.map(SessionQuickMenu.init(model:)) : nil
+        if let quick { addSubview(quick) }
+        needsLayout = true
+    }
+    override func layout() {
+        super.layout()
+        guard let quick else { return }
+        quick.isHidden = !roomy
+        let size = quick.intrinsicContentSize
+        quick.frame = NSRect(x: bounds.width - SessionQuickMenu.trailing - size.width, y: SessionQuickMenu.top, width: size.width, height: size.height)
     }
 
     /// Takes the keyboard from the terminal when it appears, and again when a session switched to by
@@ -98,7 +123,6 @@ final class TranscriptChatOverlay: PaintedView {
         return .init(input: workspace?.terminal?.chatInput, agent: agent, model: listed?.name ?? running?.model ?? chat.turns.last { $0.model != nil }?.model ?? chat.agentName,
                      effort: running?.effort.flatMap { effort in listed?.efforts.first { $0.id == effort }?.name },
                      tokens: status?.tokens, window: status?.window, percent: status?.percent,
-                     fork: chat.forks ? { [chat] in chat.fork() } : nil, canFork: chat.canFork,
                      panel: workspace.map { [agent] workspace in { close in AgentModelPanel.session(workspace, agent: agent, done: close) } })
     }
 }

@@ -510,6 +510,27 @@ actor Remote: RemoteServing {
         #expect(manual.selected == session)
     }
 
+    /// A task pinned on the Mac stands in no folder, yet it and its project's others are neighbours.
+    @Test func aRemovedTaskGivesWayToItsProjectsPinnedOne() async throws {
+        func task(_ id: String, _ project: String) -> Session {
+            Session(id: id, projectId: project, name: id, title: "", branch: id, worktree: "/\(id)", cli: "claude")
+        }
+        let other = task("x", "q"), pinned = task("a", "p"), last = task("b", "p")
+        let all = [SidebarGroup(folder: nil, items: ["x"]), .init(folder: nil, items: ["a"]), .init(folder: "p", items: ["b"])]
+        for (shown, next) in [(last, pinned), (pinned, last)] {
+            await remote.arrange(all, tasks: [other, pinned, last], threads: [])
+            let model = container.sessions(mac), workspace = SessionCoordinator(container: container, mac: mac)
+            await model.refresh()
+            workspace.select(shown, run: nil)
+            workspace.reconcile(model)
+            #expect(workspace.selected?.id == shown.id)
+            await remote.arrange(all.filter { $0.items != [shown.id] }, tasks: [other, next], threads: [])
+            await model.refresh()
+            workspace.reconcile(model)
+            #expect(workspace.selected?.id == next.id)
+        }
+    }
+
     /// The app opens on the one task that was shown last, whichever Mac's it is, and on the first once that one is gone.
     @Test func aRelaunchOpensOnTheTaskShownLast() async throws {
         let suite = "chat-test-\(UUID().uuidString)"

@@ -14,9 +14,6 @@ final class ChatBox: NSView {
         var tokens: Int?
         var window: Int?
         var percent: Double?
-        /// Fork Session; none for another Mac's.
-        var fork: (() -> Void)?
-        var canFork = false
         /// The model panel, handed what closes it; none where the model is only named.
         var panel: ((_ close: @escaping () -> Void) -> NSView)?
     }
@@ -38,7 +35,6 @@ final class ChatBox: NSView {
     private let plus = ComposerDisc(), start = ComposerDisc()
     private let permission = ComposerPill(.init(title: "", chevron: true), identifier: "chat-composer-permission")
     private let mode = ComposerPill(.init(title: "", active: true), identifier: "chat-composer-mode")
-    private let fork = ComposerPill(.init(symbol: "arrow.triangle.branch", title: String(localized: "Fork Session")), identifier: "chat-composer-fork")
     private let notice = ComposerPill(.init(title: "", interactive: false))
     private let named = ComposerPill(.init(agent: .shell, title: "", interactive: false))
     private let meter = MeterButton()
@@ -74,7 +70,7 @@ final class ChatBox: NSView {
         coordinator.targeted = { [weak sheet] in sheet?.ringed = $0 && composer.takesFiles }
         composer.field = text
         wire()
-        sheet.row.show(leading: [plus], chips: [fork, permission, mode], agent: [notice, model, named, meter, mic], start: [start])
+        sheet.row.show(leading: [plus], chips: [permission, mode], agent: [notice, model, named, meter, mic], start: [start])
         observing = [
             Observing { [weak self] in self?.show() },
             Observing { [weak self] in self?.suggestions.show(composer.menu) },
@@ -114,7 +110,7 @@ final class ChatBox: NSView {
         showModel(info)
         if dictation.active != (strip != nil) {
             strip = dictation.active ? DictationStrip(dictation) : nil
-            sheet.row.show(leading: [plus], chips: strip == nil ? [fork, permission, mode] : [], agent: strip.map { [$0] } ?? [notice, model, named, meter, mic], start: [start])
+            sheet.row.show(leading: [plus], chips: strip == nil ? [permission, mode] : [], agent: strip.map { [$0] } ?? [notice, model, named, meter, mic], start: [start])
         }
         mic.show(enabled: dictates)
         showStart()
@@ -138,9 +134,6 @@ final class ChatBox: NSView {
     }
 
     private func showChips(_ info: Terminal?) {
-        fork.isHidden = info?.fork == nil
-        fork.isEnabled = isEnabled && info?.canFork == true
-        fork.look.interactive = info?.canFork == true
         permission.isHidden = info != nil || composer.permission == nil
         if info == nil, let shown = composer.permission {
             let chosen = shown.rows.first(where: \.selected)?.id
@@ -207,7 +200,6 @@ final class ChatBox: NSView {
         plus.press = { [weak self] in self?.add() }
         permission.press = { [weak self] in self?.choosePermission() }
         mode.press = { [composer] in composer.leaveMode() }
-        fork.press = { [weak self] in self?.terminal()?.fork?() }
         meter.press = { [weak self] in self?.openMeter() }
         model.opened = { [composer] in if composer.choosingModel != $0 { composer.choosingModel = $0 } }
         adding.closed = { [weak self] in self?.show() }

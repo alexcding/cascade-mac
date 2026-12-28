@@ -2,15 +2,27 @@ import AppKit
 import Foundation
 import Observation
 import Testing
+import XCTest
 
 @MainActor @Observable private final class WorkspaceFixture: WorkspaceServing {
     var state = SessionWorkspaceState()
     var tabShell: TerminalSession?
     func workspaceShell(_ tab: WorkspaceToolTab, in context: WorkspaceContext) -> TerminalSession? { tabShell }
+    var pins: [String] = []
+    var renames: [String] = []
+    var suggestion: () async throws -> String = { throw SessionNameUnavailable() }
+    func toggleWorkspacePin(_ session: String) { pins.append(session) }
+    func renameWorkspaceSession(_ session: String, to name: String) { renames.append("\(session)=\(name)") }
+    func suggestWorkspaceName(_ session: String) async throws -> String { try await suggestion() }
     var actions: [SessionWorkspaceViewModel.Action] = []
     var contextIDs: [String] = []
     func workspaceState(in context: WorkspaceContext) -> SessionWorkspaceState { state }
     var transcriptReads = 0
+    var thread: JSONValue = .null
+    func agentTranscriptThread(_ query: TranscriptThreadQuery, since: String?, part: ChatPart) async throws -> JSONValue {
+        guard thread != .null else { return ["revision": "", "snapshot": nil] }
+        return ["revision": "t1", "snapshot": ["snapshotSequence": 1, "thread": thread]]
+    }
     func agentTranscript(cli: String, worktree: String, since: String?, conversation: String?) async throws -> AgentTranscript {
         transcriptReads += 1
         return AgentTranscript(revision: "", turns: [], hooks: nil)
@@ -37,6 +49,54 @@ import Testing
     func buildDestination(runtime: BuildWorkspaceViewModel) -> BuildDestinationViewModel {
         native.buildDestination(runtime: runtime)
     }
+}
+
+/// The title menu's Pin and Auto Rename: the agent's name is saved, but never over one typed meanwhile.
+@MainActor @Test func theTitleMenuPinsAndNamesItsSession() async {
+    let context = WorkspaceContext(id: "task:s", sourceURL: "", title: "")
+    let service = WorkspaceFixture(), model = SessionWorkspaceViewModel(context: context, service: service)
+    model.togglePin(); await model.autoRename()
+    #expect(service.pins.isEmpty && service.renames.isEmpty && model.namingError == nil, "no session, nothing to name")
+    service.state.session = WorkspaceSession(id: "s", projectId: "p", workspace: "/tmp", worktree: "/tmp/s", title: "",
+                                             branch: "s", url: "", createdAt: nil)
+    model.togglePin()
+    #expect(service.pins == ["s"])
+    await model.autoRename()
+    #expect(service.renames.isEmpty && model.namingError != nil && !model.naming)
+    model.run()
+    #expect(model.namingError == nil, "a Run has the title to itself")
+    service.suggestion = { "Better name" }
+    await model.autoRename()
+    #expect(service.renames == ["s=Better name"] && model.namingError == nil && !model.naming)
+    service.suggestion = { service.state.session?.name = "Typed"; return "Late name" }
+    await model.autoRename()
+    #expect(service.renames == ["s=Better name"], "a name typed while the agent thought stays")
+}
+
+/// The chat's glass menu: there only beside the conversation, and what it opens comes in the pane, once.
+@MainActor @Test func theQuickMenuOpensChangesInThePane() {
+    #expect(!SessionQuickMenu.fits(1200) && SessionQuickMenu.fits(1280))
+    let context = WorkspaceContext(id: "task:s", sourceURL: "", title: "")
+    let service = WorkspaceFixture(), model = SessionWorkspaceViewModel(context: context, service: service)
+    model.onAction = { [weak service, weak context] action in if let context { service?.record(action, in: context) } }
+    func session(_ url: String) -> WorkspaceSession {
+        WorkspaceSession(id: "s", projectId: "p", workspace: "/tmp", worktree: "/tmp/s", title: "", branch: "s", url: url, createdAt: nil)
+    }
+    service.state.session = session("session:s")
+    service.state.connected = true; service.state.canPresent = true
+    model.setActive(true)
+    #expect(model.pullRequestNumber == nil)
+    context.setPane(.off)
+    model.openChanges()
+    #expect(service.actions.last == .operation(.changes))
+    let asked = service.actions.count
+    context.setPane(.diff)
+    model.openChanges()
+    #expect(service.actions.count == asked && context.pane == .diff, "Changes on screen stays")
+    service.state.session = session("https://github.com/o/r/pull/482")
+    #expect(model.pullRequestNumber == "#482")
+    service.state.session = session("https://x.atlassian.net/browse/PROJ-1")
+    #expect(model.pullRequestNumber == nil, "a ticket is no pull request")
 }
 
 /// The toolbar's toggle shows and hides the pane as it was; Diff's tab opens through the app,
@@ -460,6 +520,13 @@ import Testing
     #expect(SessionWorkspaceToolbar(context: context, model: model).toolbar.leading.map(\.id) == ["build-title"])
     service.state.project?.ide = "vscode"
     #expect(SessionWorkspaceToolbar(context: context, model: model).toolbar.leading.map(\.id) == ["title"])
+    // Its project's name goes before its own, but never twice, nor where there is no session.
+    service.state.title = "Title"
+    #expect(model.projectName == "Project")
+    service.state.title = "Project"
+    #expect(model.projectName == nil)
+    service.state.title = "Title"; service.state.session = nil
+    #expect(model.projectName == nil)
 }
 
 @MainActor private func views<V: NSView>(_ type: V.Type, in root: NSView) -> [V] {
@@ -539,4 +606,72 @@ import Testing
     let ended = service.transcriptReads
     try await Task.sleep(for: .milliseconds(2500))
     #expect(service.transcriptReads == ended, "nothing reads for a chat nobody shows")
+}
+
+/// The glass menu over a session's chat: beside the conversation where there is room, gone where there is none, and its rows do what they say.
+/// Not beside other tests, as those of Swift Testing run: it handles the app's events, theirs among them.
+@MainActor final class SessionQuickMenuTests: XCTestCase {
+    func testTheGlassMenuStandsBesideTheChat() async throws {
+        _ = NSApplication.shared
+        let library = Bundle(for: SessionQuickMenu.self).bundleURL.deletingLastPathComponent().appendingPathComponent("Cascade.app/Contents/Frameworks/libCascadeChatView.dylib")
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: library.path), "The chat view was not built.")
+        ChatTranscript.library = library.path
+        let context = WorkspaceContext(id: "task:glass", sourceURL: "", title: "Glass")
+        let service = WorkspaceFixture(), model = SessionWorkspaceViewModel(context: context, service: service)
+        service.state.session = WorkspaceSession(id: "glass", projectId: "p", workspace: "/tmp", worktree: "/tmp/glass", title: "Fix login",
+                                                 branch: "glass", url: "https://github.com/o/r/pull/482", createdAt: nil, cli: "claude")
+        service.state.project = Project(id: "p", name: "cascade-mac", repo: "", color: nil, workspace: "/tmp", ide: "xcode")
+        service.state.title = "Fix login"
+        service.state.editorLabel = "Open in Xcode"
+        service.state.terminal = TerminalSession()
+        service.state.connected = true; service.state.canPresent = true
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../web/chat/test/fixtures/claude-turn-with-approval.json")
+        service.thread = try XCTUnwrap(try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: file))["done"]?["thread"])
+        model.onAction = { [weak service, weak context] action in if let context { service?.record(action, in: context) } }
+        defer { UserDefaults.standard.removeObject(forKey: "workspace.chatMode.glass"); withExtendedLifetime(context) {} }
+        model.setActive(true)
+        model.setChatShown(true)
+        let page = TranscriptChatOverlay(chat: try XCTUnwrap(model.chat), workspace: model, agent: .claude) { model.chatAgentState }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1400, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = page
+        let title = SessionWorkspaceBuildTitle(model: model)
+        title.frame = NSRect(x: 20, y: 20, width: 420, height: 30)
+        page.addSubview(title)
+        window.showInSight()
+        defer { page.leave(); window.contentView = nil; window.close() }
+        func settle(_ done: () -> Bool) async throws {
+            for _ in 0..<1000 where !done() {
+                // The chat is drawn only once its window hears it is seen.
+                while let event = NSApp.nextEvent(matching: .any, until: nil, inMode: .default, dequeue: true) { NSApp.sendEvent(event) }
+                page.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        var menu: SessionQuickMenu? { views(SessionQuickMenu.self, in: page).first }
+        try await settle { menu.map { !$0.isHidden && $0.frame.height > 0 } ?? false }
+        let shown = try XCTUnwrap(menu)
+        XCTAssertTrue(!shown.isHidden && shown.frame.maxX == page.bounds.width - SessionQuickMenu.trailing && shown.frame.minY == SessionQuickMenu.top, "\(shown.frame)")
+        var rows: [HoverTile] { views(HoverTile.self, in: shown) }
+        XCTAssertTrue(rows.map { $0.accessibilityIdentifier() } == ["session-quick-editor", "session-quick-run", "session-quick-changes", "session-quick-pull-request"])
+        XCTAssertTrue(rows.allSatisfy { shown.bounds.contains($0.convert($0.bounds, to: shown)) })
+        context.setPane(.off)
+        try XCTUnwrap(rows.first { $0.accessibilityIdentifier() == "session-quick-changes" }).performClick(nil)
+        XCTAssertTrue(service.actions.last == .operation(.changes))
+        window.setContentSize(NSSize(width: 1000, height: 700))
+        page.layoutSubtreeIfNeeded()
+        XCTAssertTrue(shown.isHidden, "no room beside the conversation")
+        // Over again once there is.
+        window.setContentSize(NSSize(width: 1400, height: 700))
+        page.layoutSubtreeIfNeeded()
+        XCTAssertTrue(!shown.isHidden)
+        service.state.session = WorkspaceSession(id: "glass", projectId: "p", workspace: "/tmp", worktree: "/tmp/glass", title: "Fix login",
+                                                 branch: "glass", url: "", createdAt: nil, cli: "claude")
+        try await settle { rows.count == 3 }
+        XCTAssertTrue(rows.count == 3)
+
+        // The title's menu has the session's own items, and presses on the project's name drop it too.
+        let items = SessionBuildMenu(model: model) {}.items.compactMap { $0.identifier?.rawValue }
+        XCTAssertTrue(items.suffix(3) == ["session-pin", "session-rename", "session-auto-rename"])
+    }
 }

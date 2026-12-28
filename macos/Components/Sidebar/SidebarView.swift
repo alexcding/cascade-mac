@@ -57,6 +57,7 @@ final class SidebarView: NSView {
                      onNewTask: viewModel.newTask(in:),
                      onNewRemoteTask: viewModel.newRemoteTask,
                      onMoveProject: viewModel.moveProject, onMoveSession: viewModel.moveSession,
+                     onMovePinned: viewModel.movePinned, onTogglePin: viewModel.togglePin,
                      onRemoveSession: viewModel.removeSession,
                      onRenameSession: viewModel.renameSession, onSuggestSessionName: viewModel.suggestSessionName,
                      onForkSession: viewModel.forkSession,

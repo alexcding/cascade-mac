@@ -277,6 +277,10 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
 - **A removed session on screen gives way to its neighbour**: the next session of its project as the sidebar lists it,
   else the one before (`SidebarEntry.successor`, by the rows as they stood before its terminal stopped); the Dashboard
   only when the project has none left. The iPhone app does the same (`SessionCoordinator.neighbor`).
+- **Pinned stands over Tasks, in the person's own order** (`SidebarOrder.pinned`, `SidebarEntry.pinnedRows`): projects, sessions
+  and chats, pinned from their right-click menu, the last pinned last, moved by dragging whatever Tasks is sorted by, and never
+  filtered out. A pinned row is listed nowhere else; a pinned project takes its sessions with it, but for those pinned themselves. A pin is
+  the window's, kept with the order: the backend is not told, and a paired Mac's rows are pinned here alone, first in its section.
 - **Tasks have one order by what is going on, Active First** (`SidebarListOptions.Sort.priority`, `SidebarPlaces`): a lit row,
   loading, yellow or green, stands by when it became lit, and going from one of these to another never moves it. Only going idle
   does, a green one looked at included, and only after five minutes (`linger`): right under the last lit row, over those idle before it. Never rank yellow over loading.
@@ -432,10 +436,12 @@ the `/` and `@` menus (`ComposerCompletion`), asked of the backend's `provider.l
 new-chat forms have the same box with no conversation behind it (`StartPage` over a `ChatComposing` model); there `/` is offered only where the
 CLI runs a command given as its first prompt (`AgentDriver.runsCommandAsFirstPrompt`; Codex sends it as words). A task's files go in its first prompt as `@path`.
 An image the agents take (PNG, JPEG, GIF, WebP) goes with the message; any other file or folder becomes an `@path` mention (`ChatPagePick`).
-The box is one sheet of the system's Liquid Glass with nothing over it (`ComposerSheet`), what is behind it faint in the box's own shape (`ComposerGlass`), the text on it and one row of controls at its foot, the
+The box is one sheet of the system's clear Liquid Glass (`ComposerSheet`; `ComposerGlass`, which the session's glass menu shares: a soft shadow round it and, on a light page, a line for the edges that page hides), what is behind it faint in the box's own shape, the text on it and one row of controls at its foot, the
 conversation gone at the foot of the margin under it, 16 points, lower than New Task's box stands (`ComposerMetrics.foot`). New Task's box has a grey tray on top
-with what it starts in, the project and a task's branch (`ComposerTray`). A terminal's box shows Fork Session for the permission
-mode, which the app does not know, and the session's own model and context.
+with what it starts in, the project and a task's branch (`ComposerTray`). A terminal's box shows no permission
+mode, which the app does not know, but the session's own model and context.
+Over a session's chat, at its top right, is a glass menu (`SessionQuickMenu`): the IDE and Run, its changes, and its
+pull request if it was started from one. It stands beside the conversation and is not there where the margin has no room for it.
 
 ## The Simulator pane
 
@@ -865,9 +871,9 @@ user collapses from the divider is told back to the workspace.
   toolbar items — items added or removed on a toggle jump while the column slides. A pane body
   must not reach into that zone: a view drawn into the top safe area covers the strip and takes its
   clicks. `SessionWorkspacePane` places the body under it.
-  The session toolbar is the title leading and Terminal / Chat trailing. An Xcode project's title
+  The session toolbar is the title leading (its project's name, quiet, then a slash and its own) and Terminal / Chat trailing. An Xcode project's title
   (`SessionWorkspaceBuildTitle`) is a menu: Open in Xcode, Run or Stop, Show Build Log once there is one (the log is nowhere else), and a menu each for the scheme and
-  the run destination. There is nothing in the middle: the agent's model and context are its own to show, in its status line in
+  the run destination, then the session's Pin, Rename… and Auto Rename (its agent names it, saved at once). There is nothing in the middle: the agent's model and context are its own to show, in its status line in
   the terminal (Cascade's `cascade-statusline.sh` draws one for Claude when the person has none) and
   in the message box in Chat; Compact and Clear are in the Product menu. Next Model (⌘D) and a preset's own key go
   through the app's key monitor ahead of the terminal; over the terminal they move a pick in the

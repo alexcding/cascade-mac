@@ -16,6 +16,30 @@ import Testing
         for _ in 0..<100 where !done() { try await Task.sleep(for: .milliseconds(10)) }
     }
 
+    // The project before a session's name has its own room, and the name no more than its words. Short of room, the
+    // project gives way first.
+    @Test func aSessionsTitleLeavesItsProjectRoom() throws {
+        let title = PageTitle(), alone = PageTitle()
+        title.project = "cascade-mac"
+        title.title = "Fix login"
+        alone.title = "Fix login"
+        #expect(title.wholeWidth > alone.wholeWidth + 60)
+        func label(_ text: String) throws -> NSTextField {
+            func find(_ view: NSView) -> NSTextField? { (view as? NSTextField).flatMap { $0.stringValue == text ? $0 : nil } ?? view.subviews.lazy.compactMap(find).first }
+            return try #require(find(title))
+        }
+        let project = try label("cascade-mac"), name = try label("Fix login")
+        func whole(_ label: NSTextField) -> Bool { label.frame.width >= label.intrinsicContentSize.width - 1 }
+        title.frame = NSRect(x: 0, y: 0, width: 400, height: 30)
+        title.layoutSubtreeIfNeeded()
+        #expect(whole(project) && whole(name), "\(project.frame) \(name.frame)")
+        let end = title.convert(project.bounds, from: project).maxX, start = title.convert(name.bounds, from: name).minX
+        #expect(start > end && start - end < 24, "no gap but the slash: \(end) \(start)")
+        title.frame.size.width = title.wholeWidth - 40
+        title.layoutSubtreeIfNeeded()
+        #expect(!whole(project) && whole(name), "\(project.frame) \(name.frame)")
+    }
+
     // A title has the width it asks for while there is room, its limit at most, and gives way before the
     // items after it do: they stay in the toolbar, beside a title cut short.
     @Test(.timeLimit(.minutes(1)), arguments: [3, 60, 400]) func aTitleIsCutOnlyWhereThereIsNoRoom(letters: Int) async throws {
