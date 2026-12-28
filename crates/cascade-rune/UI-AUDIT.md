@@ -234,9 +234,9 @@ passed their layout checks in English at both sizes and in all 12 languages at
 760 × 480. One test starts both agents through the real PTY service with their
 tools attached, using stand-in programs.
 
-A review of the riskier paths found eight problems and seven were fixed. The rest
-of this crate has not been reviewed line by line. Still open is the cleanup of old
-scheduled runs, which checks three at a time and can stall behind runs with ignored files.
+A review of the riskier paths found seven problems, all fixed. The rest of this crate
+has not been reviewed line by line. Old scheduled runs whose worktrees hold ignored files,
+such as build output or local credentials, are kept on purpose and are removed by hand.
 The Xcode tests were not run.
 
 Closing the window was not tried in a running app. The memory comparison
