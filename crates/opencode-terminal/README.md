@@ -11,7 +11,7 @@ python3 crates/opencode-terminal/regression.py macos/.build/opencode/cascade-pty
 
 Add `--idle` to the regression command to check that a detached shell stays alive and the helper exits 30 seconds after the last shell and client leave.
 
-The build stages a sparse checkout in `macos/.build/opencode`. The initial build needs network access for Git, Cargo, rustup and Zig. The two OpenCode components pin their own headless Ghostty VT dependencies. Cascade has no Ghostty XCFramework or separately built VT engine.
+The build stages a sparse checkout in `macos/.build/opencode`. The initial build needs network access for Git, Cargo, rustup and Zig. The two OpenCode components pin their own headless Ghostty VT dependencies. Cascade has no Ghostty XCFramework or separately built VT engine. What a fresh clone builds is kept in `~/Library/Caches/com.alexcding.cascade.build/terminal` under a fingerprint of this folder, and a checkout with no clone of its own takes it from there.
 
 The default font is [JetBrains Mono 2.304](https://github.com/JetBrains/JetBrainsMono/tree/v2.304/fonts/ttf). The four unmodified TTF faces in `fonts/` are embedded in the terminal library. The app bundles their SIL Open Font License from `fonts/OFL.txt`.
 

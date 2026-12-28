@@ -76,7 +76,7 @@ Xcode 26+. The Rust backend requires Rust 1.88+.
 
 The shared scheme's build pre-action runs `macos/scripts/bootstrap.sh`, which is
 idempotent and does everything else: installs rustup into `~/.cargo` if missing,
-builds the pinned OpenCode terminal and PTY service, and builds the backend in release mode. Its log is `macos/.build/bootstrap.log`.
+builds the pinned OpenCode terminal and PTY service, and builds the backend, for a Debug app in its `quick` profile (an edit in seconds, not minutes). Its log is `macos/.build/bootstrap.log`.
 
 ```bash
 # Rust alone, without Xcode

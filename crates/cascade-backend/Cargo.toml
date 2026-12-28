@@ -68,3 +68,16 @@ tokio = { version = "1.47", features = ["test-util"] }
 [profile.release]
 lto = "fat"
 codegen-units = 1
+
+# What a Debug app links (macos/scripts/bootstrap.sh): an edit here builds in seconds, where release takes minutes on one core.
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 256
+incremental = true
+opt-level = 1
+
+[profile.quick.package."*"]
+opt-level = 3
+[profile.quick.package.cascade-chat]
+opt-level = 1

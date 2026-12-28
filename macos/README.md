@@ -19,7 +19,9 @@ Select **Cascade → My Mac** and press **⌘R**. The shared scheme runs
 [`bootstrap.sh`](scripts/bootstrap.sh), which installs Rust through rustup if Cargo
 is missing, builds the pinned OpenCode terminal, and builds the Rust backend
 and PTY helper. It also bundles the PTY helper during the app build. The first run
-needs network access; subsequent builds are incremental. Bootstrap logs are in
+needs network access; subsequent builds are incremental. A Debug app links the backend's `quick` profile and a
+Release app its `release` one, which takes minutes to link. The chat view and the terminal are kept in
+`~/Library/Caches/com.alexcding.cascade.build`, so another checkout of the same source does not build them again. Bootstrap logs are in
 `macos/.build/bootstrap.log`.
 
 For a command-line build:
@@ -382,6 +384,9 @@ macos/.build/terminal-stress/Build/Products/Release/CascadeTerminalStress \
   --report /tmp/cascade-terminal-stress.json
 ```
 
+Run from Xcode, the scheme needs `bash macos/scripts/bootstrap.sh` first too: it links the release backend, which a
+Debug build of Cascade does not make.
+
 The harness exercises ten sessions and records machine/build metadata,
 input-to-parsed-output latency, queues, and process resource measurements. Check
 the report and process completion. These measurements do not establish physical
@@ -420,6 +425,9 @@ python3 macos/scripts/package-direct.py --local \
   --app "$PWD/macos/.build/xcode/Build/Products/Release/Cascade.app" \
   --output "$PWD/macos/.build/local-package"
 ```
+
+Packaging takes out the Intel copies of the frameworks and the private symbols. The binaries as they were
+are in `symbols` in the output, to read a crash report with; keep them with the release.
 
 For a signed release, use your Developer ID identity and existing notarytool
 Keychain profile:

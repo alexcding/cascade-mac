@@ -96,6 +96,19 @@ def sign_app(app, identity, local, app_entitlements=CONFIG / "Cascade.entitlemen
     run("codesign", "--verify", "--deep", "--strict", app)
 
 
+def slim(app, symbols):
+    """Take out what no one who runs the app needs: Intel copies, since the app is for Apple silicon alone, and the names of
+    private functions. The binaries as they were go to `symbols`, to read a crash report with."""
+    for binary in [path for path in app.rglob("*") if mach_o(path)]:
+        if len(subprocess.check_output(["lipo", "-archs", str(binary)], text=True).split()) > 1:
+            run("lipo", binary, "-thin", "arm64", "-output", binary)
+    symbols.mkdir()
+    for relative in ["Contents/MacOS/Cascade", "Contents/Frameworks/libcascade_terminal.dylib"]:
+        binary = app / relative
+        shutil.copy2(binary, symbols / binary.name)
+        run("strip", "-S", "-x", binary)
+
+
 def archive(app, target):
     run("ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", app, target)
 
@@ -188,6 +201,7 @@ def main():
         result.mkdir()
         staged_app = result / "Cascade.app"
         run("ditto", app, staged_app)
+        slim(staged_app, result / "symbols")
         entitlements = {}
         if args.provisioning_profile:
             entitlements = {"app_entitlements": cloud_entitlements(args.provisioning_profile, stage / "app.entitlements")}
@@ -207,7 +221,7 @@ def main():
         (disk / "Applications").symlink_to("/Applications", target_is_directory=True)
         dmg = result / "Cascade.dmg"
         run("hdiutil", "create", "-volname", "Cascade", "-srcfolder", disk,
-            "-format", "UDZO", "-ov", dmg)
+            "-format", "ULMO", "-ov", dmg)
         if not args.local:
             run("codesign", "--sign", args.identity, "--timestamp", dmg)
             notarize(dmg, credentials)

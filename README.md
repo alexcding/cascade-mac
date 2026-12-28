@@ -252,7 +252,6 @@ Thanks to [Ghostty](https://github.com/ghostty-org/ghostty),
 [OpenCode](https://github.com/anomalyco/opencode), [Rune](https://github.com/anomalyco/rune),
 [CodeEditSourceEditor](https://github.com/CodeEditApp/CodeEditSourceEditor),
 [Sparkle](https://github.com/sparkle-project/Sparkle),
-[SFSymbolsPickerForSwiftUI](https://github.com/alessiorubicini/SFSymbolsPickerForSwiftUI),
-[SFSafeSymbols](https://github.com/SFSafeSymbols/SFSafeSymbols), and the
+[WebRTC](https://github.com/stasel/WebRTC), and the
 [projects behind our shared chat view](crates/cascade-chat-view/SOURCES.md).
 Third-party dependencies retain their own licenses.

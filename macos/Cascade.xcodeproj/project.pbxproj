@@ -533,7 +533,7 @@
 				);
 				LIBRARY_SEARCH_PATHS = (
 					"$(inherited)",
-					"$(PROJECT_DIR)/../crates/cascade-backend/target/release",
+					"$(PROJECT_DIR)/../crates/cascade-backend/target/quick",
 					"$(PROJECT_DIR)/.build/opencode/lib",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
@@ -648,7 +648,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "$(PRODUCT_DISPLAY_NAME)";
 				LIBRARY_SEARCH_PATHS = (
 					"$(inherited)",
-					"$(PROJECT_DIR)/../crates/cascade-backend/target/release",
+					"$(PROJECT_DIR)/../crates/cascade-backend/target/quick",
 					"$(PROJECT_DIR)/.build/opencode/lib",
 				);
 				OTHER_LDFLAGS = (
@@ -720,7 +720,7 @@
 				);
 				LIBRARY_SEARCH_PATHS = (
 					"$(inherited)",
-					"$(PROJECT_DIR)/../crates/cascade-backend/target/release",
+					"$(PROJECT_DIR)/../crates/cascade-backend/target/quick",
 					"$(PROJECT_DIR)/.build/opencode/lib",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 26.0;

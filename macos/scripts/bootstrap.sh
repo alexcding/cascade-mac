@@ -34,8 +34,7 @@ fi
 log "Building OpenCode terminal and PTY service"
 "$ROOT/crates/opencode-terminal/build.sh" "${TARGET_BUILD_DIR:+$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH}" || fail "OpenCode build failed"
 
-# 3. The backend static library the app links (crates/cascade-backend/src/ffi.rs) and
-#    the PTY helper the shared scheme's launch arguments point at.
+# 3. The backend static library the app links (crates/cascade-backend/src/ffi.rs).
 #
 # Cargo goes through the shared normalized environment; see cargo-env.sh for why.
 . "$MACOS/scripts/cargo-env.sh"
@@ -57,8 +56,11 @@ if [[ -n "${CONFIGURATION:-}${CI:-}" && "$(sysctl -n hw.memsize)" -ge 2400000000
   trap '[[ -z "$CHAT_VIEW" ]] || kill -TERM -- "-$CHAT_VIEW" 2>/dev/null || true' EXIT
 fi
 
-log "Building the Rust backend library and PTY helper (release)"
-cargo_build build --manifest-path "$ROOT/crates/cascade-backend/Cargo.toml" --release --locked || fail "cascade-backend build failed"
+# The library alone: the server of the same name (--backend-path) is a second link of all of it, which the app has no use for.
+backend=release
+if [[ "${CONFIGURATION:-Release}" == Debug ]]; then backend=quick; fi
+log "Building the Rust backend library ($backend)"
+cargo_build build --manifest-path "$ROOT/crates/cascade-backend/Cargo.toml" --profile "$backend" --lib --locked || fail "cascade-backend build failed"
 if [[ -n "$CHAT_VIEW" ]]; then
   wait "$CHAT_VIEW" || { CHAT_VIEW=""; fail "could not build the shared chat view"; }
   CHAT_VIEW=""
