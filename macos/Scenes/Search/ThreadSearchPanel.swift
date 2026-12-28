@@ -58,7 +58,7 @@ final class ThreadSearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegat
         observing = [
             Observing { [weak self] in self?.list() },
             Observing { [weak self] in self?.showChips() },
-            Observing(reading: { model.highlighted }) { [weak self] in self?.light($0) },
+            Observing(changed: { model.highlighted }) { [weak self] in self?.light($0) },
             // Asked by the panel once it has the keyboard: asked as it appears, the field never took the cursor.
             Observing(reading: { model.focusRequests }) { [weak self] _ in self?.focus() },
         ]
@@ -111,10 +111,11 @@ final class ThreadSearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegat
         let place = scroll.contentView.bounds.origin, same = asked.map { $0 == (model.query, model.scope) } ?? false
         asked = (model.query, model.scope)
         table.reloadData()
-        scroll.contentView.scroll(to: same ? place : NSPoint(x: 0, y: -8))
         layout_()
+        // Where the person left it, if there is still that much of it: only another row lit scrolls it (`light`).
+        let clip = scroll.contentView
+        clip.scroll(to: same ? clip.constrainBoundsRect(NSRect(origin: place, size: clip.bounds.size)).origin : NSPoint(x: 0, y: -8))
         resized()
-        if same { light(lit) }
     }
     private func light(_ id: SidebarDestination?) {
         lit = id

@@ -8,10 +8,25 @@ enum ChatPageComposerField {
         var composer: ChatPageComposer
         weak var textView: ComposerTextView?
         var targeted: (Bool) -> Void = { _ in }
+        /// What was written for one chat is not undone in the next.
+        private var undo = UndoManager()
         /// Set while text that is no typing is being put in the field, which is not an edit to report.
         private var applying = false
 
         init(_ composer: ChatPageComposer) { self.composer = composer }
+
+        /// Another chat's box: its text is put in the field, and reported to neither. What an input method is still composing is the last one's.
+        func show(_ next: ChatPageComposer) {
+            if let textView, textView.hasMarkedText() {
+                textView.inputContext?.discardMarkedText()
+                textView.unmarkText()
+                report()
+            }
+            composer = next
+            show(next.text, caret: next.caret)
+            undo = UndoManager()
+        }
+        func undoManager(for view: NSTextView) -> UndoManager? { undo }
 
         func show(_ text: String, caret: Int) {
             guard let textView, textView.string != text, !textView.hasMarkedText() else { return }

@@ -45,13 +45,11 @@ final class TerminalStream: @unchecked Sendable {
 
 @MainActor final class WorkspaceTerminalView: NSView, NSSearchFieldDelegate, @preconcurrency NSTextInputClient {
     weak var state: TerminalViewState?
-    // Keep one layer for the next visible tab, without its frames. Split panes each need their own.
     @MainActor private final class RendererCache {
         let handle = oc_cache_new()!
         isolated deinit { oc_cache_drop(handle) }
     }
     private static let cache = RendererCache()
-    private static var spare: RuneLayer?
     private(set) var metal: RuneLayer?
     private var host: OpaquePointer?
     private(set) var stream: TerminalStream?
@@ -68,6 +66,8 @@ final class TerminalStream: @unchecked Sendable {
     private var selecting = false
     private var linkClick: (String, Bool, NSPoint)?
     private(set) var submittedFrameCount: UInt64 = 0
+    /// The size of the picture up; none until this terminal's own is.
+    private var drawn: NSSize?
     private(set) var grid: PtyGeometry?
     var openLink: (String, String?, Bool) -> Void = { _, _, _ in }
     var visibilityChanged: () -> Void = {}
@@ -105,7 +105,11 @@ final class TerminalStream: @unchecked Sendable {
     }
     override func viewDidHide() { super.viewDidHide(); schedule(); visibilityChanged() }
     override func viewDidUnhide() { super.viewDidUnhide(); refresh(); schedule(); visibilityChanged() }
-    override func layout() { super.layout(); refresh() }
+    override func layout() {
+        super.layout()
+        refresh()
+        if drawn != bounds.size { tick() }
+    }
     override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); refresh() }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); applyStyle() }
     func setSurfaceVisible(_ value: Bool) { visible = value; schedule() }
@@ -164,22 +168,28 @@ final class TerminalStream: @unchecked Sendable {
             if let metal {
                 if layer === metal { layer = CALayer() }
                 self.metal = nil
+                drawn = nil
                 metal.releaseFrames()
-                Self.spare = metal
             }
             return
         }
         guard task == nil else { return }
-        let drawable = Self.spare ?? RuneLayer()
-        Self.spare = nil
-        drawable.reclaimFrames()
+        // A new one each time: one that was another terminal's shows that one's picture for a frame, whatever is drawn in it.
+        let drawable = RuneLayer()
         metal = drawable
-        drawable.isHidden = true
         // Remote panels live in a clear window. WindowServer can hold all
         // its drawables while the display sleeps. Rune reads the pixels
         // directly, so keep that layer out of the window's presentation tree.
-        if window?.alphaValue != 0 { layer = drawable }
+        if window?.alphaValue != 0 {
+            layer = drawable
+            // Each picture goes up with what else changes on the screen, so neither an empty page nor one of another size is
+            // seen first. Never turned off again: a layer that goes back to its own time is left empty, one switch in three.
+            drawable.presentsWithTransaction = true
+        }
+        drawable.isHidden = true
+        drawable.contentsGravity = .topLeft
         updateLayerSize(window?.backingScaleFactor ?? 2)
+        tick()
         task = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 self?.tick()
@@ -192,6 +202,7 @@ final class TerminalStream: @unchecked Sendable {
         if oc_frame(host, Unmanaged.passUnretained(metal).toOpaque(), Self.cache.handle, capturing) {
             submittedFrameCount &+= 1
             metal.isHidden = false
+            drawn = bounds.size
             if let preedit { positionPreedit(preedit) }
         } else {
             metal.restWhenIdle()

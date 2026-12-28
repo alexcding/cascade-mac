@@ -58,7 +58,7 @@ final class PageTitle: NSView {
     private func showIcon() {
         picture.isHidden = icon == nil
         guard let icon else { return }
-        picture.image = icon.image
+        if picture.image !== icon.image { picture.image = icon.image }
         picture.contentTintColor = icon.symbol ? .secondaryLabelColor : nil
         picture.press = icon.press
         picture.isEnabled = icon.enabled

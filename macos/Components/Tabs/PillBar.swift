@@ -21,6 +21,8 @@ final class PillBar: NSView {
     private let track = PaintedView(Theme.palette.surfaceHover.nsColor)
     private let thumb: NSView
     private var parts: [Part] = []
+    /// Whose choice it shows: another's is there at once, as nothing was picked.
+    private var owner: AnyHashable?
     /// The symbols once more, in the glass thumb. A toolbar draws its items' glass over all else in them and keeps only what the glass
     /// holds clear, so the symbol under the thumb is this one, and its button's own is not drawn. They stand still as the thumb goes by.
     private var inGlass: NSView?
@@ -67,8 +69,9 @@ final class PillBar: NSView {
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override var isFlipped: Bool { true }
 
-    func show(_ segments: [Segment], selection: String) {
-        let moved = self.selection != selection && !self.segments.isEmpty && window != nil
+    func show(_ segments: [Segment], selection: String, of owner: AnyHashable? = nil) {
+        let moved = self.selection != selection && !self.segments.isEmpty && window != nil && owner == self.owner
+        self.owner = owner
         guard segments != self.segments || selection != self.selection else { return }
         if segments.map(\.id) != self.segments.map(\.id) {
             parts.forEach { $0.removeFromSuperview() }
@@ -77,7 +80,10 @@ final class PillBar: NSView {
         }
         self.segments = segments
         self.selection = selection
-        for (part, segment) in zip(parts, segments) { part.show(segment, size: fontSize, chosen: segment.id == selection, covered: inGlass != nil && segment.id == selection, identifier: "\(name)-\(segment.id)") }
+        let sliding = moved && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        for (part, segment) in zip(parts, segments) {
+            part.show(segment, size: fontSize, chosen: segment.id == selection, covered: inGlass != nil && !sliding && segment.id == selection, identifier: "\(name)-\(segment.id)")
+        }
         if let inGlass {
             inGlass.subviews = zip(parts, segments).filter { $0.1.symbol != nil }.map { part, _ in
                 let copy = Symbol(of: part)
@@ -87,7 +93,7 @@ final class PillBar: NSView {
             }
         }
         invalidateIntrinsicContentSize()
-        place(sliding: moved && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        place(sliding: sliding)
     }
 
     override var intrinsicContentSize: NSSize {
@@ -105,17 +111,42 @@ final class PillBar: NSView {
             x = part.frame.maxX
         }
         for copy in inGlass?.subviews ?? [] { if let part = (copy as? Symbol)?.part { copy.frame = part.frame } }
-        let still = NSRect(x: -chosen.minX, y: -chosen.minY, width: bounds.width, height: bounds.height)
-        guard sliding else { thumb.frame = chosen; inGlass?.frame = still; return }
+        guard sliding else {
+            // One still on its way goes there at once, instead of on to where it was going.
+            if self.sliding { NSAnimationContext.runAnimationGroup { $0.duration = 0; animator().thumbFrame = chosen } }
+            self.sliding = false
+            return thumbFrame = chosen
+        }
         self.sliding = true
+        slide += 1
+        let slide = slide
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.22
             context.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.3, 1)
-            thumb.animator().frame = chosen
-            inGlass?.animator().frame = still
+            animator().thumbFrame = chosen
         } completionHandler: {
-            MainActor.assumeIsolated { self.sliding = false; self.needsLayout = true }
+            MainActor.assumeIsolated {
+                // Another pick since has a slide of its own.
+                guard self.sliding, slide == self.slide else { return }
+                self.sliding = false
+                // The symbol under the glass is the glass's own from here on.
+                if self.inGlass != nil { zip(self.parts, self.segments).first { $0.1.id == self.selection }?.0.contentTintColor = .clear }
+                self.needsLayout = true
+            }
         }
+    }
+    private var slide = 0
+
+    /// The thumb, and with it the symbols in it, which stand still: moved in one step, as two animations of their own drift apart.
+    @objc private dynamic var thumbFrame: NSRect {
+        get { thumb.frame }
+        set {
+            thumb.frame = newValue
+            inGlass?.frame = NSRect(x: -newValue.minX, y: -newValue.minY, width: bounds.width, height: bounds.height)
+        }
+    }
+    override class func defaultAnimation(forKey key: NSAnimatablePropertyKey) -> Any? {
+        key == "thumbFrame" ? CABasicAnimation() : super.defaultAnimation(forKey: key)
     }
 
     private final class Thumb: PaintedView {

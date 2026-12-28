@@ -4,6 +4,7 @@ import AppKit
 /// at its foot "+", the permission and the mode, then the model, how full the conversation is and the round
 /// button. The `/` and `@` menu (`suggestions`) stands over it on the page, and never takes the
 /// keyboard from the text. What a terminal session's agent is and does is the app's to know (`Terminal`).
+/// It can go on to another chat (`show`): what it does, it does for the chat it shows then.
 final class ChatBox: NSView {
     /// What a terminal session shows where a chat has its permission, context and model.
     struct Terminal {
@@ -22,8 +23,8 @@ final class ChatBox: NSView {
     /// Off while something is asked in its place.
     var isEnabled = true { didSet { if isEnabled != oldValue { show(); endDictation() } } }
 
-    private let composer: ChatPageComposer
-    private let terminal: () -> Terminal?
+    private var composer: ChatPageComposer { coordinator.composer }
+    private var terminal: () -> Terminal?
     private let coordinator: ChatPageComposerField.Coordinator
     private let field = ComposerScrollView(frame: .zero)
     private let files = AttachmentRow()
@@ -47,33 +48,36 @@ final class ChatBox: NSView {
     private var observing: [Observing] = []
 
     init(_ composer: ChatPageComposer, terminal: @escaping () -> Terminal? = { nil }) {
-        self.composer = composer
         self.terminal = terminal
-        coordinator = .init(composer)
-        suggestions = ComposerSuggestions(highlight: composer.highlight, pick: composer.pick)
-        failure = DictationFailureLine(composer.dictation)
-        mic = DictationButton { composer.dictation.start(in: composer) }
+        let coordinator = ChatPageComposerField.Coordinator(composer)
+        self.coordinator = coordinator
+        suggestions = ComposerSuggestions(highlight: { coordinator.composer.highlight($0) }, pick: { coordinator.composer.pick($0) })
+        failure = DictationFailureLine { coordinator.composer.dictation.clearFailure() }
+        mic = DictationButton { coordinator.composer.dictation.start(in: coordinator.composer) }
         sheet = ComposerSheet(above: [files], field: field, below: [mobile, failure])
         super.init(frame: .zero)
         sheet.translatesAutoresizingMaskIntoConstraints = false
         addSubview(sheet)
         NSLayoutConstraint.activate([sheet.topAnchor.constraint(equalTo: topAnchor), sheet.bottomAnchor.constraint(equalTo: bottomAnchor),
                                      sheet.leadingAnchor.constraint(equalTo: leadingAnchor), sheet.trailingAnchor.constraint(equalTo: trailingAnchor)])
-        sheet.accepts = { [weak self] in self?.isEnabled == true && composer.takesDrop($0) }
-        sheet.dropped = { composer.addDropped($0) }
+        sheet.accepts = { [weak self] in self?.isEnabled == true && coordinator.composer.takesDrop($0) }
+        sheet.dropped = { coordinator.composer.addDropped($0) }
         let text = field.textView
         text.delegate = coordinator
         text.composer = coordinator
         text.setAccessibilityIdentifier("chat-composer")
         text.setTextFont(.systemFont(ofSize: ComposerMetrics.font))
         coordinator.textView = text
-        coordinator.targeted = { [weak sheet] in sheet?.ringed = $0 && composer.takesFiles }
+        coordinator.targeted = { [weak sheet, weak coordinator] in sheet?.ringed = $0 && coordinator?.composer.takesFiles == true }
         composer.field = text
         wire()
         sheet.row.show(leading: [plus], chips: [permission, mode], agent: [notice, model, named, meter, mic], start: [start])
+        follow()
+    }
+    private func follow() {
         observing = [
             Observing { [weak self] in self?.show() },
-            Observing { [weak self] in self?.suggestions.show(composer.menu) },
+            Observing { [weak self] in if let self { suggestions.show(composer.menu) } },
             Observing(reading: { [weak self] in self?.dictationIsOver == true }) { [weak self] in if $0 { self?.endDictation() } },
             Observing(reading: { [weak self] in self?.drafts }) { [weak self] in self?.share($0) },
         ]
@@ -81,10 +85,26 @@ final class ChatBox: NSView {
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     isolated deinit { observing.forEach { $0.end() } }
 
+    /// Another chat's, with its own draft, where the last one stood.
+    func show(_ next: ChatPageComposer, terminal: @escaping () -> Terminal?) {
+        observing.forEach { $0.end() }
+        leave()
+        model.open(false)
+        if composer.field === field.textView { composer.field = nil }
+        self.terminal = terminal
+        lastDrafts = nil
+        sheet.ringed = false
+        coordinator.show(next)
+        next.field = field.textView
+        follow()
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window != nil { composer.field = field.textView; return }
-        // Dictation ends with the box it writes in. What was said stays written.
+        if window != nil { composer.field = field.textView } else { leave() }
+    }
+    /// Dictation ends with the box it writes in. What was said stays written.
+    private func leave() {
         composer.dictation.drop()
         [adding, permitting, metering].forEach { $0.close() }
     }
@@ -199,9 +219,9 @@ final class ChatBox: NSView {
     private func wire() {
         plus.press = { [weak self] in self?.add() }
         permission.press = { [weak self] in self?.choosePermission() }
-        mode.press = { [composer] in composer.leaveMode() }
+        mode.press = { [coordinator] in coordinator.composer.leaveMode() }
         meter.press = { [weak self] in self?.openMeter() }
-        model.opened = { [composer] in if composer.choosingModel != $0 { composer.choosingModel = $0 } }
+        model.opened = { [coordinator] in if coordinator.composer.choosingModel != $0 { coordinator.composer.choosingModel = $0 } }
         adding.closed = { [weak self] in self?.show() }
         permitting.closed = { [weak self] in self?.show() }
     }

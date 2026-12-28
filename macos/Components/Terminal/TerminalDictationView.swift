@@ -16,6 +16,8 @@ final class TerminalDictationView: NSView {
         view.session = session
         return view
     }
+    /// The page it is on shows another terminal.
+    func follow(_ session: TerminalSession) { self.session = session }
     /// Its terminal's page has gone.
     func leave() {
         removeFromSuperview()

@@ -113,6 +113,31 @@ import Testing
         #expect(opened != nil, "a row picked opens it")
     }
 
+    /// What the conversations said comes after the titles: the list stays where the person scrolled it, with the first row still lit.
+    @Test func searchStaysWhereItIsScrolledAsMoreIsFound() async throws {
+        _ = NSApplication.shared
+        let items = (0..<40).map { ThreadSearchItem(destination: .session("\($0)"), kind: .session, title: "Task \($0)", project: "Cascade", date: Date(timeIntervalSinceNow: -Double($0) * 60)) }
+        let model = ThreadSearchViewModel(items: items, contentSearch: { _ in [ThreadSearchHit(destination: .session("0"), snippet: "a task")] }, pause: .milliseconds(400))
+        let panel = ThreadSearchPanel(model: model)
+        panel.frame.size = panel.fittingSize
+        panel.layoutSubtreeIfNeeded()
+        func find<V: NSView>(_ type: V.Type, _ view: NSView) -> V? { view as? V ?? view.subviews.lazy.compactMap { find(type, $0) }.first }
+        let table = try #require(find(NSTableView.self, panel)), clip = try #require(table.enclosingScrollView).contentView
+        model.query = "task"
+        try await Task.sleep(for: .milliseconds(100))
+        try #require(table.numberOfRows == 40 && model.searchingContent)
+        clip.scroll(to: NSPoint(x: 0, y: 600))
+        var found = false
+        panel.resized = { found = true }
+        for _ in 0..<200 where !found { try await Task.sleep(for: .milliseconds(10)) }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(found && model.snippet(for: items[0]) != nil && model.highlighted == items[0].id)
+        #expect(clip.bounds.minY == 600)
+        model.move(1)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(clip.bounds.minY < 100, "the keys bring their row into sight")
+    }
+
     /// A page taken away with a sheet up takes the sheet with it: nothing is left to answer its buttons.
     @Test func aSheetGoesWithThePageThatAskedForIt() async throws {
         let page = NSView(), window = NSWindow.aside(page, width: 500, height: 400)
@@ -129,8 +154,8 @@ import Testing
 
     /// A toolbar draws the glass in its items over everything else in them: the switch's chosen icon is in its thumb, where the thumb is.
     @Test func theToolbarsSwitchHasItsIconInTheGlass() throws {
-        let view = try #require(WindowToolbarItem.agentMode(showsChat: true) { _ in }.content).make()
-        let item = WindowToolbarItem.agentMode(showsChat: true) { _ in }
+        let view = try #require(WindowToolbarItem.agentMode(showsChat: true, of: 1) { _ in }.content).make()
+        let item = WindowToolbarItem.agentMode(showsChat: true, of: 1) { _ in }
         item.content?.update(view)
         let window = NSWindow.aside(view, width: 93.5, height: 36)
         defer { window.close() }

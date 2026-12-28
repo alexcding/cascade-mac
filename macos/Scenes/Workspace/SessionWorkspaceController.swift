@@ -2,10 +2,10 @@ import AppKit
 
 /// A session's screen: its terminal with what floats over it, or its page when it has no terminal. Beside a terminal
 /// the context pane is not drawn here: it is the window's inspector column (`SessionWorkspacePane`).
-/// One is made as its session is shown and freed as another is; what it shows is all its models'.
+/// One page shows each session gone to in turn (`show`); what it shows is all its models'.
 @MainActor final class SessionWorkspaceController: NSViewController {
-    let context: WorkspaceContext
-    let model: SessionWorkspaceViewModel
+    private(set) var context: WorkspaceContext
+    private(set) var model: SessionWorkspaceViewModel
 
     /// What fills the screen under the errors.
     private enum Primary: Equatable { case terminal(ObjectIdentifier), page, removing, opening, prompt }
@@ -15,8 +15,8 @@ import AppKit
     private var chat: TranscriptChatOverlay?
     private let contextError = SessionWorkspaceController.errorLabel(nil)
     private let launchError = SessionWorkspaceController.errorLabel("workspace-launch-error")
-    private let switcher: AgentSwitchNotice
-    private let commandError: AgentCommandErrorNotice
+    private var switcher: AgentSwitchNotice
+    private var commandError: AgentCommandErrorNotice
     private var observing: Observing?
 
     init(context: WorkspaceContext, model: SessionWorkspaceViewModel) {
@@ -47,15 +47,33 @@ import AppKit
         observing = Observing { [weak self] in self?.update() }
     }
 
+    /// Another session's: only what is that session's own is changed.
+    func show(context: WorkspaceContext, model: SessionWorkspaceViewModel) {
+        guard model !== self.model || context !== self.context else { return }
+        observing?.end()
+        let seen = view.window != nil
+        if seen { self.model.agentWatch.onScreen(false) }
+        (self.context, self.model) = (context, model)
+        [switcher, commandError].forEach { $0.removeFromSuperview() }
+        switcher = AgentSwitchNotice(model: model)
+        commandError = AgentCommandErrorNotice(model: model)
+        [switcher, commandError].forEach(view.addSubview)
+        primary = nil
+        if seen { model.agentWatch.onScreen(true) }
+        observing = Observing { [weak self] in self?.update() }
+    }
+
     // MARK: What is shown
 
     private func update() {
-        let next: Primary = if !model.showsTerminal { .page } else if let terminal = model.terminal { .terminal(ObjectIdentifier(terminal)) }
+        let next: Primary = model.reading {
+            if !model.showsTerminal { .page } else if let terminal = model.terminal { .terminal(ObjectIdentifier(terminal)) }
             else if model.removingSession { .removing } else if model.session != nil { .opening } else { .prompt }
+        }
         if next != primary { primary = next; replace(with: next) }
         if case .prompt = next { (bodyView as? OpenTerminalPrompt)?.text = model.terminalPrompt }
         updateChat()
-        switcher.allowed = model.showsTerminal && model.terminal != nil && !model.showsChat && model.agentDriver != nil
+        switcher.allowed = model.reading { model.showsTerminal && model.terminal != nil && !model.showsChat && model.agentDriver != nil }
         view.needsLayout = true
     }
 
@@ -65,6 +83,12 @@ import AppKit
     }
 
     private func replace(with next: Primary) {
+        if case .terminal = next, let pane = body as? TerminalPaneController, let terminal = model.terminal {
+            // At its size first: the terminal is sized as it is attached.
+            pane.view.frame = area()
+            pane.show(terminal)
+            return restoreChat(over: terminal)
+        }
         body?.view.removeFromSuperview()
         body?.removeFromParent()
         bodyView?.removeFromSuperview()
@@ -73,10 +97,7 @@ import AppKit
         case .terminal:
             guard let terminal = model.terminal else { return }
             body = TerminalPaneController(session: terminal)
-            // Not from inside this update, which reads what it changes.
-            DispatchQueue.main.async { [weak self, model] in
-                if let self, view.window != nil, model.terminal === terminal { model.restoreChatMode() }
-            }
+            restoreChat(over: terminal)
         case .page: body = SessionWorkspacePane(context: context, model: model, onScreen: true)
         case .removing: bodyView = ProgressNote(String(localized: "Removing Session…"))
         case .opening: bodyView = ProgressNote(String(localized: "Opening Terminal…"))
@@ -86,21 +107,33 @@ import AppKit
         if let bodyView { view.addSubview(bodyView, positioned: .below, relativeTo: chat ?? contextError) }
     }
 
+    /// Not from inside this update, which reads what it changes.
+    private func restoreChat(over terminal: TerminalSession) {
+        DispatchQueue.main.async { [weak self, model] in
+            if let self, view.window != nil, self.model === model, model.terminal === terminal { model.restoreChatMode() }
+        }
+    }
+
+    private func leaveChat() {
+        chat?.leave()
+        chat?.removeFromSuperview()
+        chat = nil
+    }
+
     /// A session's chat over its terminal. A session continued in another agent has another chat, which must appear itself.
     private func updateChat() {
         let next = model.showsTerminal && model.terminal != nil && model.showsChat ? model.chat : nil
         guard next !== chat?.chat else { return }
-        chat?.leave()
-        chat?.removeFromSuperview()
-        chat = nil
-        guard let next else { return }
-        let page = TranscriptChatOverlay(chat: next, workspace: model, agent: model.session?.agent ?? .shell) { [model] in model.chatAgentState }
+        guard let next else { return leaveChat() }
+        let agent = model.session?.agent ?? .shell, state = { [model] in model.chatAgentState }
+        if let chat { return chat.show(chat: next, workspace: model, agent: agent, state: state) }
+        let page = TranscriptChatOverlay(chat: next, workspace: model, agent: agent, state: state)
         view.addSubview(page, positioned: .above, relativeTo: bodyView)
         chat = page
     }
 
-    /// AppKit watches what a view's `layout()` reads from the models, and lays it out again as that changes.
-    fileprivate func layout() {
+    /// The errors in their places, and the room left under them.
+    private func area() -> NSRect {
         show(context.error, in: contextError)
         show(model.launchError, in: launchError)
         let bounds = view.bounds
@@ -111,7 +144,12 @@ import AppKit
             label.frame = NSRect(x: 8, y: top + 8, width: width, height: height)
             top += height + 16
         }
-        let area = NSRect(x: 0, y: top, width: bounds.width, height: max(0, bounds.height - top))
+        return NSRect(x: 0, y: top, width: bounds.width, height: max(0, bounds.height - top))
+    }
+
+    /// AppKit watches what a view's `layout()` reads from the models, and lays it out again as that changes.
+    fileprivate func layout() {
+        let area = area()
         bodyView?.frame = area
         chat?.frame = area
         switcher.place(in: area)

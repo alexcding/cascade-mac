@@ -49,7 +49,8 @@ final class AddressRow: NSView, NSTextFieldDelegate {
         [navigation, pill, ring, site, lead, field, speaker, reload, actions].forEach(addSubview)
         pill.addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self))
         observing = [
-            Observing { [weak self] in self?.update() },
+            // Taking and letting go of the field sets the models, so it is done outside what is watched.
+            Observing(reading: { [weak self] in self?.show() }) { [weak self] in if let shown = $0 { self?.edit(shown) } },
             Observing(changed: { BrowserAddressSuggestions(context: context).items.map(\.id) }) { _ in if model.addressHighlight != nil { model.addressHighlight = nil } },
         ]
     }
@@ -61,7 +62,8 @@ final class AddressRow: NSView, NSTextFieldDelegate {
     private var controls: BrowserControlsViewModel? { context.activePage?.controls }
     private var loading = false, blank = true
 
-    private func update() {
+    private struct Shown { let page: BrowserPage?, address: String, editing: Bool }
+    private func show() -> Shown {
         let page = context.activePage, controls = page?.controls
         blank = controls?.isBlank ?? true
         loading = controls?.loading == true
@@ -90,11 +92,13 @@ final class AddressRow: NSView, NSTextFieldDelegate {
             speaker.describe(words, identifier: "mute-tab")
         }
         showReload()
-        let address = controls?.address ?? "", editing = controls?.editingAddress == true && model.isActive && model.showsPage
+        return Shown(page: page, address: controls?.address ?? "", editing: controls?.editingAddress == true && model.isActive && model.showsPage)
+    }
+    private func edit(_ shown: Shown) {
         // The field first lets go for the page it was typed into, then takes the next one's address.
-        if edited != nil, edited !== page { release() }
-        if field.stringValue != address { field.stringValue = address }
-        if editing { take(page) } else { release() }
+        if edited != nil, edited !== shown.page { release() }
+        if field.stringValue != shown.address { field.stringValue = shown.address }
+        if shown.editing { take(shown.page) } else { release() }
         showEditing()
         needsLayout = true
     }
@@ -149,7 +153,7 @@ final class AddressRow: NSView, NSTextFieldDelegate {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         // Made because the address was asked for: the field takes the keyboard once it can.
-        if window != nil { DispatchQueue.main.async { [weak self] in if self?.window != nil { self?.update() } } }
+        if window != nil { DispatchQueue.main.async { [weak self] in if let self, self.window != nil { edit(show()) } } }
     }
     override func viewWillMove(toWindow window: NSWindow?) {
         super.viewWillMove(toWindow: window)

@@ -505,6 +505,25 @@ import XCTest
     #expect(try #require(shell.surface.attachedPlatformView?.submittedFrameCount) > before)
     let updated = try await PanelSnapshot.capture(viewport.surface, scale: 1)
     #expect(!CFEqual(initial.dataProvider?.data, updated.dataProvider?.data))
+    // Shown here too, and then no longer: whoever watches it from elsewhere goes on seeing what it writes.
+    let host = NSScrollView(), window = NSWindow.aside(host, width: 600, height: 400)
+    defer { window.close() }
+    var last = updated
+    for shown in [true, false, true, false] {
+        if shown { viewport.attach(to: host) } else { viewport.detach(from: host) }
+        shell.applyPresentation(focus: false)
+        let view = try #require(shell.surface.attachedPlatformView)
+        #expect(view.window === (shown ? window : viewport.surface.window) && shell.surface.isSurfaceVisible)
+        #expect((view.layer === view.metal) == shown, "drawn on the screen only where it can be seen")
+        try await shell.writeAgentInput("clear; echo SHOWN_\(shown)_$RANDOM$RANDOM\r")
+        var next = last
+        for _ in 0..<150 where CFEqual(next.dataProvider?.data, last.dataProvider?.data) {
+            try await Task.sleep(for: .milliseconds(20))
+            next = try await PanelSnapshot.capture(viewport.surface, scale: 1)
+        }
+        #expect(!CFEqual(next.dataProvider?.data, last.dataProvider?.data), "shown here: \(shown)")
+        last = next
+    }
     viewport.end()
     #expect(shell.captureViewport == nil)
     #expect(!shell.surface.isSurfaceVisible)
@@ -517,9 +536,19 @@ import XCTest
     service.state.session = WorkspaceSession(id: "title", projectId: "p", workspace: "/tmp", worktree: "/tmp/title", title: "Title",
                                              branch: "title", url: "", createdAt: nil)
     service.state.project = Project(id: "p", name: "Project", repo: "", color: nil, workspace: "/tmp", ide: "xcode")
-    #expect(SessionWorkspaceToolbar(context: context, model: model).toolbar.leading.map(\.id) == ["build-title"])
+    var leading: [WindowToolbarItem] { SessionWorkspaceToolbar(context: context, model: model).toolbar.leading }
+    #expect(leading.map(\.id) == ["title"])
+    let shown = leading[0].content?.make() as? SessionWorkspaceBuildTitle
+    #expect(shown != nil)
+    // Another session's title is told to the view that is there.
+    let other = SessionWorkspaceViewModel(context: context, service: service)
+    if let shown, let content = SessionWorkspaceToolbar(context: context, model: other).toolbar.leading.first?.content {
+        #expect(content.key == leading[0].content?.key)
+        content.update(shown)
+        #expect(shown.model === other)
+    }
     service.state.project?.ide = "vscode"
-    #expect(SessionWorkspaceToolbar(context: context, model: model).toolbar.leading.map(\.id) == ["title"])
+    #expect(leading.map(\.id) == ["title"] && leading[0].content?.make() is PageTitle)
     // Its project's name goes before its own, but never twice, nor where there is no session.
     service.state.title = "Title"
     #expect(model.projectName == "Project")
@@ -606,6 +635,40 @@ import XCTest
     let ended = service.transcriptReads
     try await Task.sleep(for: .milliseconds(2500))
     #expect(service.transcriptReads == ended, "nothing reads for a chat nobody shows")
+}
+
+/// From one session in Chat to another the chat's page stays, the last one's chat goes on, and it is gone over a session in Terminal.
+@MainActor @Test func oneChatPageShowsEachSessionsChat() async throws {
+    _ = NSApplication.shared
+    let names = ["chat-a", "chat-b", "chat-c"]
+    let contexts = names.map { WorkspaceContext(id: "task:\($0)", sourceURL: "", title: $0) }, services = names.map { _ in WorkspaceFixture() }
+    let models = zip(contexts, services).map { SessionWorkspaceViewModel(context: $0, service: $1) }
+    defer { names.forEach { UserDefaults.standard.removeObject(forKey: "workspace.chatMode.\($0)") } }
+    for (name, service) in zip(names, services) {
+        service.state.session = WorkspaceSession(id: name, projectId: "p", workspace: "/tmp", worktree: "/tmp/\(name)", title: name, branch: name, url: "", createdAt: nil, cli: "claude")
+        service.state.terminal = TerminalSession()
+    }
+    models[0].setChatShown(true)
+    models[1].setChatShown(true)
+    let screen = SessionWorkspaceController(context: contexts[0], model: models[0])
+    screen.view.frame = NSRect(x: 0, y: 0, width: 900, height: 600)
+    var pages: [TranscriptChatOverlay] { views(TranscriptChatOverlay.self, in: screen.view) }
+    let page = try #require(pages.first)
+    let box = try #require(views(ChatBox.self, in: page).first)
+    #expect(page.chat === models[0].chat)
+    screen.show(context: contexts[1], model: models[1])
+    #expect(pages == [page] && page.chat === models[1].chat && views(ChatBox.self, in: page) == [box])
+    #expect(views(TerminalChatPage.self, in: page).first?.chat === models[1].chat?.native)
+    let left = services[0].transcriptReads
+    try await settle { services[0].transcriptReads > left }
+    #expect(services[0].transcriptReads > left, "the one before goes on")
+    screen.show(context: contexts[2], model: models[2])
+    #expect(pages.isEmpty)
+    screen.show(context: contexts[0], model: models[0])
+    #expect(pages.count == 1 && pages.first?.chat === models[0].chat)
+    models.forEach { $0.setChatShown(false) }
+    try await settle { pages.isEmpty }
+    #expect(pages.isEmpty)
 }
 
 /// The glass menu over a session's chat: beside the conversation where there is room, gone where there is none, and its rows do what they say.

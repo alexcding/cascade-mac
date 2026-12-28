@@ -1,9 +1,9 @@
 import AppKit
 
-/// The one session workspace on screen, in a view controller of its own. Switching sessions takes its
-/// page down and builds the next one's from its view model, which the coordinator keeps: what a page shows
-/// lives in models, and so do its terminal's surface (`TerminalSession`) and its web views (`BrowserPage`),
-/// which the new page attaches again. Pages kept hidden cost memory for every session gone through.
+/// The one session workspace on screen. What a page shows lives in models, which the coordinator keeps, and so do its
+/// terminal's surface (`TerminalSession`) and its web views (`BrowserPage`). The screen's page is made once and given the
+/// next session's model (`SessionWorkspaceController.show`), as a table's cell is given another row; a pane's, which differs
+/// with its tabs, is taken down and the next one's built. Pages kept hidden cost memory for every session gone through.
 ///
 /// The window has two decks of the same workspaces: the screen's column shows the workspace, and
 /// the inspector column its context pane (`MainSplitViewController`).
@@ -54,8 +54,16 @@ import AppKit
         guard nextID != shownID else { return }
         let last = page
         if let last, let shownID, live.contains(shownID) { sizes[shownID] = last.view.frame.size }
-        page = next.map { add($0) }
         shownID = nextID
+        if let next, let page = last as? SessionWorkspaceController {
+            leaveKeyboard(of: page)
+            // Its size goes with the session: the last one's terminal is out before anything is laid out.
+            page.view.frame = startingFrame(of: next)
+            page.show(context: next.context, model: next.model)
+            settleFrame(of: page)
+            return WorkspaceSwitchSignpost.endAfterCommit()
+        }
+        page = next.map { add($0) }
         // After the next one is in the window, so nothing empty is drawn between them.
         if let last { release(last) }
         if page != nil { WorkspaceSwitchSignpost.endAfterCommit() }
@@ -67,26 +75,36 @@ import AppKit
         case .pane: SessionWorkspacePane(context: coordinator.context, model: coordinator.model)
         }
         addChild(page)
-        // One gone back to starts at the size it had: the column may be about to change width for it, as
-        // the context pane opens or closes for this session, and sized now its terminal would take the last
-        // session's width for a moment and its agent redraw. The column's resize sizes it, and what is
-        // still off once the column has settled is set then.
-        page.view.frame = NSRect(origin: .zero, size: sizes[ObjectIdentifier(coordinator)] ?? view.bounds.size)
+        page.view.frame = startingFrame(of: coordinator)
         view.addSubview(page.view)
         container.shown = page.view
+        settleFrame(of: page)
+        return page
+    }
+
+    /// One gone back to starts at the size it had: the column may be about to change width for it, as
+    /// the context pane opens or closes for this session, and sized now its terminal would take the last
+    /// session's width for a moment and its agent redraw. The column's resize sizes it, and what is
+    /// still off once the column has settled is set then (`settleFrame`).
+    private func startingFrame(of coordinator: SessionWorkspaceCoordinator) -> NSRect {
+        NSRect(origin: .zero, size: sizes[ObjectIdentifier(coordinator)] ?? view.bounds.size)
+    }
+    private func settleFrame(of page: NSViewController) {
         DispatchQueue.main.async { [weak self, weak page] in
             guard let self, let page, container.shown === page.view, page.view.frame != container.bounds else { return }
             page.view.frame = container.bounds
         }
-        return page
     }
 
     /// Keys must not reach a session nobody can see: the keyboard goes back to the window.
-    private func release(_ page: NSViewController) {
+    private func leaveKeyboard(of page: NSViewController) {
         if let window = view.window, let responder = window.firstResponder as? NSView,
            responder.isDescendant(of: page.view) {
             window.makeFirstResponder(nil)
         }
+    }
+    private func release(_ page: NSViewController) {
+        leaveKeyboard(of: page)
         page.view.removeFromSuperview()
         page.removeFromParent()
     }

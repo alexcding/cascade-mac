@@ -108,7 +108,10 @@ class HoverTile: NSButton {
     override func mouseExited(with event: NSEvent) { hover(false) }
 
     func hover(_ on: Bool) {
+        // Only for a pointer that comes or goes: one being made would fade in, outline and all.
+        let moves = window != nil && on != hovering
         hovering = on
+        guard moves else { face.color = on ? over : rest; return }
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.12
             context.allowsImplicitAnimation = true

@@ -110,15 +110,13 @@ extension Destination {
             // The session, and the Mac it runs on; Terminal / Chat as for a session here.
             var toolbar = WindowToolbar(leading: [.title(String(localized: "\(model.title) · \(model.macName)"))])
             if model.canShowChat {
-                toolbar.trailing = [.agentMode(showsChat: model.showsChat) { model.setChatShown($0) }]
+                toolbar.trailing = [.agentMode(showsChat: model.showsChat, of: ObjectIdentifier(model)) { model.setChatShown($0) }]
             }
             if model.browserRead != nil {
                 // Its tabs are in the context pane, as a session's here are.
                 let shown = model.showsPane
                 let label = shown ? String(localized: "Hide Context Pane") : String(localized: "Show Context Pane")
-                toolbar.pane = [.button("pane-visibility", label: label, symbol: "sidebar.right", help: label) { _ in
-                    model.setPaneShown(!model.showsPane)
-                }]
+                toolbar.pane = [.paneControls([.init(id: "pane-visibility", label: label, symbol: "sidebar.right", width: PaneControls.toggleWidth) { model.setPaneShown(!model.showsPane) }])]
             }
             return toolbar
         case .terminal(let root), .session(_, let root):

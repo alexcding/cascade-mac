@@ -1,16 +1,16 @@
 import AppKit
 
 /// A conversation on screen: the shared view edge to edge, the message box over its foot, and in the box's place what the agent
-/// asks. What it shows is the chat's, which outlives it.
+/// asks. What it shows is the chat's, which outlives it. It can go on to another chat (`show`).
 class TerminalChatPage: ComposerPage {
-    let chat: TerminalChat
-    private let session: any ChatAsking
+    private(set) var chat: TerminalChat
+    private var session: any ChatAsking
     /// Nothing can be written to it: a subagent's thread, another Mac's chat. What its agent asks is asked all the same.
     private let readOnly: Bool
     /// The panel of the list its CLI has up in the terminal.
-    private let menuPanel: () -> AgentMenuPanel?
+    private var menuPanel: () -> AgentMenuPanel?
     /// Whether it has one up.
-    private let menuUp: () -> Bool
+    private var menuUp: () -> Bool
 
     private let surface = ChatSurfaceHost()
     private let fade = FootFade()
@@ -51,8 +51,31 @@ class TerminalChatPage: ComposerPage {
             column.bottomAnchor.constraint(equalTo: bottomAnchor, constant: readOnly ? 0 : -ComposerMetrics.foot),
             place.widthAnchor.constraint(equalTo: column.widthAnchor), failure.widthAnchor.constraint(equalTo: column.widthAnchor), none])
         if !readOnly { stand(box) }
-        toEnd.press = { chat.toEnd() }
-        failure.dismiss = { session.dismissError() }
+        toEnd.press = { [weak self] in self?.chat.toEnd() }
+        failure.dismiss = { [weak self] in self?.session.dismissError() }
+        follow()
+    }
+
+    /// Another chat, in the same box and at the same size: only what is that chat's own is changed.
+    func show(_ next: TerminalChat, session: any ChatAsking, terminal: @escaping () -> ChatBox.Terminal?,
+              menuUp: @escaping () -> Bool, menu: @escaping () -> AgentMenuPanel?) {
+        guard next !== chat else { return }
+        observing.forEach { $0.end() }
+        // The last chat's to the end: what an input method is still composing is written in its draft, and no key goes to the next unasked.
+        if let window, let responder = window.firstResponder as? NSView, responder.isDescendant(of: self) { window.makeFirstResponder(nil) }
+        panel?.removeFromSuperview()
+        (panel, asked) = (nil, nil)
+        (chat, self.session, self.menuUp, menuPanel) = (next, session, menuUp, menu)
+        box.show(next.box, terminal: terminal)
+        box.isEnabled = true
+        box.isHidden = false
+        toEnd.show(!next.atEnd, animated: false)
+        follow()
+        needsLayout = true
+    }
+
+    private func follow() {
+        let chat = chat, session = session
         surface.show(chat.transcript)
         observing = [
             Observing { chat.transcript.setZoom(ChatPageZoom.current) },
@@ -174,12 +197,12 @@ private final class ToEndButton: NSView {
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func show(_ on: Bool) {
+    func show(_ on: Bool, animated: Bool = true) {
         guard on != shown else { return }
         shown = on
         if on { isHidden = false }
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.2
+            context.duration = animated ? 0.2 : 0
             animator().alphaValue = on ? 1 : 0
         } completionHandler: { MainActor.assumeIsolated { if !self.shown { self.isHidden = true } } }
     }

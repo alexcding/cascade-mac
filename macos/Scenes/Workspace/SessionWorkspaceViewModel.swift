@@ -171,8 +171,18 @@ extension WorkspaceServing {
         self.context = context; self.service = service
     }
     private var state: SessionWorkspaceState {
+        if let read { return read }
         guard let context, let service else { return SessionWorkspaceState() }
         return service.workspaceState(in: context)
+    }
+    @ObservationIgnored private var read: SessionWorkspaceState?
+    /// Reads several things of one lookup of the workspace, which each would otherwise make for itself. For reading alone:
+    /// what `body` changes it would not see, and a view made in it that follows this model would follow nothing.
+    func reading<Value>(_ body: () -> Value) -> Value {
+        guard read == nil else { return body() }
+        read = state
+        defer { read = nil }
+        return body()
     }
     var session: WorkspaceSession? { state.session }
     var title: String { state.title }

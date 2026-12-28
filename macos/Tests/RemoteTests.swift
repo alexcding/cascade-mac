@@ -306,7 +306,7 @@ private func event(_ json: String) throws -> ServerEvent {
     #expect(coordinator.shownRemoteSession == nil && coordinator.root.windowToolbar.pane?.isEmpty != false, "none to ask")
     for each in [model, next] { each.browserRead = { _ in throw CancellationError() } }
     #expect(coordinator.shownRemoteSession === model && !coordinator.showsPaneColumn)
-    #expect(coordinator.root.windowToolbar.pane?.map(\.id) == ["pane-visibility"])
+    #expect(coordinator.root.windowToolbar.pane?.map(\.id) == ["pane-controls"])
     model.setPaneShown(true)
     #expect(coordinator.showsPaneColumn)
     model.browser.select("page")

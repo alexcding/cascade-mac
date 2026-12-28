@@ -2,7 +2,14 @@ import AppKit
 
 /// A buildable session's title: its project's name and its own, a button that drops its build menu. Beside it, what its IDE or its last Run has to say.
 final class SessionWorkspaceBuildTitle: NSView, NSPopoverDelegate {
-    private let model: SessionWorkspaceViewModel
+    /// The session named. One view names each session gone to.
+    var model: SessionWorkspaceViewModel {
+        didSet {
+            guard model !== oldValue else { return }
+            log?.close()
+            follow()
+        }
+    }
     private lazy var name = TitleButton { [weak self] in self?.drop() }
     private let status = NSStackView(), spinner = NSProgressIndicator(), glyph = NSImageView(), words = NSTextField(labelWithString: "")
     private let project = TitleProject()
@@ -36,12 +43,16 @@ final class SessionWorkspaceBuildTitle: NSView, NSPopoverDelegate {
             row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: PageTitle.leadingInset), row.trailingAnchor.constraint(equalTo: trailingAnchor),
             row.topAnchor.constraint(equalTo: topAnchor), row.bottomAnchor.constraint(equalTo: bottomAnchor),
             name.widthAnchor.constraint(lessThanOrEqualToConstant: PageTitle.maxWidth + 16), status.widthAnchor.constraint(lessThanOrEqualToConstant: 280)])
-        observing = [
-            Observing { [weak self] in self?.show() },
-            Observing(changed: { model.canRun }) { _ in model.prepareRun() },
-        ]
+        follow()
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    private func follow() {
+        observing.forEach { $0.end() }
+        observing = [
+            Observing { [weak self] in self?.model.reading { self?.show() } },
+            Observing(changed: { [model] in model.canRun }) { [model] _ in model.prepareRun() },
+        ]
+    }
     isolated deinit {
         observing.forEach { $0.end() }
         log?.close()

@@ -30,7 +30,8 @@ extension AppViewModel: WorkspaceCoordinating {
         guard viewer.contexts[context.id] === context else { return SessionWorkspaceState() }
         let session = sessions.first { "task:\($0.id)" == context.id }
         let project = session.flatMap { session in projects.first { $0.id == session.projectId } }
-        let base = session.flatMap { session in dashboard?.prs.projects.flatMap(\.prs).first { $0.url == session.url }?.baseRefName }
+        let base = session.flatMap { session in
+            session.url.isEmpty ? nil : dashboard?.prs.projects.lazy.flatMap(\.prs).first { $0.url == session.url }?.baseRefName }
         // A session's context whose record has not loaded yet reads as a session, not a page.
         let title = context.id == "scratch" ? String(localized: "Terminal") : session?.label ?? String(localized: "Session")
         return SessionWorkspaceState(session: session, project: project, terminal: terminals[context.id],

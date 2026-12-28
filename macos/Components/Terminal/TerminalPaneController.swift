@@ -2,9 +2,9 @@ import AppKit
 
 /// The emulator surface, full-bleed. Failures draw *over* it rather than above it, so the
 /// terminal keeps one size — and therefore one PTY geometry — no matter what state it is in.
-/// The surface and all it shows are the session's: this only attaches it, and may go at any time.
+/// The surface and all it shows are the session's: this only attaches it, may go at any time, and shows another's when asked (`show`).
 @MainActor final class TerminalPaneController: NSViewController {
-    let session: TerminalSession
+    private(set) var session: TerminalSession
     private var observing: Observing?
     private var generation: UUID?
     private weak var surface: WorkspaceTerminalView?
@@ -31,6 +31,23 @@ import AppKit
         observing = Observing { [weak self] in self?.update() }
     }
 
+    func show(_ next: TerminalSession) {
+        guard next !== session else { return }
+        observing?.end()
+        let window = view.window
+        if window != nil { moved(to: nil) }
+        // Out before the next is told it is on screen, as when the page itself changed.
+        surface?.removeFromSuperview()
+        input?.removeFromSuperview()
+        input = nil
+        session = next
+        dictation.follow(next)
+        generation = nil
+        observing = Observing { [weak self] in self?.update() }
+        if let window { moved(to: window) }
+        view.needsLayout = true
+    }
+
     /// Attaches the session's surface, and another when it is restarted.
     private func update() {
         guard generation != session.surfaceGeneration else { return }
@@ -55,7 +72,7 @@ import AppKit
         let notice = session.notice, takesWords = session.takesWords
         if notice != nil, banner == nil {
             let made = TerminalBanner()
-            made.dismiss = { [session] in session.dismissNotice() }
+            made.dismiss = { [weak self] in self?.session.dismissNotice() }
             view.addSubview(made)
             banner = made
         }

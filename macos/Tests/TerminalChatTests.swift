@@ -167,7 +167,18 @@ import XCTest
         guard FileManager.default.fileExists(atPath: library.path) else { throw XCTSkip("The chat view was not built.") }
         ChatTranscript.library = library.path
         _ = NSApplication.shared
-        let chat = TranscriptChatModel(
+        let chat = model(terminal, folder: folder)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = TranscriptChatOverlay(chat: chat, workspace: nil, agent: .claude) { .init(idle: true) }
+        window.showAside()
+        addTeardownBlock { @MainActor in chat.retire(); window.close() }
+        try await until("the chat view") { chat.native?.transcript.view?.window === window && chat.native?.transcript.ready == true }
+        return (chat, try XCTUnwrap(chat.native), window)
+    }
+
+    private func model(_ terminal: Terminal, folder: String = "/tmp") -> TranscriptChatModel {
+        TranscriptChatModel(
             agentName: "Claude",
             load: { _ in AgentTranscript(revision: "r\(terminal.revision)", turns: [], hooks: "installed") },
             deliver: { text, _, _, clear in try await clear(); terminal.typed.append(text) },
@@ -185,13 +196,6 @@ import XCTest
                 return file.path
             },
             interval: .milliseconds(50))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = TranscriptChatOverlay(chat: chat, workspace: nil, agent: .claude) { .init(idle: true) }
-        window.showAside()
-        addTeardownBlock { @MainActor in chat.retire(); window.close() }
-        try await until("the chat view") { chat.native?.transcript.view?.window === window && chat.native?.transcript.ready == true }
-        return (chat, try XCTUnwrap(chat.native), window)
     }
 
     private func fixture() throws -> JSONValue {
@@ -244,6 +248,58 @@ import XCTest
         }
         chat.zoom(nil)
         if let folder = ProcessInfo.processInfo.environment["CASCADE_CHAT_SHOTS"] { try await shoot(window, to: folder, "terminal-chat") }
+    }
+
+    /// From one session's chat to another's in the same views: each has its own draft, conversation and prompt, and nothing of one is told the other.
+    func testAnotherSessionsChatTakesItsPlace() async throws {
+        let terminals = [Terminal(), Terminal()]
+        for terminal in terminals { terminal.snapshot = ["snapshotSequence": 1, "thread": try fixture()] }
+        let (one, first, window) = try await show(terminals[0]), two = model(terminals[1])
+        addTeardownBlock { @MainActor in two.retire() }
+        let page = try XCTUnwrap(window.contentView as? TranscriptChatOverlay)
+        func go(to chat: TranscriptChatModel) { page.show(chat: chat, workspace: nil, agent: .claude) { .init(idle: true) } }
+        func views<V: NSView>(_ type: V.Type, in view: NSView) -> [V] { ((view as? V).map { [$0] } ?? []) + view.subviews.flatMap { views(type, in: $0) } }
+        try await until("the box") { first.box.field?.window === window && first.box.editable }
+        let field = try XCTUnwrap(first.box.field), box = try XCTUnwrap(views(ChatBox.self, in: page).first)
+        XCTAssertTrue(window.makeFirstResponder(field))
+        field.insertText("for one ", replacementRange: field.selectedRange())
+        field.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: field.selectedRange())
+
+        go(to: two)
+        let second = try XCTUnwrap(two.native)
+        XCTAssertTrue(views(ChatBox.self, in: page) == [box] && second.box.field === field && first.box.field == nil, "the same box")
+        XCTAssertFalse(field.hasMarkedText())
+        XCTAssertEqual(field.string, "")
+        XCTAssertEqual(second.box.text, "")
+        XCTAssertTrue(first.box.text.hasPrefix("for one"), first.box.text)
+        XCTAssertFalse(window.firstResponder === field, "no key goes to it unasked")
+        XCTAssertFalse(field.undoManager?.canUndo ?? true, "the last chat's words are not undone into this one")
+        try await until("its conversation") { second.transcript.view?.window === window && first.transcript.view?.window == nil }
+
+        let kept = first.box.text
+        field.insertText("for two", replacementRange: field.selectedRange())
+        XCTAssertEqual(second.box.text, "for two")
+        XCTAssertTrue(field.undoManager?.canUndo ?? false)
+        first.composer.give(back: "not sent", files: [])
+        XCTAssertEqual(field.string, "for two", "one off the screen writes in its own draft alone")
+        XCTAssertEqual(first.box.text, "not sent\n\(kept)")
+        second.box.press("Enter")
+        try await until("typed into its own terminal") { terminals[1].typed == ["for two"] }
+        XCTAssertTrue(terminals[0].typed.isEmpty)
+
+        go(to: one)
+        XCTAssertEqual(field.string, first.box.text, "its draft is there again")
+        try await until("watched") { terminals[0].watcher != nil && one.permission == nil && field.window === window }
+        try await events(for: .milliseconds(150))
+        terminals[0].watcher?.show(AgentPermissionPrompt(id: "a", details: .init(tool: "Bash", detail: "npm test", reason: "Run the tests")))
+        try await until("the approval") { views(AgentPromptPanel.self, in: page).count == 1 && box.isHidden }
+        go(to: two)
+        XCTAssertTrue(views(AgentPromptPanel.self, in: page).isEmpty && !box.isHidden && box.isEnabled, "it asks in its own session alone")
+        XCTAssertTrue(second.box.takeKeyboard())
+        try await events(for: .milliseconds(100))
+        page.layoutSubtreeIfNeeded()
+        XCTAssertEqual(second.transcript.view?.frame.size, page.bounds.size)
+        XCTAssertTrue(terminals[0].decisions.isEmpty && terminals[1].decisions.isEmpty)
     }
 
     func testAnApprovalAndQuestionsAreAnsweredInTheBoxsPlace() async throws {

@@ -28,7 +28,7 @@ final class StartBox: NSView {
         self.agent = agent
         self.state = state
         suggestions = ComposerSuggestions(highlight: { model.completion.highlight($0) }, pick: { model.complete(with: $0) })
-        failure = DictationFailureLine(model.dictation)
+        failure = DictationFailureLine { model.dictation.clearFailure() }
         mic = DictationButton { model.dictation.start(in: model) }
         sheet = ComposerSheet(field: field, below: below + [failure])
         super.init(frame: .zero)

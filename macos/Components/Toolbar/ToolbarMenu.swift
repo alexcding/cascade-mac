@@ -6,7 +6,7 @@ import AppKit
 /// `cascade-control`), so the caller acts without it.
 @MainActor enum ToolbarMenu {
     @discardableResult
-    static func drop(_ choices: [CompactTabNewItem], from item: NSToolbarItem) -> Bool {
+    static func drop(_ choices: [CompactTabNewItem]) -> Bool {
         guard let event = NSApp.currentEvent, event.type == .leftMouseDown || event.type == .leftMouseUp,
               let window = event.window, let content = window.contentView else { return false }
         let menu = NSMenu()

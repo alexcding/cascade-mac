@@ -14,7 +14,7 @@ import AppKit
     /// The trailing edge of the screen's section, against the pane's.
     var trailing: [WindowToolbarItem] = []
     /// The context pane's section, from its leading edge: nil on a screen with no pane; beside a
-    /// terminal it is there whether the pane is open or collapsed, so toggling the pane changes no item.
+    /// terminal it is there whether the pane is open or collapsed, and always one item (`WindowToolbarItem.paneControls`).
     var pane: [WindowToolbarItem]?
 
     static var empty: WindowToolbar { WindowToolbar() }
@@ -47,9 +47,6 @@ import AppKit
     var priority: NSToolbarItem.VisibilityPriority = .standard
     /// Dimmed and inert while false, as its menu command is.
     var enabled = true
-    /// Drawn in one glass capsule with the item before it, as a group of two buttons, rather than
-    /// a capsule of its own.
-    var joinsPrevious = false
 
     init<Shown: NSView>(_ id: String, style: Style = .glass, key: AnyHashable = 0, priority: NSToolbarItem.VisibilityPriority = .standard,
                         make: @escaping @MainActor () -> Shown, update: @escaping @MainActor (Shown) -> Void = { _ in }) {
@@ -60,10 +57,10 @@ import AppKit
     }
 
     /// Terminal / Chat: the same switch as the review bar's Changes / History, its chosen side glass.
-    static func agentMode(showsChat: Bool, select: @escaping (Bool) -> Void) -> Self {
+    static func agentMode(showsChat: Bool, of owner: AnyHashable, select: @escaping (Bool) -> Void) -> Self {
         Self("agent-mode", style: .plain) { AgentModeSwitch() } update: { control in
             control.bar.select = { select($0 == AgentView.chat.id) }
-            control.bar.show(AgentView.allCases.map { .init(id: $0.id, title: $0.title, symbol: $0.symbol) }, selection: (showsChat ? AgentView.chat : .terminal).id)
+            control.bar.show(AgentView.allCases.map { .init(id: $0.id, title: $0.title, symbol: $0.symbol) }, selection: (showsChat ? AgentView.chat : .terminal).id, of: owner)
         }
     }
 
@@ -86,12 +83,19 @@ import AppKit
         }
     }
 
-    /// The page name, flat at the leading edge: the window's own title is hidden.
-    static func title(_ title: String, help: String? = nil) -> Self {
+    /// The page name, flat at the leading edge: the window's own title is hidden. One view on every screen, told each one's words.
+    static func title(_ title: String, project: String? = nil, icon: PageTitle.Icon? = nil, help: String? = nil) -> Self {
         Self("title", style: .title, priority: .high) { PageTitle() } update: { page in
+            page.project = project
             page.title = title
+            page.icon = icon
             page.toolTip = help
         }
+    }
+
+    /// The context pane's buttons, in one item: see `PaneControls`.
+    static func paneControls(_ buttons: [PaneControls.Button]) -> Self {
+        Self("pane-controls") { PaneControls() } update: { $0.show(buttons) }
     }
 }
 

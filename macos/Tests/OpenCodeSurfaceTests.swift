@@ -74,17 +74,19 @@ import Testing
     let worker = try #require(first.stream)
     worker.feed(Data("FIRST".utf8))
     try #require(worker.drain())
-    let layer = try #require(first.metal)
-    #expect(first.layer !== layer)
+    weak let layer = first.metal
+    #expect(layer != nil && first.layer !== first.metal)
     let before = try #require(await first.capture())
     a.isSurfaceVisible = false
     let count = first.submittedFrameCount
     window.contentView = second
-    #expect(first.metal == nil && second.metal === layer)
-    #expect(second.layer !== layer)
+    #expect(first.metal == nil && second.metal != nil && second.layer !== second.metal)
     second.stream?.feed(Data("SECOND".utf8))
     try #require(second.stream?.drain() == true)
     let other = try #require(await second.capture())
+    // Never handed on, as it would show the first's picture in the second, nor kept: it holds a window's worth of pixels.
+    for _ in 0..<100 where layer != nil { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(layer == nil)
     #expect(!CFEqual(before.dataProvider?.data, other.dataProvider?.data))
     worker.feed(Data(" HIDDEN".utf8))
     try #require(worker.waitForStream())

@@ -26,18 +26,12 @@ import AppKit
     private let topRule = PaintedView(.separatorColor)
     private var observing: [Observing] = []
 
-    /// What the toolbar's pane section takes of the zone's trailing end — New Tab, Maximize Panel
-    /// and the pane's toggle — and a gap before it, so the track's end stays in sight. No item has a
-    /// view to measure: the three end 6pt from the window's edge, the first's leading edge 122pt in
-    /// (measured from a capture of the window).
-    private static let toggleInset: CGFloat = 122 + 8
-
     init(context: WorkspaceContext, model: SessionWorkspaceViewModel, onScreen: Bool = false) {
         self.context = context
         self.model = model
         self.onScreen = onScreen
         content = WorkspaceBodyController(context: context, model: model)
-        strip = PaneTabStrip(context: context, model: model, trailing: onScreen ? 12 : Self.toggleInset)
+        strip = PaneTabStrip(context: context, model: model, trailing: onScreen ? 12 : PaneControls.inset)
         super.init(nibName: nil, bundle: nil)
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }

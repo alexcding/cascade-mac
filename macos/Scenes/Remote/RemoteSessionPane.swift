@@ -9,10 +9,6 @@ final class RemoteSessionPane: NSViewController {
     private var picture: NSView?
     private var observing: [Observing] = []
 
-    /// What the pane's toggle, alone in the toolbar's section, takes of the strip's end, and a gap before it
-    /// (measured as `SessionWorkspacePane.toggleInset` is).
-    private static let toggleInset: CGFloat = 45 + 8
-
     init(model: RemoteTerminalModel) {
         self.model = model
         super.init(nibName: nil, bundle: nil)
@@ -57,7 +53,7 @@ final class RemoteSessionPane: NSViewController {
 
     private func layout() {
         let bounds = view.bounds, top = view.safeAreaInsets.top
-        track.frame = NSRect(x: 12, y: 0, width: max(0, bounds.width - 12 - Self.toggleInset), height: top)
+        track.frame = NSRect(x: 12, y: 0, width: max(0, bounds.width - 12 - PaneControls.toggleInset), height: top)
         picture?.frame = NSRect(x: 0, y: top, width: bounds.width, height: max(0, bounds.height - top))
     }
 

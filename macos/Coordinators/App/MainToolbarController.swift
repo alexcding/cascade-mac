@@ -9,8 +9,7 @@ import Observation
 /// are on every pass rather than only when the set of items changes.
 ///
 /// A changed set of items is edited in place (`edit(to:)`): only the run of items that changed is
-/// taken out and put in, so the rest — the title, the agent's controls — keep their places as the
-/// pane's section adds or drops its tabs. A new toolbar is made only when the window holds another. Items whose set stays the same are updated in place,
+/// taken out and put in, so the rest — the title, the pane's buttons — keep their places. A new toolbar is made only when the window holds another. Items whose set stays the same are updated in place,
 /// never rebuilt, so the state inside them (a focused field, an open menu) survives.
 @MainActor final class MainToolbarController: NSObject, NSToolbarDelegate {
     /// The window the toolbar is installed in; each new toolbar replaces the last in it.
@@ -55,8 +54,7 @@ import Observation
     private var canEdit: Bool { window?.toolbar === toolbar && toolbar.items.map(\.itemIdentifier) == identifiers }
 
     /// Takes out and puts in only the run of items that changed, keeping every item either side.
-    /// A new toolbar re-lays out every item: the pane opening or shutting, which adds or drops its
-    /// tabs, jolted the whole bar, title and agent controls included.
+    /// A new toolbar re-lays out every item, which jolts the whole bar, title and agent controls included.
     private func edit(to next: [NSToolbarItem.Identifier]) {
         let old = identifiers
         var prefix = 0
@@ -94,13 +92,12 @@ import Observation
     }
 
     /// The sidebar's section, then the screen's — its leading items, a flexible space, its trailing items — then the pane's. Two glass items side
-    /// by side get a space between them, or AppKit would draw them in one capsule, unless the second
-    /// `joinsPrevious`; the sidebar's toggle and its first leading item (Search) always share one.
+    /// by side get a space between them, or AppKit would draw them in one capsule; the sidebar's toggle and its first leading item (Search) always share one.
     /// Anything else sits at the toolbar's own spacing. A title takes its section's slack itself.
     private static func identifiers(for toolbar: WindowToolbar) -> [NSToolbarItem.Identifier] {
         func run(_ items: [WindowToolbarItem]) -> [NSToolbarItem.Identifier] {
             items.enumerated().flatMap { index, item in
-                (index > 0 && item.glass && items[index - 1].glass && !item.joinsPrevious ? [.space] : []) + [NSToolbarItem.Identifier(item.id)]
+                (index > 0 && item.glass && items[index - 1].glass ? [.space] : []) + [NSToolbarItem.Identifier(item.id)]
             }
         }
         // The sidebar's section holds its toggle after the traffic lights, its leading items beside the
@@ -201,8 +198,8 @@ import Observation
     }
 }
 
-/// An item's place in the toolbar, holding what it shows. Another workspace's toolbar can have the same items, and AppKit keeps an
-/// item across the switch: content made for another key is a new view, and the last one's leaves with its models.
+/// An item's place in the toolbar, holding what it shows. Another screen's toolbar has the same items, and AppKit keeps an
+/// item across the switch: content of the same key is the same view told anew, and of another key a new view.
 private class ItemHost: NSView {
     private var key: AnyHashable?
     private(set) var shown: NSView?

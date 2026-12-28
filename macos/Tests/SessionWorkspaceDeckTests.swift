@@ -30,11 +30,11 @@ import WebKit
     #expect(page?.superview === controller.view)
 }
 
-@MainActor @Test(arguments: [SessionWorkspaceDeck.Part.workspace, .pane]) func deckHasOnePageAndLetsTheLastOneGo(part: SessionWorkspaceDeck.Part) async throws {
+@MainActor @Test func paneDeckHasOnePageAndLetsTheLastOneGo() async throws {
     let runtime = DeckRuntimeFixture()
     let a = deckCoordinator(id: "task:a", title: "A", runtime: runtime)
     let b = deckCoordinator(id: "task:b", title: "B", runtime: runtime)
-    let controller = SessionWorkspaceDeck(part: part)
+    let controller = SessionWorkspaceDeck(part: .pane)
     controller.update(workspaces: [a, b], shown: a)
     weak var pageA = controller.shownPage
     controller.update(workspaces: [a, b], shown: b)
@@ -43,6 +43,39 @@ import WebKit
     #expect(pageA == nil, "Freed, not hidden")
     controller.update(workspaces: [a, b], shown: a)
     #expect(controller.shownPage != nil && controller.children.count == 1)
+}
+
+/// The screen's page is given the next session's model, and keeps nothing of the last one's.
+@MainActor @Test func deckShowsTheNextSessionInThePageItHas() async throws {
+    let first = DeckRuntimeFixture(), second = DeckRuntimeFixture()
+    for (runtime, id) in [(first, "a"), (second, "b")] {
+        runtime.state.session = WorkspaceSession(id: id, projectId: "p", workspace: "/tmp", worktree: "/tmp/\(id)", title: id, branch: id, url: "", createdAt: nil)
+    }
+    var gone: TerminalSession? = TerminalSession()
+    let shownTerminal = TerminalSession()
+    first.state.terminal = gone
+    second.state.terminal = shownTerminal
+    var a: SessionWorkspaceCoordinator? = deckCoordinator(id: "task:a", title: "A", runtime: first)
+    let b = deckCoordinator(id: "task:b", title: "B", runtime: second)
+    let controller = SessionWorkspaceDeck()
+    controller.view.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+    controller.update(workspaces: [a!, b], shown: a)
+    let page = controller.shownPage
+    var pane: TerminalPaneController? { controller.children.first?.children.first as? TerminalPaneController }
+    let made = pane.map(ObjectIdentifier.init)
+    #expect(made != nil && pane?.session === gone)
+    controller.update(workspaces: [a!, b], shown: b)
+    #expect(controller.shownPage === page && pane.map(ObjectIdentifier.init) == made && pane?.session === shownTerminal)
+    // It follows the session shown, and no longer the last.
+    second.state.terminal = nil
+    controller.update(workspaces: [a!, b], shown: a)
+    controller.update(workspaces: [a!, b], shown: b)
+    #expect(controller.children.first?.children.isEmpty == true, "opening its terminal")
+    weak let lastModel = a?.model, lastTerminal = gone
+    controller.update(workspaces: [b], shown: b)
+    a = nil; gone = nil; first.state.terminal = nil
+    for _ in 0..<100 where lastModel != nil || lastTerminal != nil { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(lastModel == nil && lastTerminal == nil, "the page holds nothing of a session gone")
 }
 
 // A pane deck told no pane is open keeps the one it has: switching to a session whose pane is hidden
@@ -95,7 +128,7 @@ import WebKit
     #expect(again.frame.size == NSSize(width: 400, height: 600))
 }
 
-@MainActor @Test func deckDroppingAWorkspaceRemovesItsPage() {
+@MainActor @Test func deckDroppingAWorkspaceShowsTheNextOneAlone() {
     let runtime = DeckRuntimeFixture()
     let a = deckCoordinator(id: "task:a", title: "A", runtime: runtime)
     let b = deckCoordinator(id: "task:b", title: "B", runtime: runtime)
@@ -103,8 +136,10 @@ import WebKit
     controller.update(workspaces: [a, b], shown: a)
     let pageA = controller.shownPage
     controller.update(workspaces: [b], shown: b)
-    #expect(pageA?.superview == nil)
-    #expect(controller.children.count == 1)
+    #expect(controller.shownPage === pageA && controller.children.count == 1)
+    #expect((controller.children.first as? SessionWorkspaceController)?.model === b.model)
+    controller.update(workspaces: [], shown: nil)
+    #expect(pageA?.superview == nil && controller.children.isEmpty)
 }
 
 @MainActor @Test func deckShownNilTakesThePageDown() {

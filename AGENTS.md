@@ -383,8 +383,12 @@ in each window, and the views it kept were most of what a page held.
 - **A model keeps the state, a view shows it.** Coordinators and view models stay `@Observable` and hold what is typed, picked and
   loaded, and a web view, a terminal or a chat's drawn view. The view is made when its screen is shown and let go when it is
   left: one page at a time is on the right (`ScreenColumnController`), and coming back makes it again from the model.
+  From session to session the page stays and is given the next one's model (`SessionWorkspaceController.show`, `TerminalPaneController.show`,
+  `TranscriptChatOverlay.show` with its message box and glass menu, the toolbar's title), as a table's cell is given another row: made anew, most of a switch went to it. What a view follows of a model
+  must then be ended and followed anew in `show`.
 - **A view follows its model with `Observing`** (`Utilities/Observing.swift`): what the closure reads is watched, and it runs again on
   the main queue's next turn. The view holds it and ends it in `isolated deinit`. Never set a model from inside one it reads.
+  Several things read of a session's model at once are read in `SessionWorkspaceViewModel.reading`, one lookup for them all; it is for reading alone.
 - **The parts are shared**: `ColumnStack` and `ColumnPage` for a column, `GroupedForm` for a settings page, `Controls.swift` and
   `GlyphButton.swift` for buttons and fields, `DropPanel` for what drops from a button, `PaintedView` for a colour, an outline, a corner.
 
@@ -881,8 +885,10 @@ user collapses from the divider is told back to the workspace.
   ⌘Tab does, and in Chat they switch at once. The presets are edited in Settings → Shortcuts. The session toolbar's trailing item is the Terminal / Chat switch
   (`WindowToolbarItem.agentMode`, `AgentModeSwitch`): the review bar's own switch (`PillBar`), icons only, its
   chosen side Liquid Glass, with the icon in the glass's content: a toolbar draws glass over all else in an item. The pane section is New Tab's "+" and the pane's own toggle (the
-  `sidebar.right` symbol) in one glass capsule (`WindowToolbarItem.joinsPrevious`), at the window's
-  edge, which the strip keeps clear of (`SessionWorkspacePane.toggleInset`); New Tab is there only
+  `sidebar.right` symbol) in one glass capsule, at the window's
+  edge, which the strip keeps clear of (`PaneControls.inset`). They are one toolbar item with one view (`PaneControls`), never items
+  put in, hidden or shown: AppKit slides those over half a second whatever the animation context says, and going to a session whose
+  pane is open must not move anything. New Tab is there only
   while the pane is open, and drops the same list as a native menu (`ToolbarMenu`). The toggle is our
   own button, since the system's inspector toggle never shares a capsule; it shows and hides the pane
   through the workspace, which the column follows. Maximize Panel is in that capsule too, after
@@ -938,7 +944,8 @@ with `!retired`, including the ones that only set appearance or visibility.
 ## The terminal stack
 
 The [OpenCode integration guide](crates/opencode-terminal/README.md) covers the source pin,
-patches, packaging and lifecycle. `WorkspaceTerminalView` hosts Rune on a Metal layer.
+patches, packaging and lifecycle. `WorkspaceTerminalView` hosts Rune on a Metal layer, a new one each time it is shown, whose
+pictures go up with the window's other changes (`presentsWithTransaction`): turned off again, that leaves the terminal empty after some switches.
 `PtydHost` starts OpenCode's PTY service through the `cascade-ptyd` socket adapter.
 The service owns terminal replies and checkpoints. A link a program opens through
 `BROWSER` goes to the session's panel without switching sessions. Only a link the

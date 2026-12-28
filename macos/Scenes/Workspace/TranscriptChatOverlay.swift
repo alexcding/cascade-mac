@@ -10,6 +10,8 @@ import AppKit
 /// It covers the terminal from the moment it is shown, even while the agent is still starting: a
 /// message sent before then is typed once it has, and never into a question it asks first in the
 /// terminal (`TranscriptChatModel.asksNow`).
+///
+/// From one session in Chat to another it stays and is given the next one's chat (`show`).
 final class TranscriptChatOverlay: PaintedView {
     /// How its agent stands.
     struct State: Equatable {
@@ -25,12 +27,12 @@ final class TranscriptChatOverlay: PaintedView {
         var active = true
     }
 
-    let chat: TranscriptChatModel
+    private(set) var chat: TranscriptChatModel
     /// The session, for its agent's model: the message box's model button opens the model panel on
     /// it. None for another Mac's session, whose model is named only, as switching it is that Mac's.
-    private let workspace: SessionWorkspaceViewModel?
-    private let agent: SessionAgent
-    private let state: () -> State
+    private var workspace: SessionWorkspaceViewModel?
+    private var agent: SessionAgent
+    private var state: () -> State
     private var page: TerminalChatPage?
     private var quick: SessionQuickMenu?
     /// Wide enough for the glass menu beside the conversation.
@@ -47,19 +49,34 @@ final class TranscriptChatOverlay: PaintedView {
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityIdentifier("transcript-chat")
+        follow()
+    }
+    isolated deinit { leave() }
+
+    /// Another session's chat. The last one is left as when this is taken down.
+    func show(chat next: TranscriptChatModel, workspace: SessionWorkspaceViewModel?, agent: SessionAgent, state: @escaping () -> State) {
+        leave()
+        (chat, self.workspace, self.agent, self.state, gone) = (next, workspace, agent, state, false)
+        if let quick { if let workspace, workspace.session != nil { quick.show(workspace) } else { offer(false) } }
+        follow()
+    }
+
+    private func follow() {
+        let chat = chat, workspace = workspace, state = state
         chat.appear()
         observing = [
             Observing(reading: { chat.native }) { [weak self] in self?.show($0) },
             Observing(reading: { (state().active, chat.focusRequest, chat.native != nil) }) { [weak self] _ in self?.takeKeyboard() },
         ]
-        // Once the conversation is drawn: glass put up over a view with nothing in it yet stays grey.
+        // Put up once the conversation is drawn: glass put up over a view with nothing in it yet stays grey. Up, it stays while the next is.
         if let workspace {
-            observing.append(Observing(changed: { chat.native?.inSight == true && workspace.session != nil }) { [weak self] in self?.offer($0) })
+            observing.append(Observing(changed: { [weak self] in workspace.session != nil && (self?.quick != nil || chat.native?.inSight == true) }) { [weak self] in
+                self?.offer($0)
+            })
         }
         // A session of this Mac tells its chat itself, on screen or not.
         if workspace == nil { observing.append(Observing(reading: state) { chat.take($0) }) }
     }
-    isolated deinit { leave() }
 
     /// Taken off the screen. Another session on screen takes this view down, not the chat: it goes on in its model, a message
     /// being typed and an approval waiting on it included. Over the terminal again, or another agent's, it ends.
@@ -72,12 +89,11 @@ final class TranscriptChatOverlay: PaintedView {
 
     private func show(_ native: TerminalChat?) {
         guard page?.chat !== native else { return }
+        let menuUp = { [chat] in chat.menus?.menu != nil }, controls = { [weak self] in self?.controls }
+        let menu = { [chat] in chat.menus.map { AgentMenuPanel(menus: $0, agentName: chat.agentName) { chat.openTerminal() } } }
+        if let page, let native { return page.show(native, session: chat, terminal: controls, menuUp: menuUp, menu: menu) }
         page?.removeFromSuperview()
-        page = native.map { native in
-            TerminalChatPage(native, session: chat, terminal: { [weak self] in self?.controls }, menuUp: { [chat] in chat.menus?.menu != nil }) { [chat] in
-                chat.menus.map { AgentMenuPanel(menus: $0, agentName: chat.agentName) { chat.openTerminal() } }
-            }
-        }
+        page = native.map { TerminalChatPage($0, session: chat, terminal: controls, menuUp: menuUp, menu: menu) }
         page?.fill(self)
         if let quick { addSubview(quick) }
     }
@@ -107,7 +123,7 @@ final class TranscriptChatOverlay: PaintedView {
         // After this update: the pass that shows the chat unhides it, and a hidden view cannot take
         // the keyboard.
         DispatchQueue.main.async { [weak self, chat] in
-            guard self?.gone == false else { return }
+            guard let self, !gone, self.chat === chat else { return }
             // A list or a question in the message box's place has the keyboard.
             if chat.menus?.menu != nil || chat.permission != nil || native.box.takeKeyboard() { chat.focusWasTaken() }
         }

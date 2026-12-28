@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 @MainActor protocol SidebarSelectionPersisting {
     func load() -> SidebarDestination?
@@ -12,14 +12,41 @@ import Foundation
     func save(_ destination: SidebarDestination) { value = destination }
 }
 
-@MainActor struct UserDefaultsSidebarSelectionStore: SidebarSelectionPersisting {
+/// Written a moment after the last change, not in the way of the screen gone to: a write also calls everything in the app
+/// that follows `UserDefaults`. What waits is written as the app quits.
+@MainActor final class UserDefaultsSidebarSelectionStore: SidebarSelectionPersisting {
+    static let pause: Duration = .milliseconds(500)
     let preferences: UserDefaults
-    init(preferences: UserDefaults = .standard) { self.preferences = preferences }
+    private var waiting: (destination: SidebarDestination, write: Task<Void, Never>)?
+    private var quitting: (any NSObjectProtocol)?
+
+    init(preferences: UserDefaults = .standard) {
+        self.preferences = preferences
+        quitting = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.flush() }
+        }
+    }
+    isolated deinit {
+        flush()
+        quitting.map(NotificationCenter.default.removeObserver)
+    }
+
     func load() -> SidebarDestination? {
+        if let waiting { return waiting.destination }
         guard let data = preferences.data(forKey: "sidebar.selection") else { return nil }
         return try? JSONDecoder().decode(SidebarDestination.self, from: data)
     }
     func save(_ destination: SidebarDestination) {
+        waiting?.write.cancel()
+        waiting = (destination, Task { [weak self] in
+            do { try await Task.sleep(for: Self.pause) } catch { return }
+            self?.flush()
+        })
+    }
+    func flush() {
+        guard let destination = waiting?.destination else { return }
+        waiting?.write.cancel()
+        waiting = nil
         if let data = try? JSONEncoder().encode(destination) { preferences.set(data, forKey: "sidebar.selection") }
     }
 }

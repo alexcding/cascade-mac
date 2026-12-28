@@ -121,10 +121,10 @@ private final class DictationWaveView: NSView {
 final class DictationFailureLine: NSStackView {
     private let words = NSTextField.note(font: .systemFont(ofSize: 12), color: Theme.palette.danger.nsColor, selectable: true)
 
-    init(_ dictation: ComposerDictation) {
+    init(dismiss: @escaping () -> Void) {
         super.init(frame: .zero)
         words.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let close = GlyphButton("xmark", size: 9, side: 16, label: String(localized: "Dismiss")) { dictation.clearFailure() }
+        let close = GlyphButton("xmark", size: 9, side: 16, label: String(localized: "Dismiss"), press: dismiss)
         close.contentTintColor = .secondaryLabelColor
         spacing = 6
         addView(words, in: .leading)

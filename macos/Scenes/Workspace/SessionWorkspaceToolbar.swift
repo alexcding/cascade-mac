@@ -10,46 +10,37 @@ import AppKit
     let context: WorkspaceContext
     let model: SessionWorkspaceViewModel
 
-    var toolbar: WindowToolbar {
+    var toolbar: WindowToolbar { model.reading { described } }
+
+    private var described: WindowToolbar {
         var toolbar = WindowToolbar(leading: leading)
         // Only a session that runs an agent has a conversation to show; a shell has none.
         if model.canShowChat, model.agentDriver != nil {
-            toolbar.trailing = [.agentMode(showsChat: model.showsChat) { model.setChatShown($0) }]
+            toolbar.trailing = [.agentMode(showsChat: model.showsChat, of: ObjectIdentifier(model)) { model.setChatShown($0) }]
         }
         if model.showsTerminal {
             // The pane draws its tabs in its own title-bar zone (`SessionWorkspacePane`), so the
             // toolbar's items keep pace with the divider as it slides. New Tab, Maximize Panel and the
             // pane's toggle share one capsule at the window's edge.
             let shown = model.showsInspector
-            var toggle = WindowToolbarItem.button(
-                "pane-visibility", label: shown ? String(localized: "Hide Context Pane") : String(localized: "Show Context Pane"),
-                symbol: "sidebar.right",
-                help: shown ? String(localized: "Hide Context Pane") : String(localized: "Show Context Pane")) { _ in
-                    model.setContextPresented(!model.showsInspector)
-                }
-            toggle.enabled = model.canToggleContext
+            let toggle = PaneControls.Button(id: "pane-visibility", label: shown ? String(localized: "Hide Context Pane") : String(localized: "Show Context Pane"),
+                                             symbol: "sidebar.right", width: PaneControls.toggleWidth, enabled: model.canToggleContext) { model.setContextPresented(!model.showsInspector) }
             if shown {
                 // What the strip can open, dropped from the "+"; with nothing listed, or no click to
                 // drop it under, it is New Tab itself.
-                var newTab = WindowToolbarItem.button(
-                    "pane-new-tab", label: String(localized: "New Tab"), symbol: "plus",
-                    help: String(localized: "Open a tab in this panel")) { item in
-                        let choices = model.newTabItems()
-                        if choices.isEmpty || !ToolbarMenu.drop(choices, from: item) { model.newTab() }
-                    }
-                newTab.enabled = model.canOpenTab
+                let newTab = PaneControls.Button(id: "pane-new-tab", label: String(localized: "New Tab"), symbol: "plus", width: PaneControls.newTabWidth,
+                                                 help: String(localized: "Open a tab in this panel"), enabled: model.canOpenTab) {
+                    let choices = model.newTabItems()
+                    if choices.isEmpty || !ToolbarMenu.drop(choices) { model.newTab() }
+                }
                 // Folds the screen's column so the pane takes its room, and gives it back.
                 let maximized = model.paneMaximized
-                let title = maximized ? String(localized: "Restore Panel Size") : String(localized: "Maximize Panel")
-                var maximize = WindowToolbarItem.button(
-                    "pane-maximize", label: title,
-                    symbol: maximized ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                    help: title) { _ in model.toggleMaximizedPane() }
-                maximize.joinsPrevious = true
-                toggle.joinsPrevious = true
-                toolbar.pane = [newTab, maximize, toggle]
+                let maximize = PaneControls.Button(id: "pane-maximize", label: maximized ? String(localized: "Restore Panel Size") : String(localized: "Maximize Panel"),
+                                                   symbol: maximized ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                                                   width: PaneControls.maximizeWidth) { model.toggleMaximizedPane() }
+                toolbar.pane = [.paneControls([newTab, maximize, toggle])]
             } else {
-                toolbar.pane = [toggle]
+                toolbar.pane = [.paneControls([toggle])]
             }
             // Maximized, the screen's column is folded away, and its items with it.
             if model.paneMaximized { toolbar.leading = []; toolbar.trailing = [] }
@@ -57,17 +48,12 @@ import AppKit
         return toolbar
     }
 
-    /// Keyed to the context: another workspace's title is a view of its own.
+    /// One item for either title, as every screen's is, and one view of each kind: another session's name goes in the view that is there.
     private var leading: [WindowToolbarItem] {
         if model.showsBuildActions {
-            return [WindowToolbarItem("build-title", style: .title, key: context.id, priority: .high) { [model] in SessionWorkspaceBuildTitle(model: model) }]
+            return [WindowToolbarItem("title", style: .title, key: "build", priority: .high) { [model] in SessionWorkspaceBuildTitle(model: model) } update: { [model] in $0.model = model }]
         }
-        let project = model.projectName, title = model.title, icon = icon
-        return [WindowToolbarItem("title", style: .title, key: context.id, priority: .high) { PageTitle() } update: { page in
-            page.project = project
-            page.title = title
-            page.icon = icon
-        }]
+        return [.title(model.title, project: model.projectName, icon: icon)]
     }
 
     /// The project's IDE icon ahead of the session title, which opens the worktree in that editor; a page's own beside a terminal of no session.

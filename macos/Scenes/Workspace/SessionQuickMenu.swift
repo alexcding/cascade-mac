@@ -16,7 +16,7 @@ final class SessionQuickMenu: NSView {
         (chat - ComposerMetrics.width) / 2 >= width + trailing + gap
     }
 
-    private let model: SessionWorkspaceViewModel
+    private(set) var model: SessionWorkspaceViewModel
     private let rule = PaintedView(.separatorColor)
     private var rows: [QuickRow] = []
     /// How many rows are over the rule: the IDE and Run.
@@ -35,6 +35,14 @@ final class SessionQuickMenu: NSView {
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     isolated deinit { observing?.end() }
+
+    /// Another session's, in the same place.
+    func show(_ next: SessionWorkspaceViewModel) {
+        guard next !== model else { return }
+        observing?.end()
+        model = next
+        observing = Observing { [weak self] in self?.update() }
+    }
     override var isFlipped: Bool { true }
 
     private func update() {

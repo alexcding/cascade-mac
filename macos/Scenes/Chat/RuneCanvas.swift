@@ -13,6 +13,8 @@ final class RuneLayer: CAMetalLayer {
     private var latestID: Int?
     private var idle: Task<Void, Never>?
     private var resting = false
+    /// Core Animation fades a layer's old picture into its next one by itself.
+    override func action(forKey event: String) -> (any CAAction)? { nil }
     override func nextDrawable() -> (any CAMetalDrawable)? {
         idle?.cancel()
         idle = nil
