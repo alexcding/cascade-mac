@@ -129,6 +129,12 @@ impl Read {
         let (ix, file) = self.file(at.path())?;
         file.blocks.iter().position(|b| b.has(at.side(), at.line())).map(|block| (ix, block))
     }
+    /// The same files and indices as the native bridge, without copying the
+    /// list into a JSON message when the enclosing view is itself Rune.
+    pub fn entries(&self) -> impl Iterator<Item = (&str, Option<Status>, usize)> {
+        self.files.iter().enumerate().map(|(i, f)| (f.path.as_str(), Some(f.status), i))
+            .chain(self.untracked.iter().enumerate().map(|(i, path)| (path.as_ref(), None, i)))
+    }
     fn told(&self) -> Value {
         json!({ "type": "files", "untracked": self.untracked, "files": self.files.iter().map(|f| json!({ "path": f.path, "status": f.status.name() })).collect::<Vec<_>>() })
     }
@@ -328,7 +334,15 @@ pub(crate) fn lines_of(key: &str, file: Option<&Parsed>) -> Option<DiffFile> {
 
 /// Reads what the app hands over; none when it is no snapshot.
 pub fn read(snapshot: &[u8]) -> Option<Read> {
-    let snapshot: Snapshot = serde_json::from_slice(snapshot).ok()?;
+    snapshot_of(serde_json::from_slice(snapshot).ok()?)
+}
+
+/// Consume an already decoded API response without serializing a large patch again.
+pub fn read_value(snapshot: Value) -> Option<Read> {
+    snapshot_of(serde_json::from_value(snapshot).ok()?)
+}
+
+fn snapshot_of(snapshot: Snapshot) -> Option<Read> {
     let parsed = parse(&snapshot.diff);
     let more = parsed.len().saturating_sub(MAX_FILES);
     let mut seen: HashMap<String, usize> = HashMap::new();

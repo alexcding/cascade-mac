@@ -32,7 +32,7 @@ fn asset(name: &str) -> Option<&'static Icon> {
     });
     all.get(name)
 }
-pub(crate) fn glyph(name: &str, size: f32, color: Color) -> El {
+pub fn glyph(name: &str, size: f32, color: Color) -> El {
     asset(name).map_or_else(el, |svg| icon(svg, size).color(color))
 }
 fn button(name: &str, size: f32, width: f32, color: Color) -> El {
@@ -43,7 +43,7 @@ fn button(name: &str, size: f32, width: f32, color: Color) -> El {
         .hover(color.alpha(0.08))
         .child(glyph(name, size, color))
 }
-fn copy(value: &str, code: bool, u: f32, ink: Ink, id: String, done: bool) -> El {
+fn copy<S: ChatHost<PANE>, const PANE: bool>(value: &str, code: bool, u: f32, ink: Ink, id: String, done: bool) -> El {
     let value = value.to_owned();
     button(
         if done {
@@ -57,7 +57,8 @@ fn copy(value: &str, code: bool, u: f32, ink: Ink, id: String, done: bool) -> El
         if code { 36. } else { 29.8 } * u,
         ink.muted,
     )
-    .on_press(move |s: &mut Chat, _: &mut Tx| {
+    .on_press(move |s: &mut S, _: &mut Tx| {
+        let s = s.chat_mut();
         (s.tell)(4, &value);
         s.copied = Some((id.clone(), std::time::Instant::now()));
         s.invalidate();
@@ -93,9 +94,9 @@ fn finish_table(table: &mut El, u: f32) {
     }
 }
 
-fn press(line: El, key: &Option<String>) -> El {
+fn press<S: ChatHost<PANE>, const PANE: bool>(line: El, key: &Option<String>) -> El {
     let Some(key) = key.clone() else { return line };
-    line.on_press(move |s: &mut Chat, _: &mut Tx| (s.tell)(0, &key))
+    line.on_press(move |s: &mut S, _: &mut Tx| (s.chat().tell)(0, &key))
 }
 fn counts(added: u32, removed: u32, p: Ink, font: TextStyle) -> Option<El> {
     (added > 0 || removed > 0).then(|| {
@@ -130,7 +131,7 @@ impl Chat {
             green: Color::srgb(0x00a240),
         }
     }
-    fn markdown(&self, i: usize, muted: bool) -> El {
+    fn markdown<S: ChatHost<PANE>, const PANE: bool>(&self, i: usize, muted: bool) -> El {
         let item = &self.items[i];
         let p = self.ink();
         let m = self.metrics;
@@ -334,7 +335,7 @@ impl Chat {
             .wrap_anywhere(true)
             .tasks_read_only()
             .streaming(item.live())
-            .on_link(|s: &mut Chat, url| (s.tell)(1, url))
+            .on_link(|s: &mut S, url| (s.chat().tell)(1, url))
             .quote_frame(move |mut quote, frame| {
                 if let [bar, body] = quote.children.as_mut_slice() {
                     bar.set_radius(2. * u);
@@ -373,7 +374,7 @@ impl Chat {
                     "code-brackets",
                     "Diff".into(),
                     None,
-                    copy(diff.source, true, u, p, id, done),
+                    copy::<S, PANE>(diff.source, true, u, p, id, done),
                 )
             })
             .diagram_frame(move |card, diagram| {
@@ -384,7 +385,7 @@ impl Chat {
                     "code-brackets",
                     "Mermaid".into(),
                     None,
-                    copy(diagram.source, true, u, p, id, done),
+                    copy::<S, PANE>(diagram.source, true, u, p, id, done),
                 )
             })
             .code_frame(move |card, c| {
@@ -397,7 +398,8 @@ impl Chat {
                     36. * u,
                     if c.wrapped { p.fg } else { p.muted },
                 )
-                .on_press(move |s: &mut Chat, _: &mut Tx| {
+                .on_press(move |s: &mut S, _: &mut Tx| {
+                    let s = s.chat_mut();
                     if !s.wrapped.remove(&k) {
                         s.wrapped.insert(k.clone());
                     }
@@ -423,7 +425,7 @@ impl Chat {
                     name,
                     lang,
                     Some(wrap),
-                    copy(c.source, true, u, p, copy_id, done),
+                    copy::<S, PANE>(c.source, true, u, p, copy_id, done),
                 )
             });
         let md = if item.live() { md.reveal(0.18) } else { md };
@@ -460,7 +462,7 @@ impl Chat {
                     };
                     let id = format!("{}-table-{n}", self.keys[i]);
                     let done = self.copied.as_ref().is_some_and(|(key, _)| key == &id);
-                    let action = copy(source, true, u, p, id, done)
+                    let action = copy::<S, PANE>(source, true, u, p, id, done)
                         .size(24. * u, 24. * u)
                         .scale(0.75);
                     let action = if m.touch {
@@ -487,7 +489,7 @@ impl Chat {
         }
         body
     }
-    pub(super) fn body(&self, i: usize) -> El {
+    pub(super) fn body<S: ChatHost<PANE>, const PANE: bool>(&self, i: usize) -> El {
         let item = &self.items[i];
         let m = self.metrics;
         let u = m.unit;
@@ -497,7 +499,7 @@ impl Chat {
         let small = TextStyle::new(14. * u, 400.).lh(tight);
         let dim = |v: &str| text(v).font(small).color(p.dim);
         let copy_message = |value: &str| {
-            copy(
+            copy::<S, PANE>(
                 value,
                 false,
                 u,
@@ -564,7 +566,7 @@ impl Chat {
                 }
                 if !v.trim().is_empty() {
                     let words = if v.contains(['[', '*', '_', '`', '\n']) {
-                        self.markdown(i, false)
+                        self.markdown::<S, PANE>(i, false)
                     } else {
                         text(v.as_str())
                             .font(font.family(rune::Family::Named("System Font")).lh(m.line()))
@@ -602,14 +604,14 @@ impl Chat {
                 })
                 .pb(2. * u)
                 .pl(20. * u * *inset as f32)
-                .child(self.markdown(i, *muted)),
+                .child(self.markdown::<S, PANE>(i, *muted)),
             Kind::Plan { .. } => col()
                 .w_full()
                 .radius(14. * u)
                 .border(1., p.border)
                 .px(16. * u)
                 .py(14. * u)
-                .child(self.markdown(i, false)),
+                .child(self.markdown::<S, PANE>(i, false)),
             Kind::Foot {
                 copy: copied,
                 time,
@@ -630,7 +632,7 @@ impl Chat {
                     )))
                 }
                 if let Some(c) = changed {
-                    line = line.child(el().grow(1.)).child(press(
+                    line = line.child(el().grow(1.)).child(press::<S, PANE>(
                         row()
                             .gap(6. * u)
                             .child(dim(&format!(
@@ -710,7 +712,7 @@ impl Chat {
                         },
                     ))
                 }
-                within(*inset, press(line, toggle))
+                within(*inset, press::<S, PANE>(line, toggle))
             }
             Kind::Thought { text: v, inset } => within(
                 *inset,

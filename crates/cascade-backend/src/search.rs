@@ -112,7 +112,12 @@ pub async fn search(State(app): State<AppState>, Json(request): Json<SearchReque
 
 /// Brings the sessions' transcript index up to their files, within `BUDGET`, then searches it.
 async fn search_sessions(app: &AppState, sessions: Vec<SessionRef>, terms: &Terms) -> Vec<(String, String, f64)> {
-    let found = tokio::task::spawn_blocking(move || locate(&sessions)).await.unwrap_or_else(|error| {
+    // A blocking job can survive its awaiting future. Stop between files and
+    // while parsing individual transcripts when the caller has moved on to another query.
+    let token = tokio_util::sync::CancellationToken::new();
+    let _guard = token.clone().drop_guard();
+    let checking = token.clone();
+    let found = tokio::task::spawn_blocking(move || locate(&sessions, &checking)).await.unwrap_or_else(|error| {
         tracing::warn!("search: the transcripts could not be found: {error}");
         Vec::new()
     });
@@ -135,12 +140,12 @@ async fn search_sessions(app: &AppState, sessions: Vec<SessionRef>, terms: &Term
             let mut left = BUDGET;
             let mut pieces = Vec::new();
             for (agent, worktree, path, from, size) in stale {
-                if left == 0 {
+                if left == 0 || token.is_cancelled() {
                     break;
                 }
                 let take = (size - from).min(left);
                 left -= take;
-                pieces.extend(read_piece(agent, &worktree, &path, from, take, size));
+                pieces.extend(read_piece(agent, &worktree, &path, from, take, size, || token.is_cancelled()));
             }
             pieces
         })
@@ -165,10 +170,11 @@ async fn search_sessions(app: &AppState, sessions: Vec<SessionRef>, terms: &Term
 }
 
 /// Each session's transcript and its size. Looks through the CLIs' files: call it off the runtime.
-fn locate(sessions: &[SessionRef]) -> Vec<Found> {
+fn locate(sessions: &[SessionRef], token: &tokio_util::sync::CancellationToken) -> Vec<Found> {
     let Some(home) = crate::agents::home() else { return Vec::new() };
     sessions
         .iter()
+        .take_while(|_| !token.is_cancelled())
         .filter_map(|session| {
             let (agent, path) = crate::agents::transcript_path(&home, &session.cli, &session.worktree, session.conversation.as_deref())?;
             let size = std::fs::metadata(&path).ok()?.len();
@@ -181,11 +187,19 @@ fn locate(sessions: &[SessionRef]) -> Vec<Found> {
 /// being written waits for the next search; a line longer than `take` (a tool's output) is passed
 /// over, and the rest of it, which reads as no line, is skipped next time. Reads the file: call
 /// it off the runtime.
-fn read_piece(agent: Agent, worktree: &str, path: &str, from: u64, take: u64, size: u64) -> Option<TranscriptPiece> {
+fn read_piece(agent: Agent, worktree: &str, path: &str, from: u64, take: u64, size: u64, mut cancelled: impl FnMut() -> bool) -> Option<TranscriptPiece> {
     let mut file = File::open(Path::new(path)).ok()?;
     file.seek(SeekFrom::Start(from)).ok()?;
     let mut bytes = Vec::with_capacity(take as usize);
-    file.take(take).read_to_end(&mut bytes).ok()?;
+    while bytes.len() < take as usize {
+        if cancelled() {
+            return None;
+        }
+        let chunk = (take - bytes.len() as u64).min(256 * 1024);
+        if file.by_ref().take(chunk).read_to_end(&mut bytes).ok()? == 0 {
+            break;
+        }
+    }
     let whole = match bytes.iter().rposition(|&byte| byte == b'\n') {
         Some(end) => end + 1,
         None if from + take < size => bytes.len(),
@@ -197,7 +211,7 @@ fn read_piece(agent: Agent, worktree: &str, path: &str, from: u64, take: u64, si
         path: path.to_string(),
         from,
         to: from + whole as u64,
-        messages: crate::agents::transcript_messages(agent, worktree, &lines),
+        messages: crate::agents::transcript_messages(agent, worktree, &lines, cancelled)?,
     })
 }
 
@@ -261,13 +275,58 @@ mod tests {
         let size = std::fs::metadata(&path).unwrap().len();
         let path = path.to_string_lossy().into_owned();
         let from = first.len() as u64;
-        let piece = read_piece(Agent::Claude, "/w", &path, from, size - from, size).unwrap();
+        let piece = read_piece(Agent::Claude, "/w", &path, from, size - from, size, || false).unwrap();
         assert_eq!(piece.messages, ["second message"]);
         assert_eq!(piece.to, (first.len() + second.len()) as u64, "the unfinished line waits");
-        let cut = read_piece(Agent::Claude, "/w", &path, 0, from + 5, size).unwrap();
+        let cut = read_piece(Agent::Claude, "/w", &path, 0, from + 5, size, || false).unwrap();
         assert_eq!((cut.messages.len(), cut.to), (1, from), "a budget ends at the last whole line");
-        let over = read_piece(Agent::Claude, "/w", &path, from, 5, size).unwrap();
+        let over = read_piece(Agent::Claude, "/w", &path, from, 5, size, || false).unwrap();
         assert_eq!((over.messages.len(), over.to), (0, from + 5), "a line longer than the budget is passed over");
+    }
+
+    #[test]
+    fn cancellation_inside_one_long_record_preserves_the_offset_and_unicode() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("one.jsonl");
+        let text = "检查🦀".repeat(100_000);
+        let line = json!({"type":"user","uuid":"one","message":{"role":"user","content":text}}).to_string() + "\n";
+        let size = line.len() as u64;
+        std::fs::write(&path, line).unwrap();
+        let mut checks = 0;
+        // Four file chunks and one line check. Cancel in the JSON reader.
+        let stop = size.div_ceil(256 * 1024) + 4;
+        let cancelled = read_piece(Agent::Claude, "/w", path.to_str().unwrap(), 0, size, size, || {
+            checks += 1;
+            checks == stop
+        });
+        assert!(cancelled.is_none());
+        assert_eq!(checks, stop);
+        let full = read_piece(Agent::Claude, "/w", path.to_str().unwrap(), 0, size, size, || false).unwrap();
+        assert_eq!(full.to, size);
+        assert_eq!(full.messages, [text]);
+    }
+
+    #[test]
+    fn cancelled_reads_and_parses_never_advance_the_transcript_offset() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("long.jsonl");
+        let line = json!({"type":"user","uuid":"one","message":{"role":"user","content":"search"}}).to_string() + "\n";
+        let bytes = line.repeat(BUDGET as usize / line.len() + 1);
+        std::fs::write(&path, &bytes).unwrap();
+        for stop in [2, 1000] {
+            let mut calls = 0;
+            let mut start = None;
+            let result = read_piece(Agent::Claude, "/w", path.to_str().unwrap(), 0, BUDGET, bytes.len() as u64, || {
+                calls += 1;
+                if calls == stop {
+                    start = Some(std::time::Instant::now());
+                }
+                calls >= stop
+            });
+            assert!(result.is_none());
+            assert_eq!(calls, stop);
+            eprintln!("Dropped an 8 MiB search after check {stop} in {:?}", start.unwrap().elapsed());
+        }
     }
 
     // The index grows by pieces, never takes one twice, starts over for a file read from its

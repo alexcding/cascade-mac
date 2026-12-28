@@ -35,6 +35,7 @@ use std::{
 use talk::{Choice, Kind as Whose, Pick};
 use threads::{Editor, Place};
 use told::{Entry, Talk};
+pub use told::{Stand as ReviewStanding, Talk as ReviewSummary};
 
 /// How the reader has it, kept by the app.
 #[derive(Clone, Serialize, Deserialize)]
@@ -161,7 +162,7 @@ pub struct Review {
     rows: Vec<Entry>,
     keys: Vec<String>,
     lit: Option<String>,
-    images: rune::ImageCache,
+    images: Rc<rune::ImageCache>,
     /// What a menu at the side offers, and what was chosen in it that GitHub has not told back yet.
     options: HashMap<&'static str, Vec<Choice>>,
     sought: usize,
@@ -197,6 +198,10 @@ fn hashed(path: &str) -> String {
 }
 impl Review {
     pub fn new(dark: bool, prefs: &str, tell: impl Fn(Value) + 'static, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+        Self::with_images(dark, prefs, tell, Rc::new(rune::ImageCache::new(wake)))
+    }
+
+    pub fn with_images(dark: bool, prefs: &str, tell: impl Fn(Value) + 'static, images: Rc<rune::ImageCache>) -> Self {
         let prefs: Prefs = serde_json::from_str(prefs).unwrap_or_default();
         let hub = Hub::new(dark);
         let search = Field::new("search", "Filter files…", 1);
@@ -265,7 +270,7 @@ impl Review {
             rows: Vec::new(),
             keys: Vec::new(),
             lit: None,
-            images: rune::ImageCache::new(wake),
+            images,
             options: HashMap::new(),
             sought: 0,
             turned: HashMap::new(),
@@ -290,6 +295,54 @@ impl Review {
             selected_text: String::new(),
             active: None,
         }
+    }
+    pub fn has_draft(&self) -> bool {
+        self.wrote
+    }
+    /// Read-only chrome for a host that draws the title and action bar.
+    /// The host shares this visit's existing conversation and write guards.
+    pub fn summary_data(&self) -> Option<&ReviewSummary> {
+        self.talk.as_deref().filter(|talk| !talk.brief)
+    }
+    pub fn writing(&self) -> bool {
+        !self.busy.is_empty()
+    }
+    pub fn showing_summary(&self) -> bool {
+        self.tab == Tab::Talk
+    }
+
+    /// Both hosts use the same timers for prefetch, refresh and transient feedback.
+    pub fn poll_deadlines(&mut self, tx: &mut Tx) -> bool {
+        let now = std::time::Instant::now();
+        let due = |t: Option<std::time::Instant>| t.is_some_and(|at| at <= now);
+        if !due(self.ahead_at) && !due(self.later) && !due(self.flash_until) {
+            return false;
+        }
+        if due(self.ahead_at) {
+            self.ahead_at = None;
+            if self.data.is_none() && !self.loading {
+                self.load()
+            }
+            if self.unread() && !self.talking {
+                self.read_talk()
+            }
+        }
+        if due(self.later) {
+            self.later = None;
+            if self.tab == Tab::Talk {
+                if !self.talking {
+                    self.read_talk()
+                }
+            } else {
+                self.stale = true
+            }
+        }
+        if due(self.flash_until) {
+            self.flash_until = None;
+            self.copied = None
+        }
+        self.changed(tx);
+        true
     }
     pub fn look(&mut self, dark: bool, family: &str) {
         self.hub = Hub::new(dark);
@@ -756,7 +809,13 @@ impl Review {
 
     // MARK: Drawing
 
-    fn toolbar(&self) -> Card {
+    /// As wide as it was dragged, but for the room the review actions need beside it. What was
+    /// dragged is kept, and is there again in a wider window.
+    fn tree_width(&self) -> f32 {
+        self.prefs.width.min((self.size_px.0 - 470.).max(180.))
+    }
+
+    fn toolbar(&self, width: f32) -> Card {
         let h = &self.hub;
         let Some(data) = &self.data else { return div() };
         let commits = &data.pull.commits;
@@ -775,6 +834,7 @@ impl Review {
         let is = |menu: Menu| self.menu.as_ref() == Some(&menu);
         let (viewed, all) = (self.files.iter().filter(|f| self.viewed.contains(&f.path)).count(), self.files.len());
         let part = if all == 0 { 0. } else { viewed as f32 / all as f32 };
+        let compact = width < 540. || !self.batch.is_empty();
         div()
             .horizontal()
             .items_center()
@@ -796,9 +856,9 @@ impl Review {
                     )
                     .when(is(Menu::Commits), |d| d.child(hung(false, self.commits_menu()))),
             )
-            .when(self.loading, |d| d.child(div().text_size(12.).text_color(h.muted).child("Loading…")))
+            .when(self.loading && width >= 630., |d| d.child(div().text_size(12.).text_color(h.muted).child("Loading…")))
             .child(div().flex_1())
-            .child(
+            .when(!compact, |d| d.child(
                 div().horizontal().items_center().gap(8.).text_size(12.).text_color(h.muted).child(ring(part, h.good, h.line)).child(
                     div()
                         .horizontal()
@@ -806,7 +866,7 @@ impl Review {
                         .child(div().text_color(h.fg).font_weight(600.).child(format!("{viewed} / {all}")))
                         .child("viewed"),
                 ),
-            )
+            ))
             .when(!self.batch.is_empty(), |d| {
                 d.child(
                     div()
@@ -818,7 +878,7 @@ impl Review {
                                     .horizontal()
                                     .items_center()
                                     .gap(6.)
-                                    .child("Commit suggestions")
+                                    .child(if width < 640. { "Apply" } else { "Commit suggestions" })
                                     .child(count(h, self.batch.len())),
                                 Kind::Plain,
                                 false,
@@ -840,7 +900,7 @@ impl Review {
                                     .horizontal()
                                     .items_center()
                                     .gap(6.)
-                                    .child("Submit review")
+                                    .child(if width < 520. && !self.batch.is_empty() { "Submit" } else { "Submit review" })
                                     .children(
                                         self.pending.as_ref().map(|p| count(h, p.count).text_color(white()).bg(white().alpha(0.2))),
                                     )
@@ -963,7 +1023,7 @@ impl Review {
         };
         let count = leaves.len();
         div()
-            .w(px(self.prefs.width))
+            .w(px(self.tree_width()))
             .h_full()
             .border_r_1()
             .border_color(h.line_soft)
@@ -1315,7 +1375,7 @@ fn mark_of(status: Status, h: &Hub) -> (&'static str, Color) {
 }
 
 impl Review {
-    fn render(&self) -> Card {
+    fn render<S: ReviewHost>(&self) -> Card {
         let h = self.hub;
         let page = div().called("review").size_full().bg(h.page).text_color(h.fg).text_size(14.).line_height(20.);
         let error = self.error.as_ref().map(|said| {
@@ -1373,10 +1433,11 @@ impl Review {
             };
         }
         if self.tab == Tab::Talk {
-            return page.children(error).children(self.strip()).child(self.talk_view());
+            return page.children(error).children(self.strip()).child(self.talk_view::<S>());
         }
         let shown = self.sheet.rows.len();
         let tree = self.prefs.tree && self.size_px.0 >= 620.;
+        let main_width = self.size_px.0 - if tree { self.tree_width() } else { 0. };
         let truncated = self.data.as_ref().is_some_and(|d| d.truncated);
         let body = if shown == 0 {
             middle(div().text_color(h.muted).child(if self.files.is_empty() {
@@ -1385,7 +1446,7 @@ impl Review {
                 "No files match your filters."
             }))
         } else {
-            div().flex_1().min_w_0().min_h_0().child(div().absolute().inset_0().child(self.diff()))
+            div().flex_1().min_w_0().min_h_0().child(div().absolute().inset_0().child(self.diff::<S>()))
         };
         let menu = match &self.menu {
             Some(Menu::Line(at, place)) => Some(self.line_menu(at, *place)),
@@ -1396,7 +1457,7 @@ impl Review {
             .min_w_0()
             .min_h_0()
             .h_full()
-            .child(self.toolbar())
+            .child(self.toolbar(main_width))
             .children(error)
             .when(truncated, |d| {
                 d.child(
@@ -1454,6 +1515,29 @@ impl Review {
     }
 }
 
+/// The Swift layer hosts just a Review. A Rune window may own it alongside other pages.
+pub trait ReviewHost: 'static {
+    /// The embedded AppKit host delivers its own resize and gutter pointer phases.
+    const NATIVE_POINTER: bool = false;
+    fn review(&self) -> &Review;
+    fn review_mut(&mut self) -> &mut Review;
+}
+impl ReviewHost for Review {
+    const NATIVE_POINTER: bool = true;
+    fn review(&self) -> &Review { self }
+    fn review_mut(&mut self) -> &mut Review { self }
+}
+
+impl Review {
+    pub fn panel<S: ReviewHost>(&self) -> El {
+        rune::col()
+            .w_full()
+            .h_full()
+            .child(self.render::<S>().build::<S>(&self.hub))
+            .child(rune::el().pin(Some(0.), Some(0.), Some(0.), Some(0.)).overlay_target("menus"))
+    }
+}
+
 impl crate::native::Page for Review {
     fn blank() -> Self {
         Self::new(false, "", |_| {}, Arc::new(|| {}))
@@ -1468,45 +1552,10 @@ impl crate::native::Page for Review {
         Review::changed(self, tx)
     }
     fn view(&self, _: &mut rune::Cx<Self>) -> El {
-        rune::col()
-            .w_full()
-            .h_full()
-            .child(self.render().build(&self.hub))
-            .child(rune::el().pin(Some(0.), Some(0.), Some(0.), Some(0.)).overlay_target("menus"))
+        self.panel::<Self>()
     }
     fn tick(rt: &mut rune::Runtime<Self>) {
-        let now = std::time::Instant::now();
-        let due = |t: Option<std::time::Instant>| t.is_some_and(|at| at <= now);
-        let p = &rt.state;
-        if !due(p.ahead_at) && !due(p.later) && !due(p.flash_until) {
-            return;
-        }
-        rt.update(|s, tx| {
-            if due(s.ahead_at) {
-                s.ahead_at = None;
-                if s.data.is_none() && !s.loading {
-                    s.load()
-                }
-                if s.unread() && !s.talking {
-                    s.read_talk()
-                }
-            }
-            if due(s.later) {
-                s.later = None;
-                if s.tab == Tab::Talk {
-                    if !s.talking {
-                        s.read_talk()
-                    }
-                } else {
-                    s.stale = true
-                }
-            }
-            if due(s.flash_until) {
-                s.flash_until = None;
-                s.copied = None
-            }
-            s.changed(tx)
-        })
+        rt.update_if(Self::poll_deadlines);
     }
     fn after_pointer(rt: &mut rune::Runtime<Self>, phase: u8, x: f32, y: f32) {
         rt.state.pointer = Point { x, y };

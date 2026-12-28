@@ -598,6 +598,15 @@ async fn start_background(app: AppState, cli: String, model: Option<String>, fas
     Ok(Json(json!({})))
 }
 
+/// Release only the task conversation. A live foreground phrase has its own lifetime.
+pub async fn stop_tasks(State(app): State<AppState>, headers: HeaderMap) -> ApiResult<Value> {
+    if super::from_a_page(&headers) {
+        return Err(ApiError::forbidden("forbidden"));
+    }
+    app.voice.listening.detach_tasks();
+    Ok(Json(json!({})))
+}
+
 /// `POST /api/voice/stop`: ends the conversation.
 pub async fn stop(State(app): State<AppState>, headers: HeaderMap) -> ApiResult<Value> {
     if super::from_a_page(&headers) {
@@ -1503,6 +1512,21 @@ impl Drop for Scratch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn stopping_tasks_releases_only_the_background_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = AppState::new(crate::Database::open(dir.path()).unwrap(), None);
+        let listening = &app.voice.listening;
+        let tasks = listening.task_slot();
+        let held = tasks.lock().await;
+        let foreground = listening.live.lock().await;
+        let stopping = stop_tasks(State(app.clone()), HeaderMap::new());
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(200), stopping).await.unwrap().unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&tasks, &listening.task_slot()));
+        assert!(!listening.stopped());
+        drop((foreground, held));
+    }
 
     #[tokio::test]
     async fn a_stop_is_said_at_once_though_a_turn_holds_the_conversation() {

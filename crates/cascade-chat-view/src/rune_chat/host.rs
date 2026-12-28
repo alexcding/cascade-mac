@@ -686,7 +686,7 @@ mod tests {
             usize::from(el.role_name() == "row") + el.all_children().map(count).sum::<usize>()
         }
         // The message itself is now lazy too, so inspect its builder directly.
-        let rows = count(&chat.message(0));
+        let rows = count(&chat.message::<Chat, false>(0));
         assert!((1..100).contains(&rows), "{rows} rows mounted");
         let mut rt = Runtime::new(chat, view, size, rune::Env::default());
         rt.update(|_, tx| tx.scroll_to_bottom_instant("chat"));

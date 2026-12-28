@@ -47,6 +47,20 @@ class Client:
         return self.call("create", opts=dict(cwd=str(tmp), shell="/bin/sh", paired=True))["id"]
 
 
+def login_arguments(tmp, control):
+    # Stand in for the login shell so a test can never start a real agent.
+    script = tmp / "capture-shell"
+    script.write_text("#!/bin/sh\nprintf '%s\\0' \"$@\" > argv\n")
+    script.chmod(0o700)
+    prompt = "hello 'quoted' $(touch must-not-exist)\nsecond line"
+    args = ["codex", "--", prompt]
+    control.call("create", opts=dict(cwd=str(tmp), shell=str(script), loginArgv=args))
+    expected = ["-l", "-i", "-c", 'exec "$@"', "cascade", *args, ""]
+    wait_for(lambda: (tmp / "argv").exists() and (tmp / "argv").read_text().split("\0") == expected)
+    assert not (tmp / "must-not-exist").exists()
+    print("login arguments preserve literal prompts")
+
+
 def theme_queries(tmp, control):
     # Query immediately on startup, then ask for live color scheme reports.
     script = tmp / "theme-probe"
@@ -285,6 +299,7 @@ def run(executable):
                     else:
                         raise AssertionError("shell started outside the requested directory")
                 print("missing worktrees and regular files rejected")
+                login_arguments(tmp, control)
                 theme_queries(tmp, control)
                 natural_exit(path, tmp, control, pid)
                 checked_input(path, tmp, control, 1, "no longer in the foreground")

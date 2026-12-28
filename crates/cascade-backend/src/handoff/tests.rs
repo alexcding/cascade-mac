@@ -423,3 +423,11 @@ async fn a_fork_of_a_session_that_moved_passes_on_what_it_was_told_nearly_whole(
     assert!(passed.contains("FIRST-ASK") && passed.contains("FORK-DONE"));
     assert!(passed.chars().count() < CONVERSATION_BUDGET + 8_000);
 }
+
+#[tokio::test]
+async fn a_stale_continue_menu_cannot_move_another_agent() {
+    let bench = Bench::new("codex", CODEX).await;
+    let result = continue_from(&bench.app, "s", "claude", bench.home.path().to_path_buf(), Some("claude")).await;
+    assert!(result.unwrap_err().to_string().contains("changed agents"));
+    assert_eq!(bench.app.db.task("s").await.unwrap().unwrap().cli, "codex");
+}

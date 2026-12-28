@@ -475,26 +475,14 @@ impl Review {
     }
     /// A text drawn, `ticks` saying whose and which it is where its task boxes can be pressed.
     pub(super) fn markdown(&self, view: &String, ticks: Option<(Whose, String, String)>) -> Card {
-        let h = self.hub;
         let images = told::pictures(view)
             .into_iter()
             .filter_map(|url| Some((url.clone(), self.pictures.get(&url)?.clone()?)))
             .collect::<HashMap<_, _>>();
-        let mut md = rune_kit::Markdown::new(view)
+        let md = rune_kit::Markdown::new(view)
             .selectable(true)
-            .images(move |url| images.get(told::address(url)).cloned())
-            .on_link(|s: &mut Review, url| s.follow(url));
-        if let Some((kind, id, key)) = ticks {
-            md = md.key(key.clone()).on_task(move |p: &mut Review, _, at, on| p.check(kind, &id, &key, at, on))
-        }
-        let style = rune_kit::MarkdownStyle::neutral(h.dark)
-            .body_font(TextStyle::new(14., 400.).lh(21.))
-            .strong_weight(600.)
-            .table_header_weight(600.)
-            .text(h.fg)
-            .link(h.accent)
-            .muted(h.muted);
-        Card::raw(crate::markup::render(md, &style, h.fg, None))
+            .images(move |url| images.get(told::address(url)).cloned());
+        Card::markdown(md, ticks)
     }
     /// The words of a comment. Of one on lines, `on` is its thread, whose suggestions can be committed.
     pub(super) fn words(&self, kind: Whose, comment: &Comment, on: Option<&Thread>) -> Card {

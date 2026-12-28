@@ -553,11 +553,7 @@ pub(crate) fn transcript_path(home: &Path, cli: &str, worktree: &str, conversati
     Some((agent, transcript::path(home, agent, worktree, conversation)?))
 }
 
-/// The messages in whole transcript lines (`transcript::messages`).
-pub(crate) fn transcript_messages(agent: Agent, worktree: &str, lines: &str) -> Vec<String> {
-    transcript::messages(agent, worktree, lines)
-}
-
+pub(crate) use transcript::messages as transcript_messages;
 pub(crate) use transcript::one_line;
 
 /// The last thing said in a transcript, and when (`transcript::latest`).

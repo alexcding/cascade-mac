@@ -78,6 +78,37 @@ impl Store {
         self.jobs.send(job).map_err(|_| gone())?;
         answer.await.map_err(|_| gone())?
     }
+
+    /// Search is speculative. Discard superseded requests while queued and interrupt
+    /// long scans on this store's thread. Never interrupt a different caller's work.
+    async fn search<T, F>(&self, work: F) -> rusqlite::Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Connection, &dyn Fn() -> rusqlite::Result<()>) -> rusqlite::Result<T> + Send + 'static,
+    {
+        let token = tokio_util::sync::CancellationToken::new();
+        let _guard = token.clone().drop_guard();
+        self.call(move |connection| {
+            // A loop of short prepared statements may never hit the progress callback.
+            let check = || {
+                if token.is_cancelled() {
+                    return Err(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT), None));
+                }
+                Ok(())
+            };
+            check()?;
+            struct Search<'a>(&'a mut Connection);
+            impl Drop for Search<'_> {
+                fn drop(&mut self) {
+                    self.0.progress_handler(0, None::<fn() -> bool>);
+                }
+            }
+            let scope = Search(connection);
+            let progress = token.clone();
+            scope.0.progress_handler(1000, Some(move || progress.is_cancelled()));
+            work(scope.0, &check)
+        }).await
+    }
 }
 
 fn panic_reason(payload: &(dyn std::any::Any + Send)) -> String {
@@ -274,17 +305,29 @@ impl Database {
             .await
     }
 
-    pub async fn delete_project(&self, id: &str) -> rusqlite::Result<()> {
+    /// Check for newly added sessions in the same transaction that deletes the
+    /// project, before removing any links, pins or cached snapshots.
+    pub async fn delete_project(&self, id: &str, require_empty: bool) -> rusqlite::Result<bool> {
         let durable_id = id.to_owned();
-        self.durable
+        let deleted = self.durable
             .call(move |durable| {
                 let tx = durable.transaction()?;
+                if require_empty && tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM tasks WHERE project_id=?1)",
+                    [&durable_id], |row| row.get::<_, bool>(0),
+                )? {
+                    return Ok(false);
+                }
                 tx.execute("DELETE FROM projects WHERE id=?1", [&durable_id])?;
                 tx.execute("DELETE FROM links WHERE project_id=?1", [&durable_id])?;
                 tx.execute("DELETE FROM pr_pins WHERE project_id=?1", [&durable_id])?;
-                tx.commit()
+                tx.commit()?;
+                Ok(true)
             })
             .await?;
+        if !deleted {
+            return Ok(false);
+        }
         let id = id.to_owned();
         self.cache
             .call(move |cache| {
@@ -294,7 +337,7 @@ impl Database {
                     params![id, format!("board:{id}")],
                 )?;
                 cache.execute("DELETE FROM pr_scope_snapshots WHERE id=?1", [&id])?;
-                Ok(())
+                Ok(true)
             })
             .await
     }
@@ -593,10 +636,11 @@ impl Database {
     /// How many bytes of each transcript the Search index has read.
     pub async fn transcript_offsets(&self, paths: Vec<String>) -> rusqlite::Result<HashMap<String, u64>> {
         self.cache
-            .call(move |conn| {
+            .search(move |conn, check| {
                 let mut statement = conn.prepare_cached("SELECT indexed FROM transcript_files WHERE path = ?1")?;
                 let mut found = HashMap::new();
                 for path in paths {
+                    check()?;
                     if let Some(indexed) = statement.query_row([&path], |row| row.get::<_, i64>(0)).optional()? {
                         found.insert(path, indexed.max(0) as u64);
                     }
@@ -614,9 +658,10 @@ impl Database {
             return Ok(());
         }
         self.cache
-            .call(move |conn| {
+            .search(move |conn, check| {
                 let tx = conn.transaction()?;
                 for piece in pieces {
+                    check()?;
                     let known: Option<(i64, i64)> = tx
                         .query_row("SELECT id, indexed FROM transcript_files WHERE path = ?1", [&piece.path], |row| Ok((row.get(0)?, row.get(1)?)))
                         .optional()?;
@@ -637,6 +682,7 @@ impl Database {
                     };
                     let mut insert = tx.prepare_cached("INSERT INTO transcript_search (text, file) VALUES (?1, ?2)")?;
                     for text in &piece.messages {
+                        check()?;
                         insert.execute(params![text, file])?;
                     }
                     tx.execute("UPDATE transcript_files SET indexed = ?1 WHERE id = ?2", params![piece.to as i64, file])?;
@@ -655,7 +701,7 @@ impl Database {
             return Ok(Vec::new());
         }
         self.cache
-            .call(move |conn| {
+            .search(move |conn, _| {
                 let mut values = vec![json!(paths).to_string()];
                 let score = if fts.is_empty() { "0" } else { "bm25(transcript_search)" };
                 let mut filters = String::new();
@@ -1172,6 +1218,55 @@ pub fn project_identity(project: &Project) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_cancelled_search_skips_the_queue_and_interrupts_only_its_own_statement() {
+        let cache = Store::spawn("search-test", Connection::open_in_memory().unwrap()).unwrap();
+        let (release, wait) = mpsc::channel();
+        cache.jobs.send(Box::new(move |_| { wait.recv().unwrap(); })).unwrap();
+        let (ran, check) = mpsc::channel();
+        // Queue the request behind an occupied connection, then drop the caller.
+        tokio::select! {
+            biased;
+            _ = cache.search(move |_, _| { ran.send(()).unwrap(); Ok(()) }) => panic!("cache occupied"),
+            _ = std::future::ready(()) => {}
+        }
+        release.send(()).unwrap();
+        cache.call(|_| Ok(())).await.unwrap();
+        assert!(matches!(check.try_recv(), Err(mpsc::TryRecvError::Disconnected)));
+
+        // Cancel after a transaction started. A partial index must never be committed.
+        let (entered, ready) = tokio::sync::oneshot::channel();
+        let (resume, wait) = mpsc::channel();
+        let (failure, result) = tokio::sync::oneshot::channel();
+        let request = cache.search(move |conn, _| {
+            conn.execute_batch("CREATE TABLE hits(id INTEGER)")?;
+            let tx = conn.transaction()?;
+            tx.execute("INSERT INTO hits VALUES (0)", [])?;
+            entered.send(()).unwrap();
+            wait.recv().unwrap();
+            let outcome = tx.execute_batch("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100000)
+                INSERT INTO hits SELECT i FROM n");
+            failure.send(outcome.as_ref().err().and_then(|e| e.sqlite_error_code())).unwrap();
+            outcome?;
+            tx.commit()
+        });
+        tokio::select! {
+            _ = request => panic!("expected the in-flight request to wait"),
+            answer = ready => answer.unwrap(),
+        }
+        let start = std::time::Instant::now();
+        resume.send(()).unwrap();
+        assert_eq!(result.await.unwrap(), Some(rusqlite::ErrorCode::OperationInterrupted));
+        // Also exercise enough instructions to catch a progress handler leaking to the next job.
+        let count: i64 = cache.call(|conn| {
+            conn.execute_batch("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1000)
+                INSERT INTO hits SELECT i FROM n")?;
+            conn.query_row("SELECT count(*) FROM hits", [], |row| row.get(0))
+        }).await.unwrap();
+        assert_eq!(count, 1000);
+        eprintln!("Interrupted a stale write and completed the next 1000 inserts in {:?}", start.elapsed());
+    }
 
     #[tokio::test]
     async fn a_terminal_keeps_only_its_last_hook() {

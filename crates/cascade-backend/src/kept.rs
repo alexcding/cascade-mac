@@ -123,7 +123,7 @@ where
         let runner = cli::inherited();
         let running = Running { kept: app.kept.clone(), id: id.clone() };
         tokio::spawn(async move {
-            let again = async {
+            let again = app.gh_metrics.scope(async {
                 // Held to the end, past the write: a look that claimed the question while the
                 // answer was still being stored would be a second writer.
                 let _running = running;
@@ -149,7 +149,7 @@ where
                 if changed {
                     app.publish(crate::Event::Sync { scope: Some("tickets"), project_id: None });
                 }
-            };
+            });
             match runner {
                 Some(runner) => cli::scoped(runner, again).await,
                 None => again.await,

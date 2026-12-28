@@ -13,7 +13,7 @@ pub(crate) async fn list_worktrees(dir: &str) -> Vec<Worktree> {
 }
 
 /// `list_worktrees`, telling a checkout git could not read from one with no worktrees.
-async fn try_list_worktrees(dir: &str) -> anyhow::Result<Vec<Worktree>> {
+pub(crate) async fn try_list_worktrees(dir: &str) -> anyhow::Result<Vec<Worktree>> {
     let out = git(
         dir,
         vec!["worktree".into(), "list".into(), "--porcelain".into()],
@@ -665,6 +665,17 @@ pub async fn remove_worktree(
     // Collected before the removal: the folders are named after the worktree's projects.
     let derived = crate::xcode::derived_data_of(&resolve_path(target)).await;
     took.step("find build data");
+    if body["cleanup"] == true {
+        // Settings can stay open across a session creation or a project change.
+        let found = shared_worktrees(&app).await.map_err(ApiError::internal)?;
+        let claim = found.iter().find(|w| {
+            w.path == Path::new(target)
+                && w.project.as_ref().is_some_and(|p| p.workspace == dir && body["projectId"] == p.id)
+        }).ok_or_else(|| ApiError::conflict("This worktree changed. Refresh the cleanup list."))?;
+        if in_use_of(sessions_in(&app).await, vec![claim.path.clone()]).await?[0] {
+            return Err(ApiError::conflict("A session works in this worktree. Remove the session instead."));
+        }
+    }
     match take_away(&app, dir, &tree.path, body["force"].as_bool().unwrap_or(false)).await {
         Ok(_) => {
             took.step("folder and git");
@@ -1030,6 +1041,10 @@ pub async fn worktree_holders(Query(query): Query<LocalQuery>) -> ApiResult<Valu
     let Some(path) = query.path else {
         return Ok(Json(json!({"holders":[]})));
     };
+    holders_for(path).await
+}
+
+pub(crate) async fn holders_for(path: String) -> ApiResult<Value> {
     // A file on a network drive that hangs can hold the look up. What is open is only told in the
     // Remove dialog, so it opens without it.
     let looked = tokio::task::spawn_blocking(move || holders::of(Path::new(&path)));

@@ -42,7 +42,7 @@ impl Look {
         style.family = if self.family.is_empty() { Family::SystemMono } else { Family::intern(&self.family) };
         style
     }
-    fn kit(&self) -> Kit {
+    pub fn kit(&self) -> Kit {
         let mut kit = Kit::neutral(self.dark);
         let c = &mut kit.c;
         c.bg_base = Color::srgb(self.background);
@@ -92,6 +92,41 @@ pub struct Editor {
     tell: Rc<dyn Fn()>,
 }
 impl Editor {
+    /// A host drawn by Rune binds this same field directly into its own tree.
+    /// The embedding Mac surface also uses it, with its own field menu.
+    pub fn field(&self, look: &Look) -> CodeEditor {
+        let (ink, selection) = (Color::srgb(look.text), Color::srgb(look.selection));
+        CodeEditor::new(&self.edit)
+            .language_opt(self.language.map(Into::into))
+            .syntax_theme(if std::ptr::eq(look, &self.look) { self.syntax } else { look.syntax() })
+            .style(look.style())
+            .indent(self.indent)
+            .auto_close_pairs(true)
+            .wrap_anywhere(true)
+            .plain()
+            .layout_handle(&self.layout)
+            .scroll_bar_styled(crate::sheet::scroller(ink))
+            .selection_style(SelectionStyle::new(selection).inactive(selection.alpha(0.7), None))
+            .caret_color(ink)
+            .read_only(!self.writable())
+    }
+    pub fn input(&self) -> &TextEdit { &self.edit }
+    pub fn input_mut(&mut self) -> &mut TextEdit { &mut self.edit }
+    pub fn saved(&self) -> &str { &self.saved }
+    pub fn revert(&mut self) {
+        if !self.writable() || !self.dirty() { return }
+        self.edit.replace_text_recorded(self.saved.clone());
+        self.edited();
+    }
+    pub fn toggle_comment(&mut self) { if self.writable() { self.comment() } }
+    pub fn release_layout(&mut self) { self.layout = CodeLayoutHandle::new() }
+    pub fn bounds_for_byte(&self, at: usize) -> Option<(f32, f32)> {
+        if !self.layout.is_wrap_settled() { return None }
+        Some((self.layout.y_for_byte(at)?, self.layout.scroll_offset()[1]))
+    }
+    pub fn cancel_submit(&mut self, version: u64) {
+        self.submitted.take_if(|s| s.0 == version);
+    }
     /// `tell` is called whenever the text may have changed.
     pub fn new(text: &str, path: &str, read_only: bool, look: Look, tell: impl Fn() + 'static) -> Self {
         let ends = text.matches('\n').count();
@@ -382,9 +417,8 @@ impl Page for Editor {
     fn tick(rt: &mut Runtime<Self>) {
         let s = &rt.state;
         let Some((at, middle)) = s.reveal else { return };
-        if !s.layout.is_wrap_settled() { return }
-        let Some(y) = s.layout.y_for_byte(at) else { return };
-        let (line, top, height) = (s.look.style().line_px(), s.layout.scroll_offset()[1], s.size.1);
+        let Some((y, top)) = s.bounds_for_byte(at) else { return };
+        let (line, height) = (s.look.style().line_px(), s.size.1);
         let out = y < top + line || y > top + height - 3. * line;
         rt.update(|s, tx| {
             s.reveal = None;
@@ -393,24 +427,8 @@ impl Page for Editor {
     }
     fn view(&self, _: &mut Cx<Self>) -> El {
         let look = &self.look;
-        let (ink, selection) = (Color::srgb(look.text), Color::srgb(look.selection));
         let marks = self.marks.iter().map(|r| TextHighlight::new(r.clone(), Color::srgb(0xffcc00).alpha(if look.dark { 0.35 } else { 0.45 })));
-        let editor = CodeEditor::new(&self.edit)
-            .key("code")
-            .language_opt(self.language.map(Into::into))
-            .syntax_theme(self.syntax)
-            .style(look.style())
-            .indent(self.indent)
-            .auto_close_pairs(true)
-            .wrap_anywhere(true)
-            .plain()
-            .height(self.size.1)
-            .layout_handle(&self.layout)
-            .scroll_bar_styled(crate::sheet::scroller(ink))
-            .selection_style(SelectionStyle::new(selection).inactive(selection.alpha(0.7), None))
-            .caret_color(ink)
-            .text_highlights(marks)
-            .read_only(!self.writable())
+        let editor = self.field(look).key("code").height(self.size.1).text_highlights(marks)
             .without_field_menu()
             .on_edit(|s: &mut Self| &mut s.edit)
             .on_change(|s: &mut Self, _| s.edited())

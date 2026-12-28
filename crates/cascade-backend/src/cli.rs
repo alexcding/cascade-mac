@@ -1,3 +1,5 @@
+pub(crate) mod metrics;
+
 use std::{
     ffi::{OsStr, OsString},
     future::Future,
@@ -117,10 +119,17 @@ pub fn inherited() -> Option<Arc<dyn CommandRunner>> {
 /// Preserve a test's process seam across a detached task boundary.
 pub(crate) fn spawn_inherited(future: impl Future<Output = ()> + Send + 'static) {
     let runner = inherited();
+    let metrics = metrics::inherited();
     tokio::spawn(async move {
-        match runner {
-            Some(runner) => scoped(runner, future).await,
-            None => future.await,
+        let work = async move {
+            match runner {
+                Some(runner) => scoped(runner, future).await,
+                None => future.await,
+            }
+        };
+        match metrics {
+            Some(metrics) => metrics.scope(work).await,
+            None => work.await,
         }
     });
 }
@@ -981,10 +990,15 @@ pub(crate) async fn run_in_bounded(
 }
 
 async fn output(invocation: Invocation) -> Result<Vec<u8>> {
-    match SCRIPTED.try_with(Arc::clone) {
+    let started = (invocation.program == "gh").then(std::time::Instant::now);
+    let result = match SCRIPTED.try_with(Arc::clone) {
         Ok(runner) => runner.output(invocation).await,
         Err(_) => ProcessRunner.output(invocation).await,
+    };
+    if let Some(started) = started {
+        metrics::record(started, result.is_err());
     }
+    result
 }
 
 async fn spawn_output(invocation: Invocation) -> Result<Vec<u8>> {

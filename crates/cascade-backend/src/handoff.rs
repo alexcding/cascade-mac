@@ -109,6 +109,7 @@ const COMMITS_HEADING: &str = "# Latest commits";
 #[derive(Deserialize)]
 pub struct ContinueBody {
     cli: String,
+    from: Option<String>,
 }
 
 /// `POST /api/tasks/{id}/continue {cli}`: moves the session to `cli` and answers with its record,
@@ -120,14 +121,22 @@ pub async fn continue_task(
     Json(body): Json<ContinueBody>,
 ) -> ApiResult<Value> {
     let home = agents::home().ok_or_else(|| ApiError::internal("No home folder"))?;
-    let task = continue_in(&app, &id, &body.cli, home).await?;
+    let task = continue_from(&app, &id, &body.cli, home, body.from.as_deref()).await?;
     app.publish(crate::Event::Tasks);
     Ok(Json(json!({ "task": task })))
 }
 
+#[cfg(test)]
 async fn continue_in(app: &AppState, id: &str, cli: &str, home: PathBuf) -> Result<Session, ApiError> {
+    continue_from(app, id, cli, home, None).await
+}
+
+async fn continue_from(app: &AppState, id: &str, cli: &str, home: PathBuf, from: Option<&str>) -> Result<Session, ApiError> {
     let _turn = MOVING.lock().await;
     let task = app.db.task(id).await?.ok_or_else(|| ApiError::not_found("Session not found"))?;
+    if from.is_some_and(|expected| expected != task.cli) {
+        return Err(ApiError::conflict("This task changed agents. Open its menu again."));
+    }
     let target = Agent::of(cli).ok_or_else(|| ApiError::bad_request("Unsupported agent"))?;
     let leaving = Agent::of(&task.cli)
         .ok_or_else(|| ApiError::bad_request("Only a session running an agent can be continued in another"))?;

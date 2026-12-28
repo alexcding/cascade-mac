@@ -622,6 +622,9 @@ impl Engine {
                         generations.push(generation);
                         keys.push(key);
                     } else {
+                        if job.github() {
+                            app.gh_metrics.combined();
+                        }
                         left_out.insert(index);
                     }
                 }
@@ -817,8 +820,10 @@ impl Engine {
         if github {
             self.github_running += 1;
         }
+        let metrics = app.gh_metrics.clone();
         let handle = tasks.spawn(async move {
-            let work = async move {
+            let _refresh = github.then(|| metrics.refreshing());
+            let work = metrics.scope(async move {
                 let mut generations = generations.into_iter();
                 match job {
                     Job::Projects(projects) => {
@@ -834,7 +839,7 @@ impl Engine {
                         sync_board(&app, &generation, &project).await
                     }
                 }
-            };
+            });
             match runner {
                 Some(runner) => cli::scoped(runner, work).await,
                 None => work.await,
@@ -2390,6 +2395,10 @@ mod snapshot_tests {
         assert_eq!(queries(&runner), 2 * one_sync, "the second request found the first running");
         cli::scoped(runner.clone(), app.poller.sync_project(&app, project)).await;
         assert_eq!(queries(&runner), 3 * one_sync, "a request after the first finished is a new sync");
+        let metrics = app.gh_metrics.snapshot();
+        assert_eq!(metrics["coalesced"], 1);
+        assert_eq!(metrics["inflight"], 0);
+        assert_eq!(metrics["calls"], runner.asked.lock().unwrap().iter().filter(|q| q.program == "gh").count());
     }
 }
 

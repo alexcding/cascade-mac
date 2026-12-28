@@ -88,9 +88,9 @@ pub async fn fire(app: &AppState, automation: &Automation, event: Event) {
         return;
     }
     let (app, automation) = (app.clone(), automation.clone());
-    tokio::spawn(async move {
+    tokio::spawn(app.gh_metrics.clone().scope(async move {
         runner::run_and_record(&app, &automation, &event, RunMode::Live).await;
-    });
+    }));
 }
 
 /// Whether the event is one this pipeline listens for, in a project it covers.

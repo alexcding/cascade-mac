@@ -11,6 +11,7 @@ use std::{
     collections::HashMap,
     fs,
     hash::{DefaultHasher, Hash, Hasher},
+    io::{self, BufReader, Read},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant, UNIX_EPOCH},
@@ -159,17 +160,64 @@ pub fn latest(path: &Path, agent: Agent, worktree: &str) -> Option<(String, Valu
     None
 }
 
+// Search alone needs a cancellation boundary inside a single large JSON record.
+// Buffer reads so serde_json's byte iterator checks once per chunk, not once per byte.
+struct SearchLine<'a, F> {
+    bytes: &'a [u8],
+    cancelled: F,
+    stopped: bool,
+}
+
+impl<F: FnMut() -> bool> Read for SearchLine<'_, F> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.stopped || (self.cancelled)() {
+            self.stopped = true;
+            // Interrupted would be retried by Read::bytes.
+            return Err(io::Error::other("search cancelled"));
+        }
+        self.bytes.read(buf)
+    }
+}
+
 /// The text of each message in whole transcript lines, oldest first: what the person asked and
 /// what the agent answered, without thinking or tools. For the sidebar's Search index, which
 /// reads a transcript a piece at a time as it grows.
-pub fn messages(agent: Agent, worktree: &str, lines: &str) -> Vec<String> {
-    turns_of(agent, worktree, lines)
-        .iter()
-        .flat_map(|turn| turn["blocks"].as_array().cloned().unwrap_or_default())
-        .filter(|block| block["type"] == "text")
-        .filter_map(|block| block["text"].as_str().map(str::to_string))
-        .filter(|text| !text.is_empty())
-        .collect()
+pub fn messages(agent: Agent, worktree: &str, lines: &str, mut cancelled: impl FnMut() -> bool) -> Option<Vec<String>> {
+    let mut builder = Builder::new(worktree);
+    for line in lines.lines() {
+        if cancelled() {
+            return None;
+        }
+        if line.len() < 256 * 1024 {
+            builder.line(agent, line);
+        } else {
+            let mut input = SearchLine { bytes: line.as_bytes(), cancelled: &mut cancelled, stopped: false };
+            let parsed = serde_json::from_reader(BufReader::with_capacity(64 * 1024, &mut input));
+            if input.stopped || cancelled() {
+                return None;
+            }
+            if let Ok(value) = parsed {
+                builder.record(agent, line, &value);
+            }
+        }
+    }
+    let mut messages = Vec::new();
+    for mut turn in builder.turns {
+        if cancelled() {
+            return None;
+        }
+        let Some(blocks) = turn["blocks"].as_array_mut() else { continue };
+        for block in blocks {
+            if block["type"] != "text" {
+                continue;
+            }
+            let Value::String(text) = block["text"].take() else { continue };
+            if !text.is_empty() {
+                messages.push(text);
+            }
+        }
+    }
+    Some(messages)
 }
 
 /// [`read_with`] of the transcript at `path`.
@@ -376,12 +424,20 @@ impl Builder {
     /// skipped, as any line that does not parse is.
     fn lines(&mut self, agent: Agent, lines: &str) {
         for line in lines.lines() {
-            if let Ok(value) = serde_json::from_str::<Value>(line) {
-                match agent {
-                    Agent::Claude => self.claude(&value, line_id(line)),
-                    Agent::Codex => self.codex(&value, line_id(line)),
-                }
-            }
+            self.line(agent, line);
+        }
+    }
+
+    fn line(&mut self, agent: Agent, line: &str) {
+        if let Ok(value) = serde_json::from_str::<Value>(line) {
+            self.record(agent, line, &value);
+        }
+    }
+
+    fn record(&mut self, agent: Agent, line: &str, value: &Value) {
+        match agent {
+            Agent::Claude => self.claude(value, line_id(line)),
+            Agent::Codex => self.codex(value, line_id(line)),
         }
     }
 
@@ -791,7 +847,7 @@ mod tests {
         .iter()
         .map(|line| line.to_string() + "\n")
         .collect::<String>();
-        assert_eq!(messages(Agent::Claude, "/w", &lines), ["fix the sync engine", "Done: the engine syncs once"]);
+        assert_eq!(messages(Agent::Claude, "/w", &lines, || false).unwrap(), ["fix the sync engine", "Done: the engine syncs once"]);
     }
 
     fn summary(turns: &[Value]) -> Vec<String> {

@@ -600,3 +600,10 @@ private actor RefreshTransport: BackendTransport {
     #expect(window.contentLayoutRect.maxY < window.frame.height - 30, "there is a toolbar")
     #expect(abs(try #require(top()) - window.contentLayoutRect.maxY) < 1)
 }
+
+/// Use the same local transport and inventory in the opt-in window comparison.
+@MainActor func referenceWindowModel() async -> AppViewModel {
+    let runtime = RefreshRuntime()
+    await runtime.transport.addSession()
+    return refreshApp(runtime, preferences: TestDefaults.store("reference"))
+}

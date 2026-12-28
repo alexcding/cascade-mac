@@ -1,0 +1,20 @@
+[package]
+name = "cascade-webkit"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+login-test = ["objc2-foundation/NSRunLoop", "objc2-app-kit/NSApplication", "objc2-web-kit/WKPreferences"]
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false, features = ["full-runtime"] }
+raw-window-handle = "0.6"
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSKeyValueObserving", "NSURLRequest", "NSGeometry", "NSError", "NSString", "NSURL", "NSDate"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSView", "NSResponder", "NSWindow"] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["WKDownload", "WKDownloadDelegate", "WKNavigationResponse", "WKOpenPanelParameters", "objc2-app-kit", "objc2-core-foundation", "block2", "WKWebView", "WKWebViewConfiguration", "WKNavigation", "WKNavigationDelegate", "WKUIDelegate", "WKNavigationAction", "WKFrameInfo", "WKWindowFeatures","WKWebsiteDataStore","WKFindConfiguration","WKFindResult","WKBackForwardList","WKBackForwardListItem"] }
+
+[build-dependencies]
+cc = "1"

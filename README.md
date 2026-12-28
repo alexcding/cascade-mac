@@ -212,6 +212,10 @@ See [data recovery](docs/DATA-RECOVERY.md) for backups and restores.
 
 ## Build from source
 
+An experimental [all-Rune Mac client](crates/cascade-rune/README.md) runs the workspace, chat,
+diff, editor and pull request review in one Rust window. It has its own data directory and a smaller
+feature set. The instructions below build the shipping apps.
+
 The Mac app uses AppKit and the iPhone app SwiftUI. Both share a native chat view built with Rust and Rune, which also draws the Mac’s working changes, commit patches, open pull requests and file editor.
 The Mac app runs the Rust backend in the app process.
 See the [iOS build guide](ios/README.md) to build the companion app.

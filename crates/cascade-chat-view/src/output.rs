@@ -197,7 +197,11 @@ impl Output {
     /// Reads the thread again; false for what is none. Another conversation's opens with nothing opened in it.
     pub fn read(&mut self, json: &str) -> bool {
         let Ok(all) = serde_json::from_str::<Value>(json) else { return false };
-        let thread = if all["thread"].is_object() { &all["thread"] } else { &all };
+        self.read_value(&all)
+    }
+    /// Apply a snapshot already decoded by an embedded Rust client.
+    pub fn read_value(&mut self, all: &Value) -> bool {
+        let thread = if all["thread"].is_object() { &all["thread"] } else { all };
         let Some(id) = thread["id"].as_str() else { return false };
         if self.id != id {
             // Nameless until its first message is there: that one is still on its way.

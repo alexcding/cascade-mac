@@ -28,6 +28,9 @@ use axum::{
     http::{header, HeaderValue, Method, Request},
     Router,
 };
+pub use crate::device::embedded::SimulatorPacket;
+pub use tokio_util::sync::{CancellationToken as VideoToken, DropGuard as VideoGuard};
+pub use tokio_util::sync::{CancellationToken as SearchToken, DropGuard as SearchGuard};
 use tokio::{net::TcpListener, runtime::Runtime, sync::oneshot, task::JoinHandle};
 use tower::ServiceExt;
 
@@ -294,39 +297,113 @@ pub unsafe extern "C" fn cascade_backend_request(
         }
     };
     let backend = &*backend;
-    let router = backend.router.clone();
-    backend.runtime.spawn(async move {
-        let mut pending = pending;
-        let outcome = AssertUnwindSafe(async move {
-            let mut request = Request::builder().method(method).uri(target);
-            if !bytes.is_empty() {
-                request = request.header(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    backend.dispatch(method, target, bytes, None, move |status, kind, body| pending.deliver(status, kind, body));
+}
+
+impl CascadeBackend {
+    /// A Rust host owns the same runtime and packaged data lease as the C host.
+    pub fn open(data_dir: PathBuf) -> anyhow::Result<Self> {
+        start(data_dir, true, None)
+    }
+
+    pub fn request(&self, method: &str, target: String, bytes: Vec<u8>,
+                   reply: impl FnOnce(i32, Vec<u8>) + Send + 'static) {
+        let Ok(method) = Method::from_bytes(method.as_bytes()) else {
+            return reply(400, error_response(400, "invalid method").2);
+        };
+        self.dispatch(method, target, bytes, None, move |status, _, body| reply(status, body));
+    }
+
+    /// Paired draft exchanges are private to the authenticated requester.
+    /// Keep the body off the event stream and let the host answer once.
+    pub fn session_input(&self, receive: impl Fn(&str, &[u8], DictationReply) + Send + Sync + 'static) {
+        let _ = self.state.remote.dictation.set(Box::new(receive));
+    }
+
+    /// Only the embedded host can confirm that a run is unused on this Mac.
+    pub fn prune_runs(&self, automation: String, current: String, candidates: Vec<String>,
+                      unused: impl Fn(crate::Session) -> bool + Send + Clone + 'static) {
+        let app = self.state.clone();
+        self.runtime.spawn(async move {
+            for id in candidates.into_iter().take(3) {
+                let _ = crate::removal::prune_run(&app, &automation, &current, &id, unused.clone()).await;
             }
-            let request = request.body(Body::from(bytes)).map_err(|e| e.to_string())?;
-            let response = router.oneshot(request).await.map_err(|e| e.to_string())?;
-            let status = response.status().as_u16() as i32;
-            let content_type = response
-                .headers()
-                .get(header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .map(c_string);
-            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok::<_, String>((status, content_type, body.to_vec()))
         });
-        match futures_util::FutureExt::catch_unwind(outcome).await {
-            Ok(Ok((status, kind, body))) => pending.deliver(status, kind, body),
-            Ok(Err(message)) => {
-                let (status, kind, body) = error_response(500, &message);
-                pending.deliver(status, kind, body)
+    }
+
+    /// The Rust host receives compressed packets only while its pane is visible.
+    pub fn simulator_video(&self, udid: String, cancel: VideoToken,
+                           receive: impl FnMut(Result<SimulatorPacket<'_>, &'static str>) -> bool + Send + 'static) {
+        let manager = self.state.device.supported().cloned();
+        self.runtime.spawn(crate::device::embedded::watch(manager, udid, cancel, receive));
+    }
+
+    /// An abandoned search drops its router future. Mutating requests always
+    /// run to completion, even after the originating screen has gone away.
+    pub fn search(&self, bytes: Vec<u8>, token: SearchToken,
+                  reply: impl FnOnce(i32, Vec<u8>) + Send + 'static) {
+        self.dispatch(Method::POST, "/api/search".into(), bytes, Some(token),
+                      move |status, _, body| reply(status, body));
+    }
+
+    fn dispatch(&self, method: Method, target: String, bytes: Vec<u8>, cancel: Option<SearchToken>,
+                reply: impl FnOnce(i32, Option<CString>, Vec<u8>) + Send + 'static) {
+        let router = self.router.clone();
+        self.runtime.spawn(async move {
+            let outcome = AssertUnwindSafe(async move {
+                let mut request = Request::builder().method(method).uri(target);
+                if !bytes.is_empty() {
+                    request = request.header(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+                }
+                let request = request.body(Body::from(bytes)).map_err(|e| e.to_string())?;
+                let call = router.oneshot(request);
+                let response = if let Some(token) = cancel {
+                    tokio::select! {
+                        biased;
+                        _ = token.cancelled() => return Ok((499, None, Vec::new())),
+                        response = call => response,
+                    }
+                } else {
+                    call.await
+                }.unwrap_or_else(|never| match never {});
+                let status = response.status().as_u16() as i32;
+                let content_type = response
+                    .headers()
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .map(c_string);
+                let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok::<_, String>((status, content_type, body.to_vec()))
+            });
+            match futures_util::FutureExt::catch_unwind(outcome).await {
+                Ok(Ok((status, kind, body))) => reply(status, kind, body),
+                Ok(Err(message)) => {
+                    let (status, kind, body) = error_response(500, &message);
+                    reply(status, kind, body)
+                }
+                Err(_) => {
+                    let (status, kind, body) = error_response(500, "the backend panicked while handling the request");
+                    reply(status, kind, body)
+                }
             }
-            Err(_) => {
-                let (status, kind, body) = error_response(500, "the backend panicked while handling the request");
-                pending.deliver(status, kind, body)
+        });
+    }
+
+    /// Receive changes until shutdown. A lagged reader must reload its snapshots.
+    pub fn listen(&self, receive: impl Fn(serde_json::Value) + Send + 'static) {
+        let mut events = self.state.events.subscribe();
+        self.runtime.spawn(async move {
+            loop {
+                match events.recv().await {
+                    Ok(value) => receive(value),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => receive(crate::Event::Reload.into()),
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
             }
-        }
-    });
+        });
+    }
 }
 
 /// Subscribes to broadcast events. Returns a subscription id (never 0) or 0 on
@@ -406,36 +483,42 @@ pub unsafe extern "C" fn cascade_backend_stop(backend: *mut CascadeBackend) {
     if backend.is_null() {
         return;
     }
-    let backend = Box::from_raw(backend);
-    let _ = catch_unwind(AssertUnwindSafe(|| {
-        // The shutdown below runs on the host's thread, as `start` does.
-        let _unblocked = cli::SignalsUnblocked::new();
-        let subscriptions: Vec<_> = backend.subscriptions.lock().unwrap().drain().map(|(_, task)| task).collect();
-        for task in &subscriptions {
-            task.abort();
-        }
-        if let Some(shutdown) = backend.shutdown.lock().unwrap().take() {
-            let _ = shutdown.send(());
-        }
-        let state = backend.state.clone();
-        let server = backend.server.lock().unwrap().take();
-        backend.runtime.block_on(async move {
-            // Awaiting an aborted task guarantees its future (and the host
-            // context guard) is dropped before the host sees stop() return.
-            for task in subscriptions {
-                let _ = task.await;
+    Box::from_raw(backend).shutdown();
+}
+
+impl CascadeBackend {
+    pub fn shutdown(self) {
+        let backend = self;
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            // The shutdown below runs on the host's thread, as `start` does.
+            let _unblocked = cli::SignalsUnblocked::new();
+            let subscriptions: Vec<_> = backend.subscriptions.lock().unwrap().drain().map(|(_, task)| task).collect();
+            for task in &subscriptions {
+                task.abort();
             }
-            state.forwarders.stop().await;
-            state.chat.shutdown().await;
-            crate::stop_devices(&state).await;
-            if let Some(server) = server {
-                let _ = tokio::time::timeout(Duration::from_secs(2), server).await;
+            if let Some(shutdown) = backend.shutdown.lock().unwrap().take() {
+                let _ = shutdown.send(());
             }
-        });
-        let _ = std::fs::remove_file(&backend.port_file);
-    }));
-    let CascadeBackend { runtime, .. } = *backend;
-    runtime.shutdown_timeout(Duration::from_secs(2));
+            let state = backend.state.clone();
+            let server = backend.server.lock().unwrap().take();
+            backend.runtime.block_on(async move {
+                // Awaiting an aborted task guarantees its future (and the host
+                // context guard) is dropped before the host sees stop() return.
+                for task in subscriptions {
+                    let _ = task.await;
+                }
+                state.forwarders.stop().await;
+                state.chat.shutdown().await;
+                crate::stop_devices(&state).await;
+                if let Some(server) = server {
+                    let _ = tokio::time::timeout(Duration::from_secs(2), server).await;
+                }
+            });
+            let _ = std::fs::remove_file(&backend.port_file);
+        }));
+        let CascadeBackend { runtime, .. } = backend;
+        runtime.shutdown_timeout(Duration::from_secs(2));
+    }
 }
 
 /// Frees a string returned through an `error` out-parameter.
@@ -449,7 +532,7 @@ pub unsafe extern "C" fn cascade_string_free(value: *mut c_char) {
     }
 }
 
-type DictationReply = oneshot::Sender<Result<String, String>>;
+pub type DictationReply = oneshot::Sender<Result<String, String>>;
 type DictationCallback = unsafe extern "C" fn(usize, *const c_char, *const u8, usize);
 
 /// Register the app's dictation and draft handlers for paired requests.
@@ -460,11 +543,11 @@ type DictationCallback = unsafe extern "C" fn(usize, *const c_char, *const u8, u
 pub unsafe extern "C" fn cascade_backend_dictation(backend: *const CascadeBackend, callback: DictationCallback) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         let backend = &*backend;
-        let _ = backend.state.remote.dictation.set(Box::new(move |client, bytes, reply| {
+        backend.session_input(move |client, bytes, reply| {
             let client = c_string(client);
             let ticket = Box::into_raw(Box::new(reply)) as usize;
             callback(ticket, client.as_ptr(), bytes.as_ptr(), bytes.len());
-        }));
+        });
     }));
 }
 

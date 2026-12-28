@@ -571,7 +571,7 @@ impl Review {
 
     // MARK: Drawing
 
-    pub(super) fn talk_view(&self) -> Card {
+    pub(super) fn talk_view<S: ReviewHost>(&self) -> Card {
         let h = &self.hub;
         let rows = rune::col()
             .w_full()
@@ -579,8 +579,8 @@ impl Review {
             .virtual_rows(
                 self.rows.len(),
                 110.,
-                |s: &Review, ix| std::borrow::Cow::Owned(format!("row/{}", s.keys[ix])),
-                |s: &Review, ix| s.row(ix, chrono_now()).build(&s.hub),
+                |s: &S, ix| std::borrow::Cow::Owned(format!("row/{}", s.review().keys[ix])),
+                |s: &S, ix| s.review().row(ix, chrono_now()).build::<S>(&s.review().hub),
             )
             .virtual_rows_version(self.revision);
         div()
@@ -629,7 +629,7 @@ impl Review {
             })
             .when(matches!(row, Entry::Merge), |d| d.pt(16.).border_t_2().border_color(h.line))
             .when(!self.narrow && face.is_some(), |d| {
-                d.child(div().absolute().left_0().top(px(if ix == 0 { 16. } else { 0. })).child(self.face(face, 40.)))
+                d.child(div().id("author").absolute().left_0().top(px(if ix == 0 { 16. } else { 0. })).child(self.face(face, 40.)))
             })
             .child(inner.w_full().min_w_0());
         div().w_full().horizontal().justify_center().px(px(if self.narrow { 12. } else { 24. })).child(own)
@@ -1311,13 +1311,13 @@ impl Review {
         let last = parts.len().saturating_sub(1);
         div()
             .child(
-                div().rounded(6.).border_1().border_color(edge).bg(h.page).children(
+                div().id("merge-parts").rounded(6.).border_1().border_color(edge).bg(h.page).children(
                     parts.into_iter().enumerate().map(|(n, part)| part.when(n < last, |d| d.border_b_1().border_color(h.line))),
                 ),
             )
             .when(!self.narrow, |d| {
                 d.child(
-                    div()
+                    div().id("merge-icon")
                         .absolute()
                         .left(px(-LEAD))
                         .top_0()

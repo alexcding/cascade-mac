@@ -1,5 +1,5 @@
 #!/bin/bash
-# build.sh [Cascade.app/Contents] [Debug|Release]
+# build.sh [Cascade.app/Contents] [Debug|Release] or build.sh --daemon-only
 # Stage the pinned OpenCode monorepo outside the app's Cargo and SwiftPM graphs.
 # A Release app is given one library, with the chat view in it too (View.toml `chat`), so that it carries Rune once: ship/. It takes
 # minutes to link, so a Debug app has the terminal alone, lib/, beside the chat view's own library.
@@ -45,6 +45,10 @@ if ! have_clone && whole; then
   echo "Terminal: the one kept for ${print:0:12}"
   touch "$kept"
   stage "$kept/cascade-ptyd" cascade-ptyd
+  if [[ "${1:-}" == "--daemon-only" ]]; then
+    for file in OpenCodePty-LICENSE Ghostty-LICENSE; do stage "$kept/licenses/$file" "licenses/$file"; done
+    exit 0
+  fi
   stage "$kept/$lib/$name" "$lib/$name"
   [[ $lib != ship ]] || stage "$kept/ship/ChatView.fingerprint" ship/ChatView.fingerprint
   for file in "$kept"/licenses/*; do stage "$file" "licenses/${file##*/}"; done
@@ -63,6 +67,9 @@ if [[ "$(git -C upstream rev-parse --verify HEAD 2>/dev/null || true)" != "$rev"
   git -C upstream checkout --detach "$rev"
 fi
 for patch in host appearance input lifecycle colors; do
+  # Rune draws its own grid. An older desktop appearance patch in a
+  # shared build directory must not prevent building just the PTY service.
+  if [[ "${1:-}" == "--daemon-only" && "$patch" == appearance ]]; then continue; fi
   if ! git -C upstream apply --reverse --check "$here/$patch.patch" 2>/dev/null; then
     git -C upstream apply "$here/$patch.patch"
   fi
@@ -90,6 +97,11 @@ build_cargo() {
 }
 PATH="$PWD/$zig:$PATH" build_cargo build --release --locked --manifest-path "$daemon/Cargo.toml" --bin cascade-ptyd
 stage "$daemon/target/release/cascade-ptyd" cascade-ptyd
+stage "$daemon/LICENSE" licenses/OpenCodePty-LICENSE
+stage "$daemon/src/ghostty/LICENSE" licenses/Ghostty-LICENSE
+if [[ "${1:-}" == "--daemon-only" ]]; then
+  exit 0
+fi
 # The chat view's font patch: a system font outside /System/Library/Fonts is mapped, not copied into memory.
 fonts="$(python3 "$here/../cascade-chat-view/rune-fonts.py" aarch64-apple-darwin "$PWD")"
 profile=release
@@ -110,8 +122,6 @@ if [[ ! -f $lib/$name || target/$profile/$name -nt $lib/$name ]]; then
 fi
 stage upstream/packages/desktop/LICENSE licenses/OpenCodeDesktop-LICENSE
 stage upstream/packages/desktop/THIRD_PARTY_NOTICES.md licenses/OpenCode-THIRD-PARTY.md
-stage "$daemon/LICENSE" licenses/OpenCodePty-LICENSE
-stage "$daemon/src/ghostty/LICENSE" licenses/Ghostty-LICENSE
 # Kept only from a clone made just now, which nobody can have edited, and not when the source here changed during the build.
 if [[ -n "$cloned" ]] && ! whole && [[ "$(fingerprint)" == "$print" ]]; then
   mkdir -p "$store"

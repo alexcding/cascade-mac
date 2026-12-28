@@ -14,6 +14,7 @@ use std::{borrow::Cow, collections::HashSet, rc::Rc};
 mod host;
 pub(crate) mod rows;
 pub use host::Surface;
+pub use rows::glyph;
 
 pub struct Chat {
     items: Vec<Item>,
@@ -49,8 +50,19 @@ pub struct Chat {
     // placeholder frame and release them when the row leaves the conversation.
     pictures: std::cell::RefCell<std::collections::HashMap<String, Vec<rune::Image>>>,
     math: rune_kit::math::Client,
+    key_prefix: &'static str,
     images_ready: Arc<AtomicBool>,
     math_ready: Arc<AtomicBool>,
+}
+/// The native layer hosts Chat directly. A Rune window can also render it
+/// inside a larger state, including its lazy rows and input handlers.
+pub trait ChatHost<const PANE: bool = false>: 'static {
+    fn chat(&self) -> &Chat;
+    fn chat_mut(&mut self) -> &mut Chat;
+}
+impl ChatHost for Chat {
+    fn chat(&self) -> &Chat { self }
+    fn chat_mut(&mut self) -> &mut Chat { self }
 }
 impl Chat {
     pub fn new(metrics: Metrics, tell: impl Fn(u8, &str) + 'static) -> Self {
@@ -85,12 +97,17 @@ impl Chat {
             tell: Rc::new(tell),
             pictures: Default::default(),
             math: rune_kit::math::Client::default(),
+            key_prefix: "",
             images_ready: Arc::default(),
             math_ready: Arc::default(),
             images: Rc::new(rune::ImageCache::new(std::sync::Arc::new(|| {}))),
         }
     }
-    fn setup_media(&mut self, wake: rune::Waker) {
+    pub fn image_cache(&self) -> Rc<rune::ImageCache> {
+        self.images.clone()
+    }
+
+    pub fn setup_media(&mut self, wake: rune::Waker) {
         let notify = |ready: Arc<AtomicBool>| -> rune::Waker {
             let wake = wake.clone();
             Arc::new(move || {
@@ -101,9 +118,25 @@ impl Chat {
         self.math.set_waker(notify(self.math_ready.clone()));
         self.images = Rc::new(rune::ImageCache::new(notify(self.images_ready.clone())));
     }
-    fn poll_media(&mut self) -> bool {
-        let math = self.math_ready.swap(false, Ordering::Acquire) && self.math.changed();
+    pub fn setup_pane(&mut self, main: &Chat, wake: rune::Waker) {
+        self.key_prefix = "pane-";
+        self.images = main.images.clone();
+        let ready = self.math_ready.clone();
+        self.math.set_waker(Arc::new(move || {
+            ready.store(true, Ordering::Release);
+            wake();
+        }));
+    }
+    pub fn poll_pair(&mut self, pane: &mut Chat) -> bool {
         let images = self.images_ready.swap(false, Ordering::Acquire);
+        self.update_media(images) | pane.update_media(images)
+    }
+    pub fn poll_media(&mut self) -> bool {
+        let images = self.images_ready.swap(false, Ordering::Acquire);
+        self.update_media(images)
+    }
+    fn update_media(&mut self, images: bool) -> bool {
+        let math = self.math_ready.swap(false, Ordering::Acquire) && self.math.changed();
         if !math && !images {
             return false;
         }
@@ -119,6 +152,32 @@ impl Chat {
         }
         true
     }
+    /// A standalone Rune window drives animation from its poll hook.
+    pub fn poll_feedback(&mut self, now: f64, next: &mut f64, tx: &mut rune::Tx) -> bool {
+        let mut dirty = false;
+        if self.moving {
+            if now >= *next {
+                self.step = (self.step + 1) % crate::item::sheen::STEPS;
+                *next = now + crate::item::sheen::STEP.as_secs_f64();
+                dirty = true;
+            }
+            if dirty {
+                tx.wake_at(*next)
+            }
+        }
+        if let Some((_, at)) = &self.copied {
+            let left = 1.2 - at.elapsed().as_secs_f64();
+            if left <= 0. {
+                self.copied = None;
+                self.invalidate();
+                dirty = true;
+            } else {
+                tx.wake_at(now + left)
+            }
+        }
+        dirty
+    }
+
     fn more_start(&self, mut end: usize, screens: f32) -> usize {
         let initial = end;
         let mut left = self.size.1 * screens;
@@ -166,7 +225,7 @@ impl Chat {
                 Some(i) => self.keys[i].clone(),
                 None => {
                     self.next += 1;
-                    format!("m{}", self.next)
+                    format!("{}m{}", self.key_prefix, self.next)
                 }
             });
             revisions.push(
@@ -280,7 +339,7 @@ impl Chat {
         self.surface = surface;
         self.invalidate();
     }
-    fn message(&self, i: usize) -> El {
+    fn message<S: ChatHost<PANE>, const PANE: bool>(&self, i: usize) -> El {
         let i = i + self.before;
         let item = &self.items[i];
         let u = self.metrics.unit;
@@ -290,9 +349,9 @@ impl Chat {
         let version = math.then(|| rune_kit::math::version(key));
         rune::memo(key, (self.revisions[i], tick, version), || {
             let body = if math {
-                rune_kit::math::collect(key, || self.body(i))
+                rune_kit::math::collect(key, || self.body::<S, PANE>(i))
             } else {
-                self.body(i)
+                self.body::<S, PANE>(i)
             };
             col()
                 .w_full()
@@ -318,12 +377,19 @@ const FOOT_HEIGHT: f32 = 23.;
 const BAR_INSET: f32 = 4.;
 const MIN_THUMB: f32 = 32.;
 
-fn view(s: &Chat, cx: &mut Cx<Chat>) -> El {
+pub fn view<S: ChatHost>(host: &S, cx: &mut Cx<S>) -> El {
+    scoped_view::<S, false>(host, cx)
+}
+
+/// Render another transcript in this tree. Row events resolve against its own
+/// host and scrolling is independent of the primary conversation.
+pub fn scoped_view<S: ChatHost<PANE>, const PANE: bool>(host: &S, cx: &mut Cx<S>) -> El {
+    let s = host.chat();
     let m = s.metrics;
     // A Mac drag may begin in the whitespace between two messages.
     // Let the list own the selection, including unmounted virtual rows.
     let mut rows = col()
-        .key("rows")
+        .key(if PANE { "pane-rows" } else { "rows" })
         .w_full()
         .px(s.side())
         .selection_group(!m.touch);
@@ -346,11 +412,12 @@ fn view(s: &Chat, cx: &mut Cx<Chat>) -> El {
         .virtual_rows(
             s.items.len() - s.before,
             ROW_ESTIMATE,
-            |s: &Chat, i| Cow::Borrowed(&s.keys[i + s.before]),
-            Chat::message,
+            |s: &S, i| Cow::Borrowed(&s.chat().keys[i + s.chat().before]),
+            |s: &S, i| s.chat().message::<S, PANE>(i),
         )
         .virtual_rows_version((s.revision, s.before))
-        .virtual_row_estimates(|s: &Chat, i| {
+        .virtual_row_estimates(|host: &S, i| {
+            let s = host.chat();
             let row = &s.items[i + s.before];
             // Match the bubble, reply and footer in rows.rs. Keep estimates
             // constant-time per row, leaving actual wrapping to Rune.
@@ -377,7 +444,8 @@ fn view(s: &Chat, cx: &mut Cx<Chat>) -> El {
     // themselves still measure just the document, as UIScrollView expects.
     let rows = if m.touch {
         s.layout_insets.set(s.covered);
-        let rows = rows.on_visible_rows_detail(|s: &mut Chat, r| {
+        let rows = rows.on_visible_rows_detail(|host: &mut S, r| {
+            let s = host.chat_mut();
             s.first_visible = r.overlapping.start;
             // The phone rail is a LiveShape. Ask for its next animation
             // step without rebuilding the visible Markdown on every tick.
@@ -386,10 +454,10 @@ fn view(s: &Chat, cx: &mut Cx<Chat>) -> El {
         });
         col().w_full().pt(s.covered.0).pb(s.covered.1).child(rows)
     } else {
-        rows.on_visible_rows(|s: &mut Chat, r| s.rail.read(r))
+        rows.on_visible_rows(|host: &mut S, r| host.chat_mut().rail.read(r))
     };
     let mut viewport = col()
-        .key("chat")
+        .key(if PANE { "pane-transcript" } else { "chat" })
         .w_full()
         .h_full()
         .scroll(ScrollSpec {
@@ -519,7 +587,7 @@ mod tests {
                         .map(|child| read(child, ink))
                         .sum::<usize>()
             }
-            let body = chat.body(0);
+            let body = chat.body::<Chat, false>(0);
             assert_eq!(read(&body, chat.ink().fg), 3);
             body
         }
@@ -545,7 +613,7 @@ mod tests {
             true,
         );
         let before = chat.revisions.clone();
-        let _ = chat.body(1);
+        let _ = chat.body::<Chat, false>(1);
         assert_eq!(chat.pictures.borrow().len(), 1);
         chat.images_ready.store(true, Ordering::Release);
         assert!(chat.poll_media());

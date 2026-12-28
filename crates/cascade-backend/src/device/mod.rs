@@ -15,6 +15,7 @@ pub mod cache;
 pub mod capabilities;
 pub mod catalogue;
 pub mod contracts;
+pub mod embedded;
 pub mod frame;
 pub mod frames;
 pub mod low_latency;

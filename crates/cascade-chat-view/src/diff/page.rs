@@ -25,6 +25,12 @@ pub struct DiffPage {
     family: String,
     size: f32,
 }
+impl AsRef<DiffPage> for DiffPage {
+    fn as_ref(&self) -> &Self { self }
+}
+impl AsMut<DiffPage> for DiffPage {
+    fn as_mut(&mut self) -> &mut Self { self }
+}
 impl DiffPage {
     pub fn new(dark: bool, surface: u32, tell: impl Fn(Value) + 'static) -> Self {
         Self {
@@ -48,7 +54,21 @@ impl DiffPage {
         self.size = size.clamp(9., 24.);
         self.rev += 1;
     }
+    /// Drop the patch and its row storage when this pane leaves the window.
+    pub fn clear(&mut self) {
+        self.read = None;
+        self.rows = Vec::new();
+        self.folded = HashSet::new();
+        self.over = None;
+        self.jump = None;
+        self.rev += 1;
+    }
     pub fn show(&mut self, read: Read) {
+        (self.tell)(read.told());
+        self.show_embedded(read);
+    }
+    /// A Rune host reads the typed file entries directly instead of using the FFI notification.
+    pub fn show_embedded(&mut self, read: Read) {
         if read.revision.is_none() || self.read.as_ref().is_none_or(|r| r.revision.is_none()) {
             self.folded.clear();
             self.jump = Some(String::new())
@@ -56,7 +76,6 @@ impl DiffPage {
             self.folded.retain(|k| read.at.contains_key(k) || k.as_ref() == UNTRACKED)
         }
         self.over = None;
-        (self.tell)(read.told());
         self.read = Some(Arc::new(read));
         self.rebuild();
     }
@@ -110,7 +129,7 @@ impl DiffPage {
         self.jump = Some(key);
         self.rebuild()
     }
-    fn draw(&self, index: usize) -> El {
+    fn draw<S: AsMut<Self> + 'static>(&self, index: usize) -> El {
         let r = self.read.as_ref().unwrap();
         let (i, _, kind) = &self.rows[index];
         let file = r.files.get(*i);
@@ -123,7 +142,7 @@ impl DiffPage {
             let path = path.to_owned();
             el.cursor(Cursor::Pointer)
                 .hover(fg.alpha(0.07))
-                .on_press(move |p: &mut Self, _: &mut Tx| (p.tell)(json!({"type":"open","path":path,"line":line})))
+                .on_press(move |p: &mut S, _: &mut Tx| (p.as_mut().tell)(json!({"type":"open","path":path,"line":line})))
         };
         match *kind {
             Row::Header => {
@@ -135,9 +154,12 @@ impl DiffPage {
                     .items_center()
                     .gap(7.)
                     .fill(fg.alpha(0.045))
-                    .child(glyph(if self.folded.contains(&key) { "tool-chevron-right" } else { "tool-chevron-down" }, 12., muted))
+                    .child(glyph("tool-chevron-right", 12., muted).rotate(
+                        if self.folded.contains(&key) { 0. } else { std::f32::consts::FRAC_PI_2 },
+                    ))
                     .cursor(Cursor::Pointer)
-                    .on_press(move |p: &mut Self, tx: &mut Tx| {
+                    .on_press(move |p: &mut S, tx: &mut Tx| {
+                        let p = p.as_mut();
                         if !p.folded.remove(&key) {
                             p.folded.insert(key.clone());
                         }
@@ -186,8 +208,9 @@ impl DiffPage {
                     .w_full()
                     .min_h(height)
                     .fill(tint.alpha(if line.mark() == " " { 0. } else { 0.11 }))
-                    .border_sides([3., 0., 0., 0.], tint)
-                    .on_hover(move |s: &mut Self| {
+                    .border_sides([0., 0., 0., 3.], tint)
+                    .on_hover(move |s: &mut S| {
+                        let s = s.as_mut();
                         if s.over != over {
                             s.over = over;
                             s.rev += 1
@@ -222,7 +245,8 @@ impl DiffPage {
                                 .border(1., muted.alpha(0.3))
                                 .pin(None, Some(0.), Some(12.), None)
                                 .cursor(Cursor::Pointer)
-                                .on_press(move |p: &mut Self, _: &mut Tx| {
+                                .on_press(move |p: &mut S, _: &mut Tx| {
+                                    let p = p.as_mut();
                                     if p.read.as_ref().is_some_and(|r| r.revision == revision) {
                                         (p.tell)(json!({"type":"discard","selection":selection,"revision":revision}))
                                     }
@@ -249,6 +273,12 @@ impl crate::native::Page for DiffPage {
         tx.instant()
     }
     fn view(&self, _: &mut rune::Cx<Self>) -> El {
+        self.panel::<Self>()
+    }
+}
+impl DiffPage {
+    /// Virtual rows and gestures resolve the page from the enclosing Rune window.
+    pub fn panel<S: AsRef<Self> + AsMut<Self> + 'static>(&self) -> El {
         let mut page = col().w_full().h_full().fill(self.surface);
         let Some(r) = &self.read else { return page };
         let fg = if self.dark { Color::WHITE } else { Color::BLACK };
@@ -261,7 +291,11 @@ impl crate::native::Page for DiffPage {
             .w_full()
             .selection_group(true)
             .growth(rune::GrowthSpec::default())
-            .virtual_rows(self.rows.len(), 21., |s: &Self, i| Cow::Borrowed(&s.rows[i].1), Self::draw)
+            .virtual_rows(
+                self.rows.len(), 21.,
+                |s: &S, i| Cow::Borrowed(&s.as_ref().rows[i].1),
+                |s: &S, i| s.as_ref().draw::<S>(i),
+            )
             .virtual_rows_version(self.rev);
         page = page.child(
             col()

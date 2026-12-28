@@ -120,7 +120,7 @@ pub async fn upsert_task(
 
 #[derive(Default, Deserialize)]
 pub struct DeleteTaskQuery {
-    id: Option<String>,
+    pub(crate) id: Option<String>,
 }
 
 pub async fn delete_task(
@@ -362,16 +362,25 @@ pub async fn update_project(
     Ok(Json(project))
 }
 
+#[derive(Deserialize)]
+pub struct ProjectDeletion {
+    #[serde(rename = "requireEmpty", default)]
+    require_empty: bool,
+}
+
 pub async fn delete_project(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(query): Query<ProjectDeletion>,
 ) -> ApiResult<Value> {
     state.poller.invalidate(&id).await;
     let made: Vec<_> = state.db.tasks().await?.into_iter()
         .filter(|task| task.project_id == id)
         .map(|task| task.made_sim)
         .collect();
-    state.db.delete_project(&id).await?;
+    if !state.db.delete_project(&id, query.require_empty).await? {
+        return Err(ApiError::conflict("This project still has sessions. Review them before deleting it."));
+    }
     crate::chat::delete_project_chats(&state, &id).await;
     discard_simulators(&state, made).await;
     state.publish(crate::Event::Sync { scope: None, project_id: Some(id.to_string()) });
@@ -380,6 +389,8 @@ pub async fn delete_project(
 
 #[derive(Default, Deserialize)]
 pub struct PathQuery {
+    /// A read in response to jira-sync must never schedule another board sync.
+    echo: Option<String>,
     path: Option<String>,
     url: Option<String>,
     refresh: Option<String>,
@@ -458,7 +469,7 @@ pub async fn project_board(
     let key = format!("board:{id}");
     if query.refresh.is_some() {
         app.poller.sync_board(&app, &project).await
-    } else if app.db.jira_snapshot(&key).await?.as_ref().is_none_or(|snapshot| {
+    } else if query.echo.as_deref() != Some("1") && app.db.jira_snapshot(&key).await?.as_ref().is_none_or(|snapshot| {
         snapshot["lastSynced"]
             .as_str()
             .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
@@ -824,7 +835,7 @@ pub async fn inspect_db(State(state): State<AppState>) -> ApiResult<Value> {
     Ok(Json(json!({
         "config": config, "projects": projects,
         "counts": { "projects": projects.len(), "links": links.len(), "events": state.db.event_count().await? },
-        "ghStats": { "calls":0,"errors":0,"totalMs":0,"maxMs":0,"slowest":null,"inflight":0,"coalesced":0,"avgMs":0 },
+        "ghStats": state.gh_metrics.snapshot(),
         "snapshots": snapshots, "jiraSnapshots": jira,
     })))
 }

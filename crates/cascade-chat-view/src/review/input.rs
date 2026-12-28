@@ -26,9 +26,7 @@ impl Field {
 }
 pub fn field(f: &Field, fg: Color) -> Card {
     let key = f.key.clone();
-    let active = key.clone();
-    let change = key.clone();
-    let mut el = rune::text_input(&f.edit, TextStyle::new(14., 400.).lh(20.))
+    let el = rune::text_input(&f.edit, TextStyle::new(14., 400.).lh(20.))
         .color(fg)
         .label(match key.as_str() {
             "headline" => "Commit message",
@@ -40,16 +38,24 @@ pub fn field(f: &Field, fg: Color) -> Card {
         .grow(1.)
         .shrink()
         .px(6.)
-        .placeholder(f.hint, Color::srgb(0x808894))
-        .on_edit(move |s: &mut Review| s.edit(&key))
-        .on_focus_change(move |s: &mut Review, on, _| {
+        .placeholder(f.hint, Color::srgb(0x808894));
+    Card::raw(el).input(key, f.lines)
+}
+
+pub(super) fn bind_field<S: ReviewHost>(el: El, key: String, lines: usize) -> El {
+    let active = key.clone();
+    let change = key.clone();
+    let el = el.on_edit(move |s: &mut S| s.review_mut().edit(&key))
+        .on_focus_change(move |s: &mut S, on, _| {
+            let s = s.review_mut();
             if on {
                 s.active = Some(active.clone())
             } else if s.active.as_ref() == Some(&active) {
                 s.active = None
             }
         })
-        .on_input_change(move |s: &mut Review, tx| {
+        .on_input_change(move |s: &mut S, tx| {
+            let s = s.review_mut();
             if change == "search" {
                 s.filter.text = s.search.edit.text.clone();
                 s.lay(true)
@@ -59,12 +65,11 @@ pub fn field(f: &Field, fg: Color) -> Card {
             }
             s.changed(tx);
         });
-    if f.lines > 1 {
-        el = rune::auto_grow(el.w_full().wrap(), if f.lines == 20 { 4 } else { 3 }, f.lines)
+    if lines > 1 {
+        rune::auto_grow(el.w_full().wrap(), if lines == 20 { 4 } else { 3 }, lines)
     } else {
-        el = el.h(24.)
+        el.h(24.)
     }
-    Card::raw(el)
 }
 impl Review {
     fn edit(&mut self, key: &str) -> &mut TextEdit {

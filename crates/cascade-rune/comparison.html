@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cascade · Native and Rune</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#e9edf4;background:#13161b;font:14px system-ui,sans-serif}
+header,main{max-width:2100px;margin:auto;padding:22px 3vw}header{border-bottom:1px solid #343941}
+h1{margin:0 0 6px;font-size:22px;font-weight:590}p{margin:0 0 18px;color:#b7becb;line-height:1.55}
+nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap}select,button{color:inherit;background:#242831;border:1px solid #434954;padding:7px 10px;border-radius:9px;font:inherit}
+button{cursor:pointer}button:hover{background:#343941}input{accent-color:#70baff}
+#bounds{color:#bac6d9;font-variant-numeric:tabular-nums}#images{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+figure{margin:0;min-width:0}figcaption{margin-bottom:12px;font-weight:550}section{position:relative;overflow:hidden;isolation:isolate;background:var(--window)}
+img{display:block;position:absolute;width:100%;height:100%;left:0;top:0}#images.merge{display:block;max-width:1100px;margin:auto}
+#images.merge>figure+figure{display:none}#images:not(.merge) #overlay{display:none}
+#images.wipe #overlay{clip-path:inset(0 0 0 var(--split))}
+#images.wipe section:first-of-type:after{content:'';position:absolute;top:0;left:var(--split);width:1px;height:100%;background:#2f9eff}
+#images.delta #overlay{mix-blend-mode:difference}
+footer{padding:18px 0;color:#acb7c7;font-size:13px} @media(max-width:850px){#images{grid-template-columns:1fr}}
+</style>
+<header><h1>Cascade window comparison</h1>
+<p>Local fixtures with one project and one session. Live account states, system chrome and background materials can differ.</p>
+<nav><select id="page" aria-label="Screen"></select>
+<button id="prev" aria-label="Previous screen">←</button><button id="next" aria-label="Next screen">→</button>
+<select id="reference" aria-label="Reference"></select>
+<select id="size" aria-label="Size and theme"><option>Regular · Light</option><option>Compact · Dark</option></select>
+<select id="mode" aria-label="Comparison"><option value="">Side by side</option><option value="wipe">Slider</option><option value="delta">Difference</option></select>
+<input type="range" id="divider" aria-label="Split position" min="0" max="100" value="50" hidden>
+<span id="bounds"></span></nav></header>
+<main><div id="images">
+<figure><figcaption id="caption"></figcaption><section><img id="native" alt="Native reference"><img id="overlay" alt="Rune overlay"></section></figure>
+<figure><figcaption>Rune</figcaption><section><img id="rune" alt="Rune rendering"></section></figure>
+</div><footer id="legend"></footer></main>
+<script>
+const rows=__FRAMES__, $=id=>document.getElementById(id), pages=$('page'), ref=$('reference');
+const screens=[...new Set(rows.map(r=>r.id))];
+for(const id of screens)pages.add(new Option(id.replaceAll('-',' ').replace(/\b\w/g,c=>c.toUpperCase()),id));
+for(const title of ['AppKit','SwiftUI'])if(rows.some(r=>r.refs[title]))ref.add(new Option(title));
+function render(){
+ const compact=$('size').selectedIndex===1,r=rows.find(r=>r.id===pages.value&&r.compact===compact);
+ const mode=$('mode').value, x=r.sheet?16:0,y=r.sheet?18:0;
+ $('divider').hidden=mode!=='wipe';
+ $('images').style.setProperty('--window',compact?'#1e1e1e':'#fff');
+ $('images').className=mode?'merge '+mode:'';
+ $('images').style.setProperty('--split',$('divider').value+'%');
+ $('bounds').textContent=r.w+' × '+r.h+' pt';
+ $('caption').textContent=ref.value+(mode==='wipe'?'  /  Rune':mode==='delta'?' and Rune · absolute difference':'');
+ for(const el of document.querySelectorAll('section'))el.style.aspectRatio=r.w+'/'+r.h;
+ $('native').src=r.refs[ref.value]||'';
+ for(const id of ['overlay','rune']){
+   const el=$(id);el.src=r.rune;el.style.width=(100+200*x/r.w)+'%';el.style.height=(100+200*y/r.h)+'%';
+   el.style.left=-100*x/r.w+'%';el.style.top=-100*y/r.h+'%';
+ }
+ $('legend').textContent=!r.refs[ref.value]?'Reference unavailable for this frame.':mode==='delta'?'Black pixels match. Differences include fonts, antialiasing, data and platform controls.':mode==='wipe'?'Drag the slider to reveal the native window on the left and Rune on the right.':'Both frames use the same logical size. Settings shows the panel alone.';
+}
+for(const el of document.querySelectorAll('select,input'))el.oninput=render;
+function move(d){pages.selectedIndex=(pages.selectedIndex+d+screens.length)%screens.length;render()}
+$('prev').onclick=()=>move(-1);$('next').onclick=()=>move(1);render();
+</script></html>

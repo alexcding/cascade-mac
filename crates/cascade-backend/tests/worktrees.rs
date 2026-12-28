@@ -910,6 +910,21 @@ async fn the_shared_folder_is_listed_and_its_leftovers_removed() {
     let (status, done) = post(&app, "/api/worktrees/leftover/remove", json!({"path":orphan.to_str().unwrap()})).await;
     assert_eq!(status, StatusCode::OK, "{done}");
     assert!(!orphan.exists() && !orphan.parent().unwrap().exists());
+
+    // The cleanup list was read before a task started using this project worktree.
+    let request = json!({"path":path,"worktree":mine,"force":true,"cleanup":true,"projectId":project_id});
+    let mut changed = request.clone();
+    changed["projectId"] = json!("wrong");
+    let (status, _) = post(&app, "/api/worktree/remove", changed).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    post(&app, "/api/tasks", json!({"id":"later","projectId":project_id,"workspace":path,"worktree":mine,"branch":"mine","cli":""})).await;
+    let (status, refused) = post(&app, "/api/worktree/remove", request.clone()).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert!(Path::new(&mine).exists());
+    send(&app, "DELETE", "/api/tasks?id=later", json!({})).await;
+    let (status, removed) = post(&app, "/api/worktree/remove", request).await;
+    assert_eq!(status, StatusCode::OK, "{removed}");
+    assert!(!Path::new(&mine).exists() && dir.exists());
 }
 
 /// Run in a child with its own PATH so this test cannot contact a real model or

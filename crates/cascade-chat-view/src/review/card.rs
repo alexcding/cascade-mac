@@ -56,7 +56,76 @@ enum Content {
     Label(String),
     Child(Card),
 }
+// Install callbacks once the enclosing window's state type is known.
+// Plain labels and layout cards don't need any binding storage.
+type Handler = Box<dyn Fn(&mut Review)>;
+type Checks = Option<(Whose, String, String)>;
+#[derive(Default)]
+struct Bindings {
+    click: Option<Handler>,
+    hover: Option<Handler>,
+    input: Option<(String, usize)>,
+    resize: bool,
+    markdown: Option<Box<(rune_kit::Markdown, Checks)>>,
+}
+
+impl Bindings {
+    fn attach<S: ReviewHost>(self, mut el: El, h: &Hub) -> El {
+        if let Some(f) = self.click {
+            el = el.on_press(move |s: &mut S, tx: &mut Tx| {
+                let p = s.review_mut();
+                f(p);
+                p.changed(tx)
+            })
+        }
+        if let Some(f) = self.hover {
+            el = el.on_hover(move |s: &mut S| {
+                let p = s.review_mut();
+                f(p);
+                p.revision += 1
+            })
+        }
+        if self.resize {
+            el = if S::NATIVE_POINTER {
+                el.on_drag_start(|s: &mut S, _| s.review_mut().resizing = true)
+            } else {
+                el.on_drag(|s: &mut S, d, tx| {
+                    let p = s.review_mut();
+                    if d.phase == rune::Phase::Down {
+                        d.data = p.prefs.width;
+                    }
+                    p.prefs.width = (d.data + d.dx).clamp(200., 480.);
+                    if d.phase == rune::Phase::Up {
+                        p.prefer(|_| {})
+                    }
+                    p.changed(tx)
+                })
+            };
+        }
+        if let Some((key, lines)) = self.input {
+            el = bind_field::<S>(el, key, lines)
+        }
+        if let Some(markdown) = self.markdown {
+            let (md, ticks) = *markdown;
+            let mut md = md.on_link(|s: &mut S, url| s.review_mut().follow(url));
+            if let Some((kind, id, key)) = ticks {
+                md = md.key(key.clone()).on_task(move |p: &mut S, _, at, on| p.review_mut().check(kind, &id, &key, at, on))
+            }
+            let style = rune_kit::MarkdownStyle::neutral(h.dark)
+                .body_font(TextStyle::new(14., 400.).lh(21.))
+                .strong_weight(600.)
+                .table_header_weight(600.)
+                .text(h.fg)
+                .link(h.accent)
+                .muted(h.muted);
+            el = el.child(crate::markup::render(md, &style, h.fg, None))
+        }
+        el
+    }
+}
+
 pub struct Card {
+    bindings: Option<Box<Bindings>>,
     el: El,
     ty: Type,
     children: Vec<Content>,
@@ -133,12 +202,25 @@ impl Card {
             scroll: false,
             disabled: false,
             corner: None,
+            bindings: None,
         }
     }
-    pub fn build(self, h: &Hub) -> El {
-        self.finish(h, Type::default())
+    pub fn input(mut self, key: String, lines: usize) -> Self {
+        self.bindings.get_or_insert_default().input = Some((key, lines));
+        self
     }
-    fn finish(mut self, h: &Hub, parent: Type) -> El {
+    pub fn markdown(md: rune_kit::Markdown, ticks: Checks) -> Self {
+        let mut card = div().w_full();
+        card.bindings.get_or_insert_default().markdown = Some(Box::new((md, ticks)));
+        card
+    }
+    pub fn build<S: ReviewHost>(self, h: &Hub) -> El {
+        self.finish::<S>(h, Type::default())
+    }
+    fn finish<S: ReviewHost>(mut self, h: &Hub, parent: Type) -> El {
+        if let Some(bindings) = self.bindings {
+            self.el = bindings.attach::<S>(self.el, h)
+        }
         let t = self.ty;
         let ty = Type {
             fg: t.fg.or(parent.fg),
@@ -154,14 +236,15 @@ impl Card {
             strike: t.strike || parent.strike,
         };
         if let Some(c) = self.stroke {
-            self.el = self.el.border_sides(self.edges, c)
+            let [left, top, right, bottom] = self.edges;
+            self.el = self.el.border_sides([top, right, bottom, left], c)
         }
         if let Some([l, t, r, b]) = self.pos {
             self.el = self.el.pin(l, t, r, b)
         }
         for child in self.children {
             let el = match child {
-                Content::Child(child) => child.finish(h, ty),
+                Content::Child(child) => child.finish::<S>(h, ty),
                 Content::Label(label) => {
                     let mut font = TextStyle::new(ty.size.unwrap_or(14.), ty.weight.unwrap_or(400.)).lh(ty.lh.unwrap_or(20.));
                     if ty.mono == Some(true) {
@@ -203,7 +286,8 @@ impl Card {
             let anchor = if right { "panel-right" } else { "panel-left" };
             let pop = self
                 .el
-                .modal(true, |s: &mut Review| {
+                .modal(true, |s: &mut S| {
+                    let s = s.review_mut();
                     s.shut_menu();
                     s.prepare()
                 })
@@ -243,18 +327,12 @@ impl Card {
     }
     pub fn on_click(mut self, f: impl Fn(&mut Review) + 'static) -> Self {
         if !self.disabled {
-            self.el = self.el.on_press(move |p: &mut Review, tx: &mut Tx| {
-                f(p);
-                p.changed(tx)
-            })
+            self.bindings.get_or_insert_default().click = Some(Box::new(f));
         }
         self
     }
     pub fn on_hover(mut self, f: impl Fn(&mut Review) + 'static) -> Self {
-        self.el = self.el.on_hover(move |s: &mut Review| {
-            f(s);
-            s.revision += 1
-        });
+        self.bindings.get_or_insert_default().hover = Some(Box::new(f));
         self
     }
     pub fn hover(mut self, f: impl FnOnce(Hover) -> Hover) -> Self {
@@ -272,7 +350,7 @@ impl Card {
         self
     }
     pub fn resize_handle(mut self) -> Self {
-        self.el = self.el.on_drag_start(|p: &mut Review, _| p.resizing = true);
+        self.bindings.get_or_insert_default().resize = true;
         self
     }
     pub fn cursor_pointer(mut self) -> Self {
@@ -281,7 +359,8 @@ impl Card {
     }
     pub fn cursor_not_allowed(mut self) -> Self {
         self.disabled = true;
-        self.el = self.el.preserve_focus_on_press(true).on_press(|_: &mut Review, _: &mut Tx| {});
+        self.el = self.el.preserve_focus_on_press(true);
+        self.bindings.get_or_insert_default().click = Some(Box::new(|_| {}));
         self
     }
     pub fn overflow_y_scroll(mut self) -> Self {

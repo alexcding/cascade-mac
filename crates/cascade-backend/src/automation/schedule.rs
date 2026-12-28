@@ -571,16 +571,22 @@ async fn prunable(app: &AppState, automation: &Automation, current: &str) -> (Ve
 /// Whether a worktree holds nothing that removing it would lose: no uncommitted change, and no
 /// commit that no other branch or remote has. Anything git cannot answer counts as something.
 async fn nothing_to_lose(session: &Session) -> bool {
+    clean_run(session, false).await
+}
+
+/// An unattended host also retains ignored files such as local credentials.
+pub(crate) async fn clean_run(session: &Session, keep_ignored: bool) -> bool {
     let path = Path::new(&session.worktree);
     if !path.is_dir() {
         return true;
     }
     let git = |args: Vec<String>| async move { cli::run_in("git", args, StdDuration::from_secs(10), Some(path)).await };
     // Untracked files too, whatever `status.showUntrackedFiles` says: removal is forced and takes them.
-    let status = git(vec![
+    let mut args = vec![
         "status".into(), "--porcelain".into(), "--untracked-files=all".into(), "--ignore-submodules=none".into(),
-    ])
-    .await;
+    ];
+    if keep_ignored { args.push("--ignored=matching".into()) }
+    let status = git(args).await;
     let Ok(status) = status else { return false };
     if !status.is_empty() {
         return false;

@@ -24,6 +24,8 @@ mod poller;
 mod pull_requests;
 pub mod recovery;
 mod remote;
+mod removal;
+pub use removal::RemovalPlan;
 mod routes;
 mod search;
 mod session_names;
@@ -35,6 +37,7 @@ mod usage;
 mod voice;
 mod warmup;
 mod worktrees;
+pub use worktrees::set_default_root;
 mod xcode;
 
 use std::sync::Arc;
@@ -64,6 +67,7 @@ pub struct AppState {
     pub(crate) worker_stops: Arc<automation::WorkerStops>,
     pub usage: Arc<usage::Usage>,
     pub(crate) identity: Arc<github::Identity>,
+    pub(crate) gh_metrics: Arc<cli::metrics::Metrics>,
     pub warmup: Arc<warmup::Warmup>,
     pub fetches: Arc<worktrees::Fetches>,
     pub kept: Arc<kept::Kept>,
@@ -104,6 +108,7 @@ impl AppState {
             worker_stops: Arc::default(),
             usage: Arc::new(usage::Usage::default()),
             identity: Arc::default(),
+            gh_metrics: Arc::default(),
             warmup: Arc::new(warmup::Warmup::default()),
             fetches: Arc::new(worktrees::Fetches::default()),
             kept: Arc::new(kept::Kept::default()),
@@ -161,6 +166,7 @@ pub async fn start_background(state: &AppState, port: u16) {
 pub use device::service::{start as start_devices, stop as stop_devices};
 
 pub fn build_app(state: AppState) -> Router {
+    let metrics = state.gh_metrics.clone();
     let no_store = SetResponseHeaderLayer::overriding(
         header::CACHE_CONTROL,
         HeaderValue::from_static("no-store"),
@@ -184,6 +190,7 @@ pub fn build_app(state: AppState) -> Router {
                 .post(routes::upsert_task)
                 .delete(routes::delete_task),
         )
+        .route("/api/tasks/{id}/removal", get(removal::preview).post(removal::apply))
         .route("/api/tasks/{id}/fork", post(fork::fork_task))
         .route("/api/tasks/{id}/continue", post(handoff::continue_task))
         .route("/api/tasks/{id}/handoff", get(handoff::pending))
@@ -334,6 +341,9 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/hooks/relaunch", post(integrations::relaunch))
         .route("/webhook/github", post(integrations::github_webhook))
         .merge(voice::routes())
+        .layer(axum::middleware::from_fn(move |request, next: axum::middleware::Next| {
+            metrics.scope(next.run(request))
+        }))
         .layer(no_store)
         .layer(DefaultBodyLimit::max(15 * 1024 * 1024))
         .layer(TraceLayer::new_for_http())

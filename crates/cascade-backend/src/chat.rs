@@ -693,12 +693,12 @@ pub async fn delete_worktree_chats(app: &AppState, worktree: &str) {
 }
 
 /// The worktree a chat was started in the pane of, if it was.
-fn pane_of(shell: &OrchestrationThreadShell) -> Option<&str> {
+pub(crate) fn pane_of(shell: &OrchestrationThreadShell) -> Option<&str> {
     shell.worktree_path.as_deref().filter(|path| !path.is_empty())
 }
 
 /// Each path's folder, as `folder_key` names it, read once a path and off the runtime's workers.
-async fn folder_keys<'a>(paths: impl IntoIterator<Item = &'a str>) -> HashMap<String, PathBuf> {
+pub(crate) async fn folder_keys<'a>(paths: impl IntoIterator<Item = &'a str>) -> HashMap<String, PathBuf> {
     let paths: HashSet<String> = paths.into_iter().map(str::to_owned).collect();
     tokio::task::spawn_blocking(move || paths.into_iter().map(|path| { let key = folder_key(&path); (path, key) }).collect())
         .await

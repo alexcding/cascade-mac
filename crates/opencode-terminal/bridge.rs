@@ -105,7 +105,7 @@ fn foreground(service: &TerminalService, shell: &Shell) -> Result<Value> {
     let process = path.rsplit('/').next().unwrap_or("");
     Ok(
         json!({"pgid":pgid,"atShell":pgid==pid,"process":process,"processPath":path,
-        "subshell":path.is_empty() || path==proc_path(pid)}),
+        "loginAgent":shell.info["loginAgent"],"subshell":path.is_empty() || path==proc_path(pid)}),
     )
 }
 // Run only on OpenCode's writer thread. The master shares its file status
@@ -201,7 +201,42 @@ impl Host {
             .or_else(|| std::env::var("SHELL").ok())
             .unwrap_or_else(|| "/bin/zsh".into());
         let mut args = vec!["-l".into(), "-i".into()];
-        if let Some(line) = opts["startupCommand"].as_str() {
+        if let Some(values) = opts["loginArgv"].as_array() {
+            // Rune supplies an argument vector, including potentially multiline
+            // prompts. Never evaluate its contents or add them to shell history.
+            ensure!(
+                values
+                    .first()
+                    .and_then(Value::as_str)
+                    .is_some_and(|v| matches!(v, "codex" | "claude")),
+                "expected an agent"
+            );
+            // Interactive, as a startup command is: many people set PATH in .zshrc alone.
+            args = vec![
+                "-l".into(),
+                "-i".into(),
+                "-c".into(),
+                opts["loginScript"].as_str().unwrap_or("exec \"$@\"").into(),
+                "cascade".into(),
+            ];
+            // What the script takes before the agent and its arguments.
+            args.extend(
+                opts["loginLead"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned),
+            );
+            for value in values {
+                args.push(
+                    value
+                        .as_str()
+                        .ok_or_else(|| anyhow!("expected string argument"))?
+                        .to_owned(),
+                );
+            }
+        } else if let Some(line) = opts["startupCommand"].as_str() {
             ensure!(
                 Path::new(&program).file_name().is_some_and(|v| v == "zsh")
                     && !line.trim().is_empty()
@@ -263,7 +298,7 @@ impl Host {
             },
             theme,
         )?;
-        let info = json!({"id":name,"title":pair,"pid":p.pid,"created":p.started_at,"paired":paired,"pairKey":pair,"cwd":cwd,"hasContext":false});
+        let info = json!({"loginAgent":opts["loginArgv"][0],"id":name,"title":pair,"pid":p.pid,"created":p.started_at,"paired":paired,"pairKey":pair,"cwd":cwd,"hasContext":false});
         self.shells.lock().unwrap().insert(
             name.clone(),
             Arc::new(Shell {
@@ -307,6 +342,20 @@ impl Host {
         let shell = self.shell(name)?;
         let agent = req["agentPgid"].as_i64();
         let part = req["linePart"].as_str();
+        // A menu key or Escape is a single checked write, not a paste
+        // followed by Return. Never leave the writer reserved for that key.
+        let group = req["checkGroup"].as_i64();
+        let leader = shell.info["pid"].as_i64().unwrap();
+        if let Some(group) = group {
+            ensure!(
+                group > 1 && agent.is_none() && part.is_none(),
+                "invalid input target"
+            );
+            ensure!(
+                group != leader || shell.info["loginAgent"].is_string(),
+                "no login agent"
+            );
+        }
         let reserved = agent.is_some() || part.is_some();
         // Never let a competing key wait through a failed paste. By the time
         // the lock clears, the foreground job may already have changed.
@@ -341,13 +390,14 @@ impl Host {
             !data.is_empty() && data.len() <= 1024 * 1024,
             "invalid input length"
         );
-        let pid = reserved.then(|| shell.info["pid"].as_i64().unwrap() as i32);
+        let pid = (reserved || group.is_some()).then_some(leader as i32);
+        let expected = agent.or(group.filter(|&g| g != leader));
         let data = Arc::new(data);
         input.in_flight = Arc::downgrade(&data);
         let deadline = Instant::now() + Duration::from_secs(2);
         self.service
             .with_writer(shell.id, deadline, move |writer, fd| {
-                submit_input(writer, fd, pid, agent, deadline, &data)
+                submit_input(writer, fd, pid, expected, deadline, &data)
             })?;
         shell.has_context.store(true, Ordering::Release);
         input.reservation = (reserved && !finish).then(|| Reservation {
@@ -515,7 +565,7 @@ impl Client {
         let name = r["term"].as_str().unwrap_or("");
         Ok(match r["op"].as_str().unwrap_or("") {
             "hello" => {
-                json!({"protocol":2,"pid":std::process::id(),"dataEncoding":"base64","acknowledgedInput":true,"snapshotRevision":REV,"startupCommand":true})
+                json!({"protocol":2,"pid":std::process::id(),"dataEncoding":"base64","acknowledgedInput":true,"snapshotRevision":REV,"startupCommand":true,"loginArgv":true})
             }
             "list" => {
                 let shells = host.shells.lock().unwrap().clone();

@@ -57,12 +57,20 @@ pub(crate) enum Location {
 /// out of the way of the checkouts themselves.
 pub(crate) const DEFAULT_ROOT: &str = "~/.cascade/worktrees";
 
-/// `DEFAULT_ROOT`, or the folder `CASCADE_WORKTREES_DIR` names in its place, as `CASCADE_DATA_DIR`
+static HOST_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Gives a host with a database of its own a worktree folder of its own too. Two apps sharing one
+/// would each list the other's live worktrees as ones no session works in, and offer to delete them.
+pub fn set_default_root(folder: &str) {
+    let _ = HOST_ROOT.set(resolve_path(folder));
+}
+
+/// `DEFAULT_ROOT` or the host's own, or the folder `CASCADE_WORKTREES_DIR` names in its place, as `CASCADE_DATA_DIR`
 /// does for the data folder: a test or a development build keeps out of the installed app's.
 pub(crate) fn default_root() -> PathBuf {
     match std::env::var("CASCADE_WORKTREES_DIR") {
         Ok(dir) if !dir.trim().is_empty() => resolve_path(dir.trim()),
-        _ => resolve_path(DEFAULT_ROOT),
+        _ => HOST_ROOT.get().cloned().unwrap_or_else(|| resolve_path(DEFAULT_ROOT)),
     }
 }
 

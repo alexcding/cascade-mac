@@ -79,15 +79,16 @@ impl Review {
         }
         self.sheet.rows = rows;
     }
-    pub(super) fn diff(&self) -> Card {
+    pub(super) fn diff<S: ReviewHost>(&self) -> Card {
         let h = self.hub;
         let list = col()
             .w_full()
             .selection_group(true)
             .growth(rune::GrowthSpec::default())
-            .virtual_rows(self.sheet.rows.len(), 24., |s: &Review, i| Cow::Borrowed(&s.sheet.rows[i].1), Review::sheet_row)
+            .virtual_rows(self.sheet.rows.len(), 24., |s: &S, i| Cow::Borrowed(&s.review().sheet.rows[i].1), |s: &S, i| s.review().sheet_row::<S>(i))
             .virtual_rows_version(self.revision)
-            .on_visible_rows(|s: &mut Review, r| {
+            .on_visible_rows(|s: &mut S, r| {
+                let s = s.review_mut();
                 let top = s.sheet.rows.get(r.start).map(|(i, _, _)| s.files[*i].path.clone());
                 let moved = top != s.top;
                 s.top = top;
@@ -103,34 +104,34 @@ impl Review {
                 .scroll_bar_styled(crate::sheet::scroller(h.fg)),
         )
     }
-    fn sheet_row(&self, i: usize) -> El {
+    fn sheet_row<S: ReviewHost>(&self, i: usize) -> El {
         let h = &self.hub;
         let (ix, _, part) = &self.sheet.rows[i];
         let file = &self.files[*ix].shown;
         let content = match part {
-            Part::Header => return self.header(file).build(h),
-            Part::Foot => return self.foot(file).build(h),
-            Part::Hunk(n) => self.hunk(file, *n).build(h),
-            Part::Notice => self.notice(file).build(h),
-            Part::Comment(id) => self.card(id, chrono_now()).build(h),
+            Part::Header => return self.header(file).build::<S>(h),
+            Part::Foot => return self.foot(file).build::<S>(h),
+            Part::Hunk(n) => self.hunk(file, *n).build::<S>(h),
+            Part::Notice => self.notice(file).build::<S>(h),
+            Part::Comment(id) => self.card(id, chrono_now()).build::<S>(h),
             Part::Line(n, a, b) => {
                 let lines = &file.hunks[*n].1;
                 if self.prefs.split {
                     row().w_full().children([(*a, DiffSide::Original), (*b, DiffSide::Modified)].map(|(i, side)| {
                         let mut box_ = col().w_frac(0.5).fill(h.ground);
                         if let Some(i) = i {
-                            box_ = box_.child(self.cell(file, &lines[i], Some(side)))
+                            box_ = box_.child(self.cell::<S>(file, &lines[i], Some(side)))
                         }
                         box_
                     }))
                 } else {
-                    self.cell(file, &lines[a.unwrap()], None)
+                    self.cell::<S>(file, &lines[a.unwrap()], None)
                 }
             }
         };
-        col().w_full().px(MARGIN).child(col().w_full().border_sides([1., 0., 1., 0.], h.line).child(content))
+        col().w_full().px(MARGIN).child(col().w_full().border_sides([0., 1., 0., 1.], h.line).child(content))
     }
-    fn cell(&self, file: &DiffFile, line: &Code, side: Option<DiffSide>) -> El {
+    fn cell<S: ReviewHost>(&self, file: &DiffFile, line: &Code, side: Option<DiffSide>) -> El {
         let h = self.hub;
         let height = if self.prefs.compact { 20. } else { 24. };
         let tint = match line.mark() {
@@ -166,13 +167,24 @@ impl Review {
                     .cursor(rune::Cursor::Pointer)
                     .hover(h.accent_soft)
                     .child(text(n.to_string()).font(font).color(h.muted))
-                    .on_pressing_change(move |p: &mut Review, on, _| {
+                    .on_pressing_change(move |p: &mut S, on, _| {
+                        let p = p.review_mut();
                         if on {
                             p.selected = None;
                             p.drag = Some(start.clone())
                         }
                     })
-                    .on_hover(move |p: &mut Review| p.extend(&pos))
+                    .on_hover(move |p: &mut S| p.review_mut().extend(&pos));
+                if !S::NATIVE_POINTER {
+                    gutter = gutter.on_drag(|s: &mut S, drag, tx| {
+                        let p = s.review_mut();
+                        if drag.phase == rune::Phase::Up && let Some(a) = p.drag.take() {
+                            let range = p.selected.take().unwrap_or_else(|| DiffLineRange::new(a.path, a.side, a.line, a.line));
+                            p.comment_on(range, None);
+                            p.changed(tx)
+                        }
+                    })
+                }
             }
             cell = cell.child(gutter)
         }
@@ -185,7 +197,8 @@ impl Review {
                     .hover(h.accent_soft)
                     .cursor(rune::Cursor::Pointer)
                     .child(text(line.mark()).font(font).color(h.fg))
-                    .on_press(move |p: &mut Review, tx: &mut Tx| {
+                    .on_press(move |p: &mut S, tx: &mut Tx| {
+                        let p = p.review_mut();
                         p.comment_on(DiffLineRange::new(add.path.clone(), add.side, add.line, add.line), None);
                         p.changed(tx)
                     }),
@@ -197,15 +210,16 @@ impl Review {
                 )
                 .pr(8.),
             )
-            .on_secondary_press(move |p: &mut Review, _, tx| {
-                p.open_menu(Menu::Line(at.clone(), p.pointer));
+            .on_secondary_press(move |p: &mut S, point, tx| {
+                let p = p.review_mut();
+                p.open_menu(Menu::Line(at.clone(), Point { x: point.x, y: point.y }));
                 p.changed(tx)
             });
         if line.unended {
-            cell = cell.child(oct("no-entry", 14., h.bad).build(&h))
+            cell = cell.child(oct("no-entry", 14., h.bad).build::<S>(&h))
         }
         if let Some(mark) = mark {
-            cell = cell.child(mark.build(&h))
+            cell = cell.child(mark.build::<S>(&h))
         }
         cell
     }
