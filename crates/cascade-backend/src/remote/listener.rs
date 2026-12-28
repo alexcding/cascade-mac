@@ -164,6 +164,8 @@ pub(crate) fn router(state: AppState, pairing: Pairing) -> Router {
         .route("/api/session-browser", post(super::browser::frame))
         .route("/api/session-completions", get(session_completions))
         .route("/api/session-command", post(session_command))
+        .route("/api/session-answer", post(session_answer))
+        .route("/api/session-asks", get(session_asks))
         .route("/api/chat/rpc", post(chat_rpc))
         .route("/api/reach", get(reach))
         .route("/api/notifications", post(notifications))
@@ -429,6 +431,84 @@ async fn session_command(State(state): State<AppState>, Extension(Client(id)): E
 }
 
 #[derive(serde::Deserialize)]
+struct SessionAnswer {
+    task: String,
+    /// The prompt's (`asks` of its conversation), so an answer that comes late answers nothing else.
+    id: String,
+    reply: crate::agents::prompt::Reply,
+}
+
+/// The person's answer to what an agent asks, from a phone that shows it: a session's, or a chat's of our own (`thread`).
+async fn session_answer(State(state): State<AppState>, Extension(Client(client)): Extension<Client>, Json(asked): Json<Value>) -> Response {
+    if asked["thread"].is_string() {
+        let thread = asked["thread"].clone();
+        return match chat::answer_from_afar(&state, asked).await {
+            Ok(()) => {
+                super::log(&state, "info", "client_answered", json!({ "client": client, "thread": thread }));
+                Json(json!(true)).into_response()
+            }
+            Err(refused) => refused.into_response(),
+        };
+    }
+    match serde_json::from_value(asked) {
+        Ok(asked) => answer_session(&state, &client, asked).await.into_response(),
+        Err(error) => ApiError::bad_request(error.to_string()).into_response(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct SessionAsks {
+    task: String,
+    since: Option<String>,
+    wait: Option<u64>,
+}
+
+/// What a session's agent asks, `{revision, asks}`, held until it is not `since`: for a Mac, which reads the
+/// conversation apart from it. A phone has both in one (`asks` of its transcript).
+async fn session_asks(State(state): State<AppState>, Query(asked): Query<SessionAsks>) -> Result<Json<Value>, ApiError> {
+    if state.db.task(&asked.task).await?.is_none() {
+        return Err(ApiError::not_found("No such session"));
+    }
+    let until = tokio::time::Instant::now() + Duration::from_secs(asked.wait.unwrap_or(0).min(HOLD));
+    loop {
+        let asks = asks(&state, reported(&state, &asked.task, "runId").as_deref()).await;
+        let revision = asks.iter().filter_map(|ask| ask["id"].as_str()).collect::<Vec<_>>().join(",");
+        if asked.since.as_ref() != Some(&revision) || tokio::time::Instant::now() + GLANCE > until {
+            return Ok(Json(json!({ "revision": revision, "asks": asks })));
+        }
+        tokio::time::sleep(GLANCE).await;
+    }
+}
+
+/// The prompts waiting in a terminal, for a paired device that shows them: they are kept for as long as it looks.
+async fn asks(state: &AppState, run: Option<&str>) -> Vec<Value> {
+    let Some(run) = run else { return Vec::new() };
+    state.permissions.look(run);
+    state.permissions.waiting(run).await.0.into_iter().map(|offer| json!({ "id": offer.id, "request": offer.request })).collect()
+}
+
+async fn answer_session(state: &AppState, client: &str, asked: SessionAnswer) -> Result<Json<Value>, ApiError> {
+    if state.db.task(&asked.task).await?.is_none() {
+        return Err(ApiError::not_found("No such session"));
+    }
+    let run = reported(state, &asked.task, "runId").unwrap_or_default();
+    // Left to the terminal, which that device shows.
+    if asked.reply.choice == "pass" {
+        return Ok(Json(json!(state.permissions.pass_from_afar(&run, &asked.id).await)));
+    }
+    let choice = asked.reply.choice.clone();
+    let answered = state.permissions.answer_from_afar(&run, &asked.id, asked.reply).await?;
+    super::log(state, "info", "client_answered", json!({ "client": client, "task": asked.task, "tool": answered.tool, "choice": choice }));
+    Ok(Json(json!(true)))
+}
+
+/// What this Mac's app last said of a session.
+fn reported(state: &AppState, task: &str, key: &str) -> Option<String> {
+    let statuses = state.remote.statuses.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    statuses.sessions.get(task).and_then(|told| told[key].as_str()).filter(|value| !value.is_empty()).map(str::to_string)
+}
+
+#[derive(serde::Deserialize)]
 struct Completions {
     task: String,
     // Missing for the agent's command list. An empty string lists initial file matches.
@@ -478,6 +558,9 @@ struct SessionTranscript {
     from: Option<String>,
     #[serde(default)]
     lines: Option<usize>,
+    /// The reader shows what the agent asks and takes the answer (`session_answer`): it is told each prompt whole.
+    #[serde(default)]
+    asks: bool,
 }
 
 /// The longest a read is held, well within what a reader waits for any answer (`client::EXCHANGE`).
@@ -516,18 +599,23 @@ async fn transcript(state: &AppState, asked: &SessionTranscript) -> Result<Value
         Ok(_) => return Err(ApiError::not_found("No such session")),
         Err(error) => return Err(error.into()),
     };
-    let reported = state.remote.statuses.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).sessions.get(&session.id).cloned();
-    let reported = |key: &str| reported.as_ref().and_then(|state| state[key].as_str()).filter(|value| !value.is_empty()).map(str::to_string);
-    let conversation = reported("conversation").or_else(|| Some(session.session_id.clone()).filter(|id| !id.is_empty()));
+    let run = reported(state, &session.id, "runId");
+    if let Some(run) = run.as_deref().filter(|_| asked.asks) {
+        state.permissions.look(run);
+    }
+    let conversation = reported(state, &session.id, "conversation").or_else(|| Some(session.session_id.clone()).filter(|id| !id.is_empty()));
     let query = serde_json::from_value(json!({
         "cli": session.cli, "worktree": session.worktree, "since": asked.since, "session": conversation,
-        "format": asked.format, "runId": reported("runId"), "threadId": asked.thread_id, "projectId": session.project_id,
+        "format": asked.format, "runId": run, "threadId": asked.thread_id, "projectId": session.project_id,
         "last": asked.last, "from": asked.from, "lines": asked.lines,
     }));
-    match query {
-        Ok(query) => Ok(routes::agent_transcript(State(state.clone()), Query(query)).await.0),
-        Err(error) => Err(ApiError::bad_request(error.to_string())),
+    let query = serde_json::Result::<crate::agents::TranscriptQuery>::map_err(query, |error| ApiError::bad_request(error.to_string()))?;
+    let mut answer = routes::agent_transcript(State(state.clone()), Query(query)).await.0;
+    // With the conversation they came with: a change of them is a new revision of it.
+    if asked.asks && answer.get("snapshot").is_some() {
+        answer["asks"] = json!(asks(state, run.as_deref()).await);
     }
+    Ok(answer)
 }
 
 #[derive(serde::Deserialize)]

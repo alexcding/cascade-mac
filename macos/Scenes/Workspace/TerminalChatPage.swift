@@ -9,6 +9,7 @@ class TerminalChatPage: ComposerPage {
     private let readOnly: Bool
     /// The panel of the list its CLI has up in the terminal.
     private var menuPanel: () -> AgentMenuPanel?
+    private lazy var foot = column.bottomAnchor.constraint(equalTo: bottomAnchor)
     /// Whether it has one up.
     private var menuUp: () -> Bool
 
@@ -47,8 +48,9 @@ class TerminalChatPage: ComposerPage {
         keep(column, margin: 24)
         let none = place.heightAnchor.constraint(equalToConstant: 0)
         none.priority = .defaultLow
+        foot.constant = readOnly ? 0 : -ComposerMetrics.foot
         NSLayoutConstraint.activate([
-            column.bottomAnchor.constraint(equalTo: bottomAnchor, constant: readOnly ? 0 : -ComposerMetrics.foot),
+            foot,
             place.widthAnchor.constraint(equalTo: column.widthAnchor), failure.widthAnchor.constraint(equalTo: column.widthAnchor), none])
         if !readOnly { stand(box) }
         toEnd.press = { [weak self] in self?.chat.toEnd() }
@@ -130,6 +132,7 @@ class TerminalChatPage: ComposerPage {
         case nil: nil
         }
         if let panel { stand(panel) }
+        foot.constant = readOnly && panel == nil ? 0 : -ComposerMetrics.foot
         box.isEnabled = next == nil
         box.isHidden = next != nil
         needsLayout = true

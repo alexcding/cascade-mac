@@ -22,9 +22,13 @@
       "children": [
         { "path": "../macos/Resources/AppIcon.icon", "target-membership": [ "Cascade/resources" ] },
         { "path": "../macos/Services/Agents/AgentCatalog.swift", "target-membership": [ "Cascade/compile-sources" ] },
+        { "path": "../macos/Services/Agents/AgentPrompt.swift", "target-membership": [ "Cascade/compile-sources" ] },
         { "path": "../macos/Scenes/Remote/Browser/BrowserVideoRenderer.swift", "target-membership": [ "Cascade/compile-sources" ] },
+        { "path": "../macos/Services/Chat/ChatRequest.swift", "target-membership": [ "Cascade/compile-sources" ] },
+        { "path": "../macos/Services/Chat/JSONValue.swift", "target-membership": [ "Cascade/compile-sources" ] },
         { "path": "../macos/Services/Chat/ChatRows.swift", "target-membership": [ "Cascade/compile-sources" ] },
         { "path": "../macos/Services/Remote/ComposerRequest.swift", "target-membership": [ "Cascade/compile-sources" ] },
+        { "path": "../macos/Services/Remote/DraftSync.swift", "target-membership": [ "Cascade/compile-sources" ] },
         { "path": "../macos/Services/Voice/DictationAAC.swift", "target-membership": [ "Cascade/compile-sources" ] },
         { "path": "../macos/Services/Voice/DictationCapture.swift", "target-membership": [ "Cascade/compile-sources" ] },
         { "path": "../macos/Services/Remote/Browser/RemoteBrowserFrames.swift", "target-membership": [ "Cascade/compile-sources" ] },

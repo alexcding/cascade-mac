@@ -341,6 +341,69 @@ pub(crate) async fn answer(app: &AppState, request: RpcRequest) -> Response {
     }
 }
 
+/// A paired device's answer to what a chat's agent asks: `{thread, id, generation?}` with a `decision` for an approval,
+/// or `answers` for questions, none of them to decline. It is given only to a request that still waits, the very asking of it
+/// that was shown, and allows only what could be shown whole. Nothing else a chat takes comes this way.
+pub(crate) async fn answer_from_afar(app: &AppState, asked: Value) -> Result<(), RpcError> {
+    let thread = engine(app)?.thread(ThreadId::new(asked["thread"].as_str().unwrap_or_default())).await.map_err(RpcError::internal)?;
+    let thread = thread.ok_or_else(|| RpcError::not_found("This chat is no longer available."))?;
+    run_command(app, reply_to_request(&json!(thread), &asked)?).await.map(|_| ())
+}
+
+fn reply_to_request(thread: &Value, asked: &Value) -> Result<ClientThreadCommand, RpcError> {
+    let gone = || RpcError { status: StatusCode::GONE, message: "This no longer waits for an answer.".into(), code: None };
+    let refused = |why: &str| RpcError { status: StatusCode::FORBIDDEN, message: why.into(), code: None };
+    let this = |found: &Value| found["requestId"] == asked["id"] && found["lifecycleGeneration"] == asked["generation"];
+    // Where it stands is read from what followed it, as the app does (`ChatRequest.waiting`); the thread's own list of
+    // what is pending has the last word where it is kept.
+    let mut request = None;
+    for activity in thread["activities"].as_array().into_iter().flatten() {
+        let payload = &activity["payload"];
+        match activity["kind"].as_str() {
+            _ if payload["requestId"] != asked["id"] => {}
+            Some("approval.requested" | "user-input.requested") => request = this(payload).then_some(activity),
+            Some("approval.resolved" | "user-input.resolved" | "provider.approval.respond.failed" | "provider.user-input.respond.failed")
+                if payload["settlementStatus"] != "retryable"
+                    && (payload["lifecycleGeneration"].is_null() || asked["generation"].is_null() || this(payload)) => request = None,
+            _ => {}
+        }
+    }
+    let request = request.ok_or_else(gone)?;
+    if let Some(row) = thread["pendingInteractions"].as_array().and_then(|rows| rows.iter().rev().find(|row| this(row))) {
+        if !matches!(row["status"].as_str(), Some("pending" | "retryable")) {
+            return Err(gone());
+        }
+    }
+    let mut command = json!({
+        "commandId": uuid::Uuid::new_v4().to_string(), "threadId": thread["id"], "requestId": asked["id"],
+        "createdAt": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+    });
+    if asked["generation"].is_string() {
+        command["lifecycleGeneration"] = asked["generation"].clone();
+    }
+    if request["kind"] == "user-input.requested" {
+        if !asked["answers"].is_object() {
+            return Err(RpcError::invalid("Answer its questions."));
+        }
+        command["type"] = json!("thread.user-input.respond");
+        command["answers"] = asked["answers"].clone();
+    } else {
+        let payload = &request["payload"];
+        match asked["decision"].as_str() {
+            Some("decline") => {}
+            Some("accept" | "acceptForSession") if payload["truncated"] == true => {
+                return Err(refused("It is too long to show whole, so it cannot be allowed."));
+            }
+            Some("accept") => {}
+            Some("acceptForSession") if payload["sessionApprovalAvailable"] != false => {}
+            _ => return Err(refused("That was not one of the answers.")),
+        }
+        command["type"] = json!("thread.approval.respond");
+        command["decision"] = asked["decision"].clone();
+    }
+    serde_json::from_value(command).map_err(|error| RpcError::invalid(error.to_string()))
+}
+
 /// Relative names only, scoped to the session the host looked up for a paired device.
 pub(crate) async fn session_entries(app: &AppState, folder: &str, query: &str) -> RpcResult {
     workspace::search_entries(&app.chat.files, folder, json!({"query": query, "limit": 40})).await

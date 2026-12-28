@@ -270,8 +270,8 @@ private func activity(_ kind: String, _ payload: JSONValue) -> JSONValue { ["id"
         #expect(live.error == "The pipe broke")
     }
 
-    /// Answered on the Mac it is on: from here nothing can be.
-    @Test func aPairedMacsChatAsksNothingHere() async throws {
+    /// Read-only here, but what its agent asks is shown, on this Mac's chats and a paired one's alike.
+    @Test func aPairedMacsChatAsksHereToo() async throws {
         let backend = ThreadBackend()
         backend.thread["activities"] = .array([activity("approval.requested", ["requestId": "r1", "requestKind": "command"])])
         for remote in [false, true] {
@@ -279,7 +279,7 @@ private func activity(_ kind: String, _ payload: JSONValue) -> JSONValue { ["id"
             live.chat.onFail = {}
             defer { live.retire() }
             try await eventually("read") { live.thread?.requests.count == 1 }
-            #expect((live.permission == nil) == remote)
+            #expect(live.permission?.id == "r1")
         }
     }
 

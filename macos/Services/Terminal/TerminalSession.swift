@@ -224,8 +224,8 @@ final class TerminalSession: Identifiable {
     private func connect(reconnecting: Bool) async throws {
         let generation = surfaceGeneration
         // A mounted Rune pane supplies the stream and measured grid.
-        for _ in 0..<50 where !pipe.hasStream {
-            try await Task.sleep(for: .milliseconds(100))
+        for _ in 0..<500 where !pipe.hasStream {
+            try await Task.sleep(for: .milliseconds(10))
         }
         guard pipe.hasStream else { throw PtyError.connection(String(localized: "OpenCode could not create the Metal surface.")) }
         let remote = self.remote

@@ -62,6 +62,7 @@ protocol RemoteServing: Sendable {
     func sendChat(on mac: PairedMac, target: InputTarget, text: String, files: [UUID], id: UUID, was: [String]) async throws
     func sendFile(on mac: PairedMac, _ piece: FilePiece) async throws
     func transcript(on mac: PairedMac, task: String, since: String?, wait: Int?, part: ChatPart) async throws -> Transcript
+    func answer(on mac: PairedMac, _ answer: AgentAnswer) async throws
 }
 
 private struct Reply<Value: Decodable>: Decodable {
@@ -123,6 +124,7 @@ struct RemoteService: RemoteServing {
         var drops: [Drop]?
         var show: String?
         var models: Bool?
+        var answer: AgentAnswer?
     }
 
     private struct Drop: Encodable, Sendable {
@@ -274,6 +276,10 @@ struct RemoteService: RemoteServing {
         try await perform(Request(op: "agent", mac: mac, task: task, models: models))
     }
 
+    func answer(on mac: PairedMac, _ answer: AgentAnswer) async throws {
+        let _: Bool = try await perform(Request(op: "answer", mac: mac, answer: answer))
+    }
+
     func sendFile(on mac: PairedMac, _ piece: FilePiece) async throws {
         let _: Bool = try await perform(Request(op: "sendFile", mac: mac, file: piece))
     }
@@ -354,4 +360,11 @@ private func receive(_ context: UInt, _ pointer: UnsafeMutablePointer<CChar>?) {
     }
 
     isolated deinit { close() }
+}
+
+extension RemoteServing {
+    /// What a draft on `mac` is read and edited through.
+    func draft(on mac: PairedMac) -> DraftSync.Input {
+        { request in try await self.input(on: mac, request: request) }
+    }
 }

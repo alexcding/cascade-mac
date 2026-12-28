@@ -313,13 +313,22 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
   question panel (`user-input.requested`, answered by `thread.user-input.respond`; its Cancel
   declines). Its "Always allow" is offered only where Claude's "don't ask again" keeps its rules
   for this session alone (`Choice::session_only`, answered as `prompt::LASTING`), since the page
-  names no other place; a plan, which the page shows on one line, is approved in the terminal. Every way out but an answer — a pass, a reply the adapter cannot give, a timeout —
+  names no other place; a plan is shown whole and allowed there, each edit still asked about. Every way out but an answer — a pass, a reply the adapter cannot give, a timeout —
   answers nothing, and the CLI asks in its terminal. With no chat on screen to show it a prompt
   goes back to the terminal at once, unless the CLI shows its own beside the hook
   (`AgentProbe::asks_beside_hook`, Claude): that one waits for the next view. A prompt the
   terminal moved past (the call ran, or a turn started or ended) is withdrawn, since an answer in
   Claude's own prompt leaves the hook waiting. A Codex session the app launches runs with `--yolo` unless Settings → CLIs → Codex
   permissions turns it off (`CodexDriver.yolo`): it asks nothing, so nothing reaches the bridge.
+- **What a terminal's agent asks is answered from the iPhone too** (`remote/listener.rs` `session_answer`, `ios/Scenes/AgentAskCard.swift`):
+  the phone reads it with the conversation (`asks=true` → `asks`, each prompt whole, as the Mac's own card has it) and answers by the
+  prompt's ID, so a late answer is never a later prompt's. The backend refuses what was not offered, an allow of what was cut short, and one that
+  keeps a rule past the session (`Permissions::answer_from_afar`). Claude's hook waits four hours, as its terminal asks beside it;
+  Codex's waits five minutes, and a prompt nothing on the Mac shows (`unshown`) stays only while a phone reads that conversation. A chat's
+  own requests, ACP's among them, go the same way, read by both apps in `ChatRequest` and taken by `chat::answer_from_afar`: the one
+  thing a paired device may tell a chat. Another Mac shows and answers the same (`RemoteAsks`, read by `/api/session-asks`; `RemoteChatAnswers`),
+  and its message box has the session's own draft (`RemoteDraft`) and completes that Mac's commands and files. A prompt
+  no hook tells of shows as a note to answer on the Mac.
 - **A list a command opens in the terminal is shown in the chat** (Codex's `/review`: what to review, then a branch,
   a commit or instructions). No hook tells of one, so the app reads it from the terminal's rows (`AgentDriver.menuReader`,
   `CodexMenu`, told by the keys at the screen's foot) and draws it in the message box's place (`AgentMenuPanel`).

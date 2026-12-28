@@ -70,6 +70,8 @@ public final class AppViewModel {
     /// The requests each watched terminal is waiting on, oldest first: an agent can ask again
     /// before the first is answered, and each must be shown in turn, not dropped.
     @ObservationIgnored private var offeredPermissions: [String: [AgentPermissionPrompt]] = [:]
+    /// Those the backend was told nothing here shows: they wait for a phone alone.
+    @ObservationIgnored private var leftPermissions: Set<String> = []
     /// Opens the Settings window. The app delegate, which owns it, installs this.
     @ObservationIgnored var openSettingsWindow: (() -> Void)?
     @ObservationIgnored var showMainWindow: (() -> Void)?
@@ -525,6 +527,9 @@ public final class AppViewModel {
         if let old = permissionWatchers[runID], old.id != watcher.id { old.show(nil) }
         permissionWatchers[runID] = watcher
         watcher.show(offeredPermissions[runID]?.first)
+        for prompt in offeredPermissions[runID] ?? [] where leftPermissions.remove(prompt.id) != nil {
+            Task { [weak self] in try? await self?.api?.answerPermission(id: prompt.id, decision: "shown") }
+        }
     }
 
     /// The watcher left the screen. A chat view can hand over to another as one replaces the
@@ -539,9 +544,7 @@ public final class AppViewModel {
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: Self.permissionHandover)
             guard let self, permissionWatchers[runID] == nil else { return }
-            let (kept, passed) = Self.unshown(offeredPermissions[runID] ?? [])
-            offeredPermissions[runID] = kept.isEmpty ? nil : kept
-            for prompt in passed { pass(prompt.id) }
+            for prompt in Self.unshown(offeredPermissions[runID] ?? []).passed { leave(prompt.id) }
         }
     }
     static let permissionHandover: Duration = .milliseconds(500)
@@ -565,6 +568,11 @@ public final class AppViewModel {
     }
 
     private func pass(_ id: String) { Task { try? await answerPermission(id, decision: "pass") } }
+    /// Nothing here shows it: it goes to the terminal, or waits for the phone that shows it. The backend says how it ends.
+    private func leave(_ id: String) {
+        leftPermissions.insert(id)
+        Task { [weak self] in try? await self?.api?.answerPermission(id: id, decision: "unshown") }
+    }
 
     func chatFolderRead(_ method: String, params: JSONValue) async throws -> JSONValue {
         guard ChatFileAccess.folderMethods.contains(method) else { throw TranscriptChatModel.unavailable }
@@ -574,6 +582,7 @@ public final class AppViewModel {
 
     /// Takes a request off its terminal's queue and shows the next one; whether it was queued.
     @discardableResult private func withdrawPermission(_ id: String) -> Bool {
+        leftPermissions.remove(id)
         guard let runID = offeredPermissions.first(where: { $0.value.contains { $0.id == id } })?.key else { return false }
         offeredPermissions[runID]?.removeAll { $0.id == id }
         if offeredPermissions[runID]?.isEmpty == true { offeredPermissions[runID] = nil }
@@ -590,14 +599,13 @@ public final class AppViewModel {
         }
         guard let details = event.request else { pass(id); return }
         let prompt = AgentPermissionPrompt(id: id, details: details)
+        if offeredPermissions[runID]?.contains(where: { $0.id == id }) != true { offeredPermissions[runID, default: []].append(prompt) }
         // Nothing shows it now: the terminal asks, and a request it shows beside the hook waits
         // for a view that will.
         guard let watcher = permissionWatchers[runID] else {
-            if Self.unshown([prompt]).kept.isEmpty { pass(id) }
-            else if offeredPermissions[runID]?.contains(where: { $0.id == id }) != true { offeredPermissions[runID, default: []].append(prompt) }
+            if Self.unshown([prompt]).kept.isEmpty { leave(id) }
             return
         }
-        offeredPermissions[runID, default: []].append(prompt)
         watcher.show(offeredPermissions[runID]?.first)
     }
 

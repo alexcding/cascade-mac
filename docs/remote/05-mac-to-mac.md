@@ -76,6 +76,8 @@ Read-only allowlist (phase 1):
 | `GET /api/projects` | for each row's project label only |
 | `GET /api/stream` | filtered to `Tasks`, `ChatThread`, `ChatShell`, `ChatRemoved`, and `Reload` (sent when the client fell behind, so it reads again) |
 | `POST /api/chat/rpc` | filtered by method: `orchestration.getShellSnapshot`, `orchestration.getThreadDetailSnapshot`, `orchestration.getTurnDiff`, `orchestration.getFullThreadDiff`, `orchestration.getInlineVisual` (a visual the chat's agent showed), `chat.listThreads`, `chat.providerStatuses`. Every other method is `403`, so no `dispatchCommand`, `projects.readFile` or `attachments.*` |
+| `GET /api/session-asks`, `POST /api/session-answer` | what a session's agent asks, held until it changes, and the person's answer to it; the answer to a chat's own request too (`{thread, id, generation, decision or answers}`), only while it waits and only with what it offered |
+| `POST /api/session-input`, `GET /api/session-completions` | the draft in a session's message box, and the commands and files it completes |
 
 `remote_clients` (in `schema_durable.sql`): `id`, `label` (the client Mac's name),
 `token_sha256`, `created_at`, `last_seen_at`. Revoking deletes the row and ends that client's

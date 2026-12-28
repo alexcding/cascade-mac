@@ -91,6 +91,37 @@ final class FakeRemote: RemoteServing, @unchecked Sendable {
         log("thread \(id) \(session)")
         return ["revision": "", "snapshot": .null]
     }
+    /// What a session's agent asks, held for as long as it is what the reader has.
+    private var _asked: [(id: String, request: AgentPermissionPrompt.Details)] = []
+    private var _answers: [RemoteReply] = []
+    private var _draft = ""
+    var answers: [RemoteReply] { lock.withLock { _answers } }
+    var draft: String { get { lock.withLock { _draft } } set { lock.withLock { _draft = newValue } } }
+    func asks(_ asked: [(id: String, request: AgentPermissionPrompt.Details)]) { lock.withLock { _asked = asked } }
+    func sessionAsks(peer id: String, session: String, since: String?, wait: Int) async throws -> RemoteAsked {
+        while true {
+            try Task.checkCancellation()
+            let asked = lock.withLock { _asked }, revision = asked.map(\.id).joined(separator: ",")
+            if revision != since { return .init(revision: revision, asks: asked.map { .init(id: $0.id, request: $0.request) }) }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+    func answer(peer id: String, _ answer: RemoteReply) async throws {
+        lock.withLock { _answers.append(answer); _asked.removeAll { $0.id == answer.id } }
+    }
+    func sessionInput(peer id: String, _ request: InputRequest) async throws -> String {
+        if let seen = request.seen {
+            while draft == seen { try await Task.sleep(for: .milliseconds(5)) }
+        }
+        return lock.withLock {
+            if let next = request.replacement, request.previous == _draft { _draft = next }
+            return _draft
+        }
+    }
+    func completions(peer id: String, session: String, files: String?) async throws -> JSONValue {
+        log("completions \(id) \(session) \(files ?? "-")")
+        return files == nil ? ["commands": [["name": "review", "description": "Look", "hint": "", "source": "user"]]] : ["entries": [["path": "Sources/A.swift", "kind": "file"]]]
+    }
     private(set) var commands: [RemoteCommand] = []
     private var _commandAnswer = RemoteCommandAccepted(done: true, key: nil)
     var commandAnswer: RemoteCommandAccepted {
@@ -730,4 +761,91 @@ private func event(_ json: String) throws -> ServerEvent {
     // Its Mac forgotten: the screen goes, and the window with it.
     coordinator.remoteChatRemoved(peer: "ab", thread: nil)
     #expect(screen.retired && coordinator.selection == .overview)
+}
+
+// MARK: - The chat of a session on another Mac
+
+@MainActor private func soon(sourceLocation: SourceLocation = #_sourceLocation, _ what: () -> Bool) async throws {
+    // Long, as the whole suite keeps the main thread busy for seconds at a time. What is stuck stays stuck.
+    let until = ContinuousClock.now + .seconds(60)
+    while !what(), .now < until { try await Task.sleep(for: .milliseconds(5)) }
+    #expect(what(), sourceLocation: sourceLocation)
+}
+
+@MainActor @Test func whatAnAgentOnAnotherMacAsksIsAnsweredHere() async throws {
+    let remote = FakeRemote(), asks = RemoteAsks(peer: "ab", session: "s1", service: remote)
+    var shown: AgentPermissionPrompt?
+    let lasting = AgentPrompt(kind: "approval", choices: [.init(id: "allow", role: "allow"), .init(id: "deny", role: "deny"),
+                                                          .init(id: "allow-always", role: "allow", sessionOnly: true)])
+    remote.asks([("p1", .init(tool: "Bash", detail: "git push", reason: "")), ("p2", .init(tool: "Bash", detail: "ls", reason: "", prompt: lasting)),
+                 ("p3", .init(tool: "Bash", detail: "pwd", reason: ""))])
+    asks.watch(PermissionWatcher(show: { shown = $0 }, movedToTerminal: {}))
+    defer { asks.stop() }
+    try await soon { shown?.id == "p1" }
+    try await asks.answer("p1", "pass")
+    #expect(remote.answers == [.init(task: "s1", id: "p1", reply: .init(choice: "pass"))], "left to the terminal there")
+    remote.asks([("p1", .init(tool: "Bash", detail: "git push", reason: "")), ("p2", .init(tool: "Bash", detail: "ls", reason: "", prompt: lasting)),
+                 ("p3", .init(tool: "Bash", detail: "pwd", reason: ""))])
+    try await soon { shown?.id == "p1" }
+    try await asks.answer("p1", "allow")
+    try await soon { shown?.id == "p2" }
+    try await asks.answer("p2", "allow-lasting")
+    try await soon { shown?.id == "p3" }
+    await #expect(throws: (any Error).self) { try await asks.answer("p3", "allow-lasting") }
+    try await asks.reply("p3", .init(choice: "deny"))
+    try await soon { shown == nil }
+    #expect(Array(remote.answers.dropFirst()) == [.init(task: "s1", id: "p1", reply: .init(choice: "allow")), .init(task: "s1", id: "p2", reply: .init(choice: "allow-always")),
+                               .init(task: "s1", id: "p3", reply: .init(choice: "deny"))])
+}
+
+@MainActor @Test func aDraftIsTheSameHereAndOnTheOtherMac() async throws {
+    let remote = FakeRemote(), input = SessionInput()
+    remote.draft = "written there"
+    let draft = RemoteDraft(input: input, key: "synced", store: TestDefaults.store("remote-draft"), target: { .init(task: "s1", run: "r1", mode: .chat) }, exchange: { try await remote.sessionInput(peer: "ab", $0) })
+    let following = Task { await draft.follow { "" } }
+    defer { following.cancel() }
+    try await soon { input.text == "written there" }
+    input.text = "written there, and here"
+    try await soon { remote.draft == "written there, and here" }
+    remote.draft = "Now written there, and here"
+    try await soon { input.text == "Now written there, and here" }
+    // Sent here: it goes there too, and what is sent there goes here.
+    input.text = ""
+    try await soon { remote.draft.isEmpty }
+    input.text = "next"
+    try await soon { remote.draft == "next" }
+    remote.draft = ""
+    try await soon { input.text.isEmpty }
+}
+
+@Test func aChatOnAnotherMacTakesAnAnswerAndNothingElseThatWay() async throws {
+    let remote = FakeRemote(), chat = RemoteChatAnswers(chat: remote.chat(peer: "ab"), peer: "ab", service: remote)
+    _ = try await chat.rpc("orchestration.dispatchCommand", params: ["command": ["type": "thread.approval.respond", "threadId": "t1", "requestId": "r1",
+                                                                                 "lifecycleGeneration": "g2", "decision": "accept"]])
+    _ = try await chat.rpc("orchestration.dispatchCommand", params: ["command": ["type": "thread.turn.start", "threadId": "t1"]])
+    #expect(remote.answers == [.init(id: "r1", thread: "t1", generation: "g2", decision: "accept")])
+    #expect(remote.calls == ["chat ab orchestration.dispatchCommand"], "the other Mac refuses that one itself")
+}
+
+/// The box's draft outlives the app, and what was done with it on the other Mac meanwhile is known when the two meet again.
+@MainActor @Test(arguments: [("next step", "next step"), ("", ""), ("run tests", "run tests")])
+func aDraftSentOnTheOtherMacDoesNotComeBack(there: String, both: String) async throws {
+    let store = TestDefaults.store("remote-draft-kept-\(there.count)"), remote = FakeRemote()
+    func open(_ run: String, _ page: String) -> (SessionInput, Task<Void, Never>) {
+        let input = SessionInput()
+        let draft = RemoteDraft(input: input, key: "synced", store: store, target: { .init(task: "s1", run: run, mode: .chat) },
+                                exchange: { try await remote.sessionInput(peer: "ab", $0) })
+        return (input, Task { await draft.follow { page } })
+    }
+    let (_, first) = open("r1", "run tests")
+    try await soon { remote.draft == "run tests" && store.stringArray(forKey: "synced") == ["r1", "run tests"] }
+    first.cancel()
+    remote.draft = there
+    let (input, second) = open("r1", "run tests")
+    defer { second.cancel() }
+    try await soon { input.text == both }
+    #expect(remote.draft == there)
+    // And it is still shared.
+    input.text = both + "!"
+    try await soon { remote.draft == both + "!" }
 }

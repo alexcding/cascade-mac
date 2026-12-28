@@ -801,8 +801,8 @@ private func command(_ name: String, _ description: String = "", hint: String = 
     #expect(fixture.replies.count == 2)
 }
 
-/// An approval is answered through the permission route; one too long to have been shown whole, or a plan, goes to the terminal
-/// instead.
+/// An approval is answered through the permission route; one too long to have been shown whole goes to the terminal
+/// instead. A plan is shown whole.
 @MainActor @Test func approvalsAreAnsweredThroughThePermissionRoute() async throws {
     let fixture = ChatFixture(), chat = fixture.model()
     fixture.show(chat)
@@ -824,8 +824,8 @@ private func command(_ name: String, _ description: String = "", hint: String = 
                                                    .init(id: "deny", role: "deny")], plan: "1. Do it")
     let asked = AgentPermissionPrompt(id: "p6", details: .init(tool: "ExitPlanMode", detail: "", reason: "", prompt: plan))
     fixture.watcher?.show(asked)
-    try await chat.decide(asked, "acceptForSession")
-    #expect(fixture.answers.last! == ("p6", "pass") && fixture.terminalShown == 2)
+    try await chat.decide(asked, "accept")
+    #expect(fixture.answers.last! == ("p6", "allow") && fixture.terminalShown == 1 && chat.permission == nil)
 }
 
 @MainActor @Test func pairedChatRequiresTheLiveGridAndAnEmptyComposer() async {

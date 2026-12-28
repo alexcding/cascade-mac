@@ -85,6 +85,11 @@ pub trait AgentProbe {
     fn asks_beside_hook() -> bool {
         false
     }
+    /// What the `PermissionRequest` of `payload` asked was turned down in the terminal, which no hook tells of: read
+    /// from what the CLI's own transcript has got since it was `from` bytes long.
+    fn declined(_payload: &Value, _from: u64) -> bool {
+        false
+    }
     /// Its Stop hook's payload says the turn ended with work it set going in the background still
     /// running: the agent is not done, and takes up what that work reports in a turn of its own.
     fn works_on(_stop: &Value) -> bool {
@@ -311,6 +316,13 @@ impl Agent {
         match self {
             Agent::Claude => claude::Claude::asks_beside_hook(),
             Agent::Codex => codex::Codex::asks_beside_hook(),
+        }
+    }
+
+    pub fn declined(self, payload: &Value, from: u64) -> bool {
+        match self {
+            Agent::Claude => claude::Claude::declined(payload, from),
+            Agent::Codex => codex::Codex::declined(payload, from),
         }
     }
 

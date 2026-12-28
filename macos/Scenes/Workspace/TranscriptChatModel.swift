@@ -198,6 +198,10 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     let takesFiles: Bool
     @ObservationIgnored private let thread: Thread
     @ObservationIgnored private let placeholder: String?
+    /// The draft shared with a paired Mac's own box, for its session, and what keeps the two the same while the chat is shown.
+    @ObservationIgnored let shared: SessionInput?
+    @ObservationIgnored private let share: ((_ page: @escaping @MainActor @Sendable () -> String) async -> Void)?
+    @ObservationIgnored private var sharing: Task<Void, Never>?
     /// The thread's revision as last read, which the next read passes as `since`.
     @ObservationIgnored private var threadRevision: String?
     /// The newest `snapshotSequence` shown.
@@ -257,6 +261,8 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
          openFile: @escaping (_ path: String, _ line: Int?) -> Void = { _, _ in },
          takesFiles: Bool = true,
          placeholder: String? = nil,
+         shared: SessionInput? = nil,
+         share: ((_ page: @escaping @MainActor @Sendable () -> String) async -> Void)? = nil,
          stage: @escaping (TerminalPastePayload.Stageable) async -> String? = { await TerminalPastePayload.stage($0) },
          interval: Duration = .seconds(1)) {
         self.agentName = agentName
@@ -272,6 +278,8 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         self.permissions = permissions
         self.thread = thread
         self.placeholder = placeholder
+        self.shared = shared
+        self.share = share
         self.showTerminal = showTerminal
         self.openLink = openLink
         self.openFile = openFile
@@ -300,6 +308,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
                 try? await Task.sleep(for: self?.pollDelay ?? .seconds(1))
             }
         }
+        if let share { sharing = Task { [weak native] in await share { native?.composer.box.text ?? "" } } }
         guard menus != nil else { return }
         watchingMenus = Task { [weak self] in
             while !Task.isCancelled, let delay = await self?.lookForMenu() { try? await Task.sleep(for: delay) }
@@ -488,9 +497,8 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     /// The answer to an approval: allowed or denied, or sent to the terminal for one too long to have been shown whole.
     private func respond(to id: String, decision: String) async throws {
         guard !retired, var answer = Self.answer(for: decision) else { throw Self.unavailable }
-        // Allowed only what was shown whole: a request cut short, or a plan (a request is shown
-        // on one line), is approved in the terminal, which shows it all.
-        if answer.hasPrefix("allow"), permission?.id == id, permission?.truncated == true || permission?.prompt.kind == "plan" {
+        // Allowed only what was shown whole: a request cut short is approved in the terminal, which shows it all.
+        if answer.hasPrefix("allow"), permission?.id == id, permission?.truncated == true {
             answer = "pass"
         }
         if permission?.id == id { permission = nil }
@@ -560,6 +568,8 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         appearing = true
         polling?.cancel()
         polling = nil
+        sharing?.cancel()
+        sharing = nil
         watchingMenus?.cancel()
         watchingMenus = nil
         if let run = watchedRun { permissions.unwatch(run) }

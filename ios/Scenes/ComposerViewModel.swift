@@ -166,7 +166,9 @@ final class ComposerViewModel {
         self.conflict = nil
     }
 
+    /// The box goes: for another task's, or a card of what the agent asks. What was heard stays in the draft.
     func left() {
+        if voice.active { draft = text }
         voice.cancel()
         // The draft may be another by the time the box is back.
         conflict = nil
@@ -178,9 +180,7 @@ final class ComposerViewModel {
     func moved(to phase: ScenePhase) {
         // Control Center or a banner over the app ends nothing: it listens until it is stopped.
         guard phase == .background else { return }
-        let heard = voice.active ? text : draft
         left()
-        draft = heard
     }
 
     /// Audio uploads and draft synchronization have independent lifetimes. Each edit goes as it is made, those made while

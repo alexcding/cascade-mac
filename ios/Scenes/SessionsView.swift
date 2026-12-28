@@ -500,6 +500,19 @@ private struct SessionColumns<Sidebar: View, Detail: View>: UIViewControllerRepr
     }
 }
 
+/// Shown once it has stood a moment: the task's state and its conversation come from the Mac one after the other.
+private struct Late<Content: View>: View {
+    @ViewBuilder let content: Content
+    @State private var due = false
+    var body: some View {
+        ZStack { if due { content } }
+            .task {
+                guard (try? await Task.sleep(for: .seconds(2))) != nil else { return }
+                due = true
+            }
+    }
+}
+
 private struct SessionDetail: View {
     let host: SessionHost
     let directory: SessionDirectory
@@ -556,8 +569,9 @@ private struct SessionDetail: View {
         if let session = workspace.conversation?.session, session.chatID == nil {
             if workspace.run == nil {
                 if model.answered { note("This task is stopped. Start it on your Mac.", systemImage: "stop.circle") }
-            } else if model.snapshot?.states[session.id]?.needsInput == true {
-                note("The agent is asking something. Answer it on your Mac.", systemImage: "questionmark.bubble")
+            } else if model.snapshot?.states[session.id]?.needsInput == true, workspace.conversation?.ask == nil {
+                // One only its terminal shows: a list a command opened, or a prompt the Mac no longer holds.
+                Late { note("The agent is asking something. Answer it on your Mac.", systemImage: "questionmark.bubble") }.id(session.id)
             }
         }
     }

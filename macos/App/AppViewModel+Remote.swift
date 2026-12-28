@@ -484,34 +484,45 @@ extension AppViewModel {
     }
 
     /// A paired Mac's session's Chat mode: its conversation as that Mac's transcript has it, and a
-    /// message typed into its terminal from here. Files on this Mac do not go with a message, nor
-    /// is the session forked or its approval answered here: that Mac's terminal answers it.
+    /// message typed into its terminal from here. What its agent asks is answered here too, and the draft is
+    /// the one in that Mac's own box. Files on this Mac do not go with a message, nor is the session forked here.
     static func remoteChat(peer: String, session: WorkspaceSession, cli: String, service: any RemoteServing,
                                    terminal: TerminalSession, showTerminal: @escaping () -> Void,
                                    openLink: @escaping (URL) -> Bool) -> TranscriptChatModel {
-        let threadID = "transcript-\(session.id)"
+        let threadID = "transcript-\(session.id)", id = session.id
+        let asks = RemoteAsks(peer: peer, session: id, service: service)
+        let draft = RemoteDraft(input: terminal.chatInput, key: "workspace.chatSynced.\(threadID)", target: { [weak terminal] in
+            terminal?.termID.map { InputTarget(task: id, run: $0, mode: .chat) }
+        }, exchange: { try await service.sessionInput(peer: peer, $0) })
         return TranscriptChatModel(
             agentName: SessionAgent(rawValue: cli)?.label ?? cli.capitalized,
             load: { since in try await service.sessionTranscript(peer: peer, session: session.id, since: since, wait: nil) },
             loadNext: { since in try await service.sessionTranscript(peer: peer, session: session.id, since: since, wait: 10) },
             deliver: TranscriptChatModel.typing(into: { terminal }),
             interrupt: TranscriptChatModel.interrupting { terminal },
+            commands: {
+                struct Commands: Decodable { let commands: [AgentCommand] }
+                return (try? await service.completions(peer: peer, session: id, files: nil).decode(Commands.self).commands) ?? []
+            },
             menus: AgentMenuModel(cli: cli, terminal: { terminal }),
             screen: { await terminal.liveGridText()?.components(separatedBy: "\n") },
             remoteDriver: AgentDrivers.of(cli),
             promptLine: { AgentDrivers.of(cli)?.promptLine($0) },
             permissions: .init(
-                runID: { nil }, watch: { _, _ in }, unwatch: { _ in },
-                answer: { _, _ in throw BackendError.operation(String(localized: "Answer it in the terminal.")) }),
+                // By the session: the Mac there knows which terminal it runs in, a restarted one too.
+                runID: { id }, watch: { _, watcher in asks.watch(watcher) }, unwatch: { _ in asks.stop() },
+                answer: { try await asks.answer($0, $1) }, reply: { try await asks.reply($0, $1) }),
             thread: .init(
                 context: ChatPageContext(threadId: threadID, projectId: session.projectId, cwd: session.worktree,
                                          projectName: "", readOnly: true),
-                read: { since, part in try await service.sessionTranscriptThread(peer: peer, session: session.id, threadID: threadID, since: since, part: part) }),
+                read: { since, part in try await service.sessionTranscriptThread(peer: peer, session: session.id, threadID: threadID, since: since, part: part) },
+                files: { _, params in try await service.completions(peer: peer, session: id, files: params["query"]?.string ?? "") }),
             showTerminal: showTerminal,
             // Only a web link is followed: a file it names is on the other Mac.
             openLink: { url in ["http", "https"].contains(url.scheme?.lowercased()) ? openLink(url) : true },
             takesFiles: false,
             placeholder: session.agent.chatPlaceholder,
+            shared: terminal.chatInput, share: { await draft.follow(page: $0) },
             interval: .milliseconds(500))
     }
 
@@ -625,7 +636,7 @@ extension AppViewModel {
         // The other Mac's folders and home are not this Mac's: it is named by the Mac instead.
         let context = ChatPageContext(threadId: threadID, projectId: shell.projectId, cwd: shell.cwd,
                                       projectName: mac.name, readOnly: true, remote: true)
-        let chat = service.chat(peer: peer)
+        let chat = RemoteChatAnswers(chat: service.chat(peer: peer), peer: peer, service: service)
         return chatFactory.chat(threadID: threadID, shell: shell, context: context,
                                 backend: ChatServiceBackend(service: { chat }))
     }

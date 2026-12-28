@@ -118,3 +118,11 @@ async fn commands_use_gzip_only_on_a_negotiated_connection() {
             .unwrap();
     }
 }
+
+#[test]
+fn a_chats_requests_are_told_apart_from_the_rest_of_it() {
+    let told = crate::requests(&json!({"activities":[{"kind":"tool.completed"},{"kind":"approval.requested","payload":{"requestId":"r"}},
+        {"kind":"approval.resolved"}], "pendingInteractions":[{"requestId":"r","status":"pending"}], "messages":["long"]}));
+    assert_eq!(told, json!({"activities":[{"kind":"approval.requested","payload":{"requestId":"r"}},{"kind":"approval.resolved"}],
+        "pendingInteractions":[{"requestId":"r","status":"pending"}]}));
+}

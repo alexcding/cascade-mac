@@ -5,6 +5,10 @@ import Observation
 /// race a keystroke, and an edit may be refused because the Mac also changed.
 @MainActor @Observable final class DraftSync {
     typealias Input = @MainActor @Sendable (InputRequest) async throws -> String
+    /// The Mac's draft is another than the one being sent.
+    struct Changed: LocalizedError {
+        var errorDescription: String? { String(localized: "The Mac draft changed. Review both drafts before sending.") }
+    }
     var reviewing = false
 
     func checkBeforeSending(_ original: String, target: InputTarget, using input: @escaping Input) async throws -> String? {
@@ -114,7 +118,7 @@ import Observation
             }
             edit = nil
             guard actual == text else {
-                throw RemoteError(message: "The Mac draft changed. Review both drafts before sending.")
+                throw Changed()
             }
             lastSynced = actual
             offered = []
@@ -191,12 +195,5 @@ import Observation
         offered = []
         edit = nil
         return true
-    }
-}
-
-extension RemoteServing {
-    /// What a draft on `mac` is read and edited through.
-    func draft(on mac: PairedMac) -> DraftSync.Input {
-        { request in try await self.input(on: mac, request: request) }
     }
 }

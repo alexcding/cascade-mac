@@ -28,12 +28,21 @@ use super::{
     prompt::{self, Reply},
     Agent,
 };
-use crate::AppState;
+use crate::{error::ApiError, AppState};
 
-/// Under the hook's own timeout (`HOOK_TIMEOUT`), so the answer — or the pass — gets back to it.
-const WAIT: Duration = Duration::from_secs(280);
-/// The `timeout` written into the hook entry, in seconds; both CLIs read it.
-pub(crate) const HOOK_TIMEOUT: u64 = 300;
+/// The `timeout` written into the hook entry, in seconds; both CLIs read it. One whose terminal asks
+/// beside the hook loses nothing by a long wait, and its prompt can still be answered from a phone
+/// long after it came; one whose terminal waits on the hook is given back to it soon.
+pub(crate) fn hook_timeout(agent: Option<Agent>) -> u64 {
+    if agent.is_some_and(Agent::asks_beside_hook) { 4 * 3600 } else { 300 }
+}
+/// Under the hook's own timeout, so the answer — or the pass — gets back to it.
+fn wait(agent: Option<Agent>) -> Duration {
+    Duration::from_secs(hook_timeout(agent) - 20)
+}
+/// How long after its last read a phone still counts as showing a terminal's prompts: it reads
+/// again within a second, and each read is held ten at most.
+const LOOK: Duration = Duration::from_secs(15);
 /// What one card carries. Past it the card says so and offers the terminal instead of Allow: a
 /// person must never approve what they were not shown.
 const MAX_DETAIL: usize = 20_000;
@@ -74,6 +83,8 @@ struct Pending {
     sender: oneshot::Sender<Answer>,
     run_id: String,
     waiting: Waiting,
+    /// Nothing on this Mac shows it: it waits only while a phone does.
+    unshown: bool,
 }
 
 enum PermissionMsg {
@@ -84,6 +95,12 @@ enum PermissionMsg {
     Answer(String, Answer, oneshot::Sender<bool>),
     /// Withdraws terminal `run_id`'s offers, or only those for one tool call (its tool and input).
     Withdraw(String, Option<(String, Value)>),
+    /// A phone shows what terminal `run_id` asks.
+    Look(String),
+    /// Nothing on this Mac shows the offer; replies whether one was waiting.
+    Unshown(String, oneshot::Sender<bool>),
+    /// A view on this Mac shows it after all.
+    Shown(String, oneshot::Sender<bool>),
     Forget(String),
 }
 
@@ -99,8 +116,52 @@ impl Permissions {
         tokio::spawn(async move {
             let mut pending: HashMap<String, Pending> = HashMap::new();
             let mut changed = chrono::Utc::now();
-            while let Some(message) = rx.recv().await {
+            let mut looks: HashMap<String, tokio::time::Instant> = HashMap::new();
+            let mut glance = tokio::time::interval(Duration::from_secs(1));
+            glance.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                let message = tokio::select! {
+                    message = rx.recv() => match message { Some(message) => message, None => break },
+                    // The phone that showed one has left: its terminal asks.
+                    _ = glance.tick(), if pending.values().any(|offer| offer.unshown) => {
+                        looks.retain(|_, at| at.elapsed() < LOOK);
+                        let left: Vec<String> = pending.iter()
+                            .filter(|(_, offer)| offer.unshown && !looks.contains_key(&offer.run_id))
+                            .map(|(id, _)| id.clone()).collect();
+                        for id in left {
+                            if let Some(offer) = pending.remove(&id) {
+                                let _ = offer.sender.send(Answer::Pass);
+                                changed = chrono::Utc::now();
+                            }
+                        }
+                        continue;
+                    }
+                };
                 match message {
+                    PermissionMsg::Look(run_id) => {
+                        looks.retain(|_, at| at.elapsed() < LOOK);
+                        looks.insert(run_id, tokio::time::Instant::now());
+                    }
+                    PermissionMsg::Unshown(id, reply) => {
+                        let shown = pending.get(&id).is_some_and(|offer| looks.get(&offer.run_id).is_some_and(|at| at.elapsed() < LOOK));
+                        let taken = if shown {
+                            pending.get_mut(&id).is_some_and(|offer| {
+                                offer.unshown = true;
+                                !offer.sender.is_closed()
+                            })
+                        } else {
+                            changed = chrono::Utc::now();
+                            pending.remove(&id).is_some_and(|offer| offer.sender.send(Answer::Pass).is_ok())
+                        };
+                        let _ = reply.send(taken);
+                    }
+                    PermissionMsg::Shown(id, reply) => {
+                        let waits = pending.get_mut(&id).is_some_and(|offer| {
+                            offer.unshown = false;
+                            !offer.sender.is_closed()
+                        });
+                        let _ = reply.send(waits);
+                    }
                     PermissionMsg::Offer(id, offer) => {
                         pending.insert(id, offer);
                         changed = chrono::Utc::now();
@@ -155,7 +216,7 @@ impl Permissions {
     }
 
     fn offer(&self, id: &str, run_id: &str, waiting: Waiting, sender: oneshot::Sender<Answer>) {
-        let offer = Pending { sender, run_id: run_id.to_owned(), waiting };
+        let offer = Pending { sender, run_id: run_id.to_owned(), waiting, unshown: false };
         let _ = self.tx.send(PermissionMsg::Offer(id.to_owned(), offer));
     }
 
@@ -178,6 +239,64 @@ impl Permissions {
             return false;
         }
         taken.await.unwrap_or(false)
+    }
+
+    /// A phone reads what terminal `run_id` asks, to be answered there: a prompt nothing on this Mac
+    /// shows then waits for it, for as long as it goes on reading.
+    pub fn look(&self, run_id: &str) {
+        let _ = self.tx.send(PermissionMsg::Look(run_id.to_owned()));
+    }
+
+    /// Nothing on this Mac shows the offer: it goes to its terminal, unless a phone shows it.
+    async fn unshown(&self, id: &str) -> bool {
+        let (reply, taken) = oneshot::channel();
+        if self.tx.send(PermissionMsg::Unshown(id.to_owned(), reply)).is_err() {
+            return false;
+        }
+        taken.await.unwrap_or(false)
+    }
+
+    /// A view on this Mac shows an offer that none did: it waits for the person there, whatever a phone does.
+    async fn shown(&self, id: &str) -> bool {
+        let (reply, waits) = oneshot::channel();
+        if self.tx.send(PermissionMsg::Shown(id.to_owned(), reply)).is_err() {
+            return false;
+        }
+        waits.await.unwrap_or(false)
+    }
+
+    /// A paired device leaves a prompt of terminal `run_id` to the terminal, which it shows.
+    pub(crate) async fn pass_from_afar(&self, run_id: &str, id: &str) -> bool {
+        self.waiting(run_id).await.0.iter().any(|offer| offer.id == id) && self.answer(id, Answer::Pass).await
+    }
+
+    /// A paired device's answer to a prompt of terminal `run_id`, the one it was shown: by the offer's
+    /// id, so it is never taken for a later prompt's. It may give only what the prompt offers and the
+    /// device could show whole, and nothing that is kept past this session.
+    pub(crate) async fn answer_from_afar(&self, run_id: &str, id: &str, reply: Reply) -> Result<Waiting, ApiError> {
+        let gone = || ApiError::status(StatusCode::GONE, "This no longer waits for an answer.");
+        let refused = |why: &str| ApiError::status(StatusCode::FORBIDDEN, why);
+        let waiting = self.waiting(run_id).await.0.into_iter().find(|offer| offer.id == id).ok_or_else(gone)?;
+        let prompt = &waiting.request["prompt"];
+        let choice = prompt["choices"].as_array().into_iter().flatten()
+            .find(|choice| choice["id"] == reply.choice.as_str())
+            .ok_or_else(|| refused("That was not one of the answers."))?;
+        if choice["role"] == "allow" && waiting.request["truncated"] != false {
+            return Err(refused("It is too long to show whole. Allow it on your Mac."));
+        }
+        if choice["id"] == "allow-always" && choice["sessionOnly"] != true {
+            return Err(refused("What this allows is kept past this session. Allow it on your Mac."));
+        }
+        // Some answered, some not, would leave it to the terminal.
+        let answered = |question: &Value| match question["id"].as_str().and_then(|id| reply.answers.get(id)) {
+            Some(Value::String(text)) => !text.trim().is_empty(),
+            Some(Value::Array(picks)) => picks.iter().any(|pick| pick.as_str().is_some_and(|text| !text.trim().is_empty())),
+            _ => false,
+        };
+        if choice["role"] == "allow" && !prompt["questions"].as_array().into_iter().flatten().all(answered) {
+            return Err(ApiError::bad_request("Answer every question."));
+        }
+        if self.answer(id, Answer::Reply(reply)).await { Ok(waiting) } else { Err(gone()) }
     }
 
     /// What terminal `run_id` asked is past: its turn started or ended, so nothing it asked before
@@ -307,6 +426,28 @@ impl Drop for Offer {
     }
 }
 
+/// Ends once the prompt was turned down in the terminal, where that shows its own beside the hook.
+async fn declined(payload: &Value, agent: Option<Agent>) {
+    let length = |path: &str| std::fs::metadata(path).map_or(0, |file| file.len());
+    let (Some(agent), Some(path)) = (agent.filter(|agent| agent.asks_beside_hook()), payload["transcript_path"].as_str()) else {
+        return std::future::pending().await;
+    };
+    let from = length(path);
+    let mut read = from;
+    loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let now = length(path);
+        if now == read {
+            continue;
+        }
+        read = now;
+        let payload = payload.clone();
+        if tokio::task::spawn_blocking(move || agent.declined(&payload, from)).await.unwrap_or(false) {
+            return;
+        }
+    }
+}
+
 /// The hook's request. It answers with the hook's output: a decision, or an empty body, which
 /// both CLIs take as "no decision" and show their own prompt.
 pub async fn request(
@@ -348,7 +489,10 @@ pub async fn request(
         crate::Event::AgentPermission { id: offer.id.clone(), run_id: offer.run_id.clone(), request, cli }.into(),
     );
     let answer = if offered.is_ok() {
-        tokio::time::timeout(WAIT, receiver).await.ok().and_then(Result::ok)
+        tokio::select! {
+            answer = tokio::time::timeout(wait(agent), receiver) => answer.ok().and_then(Result::ok),
+            _ = declined(&payload, agent) => Some(Answer::Withdraw),
+        }
     } else {
         None
     };
@@ -369,7 +513,8 @@ pub async fn request(
 pub struct AnswerBody {
     id: String,
     /// `allow`, `deny`, `allow-lasting` (`prompt::LASTING`), or `pass` to hand the prompt back to
-    /// the terminal: the chat view's answer, for a card that offers only those.
+    /// the terminal: the chat view's answer, for a card that offers only those. `unshown` hands it back
+    /// too, once no phone shows it either: the app's word that nothing on this Mac does. `shown` takes that back.
     #[serde(default)]
     decision: Option<String>,
     /// A choice the prompt offered, by its id, with what goes with it (`prompt::Reply`).
@@ -385,6 +530,12 @@ pub async fn answer(
 ) -> StatusCode {
     if crate::local::foreign_origin(&headers) {
         return StatusCode::FORBIDDEN;
+    }
+    if body.reply.is_none() && body.decision.as_deref() == Some("unshown") {
+        return if app.permissions.unshown(&body.id).await { StatusCode::NO_CONTENT } else { StatusCode::GONE };
+    }
+    if body.reply.is_none() && body.decision.as_deref() == Some("shown") {
+        return if app.permissions.shown(&body.id).await { StatusCode::NO_CONTENT } else { StatusCode::GONE };
     }
     let answer = match (body.reply, body.decision.as_deref()) {
         (Some(reply), _) => Answer::Reply(reply),
@@ -559,6 +710,101 @@ mod tests {
             request: json!({}),
             at: chrono::Utc::now(),
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_prompt_nothing_here_shows_waits_only_while_a_phone_does() {
+        let permissions = Permissions::new();
+        let (nobody, nobody_rx) = oneshot::channel();
+        permissions.offer("nobody", "run", waiting("nobody"), nobody);
+        assert!(permissions.unshown("nobody").await);
+        assert_eq!(nobody_rx.await.unwrap(), Answer::Pass, "no phone looks: the terminal asks at once");
+        permissions.look("run");
+        let (seen, mut seen_rx) = oneshot::channel();
+        permissions.offer("seen", "run", waiting("seen"), seen);
+        assert!(permissions.unshown("seen").await);
+        for _ in 0..4 {
+            tokio::time::sleep(LOOK / 2).await;
+            permissions.look("run");
+        }
+        assert!(seen_rx.try_recv().is_err(), "it waits for as long as the phone reads");
+        let left = tokio::time::Instant::now();
+        assert_eq!(seen_rx.await.unwrap(), Answer::Pass, "the phone left");
+        assert!(left.elapsed() <= LOOK + Duration::from_secs(2));
+
+        // Opened on the Mac meanwhile, it is the Mac's, and the phone's leaving takes nothing away.
+        permissions.look("run");
+        let (opened, mut opened_rx) = oneshot::channel();
+        permissions.offer("opened", "run", waiting("opened"), opened);
+        assert!(permissions.unshown("opened").await && permissions.shown("opened").await);
+        tokio::time::sleep(LOOK * 3).await;
+        assert!(opened_rx.try_recv().is_err());
+        assert!(!permissions.pass_from_afar("other", "opened").await, "another session's");
+        assert!(permissions.pass_from_afar("run", "opened").await);
+        assert_eq!(opened_rx.await.unwrap(), Answer::Pass);
+    }
+
+    #[tokio::test]
+    async fn a_prompt_turned_down_in_claudes_terminal_is_over() {
+        use std::io::Write;
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("t.jsonl");
+        let mut file = std::fs::File::create(&path).unwrap();
+        let call = |id: &str, command: &str| json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":id,"name":"Bash","input":{"command":command}}]}});
+        let result = |id: &str, error: bool| json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":id,"is_error":error,"content":"x"}]}});
+        writeln!(file, "{}\n{}\n{}\n{}", call("t0", "ls"), result("t0", true), call("t1", "ls"), call("t2", "pwd")).unwrap();
+        let from = file.metadata().unwrap().len();
+        let payload = json!({"tool_name":"Bash","tool_input":{"command":"ls"},"transcript_path":path});
+        let declined_now = || Agent::Claude.declined(&payload, from);
+        assert!(!declined_now(), "one turned down before is not this one");
+        writeln!(file, "{}", result("t2", true)).unwrap();
+        assert!(!declined_now(), "another call's");
+        let watched = tokio::time::timeout(Duration::from_secs(10), declined(&payload, Some(Agent::Claude)));
+        writeln!(file, "{}", result("t1", true)).unwrap();
+        assert!(declined_now());
+        let stopped = json!({"type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}});
+        let (over, _) = tokio::join!(watched, async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            writeln!(file, "{stopped}").unwrap();
+        });
+        assert!(over.is_ok(), "Esc ends whatever it asked");
+        assert!(!Agent::Codex.declined(&payload, 0));
+    }
+
+    #[tokio::test]
+    async fn a_paired_device_answers_only_what_it_was_shown() {
+        let permissions = Permissions::new();
+        let offer = |id: &str, payload: Value| {
+            let (sender, receiver) = oneshot::channel();
+            permissions.offer(id, "run", Waiting { request: describe(&payload, Some(Agent::Claude)), ..waiting(id) }, sender);
+            receiver
+        };
+        let code = |result: Result<Waiting, ApiError>| result.map(|offer| offer.id).map_err(|error| error.into_response().status().as_u16());
+        let suggests = |place: &str| json!({"tool_name":"Bash","tool_input":{"command":"npm test"},
+            "permission_suggestions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"npm test:*"}],"behavior":"allow","destination":place}]});
+        let from = |run: &'static str, id: &'static str, reply: Reply| {
+            let permissions = permissions.clone();
+            async move { code(permissions.answer_from_afar(run, id, reply).await) }
+        };
+        let kept = offer("kept", suggests("userSettings"));
+        assert_eq!(from("run", "kept", Reply::choice("allow-always")).await, Err(403), "a rule for later is given on the Mac");
+        assert_eq!(from("run", "kept", Reply::choice("allow-edits")).await, Err(403), "never offered");
+        assert_eq!(from("other", "kept", Reply::choice("allow")).await, Err(410), "another session's");
+        assert_eq!(from("run", "kept", Reply::choice("allow")).await, Ok("kept".into()));
+        assert_eq!(kept.await.unwrap(), Answer::Reply(Reply::choice("allow")));
+        let next = offer("next", suggests("session"));
+        assert_eq!(from("run", "kept", Reply::choice("allow")).await, Err(410), "said again, it answers nothing that came after");
+        assert_eq!(from("run", "next", Reply::choice("allow-always")).await, Ok("next".into()), "this session's alone");
+        drop(next);
+        let _long = offer("long", json!({"tool_name":"Bash","tool_input":{"command":"x".repeat(MAX_DETAIL + 1)}}));
+        assert_eq!(from("run", "long", Reply::choice("allow")).await, Err(403), "never allowed unseen");
+        assert_eq!(from("run", "long", Reply::choice("deny")).await, Ok("long".into()));
+        let _asked = offer("asked", json!({"tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"A?","options":[]},{"question":"B?","options":[]}]}}));
+        let mut reply = Reply::choice("answer");
+        reply.answers.insert("q-0".into(), json!(["Yes"]));
+        assert_eq!(from("run", "asked", reply.clone()).await, Err(400), "one of two");
+        reply.answers.insert("q-1".into(), json!(["No"]));
+        assert_eq!(from("run", "asked", reply).await, Ok("asked".into()));
     }
 
     #[tokio::test]

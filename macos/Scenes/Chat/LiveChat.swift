@@ -164,8 +164,7 @@ import Observation
 
     private static func key(_ request: ChatThread.Request) -> String { "\(request.id):\(request.generation ?? ""):\(request.refusals.count)" }
     private var asked: ChatThread.Request? { thread?.requests.first { !answered.contains(Self.key($0)) } }
-    /// What a paired Mac's chat asks is answered there.
-    var permission: AgentPermissionPrompt? { context.remote ? nil : asked?.prompt }
+    var permission: AgentPermissionPrompt? { asked?.prompt }
     var agentName: String { AgentDrivers.of(chatProvider: selection?.provider)?.shortName ?? String(localized: "The agent") }
 
     var hasTerminal: Bool { false }

@@ -3,7 +3,7 @@
 
 use axum::{
     extract::{Path, RawQuery, State},
-    http::{HeaderMap, Method},
+    http::{HeaderMap, Method, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
@@ -152,7 +152,7 @@ async fn forward(state: &AppState, id: &str, method: Method, path: &str, body: O
     match links::forward(state, id, method, path, body).await {
         Ok(Some((status, answer))) => (status, Json(answer)).into_response(),
         Ok(None) => ApiError::not_found("No such Mac").into_response(),
-        Err(error) => ApiError::status(axum::http::StatusCode::BAD_GATEWAY, format!("{error:#}")).into_response(),
+        Err(error) => ApiError::status(StatusCode::BAD_GATEWAY, format!("{error:#}")).into_response(),
     }
 }
 
@@ -181,6 +181,47 @@ pub async fn peer_session_browser(State(state): State<AppState>, headers: Header
         return error.into_response();
     }
     forward(&state, &id, Method::POST, "/api/session-browser", Some(&body)).await
+}
+
+/// What a paired Mac's session's agent asks (`listener::session_asks`).
+pub async fn peer_session_asks(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>, RawQuery(query): RawQuery) -> Response {
+    if let Err(error) = local_only(&headers) {
+        return error.into_response();
+    }
+    forward(&state, &id, Method::GET, &format!("/api/session-asks?{}", query.unwrap_or_default()), None).await
+}
+
+/// The commands and files its message box completes there (`listener::session_completions`).
+pub async fn peer_session_completions(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>, RawQuery(query): RawQuery) -> Response {
+    if let Err(error) = local_only(&headers) {
+        return error.into_response();
+    }
+    forward(&state, &id, Method::GET, &format!("/api/session-completions?{}", query.unwrap_or_default()), None).await
+}
+
+/// The person's answer to it, or to what a chat there asks (`listener::session_answer`).
+pub async fn peer_session_answer(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>, Json(body): Json<Value>) -> Response {
+    if let Err(error) = local_only(&headers) {
+        return error.into_response();
+    }
+    match links::forward(&state, &id, Method::POST, "/api/session-answer", Some(&body)).await {
+        // Told as this Mac's own prompts are: with no words, as the answer given there is no failure here.
+        Ok(Some((StatusCode::GONE, _))) if body["thread"].is_null() => StatusCode::GONE.into_response(),
+        Ok(Some((StatusCode::NOT_FOUND, answer))) if answer["error"] == "Not found" => {
+            ApiError::not_found("Update Cascade on that Mac to answer from here.").into_response()
+        }
+        Ok(Some((status, answer))) => (status, Json(answer)).into_response(),
+        Ok(None) => ApiError::not_found("No such Mac").into_response(),
+        Err(error) => ApiError::status(StatusCode::BAD_GATEWAY, format!("{error:#}")).into_response(),
+    }
+}
+
+/// The draft its message box there has, read or edited (`listener::session_input`).
+pub async fn peer_session_input(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>, Json(body): Json<Value>) -> Response {
+    if let Err(error) = local_only(&headers) {
+        return error.into_response();
+    }
+    forward(&state, &id, Method::POST, "/api/session-input", Some(&body)).await
 }
 
 /// A command for a paired Mac's session or project (`commands`), answered at once; what its app
@@ -299,7 +340,7 @@ pub async fn open_peer_terminal(State(state): State<AppState>, headers: HeaderMa
     let peer = match links::terminal(&state, &id).await {
         Ok(Some(peer)) => peer,
         Ok(None) => return ApiError::not_found("No such Mac").into_response(),
-        Err(error) => return ApiError::status(axum::http::StatusCode::BAD_GATEWAY, format!("{error:#}")).into_response(),
+        Err(error) => return ApiError::status(StatusCode::BAD_GATEWAY, format!("{error:#}")).into_response(),
     };
     let (path, listener) = match terminal_socket() {
         Ok(opened) => opened,

@@ -111,6 +111,14 @@ protocol RemoteServing: Sendable {
     /// page's read-only thread (`{revision, snapshot}`).
     func sessionTranscript(peer id: String, session: String, since: String?, wait: Int?) async throws -> AgentTranscript
     func sessionTranscriptThread(peer id: String, session: String, threadID: String, since: String?, part: ChatPart) async throws -> JSONValue
+    /// What a session's agent there asks, held up to `wait` seconds until it is not `since`.
+    func sessionAsks(peer id: String, session: String, since: String?, wait: Int) async throws -> RemoteAsked
+    /// The person's answer to it, or to what a chat there asks.
+    func answer(peer id: String, _ answer: RemoteReply) async throws
+    /// The draft in the session's message box there, read or edited, and what it is then.
+    func sessionInput(peer id: String, _ request: InputRequest) async throws -> String
+    /// `{commands}` for the session's agent there, or with `files` the files there that match, `{entries}`.
+    func completions(peer id: String, session: String, files: String?) async throws -> JSONValue
     /// Asks a paired Mac to do something with a session or project there (`RemoteCommand`): done
     /// at once (a rename), or handed to its app, whose answer comes as `session-command-done`.
     func command(peer id: String, _ command: RemoteCommand) async throws -> RemoteCommandAccepted
@@ -207,6 +215,24 @@ struct APIRemoteService: RemoteServing {
         var query = ["task": session, "format": "thread", "threadId": threadID].merging(part.query) { $1 }
         if let since { query["since"] = since }
         return try await api.get(APIClient.query(Routes.remotePeerSessionTranscript(id), query), timeout: 20)
+    }
+    func sessionAsks(peer id: String, session: String, since: String?, wait: Int) async throws -> RemoteAsked {
+        var query = ["task": session]
+        if let since { query["since"] = since; query["wait"] = String(wait) }
+        return try await api.get(APIClient.query(Routes.remotePeerSessionAsks(id), query), timeout: 20)
+    }
+    func answer(peer id: String, _ answer: RemoteReply) async throws {
+        let _: Bool = try await api.request(Routes.remotePeerSessionAnswer(id), method: "POST", body: answer, timeout: 20)
+    }
+    func sessionInput(peer id: String, _ request: InputRequest) async throws -> String {
+        struct Draft: Decodable, Sendable { let text: String }
+        let draft: Draft = try await api.request(Routes.remotePeerSessionInput(id), method: "POST", body: request, timeout: 20)
+        return draft.text
+    }
+    func completions(peer id: String, session: String, files: String?) async throws -> JSONValue {
+        var query = ["task": session]
+        if let files { query["files"] = files }
+        return try await api.get(APIClient.query(Routes.remotePeerSessionCompletions(id), query), timeout: 20)
     }
     func command(peer id: String, _ command: RemoteCommand) async throws -> RemoteCommandAccepted {
         try await api.request(Routes.remotePeerSessionCommand(id), method: "POST", body: command, timeout: 20)

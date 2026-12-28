@@ -140892,6 +140892,9 @@
     "The Mac can’t verify the launched agent. Check Terminal." : {
 
     },
+    "The Mac draft changed. Review both drafts before sending." : {
+
+    },
     "The main checkout was moved to %@, but the worktree could not be created: %@" : {
       "extractionState" : "manual",
       "localizations" : {

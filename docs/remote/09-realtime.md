@@ -1,7 +1,7 @@
 # Realtime sync
 
 How what is typed, said and shown goes between a paired device and its Mac with as little wait as the network allows. It
-goes for an iPhone, an iPad and another Mac alike, but for the draft and dictation, which are the phone's.
+goes for an iPhone, an iPad and another Mac alike, but for dictation, which is the phone's.
 
 Status: built and tested on simulated networks (`remote/quic_tests.rs`, `remote/bench.rs`) and with stand-ins for the Mac in the
 iPhone's tests. **Not yet run between real devices**, nor with several phones and Macs at once.
@@ -33,7 +33,8 @@ on there, and it is closed once nothing is. Nothing that changes something is as
 
 ## The draft
 
-`POST /api/session-input` compares and sets, as before (`previous`, `replacement`). There are no timers left:
+`POST /api/session-input` compares and sets, as before (`previous`, `replacement`). There are no timers left. Another Mac's message box
+keeps the same draft by the same code (`DraftSync`, `RemoteDraft`); there, edits that meet are both kept, one under the other:
 
 - **From the phone** an edit goes as it is made. One is on its way at a time, and what is typed meanwhile goes together in the next.
 - **From the Mac** it comes on a read the Mac holds until its draft is not `seen`, ten seconds at most (`wait`). A Mac that knows of

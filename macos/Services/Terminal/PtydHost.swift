@@ -103,8 +103,10 @@ actor PtydHost {
         process.standardError = handle
         try process.run()
         child = process
-        for _ in 0..<40 {
-            try await Task.sleep(for: .milliseconds(100))
+        // It listens within a few milliseconds, and the first terminal after a launch waits here: asked often
+        // for half a second, then now and then, four seconds in all.
+        for attempt in 0..<135 {
+            try await Task.sleep(for: .milliseconds(attempt < 100 ? 5 : 100))
             try configuration.validateSocket()
             do { return try await client.connect(path: configuration.socketPath) }
             catch { if !Self.mayStartDaemon(after: error) { throw error } }

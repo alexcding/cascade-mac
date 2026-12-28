@@ -186,6 +186,22 @@ public enum Routes {
     public static func remotePeerSessionCommand(_ value: String) -> String {
         "/api/remote/peers/\(encodeComponent(value))/session-command"
     }
+    public static let REMOTE_PEER_SESSION_ASKS = "/api/remote/peers/:id/session-asks"
+    public static func remotePeerSessionAsks(_ value: String) -> String {
+        "/api/remote/peers/\(encodeComponent(value))/session-asks"
+    }
+    public static let REMOTE_PEER_SESSION_COMPLETIONS = "/api/remote/peers/:id/session-completions"
+    public static func remotePeerSessionCompletions(_ value: String) -> String {
+        "/api/remote/peers/\(encodeComponent(value))/session-completions"
+    }
+    public static let REMOTE_PEER_SESSION_ANSWER = "/api/remote/peers/:id/session-answer"
+    public static func remotePeerSessionAnswer(_ value: String) -> String {
+        "/api/remote/peers/\(encodeComponent(value))/session-answer"
+    }
+    public static let REMOTE_PEER_SESSION_INPUT = "/api/remote/peers/:id/session-input"
+    public static func remotePeerSessionInput(_ value: String) -> String {
+        "/api/remote/peers/\(encodeComponent(value))/session-input"
+    }
     public static let REMOTE_COMMAND_RESULT = "/api/remote/command-result"
     public static let REMOTE_PEER_TERMINAL = "/api/remote/peers/:id/terminal"
     public static func remotePeerTerminal(_ value: String) -> String {

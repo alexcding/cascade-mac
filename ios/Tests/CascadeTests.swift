@@ -179,6 +179,7 @@ actor Remote: RemoteServing {
     func chat(on mac: PairedMac, thread: String, since: String?, part: ChatPart) -> Transcript {
         threadReads.append(thread)
         if !turns.isEmpty { return page(since: since, part) }
+        if let requests { return Transcript(revision: transcriptVersion, snapshot: "snapshot", requests: requests) }
         return Transcript(revision: "1", snapshot: since == "1" ? nil : "snapshot", latestTurn: latestTurn)
     }
     var commandHosts = [String]()
@@ -222,6 +223,14 @@ actor Remote: RemoteServing {
     var cursors = [String?]()
     var transcriptVersion = "v1"
     var latestTurn: ChatSummary.Turn?
+    var requests: JSONValue?
+    func request(_ requests: JSONValue) { self.requests = requests }
+    var prompts: [AgentAsk]?, answers = [AgentAnswer](), refusesAnswer: RemoteError?
+    func ask(_ asks: [AgentAsk]?, refusing: RemoteError? = nil) { prompts = asks; refusesAnswer = refusing }
+    func answer(on mac: PairedMac, _ answer: AgentAnswer) throws {
+        if let refusesAnswer { throw refusesAnswer }
+        answers.append(answer)
+    }
     func setTranscriptVersion(_ version: String, turn: ChatSummary.Turn? = nil) {
         transcriptVersion = version
         latestTurn = turn
@@ -252,7 +261,7 @@ actor Remote: RemoteServing {
         if !turns.isEmpty { return page(since: since, part) }
         parts.append(part)
         return Transcript(revision: transcriptVersion, snapshot: since == transcriptVersion ? nil : "snapshot",
-                          latestTurn: latestTurn)
+                          latestTurn: latestTurn, asks: since == transcriptVersion ? nil : prompts)
     }
 
     private func page(since: String?, _ part: ChatPart) -> Transcript {
@@ -1545,4 +1554,77 @@ actor Remote: RemoteServing {
     #expect(video.waiting)
     // What only describes the video asks for nothing.
     #expect(try video.sample(of: Data(header + [0, 0, 1, 0x68, 7])) == nil)
+}
+
+@MainActor @Test func whatTheAgentAsksIsAnsweredFromHereOnce() async throws {
+    // As the Mac lists it.
+    let told = #"[{"id":"one","request":{"tool":"Bash","kind":"run","detail":"git push","reason":"","truncated":false,"terminalAsks":true,"prompt":{"kind":"approval","choices":[{"id":"allow","role":"allow"},{"id":"allow-always","role":"allow","detail":"Bash(git push:*) — this project"},{"id":"deny","role":"deny","takesText":true}]}}},{"id":"two","request":{"tool":"Edit","kind":"edit","detail":"/a.swift","reason":"","old":"x","new":"y","truncated":true,"prompt":{"kind":"approval","choices":[{"id":"allow","role":"allow"},{"id":"allow-always","role":"allow","sessionOnly":true},{"id":"deny","role":"deny"}]}}}]"#
+    let asks = try JSONDecoder().decode([AgentAsk].self, from: Data(told.utf8))
+    #expect(asks[0].whole && asks[0].lasting == nil, "a rule for later is given on the Mac")
+    #expect(!asks[1].whole && asks[1].lasting != nil && asks[1].shown == "/a.swift\n- x\n+ y")
+    let remote = Remote(), kept = KeptAnswers(folder: .temporaryDirectory.appending(path: UUID().uuidString))
+    let model = ConversationViewModel(mac: mac, session: session, remote: remote, kept: kept)
+    await remote.ask(asks, refusing: RemoteError(message: "Connection lost", unreachable: true))
+    await model.refresh()
+    let first = try #require(model.ask)
+    await model.answer(first, .init(choice: "allow"))
+    #expect(model.ask?.id == "one" && model.answerError == "Connection lost", "it still waits, and is not answered again by itself")
+    await remote.ask(asks)
+    await model.answer(first, .init(choice: "allow"))
+    #expect(await remote.answers == [AgentAnswer(to: first, in: session, .init(choice: "allow"))])
+    #expect(model.ask?.id == "two", "gone before the Mac says so, and the next is up")
+    await model.answer(first, .init(choice: "allow"))
+    #expect(await remote.answers.count == 1, "a late press answers nothing that came after")
+    await remote.ask([])
+    await remote.setTranscriptVersion("v2")
+    await model.refresh()
+    #expect(model.ask == nil)
+}
+
+@MainActor @Test func aPageKeptWhileItsAgentAskedIsReadAgain() async throws {
+    let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    func until(_ met: () -> Bool) async throws {
+        for _ in 0..<600 where !met() { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(met())
+    }
+    let remote = Remote(), kept = KeptAnswers(folder: folder)
+    let ask = AgentAsk(id: "one", request: .init(tool: "Bash", detail: "ls", reason: "", truncated: false))
+    await remote.ask([ask])
+    let sessions = SessionsViewModel(mac: mac, remote: remote)
+    let before = ConversationViewModel(mac: mac, session: session, remote: remote, kept: kept)
+    let shown = Task { await before.watch(sessions) }
+    try await until { before.ask != nil }
+    shown.cancel()
+    await shown.value
+    try await until { kept.transcript(mac.id, session) != nil }
+    let after = ConversationViewModel(mac: mac, session: session, remote: remote, kept: kept)
+    let again = Task { await after.watch(sessions) }
+    try await until { after.ask == ask }
+    again.cancel()
+}
+
+@MainActor @Test func whatAChatAsksIsAnsweredInItsOwnTerms() async throws {
+    func told(_ json: String) throws -> JSONValue { try JSONDecoder().decode(JSONValue.self, from: Data(json.utf8)) }
+    let remote = Remote()
+    let chat = Session(id: "chat:t1", projectId: "p", name: "Chat", title: "", branch: "", worktree: "/w", cli: "", chatID: "t1")
+    let model = ConversationViewModel(mac: mac, session: chat, remote: remote)
+    let approval = #"{"kind":"approval.requested","payload":{"requestId":"r1","lifecycleGeneration":"g2","requestKind":"command","detail":"npm test"}}"#
+    let question = #"{"kind":"user-input.requested","payload":{"requestId":"q1","questions":[{"id":"a","question":"Which?","options":[{"label":"Red","value":"red"},{"label":"Blue"}]}]}}"#
+    await remote.request(try told(#"{"activities":[\#(approval),\#(question)],"pendingInteractions":null}"#))
+    await model.refresh()
+    let first = try #require(model.ask)
+    #expect(first.shown == "npm test" && first.whole && first.lasting != nil)
+    await model.answer(first, .init(choice: "allow"))
+    let second = try #require(model.ask)
+    await model.answer(second, .init(choice: "answer", answers: ["a": ["Red"]]))
+    #expect(model.ask == nil)
+    let sent = await remote.answers.map { (try? JSONValue.from($0))?.jsonText }
+    #expect(sent == [#"{"decision":"accept","generation":"g2","id":"r1","thread":"t1"}"#, #"{"answers":{"a":"red"},"id":"q1","thread":"t1"}"#])
+    // The answer did not get through: it is asked again, and says why.
+    let failed = #"{"kind":"provider.approval.respond.failed","payload":{"requestId":"r1","lifecycleGeneration":"g2","settlementStatus":"retryable","detail":"Try again"}}"#
+    await remote.request(try told(#"{"activities":[\#(approval),\#(failed)],"pendingInteractions":[{"requestId":"r1","lifecycleGeneration":"g2","status":"retryable"}]}"#))
+    await remote.setTranscriptVersion("v2")
+    await model.refresh()
+    #expect(model.ask?.refusal == "Try again")
 }

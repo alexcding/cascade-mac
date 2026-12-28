@@ -87,6 +87,9 @@ impl Mac {
             StatusCode::NOT_FOUND if matches!(path, "/api/dictation" | "/api/dictation/send") => {
                 bail!("Update Cascade on your Mac to use dictation.")
             }
+            StatusCode::NOT_FOUND if path == "/api/session-answer" && value["error"] == "Not found" => {
+                bail!("Update Cascade on your Mac to answer from here.")
+            }
             StatusCode::NOT_FOUND if path == "/api/session-input/file" => {
                 bail!("Update Cascade on your Mac to send files.")
             }
@@ -181,6 +184,8 @@ enum Request {
         browser: Value,
     },
     Compose { mac: Mac, compose: Value },
+    /// The person's answer to what a task's agent asks.
+    Answer { mac: Mac, answer: Value },
     /// What a task's agent runs on and what it has used; with what it can switch to when `models`.
     Agent {
         mac: Mac,
@@ -211,7 +216,7 @@ struct Part {
 
 fn transcript_path(task: &str, since: Option<&str>, wait: Option<u64>, part: &Part) -> String {
     let mut path = format!(
-        "/api/session-transcript?task={0}&format=thread&threadId=transcript-{0}",
+        "/api/session-transcript?task={0}&format=thread&asks=true&threadId=transcript-{0}",
         utf8_percent_encode(task, NON_ALPHANUMERIC)
     );
     if let Some(since) = since {
@@ -420,7 +425,7 @@ async fn perform(request: Request) -> Result<Value> {
                 Ok(json!({"revision": revision}))
             } else {
                 Ok(json!({"revision": revision, "snapshot": raw.to_string(), "latestTurn": raw["thread"]["latestTurn"],
-                         "from": raw["from"], "earlier": raw["earlier"]}))
+                         "from": raw["from"], "earlier": raw["earlier"], "requests": requests(&raw["thread"])}))
             }
         }
         Request::Browser { mac, browser } => {
@@ -429,6 +434,10 @@ async fn perform(request: Request) -> Result<Value> {
         }
         Request::Compose { mac, compose } => {
             mac.request(Method::POST, "/api/session-input/compose", Some(&compose)).await
+        }
+        Request::Answer { mac, answer } => {
+            // Named by the prompt it answers, and never sent again: it may have been taken.
+            mac.request(Method::POST, "/api/session-answer", Some(&answer)).await
         }
         Request::Agent { mac, task, models } => {
             mac.get(&format!("/api/session-agent?task={}&models={models}", utf8_percent_encode(&task, NON_ALPHANUMERIC))).await
@@ -450,6 +459,17 @@ async fn perform(request: Request) -> Result<Value> {
             Ok(reply)
         }
     }
+}
+
+/// What a chat's thread says of the approvals and questions asked in it, for the app to read which still wait.
+fn requests(thread: &Value) -> Value {
+    let told: Vec<&Value> = thread["activities"].as_array().into_iter().flatten()
+        .filter(|activity| activity["kind"].as_str().is_some_and(|kind| {
+            matches!(kind, "approval.requested" | "approval.resolved" | "user-input.requested" | "user-input.resolved"
+                | "provider.approval.respond.failed" | "provider.user-input.respond.failed")
+        }))
+        .collect();
+    json!({"activities": told, "pendingInteractions": thread["pendingInteractions"]})
 }
 
 fn runtime() -> Result<&'static tokio::runtime::Runtime> {
@@ -532,7 +552,7 @@ pub unsafe extern "C" fn cascade_mobile_free(ptr: *mut c_char) {
 fn transcript_parameters_are_data() {
     assert_eq!(
         transcript_path("a&b", Some("x+1#"), None, &Part { last: Some(40), from: Some("u&1".into()), lines: Some(100) }),
-        "/api/session-transcript?task=a%26b&format=thread&threadId=transcript-a%26b&since=x%2B1%23&last=40&lines=100&from=u%261"
+        "/api/session-transcript?task=a%26b&format=thread&asks=true&threadId=transcript-a%26b&since=x%2B1%23&last=40&lines=100&from=u%261"
     );
 }
 

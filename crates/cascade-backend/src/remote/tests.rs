@@ -1946,3 +1946,53 @@ async fn what_this_network_allows() {
     println!("forwarded {:?}", mapping.as_ref().map(|mapping| mapping.address));
     assert!(!gathered.servers.is_empty());
 }
+
+#[tokio::test]
+async fn a_phone_is_told_what_an_agent_asks_and_answers_it() {
+    let (host_dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (host, _status, other, id) = paired(host_dir.path(), client_dir.path()).await;
+    let _app_listening = host.events.subscribe();
+    let session = crate::domain::Session { id: "session-1".into(), project_id: "p".into(), workspace: "/w".into(), worktree: "/w".into(), cli: "claude".into(), ..Default::default() };
+    assert!(host.db.upsert_task(&session).await.unwrap());
+    host.remote.statuses.lock().unwrap().sessions.insert("session-1".into(), json!({ "live": true, "runId": "pty7" }));
+    let hook = tokio::spawn(local(host.clone(), "/api/hooks/permission?cli=claude&runId=pty7", json!({ "tool_name": "Bash", "tool_input": { "command": "git push" } })));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while host.permissions.waiting("pty7").await.0.is_empty() { tokio::time::sleep(Duration::from_millis(10)).await; }
+    }).await.expect("the hook's request was offered");
+    let ask = async |method: Method, path: &str, body: Option<&Value>| links::forward(&other, &id, method, path, body).await.unwrap().unwrap();
+
+    // Another Mac's app reads them by themselves, through its own backend.
+    let router = crate::build_app(other.clone());
+    let told = get(&router, &format!("/api/remote/peers/{id}/session-asks?task=session-1&wait=10")).await;
+    assert_eq!((told.0, told.1["asks"][0]["request"]["detail"].as_str()), (200, Some("git push")));
+    let waiting = { let (router, since) = (router.clone(), told.1["revision"].as_str().unwrap().to_owned()); let id = id.clone();
+        tokio::spawn(async move { get(&router, &format!("/api/remote/peers/{id}/session-asks?task=session-1&since={since}&wait=10")).await }) };
+    assert_eq!(get(&router, &format!("/api/remote/peers/{id}/session-asks?task=gone")).await.0, 404);
+
+    let path = "/api/session-transcript?task=session-1&format=thread";
+    assert!(ask(Method::GET, path, None).await.1.get("asks").is_none(), "a reader that cannot answer is told of none");
+    let (code, read) = ask(Method::GET, &format!("{path}&asks=true"), None).await;
+    let asked = &read["asks"][0];
+    assert_eq!((code.as_u16(), asked["request"]["detail"].as_str(), asked["request"]["truncated"].as_bool()), (200, Some("git push"), Some(false)));
+    let offer = asked["id"].as_str().unwrap();
+
+    let answer = |task: &str, id: &str, choice: &str| json!({ "task": task, "id": id, "reply": { "choice": choice } });
+    for (body, refused) in [(answer("gone", offer, "allow"), 404), (answer("session-1", "another", "allow"), 410), (answer("session-1", offer, "allow-always"), 403)] {
+        assert_eq!(ask(Method::POST, "/api/session-answer", Some(&body)).await.0.as_u16(), refused, "{body}");
+    }
+    assert_eq!(ask(Method::POST, "/api/session-answer", Some(&answer("session-1", offer, "allow"))).await.0.as_u16(), 200);
+    assert_eq!(hook.await.unwrap()["hookSpecificOutput"]["decision"]["behavior"], "allow");
+    assert_eq!(ask(Method::POST, "/api/session-answer", Some(&answer("session-1", offer, "allow"))).await.0.as_u16(), 410, "once");
+    assert_eq!(ask(Method::GET, &format!("{path}&asks=true"), None).await.1["asks"], json!([]));
+    let over = tokio::time::timeout(Duration::from_secs(5), waiting).await.expect("told as it is answered").unwrap();
+    assert_eq!(over, (200, json!({ "revision": "", "asks": [] })));
+}
+
+/// A request this Mac's own terminals make of its backend.
+async fn local(state: AppState, path: &'static str, body: Value) -> Value {
+    use tower::ServiceExt;
+    let request = axum::http::Request::post(path).header("content-type", "application/json").body(axum::body::Body::from(body.to_string())).unwrap();
+    let response = crate::build_app(state).oneshot(request).await.unwrap();
+    let bytes = http_body_util::BodyExt::collect(response.into_body()).await.unwrap().to_bytes();
+    serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+}
