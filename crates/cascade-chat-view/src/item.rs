@@ -95,6 +95,14 @@ pub(crate) mod sheen {
         let (n, spread) = (letters.max(1) as f32, 8.);
         ((-spread + (n + 2. * spread) * step as f32 / STEPS as f32) / n, spread / n)
     }
+    /// The band as a gradient from end to end of the words: how much of the ink is gone at each place, those outside them left out.
+    pub fn stops(letters: usize, step: u32) -> [(f32, f32); 5] {
+        let (middle, spread) = band(letters, step);
+        [0., middle - spread, middle, middle + spread, 1.].map(|at| {
+            let at = at.clamp(0., 1.);
+            (at, FADE * (1. - (at - middle).abs() / spread).max(0.))
+        })
+    }
 }
 
 #[cfg(test)]
@@ -120,5 +128,18 @@ mod tests {
         let (last, _) = sheen::band(10, sheen::STEPS);
         assert!((first + spread).abs() < 1e-4 && (last - spread - 1.).abs() < 1e-4, "off both ends: {first} {last}");
         assert!((sheen::band(10, sheen::STEPS / 2).0 - 0.5).abs() < 1e-4);
+    }
+    #[test]
+    fn the_sheen_stays_on_the_words() {
+        for (letters, step) in [(1, 0), (20, 0), (20, 5), (20, 20), (20, 35), (20, sheen::STEPS), (90, 13)] {
+            let stops = sheen::stops(letters, step);
+            assert!(stops.is_sorted_by(|a, b| a.0 <= b.0) && stops[0].0 == 0. && stops[4].0 == 1., "{stops:?}");
+            assert!(stops.iter().all(|s| (0. ..=sheen::FADE).contains(&s.1)), "{stops:?}");
+        }
+        // Clear before it comes and after it has gone, darkest in the middle, and part of it as it enters.
+        assert!(sheen::stops(20, 0).iter().chain(&sheen::stops(20, sheen::STEPS)).all(|s| s.1 < 1e-4));
+        assert_eq!(sheen::stops(20, 20)[2], (0.5, sheen::FADE));
+        let entering = sheen::stops(20, 5)[0].1;
+        assert!(entering > 0. && entering < sheen::FADE, "{entering}");
     }
 }

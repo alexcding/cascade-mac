@@ -1,7 +1,7 @@
 use super::*;
 use crate::{State, clock, icons::ICONS, item::sheen};
 use base64::Engine as _;
-use rune::{Icon, Tx, icon, row};
+use rune::{Icon, Span, Tx, icon, row};
 use rune_kit::{Markdown, MarkdownStyle, syntax::Syntax};
 use std::{
     collections::HashMap,
@@ -664,28 +664,26 @@ impl Chat {
                         p.dim,
                     )))
                 }
-                let words = row().min_w(0.).children(parts.iter().map(|part| {
-                    let color = if part.failed {
-                        p.red
+                // One text, cut at the chat's width: what follows it stays in sight, and a short first word is never what is cut.
+                let mut said = String::new();
+                let mut spans = vec![];
+                for part in parts {
+                    let from = said.len();
+                    said.push_str(&part.text);
+                    let span = Span::new(from, said.len());
+                    if part.failed {
+                        spans.push(span.color(p.red))
                     } else if part.strong {
-                        p.fg.alpha(0.85)
+                        spans.push(span.color(p.fg.alpha(0.85)).weight(500.))
                     } else if part.faint {
-                        p.dim.alpha(0.36)
-                    } else {
-                        p.dim
-                    };
-                    text(part.text.as_str())
-                        .font(if part.strong {
-                            TextStyle::new(m.body, 500.).lh(tight)
-                        } else {
-                            font
-                        })
-                        .color(color)
-                        .truncate()
-                }));
+                        spans.push(span.color(p.dim.alpha(0.36)))
+                    }
+                }
+                let letters = said.chars().count();
+                let words = text(said).font(font).color(p.dim).spans(spans).truncate();
                 line = line
                     .child(if *shimmer {
-                        self.shine(words, parts.iter().map(|t| t.text.len()).sum())
+                        self.shine(words, letters)
                     } else {
                         words
                     })
@@ -789,15 +787,14 @@ impl Chat {
             Kind::Note { text: v } => dim(v).wrap(),
         }
     }
+    /// The words with the page's colour laid over them, faint at both ends of the band. The colour fills the words' own
+    /// box and the band is placed inside it, so it never leaves them, whatever their font and width.
     fn shine(&self, words: El, n: usize) -> El {
-        let (mid, spread) = sheen::band(n, self.step);
-        let width = n as f32 * self.metrics.body * 0.5;
-        let clear = Color::srgb(self.surface).alpha(0.);
-        let fade = Color::srgb(self.surface).alpha(sheen::FADE);
-        row().child(words).child(
-            el().absolute((mid - spread) * width, 0.)
-                .size(2. * spread * width, (self.metrics.body * 1.45).round())
-                .linear_gradient(0., [(0., clear), (0.5, fade), (1., clear)]),
-        )
+        let page = Color::srgb(self.surface);
+        let stops = sheen::stops(n, self.step).map(|(at, fade)| (at, page.alpha(fade)));
+        let band = el()
+            .pin(Some(0.), Some(0.), Some(0.), Some(0.))
+            .linear_gradient(std::f32::consts::FRAC_PI_2, stops);
+        row().shrink().child(row().shrink().child(words).child(band))
     }
 }
