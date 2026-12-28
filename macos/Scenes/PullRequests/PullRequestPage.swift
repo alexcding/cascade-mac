@@ -11,7 +11,7 @@ import UniformTypeIdentifiers
         let number: Int
     }
 
-    /// The open pull request's tabs, named as the page names them.
+    /// The open pull request's tabs, named as the view names them.
     enum Tab: String, CaseIterable {
         /// The conversation: the description, comments, checks, the merge and what happened.
         case summary
@@ -20,7 +20,7 @@ import UniformTypeIdentifiers
     }
 
     let pull: Pull
-    /// The pull request's address, as the page names it.
+    /// The pull request's address.
     let url: URL
     /// Asks the backend, in Synara's spelling.
     var ask: (_ method: String, _ params: JSONValue) async throws -> JSONValue = { _, _ in throw CancellationError() }

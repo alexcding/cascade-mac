@@ -44,6 +44,16 @@ final class TerminalSession: Identifiable {
     @ObservationIgnored weak var captureViewport: BrowserViewport?
     let chatInput = SessionInput()
     let lineInput = SessionInput()
+    @ObservationIgnored private(set) lazy var dictation = TerminalDictation(session: self)
+    /// Everything there is to tell over the terminal, together. `dismissNotice` hides it without clearing `error`/`styleError`
+    /// themselves; a new error or style issue (a changed value, not just a re-set) shows it again.
+    var notice: String? {
+        guard !noticeDismissed else { return nil }
+        let messages = [error, styleError, inputNotice].compactMap { $0 }
+        return messages.isEmpty ? nil : messages.joined(separator: "\n")
+    }
+    /// The prompt is in sight, and what is dictated or drafted can go to it.
+    var takesWords: Bool { ready && notice == nil && !coveredByChat }
     var agentBusy: Bool { agentTurns.busy }
     /// When this app started the agent in a shell it created. A startup question (trust this
     /// folder, review hooks) comes before the agent's prompt, so until the agent is seen there
@@ -79,7 +89,7 @@ final class TerminalSession: Identifiable {
     }
     @ObservationIgnored private var pipe: TerminalPipe!
     /// The NSView OpenCode draws into. The view owns the surface — grid, scrollback,
-    /// parser — so the session keeps it alive across SwiftUI mounting it and taking it
+    /// parser — so the session keeps it alive across its page mounting it and taking it
     /// down again as the sidebar selection moves; a fresh view per mount would start an
     /// empty terminal. One per `surfaceGeneration`, mirroring how `BrowserPage` keeps its
     /// `WKWebView`.

@@ -98,7 +98,8 @@ printf '%s\n' "$now" > "$given"
 if [[ "$folder" == ios ]]; then
   clean ./build.sh "$target" "$profile" "$build" >&2
 else
-  clean cargo build --lib --profile "$profile" --locked --target-dir "$build" >&2
+  fonts="$(clean python3 ../rune-fonts.py aarch64-apple-darwin "$build")"
+  clean cargo build --lib --profile "$profile" --locked --target-dir "$build" --config "$fonts" >&2
 fi
 
 # A source edited while it was being built is in neither fingerprint for certain: that library is used once and not kept.

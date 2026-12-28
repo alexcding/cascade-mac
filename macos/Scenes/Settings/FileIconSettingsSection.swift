@@ -1,75 +1,82 @@
-import SwiftUI
+import AppKit
 
 /// Settings → Text Editor → File Icons: which installed VS Code icon theme draws files, and a
 /// field that installs one from a link.
-struct FileIconSettingsSection: View {
-    @Bindable var model: FileIconSettingsViewModel
-    let shell: ShellStore
-
-    private var busy: Bool { model.working != nil }
-
-    var body: some View {
-        Section {
-            SettingsRow(title: String(localized: "Icon theme")) {
-                HStack {
-                    Picker("Icon theme", selection: Binding(get: { shell.fileIconTheme }, set: { model.choose($0, selection: shell) })) {
-                        Text("None").tag("")
-                        ForEach(model.themes) { Text($0.label).tag($0.id) }
-                        if !shell.fileIconTheme.isEmpty && !model.themes.contains(where: { $0.id == shell.fileIconTheme }) {
-                            Text("Not installed").tag(shell.fileIconTheme)
-                        }
-                    }
-                    .labelsHidden().disabled(busy).accessibilityIdentifier("settings-file-icon-theme")
-                    if model.themes.contains(where: { $0.id == shell.fileIconTheme }) {
-                        Button("Remove") { Task { await model.removeSelected(selection: shell) } }
-                            .disabled(busy).accessibilityIdentifier("settings-file-icon-remove")
-                    }
-                }
-            }
-            FileIconPreview().accessibilityIdentifier("settings-file-icon-preview")
-            SettingsRow(title: String(localized: "Install")) {
-                HStack {
-                    TextField("Install", text: $model.link, prompt: Text("VS Code Marketplace or Open VSX link"))
-                        .labelsHidden()
-                        .onSubmit { Task { await model.install(selection: shell) } }
-                        .accessibilityIdentifier("settings-file-icon-link")
-                    Button("Install") { Task { await model.install(selection: shell) } }
-                        .disabled(busy || model.link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        .accessibilityIdentifier("settings-file-icon-install")
-                }
-            }
-            if let working = model.working {
-                HStack { ProgressView().controlSize(.small); Text(working).foregroundStyle(Theme.textSecondary) }
-            } else if let error = model.error ?? model.themeError {
-                Text(error).foregroundStyle(Theme.danger)
-            }
-        } header: {
-            Text("File Icons")
-        } footer: {
-            Text("Cascade comes with vscode-icons. Others install from Open VSX; themes only on the VS Code Marketplace, and themes that draw their icons with a font, are not supported.")
+@MainActor enum FileIconSettings {
+    static func section(_ model: FileIconSettingsViewModel, shell: ShellStore) -> FormSection {
+        let theme = ChoiceButton<String>(label: String(localized: "Icon theme"), identifier: "settings-file-icon-theme", quiet: true) { model.choose($0, selection: shell) }
+        let remove = PressButton(String(localized: "Remove")) { Task { await model.removeSelected(selection: shell) } }.named("settings-file-icon-remove")
+        let link = LineField(String(localized: "VS Code Marketplace or Open VSX link"), label: String(localized: "Install"), identifier: "settings-file-icon-link") { model.link = $0 }.bare()
+        link.submitted = { Task { await model.install(selection: shell) } }
+        let install = PressButton(String(localized: "Install")) { Task { await model.install(selection: shell) } }.named("settings-file-icon-install")
+        let spinner = NSProgressIndicator.small(), step = NSTextField.line(color: Theme.palette.textSecondary.nsColor), working = NSStackView.bar([spinner, step])
+        let problem = NSTextField.problem(), preview = FileIconPreview()
+        let footer = NSTextField.row(String(localized: "Cascade comes with vscode-icons. Others install from Open VSX; themes only on the VS Code Marketplace, and themes that draw their icons with a font, are not supported."),
+                                     font: .preferredFont(forTextStyle: .subheadline), color: .secondaryLabelColor)
+        let section = FormSection(String(localized: "File Icons"), footer: footer, rows: [
+            FormRow(String(localized: "Icon theme"), [theme, remove]), preview, FormRow(String(localized: "Install"), [link, install], wide: true), working, problem])
+        section.follow { [weak section] in
+            let chosen = shell.fileIconTheme, busy = model.working != nil, installed = model.themes.contains { $0.id == chosen }
+            var choices = [(value: "", title: String(localized: "None"))] + model.themes.map { (value: $0.id, title: $0.label) }
+            if !chosen.isEmpty && !installed { choices.append((chosen, String(localized: "Not installed"))) }
+            theme.show(choices, selection: chosen)
+            theme.isEnabled = !busy
+            remove.isHidden = !installed
+            remove.isEnabled = !busy
+            link.text = model.link
+            install.isEnabled = !busy && !model.link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            section?.hide(working, !busy)
+            spinner.turn(busy)
+            step.stringValue = model.working ?? ""
+            section?.say(problem, busy ? nil : model.error ?? model.themeError)
         }
+        return section
     }
 }
 
 /// Common files as the chosen theme draws them, or as the app draws them with none.
-private struct FileIconPreview: View {
+private final class FileIconPreview: NSStackView {
     private static let names = [
-        "Package.swift", "main.rs", "index.ts", "App.tsx",
-        "package.json", "Cargo.toml", "README.md", "Dockerfile",
-        ".gitignore", "Info.plist", "styles.css", "icon.png",
+        ["Package.swift", "main.rs", "index.ts", "App.tsx"],
+        ["package.json", "Cargo.toml", "README.md", "Dockerfile"],
+        [".gitignore", "Info.plist", "styles.css", "icon.png"],
     ]
+    private var icons: [(name: String, view: NSImageView)] = []
+    private var observing: Observing?
 
-    var body: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 4), alignment: .leading, spacing: 8) {
-            ForEach(Self.names, id: \.self) { name in
-                HStack(spacing: 6) {
-                    FileIcon(name: name) {
-                        Image(systemName: "doc.text").font(.system(size: 13)).foregroundStyle(Theme.textTertiary).frame(width: 16)
-                    }
-                    Text(verbatim: name).font(.callout).lineLimit(1).truncationMode(.middle)
-                }
-            }
+    init() {
+        super.init(frame: .zero)
+        orientation = .vertical
+        alignment = .leading
+        spacing = 8
+        edgeInsets = NSEdgeInsets(top: 4, left: 0, bottom: 4, right: 0)
+        setAccessibilityIdentifier("settings-file-icon-preview")
+        for names in Self.names {
+            let row = NSStackView(views: names.map { name in
+                let icon = NSImageView()
+                icon.imageScaling = .scaleProportionallyUpOrDown
+                icon.setAccessibilityElement(false)
+                NSLayoutConstraint.activate([icon.widthAnchor.constraint(equalToConstant: 16), icon.heightAnchor.constraint(equalToConstant: 16)])
+                icons.append((name, icon))
+                return NSStackView.bar([icon, NSTextField.line(name, font: .preferredFont(forTextStyle: .callout), cut: .byTruncatingMiddle)], spacing: 6)
+            })
+            row.orientation = .horizontal
+            row.distribution = .fillEqually
+            row.spacing = 8
+            addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
         }
-        .padding(.vertical, 4)
+        observing = Observing { [weak self] in self?.draw() }
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    isolated deinit { observing?.end() }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); draw() }
+
+    private func draw() {
+        let light = !effectiveAppearance.isDark, plain = NSImage(systemSymbolName: "doc.text", accessibilityDescription: nil)
+        for (name, view) in icons {
+            view.image = FileIconStore.shared.image(forFile: name, light: light) ?? plain
+            view.contentTintColor = Theme.palette.textTertiary.nsColor
+        }
     }
 }

@@ -406,6 +406,9 @@ import UniformTypeIdentifiers
     }
 
     func requestFocus() { if !retired { focusRequest &+= 1 } }
+    @ObservationIgnored private var asked = false
+    /// Once, as its form is first shown: gone back to with its session, it leaves the keyboard where it is.
+    func requestFirstFocus() { if !asked { asked = true; requestFocus() } }
 }
 
 extension NewChatViewModel: ChatComposing {

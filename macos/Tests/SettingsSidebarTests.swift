@@ -1,6 +1,6 @@
 import AppKit
-import SwiftUI
 import Testing
+@testable import Cascade
 
 /// The Settings window's sections are the main sidebar's own rows: its row height, its icon grey and
 /// its quiet selection. The list shows the section the model chose without reporting it back, and a
@@ -9,14 +9,13 @@ import Testing
     _ = NSApplication.shared
     var section = SettingsSection.general
     var reported = 0
-    let coordinator = SettingsSidebar.Coordinator(selection: Binding(get: { section }, set: { section = $0; reported += 1 }))
-    let scroll = SettingsSidebar.list(coordinator, showing: .editor)
-    scroll.frame = NSRect(x: 0, y: 0, width: 220, height: 400)
-    let window = NSWindow(contentRect: scroll.frame, styleMask: [.titled], backing: .buffered, defer: false)
+    let sidebar = SettingsSidebar { section = $0; reported += 1 }
+    sidebar.show(.editor)
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 220, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
-    window.contentView = scroll
+    window.contentView = sidebar.view
     window.layoutIfNeeded()
-    let table = try #require(coordinator.table)
+    let table = sidebar.table
     let sections = SettingsSection.allCases
     #expect(table.numberOfRows == sections.count)
     #expect(table.selectedRow == sections.firstIndex(of: .editor))
@@ -33,7 +32,7 @@ import Testing
 
     table.selectRowIndexes(IndexSet(integer: try #require(sections.firstIndex(of: .clis))), byExtendingSelection: false)
     #expect(section == .clis)
-    coordinator.show(.system)
+    sidebar.show(.system)
     #expect(table.selectedRow == sections.firstIndex(of: .system))
     #expect(section == .clis, "a section shown from the model is not reported back")
     window.close()

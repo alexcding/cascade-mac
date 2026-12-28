@@ -142,17 +142,14 @@ extension BrowserControlling {
 @MainActor struct BrowserPageFactory {
     let controls: BrowserControlsCoordinator
     let dialogs: BrowserDialogCoordinator
-    /// Nil leaves pages without the extension controller, which is what tests want.
-    let adBlocker: BrowserAdBlocker?
-    init(dialogs: BrowserDialogCoordinator = BrowserDialogCoordinator(), adBlocker: BrowserAdBlocker? = nil) {
-        self.dialogs = dialogs; self.adBlocker = adBlocker
+    init(dialogs: BrowserDialogCoordinator = BrowserDialogCoordinator()) {
+        self.dialogs = dialogs
         controls = BrowserControlsCoordinator(canPerform: {
             dialogs.enabled && !dialogs.isPresenting && dialogs.canPresent()
         })
     }
     func make(_ record: WebPageRecord) -> BrowserPage {
         let page = BrowserPage(record)
-        if let adBlocker { page.configureWebView = { adBlocker.attach(to: $0) } }
         controls.bind(page.controls, page: page, isOwned: { [weak page] in page?.isOwned() == true })
         dialogs.bind(page.dialogs, isOwned: { [weak page] in page?.isOwned() == true },
                      window: { [weak page] in page?.webView?.window })

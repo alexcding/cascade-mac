@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 import Testing
 
 private let sidebarProject = Project(id: "p1", name: "Project", repo: "o/r", color: nil, workspace: "/tmp")
@@ -1330,15 +1329,16 @@ private typealias WindowCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32
     let top = Array(entries.prefix { SidebarView.fixedIDs.contains($0.id) })
     #expect(top.map(\.id) == ["overview", "pull-requests", "automation"])
     var scrolled: [Bool] = []
-    let host = NSHostingView(rootView: VStack(spacing: 0) {
-        CocoaSidebar(entries: top, selection: .overview, onSelect: { _ in }, fixed: true)
-            .fixedSize(horizontal: false, vertical: true)
-        CocoaSidebar(entries: Array(entries.dropFirst(top.count)), selection: .overview,
-                     onSelect: { _ in }, onScrolled: { scrolled.append($0) })
-    })
+    let upper = SidebarRows(CocoaSidebar(entries: top, selection: .overview, onSelect: { _ in }, fixed: true))
+    let lower = SidebarRows(CocoaSidebar(entries: Array(entries.dropFirst(top.count)), selection: .overview,
+                                         onSelect: { _ in }, onScrolled: { scrolled.append($0) }))
+    let host = NSStackView(views: [upper.scroll, lower.scroll])
+    host.orientation = .vertical
+    host.spacing = 0
+    upper.scroll.setContentHuggingPriority(.required, for: .vertical)
+    for list in [upper.scroll, lower.scroll] { list.widthAnchor.constraint(equalTo: host.widthAnchor).isActive = true }
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 260, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
     window.contentView = host
-    host.frame = window.contentLayoutRect
     host.layoutSubtreeIfNeeded()
     func scrolls(_ view: NSView) -> [NSScrollView] { (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrolls) }
     let lists = scrolls(host).sorted { $0.convert($0.bounds, to: nil).maxY > $1.convert($1.bounds, to: nil).maxY }

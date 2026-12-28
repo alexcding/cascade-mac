@@ -1,162 +1,37 @@
-import SwiftUI
+import AppKit
 
 /// Font, rendering, theme and text bindings for the OpenCode surface.
-struct TerminalSettingsView: View {
-    let fonts: FontSettingsViewModel
-    let shell: ShellStore
-
-    var body: some View {
-        SettingsPreviewSection(identifier: "terminal") { dark in
-            TerminalThemeSample(theme: .resolved(dark ? shell.terminalDarkTheme : shell.terminalLightTheme, dark: dark),
-                                style: shell.terminalStyle)
-        }
-        FontSettingsView(model: fonts, shell: shell, kinds: [.term])
-        theme
-        rendering
-        TerminalKeybindsSection(shell: shell)
-        if let error = shell.settingsError {
-            Section { Text(error).foregroundStyle(Theme.danger) }
-        }
+@MainActor enum TerminalSettings {
+    static func sections(fonts: FontSettingsViewModel, shell: ShellStore) -> [FormSection] {
+        [SettingsPreview.section("terminal", label: String(localized: "Terminal theme preview")) { dark in
+            sample(.resolved(dark ? shell.terminalDarkTheme : shell.terminalLightTheme, dark: dark), style: shell.terminalStyle)
+        },
+         FontSettings.section(.term, model: fonts, shell: shell),
+         // Defaults match the original Cascade themes.
+         ThemeSettings.section("terminal", names: { _ in TerminalStyle.themeNames }, chosen: { $0 ? shell.terminalDarkTheme : shell.terminalLightTheme }) { [weak shell] dark, name in
+             if dark { shell?.setTerminalTheme(dark: name) } else { shell?.setTerminalTheme(light: name) }
+         },
+         rendering(shell), TerminalKeybindsSection(shell: shell), .problem({ shell.settingsError })]
     }
 
-    // MARK: - Rendering
-
-    @ViewBuilder private var rendering: some View {
-        Section("Rendering") {
-            SettingsRow(title: String(localized: "Thicker text"),
-                        caption: String(localized: "Make terminal text thicker. Turn off for thinner strokes.")) {
-                Toggle("Thicker text", isOn: Binding(get: { shell.terminalFontThicken }, set: shell.setTerminalFontThicken))
-                    .labelsHidden().accessibilityIdentifier("settings-terminal-thicken")
-            }
-            if shell.terminalFontThicken {
-                LabeledContent {
-                    VStack(spacing: 1) {
-                        Slider(value: Binding(get: { Double(shell.terminalFontThickenStrength) },
-                                              set: { shell.setTerminalFontThickenStrength(Int($0.rounded())) }),
-                               in: Double(TerminalStyle.thickenStrengthRange.lowerBound)...Double(TerminalStyle.thickenStrengthRange.upperBound),
-                               step: 1)
-                            .accessibilityIdentifier("settings-terminal-thicken-strength")
-                            .accessibilityValue("\(shell.terminalFontThickenStrength), default \(TerminalStyle.defaultThickenStrength)")
-                        SliderDefaultMarker(value: Double(TerminalStyle.defaultThickenStrength),
-                                            range: Double(TerminalStyle.thickenStrengthRange.lowerBound)...Double(TerminalStyle.thickenStrengthRange.upperBound))
-                    }
-                } label: {
-                    Text("Weight adjustment: \(shell.terminalFontThickenStrength)")
-                    Text("Available weights depend on the font. The default font has regular and bold.")
-                }
-            }
+    private static func rendering(_ shell: ShellStore) -> FormSection {
+        let thicker = Checkbox("") { [weak shell] in shell?.setTerminalFontThicken($0) }
+        thicker.describe(String(localized: "Thicker text"), identifier: "settings-terminal-thicken")
+        let strength = DefaultSlider(TerminalStyle.thickenStrengthRange, standard: TerminalStyle.defaultThickenStrength, label: String(localized: "Weight adjustment: \(TerminalStyle.defaultThickenStrength)"),
+                                     identifier: "settings-terminal-thicken-strength") { [weak shell] in shell?.setTerminalFontThickenStrength($0) }
+        let weight = FormRow("", about: String(localized: "Available weights depend on the font. The default font has regular and bold."), [strength], wide: true)
+        let section = FormSection(String(localized: "Rendering"), rows: [
+            FormRow(String(localized: "Thicker text"), about: String(localized: "Make terminal text thicker. Turn off for thinner strokes."), [thicker]), weight])
+        section.follow { [weak section] in
+            thicker.state = shell.terminalFontThicken ? .on : .off
+            section?.hide(weight, !shell.terminalFontThicken)
+            strength.value = shell.terminalFontThickenStrength
+            weight.title.stringValue = String(localized: "Weight adjustment: \(shell.terminalFontThickenStrength)")
         }
+        return section
     }
 
-    // MARK: - Theme
-
-    /// One theme per appearance, so the terminal follows the app between light and dark the same
-    /// way the rest of the window does. Defaults match the original Cascade themes.
-    @ViewBuilder private var theme: some View {
-        Section("Theme") {
-            themeRow(title: String(localized: "Dark"), identifier: "dark", selection: shell.terminalDarkTheme) { shell.setTerminalTheme(dark: $0) }
-            themeRow(title: String(localized: "Light"), identifier: "light", selection: shell.terminalLightTheme) { shell.setTerminalTheme(light: $0) }
-        }
-    }
-
-    @ViewBuilder
-    private func themeRow(title: String, identifier: String, selection: String,
-                          set: @escaping (String) -> Void) -> some View {
-        SettingsRow(title: title) {
-            Picker(title, selection: Binding(get: { selection }, set: set)) {
-                Text("Default").tag("")
-                ForEach(TerminalStyle.themeNames, id: \.self) { Text($0).tag($0) }
-            }
-            .labelsHidden().accessibilityIdentifier("settings-terminal-theme-\(identifier)")
-        }
-    }
-}
-
-// MARK: - Keybindings
-
-/// Each row commits on Return so unfinished bindings stay local.
-struct TerminalKeybindsSection: View {
-    let shell: ShellStore
-
-    /// One row of the editor. Identity is stable across removals so focus and bindings never
-    /// point at a neighbour after a delete.
-    private struct Row: Identifiable, Equatable {
-        let id = UUID()
-        var text: String
-    }
-
-    @State private var rows: [Row] = []
-    @FocusState private var focused: Row.ID?
-
-    var body: some View {
-        Section {
-            ForEach($rows) { $row in
-                HStack(spacing: 8) {
-                    TextField("key=action", text: $row.text)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(.body, design: .monospaced))
-                        .focused($focused, equals: row.id)
-                        .onSubmit(commit)
-                        .accessibilityIdentifier("settings-terminal-keybind-\(row.id.uuidString)")
-                    Button {
-                        rows.removeAll { $0.id == row.id }
-                        commit()
-                    } label: { Image(systemName: "minus.circle") }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel("Remove keybind")
-                }
-            }
-            HStack {
-                Button("Add Keybind") {
-                    let row = Row(text: "")
-                    rows.append(row)
-                    focused = row.id
-                }
-                .accessibilityIdentifier("settings-terminal-keybind-add")
-                Spacer()
-                Button("Reset to Defaults") { shell.setTerminalKeybinds(TerminalStyle.defaultKeybinds) }
-                    .disabled(shell.terminalKeybinds == TerminalStyle.defaultKeybinds)
-            }
-        } header: {
-            Text("Keybindings")
-        } footer: {
-            Text("Enter modifiers and a key followed by “=text:” and the text to send. Use `\\x1b` for Escape. The defaults make Shift+Return insert a newline and Shift+Delete clear the line. Press Return to save a row.")
-        }
-        .onAppear { rows = shell.terminalKeybinds.map { Row(text: $0) } }
-        .onChange(of: shell.terminalKeybinds) { _, next in
-            // An external change (sync, reset) replaces the rows; a blank row being typed survives.
-            if rows.map(\.text).filter({ !$0.isEmpty }) != next { rows = next.map { Row(text: $0) } }
-        }
-    }
-
-    /// Saves every row; blank rows are dropped. When the store refuses a malformed row it shows
-    /// the reason in the section's error line; the rows reload from what is actually bound so
-    /// the list never disagrees with the terminal, and the malformed rows stay at the end to fix.
-    private func commit() {
-        rows.removeAll { $0.text.trimmingCharacters(in: .whitespaces).isEmpty }
-        if !shell.setTerminalKeybinds(rows.map(\.text)) {
-            let broken = rows.filter { TerminalStyle.keybindProblem($0.text) != nil }
-            rows = shell.terminalKeybinds.map { Row(text: $0) } + broken
-        }
-    }
-}
-
-/// A short shell session drawn in the selected theme.
-private struct TerminalThemeSample: View {
-    let theme: TerminalColors
-    let style: TerminalStyle
-
-    // The sample is SwiftUI text. Match the face choices of the bundled
-    // regular/bold pair and the intermediate weights available in SF Mono.
-    private var sampleWeight: Font.Weight {
-        let weight = style.renderWeight
-        if style.renderFamily == "JetBrains Mono" { return weight > 500 ? .bold : .regular }
-        if weight > 600 { return .bold }
-        if weight > 500 { return .semibold }
-        return weight > 400 ? .medium : .regular
-    }
-
-    /// nil is the foreground; a number is an ANSI palette index.
+    /// A short shell session. nil is the foreground; a number is an ANSI palette index.
     private static let lines: [[(String, Int?)]] = [
         [("~/Workspace/cascade", 4), (" on ", nil), ("main", 5), (" ✔", 2)],
         [("❯ ", 2), ("git status --short", nil)],
@@ -165,40 +40,79 @@ private struct TerminalThemeSample: View {
         [("❯ ", 2), ("cargo test", nil)],
         [("test result: ", nil), ("ok", 10), (". 42 passed; ", nil), ("0 failed", 8)],
     ]
+    private static func sample(_ theme: TerminalColors, style: TerminalStyle) -> SettingsPreview.Sample {
+        func color(_ hex: String) -> NSColor { CodeTheme.color(UInt32(hex.trimmingCharacters(in: CharacterSet(charactersIn: "#")), radix: 16) ?? 0) }
+        // The face choices of the bundled regular/bold pair, and the intermediate weights available in SF Mono.
+        let weight = style.renderWeight
+        let drawn: NSFont.Weight = style.renderFamily == "JetBrains Mono" ? (weight > 500 ? .bold : .regular)
+            : weight > 600 ? .bold : weight > 500 ? .semibold : weight > 400 ? .medium : .regular
+        return .init(text: SettingsPreview.text(lines, font: style.font.sampleFont(drawn)) { color($0.map { theme.palette[$0] } ?? theme.foreground) },
+                     background: color(theme.background), swatches: theme.palette.prefix(16).map(color))
+    }
+}
 
-    private static func color(_ hex: String) -> Color {
-        let value = UInt32(hex.trimmingCharacters(in: CharacterSet(charactersIn: "#")), radix: 16) ?? 0
-        return Color(nsColor: CodeTheme.color(value))
+// MARK: - Keybindings
+
+/// Each row commits on Return so unfinished bindings stay local. A row keeps its field across removals, so focus and bindings never
+/// point at a neighbour after a delete.
+final class TerminalKeybindsSection: FormSection {
+    private let shell: ShellStore
+    private var lines: [(row: NSView, field: LineField)] = []
+    private let foot: NSStackView
+    private let reset: PressButton
+    private let add: PressButton
+
+    init(shell: ShellStore) {
+        self.shell = shell
+        add = PressButton(String(localized: "Add Keybind"), press: {}).named("settings-terminal-keybind-add")
+        reset = PressButton(String(localized: "Reset to Defaults")) { [weak shell] in _ = shell?.setTerminalKeybinds(TerminalStyle.defaultKeybinds) }
+        foot = NSStackView.bar([add], [reset])
+        super.init(String(localized: "Keybindings"),
+                   footer: NSTextField.row(String(localized: "Enter modifiers and a key followed by “=text:” and the text to send. Use `\\x1b` for Escape. The defaults make Shift+Return insert a newline and Shift+Delete clear the line. Press Return to save a row.").replacingOccurrences(of: "`", with: ""),
+                                           font: .preferredFont(forTextStyle: .subheadline), color: .secondaryLabelColor))
+        add.press = { [unowned self] in
+            lines.append(line(""))
+            arrange()
+            window?.makeFirstResponder(lines.last?.field)
+        }
+        follow { [weak self] in self?.read() }
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// An external change (sync, reset) replaces the rows; a blank row being typed survives.
+    private func read() {
+        let bound = shell.terminalKeybinds
+        reset.isEnabled = bound != TerminalStyle.defaultKeybinds
+        if lines.isEmpty || lines.map(\.field.text).filter({ !$0.isEmpty }) != bound { lines = bound.map(line) }
+        arrange()
+    }
+    private func arrange() { set(lines.map(\.row) + [foot]) }
+
+    private func line(_ text: String) -> (row: NSView, field: LineField) {
+        let field = LineField("key=action", identifier: "settings-terminal-keybind-\(UUID().uuidString)")
+        field.text = text
+        field.font = .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        field.submitted = { [unowned self] in commit() }
+        let remove = GlyphButton("minus.circle", size: 13, weight: .regular, side: 20, label: String(localized: "Remove keybind")) { [unowned self, unowned field] in
+            lines.removeAll { $0.field === field }
+            commit()
+        }
+        remove.contentTintColor = .secondaryLabelColor
+        let row = NSStackView(views: [field, remove])
+        row.orientation = .horizontal
+        row.spacing = 8
+        return (row, field)
     }
 
-    private var sample: AttributedString {
-        let foreground = Self.color(theme.foreground)
-        var result = AttributedString()
-        for (index, line) in Self.lines.enumerated() {
-            for (text, slot) in line {
-                var part = AttributedString(text)
-                part.foregroundColor = slot.map { Self.color(theme.palette[$0]) } ?? foreground
-                result += part
-            }
-            if index < Self.lines.count - 1 { result += AttributedString("\n") }
+    /// Saves every row; blank rows are dropped. When the store refuses a malformed row it shows
+    /// the reason in the section's error line; the rows reload from what is actually bound so
+    /// the list never disagrees with the terminal, and the malformed rows stay at the end to fix.
+    private func commit() {
+        lines.removeAll { $0.field.text.trimmingCharacters(in: .whitespaces).isEmpty }
+        if !shell.setTerminalKeybinds(lines.map(\.field.text)) {
+            let broken = lines.filter { TerminalStyle.keybindProblem($0.field.text) != nil }
+            lines = shell.terminalKeybinds.map(line) + broken
         }
-        return result
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(sample).font(style.font.sampleFont.weight(sampleWeight)).lineSpacing(CGFloat(style.font.size) * 0.2)
-            HStack(spacing: 3) {
-                ForEach(0..<16, id: \.self) { index in
-                    RoundedRectangle(cornerRadius: 3).fill(Self.color(theme.palette[index])).frame(width: 16, height: 10)
-                }
-            }
-            .accessibilityHidden(true)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(Self.color(theme.background))
-        .accessibilityLabel("Terminal theme preview")
-        .accessibilityIdentifier("settings-terminal-preview")
+        arrange()
     }
 }

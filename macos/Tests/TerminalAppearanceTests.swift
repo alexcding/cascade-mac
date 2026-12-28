@@ -113,6 +113,8 @@ import Testing
     let bold = try await sample()
     #expect(bold.ink > regular.ink * 1.1)
     state.style.thickenStrength = 0
-    let restored = try await sample()
+    // A capture taken while the rows are repainted may still hold some of the last look.
+    var restored = try await sample()
+    for _ in 0..<5 where abs(restored.ink - regular.ink) >= 1 { restored = try await sample() }
     #expect(abs(restored.ink - regular.ink) < 1)
 }

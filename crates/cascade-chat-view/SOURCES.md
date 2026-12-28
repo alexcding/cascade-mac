@@ -39,18 +39,19 @@ Rune's `FontSmoothing::Off` keeps anti-aliased edges while disabling the additio
 stroke dilation. To compare the two settings on a fixed fixture, run `rune-page` with `--font-smoothing on` and
 `--font-smoothing off` at the same scale.
 
-### iOS system fonts
+### System fonts
 
 Use Xcode or `ios/build.sh` for iOS. A plain `cargo build` uses upstream Rune without the local patch.
-`ios/rune-fonts.py` finds the locked `rune-text-fonts` crate through Cargo metadata, copies it into
-the build directory and applies `ios/rune-fonts.patch` with a [Cargo path override](https://doc.rust-lang.org/cargo/reference/overriding-dependencies.html#paths-overrides).
-The checkout in Cargo's cache stays untouched. The Mac has no override.
+`rune-fonts.py` finds the locked `rune-text-fonts` crate through Cargo metadata, copies it into
+the build directory and applies `rune-fonts.patch` with a [Cargo path override](https://doc.rust-lang.org/cargo/reference/overriding-dependencies.html#paths-overrides).
+The checkout in Cargo's cache stays untouched. Both apps' libraries and the Mac's terminal (`crates/opencode-terminal/build.sh`) are built with it.
 
 Rune's [font loader](https://github.com/anomalyco/rune/blob/591bc516d500b169855c176a50eab40f38c11dec/crates/rune-text-fonts/src/fonts/system_fonts/mmap.rs)
 copies files unless it recognizes their canonical paths as immutable. The patch recognizes the iOS system's
 FontServices CorePrivate directory. For simulator paths prefixed by a runtime root, it requires both a system
 font directory and a local read-only volume, checked on the open descriptor. Other paths retain Rune's original
-policy. The glyphs still come from the same fonts. On a Rune upgrade, run `fallbackFontsKeepTheChatFootprintSmall` and
+policy. On the Mac it recognizes the FontServices framework on the sealed system volume: PingFang UI is there, and
+copying it took 59 MB from the first Chinese character on. The glyphs still come from the same fonts. On a Rune upgrade, run `fallbackFontsKeepTheChatFootprintSmall` and
 `aPageOfEveryKindTogetherScrollsInTime` in `ios/Tests/ChatScrollTests.swift` to check whether the override can be retired.
 
 ## File by file

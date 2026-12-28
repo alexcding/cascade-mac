@@ -1,63 +1,38 @@
-import SwiftUI
+import AppKit
 
 // A dialog's form pieces: a label above its control, a muted hint under it, a hairline-topped
-// section with a title, and the dialog's own title. All in one size, the system alerts'
-// (`Theme.Typography.dialogText`).
-struct SheetTitle: View {
-    let text: String
-    init(_ text: String) { self.text = text }
-    var body: some View { Text(text).font(Theme.Typography.dialogTitle).padding(.bottom, 16) }
+// section with a title, and the dialog's own title. All in one size, the system alerts'.
+extension NSFont {
+    static var dialogText: NSFont { NSFont.systemFont(ofSize: NSFont.systemFontSize) }
+    static var dialogTitle: NSFont { NSFont.boldSystemFont(ofSize: NSFont.systemFontSize) }
+    static var dialogLabel: NSFont { NSFont.systemFont(ofSize: NSFont.systemFontSize, weight: .semibold) }
+    static var dialogCode: NSFont { NSFont.monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular) }
 }
 
-struct SheetField<Content: View>: View {
-    let label: String
-    var last = false
-    @ViewBuilder let content: Content
-
-    init(_ label: String, last: Bool = false, @ViewBuilder content: () -> Content) {
-        self.label = label; self.last = last; self.content = content()
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(label).font(Theme.Typography.dialogLabel).foregroundStyle(.secondary)
-            content
-        }
-        .padding(.bottom, last ? 0 : 14)
+extension FormStack {
+    func title(_ text: String) { add(NSTextField.note(text, font: .dialogTitle), after: 16) }
+    /// A control under its label.
+    func label(_ text: String) { add(NSTextField.note(text, font: .dialogLabel, color: .secondaryLabelColor), after: 5) }
+    /// A rule across, then the section's title.
+    func section(_ title: String) {
+        add(NSView.rule(), after: 16)
+        add(NSTextField.note(title, font: .dialogLabel), after: 12)
     }
 }
 
-struct SheetHint: View {
-    let text: Text
-    var isError = false
-    init(_ text: String, isError: Bool = false) { self.text = Text(text); self.isError = isError }
-    init(_ text: Text) { self.text = text }
-
-    var body: some View {
-        text.font(Theme.Typography.dialogText).lineSpacing(3)
-            .foregroundStyle(isError ? Color.red : Color(nsColor: .tertiaryLabelColor))
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.top, 1)
+/// A muted line under a control; `code` in it is set apart. In red it is what went wrong.
+final class SheetHint: NSTextField {
+    static func make(_ text: String = "", code: [String] = [], bad: Bool = false) -> SheetHint {
+        let hint = SheetHint(wrappingLabelWithString: "")
+        hint.isSelectable = bad
+        hint.show(text, code: code, bad: bad)
+        return hint
     }
-}
-
-struct SheetSection<Content: View>: View {
-    let title: String
-    @ViewBuilder let content: Content
-
-    init(_ title: String, @ViewBuilder content: () -> Content) { self.title = title; self.content = content() }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Divider().padding(.bottom, 16)
-            Text(title).font(Theme.Typography.dialogLabel).padding(.bottom, 12)
-            content
-        }
-        .padding(.top, 4)
+    func show(_ text: String, code: [String] = [], bad: Bool = false) {
+        let line = NSMutableParagraphStyle()
+        line.lineSpacing = 3
+        let words = NSMutableAttributedString(attributedString: .marked(text, font: .dialogText, color: bad ? .systemRed : .tertiaryLabelColor, parts: code, [.font: NSFont.dialogCode]))
+        words.addAttribute(.paragraphStyle, value: line, range: NSRange(location: 0, length: words.length))
+        attributedStringValue = words
     }
-}
-
-/// .code-chip: an inline monospaced token inside a hint.
-func sheetCode(_ value: String) -> Text {
-    Text(value).font(Theme.Typography.dialogCode)
 }

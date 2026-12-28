@@ -41,7 +41,7 @@ extension AppViewModel {
         guard event.type == "control", let key = event.key, let op = event.op, let api else { return }
         Task { [weak self] in
             guard let self else { return }
-            // The first ask: SwiftUI is given a moment to build what it shows.
+            // The first ask: the pages are given a moment to give what they show.
             if AppControl.prepare() { try? await Task.sleep(for: .milliseconds(500)) }
             let started = Date()
             let result: JSONValue = switch op {

@@ -1,5 +1,5 @@
+import AppKit
 import AVFoundation
-import SwiftUI
 
 /// These buttons only open a pane. Permission changes stay in System Settings.
 enum VoicePrivacyPane: String, CaseIterable {
@@ -34,42 +34,37 @@ enum VoicePrivacyPane: String, CaseIterable {
     }
 }
 
-struct VoicePrivacyLinks: ViewModifier {
-    let voice: VoiceControl
-    @AppStorage(VoiceMacControl.key) private var otherApps = false
-    @AppStorage(VoicePictures.key) private var pictures = true
-    @State private var panes: [VoicePrivacyPane] = []
-
-    private func refresh() {
-        panes = VoicePrivacyPane.missing(
-            microphone: AVCaptureDevice.authorizationStatus(for: .audio),
-            otherApps: otherApps, trusted: VoiceMacControl.trusted(),
-            needsDisplay: pictures && !voice.desktop.choosing && voice.desktop.selection == nil,
-            screenAccess: CGPreflightScreenCaptureAccess())
+extension VoicePrivacyPane {
+    /// What is missing now, for what is switched on.
+    @MainActor static func missing(for voice: VoiceControl) -> [Self] {
+        let choosing = voice.desktop.choosing, selection = voice.desktop.selection
+        // Asked again each time help is.
+        _ = voice.permissionHelp
+        return missing(microphone: AVCaptureDevice.authorizationStatus(for: .audio), otherApps: UserDefaults.standard.bool(forKey: VoiceMacControl.key),
+                       trusted: VoiceMacControl.trusted(), needsDisplay: PreferenceSwitch.isOn(VoicePictures.key, standard: true) && !choosing && selection == nil,
+                       screenAccess: CGPreflightScreenCaptureAccess())
     }
+}
 
-    func body(content: Content) -> some View {
-        content
-            .onAppear(perform: refresh)
-            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refresh() }
-            .onChange(of: otherApps) { refresh() }
-            .onChange(of: pictures) { refresh() }
-            .onChange(of: voice.desktop.choosing) { refresh() }
-            .onChange(of: voice.desktop.selection) { refresh() }
-            .onChange(of: voice.permissionHelp) { refresh() }
+/// A link to each pane of System Settings where something voice control needs is refused.
+final class VoicePrivacyList: NSStackView {
+    private let links = VoicePrivacyPane.allCases.map { ($0, LinkButton($0.title, symbol: "arrow.up.right.square", to: $0.url, identifier: $0.identifier)) }
 
-        if !panes.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Open Privacy Settings").font(.caption).foregroundStyle(.secondary)
-                ForEach(panes, id: \.self) { pane in
-                    Button { NSWorkspace.shared.open(pane.url) } label: {
-                        Label(pane.title, systemImage: "arrow.up.right.square")
-                            .multilineTextAlignment(.leading)
-                    }
-                    .buttonStyle(.link)
-                    .accessibilityIdentifier(pane.identifier)
-                }
-            }
-        }
+    init() {
+        super.init(frame: .zero)
+        orientation = .vertical
+        alignment = .leading
+        spacing = 6
+        detachesHiddenViews = true
+        addArrangedSubview(NSTextField.caption(String(localized: "Open Privacy Settings"), color: .secondaryLabelColor))
+        links.forEach { addArrangedSubview($1) }
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// Whether there is anything to link to.
+    @discardableResult func refresh(_ voice: VoiceControl) -> Bool {
+        let panes = VoicePrivacyPane.missing(for: voice)
+        for (pane, link) in links { link.isHidden = !panes.contains(pane) }
+        return !panes.isEmpty
     }
 }

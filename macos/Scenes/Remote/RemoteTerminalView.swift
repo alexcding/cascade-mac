@@ -1,4 +1,4 @@
-import SwiftUI
+import AppKit
 
 /// A paired Mac's session, opened here: its agent's terminal on that Mac, live, typed into from
 /// this one. The agent runs there with that Mac's CLI and sign-ins; this Mac only attaches. The
@@ -165,37 +165,69 @@ import SwiftUI
     }
 }
 
-struct RemoteTerminalView: View {
+@MainActor final class RemoteTerminalController: NSViewController {
     let model: RemoteTerminalModel
+    private let terminal: TerminalPaneController
+    private var chat: TranscriptChatOverlay?
+    private let foot = ClearStack()
+    private let failure = NSTextField.note(font: .preferredFont(forTextStyle: .caption1), color: Theme.palette.danger.nsColor)
+    private lazy var again = PressButton("") { [model] in model.reconnect() }
+    private var observing: [Observing] = []
 
-    var body: some View {
-        TerminalPane(session: model.terminal)
-            .allowsHitTesting(!model.showsChat)
-            .overlay(alignment: .top) {
-                if model.showsChat, let chat = model.chat {
-                    let state = model.agentState()
-                    TranscriptChatOverlay(chat: chat, workspace: nil, agent: model.agent, busy: state?.busy == true, idle: state?.idle == true,
-                                          asking: state?.asking ?? state?.needsInput ?? false, startedAt: nil, active: true)
-                }
-            }
-            .overlay(alignment: .bottom) {
-                if model.isOver {
-                    VStack(spacing: 8) {
-                        if let error = model.startError {
-                            Text(error).font(.caption).foregroundStyle(Theme.danger)
-                        }
-                        Button(model.neverAttached ? String(localized: "Start on \(model.macName)") : String(localized: "Reconnect")) {
-                            model.reconnect()
-                        }
-                        .disabled(model.starting)
-                        .accessibilityIdentifier("remote-terminal-reconnect")
-                    }
-                    .padding(16)
-                }
-            }
-            .onChange(of: model.replacementRun, initial: true) { model.reattachIfReady() }
-            .accessibilityIdentifier("remote-terminal")
+    init(_ model: RemoteTerminalModel) {
+        self.model = model
+        terminal = TerminalPaneController(session: model.terminal)
+        super.init(nibName: nil, bundle: nil)
     }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func loadView() {
+        view = NSView()
+        view.setAccessibilityElement(true)
+        view.setAccessibilityRole(.group)
+        view.setAccessibilityIdentifier("remote-terminal")
+        addChild(terminal)
+        terminal.view.fill(view)
+        failure.alignment = .center
+        foot.orientation = .vertical
+        foot.spacing = 8
+        foot.detachesHiddenViews = true
+        [failure, again].forEach(foot.addArrangedSubview)
+        foot.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(foot)
+        NSLayoutConstraint.activate([foot.centerXAnchor.constraint(equalTo: view.centerXAnchor), foot.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -16),
+                                     foot.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -32)])
+        observing = [
+            Observing { [weak self] in self?.update() },
+            Observing(reading: { [model] in model.replacementRun }) { [model] _ in model.reattachIfReady() },
+        ]
+    }
+
+    private func update() {
+        let next = model.showsChat ? model.chat : nil
+        if next !== chat?.chat {
+            chat?.leave()
+            chat?.removeFromSuperview()
+            chat = next.map { [model] next in
+                TranscriptChatOverlay(chat: next, workspace: nil, agent: model.agent) {
+                    let state = model.agentState()
+                    return .init(busy: state?.busy == true, idle: state?.idle == true, asking: state?.asking ?? state?.needsInput ?? false)
+                }
+            }
+            if let chat {
+                chat.frame = view.bounds
+                chat.autoresizingMask = [.width, .height]
+                view.addSubview(chat, positioned: .below, relativeTo: foot)
+            }
+        }
+        foot.isHidden = !model.isOver
+        failure.stringValue = model.startError ?? ""
+        failure.isHidden = model.startError == nil
+        again.title = model.neverAttached ? String(localized: "Start on \(model.macName)") : String(localized: "Reconnect")
+        again.describe(again.title, identifier: "remote-terminal-reconnect")
+        again.isEnabled = !model.starting
+    }
+    isolated deinit { observing.forEach { $0.end() } }
 }
 
 extension RemoteTerminalModel: HashableObject {}

@@ -1,0 +1,64 @@
+--- a/src/fonts/system_fonts/mmap.rs
++++ b/src/fonts/system_fonts/mmap.rs
+@@ -357,6 +357,46 @@
+     read_bounded(file, len)
+ }
+-
++
++/// macOS keeps PingFang UI inside FontServices on the sealed system volume.
++/// Copying it costs 59 MB from the first Chinese character on.
++#[cfg(target_os = "macos")]
++fn macos_system_font(path: &Path) -> bool {
++    path.starts_with("/System/Library/PrivateFrameworks/FontServices.framework")
++}
++
++/// iOS stores system faces such as PingFang UI inside FontServices on the
++/// sealed system volume. Simulator files have a runtime-specific prefix.
++#[cfg(target_os = "ios")]
++fn ios_system_font(file: &std::fs::File, path: &Path) -> bool {
++    if path.starts_with("/System/Library/PrivateFrameworks/FontServices.framework/CorePrivate") {
++        return true;
++    }
++    #[cfg(target_abi = "sim")]
++    {
++        use std::os::fd::AsRawFd;
++        // A path suffix alone cannot establish that a file is immutable.
++        if !path.ancestors().any(|dir| {
++            dir.ends_with("RuntimeRoot/System/Library/Fonts")
++                || dir.ends_with("RuntimeRoot/System/Library/PrivateFrameworks/FontServices.framework/CorePrivate")
++        }) {
++            return false;
++        }
++        let mut fs = std::mem::MaybeUninit::<libc::statfs>::uninit();
++        // SAFETY: file remains open, and we only read the buffer after success.
++        if unsafe { libc::fstatfs(file.as_raw_fd(), fs.as_mut_ptr()) } != 0 {
++            return false;
++        }
++        let flags = unsafe { fs.assume_init() }.f_flags;
++        let required = (libc::MNT_LOCAL | libc::MNT_RDONLY) as u32;
++        flags & required == required
++    }
++    #[cfg(not(target_abi = "sim"))]
++    {
++        let _ = file;
++        false
++    }
++}
++
+ /// Loads an already-opened regular non-reparse file, skipping canonical-path lookup below
+ /// [`MMAP_THRESHOLD`] and verifying immutability from the live handle at or above it.
+ #[cfg(not(target_arch = "wasm32"))]
+@@ -365,6 +405,12 @@
+     let allow_mmap = meta.len() >= MMAP_THRESHOLD
+         && canonical_path_of_file(file, path, meta)
+             .as_deref()
+-            .is_some_and(is_immutable_canonical_system_font_path);
++            .is_some_and(|canonical| {
++                #[cfg(target_os = "ios")]
++                if ios_system_font(file, canonical) { return true; }
++                #[cfg(target_os = "macos")]
++                if macos_system_font(canonical) { return true; }
++                is_immutable_canonical_system_font_path(canonical)
++            });
+     map_or_read_bounded(file, len, allow_mmap)
+ }

@@ -1,13 +1,12 @@
 import AppKit
 import LinkPresentation
 import Observation
-import SwiftUI
 import UniformTypeIdentifiers
 
 /// Site icons for web tabs, keyed by host. The icon the site's page declares is tried first,
 /// then `/favicon.ico`, then DuckDuckGo's icon service for public hosts. Images live
 /// for the process; a finished fetch posts `SidebarAvatars.loaded` for the AppKit surfaces that
-/// listen (the tray), and `images` is observable so SwiftUI views update on their own.
+/// listen (the tray), and `images` is observable so views that observe it update on their own.
 @MainActor @Observable final class FaviconStore {
     static let shared = FaviconStore()
     private(set) var images: [String: NSImage] = [:]
@@ -77,30 +76,5 @@ import UniformTypeIdentifiers
         }
         guard let data, let image = NSImage(data: data), image.size.width > 0 else { return nil }
         return image
-    }
-}
-
-/// The favicon for `url` at toolbar size, or a globe until one has loaded.
-struct FaviconImage: View {
-    let url: String
-    var size: CGFloat = 16
-    /// The globe's point size when there is no favicon; nil fills the box, as a small icon should.
-    var fallbackSize: CGFloat?
-    private var store = FaviconStore.shared
-
-    init(url: String, size: CGFloat = 16, fallbackSize: CGFloat? = nil) { self.url = url; self.size = size; self.fallbackSize = fallbackSize }
-
-    var body: some View {
-        if let image = store.image(forURL: url) {
-            Image(nsImage: image)
-                .resizable()
-                .interpolation(.high)
-                .scaledToFit()
-                .frame(width: size, height: size)
-                .clipShape(RoundedRectangle(cornerRadius: 3))
-        } else {
-            Image(systemName: "globe").font(.system(size: fallbackSize ?? size - 2)).foregroundStyle(.secondary)
-                .frame(width: size, height: size)
-        }
     }
 }

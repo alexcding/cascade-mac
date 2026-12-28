@@ -1,5 +1,5 @@
 import AppKit
-import SwiftUI
+import Observation
 
 /// A file the working changes touch, as the list beside the diff shows it. `index` is its place
 /// among the diff page's files, or among the untracked files, which is how the page finds it.
@@ -42,28 +42,36 @@ extension FileTreeNode where File == ChangedFile {
     static func tree(_ files: [ChangedFile]) -> [ChangedFileNode] { tree(files, path: \.path, id: \.id) }
 }
 
+/// What the person did in the list: its filter, the file chosen and the folders closed.
+@MainActor @Observable final class ChangedFilesTree {
+    var query = ""
+    var selection: String?
+    var expansion = FileTreeExpansion(startsOpen: true)
+}
+
 /// The changed files beside the diff, in the tree of their folders, under a field that narrows
 /// them: the same panel, rows and icons as the editor's worktree files (`FileTreePanel`). Each row
 /// is its icon and name alone, with no counts or status letter, so the narrow column keeps its
 /// width for names; a deleted file is struck through. Choosing one scrolls the diff to it;
 /// choosing it again goes back to it.
-struct ChangedFilesView: View {
-    let files: [ChangedFile]
-    let reveal: (ChangedFile) -> Void
-    @State private var query = ""
-    @State private var selection: String?
+@MainActor final class ChangedFilesSource: FileTreeSource {
+    private let diff: DiffViewModel
+    init(_ diff: DiffViewModel) { self.diff = diff }
 
-    private var shown: [ChangedFile] {
-        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.isEmpty ? files : files.filter { $0.path.localizedCaseInsensitiveContains(text) }
+    private var nodes: [ChangedFileNode] {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines), files = diff.changedFiles
+        return ChangedFileNode.tree(text.isEmpty ? files : files.filter { $0.path.localizedCaseInsensitiveContains(text) })
     }
-
-    var body: some View {
-        let nodes = ChangedFileNode.tree(shown)
-        FileTreePanel(query: $query, nodes: nodes, selection: $selection, empty: String(localized: "No changed files"),
-                      startsOpen: true, submit: { ChangedFileNode.firstFile(nodes).map(reveal) }, tapped: reveal,
-                      struck: { $0.status == .deleted })
-        .accessibilityLabel(String(localized: "Changed files"))
-        .accessibilityIdentifier("changed-files")
+    var query: String { get { diff.tree.query } set { diff.tree.query = newValue } }
+    var expansion: FileTreeExpansion { get { diff.tree.expansion } set { diff.tree.expansion = newValue } }
+    var selection: String? { diff.tree.selection }
+    var items: [FileTreeItem] { FileTreeItem.list(nodes) { $0.status == .deleted } }
+    let empty = String(localized: "No changed files")
+    let name = String(localized: "Changed files"), identifier = "changed-files"
+    func submit() { ChangedFileNode.firstFile(nodes).map(diff.reveal) }
+    func choose(_ id: String) {
+        guard let file = diff.changedFiles.first(where: { $0.id == id }) else { return }
+        diff.tree.selection = id
+        diff.reveal(file)
     }
 }

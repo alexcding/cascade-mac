@@ -10,6 +10,11 @@ import Testing
     var actions: [SessionWorkspaceViewModel.Action] = []
     var contextIDs: [String] = []
     func workspaceState(in context: WorkspaceContext) -> SessionWorkspaceState { state }
+    var transcriptReads = 0
+    func agentTranscript(cli: String, worktree: String, since: String?, conversation: String?) async throws -> AgentTranscript {
+        transcriptReads += 1
+        return AgentTranscript(revision: "", turns: [], hooks: nil)
+    }
     func record(_ action: SessionWorkspaceViewModel.Action, in context: WorkspaceContext) {
         actions.append(action); contextIDs.append(context.id)
     }
@@ -455,4 +460,83 @@ import Testing
     #expect(SessionWorkspaceToolbar(context: context, model: model).toolbar.leading.map(\.id) == ["build-title"])
     service.state.project?.ide = "vscode"
     #expect(SessionWorkspaceToolbar(context: context, model: model).toolbar.leading.map(\.id) == ["title"])
+}
+
+@MainActor private func views<V: NSView>(_ type: V.Type, in root: NSView) -> [V] {
+    ((root as? V).map { [$0] } ?? []) + root.subviews.flatMap { views(type, in: $0) }
+}
+
+/// The pane's body shows one tab at a time, each made as it is shown: a new tab's cards, then what one of them opens.
+@MainActor @Test func aNewTabsCardOpensInThePaneInItsPlace() async throws {
+    _ = NSApplication.shared
+    let context = WorkspaceContext(id: "task:cards", sourceURL: "", title: "Cards")
+    let service = WorkspaceFixture()
+    context.configureWorkspace(factory: NativeWorkspaceFeatureFactory(), service: service)
+    let model = try #require(context.workspaceViewModel)
+    service.state.session = WorkspaceSession(id: "cards", projectId: "p", workspace: "/tmp", worktree: "/tmp/cards", title: "Cards",
+                                             branch: "cards", url: "", createdAt: nil)
+    model.setActive(true)
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 640), styleMask: .borderless, backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    let body = WorkspaceBodyController(context: context, model: model)
+    window.contentViewController = body
+    window.setContentSize(NSSize(width: 420, height: 640))
+    defer { window.contentViewController = nil; window.close() }
+    window.showAside()
+    func settle(_ done: () -> Bool) async throws {
+        for _ in 0..<200 where !done() { body.view.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(10)) }
+    }
+
+    context.openBlankPage()
+    var cards: [HoverTile] { views(HoverTile.self, in: body.view).filter { $0.accessibilityIdentifier().hasPrefix("start-tool-") } }
+    try await settle { !cards.isEmpty }
+    #expect(cards.map { $0.accessibilityIdentifier() } == model.newTabChoices {}.map { "start-tool-\($0.id)" })
+    #expect(cards.allSatisfy { !$0.frame.isEmpty && ($0.cell as? NSButtonCell)?.accessibilityLabel()?.isEmpty == false })
+
+    let page = try #require(cards.first { $0.accessibilityIdentifier() == "start-tool-page" })
+    page.performClick(nil)
+    try await settle { cards.isEmpty }
+    #expect(cards.isEmpty && context.activePage?.controls.showsAddressRow == true)
+    #expect(views(BrowserWebStart.self, in: body.view).count == 1)
+
+    context.findVisible = true
+    try await settle { window.firstResponder is NSTextView }
+    #expect((window.firstResponder as? NSTextView)?.isFieldEditor == true, "Find takes the keyboard as it is asked for")
+
+    context.openTool(.files)
+    try await settle { views(BrowserSurfaceHost.self, in: body.view).isEmpty }
+    #expect(body.children.count == 1 && body.view.subviews.count == 1, "One tab's view, the last one freed")
+}
+
+/// A session's chat goes on while another session is on screen, and ends when it is left for the terminal, its page there to end it or not.
+@MainActor @Test func aChatLeftOffScreenEndsAndARestartedSessionsTerminalIsCovered() async throws {
+    _ = NSApplication.shared
+    let context = WorkspaceContext(id: "task:chat-off", sourceURL: "", title: "Chat")
+    let service = WorkspaceFixture(), model = SessionWorkspaceViewModel(context: context, service: service), terminal = TerminalSession()
+    service.state.session = WorkspaceSession(id: "chat-off", projectId: "p", workspace: "/tmp", worktree: "/tmp/chat-off", title: "Chat",
+                                             branch: "chat-off", url: "", createdAt: nil, cli: "claude")
+    service.state.terminal = terminal
+    defer { UserDefaults.standard.removeObject(forKey: "workspace.chatMode.chat-off"); withExtendedLifetime(context) {} }
+    model.setChatShown(true)
+    let chat = try #require(model.chat)
+    let page = TranscriptChatOverlay(chat: chat, workspace: model, agent: .claude) { model.chatAgentState }
+    #expect(model.chatCoversTerminal && terminal.coveredByChat)
+    try await settle { service.transcriptReads > 0 }
+    page.leave()
+    let left = service.transcriptReads
+    try await settle { service.transcriptReads > left }
+    #expect(service.transcriptReads > left, "another session on screen does not end it")
+
+    // Its terminal is another once restarted, and is covered too.
+    let next = TerminalSession()
+    service.state.terminal = next
+    model.restoreChatMode()
+    #expect(next.coveredByChat && model.chat === chat)
+
+    model.setChatShown(false)
+    #expect(!next.coveredByChat)
+    try await Task.sleep(for: .milliseconds(300))
+    let ended = service.transcriptReads
+    try await Task.sleep(for: .milliseconds(2500))
+    #expect(service.transcriptReads == ended, "nothing reads for a chat nobody shows")
 }

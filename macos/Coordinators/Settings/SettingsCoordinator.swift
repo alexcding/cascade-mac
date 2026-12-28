@@ -9,8 +9,6 @@ import Observation
     var loginItem: any LoginItemService = NativeLoginItemService()
     var microphone: any MicrophoneAccessService = NativeMicrophoneAccessService()
     var fontCatalog: any CodeFontCatalog = InstalledCodeFontCatalog()
-    /// Nil builds an inert blocker, the way `BrowserPageFactory` leaves pages unattached.
-    var adBlocker: BrowserAdBlocker?
     /// The icon themes Settings installs into. Tests substitute it; the app's views and
     /// `ShellStore` always draw with `.shared`.
     var fileIconStore: FileIconStore = .shared
@@ -19,7 +17,6 @@ import Observation
         SettingsViewModel(clis: CLISettingsViewModel(copy: copy, openBrowser: desktop.openBrowser), diagnostics: DiagnosticsViewModel(),
             loginItem: LoginItemViewModel(service: loginItem), fonts: FontSettingsViewModel(catalog: fontCatalog),
             resources: ResourceUsageViewModel(),
-            adBlock: BrowserSettingsViewModel(blocker: adBlocker ?? .inert(), openBrowser: desktop.openBrowser),
             fileIcons: FileIconSettingsViewModel(library: fileIconStore.library, store: fileIconStore),
             microphone: MicrophoneAccessViewModel(service: microphone))
     }
@@ -33,7 +30,7 @@ import Observation
 }
 
 @MainActor @Observable final class SettingsCoordinator: Coordinatable {
-    /// Unused: `SettingsWindowView` builds the window's content, which also needs the logs coordinator.
+    /// Unused: `SettingsWindowController` builds the window's content, which also needs the logs coordinator.
     var root: Destination = .none
     @ObservationIgnored var action: ((Action) -> Void)?
 

@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 import Testing
 
 @MainActor @Suite struct SidebarAccountTests {
@@ -25,12 +24,9 @@ import Testing
         _ = NSApplication.shared
         for width: CGFloat in [MainWindowMetrics.sidebarMin, 300, MainWindowMetrics.sidebarMax] {
             let menu = SidebarAccountMenu(shell: ShellStore(), settings: {}, sidebarWidth: width)
-            let size = NSHostingView(rootView: menu).fittingSize
+            let size = menu.fittingSize
             #expect(size.width == width - 20)
             #expect((122...124).contains(size.height))
-            let panel = FloatingPanelChrome(style: .glass) { menu }
-            let margin = 2 * FloatingPanelChrome<SidebarAccountMenu>.margin
-            #expect(NSHostingView(rootView: panel).fittingSize == CGSize(width: size.width + margin, height: size.height + margin))
         }
     }
 
@@ -81,23 +77,31 @@ import Testing
         var openedSettings = false
         let menu = SidebarAccountMenu(shell: shell, settings: { openedSettings = true })
         #expect(SidebarAccountMenu.Action.allCases == [.settings, .mobile])
-        let view = NSHostingView(rootView: SidebarUsageRow(shell: shell))
+        let view = SidebarUsageRow(shell: shell)
         #expect(view.fittingSize.height == 36)
-        #expect(view.rootView.rings.map(\.agent.cli) == AgentDrivers.choices.map(\.key))
-        for ring in view.rootView.rings {
+        #expect(view.rings.map(\.agent.cli) == AgentDrivers.choices.map(\.key))
+        for ring in view.rings {
             #expect(ring.ringPercentage == 68)
             #expect(ring.details.contains("68") && ring.details.contains("27"))
         }
         menu.choose(.settings)
         #expect(openedSettings)
-        let button = NSHostingView(rootView: SidebarAccountButton(shell: shell, settings: {}).frame(width: 200))
-        #expect(button.fittingSize == CGSize(width: 200, height: VoiceFooterButton.height))
-        let compact = NSHostingView(rootView: SidebarAccountButton(shell: shell, settings: {}).frame(width: 44))
-        #expect(compact.fittingSize == CGSize(width: 44, height: VoiceFooterButton.height))
+        let button = SidebarAccountButton(shell: shell, settings: {})
+        func words() -> [String] {
+            button.layoutSubtreeIfNeeded()
+            return button.subviews.compactMap { $0 as? NSTextField }.filter { !$0.isHidden }.map(\.stringValue)
+        }
+        button.frame = NSRect(x: 0, y: 0, width: 200, height: VoiceFooterButton.height)
+        #expect(button.intrinsicContentSize.height == VoiceFooterButton.height && words() == ["Alex Chen"])
+        // Too narrow for a name, it is the face alone.
+        button.frame.size.width = 44
+        #expect(words().isEmpty)
+        button.frame.size.width = 200
         shell.refreshProfile()
         for _ in 0..<100 where shell.githubProfile != nil { try await Task.sleep(for: .milliseconds(10)) }
         #expect(shell.githubProfile == nil && shell.githubAvatar == nil)
-        #expect(button.fittingSize == CGSize(width: 200, height: VoiceFooterButton.height))
+        for _ in 0..<100 where !words().isEmpty { try await Task.sleep(for: .milliseconds(10)); button.needsLayout = true }
+        #expect(words().isEmpty && button.accessibilityLabel() == String(localized: "Settings"))
         #expect(ShellStore(preferences: defaults).githubProfile == nil)
         await shell.stop()
     }

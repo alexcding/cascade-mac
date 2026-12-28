@@ -1,21 +1,65 @@
 import AppKit
 import Foundation
 import Testing
-import WebKit
 @testable import Cascade
+
+/// What the backend answers of a pull request, as `pull_requests.rs` spells it.
+enum PullRequestFixture {
+    static func item(_ number: Int, title: String = "Mend the hinge", repository: String = "o/r", state: String = "open", authored: Bool = false, assigned: Bool = false,
+                     created: String = "2026-12-01T10:00:00Z", updated: String = "2026-12-02T10:00:00Z", labels: [String] = [], projects: [String] = ["p"], pinned: [String] = [],
+                     url: String? = nil) -> JSONValue {
+        ["kind": "pullRequest", "projectId": .string(projects[0]), "projectTitle": .string(projects[0].uppercased()), "repository": .string(repository), "number": .number(Double(number)),
+         "title": .string(title), "url": .string(url ?? "https://github.com/\(repository)/pull/\(number)"), "author": ["login": "ann"], "headBranch": "fix", "baseBranch": "main", "state": .string(state),
+         "isDraft": false, "additions": 12, "deletions": 3, "createdAt": .string(created), "updatedAt": .string(updated), "reviewDecision": .null, "viewerReviewRequested": false,
+         "isPinned": .bool(!pinned.isEmpty), "projectContexts": .array(projects.map { ["projectId": .string($0), "projectTitle": .string($0.uppercased()), "isPinned": .bool(pinned.contains($0))] }),
+         "mergeability": "mergeable", "stack": .null, "labels": .array(labels.map { ["name": .string($0), "color": "ff0000"] }), "commentCount": 0, "assignees": [],
+         "viewerInvolvement": ["authored": .bool(authored), "assigned": .bool(assigned), "involved": true]]
+    }
+    static func listed(_ number: Int, repository: String = "o/r", url: String? = nil) -> ListedPullRequest { try! item(number, repository: repository, url: url).decode() }
+    static func listing(_ items: [JSONValue], truncated: Bool = false, errors: [JSONValue] = []) -> JSONValue {
+        ["viewer": "me", "items": .array(items), "errors": .array(errors), "rateLimit": .null, "reviewRequestedCount": 0, "reviewRequestedCountIncomplete": false,
+         "repositoryBatches": [["repository": "o/r", "projectIds": ["p"], "truncatedPullRequests": .bool(truncated), "truncatedIssues": false, "fetchedAt": "2026-12-02T10:00:00Z"]]]
+    }
+    static func detail(_ number: Int, _ more: [String: JSONValue] = [:]) -> JSONValue {
+        var detail: [String: JSONValue] = [
+            "projectId": "p", "projectTitle": "P", "repository": "o/r", "number": .number(Double(number)), "title": "Mend the hinge", "body": "", "url": .string("https://github.com/o/r/pull/\(number)"),
+            "author": ["login": "ann"], "state": "open", "isDraft": false, "mergeability": "mergeable", "mergeStateStatus": "CLEAN", "reviewDecision": .null, "additions": 12, "deletions": 3,
+            "headBranch": "fix", "baseBranch": "main", "createdAt": "2026-12-01T10:00:00Z", "checks": [], "comments": [], "commentsTruncated": false, "commentsIncomplete": false,
+            "mergeCapabilities": ["merge": false, "squash": true, "rebase": true, "deleteBranchOnMerge": true], "stack": .null, "stackMetadataIncomplete": false,
+        ]
+        detail.merge(more) { $1 }
+        return .object(detail)
+    }
+    static func stack(position: Int, _ entries: [[String: JSONValue]]) -> JSONValue {
+        ["number": 3, "size": .number(Double(entries.count)), "position": .number(Double(position)), "baseBranch": "main", "entries": .array(entries.enumerated().map { index, more in
+            var entry: [String: JSONValue] = ["position": .number(Double(index + 1)), "number": .number(Double(index + 5)), "title": .string("Part \(index + 1)"), "url": .string("https://github.com/o/r/pull/\(index + 5)"),
+                                              "headBranch": "part", "state": "open", "isDraft": false, "mergeability": "mergeable", "mergeStateStatus": "CLEAN"]
+            entry.merge(more) { $1 }
+            return .object(entry)
+        })]
+    }
+}
 
 /// What the page asked of the backend, with answers a test sets.
 private final class PullRequestsBackendFixture: PullRequestsBackend, @unchecked Sendable {
     private let lock = NSLock()
     private var _calls: [(method: String, params: JSONValue)] = []
-    var calls: [(method: String, params: JSONValue)] { lock.withLock { _calls } }
-    var answers: [String: JSONValue] = [:]
-    var failure: ChatRPCError?
+    private var _answers: [String: JSONValue] = [:]
+    private var _failures: [String: ChatRPCError] = [:]
+    func calls(_ method: String) -> [JSONValue] { lock.withLock { _calls.filter { $0.method == method }.map(\.params) } }
+    func answer(_ method: String, _ value: JSONValue) { lock.withLock { _answers[method] = value; _failures[method] = nil } }
+    func fail(_ method: String, _ error: ChatRPCError) { lock.withLock { _failures[method] = error } }
 
+    init(_ items: [JSONValue] = []) {
+        answer("githubInbox.list", PullRequestFixture.listing(items))
+        answer("pullRequests.detail", PullRequestFixture.detail(7))
+    }
     func rpc(_ method: String, params: JSONValue) async throws -> JSONValue {
-        lock.withLock { _calls.append((method, params)) }
-        if let failure { throw failure }
-        return answers[method] ?? .null
+        try lock.withLock {
+            _calls.append((method, params))
+            if let failure = _failures[method] { throw failure }
+            return _answers[method] ?? .null
+        }
     }
 }
 
@@ -30,242 +74,349 @@ private func project(_ id: String, repo: String = "o/r") -> Project {
     #expect(condition(), "never: \(what)")
 }
 
-@MainActor private func ready(_ model: PullRequestsViewModel) {
-    model.receive(message: ["kind": "event", "name": "ready", "payload": [:]])
+/// A page someone looks at, its list read.
+@MainActor private func shownPage(_ backend: PullRequestsBackendFixture, preferences: UserDefaults? = nil, projects: [Project] = [project("p")]) async -> PullRequestsViewModel {
+    let model = PullRequestsViewModel(preferences: preferences)
+    model.updateProjects(projects); model.connect(backend)
+    model.looking = true; model.shown = true
+    await eventually("the list") { model.loaded }
+    return model
 }
 
-@MainActor @Test func thePullRequestsPageReadsOnlyWhileSomeoneLooksAtIt() {
-    var sent: [PageOutput] = []
-    let model = PullRequestsViewModel(output: { sent.append($0) })
-    model.updateProjects([project("p"), project("folder", repo: "")])
-    #expect(sent.isEmpty, "nothing goes before the page is up")
-    ready(model)
-    #expect(model.context["active"] == .bool(false))
-    #expect(model.context["projects"] == [["id": "p", "name": "P", "cwd": "/tmp/p"]], "only those with a repository")
-    model.looking = true
-    model.attend()
-    #expect(!sent.contains(.push(channel: "pullRequests", ["kind": "look"])), "off screen a look reads nothing")
-    model.shown = true
-    #expect(sent.last == .push(channel: "context", model.context) && model.context["active"] == .bool(true))
-    model.attend()
-    #expect(sent.last == .push(channel: "pullRequests", ["kind": "look"]))
-    model.synced()
-    #expect(sent.last == .push(channel: "pullRequests", ["kind": "synced"]))
-}
+// MARK: When it reads
 
-@MainActor @Test func aFilterAskedForBeforeThePageIsUpWaitsForIt() {
-    var sent: [PageOutput] = []
-    let model = PullRequestsViewModel(output: { sent.append($0) })
-    model.show(.assigned, project: "p")
-    #expect(sent.isEmpty)
-    ready(model)
-    #expect(sent.last == .push(channel: "pullRequests", ["kind": "show", "involvement": "assigned", "projectId": "p"]))
-}
-
-@MainActor @Test func aTabPickedWhileAnOverviewTotalWaitsKeepsItsProject() {
-    var sent: [PageOutput] = []
-    let model = PullRequestsViewModel(output: { sent.append($0) })
-    model.show(.authored, project: "p")
-    model.select(.assigned)
-    ready(model)
-    #expect(model.filter == .assigned)
-    #expect(sent.last == .push(channel: "pullRequests", ["kind": "show", "involvement": "assigned", "projectId": "p"]))
-}
-
-@MainActor @Test func aTabChosenIsAskedOfThePageAndKeptUntilItSaysSo() {
-    var sent: [PageOutput] = []
-    let model = PullRequestsViewModel(output: { sent.append($0) })
-    func said(_ name: String, _ payload: JSONValue) { model.receive(message: ["kind": "event", "name": .string(name), "payload": payload]) }
-    ready(model)
-    #expect(model.filter == .everything && model.counts.isEmpty)
-    said("involvement", ["involvement": "authored"])
-    #expect(model.filter == .authored, "the page kept it from the last launch")
-    said("involvementCounts", ["everything": 3, "authored": 1, "assigned": 2])
-    #expect(model.counts == [.everything: 3, .authored: 1, .assigned: 2])
-    said("involvementCounts", [:])
-    #expect(model.counts.isEmpty, "a list not read yet has none")
-    model.select(.assigned)
-    #expect(model.filter == .assigned, "the thumb moves with the click")
-    #expect(sent.last == .push(channel: "pullRequests", ["kind": "involve", "involvement": "assigned"]))
-    said("involvement", ["involvement": "authored"])
-    #expect(model.filter == .assigned, "said before the click reached the page")
-    said("involvement", ["involvement": "assigned"])
-    said("involvement", ["involvement": "everything"])
-    #expect(model.filter == .everything, "the page's own change")
-    model.show(.authored, project: nil)
-    #expect(model.filter == .authored, "an Overview total's")
-}
-
-@MainActor @Test(.timeLimit(.minutes(1))) func thePagesRequestsGoToTheBackendAndItsFailuresComeBackWithTheirReason() async {
-    var sent: [PageOutput] = []
-    let model = PullRequestsViewModel(output: { sent.append($0) })
+@MainActor @Test(.timeLimit(.minutes(1))) func thePullRequestsPageReadsOnlyWhileSomeoneLooksAtIt() async {
     let backend = PullRequestsBackendFixture()
-    backend.answers["pullRequests.detail"] = ["number": 7]
-    model.connect(backend); ready(model)
-    model.receive(message: ["kind": "request", "id": "1", "method": "pullRequests.detail", "params": ["number": 7]])
-    await eventually("the answer") { sent.contains(.reply(id: "1", ["ok": true, "result": ["number": 7]])) }
-    backend.failure = ChatRPCError(message: "no gh", code: "gh-not-installed")
-    model.receive(message: ["kind": "request", "id": "2", "method": "githubInbox.list"])
-    await eventually("the failure") { sent.contains(.reply(id: "2", ChatRPCError(message: "no gh", code: "gh-not-installed").reply)) }
-    model.receive(message: ["kind": "request", "id": "3", "method": "orchestration.dispatchCommand"])
-    #expect(sent.last == .reply(id: "3", ChatRPCError(message: "Unknown method: orchestration.dispatchCommand", code: "unavailable").reply))
-    #expect(backend.calls.map(\.method) == ["pullRequests.detail", "githubInbox.list"])
+    let model = PullRequestsViewModel()
+    model.updateProjects([project("p"), project("folder", repo: "")]); model.connect(backend)
+    #expect(model.projects.map(\.id) == ["p"], "only those with a repository")
+    model.looking = true; model.attend(); model.synced()
+    #expect(backend.calls("githubInbox.list").isEmpty, "off screen it reads nothing")
+    model.looking = false; model.shown = true; model.attend(); model.synced()
+    #expect(backend.calls("githubInbox.list").isEmpty, "nor on screen with nobody looking")
+    model.looking = true
+    await eventually("the look") { model.loaded }
+    #expect(backend.calls("githubInbox.list") == [["state": "open", "look": true, "forceRefresh": false]])
+    // The echo of a sync, which must start none.
+    model.synced()
+    await eventually("the echo") { backend.calls("githubInbox.list").count == 2 }
+    #expect(backend.calls("githubInbox.list").last?["look"] == .bool(false))
+    try? await Task.sleep(for: .milliseconds(50))
+    model.attend()
+    await eventually("a look again") { backend.calls("githubInbox.list").count == 3 }
+    #expect(backend.calls("githubInbox.list").last?["look"] == .bool(true))
+    model.retire()
 }
 
-@MainActor @Test func thePageMayAskForAnAgentOnlyInAProjectItLists() {
-    let model = PullRequestsViewModel(output: { _ in })
-    var actions: [PullRequestsViewModel.Action] = []
-    model.onAction = { actions.append($0) }
-    model.updateProjects([project("p")]); ready(model)
-    func ask(_ project: String, _ url: String, prompt: JSONValue? = nil) {
-        var payload: [String: JSONValue] = ["projectId": .string(project), "url": .string(url), "title": "Fix findings"]
-        payload["prompt"] = prompt
-        model.receive(message: ["kind": "event", "name": "startSession", "payload": .object(payload)])
+@MainActor @Test(.timeLimit(.minutes(1))) func refreshAsksGitHubAndIsNotLostBehindARead() async {
+    let backend = PullRequestsBackendFixture(), model = await shownPage(backend)
+    model.attend(); model.refresh()
+    #expect(model.refreshing)
+    await eventually("refreshed") { !model.refreshing }
+    #expect(backend.calls("githubInbox.list").last == ["state": "open", "look": true, "forceRefresh": true])
+    model.retire()
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func aListNotReadSaysWhyAndOneReadIsKeptWhenAReadFails() async {
+    let backend = PullRequestsBackendFixture([PullRequestFixture.item(7)])
+    backend.fail("githubInbox.list", ChatRPCError(message: "no gh", code: "gh-not-installed"))
+    let model = PullRequestsViewModel()
+    model.updateProjects([project("p")]); model.connect(backend); model.looking = true; model.shown = true
+    await eventually("the reason") { model.trouble == .noCLI }
+    backend.answer("githubInbox.list", PullRequestFixture.listing([PullRequestFixture.item(7)]))
+    model.retry()
+    await eventually("the list") { model.listed.count == 1 && model.trouble == nil }
+    backend.fail("githubInbox.list", ChatRPCError(message: "down"))
+    model.attend()
+    await eventually("told it is old") { model.outdated }
+    #expect(model.listed.count == 1 && model.trouble == nil)
+    model.retire()
+}
+
+// MARK: What it lists
+
+@MainActor @Test(.timeLimit(.minutes(1))) func theListIsNarrowedCountedAndOrdered() async throws {
+    let f = PullRequestFixture.self
+    let backend = PullRequestsBackendFixture([
+        f.item(1, title: "Paint the door", authored: true, created: "2026-12-01T10:00:00Z", updated: "2026-12-09T10:00:00Z", labels: ["Bug"]),
+        f.item(2, title: "Mend the hinge", assigned: true, created: "2026-12-03T10:00:00Z"),
+        f.item(3, title: "Oil the lock", repository: "o/q", authored: true, created: "2026-12-02T10:00:00Z", projects: ["q", "p"], pinned: ["p"]),
+    ])
+    let preferences = TestDefaults.store("cascade-pull-requests-list")
+    let model = await shownPage(backend, preferences: preferences, projects: [project("p"), project("q", repo: "o/q")])
+    #expect(model.listed.map(\.number) == [3, 2, 1], "the pinned first, then the newest")
+    #expect(model.counts == [.everything: 3, .authored: 2, .assigned: 1])
+    model.change { $0.sort = .updated }
+    #expect(model.listed.map(\.number) == [3, 1, 2])
+    model.select(.authored)
+    #expect(model.listed.map(\.number) == [3, 1] && model.counts[.assigned] == 1, "each tab's own count")
+    model.change { $0.labels = ["bug"] }
+    #expect(model.listed.map(\.number) == [1] && model.counts == [.everything: 1, .authored: 1, .assigned: 0])
+    model.clearFilters()
+    #expect(model.filter == .authored, "the tab stays")
+    model.change { $0.projects = ["q"] }
+    let item = try #require(model.listed.first)
+    #expect(model.listed.count == 1 && item.projectId == "q" && !item.isPinned, "as it is in that project: \(item)")
+    model.change { $0.projects = ["gone"] }
+    #expect(model.listed.count == 2, "a project deleted narrows nothing")
+    model.clearFilters()
+    for (words, found) in ["HINGE": 0, "ann": 2, "bug": 1, "o/q": 1, "fix": 2] { model.search = words; #expect(model.listed.count == found, "\(words)") }
+    model.search = ""
+    // Kept to the next launch, but for the search.
+    model.change { $0.state = .merged }
+    let next = PullRequestsViewModel(preferences: preferences)
+    #expect(next.filter == .authored && next.options.state == .merged && next.options.sort == .updated)
+    model.retire()
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func closedOnesAreAnotherReadAndMergedAreAmongThem() async {
+    let backend = PullRequestsBackendFixture([PullRequestFixture.item(1)]), model = await shownPage(backend)
+    backend.answer("githubInbox.list", PullRequestFixture.listing([PullRequestFixture.item(2, state: "merged"), PullRequestFixture.item(3, state: "closed")], truncated: true))
+    model.change { $0.state = .closed }
+    #expect(!model.loaded)
+    await eventually("the closed") { model.loaded }
+    #expect(backend.calls("githubInbox.list").last?["state"] == "closed")
+    #expect(model.listed.map(\.number) == [3, 2] && model.truncated == 1)
+    let reads = backend.calls("githubInbox.list").count
+    model.change { $0.state = .merged }
+    #expect(model.listed.map(\.number) == [2] && backend.calls("githubInbox.list").count == reads)
+    model.retire()
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func anOverviewTotalOpensTheListItCounts() async {
+    let model = PullRequestsViewModel()
+    model.search = "x"; model.change { $0.state = .closed; $0.labels = ["bug"] }
+    model.show(.assigned, project: "p")
+    #expect(model.filter == .assigned && model.search.isEmpty)
+    #expect(model.options.state == .open && model.options.labels.isEmpty && model.options.projects == ["p"])
+    model.show(.authored, project: nil)
+    #expect(model.options.projects.isEmpty)
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func aLinkOrANumberInTheSearchOpensItsPullRequest() async {
+    let backend = PullRequestsBackendFixture([PullRequestFixture.item(7), PullRequestFixture.item(9, repository: "o/q"), PullRequestFixture.item(9)]), model = await shownPage(backend)
+    model.search = "https://github.com/O/r/pull/7/files#diff-1"
+    #expect(model.opened?.pull == .init(projectID: "p", repository: "o/r", number: 7) && model.search.isEmpty)
+    model.closePullRequest()
+    model.search = "#7"
+    #expect(model.opened?.pull.number == 7)
+    model.closePullRequest()
+    for words in ["#9", "https://github.com/o/r/pull/70", "#70", "7"] {
+        model.search = words
+        #expect(model.opened == nil && model.search == words, "\(words)")
     }
-    let url = "https://github.com/o/r/pull/7"
-    ask("other", url); ask("p", "javascript:alert(1)")
-    #expect(actions.isEmpty)
-    ask("p", url, prompt: "Fix it")
-    #expect(actions == [.agent(.init(projectID: "p", url: url, title: "Fix findings", prompt: "Fix it"))])
-    model.receive(message: ["kind": "event", "name": "openLink", "payload": ["url": "file:///etc/passwd"]])
-    #expect(actions.count == 1)
+    model.retire()
 }
 
-@MainActor @Test func aRetiredPullRequestsPageSaysAndDoesNothing() {
-    var sent: [PageOutput] = []
-    let model = PullRequestsViewModel(output: { sent.append($0) })
-    ready(model)
-    model.retire(); sent = []
-    model.shown = true; model.looking = true; model.attend(); model.synced()
-    model.show(.authored, project: nil); model.updateProjects([project("p")]); model.connect(PullRequestsBackendFixture())
-    model.receive(message: ["kind": "request", "id": "1", "method": "githubInbox.list"])
-    #expect(sent.isEmpty && model.webView == nil)
+@MainActor @Test(.timeLimit(.minutes(1))) func aPinIsSetInEachProjectThatLacksIt() async {
+    let backend = PullRequestsBackendFixture([PullRequestFixture.item(7, projects: ["p", "q"], pinned: ["p"])]), model = await shownPage(backend)
+    model.setPinned(model.listed[0], true)
+    await eventually("the pin") { backend.calls("pullRequests.setPinned").count == 1 }
+    #expect(backend.calls("pullRequests.setPinned") == [["projectId": "q", "repository": "o/r", "number": 7, "isPinned": true]])
+    await eventually("the list again") { backend.calls("githubInbox.list").count > 1 }
+    model.retire()
 }
 
-@MainActor @Test func whatChangesAPullRequestIsNeverVoiceControlsOwnDoing() {
+// MARK: What is done
+
+@MainActor @Test(.timeLimit(.minutes(1))) func aMergeIsAskedFirstAndToldAfter() async throws {
+    let backend = PullRequestsBackendFixture([PullRequestFixture.item(7)]), model = await shownPage(backend)
+    model.select(model.listed[0])
+    #expect(model.opened?.title == "Mend the hinge" && model.opened?.detail == nil, "it opens with what the list knows")
+    model.ask(.merge(.squash))
+    #expect(model.confirming == nil, "not before its detail is read")
+    await eventually("the detail") { model.opened?.detail != nil }
+    #expect(model.opened?.mergeMethod == .squash, "the first the repository allows")
+    model.choose(.rebase)
+    let method = try #require(model.opened?.mergeMethod)
+    model.ask(.merge(method))
+    #expect(model.confirming == .merge(.rebase) && backend.calls("pullRequests.action").isEmpty)
+    backend.answer("pullRequests.action", ["mergeOutcome": "enqueued"])
+    VoiceGuard.personActed()
+    model.confirm(.merge(.rebase))
+    #expect(model.changing == .merge)
+    model.perform(.close)
+    await eventually("the merge") { model.changing == nil }
+    #expect(backend.calls("pullRequests.action") == [["projectId": "p", "repository": "o/r", "number": 7, "action": "merge", "mergeMethod": "rebase"]], "one at a time")
+    #expect(model.notice?.failed == false && model.notice?.title == String(localized: "Pull request added to merge queue"))
+    await eventually("read again") { backend.calls("pullRequests.detail").count == 2 && backend.calls("githubInbox.list").count == 2 }
+
+    // The stack grew under the question: what was not told is not merged.
+    let merges = backend.calls("pullRequests.action").count
+    model.ask(.merge(.rebase))
+    backend.answer("pullRequests.detail", PullRequestFixture.detail(7, ["stack": PullRequestFixture.stack(position: 2, [[:], [:]])]))
+    model.retryDetail()
+    await eventually("the stack") { model.opened?.detail?.stack != nil }
+    model.confirm(.merge(.rebase))
+    #expect(model.confirming == nil && model.changing == nil && model.notice?.failed == true && backend.calls("pullRequests.action").count == merges)
+
+    model.dismissNotice()
+    backend.fail("pullRequests.action", ChatRPCError(message: "GitHub: No"))
+    VoiceGuard.personActed()
+    model.perform(.approve)
+    await eventually("the failure") { model.notice?.failed == true }
+    #expect(model.notice?.detail == "GitHub: No")
+    model.retire()
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func aTitleIsRenamedAndPutBackWhenGitHubRefuses() async {
+    let backend = PullRequestsBackendFixture([PullRequestFixture.item(7)]), model = await shownPage(backend)
+    model.select(model.listed[0])
+    await eventually("the detail") { model.opened?.detail != nil }
+    VoiceGuard.personActed()
+    for title in ["", "  ", "Mend the hinge ", String(repeating: "a", count: 257)] { model.rename(title) }
+    #expect(backend.calls("pullRequests.editTitle").isEmpty)
+    backend.fail("pullRequests.editTitle", ChatRPCError(message: "No"))
+    model.rename(" Mend both hinges\n")
+    #expect(model.opened?.title == "Mend both hinges")
+    await eventually("put back") { model.opened?.title == "Mend the hinge" && model.notice?.failed == true }
+    #expect(backend.calls("pullRequests.editTitle").first?["title"] == "Mend both hinges")
+    model.retire()
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func whatChangesAPullRequestIsNeverVoiceControlsOwnDoing() async {
     for method in ["pullRequests.action", "pullRequests.editTitle", "pullRequests.write", "pullRequests.upload"] {
         #expect(VoiceGuard.changesPullRequest(method))
     }
     #expect(!VoiceGuard.changesPullRequest("pullRequests.detail") && !VoiceGuard.changesPullRequest("githubInbox.list"))
 }
 
-/// The tab chosen is known at launch, before the page is opened: the sidebar counts by it.
-@MainActor @Test func theChosenTabIsKeptForTheSidebarsNumber() throws {
-    let preferences = TestDefaults.store("cascade-pull-requests-test")
-    let model = PullRequestsViewModel(preferences: preferences, output: { _ in })
-    #expect(model.filter == .everything)
-    model.select(.assigned)
-    #expect(PullRequestsViewModel(preferences: preferences, output: { _ in }).filter == .assigned)
+@MainActor @Test(.timeLimit(.minutes(1))) func anAgentIsAskedOnlyInAProjectListed() async throws {
+    let backend = PullRequestsBackendFixture([PullRequestFixture.item(7, projects: ["p", "q"])]), model = await shownPage(backend, projects: [project("p"), project("q")])
+    var actions: [PullRequestsViewModel.Action] = []
+    model.onAction = { actions.append($0) }
+    model.select(model.listed[0])
+    await eventually("the detail") { model.opened?.detail != nil }
+    #expect(model.agentProjects.map(\.projectId) == ["p", "q"])
+    model.change { $0.projects = ["q"] }
+    #expect(model.agentProjects.map(\.projectId) == ["q"])
+    model.sendToAgent(in: "elsewhere")
+    #expect(actions.isEmpty)
+    let url = "https://github.com/o/r/pull/7"
+    model.sendToAgent(in: "q")
+    #expect(actions == [.agent(.init(projectID: "q", url: url, title: "Mend the hinge", prompt: nil))])
+    model.resolveConflicts()
+    guard case .agent(let request)? = actions.last else { Issue.record("no request"); return }
+    #expect(request.projectID == "p" && request.prompt?.hasPrefix("PR #7 (\(url)) has merge conflicts with its base branch `main`.") == true)
+    model.retire()
 }
 
-/// The built page in a real web view: it comes up, reads its list through the app and draws it.
-@MainActor @Test(.timeLimit(.minutes(1))) func theBuiltPageListsAProjectsPullRequests() async throws {
-    PageAssets.useBuiltPage()
-    let backend = PullRequestsBackendFixture()
-    backend.answers["githubInbox.list"] = [
-        "viewer": "me", "errors": [], "rateLimit": .null, "reviewRequestedCount": 0, "reviewRequestedCountIncomplete": false,
-        "repositoryBatches": [["repository": "o/r", "projectIds": ["p"], "truncatedPullRequests": false, "truncatedIssues": false, "fetchedAt": "2026-12-02T10:00:00Z"]],
-        "items": [[
-            "kind": "pullRequest", "projectId": "p", "projectTitle": "P", "repository": "o/r", "number": 7, "title": "Mend the hinge",
-            "url": "https://github.com/o/r/pull/7", "author": .null, "headBranch": "fix", "baseBranch": "main", "state": "open",
-            "isDraft": false, "additions": 1, "deletions": 0, "createdAt": "2026-12-01T10:00:00Z", "updatedAt": "2026-12-02T10:00:00Z",
-            "reviewDecision": .null, "viewerReviewRequested": false, "isPinned": false,
-            "projectContexts": [["projectId": "p", "projectTitle": "P", "isPinned": false]], "mergeability": "mergeable", "stack": .null,
-            "labels": [], "commentCount": 0, "assignees": [], "viewerInvolvement": ["authored": false, "assigned": false, "involved": true],
-        ]],
-    ]
-    let model = PullRequestsViewModel()
-    model.updateProjects([project("p")]); model.connect(backend)
-    model.looking = true
-    model.shown = true
-    let webView = try #require(model.webView)
-    // The page lays its list out by its size, as any page: give it one, in a window.
-    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
-    window.isReleasedWhenClosed = false
-    webView.frame = NSRect(x: 0, y: 0, width: 1000, height: 700)
-    window.contentView?.addSubview(webView)
-    await eventually("the page's read of the list") { backend.calls.contains { $0.method == "githubInbox.list" } }
-    #expect(backend.calls.first { $0.method == "githubInbox.list" }?.params["look"] == .bool(true))
-    var body = ""
-    for _ in 0..<200 where !body.contains("Mend the hinge") {
-        body = try await webView.evaluateJavaScript("document.body.innerText") as? String ?? ""
-        try await Task.sleep(for: .milliseconds(25))
+@Test func theFindingsAnAgentIsToldAreQuotedAndBounded() throws {
+    func comment(_ kind: String, _ body: String, at: String) -> JSONValue {
+        ["kind": .string(kind), "author": ["login": "bob"], "body": .string(body), "createdAt": .string(at), "url": "https://x/1", "path": kind == "review-comment" ? "a`b.swift" : .null]
     }
-    #expect(body.contains("Mend the hinge") && !body.contains("Code review"), "\(body)")
-    for _ in 0..<200 {
-        if try await webView.evaluateJavaScript("document.querySelectorAll('.cascade-pull-requests section').length") as? Int == 2 { break }
-        try await Task.sleep(for: .milliseconds(25))
+    let detail: PullRequestDetail = try PullRequestFixture.detail(7, [
+        "title": "Mend `it`\nnow", "commentsTruncated": true,
+        "comments": [comment("review", "Later", at: "2"), comment("review-comment", "One\ntwo", at: "1"), comment("issue-comment", "Chatter", at: "3"), comment("review", " ", at: "4")],
+        "checks": [["name": "lint", "status": "failure", "description": "2 errors", "url": .null], ["name": "unit", "status": "success", "description": .null, "url": .null]],
+    ]).decode()
+    let prompt = PullRequestPrompt.fixFindings(detail).components(separatedBy: "\n\n")
+    #expect(prompt[0] == "Fix the actionable findings on PR #7 — Mend 'it' now (https://github.com/o/r/pull/7).")
+    #expect(Array(prompt.suffix(3)) == ["1. Review comment on `a'b.swift` by bob at https://x/1:\n> One\n> two", "2. Review by bob at https://x/1:\n> Later", "3. Failing check:\n> lint — 2 errors"])
+    #expect(prompt.contains { $0.contains("was truncated") })
+    let many: PullRequestDetail = try PullRequestFixture.detail(7, ["comments": .array((0..<25).map { comment("review", "\($0)", at: "1") })]).decode()
+    #expect(PullRequestPrompt.fixFindings(many).hasSuffix("5 additional findings were omitted from this bounded prompt."))
+}
+
+@Test func aStackIsMergedOnlyWhenAllUnderItCanBe() throws {
+    func primary(_ position: Int, _ entries: [[String: JSONValue]], _ more: [String: JSONValue] = [:]) throws -> PullRequestDetail.Primary? {
+        let detail: PullRequestDetail = try PullRequestFixture.detail(6, more.merging(["stack": PullRequestFixture.stack(position: position, entries)]) { $1 }).decode()
+        return detail.primary
     }
-    // The app's tabs stand over the list's column, in the room the page leaves; an open pull request's are
-    // on their line, under a rule on the search field's, from the divider on.
-    let laid = try await webView.callAsyncJavaScript("""
-        const list = document.querySelector('.\\\\@container\\\\/list').closest('section'), detail = list.nextElementSibling;
-        const bar = document.createElement('div');
-        bar.className = '@container/topbar';
-        bar.innerHTML = '<div class="flex min-h-12"><div role="radiogroup"><button aria-checked="true">Summary</button></div></div>';
-        detail.prepend(bar);
-        const box = (element) => element.getBoundingClientRect(), pill = box(bar.querySelector('[role=radiogroup]'));
-        const laid = { width: box(list).width, room: box(list.firstElementChild).top, divider: box(list).right, pillTop: pill.top,
-          pillHeight: pill.height, pillLeft: pill.left, barLeft: box(bar).left, barBottom: box(bar).bottom };
-        bar.remove();
-        return laid;
-        """, arguments: [:], in: nil, contentWorld: .page)
-    let lines = try #require(laid.flatMap { JSONValue(foundation: $0) })
-    func line(_ name: String) throws -> Double { try #require(lines[name]?.number) }
-    await eventually("the list's width") { model.listWidth.map { abs($0 - ((try? line("width")) ?? 0)) < 1 } == true }
-    #expect(try line("width") >= 304 && line("room") == 61 && line("pillTop") == 12 && line("pillHeight") == 36, "\(lines)")
-    #expect(try line("barLeft") == line("divider") && line("barBottom") == 61 && line("pillLeft") == line("divider") + 24, "\(lines)")
-    // The app's tabs: each one's count, and the list under the one chosen.
-    await eventually("the counts") { model.counts == [.everything: 1, .authored: 0, .assigned: 0] }
-    #expect(model.filter == .everything)
-    model.select(.assigned)
-    for _ in 0..<200 where body.contains("Mend the hinge") {
-        body = try await webView.evaluateJavaScript("document.body.innerText") as? String ?? ""
-        try await Task.sleep(for: .milliseconds(25))
-    }
-    #expect(!body.contains("Mend the hinge") && model.filter == .assigned)
-    model.select(.everything)
-    // The open pull request's tabs have one thumb, which slides from the tab left to the one chosen.
-    let slide = try await webView.callAsyncJavaScript("""
-        const page = document.querySelector('.cascade-pull-requests'), bar = document.createElement('div');
-        bar.className = '@container/topbar';
-        bar.innerHTML = '<div role="radiogroup" style="width: max-content"><button aria-checked="true">Summary</button><button aria-checked="false">Changes</button></div>';
-        page.prepend(bar);
-        const group = bar.firstChild, [from, to] = group.children;
-        const left = () => parseFloat(getComputedStyle(group, '::before').left);
-        // Synara holds transitions until the frame after a theme change, which a page on no screen never draws.
-        document.documentElement.classList.remove('no-transitions');
-        const start = left();
-        from.setAttribute('aria-checked', 'false'); to.setAttribute('aria-checked', 'true');
-        left();
-        // Set by hand: a window on no screen runs no animation.
-        const slides = group.getAnimations({ subtree: true }).filter((slide) => slide.effect.pseudoElement === '::before');
-        for (const slide of slides) { slide.pause(); slide.currentTime = 40; }
-        const between = left();
-        for (const slide of slides) slide.finish();
-        const moved = { start, between, end: left(), from: from.offsetLeft, to: to.offsetLeft };
-        bar.remove();
-        return moved;
-        """, arguments: [:], in: nil, contentWorld: .page)
-    let moved = try #require(slide.flatMap { JSONValue(foundation: $0) })
-    func place(_ name: String) throws -> Double { try #require(moved[name]?.number) }
-    #expect(try abs(place("start") - place("from")) < 1 && abs(place("end") - place("to")) < 1, "\(moved)")
-    #expect(try place("between") > place("from") + 1 && place("between") < place("to") - 1, "it slides: \(moved)")
-    // Nothing of the page paints over the gap a tab leaves for the app's view.
-    let painted = try await webView.callAsyncJavaScript("""
-        const detail = document.createElement('div');
-        detail.className = 'app-content-surface';
-        detail.innerHTML = '<div data-pull-request-gap="changes"></div>';
-        document.querySelector('.cascade-pull-requests').append(detail);
-        const painted = [];
-        for (let element = detail.firstChild; element; element = element.parentElement) {
-          const { backgroundColor, backgroundImage } = getComputedStyle(element);
-          if (backgroundColor !== 'rgba(0, 0, 0, 0)' || backgroundImage !== 'none') painted.push(`${element.tagName}.${element.className}: ${backgroundColor} ${backgroundImage}`);
-        }
-        detail.remove();
-        return painted.join('; ');
-        """, arguments: [:], in: nil, contentWorld: .page) as? String
-    #expect(painted == "")
-    #expect(model.failure == nil)
+    func blocker(_ primary: PullRequestDetail.Primary?) -> String? { if case .merge(let blocker, _) = primary { blocker } else { nil } }
+    #expect(try primary(2, [["state": "merged"], [:], ["isDraft": true]]) == .merge(blocker: nil, stack: 1), "those above it are no matter")
+    #expect(try primary(2, [[:], [:]]) == .merge(blocker: nil, stack: 2))
+    #expect(try blocker(primary(2, [["isDraft": true], [:]])) == String(localized: "#\("5") is still a draft."))
+    #expect(try blocker(primary(2, [["mergeStateStatus": "BLOCKED"], [:]])) != nil)
+    #expect(try blocker(primary(1, [[:]], ["stackMetadataIncomplete": true])) != nil)
+    let draft: PullRequestDetail = try PullRequestFixture.detail(7, ["isDraft": true]).decode()
+    #expect(draft.primary == .ready && !draft.canApprove)
+    let conflicting: PullRequestDetail = try PullRequestFixture.detail(7, ["mergeability": "conflicting"]).decode()
+    #expect(blocker(conflicting.primary) != nil)
+    let closed: PullRequestDetail = try PullRequestFixture.detail(7, ["state": "closed"]).decode()
+    #expect(closed.primary == nil)
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func aRetiredPullRequestsPageSaysAndDoesNothing() async {
+    let backend = PullRequestsBackendFixture([PullRequestFixture.item(7)]), model = await shownPage(backend)
+    let item = model.listed[0]
+    model.select(item)
+    await eventually("the detail") { model.opened?.detail != nil }
     model.retire()
+    let reads = backend.calls("githubInbox.list").count
+    model.shown = false; model.shown = true; model.looking = false; model.looking = true; model.attend(); model.synced(); model.refresh(); model.retry()
+    model.connect(PullRequestsBackendFixture()); model.updateProjects([]); model.select(.authored); model.select(item); model.perform(.approve); model.search = "#7"
+    #expect(backend.calls("githubInbox.list").count == reads && backend.calls("pullRequests.action").isEmpty)
+    #expect(model.opened == nil && model.filter == .everything && model.projects.count == 1)
+}
+
+// MARK: On screen
+
+/// The page in a window, and again after it was left: a view made anew shows what the model kept.
+@MainActor @Test(.timeLimit(.minutes(1))) func thePageListsAndOpensAPullRequestAndComesBackAsItWas() async throws {
+    let backend = PullRequestsBackendFixture([PullRequestFixture.item(8, title: "Paint the door"), PullRequestFixture.item(7)])
+    let model = PullRequestsViewModel()
+    model.updateProjects([project("p")]); model.connect(backend); model.looking = true
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 700), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    func show() -> PullRequestsController {
+        let page = PullRequestsController(model: model)
+        window.contentViewController = page
+        window.setContentSize(NSSize(width: 1100, height: 700))
+        return page
+    }
+    func all<View: NSView>(_ type: View.Type, in view: NSView) -> [View] { (view as? View).map { [$0] } ?? [] + view.subviews.flatMap { all(type, in: $0) } }
+    func button(_ page: PullRequestsController, _ identifier: String) -> NSButton? {
+        all(NSButton.self, in: page.view).first { $0.accessibilityIdentifier() == identifier && !$0.isHiddenOrHasHiddenAncestor }
+    }
+    var page = show()
+    window.showAside()
+    await eventually("shown") { model.shown }
+    let table = try #require(all(NSTableView.self, in: page.view).first)
+    await eventually("the rows") { table.numberOfRows == 2 }
+    #expect(button(page, "pull-requests-tabs-everything")?.accessibilityLabel()?.contains("2") == true)
+    table.selectRowIndexes([1], byExtendingSelection: false)
+    #expect(model.opened?.pull.number == 7)
+    await eventually("the buttons") { button(page, "pull-request-merge") != nil && button(page, "pull-request-approve") != nil }
+    page.view.layoutSubtreeIfNeeded()
+    #expect(page.list.frame.width == 352 && page.detail.frame.minX == 353 && page.detail.surface.frame.maxY == page.detail.bounds.height)
+    let bar = ["pull-request-tabs-changes", "pull-request-link", "pull-request-approve", "pull-request-merge", "pull-request-merge-options"].compactMap { button(page, $0) }
+    let places = bar.map { $0.convert($0.bounds, to: page.view) }
+    #expect(places.count == 5 && zip(places, places.dropFirst()).allSatisfy { $0.maxX <= $1.minX } && places[4].maxX == 1100 - 24, "\(places)")
+    button(page, "pull-request-tabs-changes")?.performClick(nil)
+    #expect(model.opened?.tab == .changes)
+
+    // Drawn, it rests: nothing in it asks to be drawn again by being drawn.
+    try? await Task.sleep(for: .milliseconds(400))
+    page.view.displayIfNeeded()
+    #expect(all(PaintedView.self, in: page.view).allSatisfy { !$0.needsDisplay })
+
+    // At the narrowest it may be, a stack's buttons still leave the tabs their room.
+    backend.answer("pullRequests.detail", PullRequestFixture.detail(7, ["stack": PullRequestFixture.stack(position: 2, [[:], [:]])]))
+    model.retryDetail()
+    await eventually("the stack") { model.opened?.detail?.stack != nil }
+    window.setContentSize(NSSize(width: 725, height: 700))
+    page.view.layoutSubtreeIfNeeded()
+    let tight = ["pull-request-tabs-changes", "pull-request-agent", "pull-request-merge", "pull-request-merge-options"].compactMap { button(page, $0) }.map { $0.convert($0.bounds, to: page.view) }
+    #expect(tight.count >= 3 && zip(tight, tight.dropFirst()).allSatisfy { $0.maxX <= $1.minX }, "\(page.detail.frame) \(tight)")
+    #expect(page.detail.actions().contains { $0.submenu != nil }, "the stack is in the menu")
+    window.setContentSize(NSSize(width: 1100, height: 700))
+
+    // Left, the view goes and the model keeps what it showed.
+    weak var gone = page
+    let opened = model.opened
+    page = show()
+    await eventually("the first view freed") { gone == nil }
+    await eventually("the rows again") { all(NSTableView.self, in: page.view).first?.selectedRow == 1 }
+    #expect(model.opened === opened && model.opened?.tab == .changes && model.shown)
+
+    // Too narrow for two, one shows at a time.
+    window.setContentSize(NSSize(width: 600, height: 700))
+    page.view.layoutSubtreeIfNeeded()
+    #expect(page.list.isHidden && page.detail.frame.width == 600)
+    button(page, "pull-request-back")?.performClick(nil)
+    await eventually("the list alone") { page.view.layoutSubtreeIfNeeded(); return !page.list.isHidden && page.detail.isHidden }
+    window.contentViewController = nil
+    #expect(!model.shown)
+    model.retire(); window.close()
 }

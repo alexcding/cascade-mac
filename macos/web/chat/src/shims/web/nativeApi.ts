@@ -4,7 +4,7 @@
 // Electron's preload). Here that object is built over Cascade's native bridge: every call
 // Synara's code makes lands in one of three places.
 //
-//  - Forwarded: the methods in DEVICE_FORWARDED and PULL_REQUESTS_FORWARDED become an RPC
+//  - Forwarded: the methods in DEVICE_FORWARDED become an RPC
 //    `{ method: "<group>.<name>", params }` that the app answers from its backend. The names are
 //    Synara's own WebSocket method names, so the backend serves the same contract Synara's server does.
 //  - Answered here: what the page knows without asking, and what is a native action rather than
@@ -22,7 +22,6 @@ import { showConfirmDialogFallback } from "~/confirmDialogFallback";
 import { showContextMenuFallback } from "~/contextMenuFallback";
 
 import { BridgeError, emit, logOnce, onPush, request } from "../../bridge";
-import { isLook } from "../../pullRequests/reading";
 
 /** The device page's requests: Synara's DEVICE_WS_METHODS, answered by the backend's device layer. */
 const DEVICE_FORWARDED = new Set([
@@ -42,29 +41,6 @@ const DEVICE_FORWARDED = new Set([
   "device.stopRecording",
   "device.describeUi",
 ]);
-
-/** The Pull Requests page's requests, answered by the backend's pull_requests.rs. */
-const PULL_REQUESTS_FORWARDED = new Set([
-  "pullRequests.detail",
-  "pullRequests.action",
-  "pullRequests.editTitle",
-  "pullRequests.setPinned",
-]);
-
-/** The reasons Synara's PullRequestsUnavailableError gives, each with a screen of its own. */
-const PULL_REQUESTS_UNAVAILABLE = new Set(["gh-not-installed", "gh-not-authenticated", "rate-limited"]);
-
-/** Asks the app, turning a failure of `gh` itself into the tagged error Synara's page explains. */
-async function requestPullRequests(method: string, params: unknown): Promise<unknown> {
-  try {
-    return await request(method, params);
-  } catch (error) {
-    if (error instanceof BridgeError && error.code && PULL_REQUESTS_UNAVAILABLE.has(error.code)) {
-      throw Object.assign(new Error(error.message), { _tag: "PullRequestsUnavailableError", reason: error.code });
-    }
-    throw error;
-  }
-}
 
 /**
  * Optional members of Synara's NativeApi (`name?:` in contracts/ipc.ts) that the app does not
@@ -120,7 +96,6 @@ const LOCAL: Record<string, Handler> = {
   // window.confirm only if its UI delegate implements the panel, so the page draws its own.
   "dialogs.confirm": (message: string) => showConfirmDialogFallback(message),
   "dialogs.pickFolder": async () => null,
-  "githubInbox.list": (input: object) => requestPullRequests("githubInbox.list", { ...input, look: isLook() }),
   // Synara's `device.event` channel arrives as the "device" push (DeviceEvent as is). The device
   // page's useDeviceEventBridge feeds it to deviceStateStore, as it does over Synara's socket.
   "device.onEvent": (listener: (event: unknown) => void) => onPush("device", listener),
@@ -131,7 +106,6 @@ function methodOf(group: string, name: string): Handler | undefined {
   if (LOCAL[method]) return LOCAL[method];
   // Subscriptions: `onX(callback)` hands back an unsubscribe; none of them fires.
   if (/^on[A-Z]/.test(name)) return () => () => undefined;
-  if (PULL_REQUESTS_FORWARDED.has(method)) return (params: unknown = {}) => requestPullRequests(method, params ?? {});
   if (DEVICE_FORWARDED.has(method)) return (params: unknown = {}) => request(method, params ?? {});
   return () => unavailable(method);
 }

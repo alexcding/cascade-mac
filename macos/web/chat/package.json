@@ -1,20 +1,19 @@
 {
   "name": "cascade-chat-page",
   "private": true,
-  "description": "Source of the app's bundled pages (macos/Resources/ChatPage): parts of Synara's client, vendored verbatim, behind Cascade's native bridge. Run `npm run build` after changing it; the app ships only the built files. See SYNARA.md.",
+  "description": "Source of the app's bundled page and the chat's model catalogue (macos/Resources/ChatPage): parts of Synara's client, vendored verbatim, behind Cascade's native bridge. Run `npm run build` after changing it; the app ships only the built files. See SYNARA.md.",
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
     "vendor": "node scripts/vendor-synara.mjs",
     "vendor:check": "node scripts/vendor-synara.mjs --check",
-    "test": "node build.mjs && node --test --test-force-exit test/device.test.mjs test/pull-requests.test.mjs",
+    "test": "node build.mjs && node --test --test-force-exit test/device.test.mjs",
     "typecheck": "node scripts/typecheck.mjs"
   },
   "dependencies": {
     "@base-ui/react": "1.7.0",
     "@dnd-kit/sortable": "10.0.0",
     "@tabler/icons-react": "3.44.0",
-    "@tanstack/react-pacer": "0.19.4",
     "@tanstack/react-query": "5.90.21",
     "class-variance-authority": "0.7.1",
     "effect": "https://pkg.pr.new/Effect-TS/effect-smol/effect@8881a9b",

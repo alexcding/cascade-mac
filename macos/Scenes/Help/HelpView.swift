@@ -1,44 +1,70 @@
-import SwiftUI
+import AppKit
 
 /// Offline, read-only help. Keeping the articles native makes them searchable and accessible
 /// without introducing another bundled web page or requiring the backend to be running.
-struct HelpView: View {
-    @State private var query = ""
+@MainActor final class HelpController: NSViewController {
+    private final class Page: NSStackView { override var isFlipped: Bool { true } }
+    private let none = PaneNote(symbol: "magnifyingglass", title: String(localized: "No results"), hint: "")
+    /// Each article's words, and the line after it.
+    private var parts: [(article: HelpArticle, view: NSView)] = []
 
-    private var articles: [HelpArticle] {
-        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return HelpArticle.all.filter {
-            term.isEmpty || $0.title.localizedStandardContains(term) || $0.body.localizedStandardContains(term)
-        }
+    override func loadView() {
+        let search = LineField(String(localized: "Search help"), identifier: "help-search") { [weak self] in self?.find($0) }
+        let heading = NSTextField.row(String(localized: "Cascade Help"), font: .systemFont(ofSize: NSFont.preferredFont(forTextStyle: .largeTitle).pointSize, weight: .bold))
+        parts = HelpArticle.all.map { ($0, Self.view($0)) }
+        none.color = nil
+        none.isHidden = true
+        none.heightAnchor.constraint(equalToConstant: 160).isActive = true
+        let page = Page(views: [heading, search, none] + parts.map(\.view))
+        page.orientation = .vertical
+        page.alignment = .leading
+        page.spacing = 24
+        page.detachesHiddenViews = true
+        page.translatesAutoresizingMaskIntoConstraints = false
+        for part in page.arrangedSubviews { part.widthAnchor.constraint(equalTo: page.widthAnchor).isActive = true }
+
+        let scroll = NSScrollView(), document = FlippedView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.documentView = document
+        document.translatesAutoresizingMaskIntoConstraints = false
+        document.addSubview(page)
+        let wide = page.widthAnchor.constraint(equalTo: document.widthAnchor, constant: -56)
+        wide.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            document.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor), document.trailingAnchor.constraint(equalTo: scroll.contentView.trailingAnchor),
+            document.topAnchor.constraint(equalTo: scroll.contentView.topAnchor), wide, page.widthAnchor.constraint(lessThanOrEqualToConstant: 780 - 56),
+            page.centerXAnchor.constraint(equalTo: document.centerXAnchor), page.topAnchor.constraint(equalTo: document.topAnchor, constant: 28), page.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -28)])
+        let view = PaintedView(.windowBackgroundColor)
+        view.frame = NSRect(x: 0, y: 0, width: 700, height: 650)
+        scroll.fill(view)
+        self.view = view
     }
 
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                Text("Cascade Help").font(.largeTitle.bold())
-                TextField("Search help", text: $query)
-                    .textFieldStyle(.roundedBorder)
-                    .accessibilityIdentifier("help-search")
-                if articles.isEmpty {
-                    ContentUnavailableView.search(text: query)
-                }
-                ForEach(articles) { article in
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(article.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                        Text(article.body).textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    Divider()
-                }
-            }
-            .padding(28)
-            .frame(maxWidth: 780, alignment: .leading)
-            .frame(maxWidth: .infinity)
-        }
-        .frame(minWidth: 480, minHeight: 400)
+    private static func view(_ article: HelpArticle) -> NSView {
+        let title = NSTextField.row(article.title, font: .systemFont(ofSize: NSFont.preferredFont(forTextStyle: .title2).pointSize, weight: .bold)), line = PaintedView(.separatorColor)
+        title.setAccessibilitySubrole(.init(rawValue: "AXHeading"))
+        line.heightAnchor.constraint(equalToConstant: 1).isActive = true
+        let stack = NSStackView(views: [title, NSTextField.row(article.body, selectable: true), line])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 8
+        stack.setCustomSpacing(24, after: stack.arrangedSubviews[1])
+        for part in stack.arrangedSubviews { part.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
+        return stack
+    }
+
+    /// Leaves the articles that have what is looked for.
+    private func find(_ text: String) {
+        let term = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        for (article, view) in parts { view.isHidden = !(term.isEmpty || article.title.localizedStandardContains(term) || article.body.localizedStandardContains(term)) }
+        none.isHidden = parts.contains { !$0.view.isHidden }
     }
 }
+
+/// A scrolled page, laid out from its top.
+final class FlippedView: NSView { override var isFlipped: Bool { true } }
 
 struct HelpArticle: Identifiable {
     let id: String

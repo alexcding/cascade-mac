@@ -1,47 +1,35 @@
 import AppKit
-import SwiftUI
 import WebKit
 
-/// Where the Simulator tab shows its page: attaches the model's web view, never makes one.
-@MainActor struct DevicePageSurface: NSViewRepresentable {
-    /// The model's page, read by the view's body so that the page made on first show is attached.
-    let webView: WKWebView?
+/// The Simulator tab's body: attaches the model's web view, never makes one.
+final class DevicePageView: PaintedView {
+    private let model: DevicePageModel
+    private weak var attached: WKWebView?
 
-    func makeNSView(context: Context) -> NSView {
-        let container = NSView()
-        attach(to: container)
-        return container
+    init(model: DevicePageModel) {
+        self.model = model
+        super.init(.windowBackgroundColor)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityIdentifier("workspace-simulator-panel")
     }
 
-    func updateNSView(_ container: NSView, context: Context) {
-        attach(to: container)
+    /// AppKit watches what this reads: the page is made on first show, and attached then.
+    override func layout() {
+        super.layout()
+        guard let web = model.webView, web !== attached else { return }
+        attached = web
+        web.translatesAutoresizingMaskIntoConstraints = true
+        web.fill(self)
     }
 
-    private func attach(to container: NSView) {
-        guard let webView, webView.superview !== container else { return }
-        webView.removeFromSuperview()
-        webView.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(webView)
-        NSLayoutConstraint.activate([
-            webView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            webView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            webView.topAnchor.constraint(equalTo: container.topAnchor),
-            webView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-        ])
-    }
-}
-
-/// The Simulator tab's body.
-struct DevicePageView: View {
-    let model: DevicePageModel
-
-    var body: some View {
-        DevicePageSurface(webView: model.webView)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // Under the pane's bar, not behind it: a background into the top safe area hides its tabs.
-            .background(Theme.paneBackground, ignoresSafeAreaEdges: [])
-            .accessibilityIdentifier("workspace-simulator-panel")
-            .onAppear { model.shown = true }
-            .onDisappear { model.shown = false }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        // Not from inside the update that put it here, and only as it stands once that is done.
+        DispatchQueue.main.async { [self] in
+            if window != nil { model.shown = true }
+            // Taken by another view of the same page, which shows it.
+            else if attached == nil || attached?.superview == nil || attached?.superview === self { model.shown = false }
+        }
     }
 }

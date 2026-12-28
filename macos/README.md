@@ -64,7 +64,7 @@ delegate excluded; they have no application test host. The stress target uses a
 separate scheme.
 
 The app's direct Swift package dependencies are CodeEditSourceEditor,
-Sparkle, and SFSymbolsPickerForSwiftUI with SFSafeSymbols (the project icon picker). Their versions are pinned in the Xcode project and resolved package
+Sparkle and WebRTC. Their versions are pinned in the Xcode project and resolved package
 file. Bootstrap builds the [OpenCode terminal](../crates/opencode-terminal/README.md).
 
 The [native architecture guide](../AGENTS.md#native-app-architecture) explains
@@ -208,7 +208,8 @@ applies across tabs.
 assigned to, or was asked to review. The review group uses `awaitingMyReview`,
 which includes PRs the user already reviewed. The tray uses active review
 requests for alerts. Clicking the failing-checks count opens the user’s PRs
-because the page has no separate failing-checks filter. An open pull request has
+because the page has no separate failing-checks filter. The list and the title
+bar are AppKit's (`PullRequestsController`). An open pull request has
 two tabs, both drawn in the app (`PullRequestPage`) as GitHub draws them, and read and
 written through `gh`, so there is no web page to sign in to: **Summary** is GitHub's
 "Conversation" (the description, comments, reviews, checks, the merge, its stack), and
@@ -218,7 +219,7 @@ The Tickets tab includes assigned and recently updated open issues in each proje
 repository, unless the project turns issues off in Settings; the backend maps them onto
 the Jira ticket shape (`issues.rs`), so both arrive as one `Ticket` with its `TicketSource`.
 
-Tickets and Sprint Board are native SwiftUI surfaces. They read cached Jira data,
+Tickets and Sprint Board are native surfaces. They read cached Jira data,
 provide filters, and support ticket actions. The board has status drop targets
 for moving tickets. Optional Jira REST features, including board-column discovery
 and Fix Version assignment, require an API token in **Settings → Integrations**.
@@ -285,7 +286,7 @@ your existing font and theme choices. Debug has its own saved preferences.
 
 - **General** controls appearance, the default agent, notifications, the external
   Git client, and launch-at-login preferences.
-- **Browser** manages browsing data and the optional ad blocker.
+- **Browser** manages browsing data.
 - **Worktrees** controls location, fetching the base branch, copying ignored
   files, and cleanup of unused worktrees in Cascade’s folder.
 - **Terminal** and **Text Editor** configure their own fonts and themes. Terminal

@@ -324,7 +324,7 @@ extension AppViewModel: VoiceHosting {
         VoiceDictation.refusesTerminal = { [weak self] in self?.terminals.values.contains { $0.agentTurns.mayBeAsking } ?? false }
         // Left on at launch, voice control starts before the backend does: it waits for it a while.
         if agent != nil {
-            // The first phrase's look then finds everything SwiftUI shows.
+            // The first phrase's look then finds everything on screen.
             AppControl.prepare()
             for _ in 0..<300 where api == nil { try await Task.sleep(for: .milliseconds(100)) }
         }

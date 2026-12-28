@@ -1,6 +1,6 @@
 import AppKit
 
-/// The main window, made and kept by AppKit rather than a SwiftUI scene, so its toolbar can be
+/// The main window, made and kept here, so its toolbar can be
 /// split where its columns are (`MainSplitViewController`, `MainToolbarController`). It is never
 /// closed: the red button, like ⌘W with no page open, only puts it away, and sessions keep running
 /// until Quit. Its frame persists across launches.

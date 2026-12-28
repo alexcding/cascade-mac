@@ -46,6 +46,7 @@ struct WorktreeFileNode: Identifiable, Equatable, Sendable {
     static let matchLimit = 500
 
     var query = "" { didSet { if oldValue != query { refilter() } } }
+    var expansion = FileTreeExpansion(startsOpen: false)
     /// Whether the tree shows beside a file and in the Files tab; one choice for the context.
     var treeShown = true { didSet { if retired { treeShown = oldValue } } }
     private(set) var phase = Phase.idle

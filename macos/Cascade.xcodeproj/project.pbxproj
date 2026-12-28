@@ -7,12 +7,6 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		5F5B00000000000000000011 /* SFSymbolsPicker in Frameworks */ = {isa = PBXBuildFile; productRef = 5F5B00000000000000000021 /* SFSymbolsPicker */; };
-		5F5B00000000000000000012 /* SFSymbolsPicker in Frameworks */ = {isa = PBXBuildFile; productRef = 5F5B00000000000000000022 /* SFSymbolsPicker */; };
-		5F5B00000000000000000013 /* SFSymbolsPicker in Frameworks */ = {isa = PBXBuildFile; productRef = 5F5B00000000000000000023 /* SFSymbolsPicker */; };
-		5F5B00000000000000000031 /* SFSafeSymbols in Frameworks */ = {isa = PBXBuildFile; productRef = 5F5B00000000000000000041 /* SFSafeSymbols */; };
-		5F5B00000000000000000032 /* SFSafeSymbols in Frameworks */ = {isa = PBXBuildFile; productRef = 5F5B00000000000000000042 /* SFSafeSymbols */; };
-		5F5B00000000000000000033 /* SFSafeSymbols in Frameworks */ = {isa = PBXBuildFile; productRef = 5F5B00000000000000000043 /* SFSafeSymbols */; };
 		62D68FC07EABB6B4C6958926 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = 3847F04EE724731C9EFB5B91 /* Sparkle */; };
 		728A6AA42A2A9D55ABD412B4 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = 0A01EF5361B23C1FC613C721 /* Sparkle */; };
 		7F05583EB11B7BDAB70F064F /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = 1A5E96BC02299C04C288CFCB /* Sparkle */; };
@@ -166,8 +160,6 @@
 			files = (
 				7F05583EB11B7BDAB70F064F /* Sparkle in Frameworks */,
 				CE5E00000000000000000011 /* CodeEditSourceEditor in Frameworks */,
-				5F5B00000000000000000011 /* SFSymbolsPicker in Frameworks */,
-				5F5B00000000000000000031 /* SFSafeSymbols in Frameworks */,
 				BBCC00000000000000000031 /* WebRTC in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -178,8 +170,6 @@
 			files = (
 				728A6AA42A2A9D55ABD412B4 /* Sparkle in Frameworks */,
 				CE5E00000000000000000012 /* CodeEditSourceEditor in Frameworks */,
-				5F5B00000000000000000012 /* SFSymbolsPicker in Frameworks */,
-				5F5B00000000000000000032 /* SFSafeSymbols in Frameworks */,
 				BBCC00000000000000000032 /* WebRTC in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -197,8 +187,6 @@
 			files = (
 				62D68FC07EABB6B4C6958926 /* Sparkle in Frameworks */,
 				CE5E00000000000000000013 /* CodeEditSourceEditor in Frameworks */,
-				5F5B00000000000000000013 /* SFSymbolsPicker in Frameworks */,
-				5F5B00000000000000000033 /* SFSafeSymbols in Frameworks */,
 				BBCC00000000000000000033 /* WebRTC in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -274,8 +262,6 @@
 			packageProductDependencies = (
 				3847F04EE724731C9EFB5B91 /* Sparkle */,
 				CE5E00000000000000000023 /* CodeEditSourceEditor */,
-				5F5B00000000000000000023 /* SFSymbolsPicker */,
-				5F5B00000000000000000043 /* SFSafeSymbols */,
 				BBCC00000000000000000043 /* WebRTC */,
 			);
 			productName = CascadeTerminalStress;
@@ -310,8 +296,6 @@
 			packageProductDependencies = (
 				0A01EF5361B23C1FC613C721 /* Sparkle */,
 				CE5E00000000000000000022 /* CodeEditSourceEditor */,
-				5F5B00000000000000000022 /* SFSymbolsPicker */,
-				5F5B00000000000000000042 /* SFSafeSymbols */,
 				BBCC00000000000000000042 /* WebRTC */,
 			);
 			productName = Cascade;
@@ -369,8 +353,6 @@
 			packageProductDependencies = (
 				1A5E96BC02299C04C288CFCB /* Sparkle */,
 				CE5E00000000000000000021 /* CodeEditSourceEditor */,
-				5F5B00000000000000000021 /* SFSymbolsPicker */,
-				5F5B00000000000000000041 /* SFSafeSymbols */,
 				BBCC00000000000000000041 /* WebRTC */,
 			);
 			productName = CascadeTests;
@@ -421,8 +403,6 @@
 			packageReferences = (
 				EE43D3F9D8985BBC71A54EEC /* XCRemoteSwiftPackageReference "Sparkle" */,
 				CE5E00000000000000000001 /* XCRemoteSwiftPackageReference "CodeEditSourceEditor" */,
-				5F5B00000000000000000001 /* XCRemoteSwiftPackageReference "SFSymbolsPickerForSwiftUI" */,
-				5F5B00000000000000000002 /* XCRemoteSwiftPackageReference "SFSafeSymbols" */,
 				BBCC00000000000000000002 /* XCRemoteSwiftPackageReference "WebRTC" */,
 			);
 			preferredProjectObjectVersion = 77;
@@ -811,22 +791,6 @@
 /* End XCConfigurationList section */
 
 /* Begin XCRemoteSwiftPackageReference section */
-		5F5B00000000000000000001 /* XCRemoteSwiftPackageReference "SFSymbolsPickerForSwiftUI" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/alessiorubicini/SFSymbolsPickerForSwiftUI";
-			requirement = {
-				kind = exactVersion;
-				version = 1.1.0;
-			};
-		};
-		5F5B00000000000000000002 /* XCRemoteSwiftPackageReference "SFSafeSymbols" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/SFSafeSymbols/SFSafeSymbols.git";
-			requirement = {
-				kind = exactVersion;
-				version = 7.0.0;
-			};
-		};
 		BBCC00000000000000000002 /* XCRemoteSwiftPackageReference "WebRTC" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/stasel/WebRTC.git";
@@ -868,36 +832,6 @@
 			isa = XCSwiftPackageProductDependency;
 			package = EE43D3F9D8985BBC71A54EEC /* XCRemoteSwiftPackageReference "Sparkle" */;
 			productName = Sparkle;
-		};
-		5F5B00000000000000000021 /* SFSymbolsPicker */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 5F5B00000000000000000001 /* XCRemoteSwiftPackageReference "SFSymbolsPickerForSwiftUI" */;
-			productName = SFSymbolsPicker;
-		};
-		5F5B00000000000000000022 /* SFSymbolsPicker */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 5F5B00000000000000000001 /* XCRemoteSwiftPackageReference "SFSymbolsPickerForSwiftUI" */;
-			productName = SFSymbolsPicker;
-		};
-		5F5B00000000000000000023 /* SFSymbolsPicker */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 5F5B00000000000000000001 /* XCRemoteSwiftPackageReference "SFSymbolsPickerForSwiftUI" */;
-			productName = SFSymbolsPicker;
-		};
-		5F5B00000000000000000041 /* SFSafeSymbols */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 5F5B00000000000000000002 /* XCRemoteSwiftPackageReference "SFSafeSymbols" */;
-			productName = SFSafeSymbols;
-		};
-		5F5B00000000000000000042 /* SFSafeSymbols */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 5F5B00000000000000000002 /* XCRemoteSwiftPackageReference "SFSafeSymbols" */;
-			productName = SFSafeSymbols;
-		};
-		5F5B00000000000000000043 /* SFSafeSymbols */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 5F5B00000000000000000002 /* XCRemoteSwiftPackageReference "SFSafeSymbols" */;
-			productName = SFSafeSymbols;
 		};
 		BBCC00000000000000000041 /* WebRTC */ = {
 			isa = XCSwiftPackageProductDependency;

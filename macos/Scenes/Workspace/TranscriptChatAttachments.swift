@@ -1,6 +1,4 @@
 import AppKit
-import SwiftUI
-import UniformTypeIdentifiers
 
 /// How files reach the chat's composer: picked, dropped, or pasted. Each is read the way the
 /// terminal reads the same drop or paste (`TerminalPastePayload`), so what the message later pastes
@@ -58,33 +56,15 @@ enum ChatAttachmentReader {
         return true
     }
 
-    static let dropTypes: [UTType] = [.fileURL, .image]
-
-    /// A drop onto the composer: files by path, and an image with no file of its own (one dragged
-    /// off a web page, or the screenshot thumbnail) staged first, as the terminal stages it.
-    @MainActor static func drop(_ providers: [NSItemProvider], into chat: any ChatComposing) -> Bool {
-        var accepted = false
-        for provider in providers {
-            // A file first: an image dragged off a web page also offers its web address.
-            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                accepted = true
-                chat.attach {
-                    let url: URL? = await withCheckedContinuation { done in
-                        _ = provider.loadObject(ofClass: URL.self) { url, _ in done.resume(returning: url) }
-                    }
-                    return url.map { files([$0]) } ?? []
-                }
-            } else if let type = provider.registeredContentTypes.first(where: { $0.conforms(to: .image) }) {
-                accepted = true
-                chat.attach {
-                    let data: Data? = await withCheckedContinuation { done in
-                        _ = provider.loadDataRepresentation(for: type) { data, _ in done.resume(returning: data) }
-                    }
-                    guard let data else { return [] }
-                    return await TerminalPastePayload.stage(TerminalPastePayload.stageable(data: data, type: type)).map { files(pasted: $0) } ?? []
-                }
-            }
-        }
-        return accepted
+    /// A drop onto the composer: files by path, and an image with no file of its own (one dragged off a web page, which
+    /// offers its web address too, or the screenshot thumbnail) staged first, as the terminal stages it.
+    static func takesDrop(_ pasteboard: NSPasteboard) -> Bool {
+        carriesFiles(pasteboard) || TerminalPastePayload.stageable(from: pasteboard) != nil
+    }
+    @MainActor static func drop(_ pasteboard: NSPasteboard, into chat: any ChatComposing) -> Bool {
+        if paste(from: pasteboard, into: chat) { return true }
+        guard let pending = TerminalPastePayload.stageable(from: pasteboard) else { return false }
+        chat.attach { await TerminalPastePayload.stage(pending).map { files(pasted: $0) } ?? [] }
+        return true
     }
 }

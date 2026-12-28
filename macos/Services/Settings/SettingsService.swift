@@ -99,7 +99,7 @@ struct APISettingsService: SettingsService {
 }
 
 /// General holds the app appearance, startup and behaviour preferences; Browser is the embedded
-/// browser's data and ad blocking; Terminal is
+/// browser's data; Terminal is
 /// everything the terminal surface is configured from, including its own font; Text Editor is the
 /// code font, the code themes and the editor's preview; Worktrees is where a session's worktree
 /// is made and what it gets on the way; CLIs carries every tool connection

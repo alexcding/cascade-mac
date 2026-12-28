@@ -121,3 +121,23 @@ private struct SettingsFontFixture: CodeFontCatalog {
     #expect(model.loginItem.state?.registrationUnavailableReason == "Fixture" && model.fonts.families == ["Injected Mono"])
     await model.stop()
 }
+
+@MainActor @Test func browsingDataClearsOnlyFromTheBrowserSection() async throws {
+    let runtime = SettingsRuntimeFixture(), model = settingsFixtureModel()
+    let coordinator = SettingsCoordinator(model: model, runtime: runtime)
+    model.setActive(true)
+    model.section = .browser
+    model.clearBrowsingData(.history)
+    for _ in 0..<300 where runtime.cleared != [.history] || model.clearingBrowsingData != nil {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(runtime.cleared == [.history] && model.clearingBrowsingData == nil)
+    #expect(model.browsingDataNotice == BrowsingDataScope.history.clearedNotice)
+    // Anywhere else the clear is cancelled before it reaches the runtime.
+    model.section = .general
+    model.clearBrowsingData(.websiteData)
+    #expect(model.clearingBrowsingData == nil)
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(runtime.cleared == [.history])
+    withExtendedLifetime(coordinator) {}
+}

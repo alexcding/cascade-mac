@@ -1,203 +1,107 @@
 import AppKit
-import SwiftUI
 
-/// A section list down the left, the chosen section's cards on the right: one card per group,
-/// one `SettingsRow` per setting.
-struct SettingsView: View {
-    @Bindable var model: SettingsViewModel
-    let shell: ShellStore
-    /// The Activity section's content. It has its own coordinator, so the window supplies it.
-    var activity: () -> AnyView? = { nil }
-    @State private var confirmingClear: BrowsingDataScope?
-
-    var body: some View {
-        // The system's split view, its sidebar drawn as the main window's (`SettingsSidebar`). The
-        // list is the window's only navigation, so the sidebar toggle stays: whatever hides the
-        // list, the toggle brings it back.
-        NavigationSplitView {
-            SettingsSidebar(selection: $model.section)
-                .ignoresSafeArea(.container, edges: .top)
-                .navigationSplitViewColumnWidth(min: 170, ideal: 200, max: 240)
-        } detail: {
-            detail.navigationTitle(Text(LocalizedStringKey(model.section.rawValue)))
+/// The chosen section's page: one card per group, one row per setting. Only the section on show has views; what it shows is its
+/// models'.
+@MainActor enum SettingsPages {
+    static func form(_ section: SettingsSection, model: SettingsViewModel, shell: ShellStore, voice: VoiceControl) -> GroupedForm {
+        let sections = switch section {
+        case .general: general(model, shell: shell)
+        case .browser: [browser(model)]
+        case .terminal: TerminalSettings.sections(fonts: model.fonts, shell: shell)
+        case .editor: EditorSettings.sections(fonts: model.fonts, icons: model.fileIcons, shell: shell)
+        case .worktrees: WorktreeSettings.sections(model)
+        case .voice: VoiceSettings.sections(voice)
+        case .shortcuts: ShortcutsSettings.sections(model)
+        case .remote: RemoteSettings.sections(model.remote)
+        case .clis: CLISettings.sections(model)
+        case .system: [ResourceUsageSettings.section(model.resources), DiagnosticsSettings.section(model.diagnostics)]
+        case .activity: [FormSection]() // Not a form; `SettingsDetailController` shows it.
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.applicationActiveChanged(true) }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in model.applicationActiveChanged(false) }
+        return GroupedForm(sections + [problem(model), loading(model)])
     }
 
-    @ViewBuilder private var detail: some View {
-        if model.section == .activity {
-            if let activity = activity() { activity } else {
-                ContentUnavailableView("Activity", systemImage: "clock", description: Text("Connect to load activity."))
-            }
-        } else {
-            form
-        }
+    private static func problem(_ model: SettingsViewModel) -> FormSection {
+        .problem({ model.error }, then: [NSStackView.bar([PressButton(String(localized: "Reload Settings")) { [weak model] in model?.refresh() }])])
     }
-
-    private var form: some View {
-        Form {
-            switch model.section {
-            case .general: general
-            case .browser:
-                browser
-                BrowserAdBlockSection(model: model.adBlock)
-            case .terminal: TerminalSettingsView(fonts: model.fonts, shell: shell)
-            case .editor: EditorSettingsView(fonts: model.fonts, icons: model.fileIcons, shell: shell)
-            case .worktrees: WorktreeSettingsView(model: model) { saveRow }
-            case .voice: VoiceSettingsSection()
-            case .shortcuts: ShortcutsSettingsView(registry: .shared, catalogs: model.agentCatalogs)
-            case .remote: RemoteSettingsView(model: model.remote)
-            case .clis: clis
-            case .system: system
-            case .activity: EmptyView() // Not a form; `detail` shows it.
-            }
-            if let error = model.error {
-                Section {
-                    Text(error).foregroundStyle(Theme.danger).textSelection(.enabled)
-                    Button("Reload Settings", action: model.refresh)
-                }
-            }
-            if model.loading && !model.loaded {
-                Section { ProgressView("Loading settings…") }
-            }
+    private static func loading(_ model: SettingsViewModel) -> FormSection {
+        let spinner = NSProgressIndicator.small()
+        let section = FormSection(rows: [NSStackView.bar([spinner, NSTextField.line(String(localized: "Loading settings…"))])])
+        section.follow { [weak section] in
+            let loading = model.loading && !model.loaded
+            section?.isHidden = !loading
+            spinner.turn(loading)
         }
-        .formStyle(.grouped)
+        return section
     }
 
     // MARK: - General
 
-    @ViewBuilder private var general: some View {
-            Section("Appearance") {
-                SettingsRow(title: String(localized: "Appearance")) {
-                    Picker("Theme", selection: Binding(get: { shell.appearance }, set: shell.setAppearance)) {
-                        ForEach(AppAppearance.allCases) { Text($0.title).tag($0) }
-                    }.labelsHidden().accessibilityIdentifier("settings-theme")
-                }
-            }
-            LoginItemView(model: model.loginItem)
-            MicrophoneAccessView(model: model.microphone)
-            Section("Default agent") {
-                SettingsRow(title: String(localized: "New session agent")) {
-                    Picker("Default session agent", selection: Binding(get: { shell.defaultAgent }, set: shell.setDefaultAgent)) {
-                        ForEach(SessionAgent.allCases) { Text($0.label).tag($0) }
-                    }.labelsHidden().accessibilityIdentifier("settings-default-agent")
-                }
-            }
-            NotificationPreferencesView(shell: shell, sounds: model.sounds)
-            Section("Git client") {
-                SettingsRow(title: String(localized: "Open in Git client")) {
-                    Picker("Git client", selection: Binding(get: { shell.gitClient }, set: shell.setGitClient)) {
-                        Text("None").tag("")
-                        ForEach(ExternalTool.gitClients) { Text($0.name).tag($0.id) }
-                        Text("Custom…").tag("custom")
-                        if !shell.gitClient.isEmpty && shell.gitClient != "custom" && !ExternalTool.gitClients.contains(where: { $0.id == shell.gitClient }) {
-                            Text("Unavailable (\(shell.gitClient))").tag(shell.gitClient)
-                        }
-                    }.labelsHidden().accessibilityIdentifier("settings-git-client")
-                }
-                if shell.gitClient == "custom" {
-                    SettingsRow(title: String(localized: "Command template"),
-                                caption: String(localized: "Use {path} for the checkout. Quotes group arguments; shell expansion and pipelines are not supported.")) {
-                        TextField("Command template", text: Binding(get: { shell.gitClientCommandDraft }, set: { shell.gitClientCommandDraft = $0 }))
-                            .accessibilityIdentifier("settings-git-client-command").onSubmit(shell.saveGitClientCommand)
-                    }
-                    HStack {
-                        Spacer()
-                        Button("Revert Command", action: shell.revertGitClientCommand).disabled(!shell.gitClientCommandDirty)
-                        Button("Save Command", action: shell.saveGitClientCommand).disabled(!shell.gitClientCommandDirty)
-                    }
-                    if let error = shell.gitClientCommandError { Text(error).foregroundStyle(Theme.danger) }
-                }
-            }
-            // Appearance, the agent and the git client all save through the shell store.
-            if let error = shell.settingsError {
-                Section { Text(error).foregroundStyle(Theme.danger) }
-            }
+    private static func general(_ model: SettingsViewModel, shell: ShellStore) -> [FormSection] {
+        let theme = ChoiceButton<AppAppearance>(label: String(localized: "Theme"), identifier: "settings-theme", quiet: true) { [weak shell] in shell?.setAppearance($0) }
+        let appearance = FormSection(String(localized: "Appearance"), rows: [FormRow(String(localized: "Appearance"), [theme])])
+        appearance.follow { theme.show(AppAppearance.allCases.map { ($0, $0.title) }, selection: shell.appearance) }
+        let agent = ChoiceButton<SessionAgent>(label: String(localized: "Default session agent"), identifier: "settings-default-agent", quiet: true) { [weak shell] in shell?.setDefaultAgent($0) }
+        let agents = FormSection(String(localized: "Default agent"), rows: [FormRow(String(localized: "New session agent"), [agent])])
+        agents.follow { agent.show(SessionAgent.allCases.map { ($0, $0.label) }, selection: shell.defaultAgent) }
+        return [appearance, LoginItemSettings.section(model.loginItem), MicrophoneSettings.section(model.microphone), agents,
+                NotificationSettings.section(model, shell: shell), gitClient(shell),
+                // Appearance, the agent and the git client all save through the shell store.
+                .problem({ shell.settingsError })]
     }
 
-    /// One row per scope; each button asks first because both clears are immediate and cannot
-    /// be undone. The notice below reports the last clear that landed.
-    @ViewBuilder private var browser: some View {
-        Section("Browsing data") {
-            ForEach(BrowsingDataScope.allCases) { scope in
-                SettingsRow(title: scope.title) {
-                    Button(scope.buttonTitle) { confirmingClear = scope }
-                        .disabled(model.clearingBrowsingData != nil)
-                        .accessibilityIdentifier("settings-clear-\(scope.rawValue)")
-                }
-            }
-            if model.clearingBrowsingData != nil { ProgressView().controlSize(.small) }
-            if let notice = model.browsingDataNotice {
-                Text(notice).foregroundStyle(Theme.textSecondary).accessibilityIdentifier("settings-browsing-data-notice")
-            }
+    private static func gitClient(_ shell: ShellStore) -> FormSection {
+        let client = ChoiceButton<String>(label: String(localized: "Git client"), identifier: "settings-git-client", quiet: true) { [weak shell] in shell?.setGitClient($0) }
+        let template = LineField(String(localized: "Command template"), identifier: "settings-git-client-command") { [weak shell] in shell?.gitClientCommandDraft = $0 }.bare()
+        template.submitted = { [weak shell] in shell?.saveGitClientCommand() }
+        let revert = PressButton(String(localized: "Revert Command")) { [weak shell] in shell?.revertGitClientCommand() }
+        let save = PressButton(String(localized: "Save Command")) { [weak shell] in shell?.saveGitClientCommand() }
+        let command = FormRow(String(localized: "Command template"), about: String(localized: "Use {path} for the checkout. Quotes group arguments; shell expansion and pipelines are not supported."), [template], wide: true)
+        let buttons = NSStackView.bar([], [revert, save]), problem = NSTextField.problem()
+        let section = FormSection(String(localized: "Git client"), rows: [FormRow(String(localized: "Open in Git client"), [client]), command, buttons, problem])
+        section.follow { [weak section] in
+            let chosen = shell.gitClient, custom = chosen == "custom"
+            var choices = [(value: "", title: String(localized: "None"))] + ExternalTool.gitClients.map { (value: $0.id, title: $0.name) } + [(value: "custom", title: String(localized: "Custom…"))]
+            if !choices.contains(where: { $0.value == chosen }) { choices.append((chosen, String(localized: "Unavailable (\(chosen))"))) }
+            client.show(choices, selection: chosen)
+            template.text = shell.gitClientCommandDraft
+            for button in [revert, save] { button.isEnabled = shell.gitClientCommandDirty }
+            for row in [command, buttons] { section?.hide(row, !custom) }
+            section?.say(problem, custom ? shell.gitClientCommandError : nil)
         }
-        .confirmationDialog(confirmingClear?.confirmationTitle ?? "",
-                            isPresented: Binding(get: { confirmingClear != nil }, set: { if !$0 { confirmingClear = nil } }),
-                            titleVisibility: .visible, presenting: confirmingClear) { scope in
-            Button(LocalizedStringKey(scope == .history ? "Clear History" : "Clear Cookies"), role: .destructive) { model.clearBrowsingData(scope) }
-            Button("Cancel", role: .cancel) {}
-        } message: { scope in
-            Text(scope.confirmationMessage)
+        return section
+    }
+
+    // MARK: - Browser
+
+    /// One row per scope; each button asks first because both clears are immediate and cannot be undone. The notice below reports
+    /// the last clear that landed.
+    private static func browser(_ model: SettingsViewModel) -> FormSection {
+        let clears = BrowsingDataScope.allCases.map { scope in
+            let clear = PressButton(scope.buttonTitle, press: {}).named("settings-clear-\(scope.rawValue)")
+            clear.press = { [weak model, weak clear] in if let window = clear?.window { ask(scope, over: window) { model?.clearBrowsingData(scope) } } }
+            return (scope, clear)
         }
-    }
-
-    // MARK: - Integrations
-
-    @ViewBuilder private var clis: some View {
-            SetupAssistantSection(model: model.clis)
-            CLIIntegrationSection(model: model.clis)
-            WebhookForwardingSection(model: model.webhooks, clis: model.clis)
-            WorkflowHooksSection(model: model.clis)
-            AgentStatusLineSection(model: model.clis)
-            CodexPermissionsSection()
-            ChatACPSection(model: model.claudeChat, clis: model.clis)
-            ChatACPSection(model: model.codexChat, clis: model.clis)
-            Section("Polling") {
-                Text("Choose how often Cascade checks GitHub and Jira for updates.")
-                    .font(.caption).foregroundStyle(Theme.textSecondary)
-                SettingsRow(title: String(localized: "GitHub poll interval"), caption: String(localized: "Seconds between PR refreshes. Minimum 15.")) {
-                    TextField("60", text: $model.draft.pollInterval)
-                        .accessibilityIdentifier("settings-poll-interval")
-                }
-                SettingsRow(title: String(localized: "Jira poll interval"), caption: String(localized: "Seconds between ticket refreshes. Minimum 30.")) {
-                    TextField("120", text: $model.draft.jiraPollInterval)
-                        .accessibilityIdentifier("settings-jira-poll-interval")
-                }
-            }.disabled(!model.loaded || model.saving)
-            Section("Jira") {
-                SettingsRow(title: String(localized: "Jira site URL"), caption: String(localized: "Leave blank to use the site acli is signed in to.")) {
-                    TextField("Use the signed-in Jira site", text: $model.draft.jiraBaseURL).accessibilityIdentifier("settings-jira-site")
-                }
-                SettingsRow(title: String(localized: "API token"), caption: String(localized: "Create one at id.atlassian.com. Stored with your other settings.")) {
-                    RevealableSecureField(prompt: "API token", text: $model.draft.jiraAPIToken).accessibilityIdentifier("settings-jira-token")
-                }
-                saveRow
-            }.disabled(!model.loaded || model.saving)
-    }
-
-    // MARK: - System
-
-    @ViewBuilder private var system: some View {
-            ResourceUsageView(model: model.resources)
-            DiagnosticsView(model: model.diagnostics)
-    }
-
-    // MARK: - Shared save row
-
-    /// Integrations → Polling and Jira, and Worktrees, all edit one `AppConfigDraft` and share one
-    /// Save: a save sends every changed key from every group.
-    @ViewBuilder private var saveRow: some View {
-        if let message = model.draft.validationError { Text(message).foregroundStyle(Theme.danger) }
-        HStack {
-            Button("Revert", action: model.revert).disabled(!model.dirty || model.saving)
-                .accessibilityIdentifier("settings-revert")
-            Spacer()
-            if model.saved && !model.dirty { Text("Settings saved").foregroundStyle(Theme.textSecondary) }
-            if model.saving { ProgressView().controlSize(.small) }
-            Button("Save") { Task { await model.save() } }
-                .disabled(!model.canSave).buttonStyle(.borderedProminent)
-                .accessibilityIdentifier("settings-save")
+        let spinner = NSProgressIndicator.small(), busy = NSStackView.bar([spinner])
+        let notice = NSTextField.row(color: Theme.palette.textSecondary.nsColor).named("settings-browsing-data-notice")
+        let section = FormSection(String(localized: "Browsing data"), rows: clears.map { FormRow($0.title, [$1]) } + [busy, notice])
+        section.follow { [weak section] in
+            let clearing = model.clearingBrowsingData != nil
+            clears.forEach { $1.isEnabled = !clearing }
+            spinner.turn(clearing)
+            section?.hide(busy, !clearing)
+            section?.say(notice, model.browsingDataNotice)
         }
+        return section
+    }
+    private static func ask(_ scope: BrowsingDataScope, over window: NSWindow, then clear: @escaping () -> Void) {
+        let alert = NSAlert()
+        alert.messageText = scope.confirmationTitle
+        alert.informativeText = scope.confirmationMessage
+        // Return does not press what cannot be undone.
+        let button = alert.addButton(withTitle: scope == .history ? String(localized: "Clear History") : String(localized: "Clear Cookies"))
+        button.hasDestructiveAction = true
+        button.keyEquivalent = ""
+        alert.addButton(withTitle: String(localized: "Cancel")).keyEquivalent = "\u{1b}"
+        alert.beginSheetModal(for: window) { if $0 == .alertFirstButtonReturn { clear() } }
     }
 }

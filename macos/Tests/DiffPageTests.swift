@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 import XCTest
 @testable import Cascade
 
@@ -46,9 +45,7 @@ final class DiffPageTests: XCTestCase {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 500), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         model.show()
-        let content = NSHostingView(rootView: DiffView(model: model, showsHeader: false))
-        content.sizingOptions = []
-        window.contentView = content
+        window.contentView = DiffPane(model: model)
         window.showAside()
         addTeardownBlock { @MainActor in model.disconnect(); window.close() }
         try await ChatTranscriptTests.until { model.page?.view?.window === window && model.page?.view?.isHidden == false && !model.changedFiles.isEmpty }

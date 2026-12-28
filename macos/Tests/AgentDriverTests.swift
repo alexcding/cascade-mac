@@ -1,5 +1,5 @@
 import Foundation
-import SwiftUI
+import AppKit
 import Testing
 @testable import Cascade
 
@@ -186,6 +186,6 @@ import Testing
         list.presets = [kept]
         #expect(AgentPresetList(rawValue: list.rawValue) == list)
         #expect(kept.shortcut?.title == "⌃⌘1")
-        #expect(kept.shortcut?.keyboardShortcut == KeyboardShortcut("1", modifiers: [.command, .control]))
+        #expect(kept.shortcut == KeyShortcut(key: "1", command: true, control: true))
     }
 }

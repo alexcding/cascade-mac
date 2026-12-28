@@ -117,7 +117,7 @@ extension ShellCommand {
         }
     }
 
-    /// Nil for a command that takes no key of its own: ⌘, is SwiftUI's, and checking for updates
+    /// Nil for a command that takes no key of its own: ⌘, is fixed, and checking for updates
     /// is too rare to spend one on.
     var group: ShortcutGroup? {
         switch self {

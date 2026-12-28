@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 
 /// A key combination, as the menu bar, the Shortcuts settings and the model presets all store it.
 struct KeyShortcut: Codable, Equatable, Hashable, Sendable {
@@ -9,16 +8,13 @@ struct KeyShortcut: Codable, Equatable, Hashable, Sendable {
     var control = false
     var shift = false
 
-    var modifiers: EventModifiers {
-        var value: EventModifiers = []
+    var flags: NSEvent.ModifierFlags {
+        var value: NSEvent.ModifierFlags = []
         if command { value.insert(.command) }
         if option { value.insert(.option) }
         if control { value.insert(.control) }
         if shift { value.insert(.shift) }
         return value
-    }
-    var keyboardShortcut: KeyboardShortcut? {
-        key.count == 1 ? key.first.map { KeyboardShortcut(KeyEquivalent($0), modifiers: modifiers) } : nil
     }
     /// As the menu bar writes them: ⌃⌥⇧⌘ then the key.
     var title: String {

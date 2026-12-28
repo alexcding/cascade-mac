@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 import XCTest
 @testable import Cascade
 
@@ -188,9 +187,7 @@ import XCTest
             interval: .milliseconds(50))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let content = NSHostingView(rootView: TranscriptChatOverlay(chat: chat, workspace: nil, agent: .claude, busy: false, idle: true, asking: false, startedAt: nil, active: true))
-        content.sizingOptions = []
-        window.contentView = content
+        window.contentView = TranscriptChatOverlay(chat: chat, workspace: nil, agent: .claude) { .init(idle: true) }
         window.showAside()
         addTeardownBlock { @MainActor in chat.retire(); window.close() }
         try await until("the chat view") { chat.native?.transcript.view?.window === window && chat.native?.transcript.ready == true }

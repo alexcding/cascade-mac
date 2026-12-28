@@ -122,6 +122,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         var files: [ChatAttachment]
     }
 
+    let promptDraft = AgentPromptDraft()
     private(set) var turns: [TranscriptTurn] = [] { didSet { composerChanged() } }
     private(set) var loaded = false
     /// What went wrong: the last message's failure until the next is sent or it
@@ -158,6 +159,9 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     private(set) var focusRequest = 0
     /// The last request the view acted on; not drawn.
     @ObservationIgnored private(set) var focusTaken = 0
+    /// Chat was just turned on, and takes the keyboard from the terminal under it. A session gone back to with
+    /// Chat already on does not, unless asked (`focusRequest`).
+    @ObservationIgnored var appearing = true
     let agentName: String
     /// The list or prompt a command opened in the terminal, over the message box while it is up; none
     /// for a CLI whose lists the app does not read.
@@ -518,6 +522,8 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
         ChatRPCError(message: String(localized: "This conversation is continued from its terminal."), code: "unavailable")
     }
 
+    func take(_ now: TranscriptChatOverlay.State) { setAgentState(busy: now.busy, idle: now.idle, asking: now.asking, startedAt: now.startedAt) }
+
     /// The agent's state as the terminal's hooks report it: working, or known to be at its prompt;
     /// whether it may be asking something in the terminal; and when this app started it, if it did.
     func setAgentState(busy: Bool, idle: Bool, asking: Bool = false, startedAt: Date? = nil) {
@@ -560,6 +566,7 @@ struct ChatAttachment: Equatable, Identifiable, Sendable {
     func disappear() {
         // Never finished into a terminal the person may be typing in now.
         if sending { stopTyping = true }
+        appearing = true
         polling?.cancel()
         polling = nil
         watchingMenus?.cancel()

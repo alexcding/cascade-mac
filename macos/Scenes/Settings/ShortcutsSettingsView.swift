@@ -1,48 +1,40 @@
-import SwiftUI
+import AppKit
 
 /// Settings → Shortcuts: every command's key, grouped as the menu bar groups them, then each
-/// agent's model presets. Sections for a grouped Form. A combination another command or macOS
-/// holds is refused, never taken.
-struct ShortcutsSettingsView: View {
-    let registry: ShortcutRegistry
-    /// Each agent's models; an agent whose models have not been read yet has no section.
-    var catalogs: [SessionAgent: AgentCatalog] = [:]
-    @State private var rejection: String?
+/// agent's model presets. A combination another command or macOS holds is refused, never taken.
+@MainActor enum ShortcutsSettings {
+    static func sections(_ model: SettingsViewModel, registry: ShortcutRegistry = .shared) -> [FormSection] {
+        let hint = String(localized: "Click a shortcut, then press the new combination. Delete clears it.")
+        let restore = PressButton(String(localized: "Restore Defaults"), press: {}).named("settings-shortcuts-reset")
+        let row = FormRow(String(localized: "Keyboard shortcuts"), about: hint, [restore]), top = FormSection(rows: [row])
+        let reject: (String?) -> Void = { [weak row] in row?.about = $0 ?? hint }
+        restore.press = { registry.resetAll(); reject(nil) }
+        top.follow { restore.isEnabled = registry.hasCustom }
+        let groups = ShortcutGroup.allCases.map { group in
+            let section = FormSection(String(localized: String.LocalizationValue(group.rawValue)))
+            for command in group.commands {
+                let controls = controls(command, registry: registry, catalogs: { [weak model] in model?.agentCatalogs ?? [:] }, in: section, rejected: reject)
+                section.add(FormRow(command.title, controls))
+            }
+            return section
+        }
+        // An agent whose models have not been read yet has no section.
+        return [top] + groups + SessionAgent.allCases.compactMap { agent in agent.driver.map { presets(agent, name: $0.name, model: model) } }
+    }
 
-    var body: some View {
-        Section {
-            SettingsRow(title: String(localized: "Keyboard shortcuts"),
-                        caption: rejection ?? String(localized: "Click a shortcut, then press the new combination. Delete clears it.")) {
-                Button("Restore Defaults") { registry.resetAll(); rejection = nil }
-                    .disabled(!registry.hasCustom)
-                    .accessibilityIdentifier("settings-shortcuts-reset")
-            }
+    /// A command's key, and what puts its default back once it has one of its own.
+    static func controls(_ command: ShellCommand, registry: ShortcutRegistry, identifier: String? = nil, catalogs: @escaping () -> [SessionAgent: AgentCatalog] = { [:] },
+                         in section: FormSection, rejected: @escaping (String?) -> Void) -> [NSView] {
+        let restore = GlyphButton("arrow.uturn.backward", size: 13, weight: .regular, side: 20, label: String(localized: "Restore Default")) { rejected(registry.reset(command)) }
+        restore.toolTip = command.defaultShortcut.map { String(localized: "Restore \($0.title)") } ?? String(localized: "Remove shortcut")
+        let recorder = ShortcutRecorder(placeholder: String(localized: "None"), identifier: identifier,
+                                        conflict: { registry.conflict($0, for: command) ?? presetConflict($0, catalogs: catalogs()) },
+                                        rejected: rejected) { registry.assign($0, to: command) }
+        section.follow {
+            restore.isHidden = !registry.isCustom(command)
+            recorder.shortcut = registry.shortcut(for: command)
         }
-        ForEach(ShortcutGroup.allCases) { group in
-            Section(LocalizedStringKey(group.rawValue)) {
-                ForEach(group.commands, id: \.self) { command in
-                    SettingsRow(title: command.title) {
-                        HStack(spacing: 6) {
-                            if registry.isCustom(command) {
-                                Button("Restore Default", systemImage: "arrow.uturn.backward") { rejection = registry.reset(command) }
-                                    .labelStyle(.iconOnly).buttonStyle(.borderless)
-                                    .help(command.defaultShortcut.map { String(localized: "Restore \($0.title)") } ?? String(localized: "Remove shortcut"))
-                            }
-                            ShortcutRecorder(shortcut: Binding(get: { registry.shortcut(for: command) },
-                                                               set: { registry.assign($0, to: command) }),
-                                             placeholder: String(localized: "None"),
-                                             conflict: { registry.conflict($0, for: command) ?? Self.presetConflict($0, catalogs: catalogs) },
-                                             rejected: { rejection = $0 })
-                        }
-                    }
-                }
-            }
-        }
-        ForEach(SessionAgent.allCases.filter { catalogs[$0] != nil }) { agent in
-            if let catalog = catalogs[agent], let driver = agent.driver {
-                AgentPresetsSection(agent: agent, name: driver.name, catalog: catalog)
-            }
-        }
+        return [restore, recorder]
     }
 
     /// A command and a model preset on one key: only one of them would ever run. Model names come
@@ -57,29 +49,27 @@ struct ShortcutsSettingsView: View {
         }
         return nil
     }
-}
 
-/// One agent's model presets: the favourites Next Model (⌘D) steps through, each with a key of its
-/// own if wanted. The same list as the model panel's ★ tab, so editing either changes both.
-private struct AgentPresetsSection: View {
-    let agent: SessionAgent
-    let name: String
-    let catalog: AgentCatalog
-    @AppStorage private var list: AgentPresetList
-
-    init(agent: SessionAgent, name: String, catalog: AgentCatalog) {
-        self.agent = agent; self.name = name; self.catalog = catalog
-        _list = AppStorage(wrappedValue: AgentPresetList(), AgentPresetList.key(for: agent.rawValue))
-    }
-
-    var body: some View {
-        Section {
-            AgentPresetEditor(catalog: catalog, presets: Binding(get: { list.resolved(in: catalog) }, set: { list.presets = $0 }))
-        } header: {
-            Text(String(localized: "\(name) Models"))
-        } footer: {
-            Text(String(localized: "Next Model steps through these in order. A preset’s own shortcut picks it. Over the terminal, hold the modifiers to keep choosing and let go to switch; in Chat the switch is immediate."))
-                .font(.caption).foregroundStyle(.secondary)
+    /// One agent's model presets: the favourites Next Model (⌘D) steps through, each with a key of its
+    /// own if wanted. The same list as the model panel's ★ tab, so editing either changes both.
+    private static func presets(_ agent: SessionAgent, name: String, model: SettingsViewModel) -> FormSection {
+        let store = AgentPresetStore()
+        func listed(_ catalog: AgentCatalog) -> [AgentPreset] {
+            var list = AgentPresetList()
+            list.presets = store.presets(for: agent)
+            return list.resolved(in: catalog)
         }
+        let editor = AgentPresetEditor(catalog: AgentCatalog(), presets: []) { store.set($0, for: agent) }
+        let footer = NSTextField.caption(String(localized: "Next Model steps through these in order. A preset’s own shortcut picks it. Over the terminal, hold the modifiers to keep choosing and let go to switch; in Chat the switch is immediate."),
+                                         color: .secondaryLabelColor)
+        let section = FormSection(String(localized: "\(name) Models"), footer: footer, rows: [NSStackView.bar([editor])])
+        let read = { [weak section, weak model] in
+            let catalog = model?.agentCatalogs[agent]
+            section?.isHidden = catalog == nil
+            if let catalog { editor.show(catalog: catalog, presets: listed(catalog)) }
+        }
+        section.follow(read)
+        section.hear(UserDefaults.didChangeNotification, read)
+        return section
     }
 }

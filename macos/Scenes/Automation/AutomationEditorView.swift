@@ -1,459 +1,292 @@
-import SwiftUI
+import AppKit
 
 /// One pipeline as a page in the Dashboard's style: the name as the page title with its mode
 /// beside it, then When → Only if → Then as outlined cards joined by a rule, and a bar that
 /// saves, reverts and dry-runs.
-struct AutomationEditorView: View {
-    @Bindable var model: AutomationViewModel
-    @State private var showDryRun = false
-    @State private var confirmDelete = false
+final class AutomationEditorView: AutomationPage {
+    private enum Part: Equatable { case waiting, editor, runs }
+    // The page inset lives inside the scroll view, so its scroller runs down the pane's edge.
+    private let page = ColumnPage(insets: NSEdgeInsets(top: 28, left: 28, bottom: 40, right: 28), widest: Theme.Size.readableColumn)
+    private let caption = NSTextField.line(font: .systemFont(ofSize: 13, weight: .medium), color: Theme.palette.ink3.nsColor)
+    private let place = ColumnStack()
+    private lazy var dryRun = PressButton(String(localized: "Dry Run…")) { [weak self] in self?.testing = true; self?.model.loadSamples(); self?.showSheet() }
+    private lazy var bar = foot([dryRun])
+    private let slot = SheetSlot()
+    private var testing = false
+    private var part: Part?
+    private var observing: Observing?
 
-    var body: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    header.padding(.top, 12).padding(.bottom, 20)
-                    if !model.isNew { AutomationPanelTabs(selection: $model.panel).padding(.bottom, 32) }
-                    switch model.panel {
-                    case .editor:
-                        if let catalog = model.catalog, let draft = model.draft {
-                            AutomationChain(model: model, catalog: catalog, draft: draft)
-                        } else {
-                            ProgressView().padding(40)
-                        }
-                    case .runs:
-                        AutomationRunsView(model: model)
-                    }
-                }
-                .frame(maxWidth: Theme.Size.readableColumn, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                // The page inset lives inside the scroll view, so its scroller runs down the pane's edge.
-                .padding(.horizontal, 28).padding(.top, 16).padding(.bottom, 40)
-            }
-            if model.panel == .editor { footer }
-        }
-        .sheet(isPresented: $showDryRun) { AutomationDryRunSheet(model: model) }
-        .confirmationDialog("Delete this automation?", isPresented: $confirmDelete) {
-            Button("Delete", role: .destructive) { Task { await model.delete() } }
-        } message: {
-            Text("Existing Activity entries are kept.")
+    init(model: AutomationViewModel) {
+        super.init(model: model, editor: AutomationViewModel.Panel.editor.label)
+        // The Dashboard's page header, with the name editable in the title's place.
+        let titles = ColumnStack(spacing: 4), switches = NSStackView(views: [mode, live]), header = NSStackView(views: [titles, switches]), panels = NSStackView.bar(tabs)
+        titles.add(caption)
+        titles.add(name)
+        header.give(titles)
+        switches.edgeInsets.bottom = 6
+        switches.toolTip = String(localized: "On: runs and acts on real events. Try it with Dry Run first.")
+        header.alignment = .bottom
+        header.spacing = 24
+        page.content.add(header, after: 20)
+        page.content.add(panels, after: 32)
+        page.content.add(place)
+        dryRun.setAccessibilityIdentifier("automation-dry-run")
+        stand(page, over: bar)
+        observing = Observing { [weak self] in
+            self?.update()
+            panels.isHidden = model.isNew
         }
     }
+    isolated deinit { observing?.end() }
 
-    /// The Dashboard's page header, with the name editable in the title's place.
-    private var header: some View {
-        HStack(alignment: .bottom, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(caption).font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.ink3)
-                    .lineLimit(1)
-                TextField("Name", text: Binding(get: { model.draft?.name ?? "" }, set: { model.draft?.name = $0 }))
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 28, weight: .bold)).tracking(-0.6)
-                    .accessibilityIdentifier("automation-name")
+    private func update() {
+        guard model.draft != nil else { return }
+        showCommon()
+        caption.stringValue = said
+        let next: Part = model.panel == .runs ? .runs : model.catalog == nil ? .waiting : .editor
+        if part != next {
+            part = next
+            place.removeAll()
+            switch next {
+            case .editor: place.add(AutomationChain(model: model))
+            case .runs: place.add(AutomationRunsView(model: model))
+            case .waiting:
+                let spinner = NSProgressIndicator.small()
+                spinner.turn(true)
+                place.add(spinner, wide: false)
             }
-            // Both the field and the spacer are flexible, and would split the room between them,
-            // clipping the name at half the pane. The name gets all of it but the spacer's minimum.
-            .layoutPriority(1)
-            Spacer(minLength: 12)
-            HStack(spacing: 8) {
-                AutomationModeLabel(live: model.draft?.mode == .live)
-                Toggle(String(localized: "On"), isOn: Binding(
-                    get: { model.draft?.mode == .live },
-                    set: { on in Task { await model.setMode(on ? .live : .off) } }))
-                    .toggleStyle(.switch).labelsHidden()
-            }
-            .padding(.bottom, 6)
-            .help("On: runs and acts on real events. Try it with Dry Run first.")
-            .accessibilityIdentifier("automation-mode")
+        }
+        bar.isHidden = next == .runs
+        dryRun.isEnabled = model.draft?.trigger.types.isEmpty == false
+        spinner.turn(model.saving)
+        if let error = model.error { status.tell("exclamationmark.triangle.fill", error, Theme.palette.warn.nsColor) } else {
+            showSaved(new: (nil, String(localized: "Not saved yet")))
         }
     }
-
-    private var caption: String {
+    private var said: String {
         guard let draft = model.draft else { return "" }
         if model.isNew { return String(localized: "New automation · not saved") }
         let mode = draft.mode == .live ? String(localized: "On — acts on real events") : String(localized: "Off — automatic runs disabled")
-
-        let stored = model.automations.first { $0.id == draft.id }
-        return stored?.lastRun.map { "\(mode) · \(AutomationStatus.lastRun($0))" } ?? mode
+        return model.automations.first { $0.id == draft.id }?.lastRun.map { "\(mode) · \(AutomationStatus.lastRun($0))" } ?? mode
     }
-
-    private var footer: some View {
-        HStack(spacing: 10) {
-            if let error = model.error {
-                Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .font(.system(size: 12.5)).foregroundStyle(Theme.warn).textSelection(.enabled).lineLimit(2)
-            } else if model.saved && !model.dirty {
-                Label("Saved", systemImage: "checkmark.circle.fill")
-                    .font(.system(size: 12.5)).foregroundStyle(Theme.success)
-                    .accessibilityIdentifier("automation-saved")
-            } else if model.isNew {
-                Text("Not saved yet").font(.system(size: 12.5)).foregroundStyle(Theme.ink3)
-            } else if model.dirty {
-                Text("Unsaved changes").font(.system(size: 12.5)).foregroundStyle(Theme.ink3)
-            }
-            Spacer()
-            Button(model.isNew ? String(localized: "Discard") : String(localized: "Delete…"), role: .destructive) {
-                if model.isNew { model.revert() } else { confirmDelete = true }
-            }
-            .disabled(model.saving)
-            if !model.isNew {
-                Button("Revert", action: model.revert).disabled(!model.dirty || model.saving)
-            }
-            Button("Dry Run…") { showDryRun = true; model.loadSamples() }
-                .disabled(model.draft?.trigger.types.isEmpty != false)
-                .accessibilityIdentifier("automation-dry-run")
-            if model.saving { ProgressView().controlSize(.small) }
-            Button("Save") { Task { await model.save() } }
-                .buttonStyle(.borderedProminent).keyboardShortcut("s", modifiers: .command)
-                .disabled(!model.canSave)
-                .accessibilityIdentifier("automation-save")
-        }
-        .controlSize(.large)
-        .padding(.horizontal, 28).padding(.vertical, 12)
-        .overlay(alignment: .top) { Rectangle().fill(Theme.hairline).frame(height: 1) }
-    }
-}
-
-/// Pipeline and Runs as the Dashboard's filter tags: outlined, the chosen one filled. A scheduled
-/// automation names its editor tab after what it edits there.
-struct AutomationPanelTabs: View {
-    @Binding var selection: AutomationViewModel.Panel
-    var editorLabel: String?
-
-    var body: some View {
-        HStack(spacing: 8) {
-            ForEach(AutomationViewModel.Panel.allCases) { panel in
-                let active = panel == selection
-                Button { selection = panel } label: {
-                    Text(panel == .editor ? editorLabel ?? panel.label : panel.label).font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(active ? Color(nsColor: .windowBackgroundColor) : Color.primary)
-                        .padding(.horizontal, 12).frame(height: 30)
-                        .background(active ? Color.primary : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(active ? Color.primary : Theme.buttonBorder, lineWidth: 1))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("automation-panel-\(panel.id)")
-                .accessibilityAddTraits(active ? .isSelected : [])
-            }
+    private func showSheet() {
+        slot.show(testing ? AnyHashable("dry-run") : nil, over: self) {
+            AutomationDryRunController(model: model) { [weak self] in self?.testing = false; self?.showSheet() }
         }
     }
 }
 
-private struct AutomationChain: View {
-    let model: AutomationViewModel
-    let catalog: AutomationCatalog
-    let draft: Automation
+/// When, only if and then: a card for each trigger, filter and action, the parts joined by a rule. Made again when a part comes, goes or
+/// moves; what is typed in one only changes that one.
+private final class AutomationChain: ColumnStack {
+    private struct Step: Equatable { let id: String, type: String, params: [String], first: Bool, last: Bool }
+    private struct Shape: Equatable { let triggers: [String], params: [String], projects: [AutomationViewModel.ProjectOption], filters: [Step], actions: [Step] }
+    private let model: AutomationViewModel
+    private var shape: Shape?
+    /// Says again what each part shows.
+    private var live: [() -> Void] = []
+    private let popover = NSPopover()
+    private weak var addTrigger: NSView?
+    private var observing: Observing?
 
-    private var filters: [AutomationStep] { draft.steps.filter { $0.kind == .filter } }
-    private var actions: [AutomationStep] { draft.steps.filter { $0.kind == .action } }
-    private var jiraTrigger: Bool { draft.trigger.types.contains { $0.hasPrefix("jira.") } }
+    init(model: AutomationViewModel) {
+        self.model = model
+        super.init()
+        popover.behavior = .transient
+        observing = Observing { [weak self] in self?.update() }
+    }
+    isolated deinit { observing?.end(); popover.close() }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            DashboardSectionHeader(title: String(localized: "When"), detail: String(localized: "Any of these starts a run"))
-            TriggerCard(model: model, catalog: catalog, draft: draft, jira: jiraTrigger)
-            ChainConnector()
-            DashboardSectionHeader(title: String(localized: "Only if"), detail: filters.isEmpty ? String(localized: "No filters: every event continues") : String(localized: "Every filter must pass, top to bottom"))
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(filters) { step in
-                    StepCard(model: model, step: step, node: catalog.filter(step.type), glyph: "line.3.horizontal.decrease", tone: .warning)
-                }
-                AddNodeMenu(title: String(localized: "Add Filter"), nodes: catalog.filters) { model.addStep(.filter, type: $0) }
-                    .accessibilityIdentifier("automation-add-filter")
-            }
-            ChainConnector()
-            DashboardSectionHeader(title: String(localized: "Then"), detail: actions.isEmpty ? String(localized: "Add at least one action") : String(localized: "Runs in order. Errors stop the following actions unless configured to continue."))
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(actions) { step in
-                    StepCard(model: model, step: step, node: catalog.action(step.type), glyph: "arrow.right", tone: .success)
-                }
-                AddNodeMenu(title: String(localized: "Add Action"), nodes: catalog.actions) { model.addStep(.action, type: $0) }
-                    .accessibilityIdentifier("automation-add-action")
-            }
-            if !catalog.variables.isEmpty {
-                Text("Text fields accept \(catalog.variables.map { "{{\($0)}}" }.joined(separator: " "))")
-                    .font(.system(size: 12)).foregroundStyle(Theme.ink3)
-                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                    .padding(.top, 28)
+    private func update() {
+        guard let draft = model.draft, let catalog = model.catalog else { return }
+        func steps(_ kind: AutomationStep.Kind) -> [Step] {
+            draft.steps.filter { $0.kind == kind }.map { step in
+                let node = kind == .filter ? catalog.filter(step.type) : catalog.action(step.type)
+                return Step(id: step.id, type: step.type, params: AutomationCatalog.visible(node?.params ?? [], values: step.params).map(\.key),
+                            first: !model.canMove(step.id, by: -1), last: !model.canMove(step.id, by: 1))
             }
         }
-    }
-}
-
-/// The rule that carries one section down into the next.
-private struct ChainConnector: View {
-    var body: some View {
-        Rectangle().fill(Theme.hairline).frame(width: 1, height: 32)
-            .padding(.leading, 30).padding(.vertical, 6)
-            .accessibilityHidden(true)
-    }
-}
-
-/// An outlined card, like the Dashboard's tiles at a smaller radius for the denser content.
-private struct NodeCard<Content: View>: View {
-    @ViewBuilder let content: () -> Content
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) { content() }
-            .padding(18)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
-    }
-}
-
-/// A node's name line: its glyph, label and summary, then the card's own controls far right.
-private struct NodeTitle<Trailing: View>: View {
-    let glyph: String
-    let tone: ThemeTone
-    let title: String
-    let summary: String?
-    @ViewBuilder let trailing: () -> Trailing
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            AutomationGlyph(symbol: glyph, tone: tone)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 13.5, weight: .semibold))
-                if let summary, !summary.isEmpty {
-                    Text(summary).font(.system(size: 12)).foregroundStyle(Theme.ink3)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            Spacer(minLength: 8)
-            trailing()
-        }
-    }
-}
-
-/// The Dashboard's outlined square icon button.
-private struct AutomationIconButton: View {
-    let symbol: String
-    let help: String
-    var disabled = false
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 11, weight: .semibold))
-                .frame(width: 26, height: 26)
-                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Theme.buttonBorder, lineWidth: 1))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(Theme.ink2)
-        .opacity(disabled ? 0.4 : 1)
-        .disabled(disabled)
-        .help(help)
-        .accessibilityLabel(help)
-    }
-}
-
-private struct TriggerCard: View {
-    let model: AutomationViewModel
-    let catalog: AutomationCatalog
-    let draft: Automation
-    let jira: Bool
-
-    private var selected: [AutomationCatalog.Node] { draft.trigger.types.compactMap(catalog.trigger) }
-    /// Params of the selected triggers, each key once (the two Jira triggers share one JQL).
-    private var params: [AutomationCatalog.Param] {
+        // Params of the selected triggers, each key once (the two Jira triggers share one JQL).
         var seen = Set<String>()
-        return selected.flatMap(\.params).filter { seen.insert($0.key).inserted }
+        let triggers = draft.trigger.types.compactMap(catalog.trigger)
+        let params = AutomationCatalog.visible(triggers.flatMap(\.params).filter { seen.insert($0.key).inserted }, values: draft.trigger.params)
+        let next = Shape(triggers: triggers.map(\.type), params: params.map(\.key), projects: model.projects.filter(\.hasGitHub), filters: steps(.filter), actions: steps(.action))
+        if next != shape {
+            shape = next
+            live = []
+            removeAll()
+            build(draft, catalog, triggers, params)
+            // The open list follows its button to where the triggers picked have moved it.
+            if popover.isShown { popover.positioningRect = adding }
+        }
+        live.forEach { $0() }
     }
 
-    var body: some View {
-        NodeCard {
-            if selected.isEmpty {
-                NodeTitle(glyph: "bolt.fill", tone: .accent, title: String(localized: "No trigger yet"), summary: String(localized: "Choose what starts this automation.")) { EmptyView() }
-            }
-            ForEach(selected) { node in
-                NodeTitle(glyph: "bolt.fill", tone: .accent, title: node.localizedLabel, summary: node.localizedSummary) {
-                    AutomationIconButton(symbol: "xmark", help: String(localized: "Remove trigger")) { model.toggleTrigger(node.type) }
-                }
-            }
-            ForEach(AutomationCatalog.visible(params, values: draft.trigger.params)) { param in
-                ParamField(param: param, value: draft.trigger.params[param.key]) { model.setTriggerParam(param.key, $0) }
-            }
-            ThemedAddMenu(groups: AddNodeMenu.groups(catalog.triggers), checked: Set(draft.trigger.types), staysOpen: true,
-                          choose: { model.toggleTrigger($0) }) {
-                OutlinedButtonLabel(title: String(localized: "Add Trigger"), symbol: "plus")
-            }
-            .fixedSize()
-            .accessibilityIdentifier("automation-add-trigger")
-            if !jira { ProjectScope(model: model, draft: draft) }
+    private func build(_ draft: Automation, _ catalog: AutomationCatalog, _ triggers: [AutomationCatalog.Node], _ params: [AutomationCatalog.Param]) {
+        let model = model
+        add(SectionHeader(String(localized: "When"), detail: String(localized: "Any of these starts a run")), after: 14)
+        add(trigger(draft, triggers, params))
+        connect()
+        let filters = draft.steps.filter { $0.kind == .filter }, actions = draft.steps.filter { $0.kind == .action }
+        add(SectionHeader(String(localized: "Only if"), detail: filters.isEmpty ? String(localized: "No filters: every event continues") : String(localized: "Every filter must pass, top to bottom")), after: 14)
+        for step in filters { add(card(step, catalog.filter(step.type), "line.3.horizontal.decrease", .warning), after: 10) }
+        add(AddButton(String(localized: "Add Filter"), identifier: "automation-add-filter") { button in
+            NSMenu(items: AddButton.items(catalog.filters) { model.addStep(.filter, type: $0) }).drop(under: button)
+        }, wide: false)
+        connect()
+        add(SectionHeader(String(localized: "Then"), detail: actions.isEmpty ? String(localized: "Add at least one action")
+                          : String(localized: "Runs in order. Errors stop the following actions unless configured to continue.")), after: 14)
+        for step in actions { add(card(step, catalog.action(step.type), "arrow.right", .success), after: 10) }
+        add(AddButton(String(localized: "Add Action"), identifier: "automation-add-action") { button in
+            NSMenu(items: AddButton.items(catalog.actions) { model.addStep(.action, type: $0) }).drop(under: button)
+        }, after: 28, wide: false)
+        if !catalog.variables.isEmpty {
+            add(NSTextField.note(String(localized: "Text fields accept \(catalog.variables.map { "{{\($0)}}" }.joined(separator: " "))"),
+                                 font: .systemFont(ofSize: 12), color: Theme.palette.ink3.nsColor, selectable: true))
         }
     }
-}
 
-/// Which projects' pull requests the trigger listens to, as the Dashboard's filter tags.
-private struct ProjectScope: View {
-    let model: AutomationViewModel
-    let draft: Automation
-    private var all: Bool { draft.trigger.projects.isEmpty }
-    private var projects: [AutomationViewModel.ProjectOption] { model.projects.filter(\.hasGitHub) }
+    /// The rule that carries one section down into the next.
+    private func connect() {
+        let place = NSView(), line = NSView.rule(vertical: true)
+        place.addSubview(line)
+        NSLayoutConstraint.activate([place.heightAnchor.constraint(equalToConstant: 44), line.leadingAnchor.constraint(equalTo: place.leadingAnchor, constant: 30),
+                                     line.topAnchor.constraint(equalTo: place.topAnchor, constant: 6), line.heightAnchor.constraint(equalToConstant: 32)])
+        add(place)
+    }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            FieldLabel(text: String(localized: "Projects"))
-            FlowRow(spacing: 8, lineSpacing: 8) {
-                ScopeTag(title: String(localized: "All projects"), active: all) { model.setAllProjects(!all) }
-                ForEach(projects) { project in
-                    ScopeTag(title: project.name, active: !all && draft.trigger.projects.contains(project.id)) {
-                        model.toggleProject(project.id)
-                    }
-                }
+    /// An outlined card, like the Dashboard's tiles at a smaller radius for the denser content.
+    private func outlined(_ fill: (ColumnStack) -> Void) -> NSView {
+        let card = PaintedView(), column = ColumnStack(spacing: 14)
+        card.radius = 16
+        card.layer?.cornerCurve = .continuous
+        card.border = Theme.palette.hairline.nsColor
+        fill(column)
+        column.pin(to: card, insets: NSEdgeInsets(top: 18, left: 18, bottom: 18, right: 18))
+        return card
+    }
+
+    /// A node's name line: its glyph, label and summary, then the card's own controls far right.
+    private func title(_ glyph: String, _ tone: ThemeTone, _ name: String, _ summary: String?, _ controls: [NSView] = []) -> NSView {
+        let tile = PaintedView(tone.ink.fill), icon = NSImageView(), words = ColumnStack(spacing: 2)
+        tile.radius = 7
+        icon.image = .glyph(glyph, size: 11, weight: .semibold)
+        icon.contentTintColor = tone.ink.text
+        icon.setAccessibilityElement(false)
+        icon.fill(tile)
+        NSLayoutConstraint.activate([tile.widthAnchor.constraint(equalToConstant: 26), tile.heightAnchor.constraint(equalToConstant: 26)])
+        words.add(NSTextField.line(name, font: .systemFont(ofSize: 13.5, weight: .semibold)))
+        if let summary, !summary.isEmpty { words.add(NSTextField.note(summary, font: .systemFont(ofSize: 12), color: Theme.palette.ink3.nsColor)) }
+        let row = NSStackView(views: [tile, words] + controls)
+        row.give(words)
+        row.spacing = 6
+        row.setCustomSpacing(12, after: tile)
+        return row
+    }
+
+    private func trigger(_ draft: Automation, _ nodes: [AutomationCatalog.Node], _ params: [AutomationCatalog.Param]) -> NSView {
+        let model = model
+        return outlined { card in
+            if nodes.isEmpty { card.add(title("bolt.fill", .accent, String(localized: "No trigger yet"), String(localized: "Choose what starts this automation."))) }
+            for node in nodes {
+                card.add(title("bolt.fill", .accent, node.localizedLabel, node.localizedSummary,
+                               [OutlineButton("xmark", label: String(localized: "Remove trigger")) { model.toggleTrigger(node.type) }]))
             }
-            if projects.isEmpty {
-                Text("No project has a GitHub repository yet.").font(.system(size: 12)).foregroundStyle(Theme.ink3)
-            }
+            for param in params { field(param, in: card, value: { model.draft?.trigger.params[param.key] }) { model.setTriggerParam(param.key, $0) } }
+            addTrigger = card.add(AddButton(String(localized: "Add Trigger"), identifier: "automation-add-trigger") { [weak self] _ in self?.offerTriggers() }, wide: false)
+            if !draft.trigger.types.contains(where: { $0.hasPrefix("jira.") }) { scope(card) }
         }
     }
-}
-
-private struct ScopeTag: View {
-    let title: String
-    let active: Bool
-    let toggle: () -> Void
-    var body: some View {
-        Button(action: toggle) {
-            Text(title).font(.system(size: 12.5, weight: .semibold)).lineLimit(1)
-                .foregroundStyle(active ? Color(nsColor: .windowBackgroundColor) : Color.primary)
-                .padding(.horizontal, 12).frame(height: 28)
-                .background(active ? Color.primary : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(active ? Color.primary : Theme.buttonBorder, lineWidth: 1))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(active ? .isSelected : [])
+    /// Hung from the chain, which stays, rather than the button, which is made again with each trigger picked.
+    private func offerTriggers() {
+        popover.contentViewController = TriggerList(model: model)
+        popover.show(relativeTo: adding, of: self, preferredEdge: .maxY)
     }
-}
+    /// Where Add Trigger stands.
+    private var adding: NSRect {
+        layoutSubtreeIfNeeded()
+        return addTrigger.map { convert($0.bounds, from: $0) } ?? .zero
+    }
 
-private struct StepCard: View {
-    let model: AutomationViewModel
-    let step: AutomationStep
-    let node: AutomationCatalog.Node?
-    let glyph: String
-    let tone: ThemeTone
+    /// Which projects' pull requests the trigger listens to, as the Dashboard's filter tags.
+    private func scope(_ card: ColumnStack) {
+        let model = model, projects = model.projects.filter(\.hasGitHub), flow = FlowBar(gap: 8, lineGap: 8)
+        card.add(Self.label(String(localized: "Projects")), after: 8)
+        let all = FilledTag(String(localized: "All projects"), height: 28) { model.setAllProjects(model.draft?.trigger.projects.isEmpty == false) }
+        let tags = projects.map { project in (project.id, FilledTag(project.name, height: 28) { model.toggleProject(project.id) }) }
+        flow.show([all] + tags.map(\.1))
+        card.add(flow, after: 8)
+        if projects.isEmpty {
+            card.add(NSTextField.note(String(localized: "No project has a GitHub repository yet."), font: .systemFont(ofSize: 12), color: Theme.palette.ink3.nsColor))
+        }
+        live.append {
+            let picked = model.draft?.trigger.projects ?? []
+            all.active = picked.isEmpty
+            for (id, tag) in tags { tag.active = picked.contains(id) }
+        }
+    }
 
-    var body: some View {
-        NodeCard {
-            NodeTitle(glyph: glyph, tone: tone, title: node?.localizedLabel ?? step.type, summary: node?.localizedSummary) {
-                HStack(spacing: 6) {
-                    AutomationIconButton(symbol: "chevron.up", help: String(localized: "Move up"), disabled: !model.canMove(step.id, by: -1)) {
-                        model.moveStep(step.id, by: -1)
-                    }
-                    AutomationIconButton(symbol: "chevron.down", help: String(localized: "Move down"), disabled: !model.canMove(step.id, by: 1)) {
-                        model.moveStep(step.id, by: 1)
-                    }
-                    AutomationIconButton(symbol: "trash", help: String(localized: "Remove")) { model.removeStep(step.id) }
-                }
-            }
+    private func card(_ step: AutomationStep, _ node: AutomationCatalog.Node?, _ glyph: String, _ tone: ThemeTone) -> NSView {
+        let model = model, id = step.id
+        return outlined { card in
+            let up = OutlineButton("chevron.up", label: String(localized: "Move up")) { model.moveStep(id, by: -1) }
+            let down = OutlineButton("chevron.down", label: String(localized: "Move down")) { model.moveStep(id, by: 1) }
+            up.isEnabled = model.canMove(id, by: -1)
+            down.isEnabled = model.canMove(id, by: 1)
+            card.add(title(glyph, tone, node?.localizedLabel ?? step.type, node?.localizedSummary,
+                           [up, down, OutlineButton("trash", label: String(localized: "Remove")) { model.removeStep(id) }]))
             if node == nil {
-                Text("This app does not know this step. It may come from a newer version.")
-                    .font(.system(size: 12)).foregroundStyle(Theme.warn)
+                card.add(NSTextField.note(String(localized: "This app does not know this step. It may come from a newer version."), font: .systemFont(ofSize: 12), color: Theme.palette.warn.nsColor))
             }
-            ForEach(AutomationCatalog.visible(node?.params ?? [], values: step.params)) { param in
-                ParamField(param: param, value: step.params[param.key]) { model.setParam(step: step.id, key: param.key, value: $0) }
+            let now = { model.draft?.steps.first { $0.id == id } }
+            for param in AutomationCatalog.visible(node?.params ?? [], values: step.params) {
+                field(param, in: card, value: { now()?.params[param.key] }) { model.setParam(step: id, key: param.key, value: $0) }
             }
             if step.kind == .action {
-                Toggle(isOn: Binding(get: { step.continueOnError }, set: { model.setContinueOnError(step: step.id, $0) })) {
-                    Text("Continue if this fails").font(.system(size: 12.5)).foregroundStyle(Theme.ink2)
-                }
-                .toggleStyle(.switch).controlSize(.mini)
-                .help("Record the failure and still run the actions after this one.")
+                let words = String(localized: "Continue if this fails"), goes = SwitchButton(label: words) { model.setContinueOnError(step: id, $0) }
+                goes.toolTip = String(localized: "Record the failure and still run the actions after this one.")
+                card.add(Self.switched(goes, words))
+                live.append { goes.isOn = now()?.continueOnError ?? false }
             }
         }
     }
-}
 
-private struct AddNodeMenu: View {
-    let title: String
-    let nodes: [AutomationCatalog.Node]
-    let add: (String) -> Void
-    var body: some View {
-        ThemedAddMenu(groups: Self.groups(nodes), choose: add) {
-            OutlinedButtonLabel(title: title, symbol: "plus")
-        }
-        .fixedSize()
+    private static func label(_ text: String) -> NSTextField { .line(text, font: .systemFont(ofSize: 12, weight: .medium), color: Theme.palette.ink2.nsColor) }
+    private static func switched(_ button: SwitchButton, _ words: String) -> NSView {
+        NSStackView.bar([NSTextField.line(words, font: .systemFont(ofSize: 12.5), color: Theme.palette.ink2.nsColor), button])
     }
 
-    /// The catalogue's nodes under a header per group, for the add list.
-    static func groups(_ nodes: [AutomationCatalog.Node]) -> [ThemedAddGroup] {
-        AutomationCatalog.grouped(nodes).map { group in
-            .init(title: group.group, items: group.nodes.map { .init(id: $0.type, title: $0.localizedLabel) })
-        }
-    }
-}
-
-/// The Dashboard's outlined button face, for menus that add to the chain.
-private struct OutlinedButtonLabel: View {
-    let title: String
-    let symbol: String
-    var body: some View {
-        Label(title, systemImage: symbol)
-            .font(.system(size: 12.5, weight: .medium)).foregroundStyle(Theme.ink2)
-            .padding(.horizontal, 12).frame(height: 30)
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.buttonBorder, lineWidth: 1))
-            .contentShape(Rectangle())
-    }
-}
-
-private struct FieldLabel: View {
-    let text: String
-    var body: some View {
-        Text(text).font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.ink2)
-    }
-}
-
-/// One param, drawn by its catalogue kind.
-private struct ParamField: View {
-    let param: AutomationCatalog.Param
-    let value: ParamValue?
-    let set: (ParamValue) -> Void
-
-    private var text: Binding<String> {
-        Binding(get: { value?.text ?? "" }, set: { set(.text($0)) })
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            switch param.kind {
-            case "bool":
-                Toggle(isOn: Binding(get: { value?.flag ?? false }, set: { set(.flag($0)) })) {
-                    Text(param.localizedLabel).font(.system(size: 12.5)).foregroundStyle(Theme.ink2)
-                }
-                .toggleStyle(.switch).controlSize(.mini)
-            case "enum":
-                FieldLabel(text: param.localizedLabel)
-                ThemedChoice(title: param.localizedLabel,
-                             options: (param.options ?? []).map { ThemedOption($0.value, $0.localizedLabel) },
-                             selection: Binding(get: { value?.text ?? param.default?.text ?? param.options?.first?.value ?? "" },
-                                                set: { set(.text($0)) }))
-                    .frame(maxWidth: 280)
-            case "number":
-                FieldLabel(text: param.localizedLabel)
-                TextField(param.placeholder ?? "", text: Binding(
-                    get: { value?.text ?? "" },
-                    set: { set(Double($0).map(ParamValue.number) ?? ($0.isEmpty ? .null : .text($0))) }))
-                    .font(.system(size: 13)).themedField().frame(width: 110)
-            case "template", "script":
-                FieldLabel(text: param.localizedLabel)
-                TextField(param.placeholder ?? "", text: text, axis: .vertical)
-                    .lineLimit(param.kind == "script" ? 3...10 : 1...5)
-                    .font(param.kind == "script" ? .system(size: 12, design: .monospaced) : .system(size: 13))
-                    .themedField()
-            default:
-                FieldLabel(text: param.localizedLabel)
-                TextField(param.placeholder ?? "", text: text)
-                    .font(param.kind == "jql" ? .system(size: 12, design: .monospaced) : .system(size: 13))
-                    .themedField()
+    /// One param, drawn by its catalogue kind.
+    private func field(_ param: AutomationCatalog.Param, in card: ColumnStack, value: @escaping () -> ParamValue?, set: @escaping (ParamValue) -> Void) {
+        let column = card.add(ColumnStack(spacing: 6)), name = param.localizedLabel, hint = param.placeholder ?? ""
+        if param.kind != "bool" { column.add(Self.label(name)) }
+        switch param.kind {
+        case "bool":
+            let button = SwitchButton(label: name) { set(.flag($0)) }
+            column.add(Self.switched(button, name))
+            live.append { button.isOn = value()?.flag ?? false }
+        case "enum":
+            let choice = FaceChoice<String>(name) { set(.text($0)) }
+            column.add(choice, wide: false).widthAnchor.constraint(equalToConstant: 280).isActive = true
+            live.append {
+                choice.show((param.options ?? []).map { ($0.value, $0.localizedLabel) }, selection: value()?.text ?? param.default?.text ?? param.options?.first?.value ?? "")
             }
-            if let help = param.localizedHelp {
-                Text(help).font(.system(size: 11.5)).foregroundStyle(Theme.ink3)
-                    .fixedSize(horizontal: false, vertical: true)
+        case "number":
+            let box = FaceField(hint, label: name) { set(Double($0).map(ParamValue.number) ?? ($0.isEmpty ? .null : .text($0))) }
+            column.add(box, wide: false).widthAnchor.constraint(equalToConstant: 110).isActive = true
+            live.append {
+                // "1." is 1 to the model: what is typed stands until it means something else.
+                let text = value()?.text ?? ""
+                if box.field.currentEditor() == nil || Double(box.field.text) != Double(text) { box.field.text = text }
             }
+        case "template", "script":
+            let script = param.kind == "script"
+            let box = column.add(PlainTextBox.faced(hint, label: name, code: script ? 12 : nil, lines: script ? 3 ... 10 : 1 ... 5) { set(.text($0)) })
+            live.append { box.text = value()?.text ?? "" }
+        default:
+            let box = column.add(FaceField(hint, label: name, code: param.kind == "jql" ? 12 : nil) { set(.text($0)) })
+            live.append { box.field.text = value()?.text ?? "" }
         }
+        if let help = param.localizedHelp { column.add(NSTextField.note(help, font: .systemFont(ofSize: 11.5), color: Theme.palette.ink3.nsColor)) }
     }
 }

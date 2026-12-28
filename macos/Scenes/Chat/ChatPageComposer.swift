@@ -210,24 +210,13 @@ import UniformTypeIdentifiers
         return true
     }
 
-    func addDropped(_ providers: [NSItemProvider]) -> Bool {
-        guard takesFiles else { return false }
-        var accepted = false
-        for provider in providers {
-            // A file first: an image dragged off a web page also offers its web address.
-            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                accepted = true
-                _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                    if let url { Task { @MainActor [weak self] in self?.add([url]) } }
-                }
-            } else if let type = provider.registeredContentTypes.first(where: { $0.conforms(to: .image) }) {
-                accepted = true
-                _ = provider.loadDataRepresentation(for: type) { data, _ in
-                    if let data { Task { @MainActor [weak self] in self?.add(images: [(data, type)]) } }
-                }
-            }
-        }
-        return accepted
+    /// Dropped anywhere on the box: files, or an image dragged off a web page, which offers its web address too.
+    func takesDrop(_ pasteboard: NSPasteboard) -> Bool { takesFiles && ChatAttachmentReader.takesDrop(pasteboard) }
+    func addDropped(_ pasteboard: NSPasteboard) -> Bool {
+        guard takesDrop(pasteboard) else { return false }
+        let urls = ChatPagePick.fileURLs(on: pasteboard)
+        if !urls.isEmpty { add(urls) } else { add(images: TerminalPastePayload.stageable(from: pasteboard)?.contents ?? []) }
+        return true
     }
 }
 

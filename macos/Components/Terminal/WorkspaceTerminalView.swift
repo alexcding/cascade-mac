@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 import OpenCodeTerminal
 
 // The worker inbox can outlive the view while the pipe drains its last bytes.
@@ -23,7 +22,19 @@ final class TerminalStream: @unchecked Sendable {
     weak var pipe: TerminalPipe?
     var style = TerminalStyle() { didSet { attachedPlatformView?.applyStyle() } }
     var isSurfaceVisible = true { didSet { attachedPlatformView?.setSurfaceVisible(isSurfaceVisible) } }
-    func requestFocus() { _ = attachedPlatformView?.acquireProgrammaticFocus() }
+    /// A session just gone to asks before its page is in the window: the keyboard is given once it is, unless that
+    /// takes so long that the person has gone on to something else.
+    private var focusWanted: ContinuousClock.Instant?
+    func requestFocus() {
+        guard let view = attachedPlatformView, view.window != nil else { focusWanted = .now; return }
+        focusWanted = nil
+        _ = view.acquireProgrammaticFocus()
+    }
+    /// Whether the keyboard was asked for just before the page came into the window.
+    fileprivate func takeFocusWanted() -> Bool {
+        defer { focusWanted = nil }
+        return focusWanted.map { $0.duration(to: .now) < .seconds(1) } ?? false
+    }
     func mount(_ view: WorkspaceTerminalView) {
         attachedPlatformView = view
         view.state = self
@@ -32,26 +43,16 @@ final class TerminalStream: @unchecked Sendable {
     }
 }
 
-struct TerminalSurfaceView: NSViewRepresentable {
-    let context: TerminalViewState
-    func makeNSView(context _: Context) -> WorkspaceTerminalView {
-        let view = context.makePlatformView()
-        context.mount(view)
-        return view
-    }
-    func updateNSView(_ view: WorkspaceTerminalView, context: Context) {}
-}
-
 @MainActor final class WorkspaceTerminalView: NSView, NSSearchFieldDelegate, @preconcurrency NSTextInputClient {
     weak var state: TerminalViewState?
-    // Keep one drawable pool for the next visible tab. Split panes each need their own.
+    // Keep one layer for the next visible tab, without its frames. Split panes each need their own.
     @MainActor private final class RendererCache {
         let handle = oc_cache_new()!
         isolated deinit { oc_cache_drop(handle) }
     }
     private static let cache = RendererCache()
-    private static var spare: CAMetalLayer?
-    private(set) var metal: CAMetalLayer?
+    private static var spare: RuneLayer?
+    private(set) var metal: RuneLayer?
     private var host: OpaquePointer?
     private(set) var stream: TerminalStream?
     var send: ((Data) -> Void)?
@@ -96,7 +97,12 @@ struct TerminalSurfaceView: NSViewRepresentable {
         return ok
     }
     func acquireProgrammaticFocus() -> Bool { !refusesFocus() && window?.makeFirstResponder(self) == true }
-    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); refresh(); schedule(); visibilityChanged() }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        refresh(); schedule(); visibilityChanged()
+        // After the page is mounted, and the one before it is gone.
+        if window != nil, state?.takeFocusWanted() == true { DispatchQueue.main.async { [weak self] in self?.state?.requestFocus() } }
+    }
     override func viewDidHide() { super.viewDidHide(); schedule(); visibilityChanged() }
     override func viewDidUnhide() { super.viewDidUnhide(); refresh(); schedule(); visibilityChanged() }
     override func layout() { super.layout(); refresh() }
@@ -158,13 +164,15 @@ struct TerminalSurfaceView: NSViewRepresentable {
             if let metal {
                 if layer === metal { layer = CALayer() }
                 self.metal = nil
+                metal.releaseFrames()
                 Self.spare = metal
             }
             return
         }
         guard task == nil else { return }
-        let drawable = Self.spare ?? CAMetalLayer()
+        let drawable = Self.spare ?? RuneLayer()
         Self.spare = nil
+        drawable.reclaimFrames()
         metal = drawable
         drawable.isHidden = true
         // Remote panels live in a clear window. WindowServer can hold all
@@ -185,6 +193,8 @@ struct TerminalSurfaceView: NSViewRepresentable {
             submittedFrameCount &+= 1
             metal.isHidden = false
             if let preedit { positionPreedit(preedit) }
+        } else {
+            metal.restWhenIdle()
         }
         pollInput()
     }

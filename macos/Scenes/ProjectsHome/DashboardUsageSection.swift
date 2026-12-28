@@ -1,10 +1,10 @@
-import SwiftUI
+import AppKit
 
 /// The agents the user has a plan with, each with its quota windows and usage, for the Overview's
 /// usage card. An agent with no plan is left out. Built from the usage the shell store already
 /// watches for the menu bar (`ShellStore.watchUsage`): the card fetches nothing of its own.
 @MainActor enum DashboardUsage {
-    struct Plan: Identifiable {
+    struct Plan: Identifiable, Equatable {
         let key: String, title: String
         let limits: UsageSnapshot.Limits
         let agent: UsageSnapshot.Agent?
@@ -27,89 +27,81 @@ import SwiftUI
 }
 
 /// The Overview's AI usage: one card, a row per agent, its session's and week's share left as percentages, and the day's and the month's cost. Nothing shows while no agent reports a plan.
-struct DashboardUsageSection: View {
-    let shell: ShellStore
+final class DashboardUsageSection: ColumnStack {
+    private let box = RuledBox()
+    private var shown: (plans: [DashboardUsage.Plan], loading: Bool)?
+    private var observing: Observing?
 
-    var body: some View {
-        let plans = DashboardUsage.plans(shell.usage)
-        let loading = DashboardUsage.loading(shell)
-        if loading || !plans.isEmpty {
-            // Titled and boxed as Sessions below it is: the title over the box, the box Automation's table.
-            VStack(alignment: .leading, spacing: 16) {
-                Text("AI usage").font(.system(size: 14, weight: .medium))
-                VStack(spacing: 0) {
-                    if loading {
-                        Text("Loading usage…").font(.system(size: 12)).foregroundStyle(Theme.ink3)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 16).frame(height: 44)
-                            .accessibilityIdentifier("dashboard-usage-loading")
-                    } else {
-                        ForEach(Array(plans.enumerated()), id: \.element.id) { index, plan in
-                            if index > 0 { Divider().overlay(Theme.hairline) }
-                            DashboardUsageRow(plan: plan)
-                        }
-                    }
-                }
-                .background(Color.primary.opacity(0.015), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("dashboard-usage")
+    init(shell: ShellStore) {
+        // Titled and boxed as Sessions below it is: the title over the box, the box Automation's table.
+        super.init(spacing: 16)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityIdentifier("dashboard-usage")
+        add(NSTextField.line(String(localized: "AI usage"), font: .systemFont(ofSize: 14, weight: .medium)))
+        add(box)
+        observing = Observing { [weak self] in self?.show(DashboardUsage.plans(shell.usage), loading: DashboardUsage.loading(shell)) }
+    }
+    isolated deinit { observing?.end() }
+
+    private func show(_ plans: [DashboardUsage.Plan], loading: Bool) {
+        isHidden = plans.isEmpty && !loading
+        guard shown?.plans != plans || shown?.loading != loading else { return }
+        shown = (plans, loading)
+        box.removeAll()
+        if loading {
+            let words = NSTextField.line(String(localized: "Loading usage…"), font: .systemFont(ofSize: 12), color: Theme.palette.ink3.nsColor)
+            words.setAccessibilityIdentifier("dashboard-usage-loading")
+            let row = NSStackView.bar([words])
+            row.edgeInsets = NSEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
+            box.add(row).heightAnchor.constraint(equalToConstant: 44).isActive = true
+        } else {
+            plans.forEach { box.add(row($0)) }
         }
     }
-}
 
-/// One agent on one line: its logo and name, its session and weekly percentages, and
-/// the day's and the month's cost. Each model's own week is in the menu bar's panel.
-private struct DashboardUsageRow: View {
-    let plan: DashboardUsage.Plan
+    /// One agent on one line: its logo and name, its session and weekly percentages, and
+    /// the day's and the month's cost. Each model's own week is in the menu bar's panel.
+    private func row(_ plan: DashboardUsage.Plan) -> NSView {
+        let name = IconWords(gap: 8, font: .systemFont(ofSize: 13, weight: .semibold))
+        name.show(.agentMark(plan.key, size: 16), plan.title, tint: AgentDrivers.driver(for: plan.key).sidebarTint)
+        name.widthAnchor.constraint(equalToConstant: 150).isActive = true
+        var leading: [NSView] = [name]
+        if let session = plan.limits.session { leading.append(percentage(String(localized: "Session"), session.remaining)) }
+        if let weekly = plan.limits.weekly { leading.append(percentage(String(localized: "Week"), weekly.remaining)) }
+        let row = NSStackView.bar(leading, plan.agent.map { [spend($0)] } ?? [], spacing: 24)
+        row.edgeInsets = NSEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
+        row.heightAnchor.constraint(equalToConstant: 38).isActive = true
+        row.setAccessibilityElement(true)
+        row.setAccessibilityRole(.group)
+        row.setAccessibilityLabel(plan.title)
+        row.setAccessibilityIdentifier("dashboard-usage-\(plan.key)")
+        return row
+    }
 
-    var body: some View {
-        HStack(spacing: 24) {
-            HStack(spacing: 8) {
-                AgentMark(key: plan.key, size: 16)
-                Text(plan.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-            }
-            .frame(width: 150, alignment: .leading)
-            if let session = plan.limits.session { UsagePercentage(title: String(localized: "Session"), left: session.remaining) }
-            if let weekly = plan.limits.weekly { UsagePercentage(title: String(localized: "Week"), left: weekly.remaining) }
-            Spacer(minLength: 12)
-            if let agent = plan.agent { spend(agent) }
-        }
-        .padding(.horizontal, 16).padding(.vertical, 11)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(plan.title)
-        .accessibilityIdentifier("dashboard-usage-\(plan.key)")
+    private func percentage(_ title: String, _ left: Double) -> NSView {
+        let share = Int(left.rounded()), said = String(localized: "\(title) \(share)% left")
+        let words = NSTextField.line(), text = NSMutableAttributedString(string: "\(share)%", attributes: [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium), .foregroundColor: left <= 10 ? Theme.palette.warn.nsColor : NSColor.labelColor])
+        text.append(NSAttributedString(string: "  \(title)", attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: Theme.palette.ink3.nsColor]))
+        words.attributedStringValue = text
+        words.toolTip = said
+        words.cell?.setAccessibilityLabel(said)
+        words.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        words.widthAnchor.constraint(greaterThanOrEqualToConstant: 96).isActive = true
+        return words
     }
 
     /// "$34.72 today · $2,363 30 days"; only the day's, until there is a history to total.
-    private func spend(_ agent: UsageSnapshot.Agent) -> some View {
-        let history = agent.history ?? []
-        let today = Text(verbatim: UsageStats.money(agent.cost)).fontWeight(.semibold).foregroundStyle(.primary)
-        let line = history.isEmpty
-            ? Text("\(today) today", comment: "An agent's spend today.")
-            : Text("\(today) today · \(Text(verbatim: UsageStats.money(history.reduce(0) { $0 + $1.cost }, whole: true)).fontWeight(.semibold).foregroundStyle(.primary)) 30 days",
-                   comment: "An agent's spend today, then over the last 30 days.")
-        return line.font(.system(size: 13).monospacedDigit()).foregroundStyle(Theme.ink3).lineLimit(1)
-    }
-}
-
-private struct UsagePercentage: View {
-    let title: String
-    let left: Double
-
-    var body: some View {
-        let said = Text("\(title) \(Int(left.rounded()))% left")
-        HStack(spacing: 7) {
-            Text(verbatim: "\(Int(left.rounded()))%").fontWeight(.medium)
-                .foregroundStyle(left <= 10 ? Theme.warn : Color.primary)
-            Text(title).foregroundStyle(Theme.ink3)
-        }
-        .font(.system(size: 13).monospacedDigit()).lineLimit(1).fixedSize()
-        .frame(minWidth: 96, alignment: .leading)
-        .help(said)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(said)
+    private func spend(_ agent: UsageSnapshot.Agent) -> NSView {
+        let history = agent.history ?? [], today = UsageStats.money(agent.cost)
+        let month = UsageStats.money(history.reduce(0) { $0 + $1.cost }, whole: true)
+        let text = history.isEmpty ? String(localized: "\(today) today", comment: "An agent's spend today.")
+            : String(localized: "\(today) today · \(month) 30 days", comment: "An agent's spend today, then over the last 30 days.")
+        let words = NSTextField.line()
+        words.attributedStringValue = .marked(text, font: .monospacedDigitSystemFont(ofSize: 13, weight: .regular), color: Theme.palette.ink3.nsColor,
+                                              parts: history.isEmpty ? [today] : [today, month],
+                                              [.font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold), .foregroundColor: NSColor.labelColor])
+        return words
     }
 }

@@ -204,7 +204,7 @@ sake of sharing it.
 
 Projects, links, tasks (sessions: `fork.rs`, the worktree paths and hook relay need them),
 review state (the tray's pending rule runs in `prs_tray`), snapshots, Xcode answers, agent hooks,
-logs, automations: backend. Bookmarks, history, ad-block lists, shortcuts, welcome state, sidebar
+logs, automations: backend. Bookmarks, history, shortcuts, welcome state, sidebar
 selection, window layout, file-icon theme packages: app.
 
 `sessions.rs` is also the first handler written as the target describes: it composes the work

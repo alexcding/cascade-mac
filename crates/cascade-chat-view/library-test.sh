@@ -8,7 +8,7 @@ crate="$work/repo/crates/cascade-chat-view"
 mkdir -p "$crate"/{src,mac,ios,vendor/kit} "$work/repo/macos/scripts" "$work/home/.cargo/bin"
 cp "$here/library.sh" "$crate/"; cp "$here/../../macos/scripts/cargo-env.sh" "$work/repo/macos/scripts/"
 cp "$here/ios/build.sh" "$crate/ios/"
-echo 'print("paths = []")' > "$crate/ios/rune-fonts.py"
+echo 'print("paths = []")' > "$crate/rune-fonts.py"
 for file in src/lib.rs mac/lib.rs ios/lib.rs vendor/kit/lib.rs Cargo.lock SOURCES.md; do echo "// $file" > "$crate/$file"; done
 echo target/ > "$crate/.gitignore"
 git -C "$work/repo" init -q; git -C "$work/repo" add -A

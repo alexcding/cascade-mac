@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 import Testing
 import UniformTypeIdentifiers
 
@@ -391,11 +390,12 @@ import UniformTypeIdentifiers
 
     /// A list of the agent's hides the box: the microphone goes with it, and what was said stays.
     @Test func aListInTheBoxesPlaceEndsTheDictation() async throws {
-        let mic = Dictated(), box = Box(dictation: mic.dictation), covered = Covered()
+        let mic = Dictated(), box = Box(dictation: mic.dictation)
         box.text("")
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: CoveredBox(composer: box.composer, covered: covered))
+        let shown = ChatBox(box.composer) { nil }
+        window.contentView = shown
         window.showAside()
         defer { window.close() }
         try await Task.sleep(for: .milliseconds(100))
@@ -403,17 +403,10 @@ import UniformTypeIdentifiers
         try await mic.say("review the")
         try await Task.sleep(for: .milliseconds(100))
         #expect(mic.dictation.active)
-        covered.on = true
+        shown.isEnabled = false
         try await mic.wait { !mic.dictation.active }
         #expect(box.composer.text == "review the" && !box.types.contains("send"))
     }
-}
-
-@Observable @MainActor private final class Covered { var on = false }
-private struct CoveredBox: View {
-    let composer: ChatPageComposer
-    let covered: Covered
-    var body: some View { ChatPageComposerView(composer: composer, terminal: nil).disabled(covered.on) }
 }
 
 @MainActor @Test func dictationPreservesAttachmentsAndRemovesControlKeys() {

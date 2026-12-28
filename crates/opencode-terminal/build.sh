@@ -57,7 +57,9 @@ build_cargo() {
 }
 PATH="$PWD/$zig:$PATH" build_cargo build --release --locked --manifest-path "$daemon/Cargo.toml" --bin cascade-ptyd
 stage "$daemon/target/release/cascade-ptyd" cascade-ptyd
-build_cargo build --release --locked --lib
+# The chat view's font patch: a system font outside /System/Library/Fonts is mapped, not copied into memory.
+fonts="$(python3 "$here/../cascade-chat-view/rune-fonts.py" aarch64-apple-darwin "$PWD")"
+build_cargo build --release --locked --lib --config "$fonts"
 name=libcascade_terminal.dylib
 if [[ ! -f lib/$name || target/release/$name -nt lib/$name ]]; then
   cp "target/release/$name" "lib/$name.tmp"

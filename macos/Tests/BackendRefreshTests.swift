@@ -1,6 +1,5 @@
 import AppKit
 import Foundation
-import SwiftUI
 import Testing
 
 private actor RefreshTransport: BackendTransport {
@@ -98,7 +97,7 @@ private actor RefreshTransport: BackendTransport {
     let preferences = TestDefaults.store("sidebar-first-layout")
     let model = refreshApp(RefreshRuntime(), preferences: preferences)
     let initial = model.root.entries
-    let hosting = NSHostingView(rootView: SidebarView(viewModel: model.root))
+    let hosting = SidebarView(viewModel: model.root)
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 260, height: 420),
                           styleMask: [.borderless], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
@@ -477,7 +476,7 @@ private actor RefreshTransport: BackendTransport {
     model.coordinator.navigate(to: .chat("new"))
     let screen = try #require(model.coordinator.chatCoordinator)
     let live = screen.model.live
-    // The real main window draws it, so a screen SwiftUI made again would put the conversation in a new host.
+    // The real main window draws it, so a screen made again would put the conversation in a new host.
     let window = MainWindowController(model: model)
     window.window?.moveAside(); window.window?.orderBack(nil)
     defer { window.window?.orderOut(nil) }
@@ -553,6 +552,27 @@ private actor RefreshTransport: BackendTransport {
     #expect(split.splitView(view, constrainSplitPosition: 200, ofSubviewAt: 0) == 200)
 }
 
+/// The whole window as it stands: the sidebar's rows and foot, the toolbar's own items and the Dashboard, at a wide size and at the least one.
+@MainActor @Test func theMainWindowStandsAtItsSizes() async throws {
+    let model = refreshApp(RefreshRuntime(), preferences: TestDefaults.store("main-window-look"))
+    let controller = MainWindowController(model: model)
+    let window = try #require(controller.window)
+    window.moveAside(); window.orderBack(nil)
+    defer { window.orderOut(nil) }
+    await model.start()
+    try await refreshEventually { model.lastUpdate != nil && model.dashboard?.prs.loading == false }
+    func find<V: NSView>(_ type: V.Type, in view: NSView?) -> V? { view.flatMap { $0 as? V ?? $0.subviews.lazy.compactMap { find(type, in: $0) }.first } }
+    for (name, size) in [("wide", NSSize(width: 1280, height: 800)), ("least", window.minSize)] {
+        window.setContentSize(size)
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(400))
+        let sidebar = try #require(find(SidebarView.self, in: window.contentView)), account = try #require(find(SidebarAccountButton.self, in: sidebar))
+        #expect(sidebar.frame.height == window.frame.height && account.convert(account.bounds, to: nil).minY < 1, "\(sidebar.frame)")
+        window.picture("main-\(name)")
+    }
+    await model.stop()
+}
+
 /// A paired Mac's tabs stand in the window's real pane column as a session's do: the strip in the toolbar's
 /// zone, and the picture under it, not behind the toolbar.
 @MainActor @Test func aPairedMacsPaneLeavesTheToolbarsZoneToItsStrip() async throws {
@@ -570,7 +590,7 @@ private actor RefreshTransport: BackendTransport {
     remote.setPaneShown(true)
     func picture(in view: NSView?) -> NSView? {
         guard let view else { return nil }
-        return view is BrowserVideoSurface.Host ? view : view.subviews.lazy.compactMap { picture(in: $0) }.first
+        return view is RemoteBrowserView.Surface ? view : view.subviews.lazy.compactMap { picture(in: $0) }.first
     }
     func top() -> CGFloat? { picture(in: window.contentView).map { $0.convert($0.bounds, to: nil).maxY } }
     try await refreshEventually {

@@ -1,4 +1,4 @@
-import SwiftUI
+import AppKit
 
 /// The toolbar of a workspace, a session's or the scratch terminal's: the IDE icon and title, or
 /// the build title, whose menu has the IDE, Run and the run destination, flat at the leading edge; Terminal / Chat at the trailing edge, and
@@ -57,28 +57,26 @@ import SwiftUI
         return toolbar
     }
 
+    /// Keyed to the context: another workspace's title is a view of its own.
     private var leading: [WindowToolbarItem] {
         if model.showsBuildActions {
-            return [item("build-title", style: .title, priority: .high) { SessionWorkspaceBuildTitle(model: model) }]
+            return [WindowToolbarItem("build-title", style: .title, key: context.id, priority: .high) { [model] in SessionWorkspaceBuildTitle(model: model) }]
         }
-        return [item("title", style: .title, priority: .high) {
-            PageTitle(title: model.title) {
-                if model.session != nil {
-                    SessionWorkspaceEditorButton(model: model)
-                } else if let url = model.activePageURL {
-                    FaviconImage(url: url, size: 18)
-                }
-            }
+        let title = model.title, icon = icon
+        return [WindowToolbarItem("title", style: .title, key: context.id, priority: .high) { PageTitle() } update: { page in
+            page.title = title
+            page.icon = icon
         }]
     }
 
-    /// An item whose content belongs to this workspace. Another workspace's toolbar can have the
-    /// same items, and AppKit keeps an item across the switch: keyed to the context, the content is
-    /// a new view for the new workspace, and the last one's leaves — releasing its field and its
-    /// suggestions — rather than carrying on with the next workspace's models.
-    private func item<Content: View>(_ id: String, style: WindowToolbarItem.Style = .glass,
-                                     priority: NSToolbarItem.VisibilityPriority = .standard,
-                                     @ViewBuilder content: () -> Content) -> WindowToolbarItem {
-        WindowToolbarItem(id, style: style, priority: priority) { content().id(context.id) }
+    /// The project's IDE icon ahead of the session title, which opens the worktree in that editor; a page's own beside a terminal of no session.
+    private var icon: PageTitle.Icon? {
+        if model.session != nil {
+            guard let help = model.editorLabel else { return nil }
+            return .init(image: EditorIcon.image(model.editorID, side: 18), help: help, enabled: model.canOpenExternal) { [model] in model.openEditor() }
+        }
+        guard let url = model.activePageURL else { return nil }
+        let image = FaviconStore.shared.image(forURL: url)
+        return .init(image: image ?? NSImage(systemSymbolName: "globe", accessibilityDescription: nil), symbol: image == nil)
     }
 }

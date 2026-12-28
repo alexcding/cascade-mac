@@ -242,7 +242,7 @@ extension WorkspaceServing {
     @ObservationIgnored private var switchedAt = Date.distantPast
     private(set) var pendingSelection: AgentSelection?
     /// The preset the keyboard is choosing, shown over the terminal until it is switched to
-    /// (`AgentSwitchNoticeView`). The serial tells each press from the last.
+    /// (`AgentSwitchNotice`). The serial tells each press from the last.
     struct SwitchNotice: Equatable {
         let preset: AgentPreset
         let serial: Int
@@ -255,10 +255,11 @@ extension WorkspaceServing {
     /// What the agent is running, as far as anyone can tell: a pending switch, else its status.
     var agentSelection: AgentSelection? { pendingSelection ?? reportedSelection }
     /// Changes whenever the agent finishes a turn, which is when the readout goes stale.
+    @ObservationIgnored private(set) lazy var agentWatch = SessionAgentWatch(model: self)
     var agentStatusTrigger: String {
         "\(session?.id ?? "")|\(terminal?.agentTurns.revision ?? 0)|\(terminal?.agentBusy == true)"
     }
-    /// The view task supplies visibility and cancellation; the pace stays here. Both CLIs write
+    /// The session's screen supplies visibility and cancellation; the pace stays here. Both CLIs write
     /// after every step of a turn, so a busy agent is read every couple of seconds. An idle one
     /// still gets a slow look, for a turn no hook reported.
     func watchAgentStatus() async {
@@ -535,7 +536,7 @@ extension WorkspaceServing {
         guard let running = agentSelection else { return false }
         return agentCatalog.selection(selection, isRunning: running, among: agentPresets)
     }
-    /// The presets, in Next Model's order. `SessionAgentKeeper` reads their storage and hands the
+    /// The presets, in Next Model's order. `SessionAgentWatch` reads their storage and hands the
     /// resolved list over, so Next Model and the switcher cannot disagree.
     var agentPresets: [AgentPreset] = []
     var canCycleAgentPreset: Bool { context != nil && canSendAgentCommand && agentPresets.count > 1 }
@@ -668,6 +669,21 @@ extension WorkspaceServing {
 
     func toggleChat() { setChatShown(!showsChat) }
 
+    /// How the terminal's agent stands, for the chat over it.
+    var chatAgentState: TranscriptChatOverlay.State {
+        guard let terminal else { return .init(active: isActive) }
+        return .init(busy: terminal.agentBusy, idle: terminal.agentTurns.idle, asking: terminal.agentTurns.mayBeAsking,
+                     startedAt: terminal.agentStartedAt, active: isActive)
+    }
+    /// Tells the chat of its agent, another session on screen or not: a message still being typed goes by it.
+    @ObservationIgnored private var chatFollows: Observing?
+    private func followChatAgent() {
+        chatFollows?.end()
+        chatFollows = nil
+        guard showsChat, let chat else { return }
+        chatFollows = Observing(reading: { [weak self] in self?.chatAgentState }) { [weak chat] in if let now = $0 { chat?.take(now) } }
+    }
+
     /// The conversation the terminal's agent is in: as its hooks last said, or as it was launched.
     /// Read on every poll: `/clear` starts a new one under the same agent.
     private var agentConversation: String? {
@@ -741,6 +757,9 @@ extension WorkspaceServing {
         defer {
             // Set on every call: a restarted session's terminal is a new one, and must be covered too.
             terminal?.coveredByChat = chatCoversTerminal
+            followChatAgent()
+            // Its page may not be on screen to end it.
+            if !showsChat { chat?.disappear() }
         }
         guard showsChat != shown else { return }
         showsChat = shown
@@ -749,7 +768,7 @@ extension WorkspaceServing {
     }
 
     /// The workspace owns its chat, so its chat goes with it.
-    isolated deinit { chat?.retire(); paneChats.values.forEach { $0.retire() } }
+    isolated deinit { chatFollows?.end(); chat?.retire(); paneChats.values.forEach { $0.retire() } }
 
     // MARK: The terminal's prompts
 

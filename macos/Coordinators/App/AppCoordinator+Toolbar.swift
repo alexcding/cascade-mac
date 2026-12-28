@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 
 extension AppCoordinator {
     /// The main window's toolbar: the shown deck workspace's, or else the root destination's. Read

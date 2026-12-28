@@ -6,6 +6,8 @@ import Observation
 /// Return is pressed only with the marker seen on what was picked, in the same list.
 @MainActor @Observable final class AgentMenuModel {
     private(set) var menu: AgentMenu?
+    /// What is written in the list's field; the terminal's own as each list opens.
+    var text = ""
     /// The CLI's own empty prompt, as the last look saw it.
     @ObservationIgnored private(set) var prompt: AgentPromptLine?
     /// A choice was made and its answer has not shown yet.
@@ -231,7 +233,7 @@ import Observation
     private func show(_ now: AgentMenu?) {
         guard !retired, now != menu else { return }
         let was = menu
-        if let now, was?.isSame(as: now) != true { typed = now.written; wanted = nil; error = nil }
+        if let now, was?.isSame(as: now) != true { typed = now.written; text = now.written; wanted = nil; error = nil }
         menu = now
         if (was == nil) != (now == nil) { onChange() }
     }

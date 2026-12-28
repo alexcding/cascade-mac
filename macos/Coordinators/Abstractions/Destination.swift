@@ -1,7 +1,7 @@
-import SwiftUI
+import AppKit
 
 /// Every place the app can show, across all coordinators. A destination holds either a
-/// view model or a child coordinator; `view()` is the one place views are built from them.
+/// view model or a child coordinator; `controller` is the one place screens are built from them.
 enum Destination: Hashable {
     // MARK: App-level destinations (child coordinators)
 
@@ -35,61 +35,36 @@ enum Destination: Hashable {
     case none
 }
 
-// MARK: - View Builder
+// MARK: - Native screens
 
 @MainActor
 extension Destination {
-    @ViewBuilder
-    func view() -> some View {
+    /// The screen's controller: made as it is gone to, freed as another is. A workspace is in the window's deck (`SessionWorkspaceDeck`).
+    var controller: (() -> NSViewController)? {
         switch self {
-        // Child coordinators
-        case .projectsHomeCoordinator(let coordinator):
-            ProjectsHomeCoordinatorView(coordinator: coordinator)
-        case .pullRequestsCoordinator(let coordinator):
-            PullRequestsCoordinatorView(coordinator: coordinator)
-        case .automationCoordinator(let coordinator):
-            AutomationCoordinatorView(coordinator: coordinator)
-        case .projectCoordinator(let coordinator):
-            ProjectCoordinatorView(coordinator: coordinator).id(coordinator.model.project.id)
-        case .sessionWorkspaceCoordinator(let coordinator):
-            SessionWorkspaceCoordinatorView(coordinator: coordinator)
-        case .chatCoordinator(let coordinator):
-            ChatStage(coordinator: coordinator)
-
-        // Screens
-        case .dashboard(let viewModel, let shell):
-            ProjectsHomeView(model: viewModel, shell: shell)
-        case .pullRequests(let viewModel):
-            PullRequestsView(model: viewModel)
-        case .automation(let viewModel):
-            AutomationView(model: viewModel)
-        case .newSession(let viewModel):
-            NewSessionView(model: viewModel)
-        case .logs(let viewModel):
-            LogsView(model: viewModel)
-        case .project(let viewModel):
-            ProjectPageView(model: viewModel)
-        case .sessionWorkspace(let viewModel, let context):
-            SessionWorkspaceView(context: context, model: viewModel)
-        case .chat(let viewModel):
-            ChatView(model: viewModel)
-        case .remoteTerminal(let model):
-            RemoteTerminalView(model: model).id(ObjectIdentifier(model))
-
-        // Root placeholders
-        case .terminal(let root):
-            RootTerminalPlaceholderView(model: root)
-        case .session(let id, let root):
-            RootSessionPlaceholderView(id: id, model: root)
-        case .unavailable(let title, let message):
-            Text(message).foregroundStyle(.secondary)
-                .padding(28)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-
-        // Empty
-        case .none:
-            EmptyView()
+        case .projectsHomeCoordinator(let coordinator): { ProjectsHomeController(model: coordinator.model, shell: coordinator.shell) }
+        case .dashboard(let model, let shell): { ProjectsHomeController(model: model, shell: shell) }
+        case .pullRequestsCoordinator(let coordinator): { PullRequestsController(model: coordinator.model) }
+        case .pullRequests(let model): { PullRequestsController(model: model) }
+        case .automationCoordinator(let coordinator): coordinator.root.controller
+        case .automation(let model): { AutomationController(model: model) }
+        case .projectCoordinator(let coordinator): { ProjectController(coordinator: coordinator) }
+        case .chatCoordinator(let coordinator): { ChatStage(coordinator) }
+        case .newSession(let model): { NewSessionController(model) }
+        case .remoteTerminal(let model): { RemoteTerminalController(model) }
+        case .terminal(let root): { RootTerminalPlaceholderController(model: root) }
+        case .session(let id, let root): { RootSessionPlaceholderController(id: id, model: root) }
+        case .unavailable(_, let message): { MessageController(message) }
+        // A chat and a project are their coordinators'; Activity is the Settings window's (`LogsController`).
+        case .logs, .project, .chat, .sessionWorkspaceCoordinator, .sessionWorkspace, .none: nil
         }
+    }
+
+    /// Whether another destination is another screen, or this one still.
+    /// Every chat is the one screen, which holds the last until the next is drawn.
+    var screenID: AnyHashable? {
+        if case .chatCoordinator = self { return "chat" }
+        return controller == nil ? nil : AnyHashable(self)
     }
 }
 
@@ -105,18 +80,9 @@ extension Destination {
             // The page's name leads: its lists and their filters are all on the page itself.
             return WindowToolbar(
                 leading: [.title(String(localized: "Dashboard"))],
-                // In the toolbar's own glass, as Run is: a plain button, in regular text.
-                trailing: [.init("dashboard-new-project", priority: .high) {
-                    Button { coordinator.newProject() } label: {
-                        Label(String(localized: "New Project"), systemImage: "plus").labelStyle(.titleAndIcon)
-                    }
-                    // A toolbar sets a button's title heavier than a menu's; regular matches New Automation.
-                    .fontWeight(.regular)
-                    .fixedSize()
-                    // Offline, or while another sheet is up, it would do nothing, so it says so.
-                    .disabled(!coordinator.canCreateProject())
-                    .accessibilityIdentifier("dashboard-new-project")
-                }])
+                // Offline, or while another sheet is up, it would do nothing, so it says so.
+                trailing: [.words("dashboard-new-project", String(localized: "New Project"), symbol: "plus",
+                                  enabled: coordinator.canCreateProject(), priority: .high) { _ in coordinator.newProject() }])
         case .pullRequestsCoordinator:
             // The page's name leads; its search, filters and Refresh are the page's own.
             return WindowToolbar(leading: [.title(String(localized: "Pull Requests"))])
@@ -125,9 +91,11 @@ extension Destination {
         case .automation(let model):
             // The page's name leads, or the way back to it from an open pipeline; New trails it. The
             // search sits on the page, over the table it narrows.
-            let new = WindowToolbarItem("automation-new", priority: .high) { AutomationNewMenu(model: model) }
+            let new = WindowToolbarItem.words("automation-new", String(localized: "New Automation"), symbol: "plus", help: String(localized: "New automation"),
+                                              priority: .high) { AutomationNewMenu(model: model).drop(under: $0) }
             if model.draft != nil {
-                return WindowToolbar(leading: [.init("automation-back") { AutomationBackButton(model: model) }], trailing: [new])
+                return WindowToolbar(leading: [.words("automation-back", String(localized: "Automations"), symbol: "chevron.left",
+                                                       help: String(localized: "Back to all automations")) { _ in model.close() }], trailing: [new])
             }
             return WindowToolbar(leading: [.title(String(localized: "Automations"))], trailing: [new])
         case .projectCoordinator(let coordinator):
@@ -136,9 +104,8 @@ extension Destination {
         case .sessionWorkspaceCoordinator(let coordinator):
             return SessionWorkspaceToolbar(context: coordinator.context, model: coordinator.model).toolbar
         case .chatCoordinator(let coordinator):
-            // The chat's title.
-            let model = coordinator.model
-            return WindowToolbar(leading: [.init("title", style: .title, priority: .high) { ChatToolbarTitle(model: model) }])
+            // The chat's title alone. The message box says which agent answers.
+            return WindowToolbar(leading: [.title(coordinator.model.title, help: coordinator.model.cwd)])
         case .remoteTerminal(let model):
             // The session, and the Mac it runs on; Terminal / Chat as for a session here.
             var toolbar = WindowToolbar(leading: [.title(String(localized: "\(model.title) · \(model.macName)"))])

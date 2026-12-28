@@ -1,48 +1,56 @@
-import SwiftUI
+import AppKit
 
-/// A chat session's screen: the conversation, edge to edge, with the message box over its foot; the
-/// toolbar above carries the title, the agent and the folder.
-struct ChatView: View {
-    let model: ChatViewModel
-
-    var body: some View {
-        LiveChatView(live: model.live)
-            .accessibilityIdentifier("chat-screen")
-    }
-}
-
-/// A chat of our own, wherever it is shown.
-struct LiveChatView: View {
+/// A chat of our own, wherever it is shown: the conversation, edge to edge, with the message box over its foot. On the chat
+/// screen the toolbar above carries the title, the agent and the folder.
+final class LiveChatPage: TerminalChatPage {
     let live: LiveChat
-    var body: some View {
-        TerminalChatView(chat: live.chat, session: live, readOnly: live.context.readOnly)
-            .background(Theme.paneBackground, ignoresSafeAreaEdges: [])
-            .sheet(isPresented: Binding(get: { live.review != nil }, set: { if !$0 { live.closeReview() } })) {
-                if let review = live.review {
-                    VStack(spacing: 0) {
-                        DiffView(model: review, showsHeader: false)
-                        Divider()
-                        HStack { Spacer(); Button("Done") { live.closeReview() }.keyboardShortcut(.cancelAction) }.padding(12)
-                    }
-                    .frame(minWidth: 760, idealWidth: 960, minHeight: 480, idealHeight: 680)
-                }
-            }
+    private let sheets = SheetSlot()
+    private var reviewing: Observing?
+
+    init(_ live: LiveChat) {
+        self.live = live
+        super.init(live.chat, session: live, readOnly: live.context.readOnly)
+        reviewing = Observing { [weak self] in
+            _ = live.review
+            self?.showReview()
+        }
+    }
+    isolated deinit { reviewing?.end() }
+    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); showReview() }
+
+    /// A turn's changed files, over the chat.
+    private func showReview() {
+        sheets.show(window == nil ? nil : live.review.map { AnyHashable(ObjectIdentifier($0)) }, over: self) { [live] in
+            live.review.map { ReviewedChanges($0) { live.closeReview() } }
+        }
     }
 }
 
-/// Puts the conversation on screen. It never makes it: the model owns it, so it survives the view being rebuilt.
-struct ChatSurface: NSViewRepresentable {
-    let transcript: SharedView
-    var zoom: CGFloat = 1
+private final class ReviewedChanges: NSViewController {
+    private let model: DiffViewModel, done: () -> Void
 
-    func makeNSView(context: Context) -> ChatSurfaceHost { ChatSurfaceHost() }
-    func updateNSView(_ host: ChatSurfaceHost, context: Context) {
-        host.show(transcript)
-        (transcript as? ChatTranscript)?.setZoom(zoom)
+    init(_ model: DiffViewModel, done: @escaping () -> Void) {
+        self.model = model
+        self.done = done
+        super.init(nibName: nil, bundle: nil)
     }
-    static func dismantleNSView(_ host: ChatSurfaceHost, coordinator: ()) { host.show(nil) }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override func loadView() {
+        view = NSView(frame: NSRect(x: 0, y: 0, width: 960, height: 680))
+        let pane = DiffPane(model: model), rule = PaintedView(.separatorColor), close = PressButton(String(localized: "Done"), press: done)
+        close.keyEquivalent = "\u{1b}"
+        for part in [pane, rule, close] as [NSView] { part.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(part) }
+        NSLayoutConstraint.activate([
+            view.widthAnchor.constraint(equalToConstant: 960), view.heightAnchor.constraint(equalToConstant: 680),
+            pane.topAnchor.constraint(equalTo: view.topAnchor), pane.leadingAnchor.constraint(equalTo: view.leadingAnchor), pane.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            rule.topAnchor.constraint(equalTo: pane.bottomAnchor), rule.heightAnchor.constraint(equalToConstant: 1),
+            rule.leadingAnchor.constraint(equalTo: view.leadingAnchor), rule.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            close.topAnchor.constraint(equalTo: rule.bottomAnchor, constant: 12), close.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -12),
+            close.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12)])
+    }
 }
 
+/// Puts a shared view on screen. It never makes it: the model owns it, so it survives the views around it being rebuilt.
 final class ChatSurfaceHost: NSView, NSMenuItemValidation {
     private(set) weak var transcript: SharedView?
     private var watched: [any NSObjectProtocol] = []
@@ -114,13 +122,5 @@ final class ChatSurfaceHost: NSView, NSMenuItemValidation {
                 MainActor.assumeIsolated { self?.transcript?.hostChanged() }
             }
         }
-    }
-}
-
-/// The toolbar's title for a chat: its title alone. The message box says which agent answers.
-struct ChatToolbarTitle: View {
-    let model: ChatViewModel
-    var body: some View {
-        PageTitle(title: model.title).help(model.cwd)
     }
 }

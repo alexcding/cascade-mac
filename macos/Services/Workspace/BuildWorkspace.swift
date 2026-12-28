@@ -1,6 +1,5 @@
 import Foundation
 import Observation
-import SwiftUI
 
 @MainActor protocol BuildTerminal: AnyObject {
     func waitUntilReady() async throws

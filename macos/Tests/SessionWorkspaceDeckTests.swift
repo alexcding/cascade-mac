@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 import Testing
 import WebKit
 
@@ -22,47 +21,28 @@ import WebKit
 @MainActor @Test func deckFirstShowBuildsOneVisiblePage() {
     let runtime = DeckRuntimeFixture()
     let a = deckCoordinator(id: "task:a", title: "A", runtime: runtime)
-    let controller = SessionWorkspaceDeck.Controller()
-    controller.update(workspaces: [a], shown: a, environment: EnvironmentValues())
-    #expect(controller.pageCount == 1)
+    let controller = SessionWorkspaceDeck()
+    controller.update(workspaces: [a], shown: a)
+    #expect(controller.children.count == 1)
     let page = controller.shownPage
     #expect(page != nil)
     #expect(page?.isHidden == false)
     #expect(page?.superview === controller.view)
 }
 
-@MainActor @Test func deckSwitchingBackAndForthReusesThePageAndHidesTheOther() {
+@MainActor @Test(arguments: [SessionWorkspaceDeck.Part.workspace, .pane]) func deckHasOnePageAndLetsTheLastOneGo(part: SessionWorkspaceDeck.Part) async throws {
     let runtime = DeckRuntimeFixture()
     let a = deckCoordinator(id: "task:a", title: "A", runtime: runtime)
     let b = deckCoordinator(id: "task:b", title: "B", runtime: runtime)
-    let controller = SessionWorkspaceDeck.Controller()
-    let environment = EnvironmentValues()
-    controller.update(workspaces: [a, b], shown: a, environment: environment)
-    let pageA = controller.shownPage
-    controller.update(workspaces: [a, b], shown: b, environment: environment)
-    #expect(controller.pageCount == 2)
-    #expect(pageA?.isHidden == true)
-    let pageB = controller.shownPage
-    #expect(pageB != nil && pageB !== pageA)
-    controller.update(workspaces: [a, b], shown: a, environment: environment)
-    #expect(controller.shownPage === pageA)
-    #expect(pageB?.isHidden == true)
-}
-
-// The inspector column's deck holds each workspace's pane the same way: coming back to a session
-// finds its pane as it was left, not built again.
-@MainActor @Test func paneDeckSwitchingBackReusesThePane() {
-    let runtime = DeckRuntimeFixture()
-    let a = deckCoordinator(id: "task:a", title: "A", runtime: runtime)
-    let b = deckCoordinator(id: "task:b", title: "B", runtime: runtime)
-    let controller = SessionWorkspaceDeck.Controller(part: .pane)
-    let environment = EnvironmentValues()
-    controller.update(workspaces: [a, b], shown: a, environment: environment)
-    let paneA = controller.shownPage
-    controller.update(workspaces: [a, b], shown: b, environment: environment)
-    #expect(paneA?.isHidden == true)
-    controller.update(workspaces: [a, b], shown: a, environment: environment)
-    #expect(controller.shownPage === paneA && controller.pageCount == 2)
+    let controller = SessionWorkspaceDeck(part: part)
+    controller.update(workspaces: [a, b], shown: a)
+    weak var pageA = controller.shownPage
+    controller.update(workspaces: [a, b], shown: b)
+    #expect(controller.children.count == 1 && controller.view.subviews == [controller.shownPage])
+    for _ in 0..<100 where pageA != nil { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(pageA == nil, "Freed, not hidden")
+    controller.update(workspaces: [a, b], shown: a)
+    #expect(controller.shownPage != nil && controller.children.count == 1)
 }
 
 // A pane deck told no pane is open keeps the one it has: switching to a session whose pane is hidden
@@ -71,17 +51,16 @@ import WebKit
     let runtime = DeckRuntimeFixture()
     let a = deckCoordinator(id: "task:a", title: "A", runtime: runtime)
     let b = deckCoordinator(id: "task:b", title: "B", runtime: runtime)
-    let controller = SessionWorkspaceDeck.Controller(part: .pane)
-    let environment = EnvironmentValues()
-    controller.update(workspaces: [a, b], shown: a, environment: environment)
+    let controller = SessionWorkspaceDeck(part: .pane)
+    controller.update(workspaces: [a, b], shown: a)
     let paneA = controller.shownPage
-    controller.update(workspaces: [a, b], shown: nil, environment: environment)
-    #expect(controller.shownPage === paneA && paneA?.isHidden == false && controller.pageCount == 1)
-    controller.update(workspaces: [a, b], shown: b, environment: environment)
-    #expect(paneA?.isHidden == true && controller.pageCount == 2)
-    controller.update(workspaces: [b], shown: nil, environment: environment)
-    #expect(controller.pageCount == 1 && controller.shownPage != nil, "Still the pane it had")
-    controller.update(workspaces: [a], shown: nil, environment: environment)
+    controller.update(workspaces: [a, b], shown: nil)
+    #expect(controller.shownPage === paneA && paneA?.superview === controller.view)
+    controller.update(workspaces: [a, b], shown: b)
+    #expect(paneA?.superview == nil && controller.children.count == 1)
+    controller.update(workspaces: [b], shown: nil)
+    #expect(controller.shownPage != nil, "Still the pane it had")
+    controller.update(workspaces: [a], shown: nil)
     #expect(controller.shownPage == nil, "A dropped workspace's pane goes with it")
 }
 
@@ -89,12 +68,11 @@ import WebKit
 @MainActor @Test func paneDeckForgetsADroppedWorkspacesPane() {
     let runtime = DeckRuntimeFixture()
     let a = deckCoordinator(id: "task:a", title: "A", runtime: runtime)
-    let controller = SessionWorkspaceDeck.Controller(part: .pane)
-    let environment = EnvironmentValues()
-    controller.update(workspaces: [a], shown: a, environment: environment)
-    controller.update(workspaces: [], shown: nil, environment: environment)
-    controller.update(workspaces: [a], shown: nil, environment: environment)
-    #expect(controller.shownPage == nil && controller.pageCount == 0)
+    let controller = SessionWorkspaceDeck(part: .pane)
+    controller.update(workspaces: [a], shown: a)
+    controller.update(workspaces: [], shown: nil)
+    controller.update(workspaces: [a], shown: nil)
+    #expect(controller.shownPage == nil && controller.children.isEmpty)
 }
 
 // The pane deck sizes as the screen's does: a pane shown again keeps its size until the column has
@@ -103,44 +81,41 @@ import WebKit
     let runtime = DeckRuntimeFixture()
     let a = deckCoordinator(id: "task:a", title: "A", runtime: runtime)
     let b = deckCoordinator(id: "task:b", title: "B", runtime: runtime)
-    let controller = SessionWorkspaceDeck.Controller(part: .pane)
+    let controller = SessionWorkspaceDeck(part: .pane)
     controller.view.frame = NSRect(x: 0, y: 0, width: 320, height: 600)
-    let environment = EnvironmentValues()
-    controller.update(workspaces: [a, b], shown: a, environment: environment)
+    controller.update(workspaces: [a, b], shown: a)
     let paneA = try #require(controller.shownPage)
     #expect(paneA.frame.size == NSSize(width: 320, height: 600))
-    controller.update(workspaces: [a, b], shown: b, environment: environment)
+    controller.update(workspaces: [a, b], shown: b)
     controller.view.setFrameSize(NSSize(width: 400, height: 600))
-    controller.update(workspaces: [a, b], shown: a, environment: environment)
-    #expect(paneA.frame.size == NSSize(width: 320, height: 600) && !paneA.isHidden, "Not the column's size before it settles")
+    controller.update(workspaces: [a, b], shown: a)
+    let again = try #require(controller.shownPage)
+    #expect(again.frame.size == NSSize(width: 320, height: 600), "Not the column's size before it settles")
     await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
-    #expect(paneA.frame.size == NSSize(width: 400, height: 600))
+    #expect(again.frame.size == NSSize(width: 400, height: 600))
 }
 
 @MainActor @Test func deckDroppingAWorkspaceRemovesItsPage() {
     let runtime = DeckRuntimeFixture()
     let a = deckCoordinator(id: "task:a", title: "A", runtime: runtime)
     let b = deckCoordinator(id: "task:b", title: "B", runtime: runtime)
-    let controller = SessionWorkspaceDeck.Controller()
-    let environment = EnvironmentValues()
-    controller.update(workspaces: [a, b], shown: a, environment: environment)
+    let controller = SessionWorkspaceDeck()
+    controller.update(workspaces: [a, b], shown: a)
     let pageA = controller.shownPage
-    controller.update(workspaces: [b], shown: b, environment: environment)
-    #expect(controller.pageCount == 1)
+    controller.update(workspaces: [b], shown: b)
     #expect(pageA?.superview == nil)
     #expect(controller.children.count == 1)
 }
 
-@MainActor @Test func deckShownNilHidesThePage() {
+@MainActor @Test func deckShownNilTakesThePageDown() {
     let runtime = DeckRuntimeFixture()
     let a = deckCoordinator(id: "task:a", title: "A", runtime: runtime)
-    let controller = SessionWorkspaceDeck.Controller()
-    let environment = EnvironmentValues()
-    controller.update(workspaces: [a], shown: a, environment: environment)
+    let controller = SessionWorkspaceDeck()
+    controller.update(workspaces: [a], shown: a)
     let page = controller.shownPage
-    controller.update(workspaces: [a], shown: nil, environment: environment)
+    controller.update(workspaces: [a], shown: nil)
     #expect(controller.shownPage == nil)
-    #expect(page?.isHidden == true)
+    #expect(page?.superview == nil && controller.children.isEmpty)
 }
 
 private final class ProbeView: NSView {
@@ -148,7 +123,7 @@ private final class ProbeView: NSView {
 }
 
 /// The deck in a real window, which a first responder needs.
-@MainActor private func windowed(_ controller: SessionWorkspaceDeck.Controller) -> NSWindow {
+@MainActor private func windowed(_ controller: SessionWorkspaceDeck) -> NSWindow {
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
                           styleMask: [.titled], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
@@ -165,16 +140,15 @@ private final class ProbeView: NSView {
     let runtime = DeckRuntimeFixture()
     let a = deckCoordinator(id: "task:a", title: "A", runtime: runtime)
     let b = deckCoordinator(id: "task:b", title: "B", runtime: runtime)
-    let controller = SessionWorkspaceDeck.Controller()
+    let controller = SessionWorkspaceDeck()
     let window = windowed(controller)
-    let environment = EnvironmentValues()
-    controller.update(workspaces: [a, b], shown: a, environment: environment)
+    controller.update(workspaces: [a, b], shown: a)
     let pageA = try #require(controller.shownPage)
     let probe = ProbeView(frame: NSRect(x: 0, y: 0, width: 10, height: 10))
     pageA.addSubview(probe)
     window.makeFirstResponder(probe)
     #expect(window.firstResponder === probe)
-    controller.update(workspaces: [a, b], shown: b, environment: environment)
+    controller.update(workspaces: [a, b], shown: b)
     // Where taking the workspace down used to leave it: with the window.
     #expect(window.firstResponder === window)
     window.close()
@@ -205,60 +179,22 @@ private final class ProbeView: NSView {
     let runtime = DeckRuntimeFixture()
     let a = deckCoordinator(id: "task:a", title: "A", runtime: runtime)
     let b = deckCoordinator(id: "task:b", title: "B", runtime: runtime)
-    let controller = SessionWorkspaceDeck.Controller()
+    let controller = SessionWorkspaceDeck()
     let window = windowed(controller)
-    let environment = EnvironmentValues()
-    controller.update(workspaces: [a, b], shown: a, environment: environment)
+    controller.update(workspaces: [a, b], shown: a)
     let pageA = try #require(controller.shownPage)
     let page = WKWebView(frame: NSRect(x: 0, y: 0, width: 100, height: 100))
     pageA.addSubview(page)
     window.makeFirstResponder(page)
     let focused = window.firstResponder as? NSView
     #expect(focused === page || focused?.isDescendant(of: page) == true)
-    controller.update(workspaces: [a, b], shown: b, environment: environment)
+    controller.update(workspaces: [a, b], shown: b)
     // Where taking the workspace down used to leave it: with the window.
     #expect(window.firstResponder === window)
     window.close()
 }
 
-// A hidden page keeps its size through a window resize: resizing it while hidden would lay out a page
-// nobody sees and resize the terminal in it. Shown again, it keeps it until the column has settled,
-// so a web page in it never lays out for a width it is not given to keep.
-@MainActor @Test func deckSizesOnlyThePageOnScreen() async throws {
-    let runtime = DeckRuntimeFixture()
-    let a = deckCoordinator(id: "task:a", title: "A", runtime: runtime)
-    let b = deckCoordinator(id: "task:b", title: "B", runtime: runtime)
-    let controller = SessionWorkspaceDeck.Controller()
-    controller.view.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
-    let environment = EnvironmentValues()
-    controller.update(workspaces: [a, b], shown: a, environment: environment)
-    let pageA = try #require(controller.shownPage)
-    #expect(pageA.frame.size == NSSize(width: 400, height: 300))
-    controller.update(workspaces: [a, b], shown: b, environment: environment)
-    let pageB = try #require(controller.shownPage)
-    controller.view.setFrameSize(NSSize(width: 600, height: 500))
-    #expect(pageB.frame.size == NSSize(width: 600, height: 500))
-    #expect(pageA.frame.size == NSSize(width: 400, height: 300))
-    controller.update(workspaces: [a, b], shown: a, environment: environment)
-    #expect(pageA.frame.size == NSSize(width: 400, height: 300) && !pageA.isHidden, "Not the column's size before it settles")
-    await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
-    #expect(pageA.frame.size == NSSize(width: 600, height: 500))
-    controller.view.setFrameSize(NSSize(width: 500, height: 400))
-    #expect(pageA.frame.size == NSSize(width: 500, height: 400))
-    #expect(pageB.frame.size == NSSize(width: 600, height: 500) && pageB.isHidden)
-}
-
-/// Every appearance SwiftUI pinned on a view in this subtree, leaving out hidden pages when asked.
-@MainActor private func pinnedAppearances(in view: NSView, shownOnly: Bool = false) -> [NSAppearance.Name] {
-    guard !(shownOnly && view.isHidden) else { return [] }
-    return (view.appearance.map { [$0.name] } ?? []) + view.subviews.flatMap { pinnedAppearances(in: $0, shownOnly: shownOnly) }
-}
-
-// A system light/dark switch reaches a session's page: the terminal and the chat take their
-// appearance from the deck page's host, which SwiftUI pins. The deck hands its environment on
-// without reading the colour scheme, and `\.self` alone never re-ran it for it, so every pin stayed
-// in the appearance the session was built in. A page hidden through the switch catches up when it
-// is shown.
+// A system light/dark switch reaches the session on screen, and the next one shown is in it too.
 @MainActor @Test func deckPagesFollowTheAppAppearance() async throws {
     _ = NSApplication.shared
     let saved = NSApp.appearance
@@ -268,28 +204,15 @@ private final class ProbeView: NSView {
     // A scratch workspace shows a terminal without a session behind it.
     let a = deckCoordinator(id: "scratch", title: "A", runtime: runtime)
     let b = deckCoordinator(id: "scratch", title: "B", runtime: runtime)
-    let hosting = NSHostingView(rootView: SessionWorkspaceDeck(workspaces: [a, b], shown: b))
-    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 500),
-                          styleMask: [.titled], backing: .buffered, defer: false)
-    window.isReleasedWhenClosed = false
-    window.contentView = hosting
-    defer { window.contentView = nil; window.close() }
-    func settle(until done: () -> Bool) async throws {
-        for _ in 0..<100 where !done() { try await Task.sleep(for: .milliseconds(10)) }
-    }
-    try await settle { !pinnedAppearances(in: hosting).isEmpty }
-    hosting.rootView = SessionWorkspaceDeck(workspaces: [a, b], shown: a)
-    try await settle { !pinnedAppearances(in: hosting, shownOnly: true).isEmpty }
-    let dark = pinnedAppearances(in: hosting, shownOnly: true)
-    #expect(!dark.isEmpty && dark.allSatisfy { $0 == .darkAqua }, "\(dark)")
-
+    let deck = SessionWorkspaceDeck()
+    let window = windowed(deck)
+    defer { window.contentViewController = nil; window.close() }
+    func dark() -> Bool? { deck.shownPage.map { $0.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua } }
+    deck.update(workspaces: [a, b], shown: a)
+    #expect(dark() == true)
     NSApp.appearance = NSAppearance(named: .aqua)
-    try await settle { pinnedAppearances(in: hosting, shownOnly: true).allSatisfy { $0 == .aqua } }
-    let shown = pinnedAppearances(in: hosting, shownOnly: true)
-    #expect(shown.allSatisfy { $0 == .aqua }, "\(shown)")
-
-    hosting.rootView = SessionWorkspaceDeck(workspaces: [a, b], shown: b)
-    try await settle { pinnedAppearances(in: hosting, shownOnly: true).allSatisfy { $0 == .aqua } }
-    let revealed = pinnedAppearances(in: hosting, shownOnly: true)
-    #expect(!revealed.isEmpty && revealed.allSatisfy { $0 == .aqua }, "\(revealed)")
+    for _ in 0..<100 where dark() != false { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(dark() == false)
+    deck.update(workspaces: [a, b], shown: b)
+    #expect(dark() == false)
 }

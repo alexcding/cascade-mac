@@ -31,11 +31,11 @@ struct UIElement: Equatable, Sendable, Encodable {
 
 /// The app working its own interface as VoiceOver does: every button, row, tab and field in its
 /// windows, read from the accessibility tree and pressed, picked or typed into through it. No
-/// permission is needed, since it is the app's own tree, read in its own process. SwiftUI builds
-/// that tree only for an assistive client, so the first look asks for it (`AXEnhancedUserInterface`),
+/// permission is needed, since it is the app's own tree, read in its own process. Some of
+/// that tree is built only for an assistive client, so the first look asks for it (`AXEnhancedUserInterface`),
 /// as one would; nothing is drawn differently. Each value is asked through the `NSAccessibility`
 /// protocol's method when the element has it, and through the older attribute call when it does not
-/// or it answers nothing: SwiftUI's hosting views give their SwiftUI contents only through the
+/// or it answers nothing: some elements answer only the
 /// method, and a list's rows their role only through the attribute. The methods are called by
 /// selector, after asking whether the element has them, since one missing is a crash.
 @MainActor final class AppControl {
@@ -54,7 +54,7 @@ struct UIElement: Equatable, Sendable, Encodable {
     private var pictures: [VoicePicture] = []
     private static var treeOn = false
 
-    /// Asks SwiftUI for its tree, which it builds over the next moments: done when voice control
+    /// Asks for the whole tree, which is built over the next moments: done when voice control
     /// starts and before the first look a program asks for, so that look finds everything.
     /// Returns whether it was off until now.
     @discardableResult static func prepare() -> Bool {
@@ -64,7 +64,7 @@ struct UIElement: Equatable, Sendable, Encodable {
         return true
     }
 
-    /// Voice control stopped: SwiftUI no longer keeps the tree up for it. `cascade-control`'s next
+    /// Voice control stopped: the tree is no longer kept up for it. `cascade-control`'s next
     /// request asks for it again.
     static func release() {
         guard treeOn else { return }
@@ -342,7 +342,7 @@ struct UIElement: Equatable, Sendable, Encodable {
             list.accessibilitySetValue([row], forAttribute: .selectedRows)
             return
         }
-        // SwiftUI's elements press through the protocol's method; AppKit's through either.
+        // Some elements press through the protocol's method alone; AppKit's through either.
         let pressSelector = NSSelectorFromString("accessibilityPerformPress")
         if element.responds(to: pressSelector) {
             _ = element.perform(pressSelector)
@@ -370,7 +370,7 @@ struct UIElement: Equatable, Sendable, Encodable {
                 window.makeKeyAndOrderFront(nil)
                 responder = (view as? NSTextField)?.currentEditor() ?? view
             } else {
-                // A SwiftUI field has no view of its own to hand: it is focused as a click would
+                // One with no view of its own to hand is focused as a click would
                 // focus it, and what then has the focus takes the text.
                 (element as? NSAccessibilityProtocol)?.setAccessibilityFocused(true)
                 element.accessibilitySetValue(true, forAttribute: .focused)
@@ -469,7 +469,7 @@ struct UIElement: Equatable, Sendable, Encodable {
         return NSRect(origin: position, size: size)
     }
 
-    /// The protocol's `accessibilityFrame`, called as a method: SwiftUI's elements implement it
+    /// The protocol's `accessibilityFrame`, called as a method: some elements implement it
     /// without saying they conform, so a cast to the protocol misses them.
     private static func accessibilityFrame(_ element: NSObject) -> NSRect? {
         let selector = NSSelectorFromString("accessibilityFrame")
@@ -490,7 +490,7 @@ struct UIElement: Equatable, Sendable, Encodable {
         let identifier = Self.string(element, .identifier)
         if identifier == VoiceCard.identifier || identifier == VoiceMacControl.identifier || identifier?.hasPrefix("voice-privacy-") == true ||
             identifier?.hasPrefix("voice-call-") == true ||
-            identifier?.hasPrefix(DictationButton.identifier) == true || identifier == VoiceControl.footerIdentifier || identifier == VoiceControl.settingsIdentifier { return }
+            identifier?.hasPrefix(DictationButton.name) == true || identifier == VoiceControl.footerIdentifier || identifier == VoiceControl.settingsIdentifier { return }
         // The window's own close, zoom and minimise buttons are not the app's.
         if let subrole = element.accessibilityAttributeValue(.subrole) as? String, Self.windowButtons.contains(subrole) { return }
         if let kind = Self.kinds[role], Self.enabled(element), Self.onScreen(element) {

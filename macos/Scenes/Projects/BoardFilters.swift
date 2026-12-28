@@ -1,45 +1,43 @@
-import SwiftUI
+import AppKit
 
 /// The board's own filters in the Dashboard's tag style: a JQL clause, applied on Return, and
 /// whose cards to show.
-struct BoardFilters: View {
-    let board: WebBoardViewModel
-    @FocusState private var queryFocused: Bool
+final class BoardFilters: NSStackView {
+    private let board: WebBoardViewModel
+    private let query = IconField(symbol: "line.3.horizontal.decrease", size: 10, weight: .bold, placeholder: String(localized: "Filter, e.g. component = iOS"),
+                                  font: 12.5, height: 30, lit: .wash(0.5), idle: Theme.palette.buttonBorder.nsColor)
+    private lazy var assignee = MenuTag(.outlined, identifier: "project-board-assignee") { [weak self] in self?.people() ?? [] }
+    private var observing: Observing?
 
-    var body: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "line.3.horizontal.decrease").font(.system(size: 10, weight: .bold)).foregroundStyle(Theme.ink3)
-                TextField("Filter, e.g. component = iOS", text: Bindable(board).queryDraft)
-                    .textFieldStyle(.plain).font(.system(size: 12.5))
-                    .focused($queryFocused)
-                    .onSubmit { board.applyQuery() }
-                    .onChange(of: queryFocused) { _, focused in board.queryEditing = focused }
-            }
-            .padding(.horizontal, 10).frame(width: 240, height: 30)
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(queryFocused ? Color.primary.opacity(0.5) : Theme.buttonBorder, lineWidth: 1))
-            .help("A JQL clause ANDed into the board (blank = everything). Return applies.")
-            Menu {
-                Picker("Assignee", selection: Binding(get: { board.assigneeFilter }, set: board.setAssigneeFilter)) {
-                    Text("All assignees").tag("")
-                    if board.showsUnassignedFilter { Text("Unassigned").tag(WebBoardViewModel.unassigned) }
-                    ForEach(board.assignees, id: \.id) { Text($0.name).tag($0.id) }
-                }
-                .pickerStyle(.inline).labelsHidden()
-            } label: {
-                DashboardTagLabel(title: assigneeTitle, symbol: "chevron.down", active: !board.assigneeFilter.isEmpty)
-            }
-            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-            .accessibilityIdentifier("project-board-assignee")
-        }
+    init(board: WebBoardViewModel) {
+        self.board = board
+        super.init(frame: .zero)
+        orientation = .horizontal
+        spacing = 8
+        query.widthAnchor.constraint(equalToConstant: 240).isActive = true
+        query.toolTip = String(localized: "A JQL clause ANDed into the board (blank = everything). Return applies.")
+        query.field.typed = { board.queryDraft = $0 }
+        query.field.submitted = { board.applyQuery() }
+        query.editing = { board.queryEditing = $0 }
+        [query, assignee].forEach(addArrangedSubview)
+        observing = Observing { [weak self] in self?.update() }
     }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    isolated deinit { observing?.end() }
 
-    private var assigneeTitle: String {
-        switch board.assigneeFilter {
+    private func update() {
+        query.show(board.queryDraft)
+        let title = switch board.assigneeFilter {
         case "": String(localized: "All assignees")
         case WebBoardViewModel.unassigned: String(localized: "Unassigned")
         case let id: board.assignees.first { $0.id == id }?.name ?? String(localized: "All assignees")
         }
+        assignee.show(title, active: !board.assigneeFilter.isEmpty)
+    }
+    private func people() -> [NSMenuItem] {
+        let board = board, picked = board.assigneeFilter
+        let choices = [("", String(localized: "All assignees"))] + (board.showsUnassignedFilter ? [(WebBoardViewModel.unassigned, String(localized: "Unassigned"))] : [])
+            + board.assignees.map { ($0.id, $0.name) }
+        return choices.map { id, name in MenuCommand(name, on: id == picked) { board.setAssigneeFilter(id) } }
     }
 }

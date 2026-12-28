@@ -1,98 +1,104 @@
 import AppKit
-import SwiftUI
 
-/// The session's conversation as a chat, drawn opaquely over its terminal (prototype). The
+/// The session's conversation as a chat, drawn opaquely over its terminal. The
 /// terminal keeps running underneath at its own size, so switching back shows it unchanged.
 ///
-/// The conversation is the shared view's and the message box the app's, as in any chat (`ChatSurface`),
+/// The conversation is the shared view's and the message box the app's, as in any chat (`TerminalChatPage`),
 /// what is written there typed into the terminal (`TranscriptChatModel`). The agent, its model and how
 /// full it is are the session's own.
 ///
 /// It covers the terminal from the moment it is shown, even while the agent is still starting: a
 /// message sent before then is typed once it has, and never into a question it asks first in the
 /// terminal (`TranscriptChatModel.asksNow`).
-struct TranscriptChatOverlay: View {
+final class TranscriptChatOverlay: PaintedView {
+    /// How its agent stands.
+    struct State: Equatable {
+        var busy = false
+        /// Known to be at its prompt, where typing is safe.
+        var idle = false
+        /// May be showing an approval or a question in the terminal, which typing would answer.
+        var asking = false
+        /// When this app started the agent, if it did.
+        var startedAt: Date?
+        /// The workspace is the one on screen. A hidden page cannot take the keyboard, so a focus
+        /// request waits for this.
+        var active = true
+    }
+
     let chat: TranscriptChatModel
     /// The session, for its agent's model: the message box's model button opens the model panel on
     /// it. None for another Mac's session, whose model is named only, as switching it is that Mac's.
-    let workspace: SessionWorkspaceViewModel?
-    let agent: SessionAgent
-    let busy: Bool
-    /// Known to be at its prompt, where typing is safe.
-    let idle: Bool
-    /// May be showing an approval or a question in the terminal, which typing would answer.
-    let asking: Bool
-    /// When this app started the agent, if it did.
-    let startedAt: Date?
-    /// The workspace is the one on screen. A hidden page cannot take the keyboard, so a focus
-    /// request waits for this.
-    let active: Bool
-    /// Shown anew, until it is active to take the keyboard from the terminal under it.
-    @State private var appearing = true
+    private let workspace: SessionWorkspaceViewModel?
+    private let agent: SessionAgent
+    private let state: () -> State
+    private var page: TerminalChatPage?
+    private var observing: [Observing] = []
+    private var gone = false
 
-    private struct AgentState: Equatable { let busy: Bool, idle: Bool, asking: Bool, startedAt: Date? }
-    private struct Keyboard: Equatable { let active: Bool, request: Int, shown: Bool }
+    init(chat: TranscriptChatModel, workspace: SessionWorkspaceViewModel?, agent: SessionAgent, state: @escaping () -> State) {
+        self.chat = chat
+        self.workspace = workspace
+        self.agent = agent
+        self.state = state
+        super.init(.windowBackgroundColor)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityIdentifier("transcript-chat")
+        chat.appear()
+        observing = [
+            Observing(reading: { chat.native }) { [weak self] in self?.show($0) },
+            Observing(reading: { (state().active, chat.focusRequest, chat.native != nil) }) { [weak self] _ in self?.takeKeyboard() },
+        ]
+        // A session of this Mac tells its chat itself, on screen or not.
+        if workspace == nil { observing.append(Observing(reading: state) { chat.take($0) }) }
+    }
+    isolated deinit { leave() }
 
-    var body: some View {
-        Group {
-            if let native = chat.native {
-                TerminalChatView(chat: native, session: chat, terminal: controls, menu: panel)
-            } else { Color.clear }
+    /// Taken off the screen. Another session on screen takes this view down, not the chat: it goes on in its model, a message
+    /// being typed and an approval waiting on it included. Over the terminal again, or another agent's, it ends.
+    func leave() {
+        guard !gone else { return }
+        gone = true
+        observing.forEach { $0.end() }
+        if workspace?.showsChat != true || workspace?.chat !== chat { chat.disappear() }
+    }
+
+    private func show(_ native: TerminalChat?) {
+        guard page?.chat !== native else { return }
+        page?.removeFromSuperview()
+        page = native.map { native in
+            TerminalChatPage(native, session: chat, terminal: { [weak self] in self?.controls }, menuUp: { [chat] in chat.menus?.menu != nil }) { [chat] in
+                chat.menus.map { AgentMenuPanel(menus: $0, agentName: chat.agentName) { chat.openTerminal() } }
+            }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Theme.paneBackground)
-        .onAppear { chat.appear() }
-        .onDisappear { chat.disappear() }
-        .onChange(of: AgentState(busy: busy, idle: idle, asking: asking, startedAt: startedAt), initial: true) { _, state in
-            chat.setAgentState(busy: state.busy, idle: state.idle, asking: state.asking, startedAt: state.startedAt)
-        }
-        .onChange(of: Keyboard(active: active, request: chat.focusRequest, shown: chat.native != nil), initial: true) { takeKeyboard() }
-        .accessibilityIdentifier("transcript-chat")
+        page?.fill(self)
     }
 
     /// Takes the keyboard from the terminal when it appears, and again when a session switched to by
     /// its shortcut asks for it: the terminal stays in the window underneath and would otherwise keep it.
     private func takeKeyboard() {
-        guard active, let native = chat.native, appearing || chat.focusRequest != chat.focusTaken else { return }
-        appearing = false
+        guard window != nil, state().active, let native = chat.native, chat.appearing || chat.focusRequest != chat.focusTaken else { return }
+        chat.appearing = false
         // After this update: the pass that shows the chat unhides it, and a hidden view cannot take
         // the keyboard.
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [weak self, chat] in
+            guard self?.gone == false else { return }
             // A list or a question in the message box's place has the keyboard.
             if chat.menus?.menu != nil || chat.permission != nil || native.box.takeKeyboard() { chat.focusWasTaken() }
         }
     }
-
-    /// The list the agent has up in its terminal, to pick from here.
-    private var panel: AgentMenuPanel? {
-        chat.menus.flatMap { menus in
-            menus.menu.map { AgentMenuPanel(menu: $0, menus: menus, agentName: chat.agentName, openTerminal: { chat.openTerminal() }) }
-        }
-    }
+    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); if window != nil, !gone { takeKeyboard() } }
 
     // MARK: The agent's model
 
-    private var running: AgentSelection? { workspace?.agentSelection }
-    private var listed: AgentCatalog.Model? { running.flatMap { workspace?.agentCatalog.model($0.model) } }
-
     /// The model, its effort, and how full its context is, as the session knows them.
-    private var controls: ChatPageComposerView.Terminal {
-        let status = workspace?.agentStatus
+    private var controls: ChatBox.Terminal {
+        let status = workspace?.agentStatus, running = workspace?.agentSelection
+        let listed = running.flatMap { workspace?.agentCatalog.model($0.model) }
         return .init(input: workspace?.terminal?.chatInput, agent: agent, model: listed?.name ?? running?.model ?? chat.turns.last { $0.model != nil }?.model ?? chat.agentName,
                      effort: running?.effort.flatMap { effort in listed?.efforts.first { $0.id == effort }?.name },
                      tokens: status?.tokens, window: status?.window, percent: status?.percent,
-                     fork: chat.forks ? { chat.fork() } : nil, canFork: chat.canFork,
-                     panel: workspace.map { workspace in { close in AnyView(modelPanel(workspace, close: close)) } })
-    }
-
-    private func modelPanel(_ workspace: SessionWorkspaceViewModel, close: @escaping () -> Void) -> some View {
-        AgentModelPanel(agents: [.init(agent: agent, catalog: workspace.agentCatalog)], currentAgent: agent, current: running,
-                               canChoose: workspace.canSendAgentCommand, offersDefault: false, editsShortcuts: true,
-                               isCurrent: { _, selection in workspace.isRunning(selection) }, chooseAgent: { _ in },
-                               choose: { _, selection in if let selection { workspace.switchAgent(to: selection) } },
-                               dismiss: close,
-                               traits: listed.map { AgentModelTraits(model: $0, effort: running?.effort) },
-                               onEffort: { level in if let listed { workspace.switchAgent(to: AgentSelection(model: listed.id, effort: level)) } },
-                               onReset: { if let listed { workspace.switchAgent(to: AgentSelection(model: listed.id, effort: listed.defaultEffort)) } })
+                     fork: chat.forks ? { [chat] in chat.fork() } : nil, canFork: chat.canFork,
+                     panel: workspace.map { [agent] workspace in { close in AgentModelPanel.session(workspace, agent: agent, done: close) } })
     }
 }

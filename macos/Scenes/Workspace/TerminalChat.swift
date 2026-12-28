@@ -1,5 +1,5 @@
 import AppKit
-import SwiftUI
+import Observation
 
 /// A conversation on the Mac, a terminal session's or a chat's of our own: the shared chat view fills the pane (`ChatTranscript`), its rows made of the
 /// session's thread by that view's own code, as on the iPhone (`ChatRows`), and the message box is the app's alone
@@ -160,104 +160,5 @@ import SwiftUI
         transcript.close()
         let id = id
         Task { await ChatRows.shared.forget(id) }
-    }
-}
-
-/// It on screen: the conversation, the message box over its foot, and in the box's place what the agent asks.
-struct TerminalChatView: View {
-    let chat: TerminalChat
-    let session: any ChatAsking
-    /// A terminal session's own controls; a chat's are its box's.
-    var terminal: ChatPageComposerView.Terminal? = nil
-    /// The list its CLI has up in the terminal.
-    var menu: AgentMenuPanel? = nil
-    /// Nothing can be written to it: a subagent's thread, another Mac's chat. What its agent asks is asked all the same.
-    var readOnly = false
-    /// Nil until it is measured.
-    @State private var boxHeight: CGFloat?
-    @State private var panelHeight: CGFloat = 0
-    /// The width of the conversation's own scroll bar, at its right (`bar.rs` `TRACK`).
-    private static let scrollBar: CGFloat = 15
-
-    var body: some View {
-        let asks = session.permission != nil || menu != nil
-        // One gone back to stands as it was left until its box is measured in this view, or it would drop behind it and come up again.
-        let foot = asks && panelHeight > 0 ? panelHeight : readOnly ? 0 : boxHeight ?? chat.transcript.foot
-        ZStack(alignment: .bottom) {
-            ChatSurface(transcript: chat.transcript, zoom: ChatPageZoom.current)
-            if foot > 0 { fade.frame(height: ComposerMetrics.foot).padding(.trailing, Self.scrollBar).allowsHitTesting(false) }
-            VStack(spacing: 8) {
-                ToEndButton(shown: !chat.atEnd) { chat.toEnd() }
-                if let error = session.error { failure(error).composerColumn(foot: 0) }
-                ZStack(alignment: .bottom) {
-                    if !readOnly {
-                        ChatPageComposerView(composer: chat.box, terminal: terminal)
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { boxHeight = $0 }
-                            // Kept under what is asked, with what is written in it.
-                            .opacity(asks ? 0 : 1).disabled(asks).accessibilityHidden(asks)
-                    }
-                    Group {
-                        if let prompt = session.permission { AgentPromptPanel(prompt: prompt, session: session).id(prompt.id) } else if let menu { menu }
-                    }
-                    .composerColumn()
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { panelHeight = $0 }
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onChange(of: session.permission?.id, initial: true) { _, asked in handKeyboard(asked: asked != nil) }
-        .onChange(of: foot, initial: true) { _, foot in chat.transcript.setFoot(foot) }
-    }
-
-    /// The box, though not seen, would go on taking what is typed while something is asked in its place. It has the keyboard back
-    /// after, unless the person took it elsewhere.
-    private func handKeyboard(asked: Bool) {
-        if asked {
-            if let field = chat.box.field, let window = field.window, window.firstResponder === field { window.makeFirstResponder(nil) }
-        } else {
-            // Once the panel is off the screen.
-            DispatchQueue.main.async {
-                if let window = chat.box.field?.window, window.firstResponder === window { chat.box.takeKeyboard() }
-            }
-        }
-    }
-
-    /// The conversation is gone at the foot of the margin under the box. Behind the box it is faint in the box's own shape
-    /// (`ComposerGlass`). It ends where the scroll bar starts, which goes to the foot of the page.
-    private var fade: some View {
-        LinearGradient(colors: [Theme.paneBackground.opacity(0), Theme.paneBackground], startPoint: .top, endPoint: .bottom)
-    }
-
-    private func failure(_ message: String) -> some View {
-        HStack(spacing: 8) {
-            Label(message, systemImage: "exclamationmark.triangle").textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-            Button { session.dismissError() } label: { Image(systemName: "xmark").frame(width: 20, height: 20).contentShape(Rectangle()) }
-                .buttonStyle(.plain).help(String(localized: "Dismiss")).accessibilityLabel(String(localized: "Dismiss"))
-        }
-        .font(.system(size: 12)).foregroundStyle(Theme.warn)
-        .padding(.horizontal, 12).padding(.vertical, 8)
-        .background(Theme.warnBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .accessibilityIdentifier("chat-error")
-    }
-}
-
-private struct ToEndButton: View {
-    let shown: Bool
-    let action: () -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        ZStack {
-            if shown {
-                Button(action: action) {
-                    Image(systemName: "arrow.down").font(.system(size: 13, weight: .semibold)).frame(width: 32, height: 32).contentShape(Circle())
-                }
-                .buttonStyle(.plain).glassEffect(.regular.interactive(), in: .circle)
-                .help(String(localized: "Scroll to latest message")).accessibilityLabel(String(localized: "Scroll to latest message"))
-                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.8)))
-            }
-        }
-        .animation(.snappy(duration: 0.2), value: shown)
     }
 }

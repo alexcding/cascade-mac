@@ -1,11 +1,8 @@
-import AppKit
 import Foundation
 import Observation
-import WebKit
-import os
 
-/// What the Pull Requests page reaches the backend for: Synara's `githubInbox.list` and
-/// `pullRequests.*` methods, with Synara's input and result.
+/// What the Pull Requests page reaches the backend for: `githubInbox.list` and the `pullRequests.*` methods
+/// (`pull_requests.rs`), named and shaped as Synara's are.
 protocol PullRequestsBackend: Sendable {
     func rpc(_ method: String, params: JSONValue) async throws -> JSONValue
 }
@@ -20,8 +17,7 @@ struct APIPullRequestsBackend: PullRequestsBackend {
     }
 }
 
-/// How a listed pull request involves the person, in the page's own words: the page's tabs, and
-/// what an Overview total opens.
+/// How a listed pull request involves the person: the tabs over the list, and what an Overview total opens.
 enum PullRequestsFilter: String, CaseIterable, Identifiable, Sendable {
     case everything, authored
     /// Asked to review it or assigned it.
@@ -47,451 +43,626 @@ struct PullRequestAgentRequest: Equatable, Sendable {
     var prompt: String?
 }
 
-/// The Pull Requests page: Synara's own code review page (`macos/web/chat`, the pull requests
-/// entry), on the pull requests of Cascade's projects. It owns its web view; a view only attaches
-/// it. The page asks for the list, one pull request's detail and diff, and its actions through the
-/// app, which forwards them to the backend as they are, and is told when to read the list again:
-/// while someone looks, and when the backend synced. Retired is terminal: a retired model sends
-/// nothing and answers nothing.
+/// How the list is narrowed and ordered, beside its tab and its search; kept from one launch to the next.
+struct PullRequestsListOptions: Codable, Equatable, Sendable {
+    enum State: String, Codable, CaseIterable, Sendable {
+        case open, closed, merged
+        var title: String {
+            switch self {
+            case .open: String(localized: "Open", comment: "A pull request's state")
+            case .closed: String(localized: "Closed", comment: "A pull request's state")
+            case .merged: String(localized: "Merged", comment: "A pull request's state")
+            }
+        }
+    }
+    enum Sort: String, Codable, CaseIterable, Sendable {
+        case created, updated
+        var title: String { self == .created ? String(localized: "Newest") : String(localized: "Recently updated") }
+    }
+    var state = State.open
+    var sort = Sort.created
+    /// The projects listed; none is every one.
+    var projects: Set<String> = []
+    /// The labels one of which is on each listed, in small letters; none is any.
+    var labels: Set<String> = []
+
+    var narrows: Bool { state != .open || !projects.isEmpty || !labels.isEmpty }
+}
+
+/// The Pull Requests page (`PullRequestsController`): the list of the projects' pull requests that involve the person, and beside it
+/// the one open. It keeps what the page shows and does, and no view: one is made as the page is shown, and freed as it is left.
+/// The list is read from the backend's snapshots, one pull request's detail from `gh` through the backend, and only while someone
+/// looks. Retired is terminal: a retired model asks nothing and answers nothing.
 @MainActor @Observable final class PullRequestsViewModel {
     enum Action: Equatable {
         case openLink(URL)
         case copy(String)
         case agent(PullRequestAgentRequest)
     }
-
     typealias Tab = PullRequestPage.Tab
 
-    /// The open pull request's tab, a gap in the page that the app draws it in.
-    struct Gap: Equatable {
-        let tab: Tab
-        let url: URL
-        /// Which it is read of.
-        let pull: PullRequestPage.Pull
-        let frame: CGRect
-        /// A menu or a dialog of the page is open over it, and takes the clicks.
-        let covered: Bool
+    /// What is done to the open pull request, one at a time.
+    enum Change: String { case merge, ready, draft, close, reopen, approve }
+    /// What is asked before it is done.
+    enum Confirmation: Equatable { case merge(PullRequestMergeMethod), close }
+    /// What came of something done.
+    struct Notice: Equatable, Identifiable {
+        let id = UUID()
+        let title: String
+        var detail: String?
+        var failed = false
+    }
+    /// Why the list has nothing to show.
+    enum Trouble: Equatable { case noCLI, signedOut, rateLimited, other(String) }
+
+    /// A pull request opened, as it was left: its tab, what it is known to be, and GitHub's page of it.
+    @MainActor @Observable final class Opened {
+        let page: PullRequestPage
+        /// What the list, or the stack it was opened from, knew of it.
+        fileprivate(set) var listed: ListedPullRequest?
+        fileprivate(set) var named: String?
+        fileprivate(set) var tab = Tab.summary
+        fileprivate(set) var detail: PullRequestDetail?
+        /// Why its detail could not be read the last time.
+        fileprivate(set) var failure: String?
+        fileprivate(set) var method: PullRequestMergeMethod?
+        @ObservationIgnored fileprivate var readAt = Date.distantPast
+        @ObservationIgnored fileprivate var reading: Task<Void, Never>?
+        /// Asked for while it was being read: what comes may be from before.
+        @ObservationIgnored fileprivate var again = false
+        fileprivate init(_ page: PullRequestPage) { self.page = page }
+
+        var pull: PullRequestPage.Pull { page.pull }
+        var title: String { detail?.title ?? listed?.title ?? named ?? "#\(pull.number)" }
+        var standing: PullRequestStanding? { detail?.standing ?? listed?.standing }
+        /// The way chosen to merge, or the first the repository allows.
+        var mergeMethod: PullRequestMergeMethod {
+            let allowed = detail?.mergeMethods ?? []
+            return method.flatMap { allowed.contains($0) ? $0 : nil } ?? allowed.first ?? .merge
+        }
+        fileprivate func close() { reading?.cancel(); reading = nil; page.close() }
     }
 
     @ObservationIgnored var onAction: (Action) -> Void = { _ in }
     private(set) var retired = false
-    /// Where the open pull request's tab is, while one is open.
-    private(set) var gap: Gap?
-    /// How wide the list's column is, which the app's tabs stand over: nil until the page says, 0 while an
-    /// open pull request has its place.
-    private(set) var listWidth: CGFloat?
-    /// The pull request last opened, and those kept, the latest last, each as it was left with what is being written in it:
-    /// one with something unsent keeps its place among the last `keptPages`.
-    private(set) var open: PullRequestPage?
-    @ObservationIgnored private var kept: [PullRequestPage] = []
-    static let keptPages = 2
-    static let changesKey = "pullRequestChanges"
-    /// The last error the page reported, or a failure to reach it.
-    private(set) var failure: String?
-    /// The page is up: it said it is ready, and has not gone since.
-    private(set) var ready = false
-    /// The tab chosen. The page keeps it from one launch to the next, and says it when it comes up;
-    /// kept here too, for the sidebar's number before the page is first opened.
+
+    // The list
     private(set) var filter: PullRequestsFilter {
         didSet { if filter != oldValue { preferences?.set(filter.rawValue, forKey: Self.filterKey) } }
     }
+    private(set) var options: PullRequestsListOptions {
+        didSet { if options != oldValue, let data = try? JSONEncoder().encode(options) { preferences?.set(data, forKey: Self.optionsKey) } }
+    }
+    /// What is typed in the search. A pull request's address or its number, when one listed is it, opens it instead.
+    var search = "" {
+        didSet {
+            guard search != oldValue, !retired, let item = named(by: search) else { return }
+            search = ""
+            select(item)
+        }
+    }
+    /// Each window read so far, the open ones and the closed.
+    private var listings: [Window: PullRequestListing] = [:]
+    private var troubles: [Window: Trouble] = [:]
+    /// Asked to read everything again, which is under way.
+    private(set) var refreshing = false
+    /// How wide the list was dragged; nil until it is.
+    var listWidth: CGFloat?
+
+    // The pull request open
+    private(set) var opened: Opened?
+    /// Those kept, the latest last: one with something unsent keeps its place among the last `keptPages`.
+    @ObservationIgnored private var kept: [Opened] = []
+    static let keptPages = 2
+    private(set) var changing: Change?
+    var confirming: Confirmation?
+    @ObservationIgnored private var asked: Merge?
+    private(set) var notice: Notice?
+
     static let filterKey = "pullRequestsFilter"
+    static let optionsKey = "pullRequestsList"
+    static let changesKey = "pullRequestChanges"
+    /// How old an open pull request's detail may be before a look reads it again.
+    static let detailLasts: TimeInterval = 60
     @ObservationIgnored private let preferences: UserDefaults?
-    /// How many the page lists under each tab, by its other filters and its search; empty until it has read them.
-    private(set) var counts: [PullRequestsFilter: Int] = [:]
-    /// A choice the page has not said back yet: what it says meanwhile is from before it.
-    @ObservationIgnored private var asked: PullRequestsFilter?
-    /// The page is in the window, as its view says. The web view is made the first time it is.
+    @ObservationIgnored private var backend: (any PullRequestsBackend)?
+    private(set) var projects: [Project] = []
+
+    private enum Window: String { case open, closed }
+    private enum Read: Int, Comparable {
+        /// After the backend reported a sync: it starts none.
+        case echo
+        /// Someone looks: the backend may sync behind it.
+        case look
+        /// Refresh: it syncs first.
+        case refresh
+        static func < (left: Read, right: Read) -> Bool { left.rawValue < right.rawValue }
+    }
+    @ObservationIgnored private var reading: [Window: (read: Read, task: Task<Void, Never>)] = [:]
+    @ObservationIgnored private var waiting: [Window: Read] = [:]
+    @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var noticeEnds: Task<Void, Never>?
+
+    /// The page is on screen, as its controller says.
     var shown = false {
         didSet {
-            guard shown != oldValue else { return }
-            if shown { startPage() }
-            pushContext()
-            if shown, let gap, let open { visit(open, gap.tab, back: true) }
+            guard shown != oldValue, !retired else { return }
+            if !shown { confirming = nil }
+            guard shown else { return }
+            if looking { read(.look) }
+            if let opened { visit(opened, back: true) }
         }
     }
     /// Someone is looking at the main window (`AttentionMonitor`).
-    var looking = false { didSet { if looking != oldValue { pushContext() } } }
-    /// Made when the page is first shown (`startPage`), and kept: the page comes back as it was left.
-    private(set) var webView: WKWebView?
-    @ObservationIgnored private let makesPage: Bool
-    @ObservationIgnored private var backend: (any PullRequestsBackend)?
-    @ObservationIgnored private var projects: [Project] = []
-    @ObservationIgnored private var output: (PageOutput) -> Void = { _ in }
-    /// A tab or an Overview total asked for before the page was up.
-    @ObservationIgnored private var pendingShow: JSONValue?
-    @ObservationIgnored private var appearance: (name: String, surface: String?) = ("light", nil)
-    @ObservationIgnored private var requests: [String: Task<Void, Never>] = [:]
-    @ObservationIgnored private var appearanceObservation: NSKeyValueObservation?
-    @ObservationIgnored private var host: PullRequestsPageHost?
-    @ObservationIgnored fileprivate static let log = Logger(subsystem: "com.cascade.app", category: "pull-requests-page")
+    var looking = false {
+        didSet { if !oldValue { attend() } }
+    }
 
-    /// `output` takes what would go to a web view, and no web view is made: for tests.
-    init(preferences: UserDefaults? = nil, output: ((PageOutput) -> Void)? = nil) {
+    init(preferences: UserDefaults? = nil) {
         self.preferences = preferences
         filter = preferences?.string(forKey: Self.filterKey).flatMap(PullRequestsFilter.init(rawValue:)) ?? .everything
-        makesPage = output == nil
-        if let output { self.output = output }
+        options = preferences?.data(forKey: Self.optionsKey).flatMap { try? JSONDecoder().decode(PullRequestsListOptions.self, from: $0) } ?? .init()
     }
 
     // MARK: From the app
 
-    /// The backend came, or went with nil: what the page asks meanwhile fails, and is asked again.
+    /// The backend came, or went with nil: what is asked meanwhile fails, and is asked again.
     func connect(_ backend: (any PullRequestsBackend)?) {
         guard !retired else { return }
         self.backend = backend
-        if backend != nil { note(["kind": "look"]) }
+        guard backend != nil else { return }
+        // One asked of the backend before is no answer of this one's.
+        for each in reading.values { each.task.cancel() }
+        reading = [:]; waiting = [:]; refreshing = false
+        guard shown, looking else { return }
+        read(.look)
+        if let opened { readDetail(opened) }
     }
 
     func updateProjects(_ projects: [Project]) {
         let projects = projects.filter(\.hasGitHub)
         guard !retired, projects != self.projects else { return }
         self.projects = projects
-        pushContext()
+        if shown, looking { read(.echo) }
     }
 
     /// Someone is looking: the list is read again, and the backend may sync behind the read, and so is an open
     /// pull request once it is old. Off screen nothing is read: the page reads when it comes back.
     func attend() {
-        guard shown else { return }
-        if let gap { open?.show(gap.tab) }
-        note(["kind": "look"])
+        guard shown, looking, !retired else { return }
+        if let opened {
+            opened.page.show(opened.tab)
+            if Date().timeIntervalSince(opened.readAt) > Self.detailLasts { readDetail(opened) }
+        }
+        read(.look)
     }
 
     /// The backend synced: the list is read again, by a read that starts no sync.
-    func synced() { note(["kind": "synced"]) }
+    func synced() { if shown, looking, !retired { read(.echo) } }
 
     /// The list under `filter` alone, in one project or in every one.
     func show(_ filter: PullRequestsFilter, project: String?) {
-        var ask: [String: JSONValue] = ["kind": "show", "involvement": .string(filter.rawValue)]
-        if let project { ask["projectId"] = .string(project) }
-        choose(filter, .object(ask))
-    }
-
-    /// A tab clicked: the list under it, by the page's other filters as they are.
-    func select(_ filter: PullRequestsFilter) {
-        choose(filter, ["kind": "involve", "involvement": .string(filter.rawValue)])
-    }
-
-    private func choose(_ filter: PullRequestsFilter, _ ask: JSONValue) {
         guard !retired else { return }
-        if filter != self.filter { asked = filter; self.filter = filter }
-        if ready { note(ask) } else if case .object(var total)? = pendingShow, total["kind"] == "show", ask["kind"] == "involve" {
-            // A tab picked while an Overview total waits is picked in that total's project.
-            total["involvement"] = .string(filter.rawValue)
-            pendingShow = .object(total)
-        } else { pendingShow = ask }
+        search = ""
+        self.filter = filter
+        change { $0.state = .open; $0.labels = []; $0.projects = project.map { [$0] } ?? [] }
     }
+
+    /// A tab clicked: the list under it, by the other filters as they are.
+    func select(_ filter: PullRequestsFilter) { if !retired { self.filter = filter } }
 
     func retire() {
         guard !retired else { return }
         retired = true
-        for task in requests.values { task.cancel() }
-        requests = [:]
-        appearanceObservation?.invalidate(); appearanceObservation = nil
+        for each in reading.values { each.task.cancel() }
+        for task in tasks.values { task.cancel() }
+        reading = [:]; waiting = [:]; tasks = [:]
+        noticeEnds?.cancel()
         onAction = { _ in }
-        output = { _ in }
         backend = nil
-        host?.close()
-        host = nil
-        webView = nil
-        gap = nil
+        confirming = nil; notice = nil; changing = nil; refreshing = false
         for each in kept { each.close() }
-        kept = []; open = nil
+        kept = []; opened = nil
     }
+
+    // MARK: The list
+
+    func change(_ options: (inout PullRequestsListOptions) -> Void) {
+        guard !retired else { return }
+        let before = window
+        options(&self.options)
+        if window != before, shown { read(.look) }
+    }
+    /// Back to every open one; the tab stays.
+    func clearFilters() {
+        search = ""
+        change { $0.state = .open; $0.projects = []; $0.labels = [] }
+    }
+    var isFiltered: Bool { options.narrows || !words.isEmpty }
+
+    private var window: Window { options.state == .open ? .open : .closed }
+    private var words: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
+    /// The projects chosen that are still there.
+    var chosenProjects: Set<String> { options.projects.intersection(projects.map(\.id)) }
+
+    /// The list has been read, whatever is in it.
+    var loaded: Bool { listings[window] != nil }
+    /// Nothing could be read; with a list from before, `outdated`.
+    var trouble: Trouble? { loaded ? nil : troubles[window] }
+    /// The last read failed, and what is shown is from before.
+    var outdated: Bool { loaded && troubles[window] != nil }
+    private func isListed(_ project: String) -> Bool { chosenProjects.isEmpty || chosenProjects.contains(project) }
+    /// How many of the projects listed GitHub did not answer for.
+    var unavailable: Int { listings[window]?.errors.filter { isListed($0.projectId) }.count ?? 0 }
+    /// How many repositories have more on GitHub than is kept.
+    var truncated: Int { listings[window]?.repositoryBatches.filter { $0.truncatedPullRequests && $0.projectIds.contains(where: isListed) }.count ?? 0 }
+
+    /// Those the filters and the search leave, under every tab.
+    private var left: [ListedPullRequest] {
+        guard let listing = listings[window] else { return [] }
+        let projects = chosenProjects, words = words, options = options, preferred = opened?.pull.projectID
+        return listing.items.compactMap { item in
+            guard options.state != .merged || item.state == .merged,
+                  options.labels.isEmpty || item.labels.contains(where: { options.labels.contains($0.name.lowercased()) }),
+                  item.matches(words) else { return nil }
+            return item.scoped(to: projects, preferring: preferred)
+        }
+    }
+    /// What the list shows, the pinned first, each part in the order chosen.
+    var listed: [ListedPullRequest] {
+        func date(_ item: ListedPullRequest) -> String { (options.sort == .updated ? item.updatedAt : item.createdAt) ?? "" }
+        return left.filter { $0.involves(filter) }.sorted {
+            if $0.isPinned != $1.isPinned { return $0.isPinned }
+            return date($0) != date($1) ? date($0) > date($1) : $0.number > $1.number
+        }
+    }
+    /// How many are listed under each tab; empty until the list has been read.
+    var counts: [PullRequestsFilter: Int] {
+        guard loaded else { return [:] }
+        let left = left
+        return Dictionary(uniqueKeysWithValues: PullRequestsFilter.allCases.map { filter in (filter, left.count { $0.involves(filter) }) })
+    }
+    /// The labels there are to choose, with how many have each, and those chosen that none has now.
+    var labels: [(label: PullRequestLabel, count: Int)] {
+        var found: [String: (label: PullRequestLabel, count: Int)] = [:]
+        for item in listings[window]?.items ?? [] where options.state != .merged || item.state == .merged {
+            guard item.scoped(to: chosenProjects, preferring: nil) != nil else { continue }
+            for (key, label) in Dictionary(item.labels.map { ($0.name.lowercased(), $0) }, uniquingKeysWith: { first, _ in first }) {
+                found[key, default: (label, 0)].count += 1
+            }
+        }
+        for chosen in options.labels where found[chosen] == nil { found[chosen] = (.init(name: chosen), 0) }
+        return found.values.sorted { $0.label.name.localizedStandardCompare($1.label.name) == .orderedAscending }
+    }
+
+    private func read(_ why: Read) { read(window, why) }
+    private func read(_ window: Window, _ why: Read) {
+        guard !retired else { return }
+        if let under = reading[window] {
+            // A look is answered by the look under way; what a sync or Refresh brings may be newer than what is on its way.
+            if why != .look || under.read < why { waiting[window] = max(waiting[window] ?? why, why) }
+            return
+        }
+        guard let backend else {
+            troubles[window] = .other(String(localized: "Connect to load pull requests."))
+            if why == .refresh { refreshing = false }
+            return
+        }
+        let params: JSONValue = ["state": .string(window.rawValue), "look": .bool(why >= .look), "forceRefresh": .bool(why == .refresh)]
+        reading[window] = (why, Task { [weak self] in
+            var listing: PullRequestListing?, trouble: Trouble?
+            do {
+                let answer = try await backend.rpc("githubInbox.list", params: params)
+                listing = try await Task.detached { try answer.decode(PullRequestListing.self) }.value
+            } catch {
+                trouble = Self.trouble(error)
+            }
+            guard let self, !Task.isCancelled, !retired else { return }
+            reading[window] = nil
+            if let listing, listings[window] != listing { listings[window] = listing }
+            if troubles[window] != trouble { troubles[window] = trouble }
+            if why == .refresh { refreshing = false }
+            if let next = waiting.removeValue(forKey: window) { read(window, next) }
+        })
+    }
+    private static func trouble(_ error: any Error) -> Trouble {
+        switch (error as? ChatRPCError)?.code {
+        case "gh-not-installed": .noCLI
+        case "gh-not-authenticated": .signedOut
+        case "rate-limited": .rateLimited
+        default: .other(error.localizedDescription)
+        }
+    }
+
+    /// Refresh, in the list's menu: the list and the pull request open are read from GitHub.
+    func refresh() {
+        guard !retired, !refreshing, backend != nil, changing == nil else { return }
+        refreshing = true
+        read(.refresh)
+        guard let opened else { return }
+        opened.page.load()
+        readDetail(opened)
+    }
+    /// Try Again, in place of a list that could not be read.
+    func retry() { read(.look) }
+
+    /// The one listed that `text` is the address or the number of.
+    private func named(by text: String) -> ListedPullRequest? {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let found: [ListedPullRequest]
+        if let match = text.wholeMatch(of: /(?:https?:\/\/)?(?:www\.)?github\.com\/([^\/\s]+\/[^\/\s]+)\/pull\/(\d+)(?:[\/?#]\S*)?/.ignoresCase()), let number = Int(match.2) {
+            let key = ListedPullRequest.key(String(match.1), number)
+            found = Array(listings.values.flatMap(\.items).filter { $0.key == key }.prefix(1))
+        } else if let match = text.wholeMatch(of: /#(\d+)/), let number = Int(match.1) {
+            found = (listings[window]?.items ?? []).filter { $0.number == number }
+        } else { return nil }
+        guard found.count == 1 else { return nil }
+        return found[0].scoped(to: chosenProjects, preferring: nil) ?? found[0]
+    }
+
+    func setPinned(_ item: ListedPullRequest, _ pinned: Bool) {
+        let contexts = item.projectContexts.filter { $0.isPinned != pinned }
+        guard !retired, let backend, !contexts.isEmpty else { return }
+        run { [weak self] in
+            do {
+                for context in contexts {
+                    try await backend.rpc("pullRequests.setPinned", params: ["projectId": .string(context.projectId), "repository": .string(item.repository),
+                                                                             "number": .number(Double(item.number)), "isPinned": .bool(pinned)])
+                }
+            } catch {
+                self?.tell(.init(title: String(localized: "The pull request could not be pinned"), detail: error.localizedDescription, failed: true))
+            }
+            self?.readAll()
+        }
+    }
+    /// Reads again every window read so far.
+    private func readAll() { for window in listings.keys { read(window, .echo) } }
 
     // MARK: The open pull request
 
-    private func place(_ gap: Gap?) {
-        let before = self.gap
-        guard gap != before else { return }
-        self.gap = gap
-        // A move or a menu over it leaves it be.
-        guard let gap, before?.tab != gap.tab || before?.pull != gap.pull else { return }
-        let again = kept.contains { $0.pull == gap.pull }
-        let page = keep(gap.pull, gap.url)
-        open = page
-        if again { visit(page, gap.tab, back: before?.pull != gap.pull) } else { page.show(gap.tab) }
+    func select(_ item: ListedPullRequest) {
+        guard let url = safeWebURL(item.url) else { return }
+        open(item.pull, url: url, listed: item)
+    }
+    /// The list alone again: what was open stays as it was left.
+    func closePullRequest() { opened = nil; confirming = nil }
+
+    /// Another of the open pull request's repository, by its stack.
+    func open(number: Int) {
+        guard let opened, opened.pull.number != number else { return }
+        let pull = PullRequestPage.Pull(projectID: opened.pull.projectID, repository: opened.pull.repository, number: number)
+        let entry = opened.detail?.stack?.entries.first { $0.number == number }
+        let key = ListedPullRequest.key(pull.repository, number)
+        let item = listings.values.lazy.flatMap(\.items).first { $0.key == key }
+        guard let url = safeWebURL(entry?.url ?? item?.url ?? "https://github.com/\(pull.repository)/pull/\(number)") else { return }
+        open(pull, url: url, listed: item, named: entry?.title)
+    }
+
+    private func open(_ pull: PullRequestPage.Pull, url: URL, listed: ListedPullRequest?, named: String? = nil) {
+        guard !retired, opened?.pull != pull else { return }
+        let again = kept.contains { $0.pull == pull }
+        let next = keep(pull, url)
+        if let listed { next.listed = listed }
+        if let named { next.named = named }
+        confirming = nil
+        opened = next
+        if again { visit(next, back: true) } else {
+            next.page.show(next.tab)
+            readDetail(next)
+        }
+    }
+
+    func turn(to tab: Tab) {
+        guard let opened, opened.tab != tab else { return }
+        opened.tab = tab
+        visit(opened, back: false)
     }
 
     /// The person came to a tab of a pull request kept: it is read again, and when they come `back` to the pull request, so are
-    /// the title and buttons the web page has over it.
-    private func visit(_ page: PullRequestPage, _ tab: Tab, back: Bool) {
-        page.show(tab, visit: true)
-        if back { note(place("changed", page.pull)) }
+    /// the title and the buttons over it.
+    private func visit(_ opened: Opened, back: Bool) {
+        opened.page.show(opened.tab, visit: true)
+        if back { readDetail(opened) }
     }
 
-    /// A pull request's page: the one kept, or a new one.
-    private func keep(_ pull: PullRequestPage.Pull, _ url: URL) -> PullRequestPage {
+    /// A pull request opened before and kept, or a new one.
+    private func keep(_ pull: PullRequestPage.Pull, _ url: URL) -> Opened {
         if let index = kept.firstIndex(where: { $0.pull == pull }) {
-            let page = kept.remove(at: index)
-            kept.append(page)
-            return page
+            let one = kept.remove(at: index)
+            kept.append(one)
+            return one
         }
         let page = PullRequestPage(pull, url: url, preferences: preferences?.string(forKey: Self.changesKey) ?? "")
+        let one = Opened(page)
         page.ask = { [weak self] method, params in
             guard let self, !retired else { throw CancellationError() }
             guard let backend else { throw ChatRPCError(message: String(localized: "Connect to load pull requests.")) }
             return try await backend.rpc(method, params: params)
         }
         page.keep = { [weak self] in self?.preferences?.set($0, forKey: Self.changesKey) }
-        page.open = { [weak self, weak page] target in
-            guard let self, let page, isOpen(page), safeWebURL(target.absoluteString) != nil else { return }
+        page.open = { [weak self, weak one] target in
+            guard let self, one != nil, opened === one, safeWebURL(target.absoluteString) != nil else { return }
             onAction(.openLink(target))
         }
-        page.turned = { [weak self, weak page] tab in
-            guard let self, let page, isOpen(page) else { return }
-            note(["kind": "tab", "tab": .string(tab.rawValue)])
+        page.turned = { [weak self, weak one] tab in
+            guard let self, let one, opened === one, one.tab != tab else { return }
+            // The view shows it already.
+            one.tab = tab
         }
-        page.other = { [weak self, weak page] number in
-            guard let self, let page, isOpen(page) else { return }
-            note(place("open", .init(projectID: pull.projectID, repository: pull.repository, number: number)))
+        page.other = { [weak self, weak one] number in
+            guard let self, one != nil, opened === one else { return }
+            open(number: number)
         }
-        page.changed = { [weak self] in
-            guard let self else { return }
-            note(place("changed", pull))
+        page.changed = { [weak self, weak one] in
+            guard let self, let one else { return }
+            readDetail(one)
         }
-        kept.append(page)
+        kept.append(one)
         // One with something unsent in it stays until that is sent or cleared.
-        while kept.count > Self.keptPages, let oldest = kept.dropLast().firstIndex(where: { !$0.writing && $0 !== open }) {
+        while kept.count > Self.keptPages, let oldest = kept.dropLast().firstIndex(where: { !$0.page.writing && $0 !== opened }) {
             kept.remove(at: oldest).close()
         }
-        return page
-    }
-    private func isOpen(_ page: PullRequestPage) -> Bool { !retired && gap != nil && page === open }
-    private func place(_ kind: String, _ pull: PullRequestPage.Pull) -> JSONValue {
-        ["kind": .string(kind), "projectId": .string(pull.projectID), "repository": .string(pull.repository), "number": .number(Double(pull.number))]
+        return one
     }
 
-    // MARK: Native → page
-
-    private func note(_ note: JSONValue) {
-        guard !retired, ready else { return }
-        output(.push(channel: "pullRequests", note))
-    }
-
-    var context: JSONValue {
-        var context: [String: JSONValue] = [
-            "appearance": .string(appearance.name), "locale": .string(Locale.current.identifier(.bcp47)),
-            "active": .bool(shown && looking),
-            "projects": .array(projects.map {
-                ["id": .string($0.id), "name": .string($0.name.isEmpty ? $0.repo : $0.name), "cwd": .string($0.workspace)]
-            }),
-        ]
-        if let surface = appearance.surface { context["surface"] = .string(surface) }
-        return .object(context)
-    }
-
-    private func pushContext() {
-        guard !retired, ready else { return }
-        output(.push(channel: "context", context))
-    }
-
-    private func setAppearance(_ name: String, surface: String?) {
-        guard !retired, appearance.name != name || appearance.surface != surface else { return }
-        appearance = (name, surface)
-        pushContext()
-    }
-
-    /// Makes the page and loads it, once.
-    private func startPage() {
-        guard !retired, makesPage, host == nil else { return }
-        let host = PullRequestsPageHost()
-        self.host = host
-        webView = host.webView
-        host.model = self
-        output = { [weak host] value in host?.send(value) }
-        appearanceObservation = host.webView.observe(\.effectiveAppearance, options: [.initial, .new]) { [weak self] view, _ in
-            MainActor.assumeIsolated {
-                let dark = view.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-                self?.setAppearance(dark ? "dark" : "light", surface: PageAssets.surface(in: view.effectiveAppearance))
-            }
-        }
-        host.load()
-    }
-
-    // MARK: Page → native
-
-    /// A message the page posted to `webkit.messageHandlers.chat`.
-    func receive(message: JSONValue) {
+    /// Reads what the title and the buttons go by.
+    private func readDetail(_ opened: Opened) {
         guard !retired else { return }
-        switch message["kind"]?.string {
-        case "request":
-            guard let id = message["id"]?.string, let method = message["method"]?.string else { return }
-            request(id: id, method: method, params: message["params"] ?? [:])
-        case "event":
-            guard let name = message["name"]?.string else { return }
-            event(name, payload: message["payload"] ?? [:])
-        default: break
-        }
-    }
-
-    private func request(id: String, method: String, params: JSONValue) {
-        guard method == "githubInbox.list" || method.hasPrefix("pullRequests.") else {
-            output(.reply(id: id, ChatRPCError(message: "Unknown method: \(method)", code: "unavailable").reply))
+        guard opened.reading == nil else { opened.again = true; return }
+        guard let backend else {
+            opened.failure = String(localized: "Connect to load pull requests.")
             return
         }
-        // Refresh, in the list's menu, is the open pull request's as well.
-        if method == "githubInbox.list", params["forceRefresh"] == .bool(true), gap != nil { open?.load() }
-        let backend = backend
-        requests[id] = Task { [weak self] in
-            let reply: JSONValue
+        let params = opened.page.place([:])
+        opened.reading = Task { [weak self, weak opened] in
+            var detail: PullRequestDetail?, failure: String?
+            do {
+                let answer = try await backend.rpc("pullRequests.detail", params: params)
+                detail = try await Task.detached { try answer.decode(PullRequestDetail.self) }.value
+            } catch {
+                failure = error.localizedDescription
+            }
+            guard let self, let opened, !Task.isCancelled, !retired else { return }
+            opened.reading = nil
+            opened.readAt = Date()
+            if let detail, opened.detail != detail { opened.detail = detail }
+            if opened.failure != failure { opened.failure = failure }
+            if opened.again { opened.again = false; readDetail(opened) }
+        }
+    }
+    func retryDetail() { if let opened { readDetail(opened) } }
+
+    // MARK: What is done to it
+
+    func choose(_ method: PullRequestMergeMethod) { opened?.method = method }
+
+    /// Asks first, before a merge or a close.
+    func ask(_ confirmation: Confirmation) {
+        guard !retired, changing == nil, let detail = opened?.detail else { return }
+        if case .merge = confirmation {
+            guard case .merge(nil, _) = detail.primary else { return }
+        }
+        asked = opened?.detail.map(Merge.init)
+        confirming = confirmation
+    }
+    /// What a merge was asked about: the page reads on under the question.
+    private struct Merge: Equatable {
+        let primary: PullRequestDetail.Primary?, base: String?, stack: [Int]
+        init(_ detail: PullRequestDetail) {
+            primary = detail.primary
+            base = detail.stack?.baseBranch ?? detail.baseBranch
+            stack = detail.stack.map { stack in stack.entries.filter { $0.position <= stack.position && $0.state != .merged }.map(\.number) } ?? []
+        }
+    }
+    func confirm(_ confirmation: Confirmation) {
+        guard confirming == confirmation else { return }
+        confirming = nil
+        switch confirmation {
+        case .merge(let method):
+            guard asked != nil, opened?.detail.map(Merge.init) == asked else {
+                return tell(.init(title: String(localized: "The pull request changed. Look at it again before merging."), failed: true))
+            }
+            perform(.merge, method: method)
+        case .close: perform(.close)
+        }
+    }
+
+    func perform(_ change: Change, method: PullRequestMergeMethod? = nil) {
+        guard !retired, changing == nil, let opened else { return }
+        let stacked = opened.detail?.stack != nil
+        var params: [String: JSONValue] = ["action": .string(change.rawValue)]
+        if let method { params["mergeMethod"] = .string(method.rawValue) }
+        send("pullRequests.action", .object(params), of: opened, as: change, failure: String(localized: "Pull request action failed")) { answer in
+            switch change {
+            case .merge where answer["mergeOutcome"] == "enqueued":
+                stacked ? String(localized: "Stack added to merge queue") : String(localized: "Pull request added to merge queue")
+            case .merge: stacked ? String(localized: "Stack merged") : String(localized: "Pull request merged")
+            case .ready: String(localized: "Pull request marked ready")
+            case .draft: String(localized: "Pull request converted to draft")
+            case .close: String(localized: "Pull request closed")
+            case .reopen: String(localized: "Pull request reopened")
+            case .approve: String(localized: "Pull request approved")
+            }
+        }
+    }
+
+    /// Whether `title` is one GitHub takes.
+    static func isTitle(_ title: String) -> Bool { !title.isEmpty && title.unicodeScalars.count <= 256 }
+    func rename(_ title: String) {
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !retired, let opened, let was = opened.detail?.title, title != was, Self.isTitle(title) else { return }
+        opened.detail?.title = title
+        send("pullRequests.editTitle", ["title": .string(title)], of: opened, as: nil, failure: String(localized: "Could not rename the pull request"),
+             undo: { opened.detail?.title = was }, success: { _ in String(localized: "Title updated") })
+    }
+
+    private func send(_ method: String, _ params: JSONValue, of opened: Opened, as change: Change?, failure: String,
+                      undo: @escaping @MainActor () -> Void = {}, success: @escaping @MainActor (JSONValue) -> String) {
+        let params = opened.page.place(params), backend = backend
+        if let change { changing = change }
+        run { [weak self] in
             do {
                 try VoiceGuard.check(method, params)
                 guard let backend else { throw ChatRPCError(message: String(localized: "Connect to load pull requests.")) }
-                let result = try await backend.rpc(method, params: params)
-                if ["pullRequests.action", "pullRequests.editTitle"].contains(method) { self?.reload(params) }
-                reply = ["ok": true, "result": result]
-            } catch let error as ChatRPCError {
-                reply = error.reply
+                let answer = try await backend.rpc(method, params: params)
+                guard let self, !retired else { return }
+                opened.page.load()
+                tell(.init(title: success(answer)))
             } catch {
-                reply = ChatRPCError(message: error.localizedDescription).reply
+                undo()
+                self?.tell(.init(title: failure, detail: error.localizedDescription, failed: true))
             }
-            guard let self, !Task.isCancelled, !retired else { return }
-            requests[id] = nil
-            output(.reply(id: id, reply))
+            guard let self, !retired else { return }
+            if change != nil { changing = nil }
+            // GitHub may have done it, whatever was answered.
+            readDetail(opened)
+            readAll()
         }
     }
 
-    /// Something was done to a pull request from the page's own buttons.
-    private func reload(_ params: JSONValue) {
-        guard !retired, let number = params["number"]?.number, let project = params["projectId"]?.string else { return }
-        kept.first { $0.pull.projectID == project && $0.pull.number == Int(number) }?.load()
-    }
-
-    private func event(_ name: String, payload: JSONValue) {
-        switch name {
-        case "ready":
-            ready = true
-            failure = nil
-            listWidth = nil
-            place(nil)
-            pushContext()
-            if let ask = pendingShow { pendingShow = nil; note(ask) }
-        case "openLink":
-            guard let text = payload["url"]?.string, let url = URL(string: text),
-                  ["http", "https", "mailto"].contains(url.scheme?.lowercased()) else { return }
-            onAction(.openLink(url))
-        case "list":
-            if let width = payload["width"]?.number, listWidth != width { listWidth = width }
-        case "gap":
-            guard let tab = payload["tab"]?.string.flatMap(Tab.init(rawValue:)), let url = payload["url"]?.string.flatMap(safeWebURL), url.scheme == "https",
-                  let x = payload["x"]?.number, let y = payload["y"]?.number,
-                  let width = payload["width"]?.number, let height = payload["height"]?.number,
-                  let project = payload["projectId"]?.string, let repository = payload["repository"]?.string, let number = payload["number"]?.number else { return place(nil) }
-            place(Gap(tab: tab, url: url, pull: .init(projectID: project, repository: repository, number: Int(number)),
-                      frame: CGRect(x: x, y: y, width: width, height: height), covered: payload["covered"] == .bool(true)))
-        case "involvement":
-            guard let said = payload["involvement"]?.string.flatMap(PullRequestsFilter.init(rawValue:)) else { return }
-            if let asked, asked != said { return }
-            asked = nil
-            if filter != said { filter = said }
-        case "involvementCounts":
-            let said = Dictionary(uniqueKeysWithValues: PullRequestsFilter.allCases.compactMap { filter in
-                payload[filter.rawValue]?.number.map { (filter, Int($0)) }
-            })
-            if counts != said { counts = said }
-        case "copy":
-            if let text = payload["text"]?.string { onAction(.copy(text)) }
-        case "startSession":
-            guard let project = payload["projectId"]?.string, projects.contains(where: { $0.id == project }),
-                  let url = payload["url"]?.string, safeWebURL(url) != nil else { return }
-            onAction(.agent(.init(projectID: project, url: url, title: payload["title"]?.string ?? "",
-                                  prompt: payload["prompt"]?.string)))
-        case "error":
-            pageFailed(payload["message"]?.string ?? "unknown error", stopped: false)
-        case "log":
-            Self.log.info("pull requests page: \(payload["message"]?.string ?? "", privacy: .public)")
-        default: break
-        }
-    }
-
-    /// `stopped`: the page is gone, rather than still there with an error of its own.
-    fileprivate func pageFailed(_ message: String, stopped: Bool) {
+    private func tell(_ notice: Notice) {
         guard !retired else { return }
-        Self.log.error("pull requests page: \(message, privacy: .public)")
-        failure = message
-        if stopped { ready = false; asked = nil; listWidth = nil; place(nil) }
-    }
-}
-
-/// The page's web view and its delegates.
-@MainActor private final class PullRequestsPageHost: NSObject, WKNavigationDelegate, WKUIDelegate {
-    static let pageURL = URL(string: "\(PageAssets.scheme)://page/PullRequestsPage.html")!
-    /// The page's own persistent store: Synara keeps the list's filters, sort and folded sections in
-    /// it. Apart from the chat pages', which write the same settings whole.
-    static let dataStore = WKWebsiteDataStore(forIdentifier: UUID(uuidString: "B0D7C1E4-93A5-4E0F-8C52-6F1A2D7E9B31")!)
-    let webView: WKWebView
-    weak var model: PullRequestsViewModel?
-    private var closed = false
-
-    override init() {
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = Self.dataStore
-        // The same built files, on the same scheme, as the Simulator page's.
-        config.setURLSchemeHandler(DevicePageAssets(), forURLScheme: PageAssets.scheme)
-        webView = WKWebView(frame: .zero, configuration: config)
-        super.init()
-        // Through a weak proxy: the controller holds its handlers strongly.
-        config.userContentController.add(PullRequestsMessageProxy(host: self), name: "chat")
-        webView.navigationDelegate = self
-        webView.uiDelegate = self
-        // Neither the page nor the view draws a ground: the native surface behind shows.
-        webView.setValue(false, forKey: "drawsBackground")
-        webView.setAccessibilityIdentifier("pull-requests-page")
-    }
-
-    func load() {
-        guard !closed else { return }
-        webView.load(URLRequest(url: Self.pageURL))
-    }
-
-    func receive(_ body: Any) {
-        guard let message = JSONValue(foundation: body) else { return }
-        model?.receive(message: message)
-    }
-
-    func send(_ value: PageOutput) {
-        guard !closed else { return }
-        webView.evaluateJavaScript(value.script) { [weak model] _, error in
-            guard let error else { return }
-            let message = (error as NSError).userInfo["WKJavaScriptExceptionMessage"] as? String ?? error.localizedDescription
-            model?.pageFailed(message, stopped: false)
+        self.notice = notice
+        noticeEnds?.cancel()
+        // What failed stays until it is read.
+        noticeEnds = notice.failed ? nil : Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            if !Task.isCancelled { self?.notice = nil }
         }
     }
+    func dismissNotice() { noticeEnds?.cancel(); notice = nil }
 
-    func close() {
-        closed = true
-        webView.stopLoading(); webView.navigationDelegate = nil; webView.uiDelegate = nil
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: "chat")
-        webView.removeFromSuperview()
+    func copyLink() { if let opened { onAction(.copy(opened.page.url.absoluteString)); tell(.init(title: String(localized: "Link copied"))) } }
+    func openOnGitHub(files: Bool = false) {
+        guard let opened, let url = URL(string: opened.page.url.absoluteString + (files ? "/files" : "")) else { return }
+        onAction(.openLink(url))
     }
 
-    /// The page itself, and nothing else: a link goes out through `openLink`.
-    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
-                 decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
-        decisionHandler(action.request.url == Self.pageURL && action.targetFrame?.isMainFrame == true ? .allow : .cancel)
+    // MARK: An agent
+
+    /// The projects the open pull request can be sent to an agent in.
+    var agentProjects: [ListedPullRequest.Context] {
+        guard let opened else { return [] }
+        let key = ListedPullRequest.key(opened.pull.repository, opened.pull.number)
+        let contexts = listings.values.lazy.flatMap(\.items).first { $0.key == key }?.projectContexts ?? opened.listed?.projectContexts ?? []
+        let chosen = contexts.filter { chosenProjects.contains($0.projectId) }
+        if !chosen.isEmpty { return chosen }
+        if !contexts.isEmpty { return contexts }
+        return projects.first { $0.id == opened.pull.projectID }.map { [.init(projectId: $0.id, projectTitle: $0.name.isEmpty ? $0.repo : $0.name, isPinned: false)] } ?? []
+    }
+    func sendToAgent(in project: String) { agent(in: project, title: opened?.title ?? "", prompt: nil) }
+    func fixFindings() { if let opened, let detail = opened.detail { agent(in: opened.pull.projectID, title: String(localized: "Fix findings"), prompt: PullRequestPrompt.fixFindings(detail)) } }
+    func resolveConflicts() { if let opened, let detail = opened.detail { agent(in: opened.pull.projectID, title: String(localized: "Merge conflicts"), prompt: PullRequestPrompt.resolveConflicts(detail)) } }
+    private func agent(in project: String, title: String, prompt: String?) {
+        guard !retired, let opened, projects.contains(where: { $0.id == project }) else { return }
+        onAction(.agent(.init(projectID: project, url: opened.page.url.absoluteString, title: title, prompt: prompt)))
     }
 
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
-        model?.pageFailed(error.localizedDescription, stopped: true)
-    }
-
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
-        model?.pageFailed(error.localizedDescription, stopped: true)
-    }
-
-    /// A page that went away (its process ended) is loaded again; it asks for its lists anew.
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        model?.pageFailed(String(localized: "The Pull Requests page stopped."), stopped: true)
-        load()
-    }
-}
-
-@MainActor private final class PullRequestsMessageProxy: NSObject, WKScriptMessageHandler {
-    weak var host: PullRequestsPageHost?
-    init(host: PullRequestsPageHost) { self.host = host }
-    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        host?.receive(message.body)
+    private func run(_ work: @escaping @MainActor () async -> Void) {
+        let id = UUID()
+        tasks[id] = Task { [weak self] in
+            await work()
+            self?.tasks[id] = nil
+        }
     }
 }

@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 import Testing
 
 private actor Git: SessionCreating {
@@ -50,8 +49,7 @@ private actor Lists: ChatServing {
         text.delegate = coordinator
         text.composer = coordinator
         coordinator.textView = text
-        coordinator.parent = ChatComposerField(chat: model, text: "", files: [], caret: nil, focusRequest: 0, active: true, placeholder: "",
-                                               dropTargeted: .constant(false), identifier: "message")
+        coordinator.chat = model
         await model.loadReferences()
     }
     func type(_ value: String) { text.insertText(value, replacementRange: text.selectedRange()) }

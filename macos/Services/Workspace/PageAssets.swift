@@ -31,13 +31,13 @@ enum PageAssets {
         return (data, type)
     }
 
-    /// The pane's colour in an appearance (`Theme.paneBackground`), `#rrggbb`: what a page takes for its ground.
+    /// The pane's colour in an appearance (the window's own), `#rrggbb`: what a page takes for its ground.
     static func surface(in appearance: NSAppearance) -> String {
         // sRGB either way: a component read off a catalog or grey colour throws.
         let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         var color = NSColor(srgbRed: dark ? 0 : 1, green: dark ? 0 : 1, blue: dark ? 0 : 1, alpha: 1)
         appearance.performAsCurrentDrawingAppearance {
-            if let resolved = NSColor(Theme.paneBackground).usingColorSpace(.sRGB) { color = resolved }
+            if let resolved = NSColor.windowBackgroundColor.usingColorSpace(.sRGB) { color = resolved }
         }
         let channel = { (value: CGFloat) in Int((min(max(value, 0), 1) * 255).rounded()) }
         return String(format: "#%02x%02x%02x", channel(color.redComponent), channel(color.greenComponent), channel(color.blueComponent))

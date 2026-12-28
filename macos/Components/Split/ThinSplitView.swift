@@ -1,38 +1,4 @@
 import AppKit
-import SwiftUI
-
-/// Two panes side by side with a divider AppKit owns, as `HSplitView`'s is — a drag resizes the
-/// panes without SwiftUI re-rendering either per frame — but one pixel of the display wide and in
-/// the theme's border colour. `HSplitView` offers
-/// neither: its divider is AppKit's thin style, a point wide in the separator colour.
-///
-/// Each pane is a hosting root of its own. Pass views that read their models in their own `body`:
-/// a condition written in the builder here is evaluated when the split is updated, not when the
-/// model it reads changes.
-struct ThinSplitView<Leading: View, Trailing: View>: NSViewControllerRepresentable {
-    typealias Pane = ThinSplitPane
-
-    let leading: Pane
-    let trailing: Pane
-    @ViewBuilder let leadingContent: () -> Leading
-    @ViewBuilder let trailingContent: () -> Trailing
-
-    func makeNSViewController(context: Context) -> ThinSplitViewController {
-        let controller = ThinSplitViewController(leading: leading, trailing: trailing)
-        update(controller, context: context)
-        return controller
-    }
-
-    func updateNSViewController(_ controller: ThinSplitViewController, context: Context) {
-        update(controller, context: context)
-    }
-
-    /// The panes are outside the view tree this split is in, so they are handed its environment.
-    private func update(_ controller: ThinSplitViewController, context: Context) {
-        controller.leadingHost.rootView = AnyView(leadingContent().environment(\.self, context.environment))
-        controller.trailingHost.rootView = AnyView(trailingContent().environment(\.self, context.environment))
-    }
-}
 
 /// A pane's widths. The pane with an `ideal` opens at it and keeps its width when the split is
 /// resized; the other takes what is left.
@@ -42,15 +8,16 @@ struct ThinSplitPane {
     var max: CGFloat?
 }
 
+/// Two panes side by side with a divider one pixel of the display wide, in the theme's border colour.
 @MainActor final class ThinSplitViewController: NSSplitViewController {
-    let leadingHost = NSHostingController(rootView: AnyView(EmptyView()))
-    let trailingHost = NSHostingController(rootView: AnyView(EmptyView()))
+    private let panes: (leading: NSViewController, trailing: NSViewController)
     private let leading: ThinSplitPane
     private let trailing: ThinSplitPane
     /// The divider is put at the ideal width once, when the split first has a width.
     private var placed = false
 
-    init(leading: ThinSplitPane, trailing: ThinSplitPane) {
+    init(_ first: NSViewController, _ leading: ThinSplitPane, _ second: NSViewController, _ trailing: ThinSplitPane) {
+        panes = (first, second)
         self.leading = leading
         self.trailing = trailing
         super.init(nibName: nil, bundle: nil)
@@ -61,14 +28,12 @@ struct ThinSplitPane {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        addSplitViewItem(item(leadingHost, leading))
-        addSplitViewItem(item(trailingHost, trailing))
+        addSplitViewItem(item(panes.leading, leading))
+        addSplitViewItem(item(panes.trailing, trailing))
     }
 
-    private func item(_ host: NSHostingController<AnyView>, _ widths: ThinSplitPane) -> NSSplitViewItem {
-        // The panes' widths are the split's to decide, not their content's.
-        host.sizingOptions = []
-        let item = NSSplitViewItem(viewController: host)
+    private func item(_ pane: NSViewController, _ widths: ThinSplitPane) -> NSSplitViewItem {
+        let item = NSSplitViewItem(viewController: pane)
         item.minimumThickness = widths.min
         item.maximumThickness = widths.max ?? NSSplitViewItem.unspecifiedDimension
         item.canCollapse = false
@@ -112,4 +77,51 @@ class RuleSplitView: NSSplitView {
         adjustSubviews()
         needsDisplay = true
     }
+}
+
+/// Two panes, one above the other, with a divider to drag. The top one starts at `fraction` of the height and keeps its share as
+/// the height changes; neither goes under its least height while there is room for both.
+final class StackedSplitView: RuleSplitView, NSSplitViewDelegate {
+    private var fraction: CGFloat
+    private let least: (top: CGFloat, bottom: CGFloat)
+
+    init(top: NSView, bottom: NSView, fraction: CGFloat, minTop: CGFloat, minBottom: CGFloat) {
+        self.fraction = fraction
+        least = (minTop, minBottom)
+        super.init(frame: .zero)
+        isVertical = false
+        delegate = self
+        [top, bottom].forEach(addArrangedSubview)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func height(_ proposed: CGFloat) -> CGFloat {
+        // Too short for both panes' least heights: share it rather than push the bottom one out.
+        guard bounds.height >= least.top + least.bottom else { return max(0, min(proposed, bounds.height)) }
+        return max(least.top, min(proposed, bounds.height - least.bottom))
+    }
+    func splitView(_ splitView: NSSplitView, constrainSplitPosition position: CGFloat, ofSubviewAt index: Int) -> CGFloat {
+        let height = height(position)
+        if bounds.height > 0 { fraction = height / bounds.height }
+        return height
+    }
+    func splitView(_ splitView: NSSplitView, resizeSubviewsWithOldSize oldSize: NSSize) {
+        guard arrangedSubviews.count == 2 else { return }
+        let top = height(bounds.height * fraction).rounded()
+        arrangedSubviews[0].frame = NSRect(x: 0, y: 0, width: bounds.width, height: top)
+        arrangedSubviews[1].frame = NSRect(x: 0, y: top + dividerThickness, width: bounds.width, height: max(0, bounds.height - top - dividerThickness))
+    }
+    /// A thin line, taking the pointer a few points either side.
+    func splitView(_ splitView: NSSplitView, effectiveRect proposed: NSRect, forDrawnRect drawn: NSRect, ofDividerAt index: Int) -> NSRect {
+        drawn.insetBy(dx: 0, dy: -3)
+    }
+}
+
+/// A view that needs no controller of its own, where one is asked for.
+final class ViewHolder: NSViewController {
+    init(_ content: NSView) {
+        super.init(nibName: nil, bundle: nil)
+        view = content
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 }

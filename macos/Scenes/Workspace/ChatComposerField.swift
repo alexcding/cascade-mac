@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 import UniformTypeIdentifiers
 
 /// What `ChatComposerField` writes into: a message with one `ChatCompletion.fileMark` per attached
@@ -40,9 +39,7 @@ extension ChatComposing {
     }
 }
 
-/// The chat's message field: text with each attached file placed in it as a chip. It is AppKit
-/// because SwiftUI's field holds no chips and has no paste or drop of its own; this one handles them
-/// itself, so nothing listens to the whole app's keys on its behalf.
+/// The chat's message field: text with each attached file placed in it as a chip.
 ///
 /// The model holds the message; the field shows it and reports every edit back. A chip is one
 /// character, so Backspace, Cut, or Select All then Delete take its file out of the message, and
@@ -50,60 +47,14 @@ extension ChatComposing {
 ///
 /// It serves any `ChatComposing` model: New Task's (`ProjectComposerModel`) and the new-chat forms'
 /// (`NewChatViewModel`).
-struct ChatComposerField: NSViewRepresentable {
-    let chat: any ChatComposing
-    // Passed in, not read off `chat` here, so the view that owns this one updates it when they change.
-    let text: String
-    let files: [ChatAttachment]
-    let caret: Int?
-    /// Read here, not in the field, so the view that owns this one updates it when it changes.
-    let focusRequest: Int
-    /// The chat is the one on screen. A field still hidden cannot take the keyboard.
-    let active: Bool
-    let placeholder: String
-    @Binding var dropTargeted: Bool
-    var fontSize: CGFloat = 14
-    /// Off while the message is being sent: the field shows it but takes no edits.
-    var editable = true
-    let identifier: String
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeNSView(context: Context) -> ComposerScrollView {
-        let view = ComposerScrollView(frame: .zero)
-        view.textView.delegate = context.coordinator
-        view.textView.composer = context.coordinator
-        context.coordinator.textView = view.textView
-        return view
-    }
-
-    func updateNSView(_ view: ComposerScrollView, context: Context) {
-        let coordinator = context.coordinator
-        coordinator.parent = self
-        view.textView.placeholder = placeholder
-        view.textView.setTextFont(.systemFont(ofSize: fontSize))
-        if view.textView.isEditable != editable { view.textView.isEditable = editable }
-        if view.textView.accessibilityIdentifier() != identifier { view.textView.setAccessibilityIdentifier(identifier) }
-        coordinator.show(text: text, files: files, caret: caret)
-        if active, focusRequest != chat.focusTaken {
-            chat.focusTaken = focusRequest
-            // After this update: the pass that shows the chat unhides it, and a hidden field
-            // cannot take the keyboard.
-            DispatchQueue.main.async { [weak textView = view.textView, weak coordinator] in
-                // Another session may have been switched to since.
-                guard coordinator?.parent?.active == true, let textView, let window = textView.window else { return }
-                window.makeFirstResponder(textView)
-            }
-        }
-    }
-
+enum ChatComposerField {
     @MainActor final class Coordinator: NSObject, NSTextViewDelegate, ComposerTextHandling {
-        var parent: ChatComposerField?
+        var chat: (any ChatComposing)?
+        /// Files are over the field.
+        var targeted: (Bool) -> Void = { _ in }
         weak var textView: ComposerTextView?
         /// Set while the model's message is being put in the field, which is not an edit to report.
         private var applying = false
-
-        private var chat: (any ChatComposing)? { parent?.chat }
 
         /// Puts the model's message in the field when it is not what the field holds: after a
         /// send, a completion, or files placed from outside the field. As one undoable change.
@@ -206,7 +157,7 @@ struct ChatComposerField: NSViewRepresentable {
         }
 
         func setDropTargeted(_ targeted: Bool) {
-            if parent?.dropTargeted != targeted { parent?.dropTargeted = targeted }
+            self.targeted(targeted)
         }
     }
 }
@@ -232,7 +183,7 @@ extension ChatComposerField {
         return (text, files)
     }
 
-    static func attributed(_ text: String, files: [ChatAttachment],
+    @MainActor static func attributed(_ text: String, files: [ChatAttachment],
                            attributes: [NSAttributedString.Key: Any] = ComposerTextView.attributes) -> NSAttributedString {
         let result = NSMutableAttributedString()
         var run = ""
@@ -248,49 +199,6 @@ extension ChatComposerField {
         }
         if !run.isEmpty { result.append(NSAttributedString(string: run, attributes: attributes)) }
         return result
-    }
-}
-
-/// A chat composer's "+", as Synara's: picks files and folders,
-/// placed as chips at the caret, then gives the field the keyboard back.
-struct ChatAttachButton: View {
-    let chat: any ChatComposing
-    let help: String
-    var identifier: String?
-    @State private var choosing = false
-
-    var body: some View {
-        Button { choosing = true } label: {
-            ComposerPlus()
-        }
-        .buttonStyle(.plain)
-        // Read here, so the button redraws when it changes.
-        .disabled(!chat.canAttach)
-        .help(help)
-        .accessibilityLabel(String(localized: "Attach"))
-        .modifier(OptionalAccessibilityIdentifier(identifier: identifier))
-        .fileImporter(isPresented: $choosing, allowedContentTypes: [.item, .folder], allowsMultipleSelection: true) { result in
-            if case .success(let urls) = result { chat.attach(ChatAttachmentReader.files(urls)) }
-            chat.requestFocus()
-        }
-    }
-}
-
-/// An accessibility identifier only when there is one: an empty one would still be set.
-private struct OptionalAccessibilityIdentifier: ViewModifier {
-    let identifier: String?
-
-    func body(content: Content) -> some View {
-        if let identifier { content.accessibilityIdentifier(identifier) } else { content }
-    }
-}
-
-extension View {
-    /// Files and images dropped anywhere on a chat composer's card land in its message.
-    func chatAttachmentDrop(into chat: any ChatComposing, targeted: Binding<Bool>) -> some View {
-        onDrop(of: ChatAttachmentReader.dropTypes, isTargeted: targeted) { providers in
-            chat.canAttach && ChatAttachmentReader.drop(providers, into: chat)
-        }
     }
 }
 
@@ -321,8 +229,7 @@ final class ComposerScrollView: NSScrollView {
         autohidesScrollers = true
         documentView = textView
         textView.configure()
-        // A scroll view stretches to whatever it is offered, so SwiftUI would share the pane's
-        // height between it and the conversation; it is only as tall as its text.
+        // Only as tall as its text.
         setContentHuggingPriority(.required, for: .vertical)
         setContentCompressionResistancePriority(.required, for: .vertical)
     }

@@ -385,8 +385,7 @@ private final class EscapeCatcher: NSResponder {
         let catcher = EscapeCatcher()
         view.textView.nextResponder = catcher
         let coordinator = ChatComposerField.Coordinator()
-        coordinator.parent = ChatComposerField(chat: chat, text: "", files: [], caret: nil, focusRequest: 0, active: true,
-                                               placeholder: "", dropTargeted: .constant(false), identifier: "message")
+        coordinator.chat = chat
         coordinator.textView = view.textView
         let handled = coordinator.textView(view.textView, doCommandBy: #selector(NSResponder.cancelOperation(_:)))
         return (handled, catcher.caught)

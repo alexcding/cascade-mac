@@ -1,232 +1,180 @@
-import SwiftUI
+import AppKit
 
 /// A Chat tab of a session's pane: the new-chat form until a chat is started in it, then the chat's
 /// page, edge to edge under the pane's bar.
-struct PaneChatView: View {
-    let tab: WorkspaceToolTab
-    let workspace: SessionWorkspaceViewModel
+@MainActor final class PaneChatController: NSViewController {
+    private let tab: WorkspaceToolTab
+    private let workspace: SessionWorkspaceViewModel
+    private enum Shown: Equatable { case chat(ObjectIdentifier), form(ObjectIdentifier), missing, offline, loading }
+    private var shown: Shown?
+    private var part: NSView?
+    private var observing: [Observing] = []
 
-    var body: some View {
+    init(tab: WorkspaceToolTab, workspace: SessionWorkspaceViewModel) {
+        self.tab = tab
+        self.workspace = workspace
+        super.init(nibName: nil, bundle: nil)
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func loadView() {
+        view = PaintedView(.windowBackgroundColor)
+        view.setAccessibilityElement(true)
+        view.setAccessibilityRole(.group)
+        view.setAccessibilityIdentifier("workspace-chat-panel")
+        observing = [
+            Observing { [weak self] in self?.update() },
+            // Made as the tab appears, and again when what it waits on arrives: the backend, or a
+            // restored tab's chat once the list has it.
+            Observing(changed: { [workspace, tab] in workspace.paneChatKey(tab) }) { [workspace, tab] _ in workspace.preparePaneChat(tab) },
+        ]
+    }
+
+    private func update() {
         let chat = workspace.paneChat(for: tab)
-        Group {
-            if let live = chat?.chat?.live {
-                LiveChatView(live: live)
-            } else if let form = chat?.form {
-                PaneChatComposer(model: form, existing: workspace.paneExistingChats(tab),
-                                open: { workspace.openExistingPaneChat($0, in: tab) })
-            } else {
-                switch workspace.paneChatPhase(tab) {
-                case .missing:
-                    ContentUnavailableView(String(localized: "Chat not found"), systemImage: WorkspaceTool.chat.symbol,
-                                           description: Text(String(localized: "This chat was deleted.")))
-                case .offline:
-                    ContentUnavailableView(String(localized: "Not connected"), systemImage: WorkspaceTool.chat.symbol,
-                                           description: Text(String(localized: "Connect to the backend to chat.")))
-                case .loading: ProgressView().controlSize(.small)
-                }
+        let next: Shown = if let live = chat?.chat?.live { .chat(ObjectIdentifier(live)) } else if let form = chat?.form { .form(ObjectIdentifier(form)) } else {
+            switch workspace.paneChatPhase(tab) {
+            case .missing: .missing
+            case .offline: .offline
+            case .loading: .loading
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // Under the pane's bar, not behind it: a background into the top safe area hides its tabs.
-        .background(Theme.paneBackground, ignoresSafeAreaEdges: [])
-        // Made as the tab appears, and again when what it waits on arrives: the backend, or a
-        // restored tab's chat once the list has it.
-        .task(id: workspace.paneChatKey(tab)) { workspace.preparePaneChat(tab) }
-        .accessibilityIdentifier("workspace-chat-panel")
+        guard next != shown else { return }
+        shown = next
+        let last = part
+        part = switch next {
+        case .chat: chat?.chat.map { LiveChatPage($0.live) }
+        case .form: chat?.form.map { [workspace, tab] in
+            PaneStartPage($0, existing: { workspace.paneExistingChats(tab) }, open: { workspace.openExistingPaneChat($0, in: tab) })
+        }
+        case .missing: PaneNote(symbol: WorkspaceTool.chat.symbol, title: String(localized: "Chat not found"), hint: String(localized: "This chat was deleted."))
+        case .offline: PaneNote(symbol: WorkspaceTool.chat.symbol, title: String(localized: "Not connected"), hint: String(localized: "Connect to the backend to chat."))
+        case .loading: ProgressNote("")
+        }
+        part?.fill(view)
+        last?.removeFromSuperview()
     }
+    isolated deinit { observing.forEach { $0.end() } }
 }
 
 /// New Chat inside a tab, as New Task's Start: the question, and the composer under it, with
 /// the agent and model in its row; the folder is always the session's, so it is not named. Start makes
 /// the chat in the session's worktree, knowing what the session's agent knows, and sends what is typed as its first message; closing the tab is
 /// how it is cancelled. Above the composer, the worktree's chats with no open tab can be reopened here.
-struct PaneChatComposer: View {
-    @Bindable var model: NewChatViewModel
-    var existing: [ChatThreadShell] = []
-    var open: (String) -> Void = { _ in }
+final class PaneStartPage: StartPage {
+    private let model: NewChatViewModel
+    private let chats: ExistingChats
+    private var observing: [Observing] = []
+    private var loading: Task<Void, Never>?
 
-    private var chosen: NewChatViewModel.Agent? { model.agents.first { $0.cli == model.agent } }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Spacer(minLength: 24)
-            Text("What should we chat about?").font(.system(size: 24)).tracking(-0.4)
-                .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.7)
-            Spacer(minLength: 20)
-            if !existing.isEmpty { existingChats.frame(maxWidth: ComposerMetrics.width).padding(.bottom, 14) }
-            VStack(alignment: .leading, spacing: ComposerMetrics.messageGap) {
-                ComposerMessageLine {
-                    if let error = model.error {
-                        Text(error).foregroundStyle(Theme.danger).textSelection(.enabled)
-                    } else if let chosen, !chosen.usable, let note = chosen.note {
-                        Text(note).foregroundStyle(.secondary)
-                    }
-                }
-                StartChatSheet(model: model, placeholder: AgentDrivers.of(model.agent)?.chatPlaceholder ?? String(localized: "Ask anything"),
-                               name: "pane-chat") {
-                    ComposerAgentButton(agent: model.agentMark, title: model.agentTitle,
-                                        help: String(localized: "The agent and model the chat starts with"),
-                                        identifier: "pane-chat-agent", openLabel: String(localized: "Select effort")) { close in
-                        PaneChatAgentChooser(model: model, done: close)
-                    }
-                }
-                .zIndex(1)
-            }
-            .frame(maxWidth: ComposerMetrics.width)
-        }
-        .padding(.horizontal, 16)
-        .padding(.bottom, ComposerMetrics.foot)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onAppear { model.requestFocus() }
-        .task { await model.load() }
+    init(_ model: NewChatViewModel, existing: @escaping () -> [ChatThreadShell], open: @escaping (String) -> Void) {
+        self.model = model
+        chats = ExistingChats(open: open)
+        let box = StartBox.chat(model, name: "pane-chat", placeholder: { AgentDrivers.of(model.agent)?.chatPlaceholder ?? String(localized: "Ask anything") })
+        super.init(head: [StartQuestion(String(localized: "What should we chat about?"), size: 24, least: 0.7)], above: chats, foot: box, box: box, margin: 16)
+        observing = [
+            Observing { [weak self] in self?.message.look = model.message },
+            Observing { [weak self] in self?.chats.show(existing()) },
+        ]
+        loading = Task { await model.load() }
     }
-
-    /// The worktree's chats no tab shows, as rows of Start's pickers.
-    private var existingChats: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text("Chats in This Worktree").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
-                .padding(.horizontal, 10).padding(.bottom, 4)
-            ScrollView {
-                VStack(spacing: 1) {
-                    ForEach(existing) { shell in
-                        PickerRow(title: shell.label, accessory: status(of: shell)) {
-                            AgentMark(key: shell.cli ?? "", size: 16)
-                        } action: { open(shell.id) }
-                        .accessibilityIdentifier("pane-chat-existing-\(shell.id)")
-                    }
-                }
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            // Show up to five rows, scrolling sooner when the composer needs the room.
-            .frame(minHeight: 35, maxHeight: CGFloat(min(existing.count, 5)) * 35)
-        }
+    isolated deinit {
+        observing.forEach { $0.end() }
+        loading?.cancel()
     }
+    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); if window != nil { model.requestFirstFocus() } }
+}
 
-    private func status(of shell: ChatThreadShell) -> AnyView? {
-        if shell.needsInput {
-            return AnyView(Text(String(localized: "Needs input")).font(.system(size: 11)).foregroundStyle(Theme.warn))
-        }
-        return shell.working ? AnyView(ProgressView().controlSize(.mini)) : nil
+extension NewChatViewModel {
+    /// What stands over the box: why it cannot start, or nothing.
+    var message: ComposerMessage.Look {
+        if let error { return .init(text: error, failed: true, selectable: true) }
+        if let chosen = agents.first(where: { $0.cli == agent }), !chosen.usable, let note = chosen.note { return .init(text: note) }
+        return .init()
     }
 }
 
-/// The message box that starts something, a chat's or New Task's: the message with its files as chips, "+",
-/// the agent and the arrow. Files paste and drop into it; Return starts, and with a modifier a new line.
-struct StartSheet<Below: View, Agent: View>: View {
-    let model: any ChatComposing
-    let placeholder: String
-    /// The accessibility identifiers of its field, and of "+" and the arrow, which begin with `name`.
-    let name: String
-    let field: String
-    let enabled: Bool
-    let busy: Bool
-    let label: String
-    @ViewBuilder var below: Below
-    @ViewBuilder var agent: Agent
-    @State private var dropTargeted = false
-
-    var body: some View {
-        ComposerSheet {
-            ChatComposerField(chat: model, text: model.draft, files: model.attachments, caret: model.caret,
-                              focusRequest: model.focusRequest, active: true, placeholder: placeholder,
-                              dropTargeted: $dropTargeted, fontSize: ComposerMetrics.font, editable: model.canEdit,
-                              identifier: field)
-        } below: {
-            below
-            DictationFailureLine(dictation: model.dictation)
-        } leading: {
-            ChatAttachButton(chat: model,
-                             help: String(localized: "Attach files or folders. Images go with the message; other files are named by their path."),
-                             identifier: "\(name)-attach")
-        } chips: {
-        } agent: {
-            if model.dictation.active {
-                DictationStrip(capture: model.dictation.capture) { model.dictation.cancel() }.layoutPriority(1)
-            } else {
-                agent
-                DictationButton { model.dictation.start(in: model) }.disabled(!model.canEdit || busy)
-            }
-        } start: {
-            if model.dictation.active {
-                DictationSendButton(capture: model.dictation.capture)
-            } else {
-                ComposerStartButton(enabled: enabled, busy: busy, label: label, identifier: "\(name)-create") {
-                    model.dictation.clearFailure()
-                    Task { await model.submit() }
-                }
-            }
-        }
-        .dictationEnds(model.dictation, enabled: model.canEdit)
-        // Files and images dropped anywhere on the box land in its message, the box ringed while they are over it.
-        .composerDropRing(dropTargeted)
-        .chatAttachmentDrop(into: model, targeted: $dropTargeted)
-        .composerMenu(model.completion.menu, highlight: { model.completion.highlight($0) }, pick: { model.complete(with: $0) })
-    }
-}
-
-/// `StartSheet` for a new chat, New Task's or a pane's.
-struct StartChatSheet<Agent: View>: View {
-    let model: NewChatViewModel
-    let placeholder: String
-    let name: String
-    @ViewBuilder var agent: Agent
-
-    var body: some View {
-        StartSheet(model: model, placeholder: placeholder, name: name, field: "\(name)-prompt", enabled: model.canStart,
-                   busy: model.busy || (model.loading && model.agents.isEmpty), label: String(localized: "Start Chat")) {
-        } agent: {
-            agent
+extension StartBox {
+    /// The box of a new chat, New Task's or a pane's.
+    static func chat(_ model: NewChatViewModel, name: String, placeholder: @escaping () -> String) -> StartBox {
+        let agent = StartAgentButton(help: String(localized: "The agent and model the chat starts with"), identifier: "\(name)-agent",
+                                     look: { (model.agentMark, model.agentTitle, nil) }) { AgentModelPanel.newChat(model, done: $0) }
+        return StartBox(model, name: name, field: "\(name)-prompt", label: String(localized: "Start Chat"), agent: agent.button) {
+            _ = agent
+            return State(enabled: model.canStart, busy: model.busy || (model.loading && model.agents.isEmpty), placeholder: placeholder())
         }
     }
 }
 
-/// A chat composer's agent menu, a pane's and New Task's: the model panel (`AgentModelPanel`) with
-/// a tab per chat agent and the chosen one's models under its tab, the ones Synara's page would
-/// list (`NewChatViewModel.loadModels`). A tab click picks that agent; a pick closes it.
-struct PaneChatAgentChooser: View {
-    let model: NewChatViewModel
-    let done: () -> Void
+/// A start box's agent menu, kept as its model says.
+@MainActor final class StartAgentButton {
+    let button: ComposerAgentButton
+    private var observing: Observing?
 
-    var body: some View {
-        let agents = model.agents.compactMap { agent -> AgentModelPanel.Agent? in
-            guard let mark = SessionAgent(rawValue: agent.cli) else { return nil }
-            let chosen = agent.cli == model.agent
-            var catalog: AgentCatalog?
-            if chosen, !model.models.isEmpty {
-                var listed = AgentCatalog()
-                listed.models = model.models.map { option in
-                    let ladder = model.ladders[option.slug]
-                    return AgentCatalog.Model(id: option.slug, alias: option.slug, name: option.title,
-                                              efforts: ladder?.levels.map { .init(id: $0.value, name: $0.label) } ?? [],
-                                              defaultEffort: ladder?.defaultEffort)
-                }
-                catalog = listed
-            }
-            // Another agent's models are read once it is picked; its tab says so until then.
-            return .init(agent: mark, catalog: catalog, loading: chosen ? model.loadingModels : agent.usable,
-                         unavailable: agent.usable ? nil : agent.note ?? String(localized: "Not available"))
+    init(help: String, identifier: String, look: @escaping () -> (agent: SessionAgent, title: String, detail: String?), panel: @escaping (_ close: @escaping () -> Void) -> NSView) {
+        button = ComposerAgentButton(help: help, identifier: identifier, openLabel: String(localized: "Select effort"), content: panel)
+        observing = Observing { [weak button] in
+            let now = look()
+            button?.show(agent: now.agent, title: now.title, detail: now.detail)
         }
-        AgentModelPanel(agents: agents,
-                        currentAgent: SessionAgent(rawValue: model.agent ?? "") ?? agents.first?.agent ?? .shell,
-                        current: model.model.map { AgentSelection(model: $0, effort: nil) },
-                        canChoose: true, offersDefault: false, editsShortcuts: false,
-                        isCurrent: { agent, selection in
-                            agent.rawValue == model.agent && selection.model == model.model
-                                && (selection.effort == nil || selection.effort == model.traits?.effort)
-                        },
-                        chooseAgent: { model.agent = $0.rawValue },
-                        choose: { agent, selection in
-                            model.agent = agent.rawValue
-                            model.model = selection?.model
-                            // A preset's effort comes with it; a model row's is the one carried.
-                            if let effort = selection?.effort { Task { await model.setEffort(effort) } }
-                        },
-                        dismiss: done,
-                        traits: model.traits.map(AgentModelTraits.init),
-                        onEffort: { value in Task { await model.setEffort(value) } },
-                        onFastMode: { on in Task { await model.setTrait(["fastMode": .bool(on)]) } },
-                        onThinking: { on in Task { await model.setTrait(["thinking": .bool(on)]) } },
-                        onContext: { value in Task { await model.setContext(value) } },
-                        onReset: { Task { await model.resetTraits() } })
+    }
+    isolated deinit { observing?.end() }
+}
+
+/// The worktree's chats no tab shows, as rows of Start's pickers: up to five, and past that they scroll.
+private final class ExistingChats: NSStackView {
+    private let open: (String) -> Void
+    private let scroll = NSScrollView(), list = Flipped()
+    private struct Row: Equatable { let id: String, label: String, cli: String?, asks: Bool, works: Bool }
+    private var rows: [Row] = []
+    private var tall: NSLayoutConstraint?
+    private final class Flipped: NSStackView { override var isFlipped: Bool { true } }
+
+    init(open: @escaping (String) -> Void) {
+        self.open = open
+        super.init(frame: .zero)
+        orientation = .vertical
+        alignment = .leading
+        spacing = 4
+        isHidden = true
+        let title = NSTextField.line(String(localized: "Chats in This Worktree"), font: .systemFont(ofSize: 12, weight: .semibold), color: .secondaryLabelColor), inset = NSStackView(views: [title])
+        inset.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 0)
+        list.orientation = .vertical
+        list.alignment = .leading
+        list.spacing = 1
+        list.translatesAutoresizingMaskIntoConstraints = false
+        scroll.documentView = list
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        [inset, scroll].forEach(addArrangedSubview)
+        let tall = scroll.heightAnchor.constraint(equalToConstant: 0)
+        // Sooner scrolled when the composer needs the room.
+        tall.priority = .init(740)
+        self.tall = tall
+        NSLayoutConstraint.activate([scroll.widthAnchor.constraint(equalTo: widthAnchor), list.widthAnchor.constraint(equalTo: scroll.widthAnchor), tall,
+                                     scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 35)])
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func show(_ chats: [ChatThreadShell]) {
+        let next = chats.map { Row(id: $0.id, label: $0.label, cli: $0.cli, asks: $0.needsInput, works: $0.working) }
+        guard next != rows else { return }
+        rows = next
+        isHidden = rows.isEmpty
+        tall?.constant = CGFloat(min(rows.count, 5)) * 35
+        list.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        for row in rows {
+            var trailing: [NSView] = []
+            if row.asks { trailing = [NSTextField.line(String(localized: "Needs input"), font: .systemFont(ofSize: 11), color: Theme.palette.warn.nsColor)] } else if row.works {
+                let spinner = NSProgressIndicator.small()
+                spinner.controlSize = .mini
+                spinner.turn(true)
+                trailing = [spinner]
+            }
+            let view = PickRow(.init(title: row.label, cli: row.cli ?? "", trailing: trailing), identifier: "pane-chat-existing-\(row.id)") { [open] in open(row.id) }
+            list.addArrangedSubview(view)
+            view.widthAnchor.constraint(equalTo: list.widthAnchor).isActive = true
+        }
     }
 }

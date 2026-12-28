@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 
 // The native counterpart of `src/renderer/css/tokens.css`. Same palette, same names, so the two
 // apps stay one design. Dark mode is a pure value swap — never write a per-widget colour.
@@ -17,8 +16,6 @@ struct ThemeColor: Sendable {
     let dark: UInt32
     var lightAlpha: Double = 1
     var darkAlpha: Double = 1
-
-    var color: Color { Color(nsColor: nsColor) }
 
     var nsColor: NSColor {
         let (light, dark, lightAlpha, darkAlpha) = (self.light, self.dark, self.lightAlpha, self.darkAlpha)
@@ -130,77 +127,12 @@ enum Theme {
     /// The active theme. Assign a different `ThemePalette` here to reskin the app.
     static let palette = ThemePalette.cascade
 
-    // Computed, not stored, so the dynamic NSColor underneath re-resolves on an appearance change.
-    static var surfaceHover: Color { palette.surfaceHover.color }
-    static var border: Color { palette.border.color }
-    static var segmentSelected: Color { palette.segmentSelected.color }
-    static var textSecondary: Color { palette.textSecondary.color }
-    static var textTertiary: Color { palette.textTertiary.color }
-    static var accent: Color { palette.accent.color }
-    static var accentBackground: Color { palette.accentBackground.color }
-    static var accentLight: Color { palette.accentLight.color }
-    static var success: Color { palette.success.color }
-    static var successBackground: Color { palette.successBackground.color }
-    static var warn: Color { palette.warn.color }
-    static var warnBackground: Color { palette.warnBackground.color }
-    static var danger: Color { palette.danger.color }
-    static var dangerBackground: Color { palette.dangerBackground.color }
-    static var merged: Color { palette.merged.color }
-    static var mergedBackground: Color { palette.mergedBackground.color }
-    static var chatPanel: Color { palette.chatPanel.color }
-    static var chatPanelText: Color { palette.chatPanelText.color }
-    static var chatPanelMuted: Color { palette.chatPanelMuted.color }
-    static var chatPanelBorder: Color { palette.chatPanelBorder.color }
-    static var chatPanelHover: Color { palette.chatPanelHover.color }
-    static var chatPanelSelected: Color { palette.chatPanelSelected.color }
-    static var chatPanelAccent: Color { palette.chatPanelAccent.color }
-    static var chatPanelStar: Color { palette.chatPanelStar.color }
-    static var chatPanelShadow: Color { palette.chatPanelShadow.color }
-    static var ink2: Color { palette.ink2.color }
-    static var ink3: Color { palette.ink3.color }
-    static var hairline: Color { palette.hairline.color }
-    static var buttonBorder: Color { palette.buttonBorder.color }
-    static var link: Color { palette.link.color }
-    static var criticalText: Color { palette.criticalText.color }
-    static var attention: Color { palette.attention.color }
-    static var attentionRule: Color { palette.attentionRule.color }
-    static var attentionText: Color { palette.attentionText.color }
-    static var segmentThumbShadow: Color { palette.segmentThumbShadow.color }
-    static var composerFill: Color { palette.composerFill.color }
-
-    enum Typography {
-        /// 11.5 — `.hook-pill`.
-        static let pill = Font.system(size: 11.5)
-        /// 13 semibold — `.pane-empty-t`.
-        static let emptyTitle = Font.system(size: 13, weight: .semibold)
-        /// 12 — `.pane-empty-s`.
-        static let emptyHint = Font.system(size: 12)
-        /// All of a dialog's text is the system's default body font, as its alerts draw theirs: weight
-        /// and colour set the title, labels and hints apart, never size.
-        static let dialogText = Font.body
-        static let dialogTitle = Font.body.bold()
-        static let dialogLabel = Font.body.weight(.semibold)
-        static let dialogCode = Font.body.monospaced()
-    }
-
-    /// The colour of Start's send button: black on a light
-    /// window, white on a dark one. The text colour, so it follows the appearance by itself.
-    static var prominent: Color { Color(nsColor: .labelColor) }
-    /// What sits on `prominent`: the window's own colour, white in light and dark in dark.
-    static var onProminent: Color { Color(nsColor: .windowBackgroundColor) }
-
-    /// The surface a content pane sits on, and a chat's. Follows the window appearance.
-    static var paneBackground: Color { Color(nsColor: .windowBackgroundColor) }
-
     /// Fixed tint over the title bar material in the main and Settings sidebars.
     static let sidebarWash = NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            ? NSColor(Theme.paneBackground).withAlphaComponent(0.65)
+            ? NSColor.windowBackgroundColor.withAlphaComponent(0.65)
             : NSColor(srgbRed: 0xf2 / 255, green: 0xf3 / 255, blue: 0xf5 / 255, alpha: 0.85)
     }
-
-    /// Behind text typed into a multi-line field: the system's text background.
-    static var fieldBackground: Color { Color(nsColor: .textBackgroundColor) }
 
     /// Symbols a surface shares with another, so the two cannot drift apart. A glyph only one
     /// surface draws stays at its call site.
@@ -213,7 +145,7 @@ enum Theme {
     enum Size {
         /// 1 — a hairline rule.
         static let hairline: CGFloat = 1
-        /// 30 — a field on a page (`themedField`, `fieldFace`), and its corner.
+        /// 30 — a field on a page (`FaceField`), and its corner.
         static let field: CGFloat = 30
         static let fieldRadius: CGFloat = 8
         /// 32 — a large round toolbar button, and the fields that sit beside one.
@@ -225,3 +157,6 @@ enum Theme {
         static let readableColumn: CGFloat = 760
     }
 }
+
+/// The semantic tint pairs of badges and pills, one case a pair (`ThemeTone.ink`, in Controls).
+enum ThemeTone: Sendable { case neutral, success, warning, danger, accent, merged }

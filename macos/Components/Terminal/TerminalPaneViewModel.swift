@@ -11,7 +11,7 @@ import Observation
 
 /// Presentation policy for one pane, without owning or stopping the detached shell.
 ///
-/// A pane SwiftUI takes down leaves its window, and a Rune view that does stops drawing by
+/// A pane taken down leaves its window, and a Rune view that does stops drawing by
 /// itself. What is left here is what the package does not track — the style to draw with, a
 /// window the close button has ordered out, a session the workspace deck keeps mounted but
 /// hidden, and handing the shell focus once it is ready — applied after the current update
@@ -40,7 +40,7 @@ import Observation
 
     func start() async {
         pendingStyle = style; refresh()
-        // SwiftUI tasks may execute synchronously up to their first suspension.
+        // Tasks may execute synchronously up to their first suspension.
         // Apply the queued style after the update pass, before attaching output.
         await withCheckedContinuation { continuation in
             DispatchQueue.main.async { continuation.resume() }

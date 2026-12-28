@@ -5,7 +5,8 @@ import os
 
 /// Core Animation may still display an earlier drawable when Rune acquires
 /// the next one. Track the pool weakly so resizing can free unused surfaces.
-private final class RuneLayer: CAMetalLayer {
+/// The terminal draws on one too.
+final class RuneLayer: CAMetalLayer {
     private let surfaces = NSHashTable<IOSurface>.weakObjects()
     private let presented = OSAllocatedUnfairLock<Int?>(initialState: nil)
     private weak var latest: IOSurface?

@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 
 /// The model and effort a new session's agent starts on, as its Start page chose them. Either may be
 /// absent, which leaves it to the CLI.
@@ -61,7 +60,7 @@ protocol AgentDriver: Sendable {
     var brandColor: UInt32 { get }
     /// Its mark as a character, and a list row's face for it.
     var restingGlyph: String { get }
-    var markGlyphFont: Font { get }
+    var markGlyphFont: NSFont { get }
     var installationGuide: URL { get }
     /// The app names its conversation at launch, so a session keeps one conversation across
     /// restarts, and the app can check the CLI still has it before resuming it.
@@ -132,7 +131,6 @@ enum AgentDrivers {
 extension AgentDriver {
     var menuReader: (@Sendable ([String]) -> AgentMenu?)? { nil }
     func promptLine(_ rows: [String]) -> AgentPromptLine? { nil }
-    var tint: Color { Color(nsColor: sidebarTint) }
     var sidebarTint: NSColor {
         NSColor(srgbRed: CGFloat(brandColor >> 16 & 0xff) / 255, green: CGFloat(brandColor >> 8 & 0xff) / 255,
                 blue: CGFloat(brandColor & 0xff) / 255, alpha: 1)
@@ -149,7 +147,7 @@ struct ClaudeDriver: AgentDriver {
     let brandColor = SidebarStatusStyle.claude
     /// Claude Code's own asterisk in full bloom.
     let restingGlyph = "✻"
-    var markGlyphFont: Font { .system(size: 14, weight: .ultraLight) }
+    var markGlyphFont: NSFont { .systemFont(ofSize: 14, weight: .ultraLight) }
     let installationGuide = URL(string: "https://docs.claude.com/en/docs/claude-code/setup")!
     /// `--session-id` takes an id the app chooses, and `--resume` finds it again.
     let namesConversationAtLaunch = true
@@ -253,7 +251,7 @@ struct CodexDriver: AgentDriver {
     let chatProvider = "codex"
     let brandColor = SidebarStatusStyle.codex
     let restingGlyph = "⠿"
-    var markGlyphFont: Font { .system(size: 16) }
+    var markGlyphFont: NSFont { .systemFont(ofSize: 16) }
     let installationGuide = URL(string: "https://github.com/openai/codex")!
     /// It names its own sessions, and `resume` takes the one it reports.
     let namesConversationAtLaunch = false

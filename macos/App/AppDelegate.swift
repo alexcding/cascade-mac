@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 import Observation
 
 @MainActor @Observable
@@ -10,6 +9,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @ObservationIgnored private var attention: AttentionMonitor?
     private var window: NSWindow? { mainWindow?.window }
     @ObservationIgnored private var helpWindow: NSWindow?
+    @ObservationIgnored private lazy var settingsWindow = SettingsWindowController(model: model)
+    @ObservationIgnored private lazy var mainMenu = MainMenu(model: model, perform: { [weak self] in self?.perform($0) },
+        showHelp: { [weak self] in self?.showHelp() }, canCheckForUpdates: { [weak self] in self?.canCheckForUpdates == true })
     @ObservationIgnored private var statusItem: NSStatusItem?
     /// Whether a number follows the status glyph, and the menu bar thickness it was drawn for, so it
     /// is repainted only when one of them changes.
@@ -49,7 +51,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if case .held(let pid) = InstanceLock.acquire(in: folder) {
             yielding = true
             runningCopy = pid.flatMap(NSRunningApplication.init(processIdentifier:))
+            return
         }
+        mainMenu.install()
+        model.openSettingsWindow = { [weak self] in self?.settingsWindow.show() }
     }
 
     private func yield(to other: NSRunningApplication?) {
@@ -153,7 +158,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         switch command {
         case .checkForUpdates: updater?.checkForUpdates()
         case .closePage:
-            if model.hasActivePage { model.perform(command) } else { hideMainWindow() }
+            // Settings and Help are windows of their own, with no tabs.
+            if let key = NSApp.keyWindow, key === settingsWindow.window || key === helpWindow { key.performClose(nil) }
+            else if model.hasActivePage { model.perform(command) } else { hideMainWindow() }
         case .tray: toggleTray()
         case .sidebar:
             revealWindow()
@@ -168,18 +175,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Cascade Help, in an AppKit window as the main window is: a SwiftUI window scene beside Settings
-    /// would be opened by SwiftUI at every launch. Made once and kept, so it reopens where it was.
+    /// Cascade Help. Made once and kept, so it reopens where it was.
     func showHelp() {
         let help = helpWindow ?? {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 650),
                                   styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
             window.title = String(localized: "Cascade Help")
             window.isReleasedWhenClosed = false
-            let host = NSHostingController(rootView: HelpView())
-            // The window is the user's to size; the page only sets its least.
-            host.sizingOptions = [.minSize]
-            window.contentViewController = host
+            window.contentViewController = HelpController()
+            window.contentMinSize = NSSize(width: 480, height: 400)
             window.setContentSize(NSSize(width: 700, height: 650))
             window.center()
             window.setFrameAutosaveName("CascadeHelp")

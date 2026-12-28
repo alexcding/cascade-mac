@@ -1,0 +1,146 @@
+import AppKit
+
+/// The review's controls, in a row under the pane's tab strip while Diff's tab is shown
+/// (`SessionWorkspacePane`): the Changes/History switch leading, Commit and the changed files'
+/// toggle trailing. The same buttons over History, so switching moves nothing: Commit still commits the working changes, and
+/// the changed files' toggle waits.
+final class ReviewBar: NSView, NSPopoverDelegate {
+    static let height: CGFloat = 44
+    private let context: WorkspaceContext
+    private let model: SessionWorkspaceViewModel
+    private let sections = PillBar(label: String(localized: "Review section"), identifier: "review-section", glass: true)
+    private let spinner = NSProgressIndicator.small()
+    private lazy var commit = BarWords(String(localized: "Commit…"), symbol: "checkmark.circle", identifier: "commit-changes") { [model] in model.diff?.requestActions() }
+    private lazy var files = FileTreeToggle { [model] in model.diff?.filesShown.toggle() }
+    private lazy var buttons = BarCluster([commit, files], height: Theme.Size.toolbarControl, inset: 2)
+    /// The diff whose Commit is up, and the popover it is in.
+    private var asking: (diff: DiffViewModel, popover: NSPopover)?
+    private var observing: Observing?
+
+    init(context: WorkspaceContext, model: SessionWorkspaceViewModel) {
+        self.context = context
+        self.model = model
+        super.init(frame: .zero)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityIdentifier("workspace-review-bar")
+        sections.select = { id in if let section = ReviewSection(rawValue: id) { context.setReviewSection(section) } }
+        [sections, spinner, buttons].forEach(addSubview)
+        observing = Observing { [weak self] in self?.update() }
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override var isFlipped: Bool { true }
+
+    private func update() {
+        let diff = model.diff, actions = diff?.actions
+        sections.show(ReviewSection.allCases.map { .init(id: $0.rawValue, title: $0.title) }, selection: context.reviewSection.rawValue)
+        spinner.turn(diff?.showsProgress == true)
+        buttons.isHidden = diff == nil
+        commit.isHidden = actions == nil
+        commit.isEnabled = actions?.busy != true
+        files.show(diff?.filesShown == true, enabled: context.reviewSection == .changes)
+        buttons.invalidateIntrinsicContentSize()
+        buttons.needsLayout = true
+        needsLayout = true
+        ask(diff?.coordinator.showsActions == true ? diff : nil)
+    }
+
+    /// Commit and Push opens under the button that asks for it.
+    private func ask(_ diff: DiffViewModel?) {
+        guard diff !== asking?.diff else { return }
+        if let popover = asking?.popover { asking = nil; popover.close() }
+        guard let diff, let actions = diff.actions, window != nil else { return }
+        layoutSubtreeIfNeeded()
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.delegate = self
+        popover.contentViewController = GitChangesController(model: actions)
+        asking = (diff, popover)
+        popover.show(relativeTo: commit.bounds, of: commit, preferredEdge: .maxY)
+    }
+    /// A click outside leaves it open mid-commit, for what comes of it to be seen.
+    func popoverShouldClose(_ popover: NSPopover) -> Bool { asking?.diff.actions?.busy != true }
+    /// Closed by itself, by a click outside it: the presentation is over.
+    func popoverDidClose(_ notification: Notification) {
+        guard let asking, notification.object as? NSPopover === asking.popover else { return }
+        self.asking = nil
+        asking.diff.coordinator.actionsClosed()
+    }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { asking?.popover.close() } else { DispatchQueue.main.async { [weak self] in if self?.window != nil { self?.update() } } }
+    }
+
+    override func layout() {
+        super.layout()
+        let left = sections.intrinsicContentSize, right = buttons.intrinsicContentSize
+        sections.frame = NSRect(x: 12, y: (bounds.height - left.height) / 2, width: left.width, height: left.height)
+        buttons.frame = NSRect(x: bounds.width - 12 - right.width, y: (bounds.height - right.height) / 2, width: right.width, height: right.height)
+        // Ahead of the capsule, which keeps its place at the edge while it spins.
+        spinner.frame = NSRect(x: buttons.frame.minX - 26, y: bounds.midY - 8, width: 16, height: 16)
+    }
+
+    isolated deinit { observing?.end() }
+}
+
+/// The button that shows or hides a file tree beside what it lists, its folder filled — in the
+/// same grey — while the tree is shown: the editor's worktree files and the diff's changed files alike.
+@MainActor func FileTreeToggle(press: @escaping () -> Void) -> BarButton {
+    BarButton(String(localized: "Show Files"), symbol: "folder", identifier: "toggle-file-tree", press: press)
+}
+extension BarButton {
+    func show(_ shown: Bool, enabled: Bool) {
+        show(shown ? String(localized: "Hide Files") : String(localized: "Show Files"), symbol: shown ? "folder.fill" : "folder", enabled: enabled,
+             hint: shown ? String(localized: "Hide the files") : String(localized: "Show the files"))
+    }
+}
+
+/// Diff's tab under its controls: the working changes with their files beside them, or the history.
+final class ReviewBody: NSViewController {
+    private enum Content: Equatable { case history(ObjectIdentifier), changes(ObjectIdentifier, files: Bool), nothing }
+    private let context: WorkspaceContext
+    private let model: SessionWorkspaceViewModel
+    private var shown: Content?
+    private var part: NSViewController?
+    /// Kept as its files come and go beside it.
+    private var pane: (diff: DiffViewModel, view: DiffPane)?
+    private var observing: Observing?
+
+    init(context: WorkspaceContext, model: SessionWorkspaceViewModel) {
+        self.context = context
+        self.model = model
+        super.init(nibName: nil, bundle: nil)
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override func loadView() {
+        view = NSView()
+        observing = Observing { [weak self] in self?.update() }
+    }
+
+    private func update() {
+        let next: Content = switch context.reviewSection {
+        case .history: model.history.map { .history(ObjectIdentifier($0)) } ?? .nothing
+        case .changes: model.diff.map { .changes(ObjectIdentifier($0), files: $0.filesShown) } ?? .nothing
+        }
+        guard next != shown else { return }
+        shown = next
+        part?.view.removeFromSuperview()
+        part?.removeFromParent()
+        part = nil
+        switch next {
+        case .history: part = model.history.map { ViewHolder(GitHistoryPane(model: $0)) }
+        case .changes(_, let files):
+            guard let diff = model.diff else { break }
+            let view = pane.flatMap { $0.diff === diff ? $0.view : nil } ?? DiffPane(model: diff)
+            pane = (diff, view)
+            // The changed files to the right of the diff, split as the editor's tree is; choosing one scrolls the diff to it.
+            part = files ? ThinSplitViewController(ViewHolder(view), .init(min: 200), ViewHolder(FileTreePanel(ChangedFilesSource(diff))),
+                                                   .init(min: 120, ideal: 240, max: 400)) : ViewHolder(view)
+        case .nothing: break
+        }
+        if case .changes = next {} else { pane = nil }
+        if let part { addChild(part); part.view.fill(view) }
+    }
+
+    isolated deinit { observing?.end() }
+}

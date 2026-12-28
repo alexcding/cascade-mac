@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 import XCTest
 @testable import Cascade
 
@@ -46,9 +45,7 @@ final class ChatTranscriptTests: XCTestCase {
         let transcript = chat.chat.transcript
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 760), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let content = NSHostingView(rootView: LiveChatView(live: chat))
-        content.sizingOptions = []
-        window.contentView = content
+        window.contentView = LiveChatPage(chat)
         window.showInSight()
         addTeardownBlock { @MainActor in chat.retire(); window.close() }
         try await Self.until { transcript.view?.window === window && transcript.view?.isHidden == false && transcript.foot > 40 }
@@ -160,6 +157,51 @@ final class ChatTranscriptTests: XCTestCase {
         chat.retire()
     }
 
+    /// PingFang, 59 MB of it, is mapped from the system volume (`rune-fonts.patch`) and not copied into the app's memory.
+    @MainActor func testChineseTextLeavesTheFontOnDisk() async throws {
+        func heap() -> Int { var all = malloc_statistics_t(); malloc_zone_statistics(nil, &all); return Int(all.size_in_use) >> 20 }
+        _ = try await open(try Self.long(reply: "Plain words."))
+        try await Self.events(for: .milliseconds(400))
+        let before = heap()
+        _ = try await open(try Self.long(reply: "测试中文和表情，世界你好。"))
+        try await Self.events(for: .seconds(1))
+        XCTAssertLessThan(heap() - before, 40, "MB the heap grew by")
+    }
+
+    @MainActor func testIdleAndHiddenTerminalsGiveTheirFramesBack() async throws {
+        // A size of its own, so no other view's frames are counted.
+        let frame = NSRect(x: 0, y: 0, width: 611, height: 373)
+        let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+        let view = WorkspaceTerminalView(frame: frame), state = TerminalViewState()
+        state.mount(view)
+        window.contentView = view
+        window.showAside()
+        let stream = try XCTUnwrap(view.stream)
+        func write(_ lines: Range<Int>) async throws {
+            for n in lines { stream.feed(Data("line \(n)\r\n".utf8)); try await Self.events(for: .milliseconds(30)) }
+        }
+        // No cursor, so nothing is drawn once the output ends.
+        stream.feed(Data("\u{1b}[?25l".utf8))
+        try await write(0..<12)
+        let full = try XCTUnwrap(view.metal).drawableSize
+        XCTAssertGreaterThan(Self.frames(of: full), 1)
+        try await Self.events(for: .seconds(3))
+        XCTAssertEqual(Self.frames(of: full), 1, "only the frame on screen stays")
+        let drawn = view.submittedFrameCount
+        try await write(12..<16)
+        XCTAssertGreaterThan(view.submittedFrameCount, drawn, "it draws again")
+        XCTAssertTrue(view.text()?.contains("line 15") == true)
+        state.isSurfaceVisible = false
+        try await Self.events(for: .milliseconds(300))
+        XCTAssertEqual(Self.frames(of: full), 0, "a hidden one keeps none")
+        state.isSurfaceVisible = true
+        try await write(16..<18)
+        XCTAssertNotNil(view.metal)
+        XCTAssertEqual(view.metal?.drawableSize, full)
+    }
+
     @MainActor func testIdleChatKeepsItsPictureAndResumesScrolling() async throws {
         let (chat, _, window, transcript, view) = try await open(try Self.long(reply: "At the end."))
         let layer = try XCTUnwrap(view.layer as? CAMetalLayer)
@@ -226,8 +268,7 @@ final class ChatTranscriptTests: XCTestCase {
             window.contentView = nil
             XCTAssertEqual(layer.drawableSize, none)
             try await Self.events(for: .milliseconds(300))
-            let made = NSHostingView(rootView: LiveChatView(live: chat))
-            made.sizingOptions = []
+            let made = LiveChatPage(chat)
             window.contentView = made
             try await Self.until { view.window === window && layer.drawableSize == full }
             XCTAssertEqual(layer.drawableSize, full)
@@ -266,8 +307,7 @@ final class ChatTranscriptTests: XCTestCase {
 
         window.contentView = nil
         try await Self.events(for: .milliseconds(300))
-        let made = NSHostingView(rootView: LiveChatView(live: chat))
-        made.sizingOptions = []
+        let made = LiveChatPage(chat)
         window.contentView = made
         try await Self.until { chat.chat.atEnd && view.window === window && view.frame.width == 900 }
         XCTAssertTrue(chat.chat.atEnd)
@@ -445,8 +485,7 @@ final class ChatTranscriptTests: XCTestCase {
         let chat = LiveChat(context: ChatPageContext(threadId: "t", projectId: "p", cwd: "/tmp", projectName: "P"), backend: backend)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let content = NSHostingView(rootView: LiveChatView(live: chat)); content.sizingOptions = []
-        window.contentView = content; window.showInSight()
+        window.contentView = LiveChatPage(chat); window.showInSight()
         addTeardownBlock { @MainActor in chat.retire(); window.close() }
         try await Self.until { chat.chat.transcript.view?.window === window && chat.chat.transcript.foot > 40 }
         try await Self.events(for: .milliseconds(1200))
@@ -470,7 +509,7 @@ final class ChatTranscriptTests: XCTestCase {
         for _ in 0..<3 {
             window.contentView = nil
             try await Self.events(for: .milliseconds(100))
-            let made = NSHostingView(rootView: LiveChatView(live: chat)); made.sizingOptions = []
+            let made = LiveChatPage(chat)
             transcript.feet = []
             window.contentView = made
             try await Self.until { transcript.view?.window === window }
@@ -514,11 +553,11 @@ final class ChatTranscriptTests: XCTestCase {
             chats[n] = made
             return made
         }
-        let page = { (chat: ChatCoordinator) in ChatStage(coordinator: chat) }
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 760), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let content = NSHostingView(rootView: page(try chat(0))); content.sizingOptions = []
-        window.contentView = content; window.showInSight()
+        let stage = ChatStage(try chat(0))
+        stage.view.frame = NSRect(x: 0, y: 0, width: 900, height: 760)
+        window.contentView = stage.view; window.showInSight()
         addTeardownBlock { @MainActor in chats.values.forEach { $0.retire() }; window.close() }
         try await Self.until { chats[0]!.model.live.chat.inSight }
         try await Self.events(for: .milliseconds(1000))
@@ -527,7 +566,7 @@ final class ChatTranscriptTests: XCTestCase {
             let start = ContinuousClock.now, number = UInt32(window.windowNumber)
             let pictures = Task.detached { await Self.pictures(of: number, since: start) }
             try await Self.events(for: .milliseconds(30))
-            content.rootView = page(try chat(n))
+            stage.show(try chat(n))
             try await Self.events(for: .milliseconds(500))
             let seen = await pictures.value
             XCTAssertGreaterThan(seen.count, 5)
@@ -553,9 +592,8 @@ final class ChatTranscriptTests: XCTestCase {
             let part = CGRect(x: 100, y: 60, width: window.frame.width - 200, height: window.frame.height - transcript.foot - 160)
             return try XCTUnwrap(NSBitmapImageRep(cgImage: try XCTUnwrap(image.cropping(to: part.applying(.init(scaleX: scale, y: scale))))).tiffRepresentation)
         }
-        let content = try XCTUnwrap(window.contentView as? NSHostingView<LiveChatView>)
         let away = { @MainActor in
-            chat.rest(true); content.rootView = LiveChatView(live: other)
+            chat.rest(true); window.contentView = LiveChatPage(other)
             try await Self.events(for: .milliseconds(1000))
             XCTAssertNil(transcript.view?.window)
         }
@@ -571,7 +609,7 @@ final class ChatTranscriptTests: XCTestCase {
         chat.changed()
         try await Self.events(for: .milliseconds(200))
         XCTAssertEqual(thread.parts.count, reads)
-        content.rootView = LiveChatView(live: chat); chat.rest(false)
+        window.contentView = LiveChatPage(chat); chat.rest(false)
         try await Self.events(for: .milliseconds(2000))
         XCTAssertEqual(thread.parts.count, reads + 1)
         XCTAssertEqual(left, try words(), "it is where it was left")
@@ -580,7 +618,7 @@ final class ChatTranscriptTests: XCTestCase {
         chat.chat.toEnd()
         try await Self.until { chat.chat.atEnd }
         try await away()
-        content.rootView = LiveChatView(live: chat); chat.rest(false)
+        window.contentView = LiveChatPage(chat); chat.rest(false)
         try await Self.events(for: .milliseconds(1500))
         XCTAssertTrue(chat.chat.atEnd)
     }

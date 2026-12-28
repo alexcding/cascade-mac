@@ -1,7 +1,6 @@
 import AppKit
 import AVFoundation
 import Foundation
-import SwiftUI
 import Testing
 @testable import Cascade
 
@@ -858,7 +857,7 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
 
     @Test func talkNotForTheAppIsLeftAloneAndARequestWithNoMatchSaysWhatToSay() async {
         let listener = ScriptedListener(), host = Host()
-        let voice = VoiceControl(listener: listener, defaults: defaults())
+        let voice = heedless(listener)
         voice.host = host
         voice.setEnabled(true)
         await settle { voice.status == .listening }
@@ -883,7 +882,7 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
 
     @Test func aPhraseThatBreaksOffWaitsQuietlyAndTheNextFinishesIt() async {
         let listener = ScriptedListener(), host = Host()
-        let voice = VoiceControl(listener: listener, defaults: defaults())
+        let voice = heedless(listener)
         voice.host = host
         voice.setEnabled(true)
         await settle { voice.status == .listening }
@@ -904,7 +903,7 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
 
     @Test func aPictureIsSentOnlyWhenTheModelAsksForOne() async throws {
         let listener = ScriptedListener(), host = Host()
-        let voice = VoiceControl(listener: listener, defaults: defaults())
+        let voice = heedless(listener)
         voice.host = host
         voice.setEnabled(true)
         await settle { voice.status == .listening }
@@ -976,7 +975,7 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
 
     @Test func theCardKeepsTheLastThreePhrasesAndWhatCameOfEach() async {
         let listener = ScriptedListener(), host = Host()
-        let voice = VoiceControl(listener: listener, defaults: defaults())
+        let voice = heedless(listener)
         voice.host = host
         host.refuse = { $0 == .press("e9") ? "the row was gone" : nil }
         host.answer = { heard in
@@ -1011,7 +1010,7 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
 
     @Test func aSpokenDraftSurvivesLateTranscriptionAndIsTypedOnlyOnRequest() async {
         let listener = ScriptedListener(), host = Host()
-        let voice = VoiceControl(listener: listener, defaults: defaults())
+        let voice = heedless(listener)
         voice.host = host
         let draft = "Could you please review the retry fix?"
         host.answer = { _ in VoiceIntent(forApp: true, commands: [.say(draft)], understood: "") }
@@ -1040,7 +1039,7 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
 
     @Test func anAnswerAfterLookingReplacesTheLookInHistory() async {
         let listener = ScriptedListener(), host = Host()
-        let voice = VoiceControl(listener: listener, defaults: defaults())
+        let voice = heedless(listener)
         voice.host = host
         host.pictures = [.init(id: "c1", file: URL(fileURLWithPath: "/nonexistent-\(UUID()).jpg"), width: 640, height: 400)]
         host.answer = { [unowned host] _ in
@@ -1060,7 +1059,7 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
     /// An answer given early has no words yet: they are filled in when the turn ends.
     @Test func thePhraseOnTheCardIsFilledInWhenItsWordsCome() async {
         let listener = ScriptedListener(), host = Host()
-        let voice = VoiceControl(listener: listener, defaults: defaults())
+        let voice = heedless(listener)
         voice.host = host
         // As the backend's `early` answers: the actions alone.
         host.answer = { _ in VoiceIntent(forApp: true, commands: [.session("s1")], understood: "") }
@@ -1085,7 +1084,7 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
     /// A failed action is why the request failed, though the model then finds nothing more to do.
     @Test func aRequestThatGivesUpAfterAFailureIsNotShownAsDone() async {
         let listener = ScriptedListener(), host = Host()
-        let voice = VoiceControl(listener: listener, defaults: defaults())
+        let voice = heedless(listener)
         voice.host = host
         host.answer = { _ in
             VoiceIntent(forApp: true, commands: host.steps.count == 1 ? [.press("e9")] : [], understood: "rename", more: host.steps.count == 1)
@@ -1102,7 +1101,7 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
     /// One cut short by switching off is not left in progress.
     @Test func switchingOffEndsThePhraseOnTheCard() async {
         let listener = ScriptedListener(), host = Host()
-        let voice = VoiceControl(listener: listener, defaults: defaults())
+        let voice = heedless(listener)
         voice.host = host
         host.answer = { _ in VoiceIntent(forApp: true, commands: [.press("e1")], understood: "open", more: true) }
         voice.setEnabled(true)
@@ -1116,7 +1115,7 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
     /// What was dictated is told nowhere, written or refused.
     @Test func aRefusedDictationsWordsAreNeitherShownNorLogged() async {
         let listener = ScriptedListener(), host = Host()
-        let voice = VoiceControl(listener: listener, defaults: defaults())
+        let voice = heedless(listener)
         voice.host = host
         host.answer = { _ in VoiceIntent(forApp: true, commands: [.dictate("my secret")], understood: "") }
         host.refuse = { _ in "an agent is asking" }
@@ -1131,7 +1130,7 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
 
     @Test func aLateDictationCannotAppearAfterStoppingOrInTheNextRun() async throws {
         let listener = ScriptedListener(), host = Host()
-        let voice = VoiceControl(listener: listener, defaults: defaults())
+        let voice = heedless(listener)
         voice.host = host
         host.answer = { _ in VoiceIntent(forApp: true, commands: [.dictate("private words")], understood: "") }
         voice.setEnabled(true)
@@ -1156,7 +1155,7 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
     @Test func onlyAClickOffTheMicrophoneAndItsCardIsOutside() {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 200), styleMask: [.titled], backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
-        let region = VoiceCardRegion.RegionView(frame: NSRect(x: 10, y: 10, width: 50, height: 40))
+        let region = VoiceCardRegion(frame: NSRect(x: 10, y: 10, width: 50, height: 40))
         window.contentView?.addSubview(region)
         #expect(VoiceCardRegion.holds(NSPoint(x: 20, y: 20), in: window))
         #expect(!VoiceCardRegion.holds(NSPoint(x: 120, y: 20), in: window))
@@ -1164,45 +1163,60 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         #expect(!VoiceCardRegion.holds(NSPoint(x: 20, y: 20), in: window))
     }
 
+    /// The sidebar's foot: the account, voice control's switch at the end, and its card over them.
+    private func footerPage(_ voice: VoiceControl, _ card: VoiceCardState, width: CGFloat) -> (view: NSView, card: VoiceCardOverlay) {
+        let page = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 520))
+        let footer = NSStackView(views: [SidebarAccountButton(shell: ShellStore(preferences: defaults()), settings: {}), VoiceFooterButton(voice: voice)])
+        footer.spacing = 0
+        footer.translatesAutoresizingMaskIntoConstraints = false
+        page.addSubview(footer)
+        NSLayoutConstraint.activate([footer.leadingAnchor.constraint(equalTo: page.leadingAnchor), footer.trailingAnchor.constraint(equalTo: page.trailingAnchor),
+                                     footer.bottomAnchor.constraint(equalTo: page.bottomAnchor), footer.heightAnchor.constraint(equalToConstant: VoiceFooterButton.height)])
+        return (page, VoiceCardOverlay(voice: voice, state: card, over: page))
+    }
+
     /// The button as the sidebar has it, clicked by events of the app's own.
     @Test(.timeLimit(.minutes(1))) func aClickOnlySwitchesItAndARightClickDoesNothing() async throws {
         let listener = ScriptedListener(), host = Host()
-        let voice = VoiceControl(listener: listener, defaults: defaults())
+        let voice = heedless(listener)
         voice.host = host
         _ = NSApplication.shared
         let card = VoiceCardState()
         let window = NSWindow(contentRect: NSRect(x: 200, y: 200, width: 250, height: 520), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: VStack(spacing: 0) {
-            List(0..<14, id: \.self) { Text("session \($0)") }.listStyle(.sidebar)
-            HStack(spacing: 0) {
-                Button("Visible") {}
-                Button("Privacy test") {}.accessibilityIdentifier(VoicePrivacyPane.screen.identifier)
-                Toggle("Mic test", isOn: .constant(false)).accessibilityIdentifier(VoiceControl.settingsIdentifier)
-                Spacer()
-                VoiceFooterButton(voice: voice)
-            }
-        }.voiceCard(voice, card))
+        let page = footerPage(voice, card, width: 250)
+        defer { withExtendedLifetime(page.card) {} }
+        let privacy = PressButton("Privacy test") {}.named(VoicePrivacyPane.screen.identifier)
+        let toggle = NSButton(checkboxWithTitle: "Mic test", target: nil, action: nil)
+        toggle.setAccessibilityIdentifier(VoiceControl.settingsIdentifier)
+        toggle.cell?.setAccessibilityIdentifier(VoiceControl.settingsIdentifier)
+        for (index, control) in ([PressButton("Visible") {}, privacy, toggle] as [NSButton]).enumerated() {
+            control.frame = NSRect(x: 10, y: 300 + index * 30, width: 160, height: 24)
+            page.view.addSubview(control)
+        }
+        window.contentView = page.view
         window.showAside()
         defer { card.close(); window.close() }
         try await Task.sleep(for: .milliseconds(300))
-        func event(_ type: NSEvent.EventType, _ point: NSPoint) throws -> NSEvent {
-            try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+        func event(_ type: NSEvent.EventType, _ point: NSPoint, _ flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
                                             windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
         }
-        func click(_ type: NSEvent.EventType, _ point: NSPoint) async throws {
+        func click(_ type: NSEvent.EventType, _ point: NSPoint, _ flags: NSEvent.ModifierFlags = []) async throws {
             // The release is queued first: a control tracks the mouse until it comes.
             let release: NSEvent.EventType = type == .leftMouseDown ? .leftMouseUp : .rightMouseUp
             NSApp.postEvent(try event(release, point), atStart: false)
-            NSApp.postEvent(try event(type, point), atStart: true)
+            // Handed to its window: through the app, the voice control and the drop panels of the tests beside this one would hear it.
+            // Taken from the queue first, which makes it the app's current event.
+            NSApp.postEvent(try event(type, point, flags), atStart: true)
+            window.sendEvent(try #require(NSApp.nextEvent(matching: type == .leftMouseDown ? .leftMouseDown : .rightMouseDown, until: nil, inMode: .default, dequeue: true)))
             // The unit tests run no app, so nothing else takes events from the queue. On a busy machine it can say it
             // is empty with the release still to come, which would leave the button held: looked at again until that
             // is seen, the other tests let run in between.
             var released = false
             for _ in 0..<100 where !released {
                 while let next = NSApp.nextEvent(matching: .any, until: Date(timeIntervalSinceNow: 0.05), inMode: .default, dequeue: true) {
-                    NSApp.sendEvent(next)
-                    if next.type == release, next.windowNumber == window.windowNumber { released = true }
+                    if next.type == release, next.windowNumber == window.windowNumber { released = true; window.sendEvent(next) } else { NSApp.sendEvent(next) }
                 }
                 if !released { try await Task.sleep(for: .milliseconds(50)) }
             }
@@ -1211,7 +1225,10 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         }
         let microphone = NSPoint(x: 228, y: 21), list = NSPoint(x: 100, y: 480)
 
-        let inactive = await AppControl().look().map(\.label)
+        // Its own window's: the other tests have theirs open too.
+        window.title = "Voice switch"
+        func look() async -> [String] { await AppControl().look().filter { $0.window == window.title }.map(\.label) }
+        let inactive = await look()
         #expect(inactive.contains("Visible") && !inactive.contains("Mic test") && !inactive.contains("Voice Control"))
         #expect(!inactive.contains("Privacy test"))
         try await click(.leftMouseDown, microphone)
@@ -1222,12 +1239,14 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         try await click(.rightMouseDown, microphone)
         #expect(!card.shown)
         #expect(voice.enabled)
+        try await click(.leftMouseDown, microphone, .control)
+        #expect(voice.enabled && !card.shown, "a Control-click is a right click")
         card.open()
         // Its Stops are the person's: voice and `cascade-control` are never offered them.
         voice.applyTasks([VoiceTaskChange(op: "open", title: "answer with yes", wake: ["agent_finished"])])
         try await Task.sleep(for: .milliseconds(200))
-        let offered = await AppControl().look().map(\.label)
-        #expect(!offered.contains { $0.contains("Voice Control") } && !offered.contains("Stop"), "\(offered)")
+        let offered = await look()
+        #expect(offered.contains("Visible") && !offered.contains { $0.contains("Voice Control") } && !offered.contains("Stop"), "\(offered)")
         // Drawn over the list, inside the sidebar's sides; gone again once closed.
         let onCard = NSPoint(x: 100, y: 60)
         #expect(VoiceCardRegion.holds(onCard, in: window) && !VoiceCardRegion.holds(NSPoint(x: 4, y: 60), in: window))
@@ -1239,6 +1258,28 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         #expect(!card.shown)
         try await Task.sleep(for: .milliseconds(500))
         #expect(!VoiceCardRegion.holds(onCard, in: window))
+    }
+
+    /// The level is told many times a second: it moves the bars, and the card and its buttons stay the ones they are.
+    @Test func theMicrophonesLevelLeavesTheCardAsItStands() async throws {
+        let listener = ScriptedListener(), host = Host(), voice = heedless(listener)
+        voice.host = host
+        voice.setEnabled(true)
+        await settle { voice.status == .listening }
+        let card = VoiceCard(voice: voice) {}
+        func title() -> NSTextField? { card.first(NSTextField.self) { $0.stringValue == String(localized: "Listening") } }
+        // What the bars read as they were made is told to the card once.
+        listener.say(.level(0.1))
+        await settle { voice.level == 0.1 }
+        try await Task.sleep(for: .milliseconds(100))
+        let stands = try #require(title())
+        for level in [Float(0.3), 0.6, 0.2] {
+            listener.say(.level(level))
+            await settle { voice.level == level }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(title() === stands)
+        voice.setEnabled(false)
     }
 
     @Test func liveFooterTogglesMicrophoneAndCaptionsByHandOnly() async throws {
@@ -1253,28 +1294,28 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         let width = MainWindowMetrics.sidebarMin
         let window = NSWindow(contentRect: NSRect(x: 200, y: 200, width: width, height: 520), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: VStack(spacing: 0) {
-            Button("Visible") {}
-            DictationButton {}
-            Spacer()
-            HStack(spacing: 0) {
-                SidebarAccountButton(shell: ShellStore(preferences: defaults()), settings: {}, sidebarWidth: width)
-                VoiceFooterButton(voice: voice)
-            }
-        }.voiceCard(voice, card))
+        let page = footerPage(voice, card, width: width)
+        defer { withExtendedLifetime(page.card) {} }
+        let visible = PressButton("Visible") {}
+        visible.frame = NSRect(x: 10, y: 440, width: 160, height: 24)
+        page.view.addSubview(visible)
+        window.contentView = page.view
+        let dictate = DictationButton {}
+        dictate.frame = NSRect(x: 20, y: 300, width: 32, height: 32)
+        window.contentView?.addSubview(dictate)
         window.showAside()
         defer { card.close(); window.close() }
         try await Task.sleep(for: .milliseconds(300))
         func press(_ x: CGFloat) async throws {
-            for type in [NSEvent.EventType.leftMouseUp, .leftMouseDown] {
-                let event = try #require(NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: 21), modifierFlags: [],
+            func event(_ type: NSEvent.EventType) throws -> NSEvent {
+                try #require(NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: 21), modifierFlags: [],
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                     context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
-                NSApp.postEvent(event, atStart: true)
             }
-            while let event = NSApp.nextEvent(matching: .any, until: Date(timeIntervalSinceNow: 0.05), inMode: .default, dequeue: true) {
-                NSApp.sendEvent(event)
-            }
+            // Handed to its window, as above; the release is in the queue for a button that looks for it there.
+            NSApp.postEvent(try event(.leftMouseUp), atStart: true)
+            window.sendEvent(try event(.leftMouseDown))
+            while let next = NSApp.nextEvent(matching: .leftMouseUp, until: Date(timeIntervalSinceNow: 0.05), inMode: .default, dequeue: true) { next.window?.sendEvent(next) }
             try await Task.sleep(for: .milliseconds(350))
         }
         // Expand from the resting waveform, then use the controls at their final positions.
@@ -1303,7 +1344,7 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
 
     @Test func phrasesAreReadInTheOrderSaid() async {
         let listener = ScriptedListener(), host = Host()
-        let voice = VoiceControl(listener: listener, defaults: defaults())
+        let voice = heedless(listener)
         voice.host = host
         host.answer = { heard in VoiceIntent(forApp: true, commands: [.session(heard[0])], understood: "") }
         voice.setEnabled(true)
@@ -1315,7 +1356,7 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
 
     @Test func theMeterFollowsTheMicrophoneAndEachPhraseShowsHowItEnded() async {
         let listener = ScriptedListener(), host = Host()
-        let voice = VoiceControl(listener: listener, defaults: defaults())
+        let voice = heedless(listener)
         voice.host = host
         voice.setEnabled(true)
         await settle { voice.status == .listening }
@@ -1351,7 +1392,7 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
     @Test func aConversationThatCannotOpenSaysWhy() async {
         let listener = ScriptedListener(), host = Host()
         host.opening = VoiceUnavailable(reason: "Codex CLI could not start")
-        let voice = VoiceControl(listener: listener, defaults: defaults())
+        let voice = heedless(listener)
         voice.host = host
         voice.setEnabled(true)
         await settle { voice.status != .starting }
@@ -1377,7 +1418,7 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
 
     @Test func aStartThatFailsSaysWhyAndCanBeTriedAgain() async {
         let listener = ScriptedListener(failure: .microphone)
-        let voice = VoiceControl(listener: listener, defaults: defaults())
+        let voice = heedless(listener)
         voice.host = Host()
         voice.setEnabled(true)
         await settle { voice.status != .starting }
@@ -1396,7 +1437,7 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
 
     @Test func aListenerThatFailsWhileListeningIsShown() async {
         let listener = ScriptedListener()
-        let voice = VoiceControl(listener: listener, defaults: defaults())
+        let voice = heedless(listener)
         voice.host = Host()
         voice.setEnabled(true)
         await settle { voice.status == .listening }
@@ -1418,9 +1459,12 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
         #expect(off.status == .off)
     }
 
+    /// Of this test's own taking over alone (`userActed`): every test's clicks and keys go through the one app, and any of them would stop it.
+    private func heedless(_ listener: any VoiceListening) -> VoiceControl { VoiceControl(listener: listener, defaults: defaults(), watch: nil) }
+
     @Test func aRequestGoesOnStepByStepOnWhatItsActionsOpen() async throws {
         let listener = ScriptedListener(), host = Host()
-        let voice = VoiceControl(listener: listener, defaults: defaults())
+        let voice = heedless(listener)
         voice.host = host
         var answers = [
             VoiceIntent(forApp: true, commands: [.press("e1")], understood: "open the options", more: true),
@@ -1443,7 +1487,7 @@ private final class ScriptedListener: VoiceListening, @unchecked Sendable {
 
     @Test func whenYouTakeOverTheRestOfTheRequestIsLeftToYou() async {
         let listener = ScriptedListener(), host = Host()
-        let voice = VoiceControl(listener: listener, defaults: defaults())
+        let voice = heedless(listener)
         voice.host = host
         host.answer = { _ in
             // You click while the model is still deciding.
@@ -2043,21 +2087,28 @@ private enum VoiceRecordingFixture {
         // Reading the menus opened none.
         #expect(picks.opened == 0)
         // Chosen as seen: the menu opens, and its item is picked in it.
-        let began = Date()
-        try await control.choose("rename", inMenuOf: payments.id)
-        #expect(picks.opened == 1)
+        var began = Date(), opens = 0
+        while true {
+            began = Date()
+            opens += 1
+            // The other tests go on in an open menu's loop, and a window one of them opens closes it: opened again.
+            do { try await control.choose("rename", inMenuOf: payments.id); break } catch AppControl.Failure.menuClosed where opens < 5 {
+                try await Task.sleep(for: .milliseconds(300))
+            }
+        }
+        #expect(picks.opened == opens)
         #expect(Date().timeIntervalSince(began) >= VoiceMenuPick.shown)
         #expect(picks.picked == ["rename"])
         // A submenu's item is chosen without opening the menu.
         try await control.choose("Reveal in Finder", inMenuOf: payments.id)
-        #expect(picks.opened == 1)
+        #expect(picks.opened == opens)
         #expect(picks.picked == ["rename", "reveal"])
         // Opened alone, it is left to the person, and a phrase begun closes it with nothing chosen:
         // the microphone's queue counts the onset, which no main-actor code could while it is open.
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { VoiceOnsets.began() }
         let opened = Date()
         try await control.choose("", inMenuOf: payments.id)
-        #expect(picks.opened == 2)
+        #expect(picks.opened == opens + 1)
         #expect(Date().timeIntervalSince(opened) >= 0.4)
         #expect(Date().timeIntervalSince(opened) < 5)
         #expect(picks.picked == ["rename", "reveal"])

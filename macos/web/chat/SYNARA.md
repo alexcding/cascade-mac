@@ -1,10 +1,10 @@
-# The bundled pages and Synara
+# The bundled page and Synara
 
-Two of the app's screens are pages made of [Synara](https://github.com/Emanuele-web04/synara)'s own web client (MIT), run
-behind Cascade's native bridge and served on `cascade-chat://` with no network: the Simulator tab's device panel and Pull
-Requests. `ChatModelCatalog.js`, Synara's model catalogue, is built beside them. Chats and the
-working changes are no page: the app draws them (`crates/cascade-chat-view`, whose `SOURCES.md` says what there is Synara's), and only the folder's name,
-`macos/Resources/ChatPage`, is left of the page they were.
+One of the app's screens is a page made of [Synara](https://github.com/Emanuele-web04/synara)'s own web client (MIT), run
+behind Cascade's native bridge and served on `cascade-chat://`: the Simulator tab's device panel. `ChatModelCatalog.js`,
+Synara's model catalogue, is built beside it. Chats, the working changes and Pull Requests are no page: the app draws them
+(`crates/cascade-chat-view`, whose `SOURCES.md` says what there is Synara's, and `macos/Scenes/PullRequests`), and only the folder's
+name, `macos/Resources/ChatPage`, is left of the page chats were.
 
 **Pinned commit:** `5f6ef87843675327a740eafb743483983a1e2671` (Synara 2.6.0) (see `vendor/synara/MANIFEST.json`).
 
@@ -22,9 +22,8 @@ working changes are no page: the app draws them (`crates/cascade-chat-view`, who
 | `src/storage.ts` | In-memory `localStorage` if the origin has none; otherwise the real one. |
 | `src/styles.css` | Synara's `index.css` through Tailwind v4, then Cascade's overrides (system fonts, a transparent ground). |
 | `src/modelCatalog.ts` | The model catalogue for the app (see below). |
-| `src/pullRequests/` | Entry of the Pull Requests page: Synara's code review page (see "The Pull Requests page"). |
-| `build.mjs` | esbuild + Tailwind into `macos/Resources/ChatPage`: the two entries (`DevicePage.*`, `PullRequestsPage.*`) in one build, sharing chunks. |
-| `test/` | A DOM test of each page (`device`, `pull-requests`), over `harness.mjs`. |
+| `build.mjs` | esbuild + Tailwind into `macos/Resources/ChatPage`: `DevicePage.*` and `ChatModelCatalog.js`. |
+| `test/` | A DOM test of the page, over `harness.mjs`. |
 
 ## Commands
 
@@ -81,17 +80,8 @@ replaces an npm package. A shim that changes only a part of a `web` module takes
 | `web/wsTransport.ts` | For the one export the device page's vendored `lib/binaryFrameSource.ts` uses, `makeSocketUrl`: Synara resolves it against its server; here the frame socket's loopback origin and launch token come in the page's context (`frameSocket`). The rest of Synara's transport, the JSON RPC socket, is not used: requests go through the bridge. Synara's `lib/deviceFrameSource.ts` and `lib/binaryFrameSource.ts` are vendored as they are. |
 | `web/lib/central-icons.tsx` | Synara serves its icons as files under `/central-icons-*`; the app's scheme serves only flat html/css/js. The build inlines the vendored SVGs and the shim hands them out as `data:` URLs. Same exports. |
 | `web/lib/icons.tsx` | Synara draws a fork with its branch glyph, which in Cascade is the session's branch. `GitForkIcon` is Cascade's own fork mark; same exports otherwise. |
-| `web/lib/composerImageBlobStore.ts` | Synara's file with one change: an image read back from IndexedDB is copied into memory. In WebKit such a blob is read from its record, and clearing a sent or queued draft deletes the record while its images are still to be uploaded. |
 | `web/wsNativeApi.ts` | Since 1.7.5 `lib/serverReactQuery.ts` reads the config and settings a WebSocket welcome carried before asking `server.getConfig` / `server.getSettings`. With no socket Synara's own functions answer null, and so does the shim, so the queries ask the bridge as before. Only the four functions the page imports: the original pulls the whole WebSocket transport into the bundle. |
-| `web/hooks/useStartGitHubItemThread.ts` | Synara starts a thread on the pull request; a Cascade session is the app's, so the shim posts `startSession` instead. Same exports. |
-| `web/components/githubInbox/GitHubInboxFilterBar.tsx` | Synara's file, two changes. The page lists pull requests alone, and only those that involve the person, so the All / PRs / Issues switch is gone, and how each involves them is picked in the app's own tabs over the page: All, Created, and Assigned, which a review request is too. The bar tells the app how many each lists; its filter menu and removable chips leave that choice out. And it is laid out as the app's own pages are: no title (the toolbar has it), the search first, at the Dashboard's margins; `styles.css` puts the list and the open pull request on the same lines. Same export. |
-| `web/components/pullRequest/PullRequestCodeTab.tsx` | The Changes tab is the app's: GitHub's "Files changed", drawn in the app under this page (`crates/cascade-chat-view/src/review`) and read through `gh`. `src/pullRequests/PullRequestGap.tsx` leaves the gap, says whose it is, where it is and what is open over it (`gap`, `src/bridge.ts`), and reads the detail again when the tab is left. Same exports. |
-| `web/components/pullRequest/PullRequestSummaryTab.tsx` | `PullRequestPageSummary` alone: it is GitHub's Conversation, drawn in the app in the same gap. |
-| `web/components/githubInbox/GitHubIssueDetailPanel.tsx` | Nothing: the list has no issues. With the shim above it keeps Synara's Markdown, highlighter, diagrams and maths, some 17 MB, out of the page. |
-| `web/components/pullRequest/GitHubItemPageLayout.tsx` | Synara's module (`~original`), four exports changed. `GitHubItemDetailPage` shows the app's tab under the title the list knows while the detail is read. `PullRequestDetailSkeleton` is the gap too, while the Changes tab's code is fetched. `GitHubItemPageBody` gives the tab to the gap, under the title and without the card of reviewers, checks and labels. `GitHubItemTabs` leaves Timeline out and turns to the tab the app names (`tab`). |
-| `web/components/githubInbox/githubInbox.logic.ts` | Synara's module (`~original`), two exports changed: since the app's tab is no filter of the page's, it is not counted among the active ones, so an empty tab offers no "Clear filters" on its account, and clearing them leaves it. |
 | `web/components/device/useDeviceVideoStream.ts` | Restores frame dimensions when the Simulator tab reopens so touches land. Retries missing keyframes after 0.5 s with backoff up to 4 s so a still Simulator recovers after a lost frame. Remote capture keeps the socket and decoder active and paints frames even when WebKit hides the document. Keep the remote capture behavior when upstream fixes the first two issues. Same exports. |
-| `web/components/mates/matesNav.ts` | The way to the page of one of Synara's mates (its long-lived assistants) from a mention of it. Cascade has none: it goes nowhere. Same exports. |
 | `contracts/model.ts` | Synara's file with three changes. Opus 4.5 is not listed, and Opus 4.7 and 4.6 have no fast mode, since Claude Code offers neither (Synara still does); and Claude's 400k auto-compact window is not offered, since the engine does not set it. Same exports. |
 | `npm/@tanstack/react-router` | No router: one thread per page. `useParams` answers the page's thread (toasts scope by it), `useSearch` answers no search, the history goes nowhere (a push to `/settings` is told to the app as `openSettings`). |
 
@@ -99,7 +89,7 @@ replaces an npm package. A shim that changes only a part of a `web` module takes
 `@synara/contracts/…`, with the contracts' own relative imports, to `src/shims/contracts/…`), as the build
 does, so a shimmed module type-checks against its shim (a shimmed original is not vendored, unless its shim takes it from `~original/…`).
 
-**Interface language.** Synara ships only its English catalogue, so the pages draw English with no shim.
+**Interface language.** Synara ships only its English catalogue, so the page draws English with no shim.
 
 Build-level adaptations (no file changed): `import.meta.env.*` is defined (production, no
 WebSocket URL); `new URL("./x.worker.ts", import.meta.url)` is emitted as `x.worker.js` beside
@@ -113,7 +103,7 @@ desktop window material) it already does on its own: those modules run unchanged
 ## Bridge protocol
 
 A page posts to `webkit.messageHandlers.chat` and native calls functions on `window.nativeChat`; `src/bridge.ts` has every
-event, push and request of each page.
+event, push and request.
 
 ```ts
 { kind: "request", id: string, method: string, params: object }   // page → native: an RPC, answered by reply()
@@ -125,7 +115,7 @@ window.nativeChat.push(channel, payload)
 
 A request id is `"<token>-<n>"`, the token random per page load, so a reply meant for an earlier load cannot settle a request
 of this one. A request the app leaves unanswered rejects in the page with `{ code: "timeout" }`, and a later reply is ignored.
-Every page sends `ready` when it is up, and again after a reload; the app then pushes its `context`. A page never navigates: a
+The page sends `ready` when it is up, and again after a reload; the app then pushes its `context`. It never navigates: a
 link it is clicked on is an `openLink { url }`.
 
 ## The device page
@@ -160,38 +150,3 @@ Synara; the page's CSP allows `connect-src ws://127.0.0.1:*` and nothing else.
 
 `test/device.test.mjs` loads the page in happy-dom, pushes a context and device state, and checks
 the picker, the `getThreadState` read, the frame socket's URL, the state version gate and `closePanel`.
-
-## The Pull Requests page
-
-`PullRequestsPage.html` (`src/pullRequests/main.tsx`, same build and scheme; its CSP also lets images
-come from `https://avatars.githubusercontent.com`) is Synara's code review page, `GitHubInbox` (list,
-filters, the title and the top bar's actions), vendored unedited; what a pull request says and changes is the app's. Cascade shows pull
-requests only: the app returns no issues, `styles.css` hides the Pull requests / Issues switch, and
-`main.tsx` renames the page through Synara's own catalogue keys. `PullRequestsViewModel` hosts it.
-
-- `"context"` `{ appearance, surface?, locale, active, projects: [{ id, name, cwd }] }`: the projects with
-  a repository become Synara's projects. `active` is whether someone is looking at the page; Synara's
-  queries read only while it is.
-- `"pullRequests"`: `{ kind: "look" }` (someone is looking: read the list again), `{ kind: "synced" }` (the
-  backend synced: read it again without starting a sync) and `{ kind: "show", involvement, projectId? }`
-  (an Overview total) and `{ kind: "involve", involvement }` (one of the app's tabs), `{ kind: "tab", tab }` (a link
-  in one tab to the other), `{ kind: "open", projectId, repository, number }` (to another of its stack) and `{ kind: "changed", … }` (something
-  was done to it in the app's view: read its detail again). `src/pullRequests/reading.ts` carries which one a read is for as the list
-  request's `look`; see "a look" in AGENTS.md.
-- Requests `githubInbox.list` and `pullRequests.detail/diff/action/comment/editTitle/setPinned`, with
-  Synara's input and result, go as they are to `POST /api/pull-requests/rpc`
-  (`crates/cascade-backend/src/pull_requests.rs`). `diff` and `comment` are not asked
-  for here: the app's view reads and writes those.
-- Event `startSession` `{ action, projectId, url, title, prompt? }`, from the shim of
-  `web/hooks/useStartGitHubItemThread.ts`: Send to agent, Fix findings and Resolve conflicts go to a
-  Cascade session, where Synara starts a thread.
-- Event `gap` `{ tab, url, projectId, repository, number, x, y, width, height, covered }`: where an open pull request's tab is, which the app's view
-  fills from under this one; `{}` once left. Event `list` `{ width }`: the list's column, whose top is left
-  for the app's tabs.
-- Events `involvement` `{ involvement }` and `involvementCounts` `{ everything, authored, assigned }`: All,
-  Created and Assigned are the app's own tabs (`PullRequestsView`, the Dashboard's `PillTabs`), over the
-  page, which keeps the choice and counts each. The open pull request's tabs are Synara's picker, drawn
-  the same in `styles.css`, its thumb sliding by CSS anchor positioning.
-
-Synara's own diff, comment box and timeline are not drawn, so nothing of theirs is asked for or built.
-`test/pull-requests.test.mjs` covers the page.

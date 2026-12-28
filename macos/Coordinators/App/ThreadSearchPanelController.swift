@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 
 /// Floats the sidebar's Search over the main window while the coordinator holds its model: a
 /// borderless panel, a child of the window, so it moves with it, with the glass card as its only
@@ -34,8 +33,7 @@ import SwiftUI
 
     private func show(_ model: ThreadSearchViewModel) {
         guard let parent else { return }
-        let host = NSHostingController(rootView: ThreadSearchPanel(model: model))
-        host.sizingOptions = .preferredContentSize
+        let list = ThreadSearchPanel(model: model)
         let panel = ThreadSearchPanelWindow(contentRect: .zero, styleMask: [.borderless, .fullSizeContentView],
                                 backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
@@ -43,9 +41,9 @@ import SwiftUI
         panel.backgroundColor = .clear
         // The card draws its own shadow (`ThreadSearchPanel.shadowInset`).
         panel.hasShadow = false
-        panel.contentViewController = host
-        host.view.wantsLayer = true
-        host.view.layer?.backgroundColor = .clear
+        panel.contentView = list
+        panel.setContentSize(list.fittingSize)
+        list.resized = { [weak panel, weak list] in if let list { panel?.setContentSize(list.fittingSize) } }
         panel.delegate = self
         self.panel = panel
         parent.addChildWindow(panel, ordered: .above)

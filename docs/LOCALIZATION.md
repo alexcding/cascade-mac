@@ -79,7 +79,7 @@ Project names, branches, file paths, terminal output, remote pages, and raw serv
 CLI diagnostics retain their original text. The detailed legacy Help Book remains
 English; the native help articles are available in every supported locale.
 
-Compiler extraction checks catalog coverage of SwiftUI literals and explicit lookups.
+Compiler extraction checks catalog coverage of the Mac app's `String(localized:)` lookups and the iPhone app's SwiftUI literals.
 It does not prove that every runtime message or layout has been reviewed. Translation
 quality has not had independent native-speaker review.
 
@@ -91,10 +91,10 @@ Keep Git, GitHub, Jira, Cascade, CLI commands, paths, and configuration identifi
 unchanged. Translate session/worktree consistently and keep the two concepts distinct.
 Never use a translated label as a stored enum value or API identifier.
 
-SwiftUI literals localize automatically when their initializer accepts
+In the iPhone app SwiftUI literals localize automatically when their initializer accepts
 `LocalizedStringKey`. A `String` variable does not: use `String(localized:)` at the
 source of app-owned labels or `LocalizedStringKey` at a shared presentation boundary.
-AppKit requires an explicit bundle lookup. Do not apply lookups indiscriminately
+The Mac app is AppKit, where every label is a `String(localized:)`. Do not apply lookups indiscriminately
 to user-generated titles or server text. Translate complete interpolated sentences,
 not concatenated fragments; add plural variations for quantities when needed.
 

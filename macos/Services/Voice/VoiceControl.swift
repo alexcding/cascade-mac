@@ -87,7 +87,7 @@ import Observation
         status = .listening
         tally = Tally()
         exchanges = []
-        watch.start { [weak self] escape in self?.userActed(escape: escape) }
+        watch?.start { [weak self] escape in self?.userActed(escape: escape) }
         call.start(using: host, after: lifecycle, control: { [weak self] request in
             guard let self, liveControl else { return }
             tally.phrases += 1
@@ -259,10 +259,11 @@ import Observation
     static let fastKey = "voiceControlFast"
     static var fast: Bool { UserDefaults.standard.object(forKey: fastKey) as? Bool ?? true }
 
-    init(listener: any VoiceListening = VoiceListeners.native(), defaults: UserDefaults = .standard, call: CodexCall = CodexCall(),
+    init(listener: any VoiceListening = VoiceListeners.native(), defaults: UserDefaults = .standard, call: CodexCall = CodexCall(), watch: UserInputWatch? = UserInputWatch(),
          microphonePermission: @escaping @MainActor () async -> Bool = CodexCall.microphonePermission,
          startSharing: @escaping @MainActor (VoiceDesktop) -> Void = { $0.start() }) {
         self.call = call
+        self.watch = watch
         self.microphonePermission = microphonePermission
         self.startSharing = startSharing
         self.listener = listener
@@ -378,7 +379,7 @@ import Observation
             ticker?.cancel(); ticker = nil
             runs = [:]
             AppControl.release()
-            watch.stop()
+            watch?.stop()
             let previous = lifecycle
             lifecycle = Task { [listener, weak host] in
                 await previous?.value
@@ -389,7 +390,7 @@ import Observation
         }
         tally = Tally()
         // Your own clicks and keys take over from the agent, as Skydive's do.
-        watch.start { [weak self] escape in self?.userActed(escape: escape) }
+        watch?.start { [weak self] escape in self?.userActed(escape: escape) }
         restart()
     }
 
@@ -397,7 +398,7 @@ import Observation
 
     /// When you last clicked, typed or scrolled in the app yourself.
     @ObservationIgnored private var lastUserInput = Date.distantPast
-    @ObservationIgnored private let watch = UserInputWatch()
+    @ObservationIgnored private let watch: UserInputWatch?
     /// How long your hands must have been still before the agent clicks or types.
     static let quiet: TimeInterval = 0.5
 

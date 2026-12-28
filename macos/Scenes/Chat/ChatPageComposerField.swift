@@ -1,45 +1,9 @@
 import AppKit
-import SwiftUI
 
 /// The text of a chat's message box: New Task's field (`ComposerScrollView`), whose keys go to the box's other half first where they
 /// may have a meaning: Return, the arrows and Tab in a menu, Up and Down through the prompts sent before. A key it has no use for
 /// comes back, and does here what it does in any text.
-struct ChatPageComposerField: NSViewRepresentable {
-    let composer: ChatPageComposer
-    // Passed in, not read off `composer` here, so the view that owns this one updates it when they change.
-    let text: String
-    let caret: Int
-    let placeholder: String
-    let editable: Bool
-    let fontSize: CGFloat
-    @Binding var dropTargeted: Bool
-
-    func makeCoordinator() -> Coordinator { Coordinator(composer) }
-
-    func makeNSView(context: Context) -> ComposerScrollView {
-        let view = ComposerScrollView(frame: .zero)
-        view.textView.delegate = context.coordinator
-        view.textView.composer = context.coordinator
-        view.textView.setAccessibilityIdentifier("chat-composer")
-        context.coordinator.textView = view.textView
-        return view
-    }
-
-    func updateNSView(_ view: ComposerScrollView, context: Context) {
-        let coordinator = context.coordinator, field = view.textView
-        coordinator.composer = composer
-        coordinator.targeted = { if dropTargeted != $0 { dropTargeted = $0 } }
-        composer.field = field
-        field.placeholder = placeholder
-        field.setTextFont(.systemFont(ofSize: fontSize))
-        if field.isEditable != editable {
-            field.isEditable = editable
-            // One that had the keyboard while the chat was read draws its caret now.
-            if editable, field.window?.firstResponder === field { field.updateInsertionPointStateAndRestartTimer(true) }
-        }
-        coordinator.show(text, caret: caret)
-    }
-
+enum ChatPageComposerField {
     @MainActor final class Coordinator: NSObject, NSTextViewDelegate, ComposerTextHandling {
         var composer: ChatPageComposer
         weak var textView: ComposerTextView?

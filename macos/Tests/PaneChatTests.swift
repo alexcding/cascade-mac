@@ -1,6 +1,6 @@
 import Foundation
 import Observation
-import SwiftUI
+import AppKit
 import Testing
 @testable import Cascade
 
@@ -97,7 +97,7 @@ private struct QuietPageBackend: ChatPageBackend {
         func distanceFromBottom(height: CGFloat, chats: Int) throws -> CGFloat {
             let model = NativeChatFeatureFactory().paneChat(projectID: "proj", projectName: "P", worktree: "/repo-wt/s1",
                                                            agent: "codex", knowledge: { nil }, service: RecordingChat())
-            let host = NSHostingView(rootView: PaneChatComposer(model: model, existing: (0..<chats).map { shell(String($0)) }))
+            let host = PaneStartPage(model, existing: { (0..<chats).map { shell(String($0)) } }, open: { _ in })
             let rect = NSRect(x: 0, y: 0, width: 598, height: height)
             let window = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
             window.contentView = host

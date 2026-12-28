@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 
 /// The menu bar tray: a native dropdown — the pull requests waiting on your review, plan
 /// usage, Quit.
@@ -21,14 +20,17 @@ import SwiftUI
     /// The first row: whose plan the tray shows. Its width is the menu's.
     private lazy var agentItem: NSMenuItem = {
         let item = NSMenuItem()
-        item.view = NSHostingView(rootView: TrayAgentRow(shell: model.shell))
+        item.view = TrayAgentRow(shell: model.shell)
         return item
     }()
+    private lazy var usage = UsagePanel(shell: model.shell)
     private lazy var usageItem: NSMenuItem = {
         let item = NSMenuItem()
-        item.view = NSHostingView(rootView: TrayUsageRow(shell: model.shell))
+        item.view = usage
         return item
     }()
+    /// Moves the resets on while the menu stays open.
+    private var clock: Timer?
 
     init(model: TrayViewModel, setActive: @escaping (Bool) -> Void) {
         self.model = model; self.setActive = setActive
@@ -46,11 +48,20 @@ import SwiftUI
 
     deinit { avatarObserver.map(NotificationCenter.default.removeObserver) }
 
-    func menuWillOpen(_ menu: NSMenu) { isOpen = true; setActive(true); rebuild() }
+    func menuWillOpen(_ menu: NSMenu) {
+        isOpen = true
+        setActive(true)
+        rebuild()
+        let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.resizeIfOpen() } }
+        RunLoop.main.add(timer, forMode: .common)
+        clock = timer
+    }
     /// AppKit closes the menu and then delivers the chosen item's action, so the model stays
     /// active until that action has had its turn; deactivating here would drop the click.
     func menuDidClose(_ menu: NSMenu) {
         isOpen = false
+        clock?.invalidate()
+        clock = nil
         Task { @MainActor [weak self] in
             guard let self, !isOpen else { return }
             setActive(false)
@@ -59,7 +70,7 @@ import SwiftUI
     func dismiss() { menu.cancelTracking() }
 
     /// Two tracks: a review change rebuilds the rows; usage only changes what the two
-    /// hosted SwiftUI rows draw, which they do on their own, so it is re-measured, not rebuilt —
+    /// rows of our own draw, so they are told and measured again, not rebuilt —
     /// rebuilding would detach the very row that is handling the click.
     private func observe() {
         withObservationTracking {
@@ -110,9 +121,9 @@ import SwiftUI
         menu.items = items
     }
 
-    /// The hosted rows are SwiftUI views; a menu item takes a frame, not a layout, so each is
-    /// measured here for the width it is given — on every build, so a text-size change lands.
+    /// A menu item takes a frame, not a layout, so each row is measured here for the width it is given.
     private func sizeRows() {
+        usage.show()
         for view in [agentItem.view, usageItem.view].compactMap({ $0 }) {
             view.layoutSubtreeIfNeeded()
             var size = view.fittingSize
@@ -198,47 +209,23 @@ private final class TrayMenuAction: NSObject {
 /// Whose plan the tray shows, as the menu's first row. A custom control rather than the
 /// system segmented one: a light, half-transparent track over the menu's own material, with
 /// a soft pill under the chosen agent.
-struct TrayAgentRow: View {
-    let shell: ShellStore
-    var body: some View {
-        HStack(spacing: 2) {
-            ForEach(AgentDrivers.choices, id: \.key) { agent in
-                let selected = shell.usageAgent == agent.key
-                Button { shell.setUsageAgent(agent.key) } label: {
-                    Text(agent.title)
-                        .font(.system(size: 12, weight: selected ? .medium : .regular))
-                        .foregroundStyle(selected ? .primary : .secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 5)
-                        .background {
-                            if selected {
-                                Capsule().fill(Color.primary.opacity(0.12))
-                            }
-                        }
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("tray-agent-\(agent.key)")
-                .accessibilityAddTraits(selected ? [.isSelected] : [])
-            }
-        }
-        .padding(2)
-        .background(Capsule().fill(Color.primary.opacity(0.06)))
-        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
-        .padding(.horizontal, 14).padding(.vertical, 6)
-        .frame(width: TrayMenuController.usageWidth)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("tray-agent")
-        .accessibilityLabel("Usage agent")
-    }
-}
+final class TrayAgentRow: NSView {
+    private let shell: ShellStore
+    private let bar = PillBar(label: String(localized: "Usage agent"), identifier: "tray-agent", height: 29, fontSize: 12, soft: true)
+    private var observing: Observing?
 
-/// The plan usage block as one menu row. The tray is the only place it is shown, so it opens nothing.
-struct TrayUsageRow: View {
-    let shell: ShellStore
-    var body: some View {
-        UsagePanel(shell: shell)
-            .padding(.horizontal, 14).padding(.vertical, 6)
-            .frame(width: TrayMenuController.usageWidth, alignment: .leading)
+    init(shell: ShellStore) {
+        self.shell = shell
+        super.init(frame: .zero)
+        bar.select = { [shell] in shell.setUsageAgent($0) }
+        bar.pin(to: self, insets: NSEdgeInsets(top: 6, left: 14, bottom: 6, right: 14))
+        widthAnchor.constraint(equalToConstant: TrayMenuController.usageWidth).isActive = true
+        observing = Observing { [weak self] in self?.show() }
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    isolated deinit { observing?.end() }
+
+    private func show() {
+        bar.show(AgentDrivers.choices.map { .init(id: $0.key, title: $0.title) }, selection: shell.usageAgent)
     }
 }

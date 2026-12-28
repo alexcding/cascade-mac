@@ -1,89 +1,12 @@
 import AppKit
-import SwiftUI
 
 // The composer, in pieces: one sheet of Liquid Glass with the text on it, and at its foot one row of
 // "+", the agent and its model, and the round arrow, with what New Task starts in on a tray over it
-// (`ComposerTray`). New Task's Start
-// (`ProjectComposerView`, `NewTaskChatComposer`), a pane's Chat tab (`PaneChatComposer`) and every chat's
-// message box (`ChatPageComposerView`) are built from them.
-
-/// The sheet: the `field`, anything the message needs besides `below` it, and the row of controls:
-/// `leading`, `chips`, then at its end `agent` and `start`. Too narrow for them all, as a pane may be, the
-/// chips take a row of their own.
-struct ComposerSheet<Field: View, Below: View, Leading: View, Chips: View, Agent: View, Start: View>: View {
-    @ViewBuilder let field: Field
-    @ViewBuilder let below: Below
-    @ViewBuilder let leading: Leading
-    @ViewBuilder let chips: Chips
-    @ViewBuilder let agent: Agent
-    @ViewBuilder let start: Start
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 8) {
-                field.frame(maxWidth: .infinity, minHeight: ComposerMetrics.fieldHeight, alignment: .topLeading)
-                below
-            }
-            .padding(.horizontal, 8)
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 4) { leading; chips; Spacer(minLength: 8); agent; start }
-                VStack(spacing: 6) {
-                    HStack(spacing: 4) { chips; Spacer(minLength: 0) }
-                    HStack(spacing: 4) { leading; Spacer(minLength: 0); agent; start }
-                }
-            }
-        }
-        .padding(.top, 18).padding([.horizontal, .bottom], ComposerMetrics.inset)
-        .background { ComposerGlass() }
-    }
-}
-
-/// New Task's sheet with what it starts in on a grey tray that comes out from behind its top: the project, and a
-/// task's branch. While something is dictated they wait: another project is another box, and what was said would be lost.
-struct ComposerTray<Chips: View, Sheet: View>: View {
-    var dictating = false
-    @ViewBuilder let chips: Chips
-    @ViewBuilder let sheet: Sheet
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 4) { chips; Spacer(minLength: 0) }
-                .disabled(dictating)
-                .padding(.horizontal, 8).padding(.vertical, 8)
-                .background(Theme.composerFill, in: TrayShape())
-                .padding(.horizontal, TrayShape.inset)
-            sheet
-        }
-    }
-}
-
-/// The tray: it meets the sheet's round corners and stops there: under the glass it would show through.
-private struct TrayShape: Shape {
-    static let inset: CGFloat = 14
-
-    func path(in rect: CGRect) -> Path {
-        let behind = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height + 24)
-        let sheet = CGRect(x: rect.minX - Self.inset, y: rect.maxY, width: rect.width + 2 * Self.inset, height: 110)
-        return UnevenRoundedRectangle(topLeadingRadius: 18, topTrailingRadius: 18, style: .continuous).path(in: behind)
-            .subtracting(ComposerMetrics.shape.path(in: sheet))
-    }
-}
-
-/// What a message box, or what stands in its place, is made of. Behind the content, not around it, so the text and marks on
-/// it keep their own colours. The system's glass with nothing over it: a wash hides its rim and what shows through, and it
-/// reads as a blur. How frosted it is, is the person's own (System Settings, Appearance, Liquid Glass). What is behind it is
-/// faint in the glass's own shape, so nothing of that shows past its corners.
-struct ComposerGlass: View {
-    var body: some View {
-        ZStack {
-            ComposerMetrics.shape.fill(Theme.paneBackground.opacity(0.7))
-            Color.clear.glassEffect(.regular, in: ComposerMetrics.shape)
-        }
-    }
-}
+// (`ComposerTray`). New Task's Start and a pane's Chat tab (`StartBox`) and every chat's message box
+// (`ChatBox`) are built from them.
 
 enum ComposerMetrics {
-    static let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+    static let radius: CGFloat = 24
     /// The sheet's rim around the row.
     static let inset: CGFloat = 10
     /// "+" and the arrow.
@@ -95,8 +18,6 @@ enum ComposerMetrics {
     /// The widest a sheet is, in every chat, New Task and a pane's form. With one line in it, it is 110 high. The conversation over it is as wide
     /// (`chat.rs` `row`).
     static let width: CGFloat = 810
-    /// The text's room before it grows: two lines (`ComposerScrollView.minLines`).
-    static let fieldHeight: CGFloat = 36
     /// The margin of a page a sheet stands on, and the message line beside the sheet with the gap between.
     static let page: CGFloat = 28
     static let messageGap: CGFloat = 6
@@ -105,249 +26,534 @@ enum ComposerMetrics {
     static let foot: CGFloat = 16
 }
 
-extension View {
-    /// The ring round a message box while files are over it.
-    func composerDropRing(_ shown: Bool) -> some View {
-        overlay(ComposerMetrics.shape.strokeBorder(Theme.accent, lineWidth: 2).opacity(shown ? 1 : 0).allowsHitTesting(false))
+/// What a message box, or what stands in its place, is made of, behind its content. The system's glass with nothing over it: a
+/// wash hides its rim and what shows through, and it reads as a blur. How frosted it is, is the person's own (System Settings,
+/// Appearance, Liquid Glass). What is behind it is faint in the glass's own shape, so nothing of that shows past its corners.
+final class ComposerGlass: PaintedView {
+    init() {
+        super.init(NSColor.windowBackgroundColor.faded(0.7))
+        radius = ComposerMetrics.radius
+        layer?.cornerCurve = .continuous
+        let glass = NSGlassEffectView()
+        glass.cornerRadius = ComposerMetrics.radius
+        glass.fill(self)
+        setAccessibilityElement(false)
     }
 }
 
-/// Reserve a line above the sheet in New Task and New Chat so a message doesn't shift the layout.
-struct ComposerMessageLine<Content: View>: View {
-    @ViewBuilder let content: Content
+/// The sheet: the `field`, anything the message needs `below` it, and the row of controls. Files and pictures dropped anywhere
+/// on it are its owner's, and it is ringed while they are over it.
+final class ComposerSheet: NSView {
+    let row = ComposerRow()
+    private let words = NSStackView()
+    private let ring = Ring()
+    var accepts: (NSPasteboard) -> Bool = { _ in false }
+    var dropped: (NSPasteboard) -> Bool = { _ in false }
+    var ringed = false { didSet { ring.isHidden = !ringed } }
 
-    var body: some View {
-        ZStack(alignment: .leading) { content }
-            .font(.system(size: 12)).lineLimit(2)
-            .frame(maxWidth: .infinity, minHeight: ComposerMetrics.messageLine, alignment: .leading)
-            .padding(.horizontal, 10)
-    }
-}
-
-extension View {
-    /// The margins of a page whose sheet stands at its foot.
-    func composerPage() -> some View {
-        padding([.top, .horizontal], ComposerMetrics.page).padding(.bottom, ComposerMetrics.foot)
-    }
-
-    /// The one size of the row's controls.
-    func composerRowControl() -> some View {
-        padding(.horizontal, ComposerMetrics.rowPadding).frame(height: ComposerMetrics.rowControl)
-    }
-}
-
-/// The sheet's "+", at its leading corner.
-struct ComposerPlus: View {
-    var active = false
-
-    var body: some View {
-        Image(systemName: "plus").font(.system(size: 14, weight: .medium)).foregroundStyle(Theme.textSecondary)
-            .frame(width: ComposerMetrics.control, height: ComposerMetrics.control)
-            .background(Circle().fill(Theme.composerFill)).background(Circle().fill(active ? Theme.composerFill : .clear)).contentShape(Circle())
-    }
-}
-
-/// Start: the round arrow at the sheet's corner.
-struct ComposerStartButton: View {
-    let enabled: Bool
-    /// Something is on its way, a list or the start itself: a spinner in the arrow's place.
-    var busy = false
-    var symbol = "arrow.up"
-    /// Its tooltip and accessibility label.
-    let label: String
-    let identifier: String
-    let action: () -> Void
-
-    /// Stop's square is drawn as large as the "+" (`ComposerPlus`).
-    private var glyphSize: CGFloat {
-        switch symbol {
-        case "arrow.up": 15
-        case "stop.fill": 14
-        default: 12
+    init(above: [NSView] = [], field: NSView, below: [NSView] = []) {
+        super.init(frame: .zero)
+        let glass = ComposerGlass()
+        glass.fill(self)
+        words.orientation = .vertical
+        words.alignment = .leading
+        words.spacing = 10
+        words.detachesHiddenViews = true
+        for view in [words, row] { view.translatesAutoresizingMaskIntoConstraints = false; addSubview(view) }
+        for view in above + [field] + below {
+            words.addArrangedSubview(view)
+            view.widthAnchor.constraint(equalTo: words.widthAnchor).isActive = true
         }
+        if !below.isEmpty { words.setCustomSpacing(8, after: field) }
+        ring.border = Theme.palette.accent.nsColor
+        ring.thick = 2
+        ring.radius = ComposerMetrics.radius
+        ring.layer?.cornerCurve = .continuous
+        ring.isHidden = true
+        ring.fill(self)
+        let inset = ComposerMetrics.inset
+        NSLayoutConstraint.activate([
+            words.topAnchor.constraint(equalTo: topAnchor, constant: 18),
+            words.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset + 8), words.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -inset - 8),
+            row.topAnchor.constraint(equalTo: words.bottomAnchor, constant: 14), row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -inset),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset), row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -inset)])
+        registerForDraggedTypes([.fileURL, .tiff, .png])
     }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    var body: some View {
-        Button(action: action) {
-            // Start's own colour is the text's, not the accent: black on a light page, white on a dark one.
-            Image(systemName: symbol).font(.system(size: glyphSize, weight: .semibold))
-                .foregroundStyle(Theme.onProminent)
-                .frame(width: ComposerMetrics.control, height: ComposerMetrics.control)
-                .background(Circle().fill(enabled ? Theme.prominent : Color(nsColor: .tertiaryLabelColor)))
-                .opacity(busy ? 0 : 1)
-                .overlay { if busy { ProgressView().controlSize(.small) } }
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
-        .help(label)
-        .accessibilityLabel(label)
-        .accessibilityIdentifier(identifier)
+    /// Drawn over everything, and presses nothing.
+    private final class Ring: PaintedView { override func hitTest(_ point: NSPoint) -> NSView? { nil } }
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        guard accepts(sender.draggingPasteboard) else { return [] }
+        ringed = true
+        return .copy
     }
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation { ringed ? .copy : [] }
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) { ringed = false }
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool { ringed = false; return dropped(sender.draggingPasteboard) }
 }
 
-/// The row's agent menu: the agent's mark, its model and effort, opening `chooser` under it.
-struct ComposerAgentButton<Chooser: View>: View {
-    let agent: SessionAgent
-    let title: String
-    var detail: String?
-    let help: String
-    let identifier: String
-    /// Read in place of the title while the panel is open, as the page's trigger reads "Select
-    /// effort" while its picker is: the label does not change width under the panel.
-    var openLabel: String? = nil
-    /// Who else opens the panel, when something besides the button does.
-    var opened: Binding<Bool>? = nil
-    /// The panel that hangs under the button; it is handed what closes it.
-    @ViewBuilder let chooser: (_ close: @escaping () -> Void) -> Chooser
-    @State private var open = false
-    @State private var hovering = false
+/// The sheet's controls: `leading`, `chips`, then at its end `agent` and `start`. Too narrow for them all, as a pane may be, the
+/// chips take a row of their own. A control with no width of its own takes what is left.
+final class ComposerRow: NSView {
+    private var leading: [NSView] = [], chips: [NSView] = [], agent: [NSView] = [], start: [NSView] = []
+    private var wraps = false
+    private static let gap: CGFloat = 4, apart: CGFloat = 8, least: CGFloat = 140
+    override var isFlipped: Bool { true }
 
-    var body: some View {
-        let open = opened ?? $open
-        Button { open.wrappedValue.toggle() } label: {
-            HStack(spacing: 6) {
-                StartAgentMark(agent: agent)
-                if open.wrappedValue, let openLabel {
-                    Text(openLabel).foregroundStyle(.secondary).lineLimit(1)
-                } else {
-                    Text(title).foregroundStyle(.primary).lineLimit(1)
-                    if let detail { Text(detail).foregroundStyle(.secondary).lineLimit(1) }
-                }
-                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary)
-            }
-            .font(.system(size: 13))
-            .composerRowControl()
-            .background(Capsule().fill(open.wrappedValue || hovering ? Theme.composerFill : .clear))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).fixedSize()
-        .onHover { hovering = $0 }
-        .floatingPanel(isPresented: open) { chooser { open.wrappedValue = false } }
-        .help(help)
-        .accessibilityIdentifier(identifier)
+    func show(leading: [NSView] = [], chips: [NSView] = [], agent: [NSView] = [], start: [NSView] = []) {
+        let next = leading + chips + agent + start
+        for view in subviews where !next.contains(view) { view.removeFromSuperview() }
+        for view in next where view.superview !== self { addSubview(view) }
+        (self.leading, self.chips, self.agent, self.start) = (leading, chips, agent, start)
+        changed()
     }
-}
-
-/// One of the quiet controls on New Task's tray and in a box's row: a symbol and a name, on a soft fill under the
-/// pointer or while what it opens is open.
-struct ComposerChip: View {
-    let symbol: String
-    let title: String
-    var chevron = false
-    var active = false
-    var interactive = true
-    /// A choice to keep an eye on, as full access is; the row's own quiet ink otherwise.
-    var tint: Color? = nil
-    @State private var hovering = false
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: symbol).font(.system(size: 12)).foregroundStyle(tint ?? Theme.textSecondary)
-            // Capped, not framed: a `.frame(maxWidth:)` takes the whole 220 whenever it is offered it.
-            WidthCap(limit: 220) { Text(title).lineLimit(1).truncationMode(.middle) }
-            if chevron { Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary) }
-        }
-        .font(.system(size: 13))
-        .foregroundStyle(tint ?? Color.primary.opacity(0.8))
-        .composerRowControl()
-        .background(Capsule()
-            .fill(interactive && (active || hovering) ? Theme.composerFill : .clear))
-        .contentShape(Rectangle())
-        .onHover { hovering = $0 }
+    /// A control has another size, or came or went.
+    func changed() {
+        wraps = needsTwo(bounds.width)
+        invalidateIntrinsicContentSize()
+        needsLayout = true
     }
-}
-
-/// Its one view at its own width, but never wider than `limit`: a longer one is offered `limit` and truncates.
-private struct WidthCap: Layout {
-    let limit: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        subviews.first?.sizeThatFits(ProposedViewSize(width: min(proposal.width ?? .infinity, limit), height: proposal.height)) ?? .zero
+    private func shown(_ views: [NSView]) -> [NSView] { views.filter { !$0.isHidden && $0.superview === self } }
+    private func width(_ views: [NSView]) -> CGFloat {
+        views.reduce(0) { $0 + ($1.intrinsicContentSize.width < 0 ? Self.least : $1.intrinsicContentSize.width) } + Self.gap * CGFloat(max(0, views.count - 1))
     }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    private func needsTwo(_ width: CGFloat) -> Bool {
+        let chips = shown(chips)
+        guard width > 0, !chips.isEmpty else { return false }
+        return self.width(shown(leading) + chips) + Self.gap * 2 + Self.apart + self.width(shown(agent) + shown(start)) > width
     }
-}
-
-/// An agent's own mark, in its colour; a shell's is the terminal symbol.
-struct StartAgentMark: View {
-    let agent: SessionAgent
-    var body: some View {
-        if agent == .shell {
-            Image(systemName: "terminal").font(.system(size: 13)).foregroundStyle(.secondary)
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: wraps ? ComposerMetrics.rowControl + 6 + ComposerMetrics.control : ComposerMetrics.control)
+    }
+    override func setFrameSize(_ size: NSSize) {
+        super.setFrameSize(size)
+        if needsTwo(size.width) != wraps { changed() }
+    }
+    override func layout() {
+        super.layout()
+        if wraps {
+            place([], shown(chips), in: NSRect(x: 0, y: 0, width: bounds.width, height: ComposerMetrics.rowControl))
+            place(shown(leading), shown(agent) + shown(start),
+                  in: NSRect(x: 0, y: ComposerMetrics.rowControl + 6, width: bounds.width, height: ComposerMetrics.control), end: true)
         } else {
-            AgentMark(key: agent.rawValue, size: 16)
+            place(shown(leading) + shown(chips), shown(agent) + shown(start), in: bounds, end: true)
+        }
+    }
+    /// `first` from the start, and `last` after it, or up against the end. What does not fit is taken from the widest.
+    private func place(_ first: [NSView], _ last: [NSView], in area: NSRect, end: Bool = false) {
+        let views = first + last
+        var widths = views.map(\.intrinsicContentSize.width)
+        let gaps = Self.gap * CGFloat(max(0, views.count - 1)) + (first.isEmpty || last.isEmpty ? 0 : Self.apart)
+        let room = area.width - gaps - widths.filter { $0 >= 0 }.reduce(0, +)
+        if let open = widths.firstIndex(where: { $0 < 0 }) { widths[open] = max(Self.least, room) } else if room < 0, let widest = widths.indices.max(by: { widths[$0] < widths[$1] }) {
+            widths[widest] = max(ComposerMetrics.control, widths[widest] + room)
+        }
+        var x = area.minX
+        for (index, view) in views.enumerated() {
+            if end, index == first.count { x = max(x + (first.isEmpty ? 0 : Self.apart), area.maxX - widths[index...].reduce(0, +) - Self.gap * CGFloat(views.count - index - 1)) }
+            let tall = view.intrinsicContentSize.height
+            view.frame = NSRect(x: x, y: area.midY - tall / 2, width: widths[index], height: tall)
+            x += widths[index] + Self.gap
         }
     }
 }
 
-/// A model or an effort: its full name, and a check on the one chosen.
-struct ChoiceRow: View {
-    let title: String
-    let selected: Bool
-    let action: () -> Void
-    @State private var hovering = false
+/// What a new task or chat starts in, on a grey tray that comes out from behind the sheet's top.
+final class ComposerTray: NSView {
+    static let height: CGFloat = 44
+    private static let inset: CGFloat = 14, behind: CGFloat = 24
+    let row = ComposerRow()
+    override var isFlipped: Bool { true }
 
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                Text(title).font(.system(size: 14)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 4)
-                Image(systemName: "checkmark").font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.primary).opacity(selected ? 1 : 0)
+    init(_ sheet: NSView) {
+        super.init(frame: .zero)
+        row.translatesAutoresizingMaskIntoConstraints = false
+        sheet.translatesAutoresizingMaskIntoConstraints = false
+        [row, sheet].forEach(addSubview)
+        let side = Self.inset + 8
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: side), row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -side),
+            row.centerYAnchor.constraint(equalTo: topAnchor, constant: Self.height / 2),
+            sheet.topAnchor.constraint(equalTo: topAnchor, constant: Self.height), sheet.bottomAnchor.constraint(equalTo: bottomAnchor),
+            sheet.leadingAnchor.constraint(equalTo: leadingAnchor), sheet.trailingAnchor.constraint(equalTo: trailingAnchor)])
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override func setFrameSize(_ size: NSSize) { super.setFrameSize(size); needsDisplay = true }
+
+    /// It meets the sheet's round corners and stops there: under the glass it would show through.
+    override func draw(_ dirtyRect: NSRect) {
+        guard let context = NSGraphicsContext.current?.cgContext, bounds.width > 2 * Self.inset + 40 else { return }
+        let tray = CGPath(roundedRect: CGRect(x: Self.inset, y: 0, width: bounds.width - 2 * Self.inset, height: Self.height + Self.behind + 18),
+                          cornerWidth: 18, cornerHeight: 18, transform: nil)
+        let sheet = CGPath(roundedRect: CGRect(x: 0, y: Self.height, width: bounds.width, height: 110),
+                           cornerWidth: ComposerMetrics.radius, cornerHeight: ComposerMetrics.radius, transform: nil)
+        context.addPath(tray.subtracting(sheet))
+        context.setFillColor(Theme.palette.composerFill.nsColor.cgColor)
+        context.fillPath()
+    }
+}
+
+/// A round button of the sheet: "+", and the arrow that starts.
+final class ComposerDisc: NSButton {
+    var press: () -> Void = {}
+    private let face = PaintedView()
+    private let icon = NSImageView()
+    private let spinner = NSProgressIndicator.small()
+    private var shown: (symbol: String, busy: Bool, enabled: Bool, active: Bool)?
+
+    init() {
+        super.init(frame: .zero)
+        title = ""
+        isBordered = false
+        imagePosition = .noImage
+        setButtonType(.momentaryChange)
+        refusesFirstResponder = true
+        face.radius = ComposerMetrics.control / 2
+        face.fill(self)
+        for view in [icon, spinner] { view.setAccessibilityElement(false); addSubview(view) }
+        target = self
+        action = #selector(pressed)
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    @objc private func pressed() { press() }
+    override var intrinsicContentSize: NSSize { NSSize(width: ComposerMetrics.control, height: ComposerMetrics.control) }
+    override var isFlipped: Bool { true }
+    override var isHighlighted: Bool { didSet { alphaValue = isHighlighted ? 0.7 : 1 } }
+    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
+
+    /// Start's own colour is the text's, not the accent: black on a light page, white on a dark one. `busy` puts a spinner in the arrow's place.
+    func start(_ symbol: String = "arrow.up", enabled: Bool, busy: Bool = false, label: String, identifier: String) {
+        // Stop's square is drawn as large as the "+".
+        let size: CGFloat = switch symbol { case "arrow.up": 15; case "stop.fill": 14; default: 12 }
+        show(symbol, size: size, weight: .semibold, ink: .windowBackgroundColor, fill: enabled ? .labelColor : .tertiaryLabelColor, busy: busy, label: label, identifier: identifier)
+        isEnabled = enabled
+    }
+    func plus(active: Bool = false, enabled: Bool, label: String, help: String, identifier: String) {
+        show("plus", size: 14, weight: .medium, ink: Theme.palette.textSecondary.nsColor,
+             fill: active ? Theme.palette.surfaceHover.nsColor : Theme.palette.composerFill.nsColor, busy: false, label: label, identifier: identifier)
+        toolTip = help
+        isEnabled = enabled
+        icon.alphaValue = enabled ? 1 : 0.5
+    }
+    private func show(_ symbol: String, size: CGFloat, weight: NSFont.Weight, ink: NSColor, fill: NSColor, busy: Bool, label: String, identifier: String) {
+        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: size, weight: weight))
+        icon.contentTintColor = ink
+        icon.isHidden = busy
+        face.color = busy ? nil : fill
+        spinner.turn(busy)
+        toolTip = label
+        describe(label, identifier: identifier)
+        needsLayout = true
+    }
+    override func layout() {
+        super.layout()
+        let size = icon.image?.size ?? .zero
+        icon.frame = NSRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2, width: size.width, height: size.height)
+        spinner.frame = NSRect(x: bounds.midX - 8, y: bounds.midY - 8, width: 16, height: 16)
+    }
+}
+
+/// One of the quiet controls on New Task's tray and in a box's row: a symbol or an agent's mark and a name, on a soft fill under
+/// the pointer or while what it opens is open.
+class ComposerPill: NSButton {
+    struct Look: Equatable {
+        var symbol: String?
+        var agent: SessionAgent?
+        var title: String
+        var detail: String?
+        var chevron = false
+        var active = false
+        /// It opens or does something: one that only tells has no fill.
+        var interactive = true
+        /// A choice to keep an eye on, as full access is; the row's own quiet ink otherwise.
+        var tint: NSColor?
+        /// The title in the second ink, as words that stand in for it are.
+        var muted = false
+    }
+    var press: () -> Void = {}
+    var look: Look { didSet { if look != oldValue { show() } } }
+    override var isEnabled: Bool { didSet { alphaValue = isEnabled ? 1 : 0.5 } }
+    private let face = PaintedView()
+    private let icon = NSImageView(), words = NSTextField(labelWithString: ""), chevron = NSImageView()
+    private var hovering = false { didSet { fill() } }
+    private static let widest: CGFloat = 220
+
+    init(_ look: Look, identifier: String? = nil) {
+        self.look = look
+        super.init(frame: .zero)
+        title = ""
+        isBordered = false
+        imagePosition = .noImage
+        setButtonType(.momentaryChange)
+        refusesFirstResponder = true
+        face.radius = ComposerMetrics.rowControl / 2
+        face.fill(self)
+        chevron.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 9, weight: .semibold))
+        chevron.contentTintColor = .tertiaryLabelColor
+        for view in [icon, words, chevron] { view.setAccessibilityElement(false); addSubview(view) }
+        describe(look.title, identifier: identifier)
+        target = self
+        action = #selector(pressed)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self))
+        show()
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    @objc private func pressed() { if look.interactive { press() } }
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+    private func fill() { face.color = look.interactive && (look.active || hovering) ? Theme.palette.composerFill.nsColor : nil }
+
+    private func show() {
+        if let agent = look.agent {
+            icon.showMark(agent.rawValue, shell: 13)
+        } else {
+            icon.image = look.symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }?.withSymbolConfiguration(.init(pointSize: 12, weight: .regular))
+            icon.contentTintColor = look.tint ?? Theme.palette.textSecondary.nsColor
+        }
+        let ink: NSColor = look.muted ? .secondaryLabelColor : look.tint ?? (look.agent == nil ? NSColor.labelColor.faded(0.7) : .labelColor)
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = look.agent == nil ? .byTruncatingMiddle : .byTruncatingTail
+        let font = NSFont.systemFont(ofSize: 13)
+        let text = NSMutableAttributedString(string: look.title, attributes: [.font: font, .foregroundColor: ink, .paragraphStyle: style])
+        if let detail = look.detail { text.append(NSAttributedString(string: "  " + detail, attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: style])) }
+        words.attributedStringValue = text
+        chevron.isHidden = !look.chevron
+        setAccessibilityLabel([look.title, look.detail].compactMap(\.self).joined(separator: " "))
+        cell?.setAccessibilityLabel(accessibilityLabel())
+        fill()
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+        (superview as? ComposerRow)?.changed()
+    }
+
+    private var iconSide: CGFloat { icon.image == nil ? 0 : 16 }
+    private var wordsWidth: CGFloat {
+        let width = ceil(words.fittingSize.width)
+        return look.agent == nil ? min(width, Self.widest) : width
+    }
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: ComposerMetrics.rowPadding * 2 + (iconSide > 0 ? iconSide + 6 : 0) + wordsWidth + (look.chevron ? 15 : 0), height: ComposerMetrics.rowControl)
+    }
+    override func layout() {
+        super.layout()
+        var x = ComposerMetrics.rowPadding
+        icon.frame = NSRect(x: x, y: bounds.midY - 8, width: iconSide, height: 16)
+        if iconSide > 0 { x += iconSide + 6 }
+        let end = bounds.width - ComposerMetrics.rowPadding - (look.chevron ? 15 : 0), tall = ceil(words.fittingSize.height)
+        words.frame = NSRect(x: x, y: bounds.midY - tall / 2, width: max(0, min(wordsWidth, end - x)), height: tall)
+        chevron.frame = NSRect(x: words.frame.maxX + 5, y: bounds.midY - 5, width: 10, height: 10)
+    }
+}
+
+extension NSImageView {
+    /// An agent's own mark, in its colour; a shell's is the terminal symbol, `shell` points large.
+    func showMark(_ cli: String, shell: CGFloat = 13) {
+        let mark = PageSessionMark(cli: cli).asset.flatMap { NSImage(named: $0)?.copy() as? NSImage }
+        mark?.isTemplate = true
+        image = mark ?? NSImage(systemSymbolName: "terminal", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: shell, weight: .regular))
+        contentTintColor = mark == nil ? .secondaryLabelColor : AgentDrivers.driver(for: cli).sidebarTint
+        imageScaling = mark == nil ? .scaleNone : .scaleProportionallyUpOrDown
+        setAccessibilityElement(false)
+    }
+}
+
+/// A row of the app's pickers: an icon and a name, what it means under that, filled under the pointer and when it is the one
+/// picked. A check, or anything else, trails it.
+final class PickRow: HoverTile {
+    struct Look {
+        var title: String
+        var detail: String?
+        var symbol: String?
+        /// Its agent's mark in the symbol's place.
+        var cli: String?
+        var selected = false
+        /// Marks the picked one with a check rather than a fill.
+        var checks = false
+        var size: CGFloat = 14
+        var trailing: [NSView] = []
+    }
+    var chosen: () -> Void
+    private let least: CGFloat
+
+    init(_ look: Look, height: CGFloat = 34, identifier: String? = nil, chosen: @escaping () -> Void) {
+        self.chosen = chosen
+        least = height
+        super.init(radius: 8)
+        refusesFirstResponder = true
+        rest = look.selected && !look.checks ? Theme.palette.surfaceHover.nsColor : nil
+        let title = NSTextField.line(look.title, font: .systemFont(ofSize: look.size), cut: .byTruncatingMiddle)
+        let words = NSStackView(views: [title])
+        words.orientation = .vertical
+        words.alignment = .leading
+        words.spacing = 2
+        if let detail = look.detail {
+            let note = NSTextField.note(detail, font: .systemFont(ofSize: 12), color: .secondaryLabelColor)
+            note.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            words.addArrangedSubview(note)
+        }
+        var leading: [NSView] = []
+        if look.symbol != nil || look.cli != nil {
+            let icon = NSImageView()
+            if let cli = look.cli { icon.showMark(cli) } else {
+                icon.image = look.symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }?.withSymbolConfiguration(.init(pointSize: look.size, weight: .regular))
+                icon.contentTintColor = .secondaryLabelColor
             }
-            .padding(.horizontal, 10).frame(minHeight: 32)
-            .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(selected || hovering ? Theme.surfaceHover : .clear))
-            .contentShape(Rectangle())
+            icon.setAccessibilityElement(false)
+            icon.widthAnchor.constraint(equalToConstant: 18).isActive = true
+            icon.heightAnchor.constraint(equalToConstant: 16).isActive = true
+            leading.append(icon)
         }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .help(title)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        var trailing = look.trailing
+        if look.checks {
+            let check = NSImageView(image: NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)!.withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))!)
+            check.alphaValue = look.selected ? 1 : 0
+            check.setContentHuggingPriority(.required, for: .horizontal)
+            trailing.append(check)
+        }
+        words.setHuggingPriority(.init(1), for: .horizontal)
+        let row = NSStackView(views: leading + [words] + trailing)
+        row.spacing = 10
+        row.alignment = look.detail == nil ? .centerY : .top
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10), row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            row.centerYAnchor.constraint(equalTo: centerYAnchor), row.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 7),
+            heightAnchor.constraint(greaterThanOrEqualToConstant: height)])
+        // A line of one row is as tall as asked, one with more as tall as its words.
+        let snug = heightAnchor.constraint(equalToConstant: height)
+        snug.priority = .defaultLow
+        snug.isActive = true
+        describe(look.title, identifier: identifier)
+        for element in [self, cell].compactMap({ $0 as? any NSAccessibilityProtocol }) { element.setAccessibilitySelected(look.selected) }
+    }
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
+    override func press() { chosen() }
+}
+
+/// Rows one under another in a panel of `width`.
+func pickList(_ rows: [NSView], width: CGFloat, inset: CGFloat = 6) -> NSStackView {
+    let list = NSStackView(views: rows)
+    list.orientation = .vertical
+    list.alignment = .leading
+    list.spacing = 1
+    list.edgeInsets = NSEdgeInsets(top: inset, left: inset, bottom: inset, right: inset)
+    list.translatesAutoresizingMaskIntoConstraints = false
+    list.widthAnchor.constraint(equalToConstant: width).isActive = true
+    rows.forEach { $0.widthAnchor.constraint(equalToConstant: width - 2 * inset).isActive = true }
+    return list
+}
+
+/// Asks for files and folders, over the view's window.
+@MainActor func pickFiles(over view: NSView, then done: @escaping ([URL]) -> Void) {
+    let panel = NSOpenPanel()
+    panel.canChooseDirectories = true
+    panel.allowsMultipleSelection = true
+    let answer = { (response: NSApplication.ModalResponse) in done(response == .OK ? panel.urls : []) }
+    if let window = view.window { panel.beginSheetModal(for: window, completionHandler: answer) } else { panel.begin(completionHandler: answer) }
+}
+
+/// The row's agent menu: the agent's mark, its model and effort, opening the model panel under it.
+final class ComposerAgentButton: ComposerPill {
+    private let drop = DropPanel()
+    private let content: (_ close: @escaping () -> Void) -> NSView
+    /// Read in place of the title while the panel is open: the label does not change as the pick does.
+    private let openLabel: String?
+    /// Told as the panel opens and closes, for one that something besides the button opens too.
+    var opened: (Bool) -> Void = { _ in }
+    var isOpen: Bool { drop.isOpen }
+    private var closedLook: Look
+
+    init(help: String, identifier: String, openLabel: String? = nil, content: @escaping (_ close: @escaping () -> Void) -> NSView) {
+        self.content = content
+        self.openLabel = openLabel
+        closedLook = Look(agent: .shell, title: "", chevron: true)
+        super.init(closedLook, identifier: identifier)
+        toolTip = help
+        press = { [weak self] in if let self { open(!isOpen) } }
+        drop.closed = { [weak self] in
+            guard let self else { return }
+            look = closedLook
+            opened(false)
+        }
+    }
+    func show(agent: SessionAgent, title: String, detail: String? = nil) {
+        closedLook = Look(agent: agent, title: title, detail: detail, chevron: true)
+        look = isOpen ? openLook : closedLook
+    }
+    private var openLook: Look {
+        var look = closedLook
+        look.active = true
+        if let openLabel { look.title = openLabel; look.detail = nil; look.muted = true }
+        return look
+    }
+    func open(_ on: Bool) {
+        guard on != isOpen else { return }
+        guard on else { return drop.close() }
+        drop.open(content { [weak self] in self?.drop.close() }, under: self)
+        guard isOpen else { return }
+        look = openLook
+        opened(true)
+    }
+    override func viewWillMove(toWindow window: NSWindow?) { super.viewWillMove(toWindow: window); if window == nil { drop.close() } }
+}
+
+/// A page with a message box on it: the `/` and `@` menu hangs over the box, and the page is told once a layout has settled where
+/// the box came to stand.
+class ComposerPage: PaintedView {
+    let suggestions: ComposerSuggestions
+    /// The sheet the menu hangs over.
+    var sheet: NSView? { nil }
+    private var settling = false
+
+    init(suggestions: ComposerSuggestions) {
+        self.suggestions = suggestions
+        super.init(.windowBackgroundColor)
+    }
+    func settled() {}
+
+    /// Keeps `column` in the middle, `margin` from each side and no wider than the box may be. Told by the page's own size rather than
+    /// tied to it: a tie would hold the page, and its window, to the column's greatest width.
+    func keep(_ column: NSView, margin: CGFloat) {
+        let width = column.widthAnchor.constraint(equalToConstant: 0)
+        width.priority = .init(999)
+        kept = (width, margin)
+        fitColumn()
+        NSLayoutConstraint.activate([width, column.centerXAnchor.constraint(equalTo: centerXAnchor)])
+    }
+    private var kept: (width: NSLayoutConstraint, margin: CGFloat)?
+    private func fitColumn() {
+        guard let kept else { return }
+        kept.width.constant = max(0, min(ComposerMetrics.width, bounds.width - 2 * kept.margin))
+    }
+    override func setFrameSize(_ size: NSSize) { super.setFrameSize(size); fitColumn() }
+
+    override func layout() {
+        super.layout()
+        placeSuggestions()
+        guard !settling else { return }
+        settling = true
+        // A field's own height follows its width, a pass later than its frame.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            settling = false
+            guard window != nil, bounds.width > 0 else { return }
+            placeSuggestions()
+            settled()
+        }
+    }
+    private func placeSuggestions() {
+        guard !suggestions.isHidden, let sheet else { return }
+        let box = sheet.convert(sheet.bounds, to: self), tall = min(suggestions.height, max(0, box.minY - 12))
+        let frame = NSRect(x: box.minX, y: box.minY - 6 - tall, width: box.width, height: tall)
+        if suggestions.frame != frame { suggestions.frame = frame }
     }
 }
 
-/// A row of Start's pickers: an icon and a name, filled under the pointer and when it is the one
-/// picked; `accessory` trails it.
-struct PickerRow<Icon: View>: View {
-    let title: String
-    var selected = false
-    let icon: Icon
-    var accessory: AnyView?
-    let action: () -> Void
-    @State private var hovering = false
-
-    init(title: String, selected: Bool = false, accessory: AnyView? = nil, @ViewBuilder icon: () -> Icon,
-         action: @escaping () -> Void) {
-        self.title = title; self.selected = selected; self.accessory = accessory; self.icon = icon(); self.action = action
-    }
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                icon.frame(width: 18)
-                Text(title).font(.system(size: 14)).lineLimit(1).truncationMode(.middle)
-                Spacer(minLength: 0)
-                if let accessory { accessory }
-            }
-            .padding(.horizontal, 10).frame(height: 34)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(selected || hovering ? Theme.surfaceHover : .clear))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-}
-
-extension PickerRow where Icon == AnyView {
-    init(symbol: String, title: String, selected: Bool = false, action: @escaping () -> Void) {
-        self.init(title: title, selected: selected, icon: {
-            AnyView(Image(systemName: symbol).font(.system(size: 14)).foregroundStyle(.secondary))
-        }, action: action)
-    }
+/// Views one over another that let through every click not on one of them.
+final class ClearStack: NSStackView {
+    override func hitTest(_ point: NSPoint) -> NSView? { let hit = super.hitTest(point); return hit === self ? nil : hit }
 }

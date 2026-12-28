@@ -1,9 +1,8 @@
 import AppKit
 import Observation
-import SwiftUI
 
 /// The main window's columns, as AppKit lays out Xcode's: the sidebar, the screen
-/// (`AppCoordinatorView`), and the shown workspace's context pane as the inspector. The toolbar tracks
+/// (`ScreenColumnController`), and the shown workspace's context pane as the inspector. The toolbar tracks
 /// both dividers, so each column has its own section of it (`MainToolbarController`). AppKit keeps
 /// each column to its minimum width, so no drag or window resize can squeeze one to nothing.
 ///
@@ -30,12 +29,9 @@ import SwiftUI
         let coordinator = model.coordinator
         self.coordinator = coordinator
         let sidebar = MainSidebarController(coordinator: coordinator)
-        let content = NSHostingController(rootView: MainContentColumn(model: model))
+        let content = ScreenColumnController(model: model)
         // The pane draws its own tab strip under the toolbar, clear of the toolbar's pane toggle.
-        let pane = NSHostingController(rootView: MainPaneColumn(coordinator: coordinator))
-        // The columns' widths are the split view's to decide, not their content's.
-        content.sizingOptions = []
-        pane.sizingOptions = []
+        let pane = PaneColumnController(coordinator: coordinator)
         sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
         sidebarItem.minimumThickness = MainWindowMetrics.sidebarMin
         sidebarItem.maximumThickness = MainWindowMetrics.sidebarMax
@@ -190,90 +186,73 @@ enum MainWindowMetrics {
     static let paneMin: CGFloat = 320
 }
 
-/// The screen's column.
-private struct MainContentColumn: View {
-    let model: AppViewModel
-
-    var body: some View {
-        AppCoordinatorView(coordinator: model.coordinator)
-            .modifier(SettingsWindowOpener(model: model))
-    }
-}
-
-/// Hands the environment's `openSettings` to the app model, for opens that do not start in a
-/// view: the sidebar gear's command, and the workflow hooks' jump to CLIs.
-private struct SettingsWindowOpener: ViewModifier {
-    let model: AppViewModel
-    @Environment(\.openSettings) private var openSettings
-
-    func body(content: Content) -> some View {
-        content.onAppear { model.openSettingsWindow = { openSettings() } }
-    }
-}
-
-/// Keep the list in a child hosting controller so it receives the toolbar safe area.
+/// The sidebar's column: its list over the backdrop, once the root model exists.
 private final class MainSidebarController: NSViewController {
-    private let list: NSHostingController<MainSidebarColumn>
+    private let coordinator: AppCoordinator
+    private var list: SidebarView?
+    private var observing: Observing?
 
     init(coordinator: AppCoordinator) {
-        list = NSHostingController(rootView: MainSidebarColumn(coordinator: coordinator))
-        // The column's width is the split view's to decide, not its content's.
-        list.sizingOptions = []
+        self.coordinator = coordinator
         super.init(nibName: nil, bundle: nil)
     }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    isolated deinit { observing?.end() }
 
+    override func loadView() {
+        view = SidebarBackdropView()
+        observing = Observing(reading: { [coordinator] in coordinator.rootModel }) { [weak self] in self?.show($0) }
+    }
+    private func show(_ model: RootViewModel?) {
+        list?.removeFromSuperview()
+        list = model.map { SidebarView(viewModel: $0) }
+        list?.fill(view)
+    }
+}
+
+/// The context pane's column: the shown workspace's pane (`SessionWorkspaceDeck`). The pane stays while the column shuts,
+/// so what closes is the pane that was open: not an empty one, nor the hidden pane of the session switched to. The
+/// column reaches the window's top, under the toolbar's pane section, which AppKit reports to the
+/// pane as the safe area. An opaque background covers the inspector glass while a page loads.
+private final class PaneColumnController: NSViewController {
+    private let coordinator: AppCoordinator
+    private let deck = SessionWorkspaceDeck(part: .pane)
+    /// A paired Mac's session has no workspace here: its pane stands over the deck, there while
+    /// the column shuts too, so the last session's is not seen in its place.
+    private var remote: (id: ObjectIdentifier, page: NSViewController)?
+    private let edge = PaintedView(Theme.palette.border.nsColor)
+    private var observing: Observing?
+
+    init(coordinator: AppCoordinator) {
+        self.coordinator = coordinator
+        super.init(nibName: nil, bundle: nil)
+    }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func loadView() {
-        let backdrop = SidebarBackdropView()
-        view = backdrop
-        addChild(list)
-        list.view.translatesAutoresizingMaskIntoConstraints = false
-        backdrop.addSubview(list.view)
-        NSLayoutConstraint.activate([
-            list.view.leadingAnchor.constraint(equalTo: backdrop.leadingAnchor),
-            list.view.trailingAnchor.constraint(equalTo: backdrop.trailingAnchor),
-            list.view.topAnchor.constraint(equalTo: backdrop.topAnchor),
-            list.view.bottomAnchor.constraint(equalTo: backdrop.bottomAnchor),
-        ])
+        view = PaintedView(.windowBackgroundColor)
+        addChild(deck)
+        deck.view.fill(view)
+        edge.frame = NSRect(x: 0, y: 0, width: Theme.Size.hairline, height: view.bounds.height)
+        edge.autoresizingMask = [.height]
+        view.addSubview(edge)
+        observing = Observing { [weak self] in self?.update() }
     }
-}
 
-/// The sidebar's list, once the root model exists.
-private struct MainSidebarColumn: View {
-    let coordinator: AppCoordinator
-
-    var body: some View {
-        if let viewModel = coordinator.rootModel { SidebarView(viewModel: viewModel) }
+    private func update() {
+        deck.update(workspaces: coordinator.deckWorkspaces, shown: coordinator.inspectorWorkspace)
+        let session = coordinator.shownRemoteSession
+        guard session.map(ObjectIdentifier.init) != remote?.id else { return }
+        remote?.page.view.removeFromSuperview()
+        remote?.page.removeFromParent()
+        remote = nil
+        guard let session else { return }
+        let page = RemoteSessionPane(model: session)
+        addChild(page)
+        page.view.fill(view)
+        view.addSubview(edge)
+        remote = (ObjectIdentifier(session), page)
     }
-}
 
-/// The context pane's column: a deck of every workspace's pane, the one the column is open for on
-/// top, so a switch between sessions rebuilds no pane and takes no web view out of the window, as the
-/// screen's deck does for their terminals. The pane stays while the column shuts, so what closes is
-/// the pane that was open: not an empty one, nor the hidden pane of the session switched to. The
-/// column reaches the window's top, under the toolbar's pane section, which AppKit reports to each
-/// pane as the safe area. An opaque background covers the inspector glass while a page loads.
-private struct MainPaneColumn: View {
-    let coordinator: AppCoordinator
-
-    var body: some View {
-        SessionWorkspaceDeck(workspaces: coordinator.deckWorkspaces, shown: coordinator.inspectorWorkspace, part: .pane)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Theme.paneBackground)
-            .ignoresSafeArea(.container, edges: .top)
-            // A paired Mac's session has no workspace here: its pane stands over the deck, there while
-            // the column shuts too, so the last session's is not seen in its place. Outside the line
-            // above, which would leave it no safe area to draw its strip in.
-            .overlay {
-                if let remote = coordinator.shownRemoteSession {
-                    RemoteSessionPane(model: remote).id(ObjectIdentifier(remote))
-                        .background(Theme.paneBackground)
-                }
-            }
-            .overlay(alignment: .leading) {
-                Rectangle().fill(Theme.border).frame(width: Theme.Size.hairline).accessibilityHidden(true)
-                    .ignoresSafeArea(.container, edges: .top)
-            }
-    }
+    isolated deinit { observing?.end() }
 }

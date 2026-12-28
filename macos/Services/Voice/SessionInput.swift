@@ -26,6 +26,27 @@ import Observation
         if version == submitted { text = "" }
     }
 
+    /// The draft over the terminal is on its way, or why it did not go.
+    private(set) var sendingLine = false
+    private(set) var lineError: String?
+
+    /// Sends the terminal's shared draft to its prompt, and Return.
+    func sendLine(to session: TerminalSession) {
+        guard !sendingLine, !text.isEmpty else { return }
+        let line = text, run = session.termID, submitted = version
+        sendingLine = true
+        lineError = nil
+        Task {
+            defer { sendingLine = false }
+            do {
+                guard run == session.termID else { throw PtyError.closed }
+                let target = try await session.draftDestination()
+                try await session.deliverDraft(line, send: true, to: target, sharedVersion: submitted)
+                if text == line { text = "" }
+            } catch { lineError = error.localizedDescription }
+        }
+    }
+
     struct PendingSend {
         let client: String
         let recording: UUID

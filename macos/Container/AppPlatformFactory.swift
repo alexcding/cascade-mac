@@ -59,7 +59,7 @@ extension AppPlatformFactory {
         return ViewerStore(cacheURL: directory?.appendingPathComponent("page-tabs.json"),
                     browserHistory: BrowserHistoryStore(fileURL: directory?.appendingPathComponent("browser-history.json")),
                     browserBookmarks: BrowserBookmarkStore(fileURL: directory?.appendingPathComponent("browser-bookmarks.json")),
-                    pageFactory: BrowserPageFactory(dialogs: dialogs, adBlocker: .shared),
+                    pageFactory: BrowserPageFactory(dialogs: dialogs),
                     documentFactory: documents, closeCoordinator: close)
     }
     func workspaceLauncher() -> WorkspaceLaunchViewModel { WorkspaceLaunchViewModel(launcher: launcher) }

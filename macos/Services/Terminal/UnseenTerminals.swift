@@ -1,8 +1,7 @@
 import AppKit
-import SwiftUI
 
 /// Terminals started here with no screen showing them: a paired Mac started a session of this
-/// Mac. Each is mounted as a screen here mounts it (`TerminalPane`), in a window that is never
+/// Mac. Each is mounted as a screen here mounts it (`TerminalPaneController`), in a window that is never
 /// shown, so it starts exactly as one opened here does, at the size given; it leaves when a screen
 /// here shows the session (`release`), which then takes its view and sizes it as it does any.
 @MainActor final class UnseenTerminals {
@@ -20,17 +19,17 @@ import SwiftUI
         let frame = NSRect(origin: .zero, size: size)
         let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let host = NSHostingView(rootView: TerminalPane(session: terminal).frame(width: size.width, height: size.height))
-        host.frame = frame
-        window.contentView = host
+        window.contentViewController = TerminalPaneController(session: terminal)
+        window.setContentSize(size)
         // Laid out now, so the surface exists before the terminal starts.
-        host.layoutSubtreeIfNeeded()
+        window.contentView?.layoutSubtreeIfNeeded()
         windows[key] = (window, terminal)
     }
 
     /// Lets the terminal's view go, for a screen here that shows it, or as the session goes.
     func release(_ key: String) {
         guard let window = windows.removeValue(forKey: key)?.window else { return }
+        window.contentViewController = nil
         window.contentView = nil
         window.close()
     }

@@ -70,8 +70,7 @@ public final class AppViewModel {
     /// The requests each watched terminal is waiting on, oldest first: an agent can ask again
     /// before the first is answered, and each must be shown in turn, not dropped.
     @ObservationIgnored private var offeredPermissions: [String: [AgentPermissionPrompt]] = [:]
-    /// Opens the Settings window. The main window installs SwiftUI's `openSettings` here, since
-    /// that action only exists in a view's environment.
+    /// Opens the Settings window. The app delegate, which owns it, installs this.
     @ObservationIgnored var openSettingsWindow: (() -> Void)?
     @ObservationIgnored var showMainWindow: (() -> Void)?
     /// Seconds between reads of a screen someone keeps looking at: the backend's poll interval.
@@ -268,7 +267,7 @@ public final class AppViewModel {
             self.showMainWindow?()
         }), copy: copy)
         dashboard?.snapshotChanged = { [weak self] in self?.cachedResolverPullRequests = nil; self?.updateWorkspaceReviewState() }
-        _ = coordinator.makeSettings(factory: settingsFactory ?? NativeSettingsFeatureFactory(desktop: desktop, copy: copy, adBlocker: .shared), shell: shell, runtime: self)
+        _ = coordinator.makeSettings(factory: settingsFactory ?? NativeSettingsFeatureFactory(desktop: desktop, copy: copy), shell: shell, runtime: self)
         viewer.prepareContext = { [weak self] context in
             guard let self else { return }
             context.configureWorkspace(factory: workspaceFactory, service: self)

@@ -1,5 +1,5 @@
 //! `POST /api/pull-requests/rpc {method, params}`: what the Pull Requests page asks for. The page
-//! is Synara's own (`macos/web/chat`, the pull requests entry), so each method takes Synara's input
+//! was Synara's own before the app drew it (`macos/Scenes/PullRequests`), so each method takes Synara's input
 //! and answers in the shape of its contract (`packages/contracts/src/pullRequests.ts`,
 //! `githubInbox.ts`), ported from `pullRequests/pullRequestOperations.ts` and
 //! `git/Layers/GitHubCli.ts`. Pull requests only: Synara lists issues beside them, Cascade does not.

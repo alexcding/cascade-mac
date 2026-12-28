@@ -113,8 +113,6 @@ final class BrowserWebView: WKWebView {
     /// page menu's Open Link in New Window — and false for a scripted `window.open` or a popup that
     /// asked for window features, both of which need the child web view back for their opener.
     @ObservationIgnored var openPopup: ((URL, WKWebViewConfiguration, _ openedLink: Bool) -> WKWebView?)?
-    /// Set by the page factory: attaches the shared web-extension controller (ad blocking).
-    @ObservationIgnored var configureWebView: (WKWebViewConfiguration) -> Void = { _ in }
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     /// The page was let go while nobody saw it (`PageSleeper`), and loads again when it is shown.
     private(set) var asleep = false
@@ -148,7 +146,7 @@ final class BrowserWebView: WKWebView {
     var record: WebPageRecord { .init(id: id, url: parkedURL?.absoluteString ?? url, title: title) }
 
     /// Makes the page and loads it, unless it is there or has no address yet: a New Tab draws its own start page,
-    /// and the first web view of a launch starts WebKit's processes and the ad blocker's.
+    /// and the first web view of a launch starts WebKit's processes.
     func loadIfNeeded() {
         guard webView == nil, asleep || safeWebURL(record.url) != nil else { return }
         materialize()
@@ -163,7 +161,6 @@ final class BrowserWebView: WKWebView {
         // WebKit's bare default UA has no "Version/x Safari/x" suffix, so sites such as Google
         // treat it as an unknown browser and serve their legacy layout. Present as Safari.
         configuration.applicationNameForUserAgent = Self.safariApplicationName
-        configureWebView(configuration)
         // Remote pages never receive a document bridge, local file read access,
         // terminal handlers, or app scripts they could see (`PageEdits` has a world of its own).
         PageMenuTracking.observe()

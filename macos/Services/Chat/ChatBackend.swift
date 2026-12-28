@@ -1,7 +1,6 @@
 import AppKit
 import Foundation
 import Observation
-import SwiftUI
 import UniformTypeIdentifiers
 
 /// Which chat it is and the folder it works in, which the files it names are looked for in.

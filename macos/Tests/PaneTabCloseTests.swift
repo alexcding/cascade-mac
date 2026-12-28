@@ -1,313 +1,188 @@
 import AppKit
 import Foundation
-import Observation
-import SwiftUI
 import Testing
 
-/// The pane's track, closing tabs from the leading end, the trailing end and the middle and opening
-/// them in the same places, drawn in a real window and read back frame by frame: a closed tab folds
-/// back into its leading edge and an opened one opens out from it, the others moving with its edge.
+/// The pane's track in a real window, read back as it moves: a closed tab folds back into its leading edge and an opened one opens
+/// out from it, the others moving with its edge.
+@MainActor private final class Strip {
+    let track = TabTrack(), window: NSWindow
+    var ids: [String], active: String?, edits = 0, scope = "one"
 
-@MainActor @Observable private final class StripTabs {
-    var ids: [String]
-    var active: String?
-    /// Tabs opened and closed, as `WorkspaceContext.tabEdits`: what the row animates on.
-    var edits = 0
-    init(_ ids: [String], active: String?) { self.ids = ids; self.active = active }
-
-    /// As the pane closes a tab: the selected one hands the selection to the last tab.
-    func close(_ id: String) {
-        guard let index = ids.firstIndex(of: id) else { return }
-        ids.remove(at: index); edits += 1
-        if active == id { active = ids.last }
+    init(_ ids: [String], active: String?, width: CGFloat = 1000) {
+        _ = NSApplication.shared
+        self.ids = ids; self.active = active
+        window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: width, height: 52), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        track.fill(window.contentView!)
+        window.showAside()
+        show()
+        window.contentView!.layoutSubtreeIfNeeded()
     }
+    func show() { track.show(ids.map { TabTrack.Tab(id: $0, title: "Tab \($0)", icon: NSImage(systemSymbolName: "globe", accessibilityDescription: nil)) }, active: active, scope: scope, edits: edits) }
+    func close(_ id: String) { ids.removeAll { $0 == id }; edits += 1; if active == id { active = ids.last }; show() }
+    func open(_ id: String, at index: Int) { ids.insert(id, at: index); edits += 1; active = id; show() }
 
-    /// As the pane opens a tab: in its place, and selected.
-    func open(_ id: String, at index: Int) {
-        ids.insert(id, at: index); edits += 1
-        active = id
+    /// Every place the tabs stood at until they came to rest, a frame at a time by a clock of the test's own.
+    func watch(_ change: (Strip) -> Void) -> [[(id: String, frame: NSRect)]] {
+        var now: CFTimeInterval = 0
+        track.clock = { now }
+        var seen = [track.places]
+        change(self)
+        seen.append(track.places)
+        while now < 0.4 { now += 1.0 / 60; track.step(); seen.append(track.places) }
+        return seen
     }
-}
-
-/// What each tab view showed, by the storage it was drawn with: a storage seen under two ids is a
-/// view SwiftUI reused for another tab.
-@MainActor private final class ProbeLog {
-    var shown: [UUID: Set<String>] = [:]
-    func saw(_ id: String, _ token: UUID) { shown[token, default: []].insert(id) }
-    var reused: [Set<String>] { shown.values.filter { $0.count > 1 } }
-}
-
-private struct Probe: View {
-    let id: String
-    let color: NSColor
-    let log: ProbeLog
-    @State private var token = UUID()
-    var body: some View {
-        Rectangle().fill(Color(nsColor: color))
-            .frame(maxWidth: .infinity).frame(height: 28)
-            .onChange(of: id, initial: true) { _, id in log.saw(id, token) }
-    }
-}
-
-/// Hues far enough apart to be told from each other as a display gives them back: green comes back yellower.
-private let probeColors: [String: NSColor] = [
-    "A": NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1), "B": NSColor(srgbRed: 0, green: 0.8, blue: 0, alpha: 1),
-    "C": NSColor(srgbRed: 0, green: 0, blue: 1, alpha: 1), "D": NSColor(srgbRed: 1, green: 0.8, blue: 0, alpha: 1),
-    "E": NSColor(srgbRed: 0.8, green: 0, blue: 0.8, alpha: 1), "F": NSColor(srgbRed: 0, green: 0.8, blue: 0.8, alpha: 1),
-    "G": NSColor(srgbRed: 0.75, green: 1, blue: 0, alpha: 1), "H": NSColor(srgbRed: 0, green: 0.5, blue: 1, alpha: 1),
-    "I": NSColor(srgbRed: 1, green: 0, blue: 0.5, alpha: 1),
-]
-
-private struct StripHost: View {
-    let tabs: StripTabs
-    let log: ProbeLog
-    var body: some View {
-        CompactTabPill(ids: tabs.ids, activeID: tabs.active, available: 1000, maxTabWidth: CompactTabMetrics.maxStripTabWidth,
-                       select: { tabs.active = $0 }, move: { _, _ in }, edits: tabs.edits) { id, _ in
-            // As the pane draws a tab: from the model, so a tab that has closed has nothing to draw.
-            if tabs.ids.contains(id) { Probe(id: id, color: probeColors[id]!, log: log) }
+    func button(_ words: String) -> NSButton? {
+        func find(_ view: NSView) -> NSButton? {
+            if let button = view as? NSButton, button.accessibilityLabel() == words || button.cell?.accessibilityLabel() == words { return button }
+            return view.subviews.lazy.compactMap(find).first
         }
-        .environment(\.compactTabStyle, .track)
-        // As the pane's row (`BrowserCompactTabBar`): the strip's edits are animated.
-        .animation(.snappy(duration: 0.3), value: tabs.edits)
-        .frame(width: 1000, height: 40, alignment: .leading)
-        .background(Color.white)
+        return find(track)
     }
 }
 
-private typealias StripCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
-
-/// One run of a tab's colour across the row, in points.
-private struct Run: Equatable { let name: String; let start: Int; let end: Int; var width: Int { end - start + 1 } }
-
-/// The row as runs of tab colours, the strip's own background left out.
-@MainActor private func runs(_ bitmap: NSBitmapImageRep, scale: CGFloat) -> [Run] {
-    var result: [Run] = []
-    var current: String?, start = 0
-    let y = bitmap.pixelsHigh / 2
-    for x in 0...1000 {
-        var name = "_"
-        if x < 1000, let pixel = bitmap.colorAt(x: Int((CGFloat(x) + 0.5) * scale), y: y)?.usingColorSpace(.sRGB),
-           pixel.saturationComponent > 0.3, pixel.brightnessComponent > 0.4 {
-            // By hue: the capture comes back in the display's colour space, so exact values drift.
-            let best = probeColors.min { hueDistance($0.value.hueComponent, pixel.hueComponent) < hueDistance($1.value.hueComponent, pixel.hueComponent) }!
-            name = hueDistance(best.value.hueComponent, pixel.hueComponent) < 0.06 ? best.key : "?"
-        }
-        if name != current {
-            if let current, current != "_" { result.append(Run(name: current, start: start, end: x - 1)) }
-            current = name; start = x
-        }
-    }
-    // Mid-slide a tab stands on a fraction of a point, and the rule before it can cut a pixel off its
-    // edge: one tab's runs that close a gap that small are one run.
-    return result.reduce(into: []) { merged, run in
-        if let last = merged.last, last.name == run.name, run.start - last.end <= 3 {
-            merged[merged.count - 1] = Run(name: run.name, start: last.start, end: run.end)
-        } else { merged.append(run) }
+/// The tabs share the track's inside equally, 2 apart.
+private func expectEqualShares(_ places: [(id: String, frame: NSRect)]) {
+    let inside = 1000 - 2 * CompactTabMetrics.trackInset
+    let share = (inside - CGFloat(places.count - 1) * CompactTabMetrics.tabSpacing) / CGFloat(places.count)
+    for (index, place) in places.enumerated() {
+        #expect(abs(place.frame.width - share) < 0.5 && abs(place.frame.minX - CompactTabMetrics.trackInset - CGFloat(index) * (share + CompactTabMetrics.tabSpacing)) < 0.5, "\(place)")
     }
 }
 
-private func hueDistance(_ a: CGFloat, _ b: CGFloat) -> CGFloat { min(abs(a - b), 1 - abs(a - b)) }
-
-private func describe(_ runs: [Run]) -> String { runs.map { "\($0.name)\($0.start)-\($0.end)" }.joined(separator: " ") }
-
-/// Makes `change` to A…E with `active` selected, drawing each tab as the pane does — from the model,
-/// so a closed tab has nothing of its own to draw — and records the strip for half a second.
-@MainActor private func record(active: String?, ids: [String] = ["A", "B", "C", "D", "E"], prepare: (StripTabs) -> Void = { _ in }, change: (StripTabs) -> Void) async throws -> (before: [Run], frames: [(ms: Double, runs: [Run])], after: [Run], reused: [Set<String>]) {
-    _ = NSApplication.shared
-    let capture = unsafeBitCast(try #require(dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage")), to: StripCapture.self)
-    let tabs = StripTabs(ids, active: active)
-    let log = ProbeLog()
-    let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 1000, height: 40), styleMask: [.borderless], backing: .buffered, defer: false)
-    window.isReleasedWhenClosed = false
-    window.appearance = NSAppearance(named: .aqua)
-    window.contentView = NSHostingView(rootView: StripHost(tabs: tabs, log: log))
-    window.showAside()
-    defer { window.close() }
-    func frame() throws -> [Run] {
-        let image = try #require(capture(.null, 1 << 3, UInt32(window.windowNumber), 1 | 8)?.takeRetainedValue())
-        let bitmap = NSBitmapImageRep(cgImage: image)
-        return runs(bitmap, scale: CGFloat(bitmap.pixelsWide) / 1000)
-    }
-    try await Task.sleep(for: .milliseconds(400))
-    prepare(tabs)
-    try await Task.sleep(for: .milliseconds(500))
-    let before = try frame()
-    change(tabs)
-    var frames: [(ms: Double, runs: [Run])] = []
-    let start = Date()
-    while Date().timeIntervalSince(start) < 0.5 {
-        try await Task.sleep(for: .milliseconds(10))
-        frames.append((Date().timeIntervalSince(start) * 1000, try frame()))
-    }
-    try await Task.sleep(for: .milliseconds(300))
-    return (before, frames, try frame(), log.reused)
-}
-
-private typealias Recording = (before: [Run], frames: [(ms: Double, runs: [Run])], after: [Run], reused: [Set<String>])
-
-/// The first frame that changed, if it came soon enough to show the animation's start.
-private func early(_ recording: Recording) -> (ms: Double, runs: [Run])? {
-    recording.frames.first { $0.runs != recording.before }.flatMap { $0.ms < 200 ? $0 : nil }
-}
-
-/// Records `change`, again when the first changed frame came too late to show the animation: the
-/// main actor was busy (the rest of the suite runs alongside), or it caught too few frames to see
-/// the animation: such a run says nothing.
-@MainActor private func recordInTime(active: String, inTime: (Recording) -> Bool = { early($0) != nil && $0.frames.count >= 15 },
-                                      change: (StripTabs) -> Void) async throws -> Recording {
-    var recording = try await record(active: active, change: change)
-    for _ in 0..<4 where !inTime(recording) { recording = try await record(active: active, change: change) }
-    return recording
-}
-
-/// Writes a run's frames to `$PANE_TABS_REPORT/<name>.txt` when that is set (pass it to the test
-/// process as `TEST_RUNNER_PANE_TABS_REPORT`), to read what the strip did.
-private func dump(_ recording: Recording, as name: String) {
-    guard let folder = ProcessInfo.processInfo.environment["PANE_TABS_REPORT"] else { return }
-    try? report(recording).write(toFile: "\(folder)/\(name).txt", atomically: true, encoding: .utf8)
-}
-
-private func report(_ recording: Recording) -> String {
-    "before: \(describe(recording.before))\n" + recording.frames.map { String(format: "%3.0fms ", $0.ms) + describe($0.runs) }.joined(separator: "\n")
-        + "\nafter: \(describe(recording.after))"
-}
-
-/// What holds while a tab comes or goes: no view drawn for another tab, no frame with a colour of
-/// no tab, frames between how the strip was and how it ends (so it animated), and the tab that
-/// changes only ever growing as it opens or narrowing as it closes, never jumping.
-private func expectAnimated(_ recording: Recording, tab: String, opening: Bool, label: String) {
-    #expect(recording.reused.isEmpty, "\(label): a view drawn for one tab was reused for another: \(recording.reused)")
-    let between = recording.frames.filter { $0.runs != recording.before && $0.runs != recording.after }
-    #expect(between.count >= 3, "\(label): too few frames in between to be an animation:\n\(report(recording))")
-    var last: Int? = opening ? 0 : recording.before.first { $0.name == tab }?.width
-    for (number, frame) in recording.frames.enumerated() {
-        #expect(!frame.runs.contains { $0.name == "?" }, "\(label) frame \(number): \(describe(frame.runs))")
-        let width = frame.runs.first { $0.name == tab }?.width ?? 0
-        if let previous = last {
-            #expect(opening ? width >= previous - 2 : width <= previous + 2,
-                    "\(label) frame \(number): \(tab) went from \(previous) to \(width):\n\(report(recording))")
-        }
-        last = width
-    }
-    // Drawn part way, not gone at once and its slot left empty.
-    let full = opening ? recording.after.first { $0.name == tab }?.width ?? 0 : recording.before.first { $0.name == tab }?.width ?? 0
-    #expect(between.contains { frame in frame.runs.contains { $0.name == tab && $0.width > 8 && $0.width < full - 8 } },
-            "\(label): \(tab) is never seen part way:\n\(report(recording))")
-}
-
-/// The tabs share the track's 1000 points equally, 2 apart.
-private func expectEqualShares(_ runs: [Run], label: String) {
-    let share = (1000 - CGFloat(runs.count - 1) * CompactTabMetrics.tabSpacing) / CGFloat(runs.count)
-    for run in runs {
-        #expect(abs(CGFloat(run.width) - share) <= 2, "\(label): \(run.name) is \(run.width) wide, not \(Int(share)): \(describe(runs))")
+/// What holds while a tab comes or goes: it only grows or only narrows, is seen part way, and no two tabs overlap.
+private func expectSlides(_ seen: [[(id: String, frame: NSRect)]], tab: String, opening: Bool) {
+    let widths = seen.map { places in places.first { $0.id == tab }?.frame.width ?? 0 }
+    #expect(zip(widths, widths.dropFirst()).allSatisfy { opening ? $1 >= $0 - 0.5 : $1 <= $0 + 0.5 }, "\(widths)")
+    let whole = widths.max() ?? 0
+    #expect(widths.contains { $0 > 4 && $0 < whole - 4 }, "never seen part way: \(widths)")
+    for places in seen {
+        #expect(zip(places, places.dropFirst()).allSatisfy { $1.frame.minX >= $0.frame.maxX - 0.5 }, "\(places)")
     }
 }
 
 @MainActor @Test(.timeLimit(.minutes(1)), .serialized, arguments: [
     ("A", "C"), ("E", "C"), ("C", "C"), ("B", "C"), ("A", "A"), ("E", "E"), ("D", "B"),
-]) func aClosedPaneTabFoldsAndTheOthersShareItsRoom(closing: String, active: String) async throws {
-    let label = "close \(closing), active \(active)"
-    let recording = try await recordInTime(active: active) { $0.close(closing) }
-    dump(recording, as: "close-\(closing)-\(active)")
-    let names = ["A", "B", "C", "D", "E"]
-    #expect(recording.before.map(\.name) == names, "\(label): \(describe(recording.before))")
-    #expect(recording.after.map(\.name) == names.filter { $0 != closing }, "\(label): \(describe(recording.after))")
-    expectAnimated(recording, tab: closing, opening: false, label: label)
-    expectEqualShares(recording.before, label: label)
-    expectEqualShares(recording.after, label: label)
+]) func aClosedPaneTabFoldsAndTheOthersShareItsRoom(closing: String, active: String) {
+    let strip = Strip(["A", "B", "C", "D", "E"], active: active)
+    defer { strip.window.close() }
+    expectEqualShares(strip.track.places)
+    let seen = strip.watch { $0.close(closing) }
+    #expect(seen.last?.map(\.id) == ["A", "B", "C", "D", "E"].filter { $0 != closing })
+    expectSlides(seen, tab: closing, opening: false)
+    expectEqualShares(strip.track.places)
 }
 
-/// The other way round: a new tab opens out from its leading edge, the others narrowing to make room.
 @MainActor @Test(.timeLimit(.minutes(1)), .serialized, arguments: [0, 2, 5])
-func anOpenedPaneTabOpensOutAndTheOthersMakeRoom(at index: Int) async throws {
-    let label = "open F at \(index)"
-    let recording = try await recordInTime(active: "C") { $0.open("F", at: index) }
-    dump(recording, as: "open-\(index)")
-    var names = ["A", "B", "C", "D", "E"]
-    #expect(recording.before.map(\.name) == names, "\(label): \(describe(recording.before))")
-    names.insert("F", at: index)
-    #expect(recording.after.map(\.name) == names, "\(label): \(describe(recording.after))")
-    expectAnimated(recording, tab: "F", opening: true, label: label)
-    expectEqualShares(recording.after, label: label)
+func anOpenedPaneTabOpensOutAndTheOthersMakeRoom(at index: Int) {
+    let strip = Strip(["A", "B", "C", "D", "E"], active: "C")
+    defer { strip.window.close() }
+    let seen = strip.watch { $0.open("F", at: index) }
+    var ids = ["A", "B", "C", "D", "E"]
+    ids.insert("F", at: index)
+    #expect(seen.last?.map(\.id) == ids)
+    expectSlides(seen, tab: "F", opening: true)
+    expectEqualShares(strip.track.places)
+}
+
+/// A New Tab swapped for what was picked in it, and another session's tabs, simply stand there.
+@MainActor @Test func aSwappedPaneTabAndAnotherSessionsTabsDoNotSlide() {
+    let strip = Strip(["A", "B"], active: "B")
+    defer { strip.window.close() }
+    strip.ids = ["A", "C"]; strip.active = "C"; strip.show()
+    #expect(strip.track.places.map(\.id) == ["A", "C"])
+    expectEqualShares(strip.track.places)
+    strip.ids = ["X", "Y", "Z"]; strip.active = "X"; strip.scope = "two"; strip.edits = 9; strip.show()
+    #expect(strip.track.places.map(\.id) == ["X", "Y", "Z"])
+    expectEqualShares(strip.track.places)
 }
 
 /// Past 120 points a tab, the track's others go to their icons, all in view; it never scrolls.
-@MainActor @Test(.timeLimit(.minutes(1)))
-func aFullTrackShowsTheOthersAsIconsAndNeverScrolls() async throws {
+@MainActor @Test func aFullTrackShowsTheOthersAsIconsAndNeverScrolls() {
     let names = ["A", "B", "C", "D", "E", "F", "G", "H", "I"]
-    let recording = try await record(active: "H", ids: names) { $0.active = "I" }
-    let label = "nine tabs"
-    // Nine at 120 and 2 apart are wider than the track: all of them stay in view, in order, the
-    // selected one titled and the others their icons alone.
-    #expect(recording.after.map(\.name) == names, "\(label): \(describe(recording.after))")
-    let others = recording.after.filter { $0.name != "I" }
-    #expect(others.allSatisfy { abs($0.width - Int(CompactTabMetrics.iconTabWidth)) <= 2 }, "\(label): \(describe(recording.after))")
-    #expect((recording.after.last?.width ?? 0) >= Int(CompactTabMetrics.minTrackTitledTabWidth), "\(label): \(describe(recording.after))")
+    let strip = Strip(names, active: "I")
+    defer { strip.window.close() }
+    let places = strip.track.places
+    #expect(places.map(\.id) == names)
+    #expect(places.dropLast().allSatisfy { $0.frame.width == CompactTabMetrics.iconTabWidth })
+    #expect((places.last?.frame.width ?? 0) >= CompactTabMetrics.minTrackTitledTabWidth)
+    #expect(abs((places.last?.frame.maxX ?? 0) - (1000 - CompactTabMetrics.trackInset)) < 0.5)
 }
 
-/// The pane's strip as Raycast Agents draws its side panel's: a grey track, capsule tabs sharing it,
-/// the selected one raised, "+" at its end. Drawn in a real window and written out to look at.
-private struct TrackStripHost: View {
-    let dark: Bool
-    @FocusState private var editing: Bool
-    var body: some View {
-        CompactTabBar(newTabTitle: "New Tab", newTabHelp: "New Tab", newTab: {},
-                      newTabItems: [CompactTabNewItem(id: "page", title: "Web Page", symbol: "globe") {}],
-                      placement: .titleBar(height: 52, trailingInset: 12)) {
-            EmptyView()
-        } pill: { available in
-            CompactTabPill(ids: ["changes", "files", "chat"], activeID: "changes", available: available,
-                           maxTabWidth: CompactTabMetrics.maxStripTabWidth, select: { _ in }, move: { _, _ in }) { id, iconOnly in
-                let (title, symbol) = id == "changes" ? ("Diff", "plus.forwardslash.minus") : id == "files" ? ("Files", "folder") : ("Chat", "bubble.left.and.bubble.right")
-                CompactTabShell(label: title, placeholder: "", closeTitle: "Close \(title)", help: title, active: id == "changes",
-                                closable: true, iconOnly: iconOnly, editable: false, text: .constant(""), editing: $editing,
-                                moveHighlight: { _ in false }, submit: { false }, select: {}, close: {}) {
-                    Image(systemName: symbol).font(.system(size: 13)).foregroundStyle(Theme.textTertiary)
-                } accessories: { _ in EmptyView() }
-            }
-        } trailing: {
-            EmptyView()
-        } suggestions: {
-            EmptyView()
-        }
-        .environment(\.compactTabStyle, .track)
-        .frame(width: 560, height: 52)
-        .background(Theme.paneBackground)
+/// A press selects or closes; a tab dragged past the next one's middle takes its place and lands there.
+@MainActor @Test func paneTabsArePressedClosedAndDragged() throws {
+    let strip = Strip(["A", "B", "C"], active: "A")
+    defer { strip.window.close() }
+    var selected: [String] = [], closed: [String] = [], moves: [String] = []
+    strip.track.select = { selected.append($0) }
+    strip.track.close = { closed.append($0) }
+    strip.track.move = { id, before in
+        moves.append("\(id)<\(before ?? "end")")
+        strip.ids.removeAll { $0 == id }
+        strip.ids.insert(id, at: before.flatMap { strip.ids.firstIndex(of: $0) } ?? strip.ids.count)
+        strip.edits += 1
+        strip.show()
     }
+    try #require(strip.button("Tab B")).performClick(nil)
+    #expect(selected == ["B"])
+    let close = try #require(strip.button(String(localized: "Close \("Tab B")")))
+    #expect(close.isHidden, "Close is there only under the pointer")
+    close.isHidden = false
+    close.performClick(nil)
+    #expect(closed == ["B"])
+
+    let face = try #require(strip.button("Tab A"))
+    func event(_ type: NSEvent.EventType, _ x: CGFloat) throws -> NSEvent {
+        try #require(NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: 26), modifierFlags: [], timestamp: 0, windowNumber: strip.window.windowNumber,
+                                        context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    }
+    face.mouseDown(with: try event(.leftMouseDown, 100))
+    face.mouseDragged(with: try event(.leftMouseDragged, 104))
+    #expect(moves.isEmpty, "a few points are still a press")
+    face.mouseDragged(with: try event(.leftMouseDragged, 400))
+    #expect(moves.isEmpty && strip.track.places.first?.frame.minX ?? 0 > 200, "it follows the pointer")
+    face.mouseDragged(with: try event(.leftMouseDragged, 560))
+    #expect(moves == ["A<C"])
+    let up = try event(.leftMouseUp, 560)
+    _ = strip.watch { _ in face.mouseUp(with: up) }
+    #expect(strip.track.places.map(\.id) == ["B", "A", "C"] && selected == ["B"])
+    expectEqualShares(strip.track.places)
 }
 
-@MainActor @Test func trackStripDrawsTabsInOneTrackWithPlusAtItsEnd() async throws {
-    _ = NSApplication.shared
+/// A tab gone from the strip is let go, its views with it.
+@MainActor @Test func aTabGoneFromTheStripIsLetGo() async throws {
+    let strip = Strip(["A", "B", "C"], active: "A")
+    defer { strip.window.close() }
+    final class Held { weak var view: NSView?; init(_ view: NSView) { self.view = view } }
+    let held = autoreleasepool { strip.track.cells.map(Held.init) }
+    try #require(held.count == 3)
+    autoreleasepool { strip.ids = ["A"]; strip.show() }
+    try await settle { held.dropFirst().allSatisfy { $0.view == nil } }
+    #expect(held[0].view != nil && held[1].view == nil && held[2].view == nil)
+}
+
+private typealias StripCapture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+
+/// Drawn in a real window, in light and dark, and written out to look at.
+@MainActor @Test func trackStripIsDrawnAcrossItsRow() async throws {
     let capture = unsafeBitCast(try #require(dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage")), to: StripCapture.self)
     for dark in [false, true] {
-        let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 560, height: 52), styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-        window.contentView = NSHostingView(rootView: TrackStripHost(dark: dark))
-        window.showAside()
-        defer { window.close() }
-        var drawn: NSBitmapImageRep?, background: CGFloat = 0, start: CGFloat = 0, end: CGFloat = 0
-        // The track spans the row: something is drawn near both of its ends, at its middle. Looked at until it is,
-        // as a busy machine draws the window late.
-        for _ in 0..<50 {
+        let strip = Strip(["A", "B", "C"], active: "B", width: 560)
+        defer { strip.window.close() }
+        strip.window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        var drawn: NSBitmapImageRep?, differs = false
+        for _ in 0..<50 where !differs {
             try await Task.sleep(for: .milliseconds(100))
-            let image = try #require(capture(.null, CGWindowListOption.optionIncludingWindow.rawValue, UInt32(window.windowNumber), 1 << 0)?.takeRetainedValue())
+            let image = try #require(capture(.null, CGWindowListOption.optionIncludingWindow.rawValue, UInt32(strip.window.windowNumber), 1)?.takeRetainedValue())
             let bitmap = NSBitmapImageRep(cgImage: image)
             drawn = bitmap
             let scale = CGFloat(bitmap.pixelsWide) / 560
-            let y = bitmap.pixelsHigh / 2
-            background = bitmap.colorAt(x: 2, y: 2)!.usingColorSpace(.sRGB)!.brightnessComponent
-            // In the track's own edge, between the row's 12pt margin and the selected tab.
-            start = bitmap.colorAt(x: Int((12 + CompactTabMetrics.trackInset / 2) * scale), y: y)!.usingColorSpace(.sRGB)!.brightnessComponent
-            end = bitmap.colorAt(x: Int(560 - 12 - 6) * Int(scale), y: y)!.usingColorSpace(.sRGB)!.brightnessComponent
-            if abs(start - background) > 0.01, abs(end - background) > 0.005 { break }
+            func bright(_ x: CGFloat, _ y: CGFloat) -> CGFloat { bitmap.colorAt(x: Int(x * scale), y: Int(y * scale))?.usingColorSpace(.sRGB)?.brightnessComponent ?? 0 }
+            differs = [30, 530].allSatisfy { abs(bright($0, 26) - bright(280, 3)) > 0.005 }
         }
         let path = FileManager.default.temporaryDirectory.appendingPathComponent("cascade-track-strip-\(dark ? "dark" : "light").png")
         try #require(drawn?.representation(using: .png, properties: [:])).write(to: path)
         print("Track strip: \(path.path)")
-        #expect(abs(start - background) > 0.01, "dark=\(dark): the track starts at the row's start")
-        #expect(abs(end - background) > 0.005, "dark=\(dark): the track reaches the row's end")
+        #expect(differs, "dark=\(dark): the track spans its row")
     }
 }
-

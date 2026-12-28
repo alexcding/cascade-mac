@@ -1,7 +1,7 @@
-// Builds the app's two pages (Simulator, Pull Requests) and the chat's model catalogue into
+// Builds the app's page (the Simulator's) and the chat's model catalogue into
 // macos/Resources/ChatPage.
 //
-// The pages are parts of Synara's web client (vendor/synara, copied verbatim by
+// The page is part of Synara's web client (vendor/synara, copied verbatim by
 // scripts/vendor-synara.mjs) behind Cascade's native bridge (src/). The build resolves imports
 // exactly as the vendor script does (scripts/synara-paths.mjs): Synara's `~/` and
 // `@synara/*` aliases, and a module that src/shims replaces is swapped for its shim wherever
@@ -186,7 +186,7 @@ const common = {
 
 const result = await build({
   ...common,
-  entryPoints: { DevicePage: join(here, "src/device/main.tsx"), PullRequestsPage: join(here, "src/pullRequests/main.tsx") },
+  entryPoints: { DevicePage: join(here, "src/device/main.tsx") },
   outdir: out,
   splitting: true,
   format: "esm",
@@ -225,29 +225,24 @@ execFileSync(join(here, "node_modules/.bin/tailwindcss"), ["-i", join(here, "src
   stdio: ["ignore", "ignore", "inherit"],
 });
 const tailwindCss = readFileSync(tailwindOut, "utf8");
-for (const page of ["DevicePage", "PullRequestsPage"]) {
-  const bundledCss = existsSync(join(out, `${page}.css`)) ? readFileSync(join(out, `${page}.css`), "utf8") : "";
-  writeFileSync(join(out, `${page}.css`), `${tailwindCss}\n${bundledCss}`);
-}
+const pageCss = join(out, "DevicePage.css");
+writeFileSync(pageCss, `${tailwindCss}\n${existsSync(pageCss) ? readFileSync(pageCss, "utf8") : ""}`);
 
-// No network (connect-src 'none') and no frames. The device page differs: it may open Synara's frame socket on the backend's loopback port
+// No frames, and no network but Synara's frame socket on the backend's loopback port
 // (ws://127.0.0.1:<port>/ws/device-frames, admitted by a token for the launch).
-// The Pull Requests page may load one thing more: people's pictures, from GitHub's avatar host.
-const pageHtml = ({ title, script, css, connect, images = "" }) => `<!doctype html>
+writeFileSync(join(out, "DevicePage.html"), `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:${images}; font-src data:; media-src 'self' data: blob:; frame-src 'none'; connect-src ${connect}; base-uri 'none'; form-action 'none'">
-  <title>${title}</title>
-  <link rel="stylesheet" href="${css}">
-  <script type="module" src="${script}"></script>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src data:; media-src 'self' data: blob:; frame-src 'none'; connect-src ws://127.0.0.1:*; base-uri 'none'; form-action 'none'">
+  <title>Simulator</title>
+  <link rel="stylesheet" href="DevicePage.css">
+  <script type="module" src="DevicePage.js"></script>
 </head>
 <body><div id="chat"></div></body>
 </html>
-`;
-writeFileSync(join(out, "DevicePage.html"), pageHtml({ title: "Simulator", script: "DevicePage.js", css: "DevicePage.css", connect: "ws://127.0.0.1:*" }));
-writeFileSync(join(out, "PullRequestsPage.html"), pageHtml({ title: "Pull Requests", script: "PullRequestsPage.js", css: "PullRequestsPage.css", connect: "'none'", images: " https://avatars.githubusercontent.com" }));
+`);
 rmSync(temp, { recursive: true, force: true });
 
 const files = readdirSync(out).sort();
@@ -255,7 +250,7 @@ const size = (name) => statSync(join(out, name)).size;
 const total = files.reduce((sum, name) => sum + size(name), 0);
 const kb = (bytes) => `${(bytes / 1024).toFixed(0)} KB`;
 console.log(`${files.length} files, ${kb(total)} in ${relative(process.cwd(), out) || out}`);
-for (const name of ["DevicePage.js", "DevicePage.css", "PullRequestsPage.js", "PullRequestsPage.css", ...files.filter((f) => f.endsWith(".worker.js"))]) {
+for (const name of ["DevicePage.js", "DevicePage.css", ...files.filter((f) => f.endsWith(".worker.js"))]) {
   if (files.includes(name)) console.log(`  ${name} ${kb(size(name))}`);
 }
 const chunks = files.filter((name) => name.startsWith("chunk-"));

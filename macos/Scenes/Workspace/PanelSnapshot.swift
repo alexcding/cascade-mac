@@ -1,25 +1,52 @@
 import AppKit
 import CoreImage
-import SwiftUI
 import WebKit
 
-/// A local window may clip or scroll the viewport but never lays out the
-/// shared content at a different size. Closing the pane leaves the stream up.
-struct LockedPanelSurface: NSViewRepresentable {
-    let viewport: BrowserViewport
-    func makeCoordinator() -> BrowserViewport { viewport }
-    func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSScrollView()
+/// A paired device's view of the panel, seen here too. A local window may clip or scroll the viewport but never lays
+/// out the shared content at a different size. Closing the pane leaves the stream up.
+final class LockedPanelView: NSView {
+    private let viewport: BrowserViewport
+    private let scroll = NSScrollView()
+
+    init(viewport: BrowserViewport) {
+        self.viewport = viewport
+        super.init(frame: .zero)
+        let icon = NSImageView()
+        icon.image = NSImage(systemSymbolName: "rectangle.connected.to.line.below", accessibilityDescription: nil)
+        icon.contentTintColor = .secondaryLabelColor
+        icon.symbolConfiguration = .init(textStyle: .caption1)
+        let label = NSTextField(labelWithString: String(localized: "Sized for remote device"))
+        label.font = .preferredFont(forTextStyle: .caption1)
+        label.textColor = .secondaryLabelColor
+        label.lineBreakMode = .byTruncatingTail
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let bar = NSStackView()
+        bar.edgeInsets = NSEdgeInsets(top: 6, left: 6, bottom: 6, right: 6)
+        bar.addView(icon, in: .leading)
+        bar.addView(label, in: .leading)
+        bar.addView(PressButton(String(localized: "End Remote View")) { viewport.end() }, in: .trailing)
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
-        viewport.attach(to: scroll)
-        return scroll
+        for part in [bar, scroll] {
+            part.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(part)
+        }
+        let foot = scroll.bottomAnchor.constraint(equalTo: bottomAnchor), end = bar.trailingAnchor.constraint(equalTo: trailingAnchor)
+        [foot, end].forEach { $0.priority = .defaultHigh }
+        NSLayoutConstraint.activate([
+            bar.topAnchor.constraint(equalTo: topAnchor), bar.leadingAnchor.constraint(equalTo: leadingAnchor), end,
+            bar.heightAnchor.constraint(equalToConstant: 36).belowRequired,
+            scroll.topAnchor.constraint(equalTo: bar.bottomAnchor), scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
+            scroll.widthAnchor.constraint(equalTo: widthAnchor), foot,
+        ])
     }
-    func updateNSView(_ view: NSScrollView, context: Context) {}
-    static func dismantleNSView(_ view: NSScrollView, coordinator: BrowserViewport) {
-        coordinator.detach(from: view)
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { viewport.detach(from: scroll) } else { viewport.attach(to: scroll) }
     }
 }
 

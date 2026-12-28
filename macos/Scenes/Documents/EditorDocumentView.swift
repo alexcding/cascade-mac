@@ -1,28 +1,52 @@
 import AppKit
-import SwiftUI
 
-/// The file itself. Its Save and status sit in the row above it (`WorkspaceFileBrowser`).
-struct EditorDocumentView: View {
-    let model: EditorDocumentViewModel
-    var body: some View {
-        VStack(spacing: 0) {
-            if let error = model.error {
-                HStack {
-                    Text(error).font(.callout).foregroundStyle(.orange)
-                    if !model.loaded && !model.loading { Button(String(localized: "Retry"), action: model.retry) }
-                }.padding(8)
-                Divider()
-            }
-            if let view = model.editorView { NativeEditorHost(view: view) }
-            else { Color.clear }
-        }
+/// The file itself, with what went wrong over it. Its Save and status sit in the row above it (`FileBrowserController`).
+final class EditorPane: NSView {
+    private let model: EditorDocumentViewModel
+    private let problem = NSTextField.note(font: .preferredFont(forTextStyle: .callout), color: .systemOrange)
+    private lazy var retry = PressButton(String(localized: "Retry")) { [model] in model.retry() }
+    private let rule = PaintedView(.separatorColor)
+    private var container: EditorResizeContainer?
+    private var observing: Observing?
+
+    init(model: EditorDocumentViewModel) {
+        self.model = model
+        super.init(frame: .zero)
+        [problem, retry, rule].forEach(addSubview)
+        observing = Observing { [weak self] in self?.update() }
     }
-}
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override var isFlipped: Bool { true }
 
-private struct NativeEditorHost: NSViewRepresentable {
-    let view: NSView
-    func makeNSView(context: Context) -> EditorResizeContainer { EditorResizeContainer(editor: view) }
-    func updateNSView(_ nsView: EditorResizeContainer, context: Context) {}
+    private func update() {
+        problem.stringValue = model.error ?? ""
+        problem.isHidden = model.error == nil
+        rule.isHidden = problem.isHidden
+        retry.isHidden = problem.isHidden || model.loaded || model.loading
+        if model.editorView !== container?.editor {
+            container?.removeFromSuperview()
+            container = model.editorView.map(EditorResizeContainer.init)
+            container.map(addSubview)
+        }
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        var top: CGFloat = 0
+        if !problem.isHidden {
+            let button = retry.isHidden ? .zero : retry.fittingSize, room = max(40, bounds.width - 24 - button.width)
+            problem.preferredMaxLayoutWidth = room
+            let size = problem.fittingSize, tall = max(ceil(size.height), button.height), whole = min(ceil(size.width), room) + 8 + button.width
+            problem.frame = NSRect(x: max(8, (bounds.width - whole) / 2), y: 8 + (tall - ceil(size.height)) / 2, width: min(ceil(size.width), room), height: ceil(size.height))
+            retry.frame = NSRect(x: problem.frame.maxX + 8, y: 8 + (tall - button.height) / 2, width: button.width, height: button.height)
+            rule.frame = NSRect(x: 0, y: tall + 16, width: bounds.width, height: Theme.Size.hairline)
+            top = rule.frame.maxY
+        }
+        container?.frame = NSRect(x: 0, y: top, width: bounds.width, height: max(0, bounds.height - top))
+    }
+
+    isolated deinit { observing?.end() }
 }
 
 /// Holds the editor at its width while that width is being dragged. CodeEditSourceEditor lays the
@@ -59,7 +83,7 @@ final class EditorResizeContainer: NSView {
         place(settled: false)
     }
 
-    /// A container SwiftUI is done with lets its timer go: the editor may already be in a new one.
+    /// A container taken away lets its timer go: the editor may already be in a new one.
     override func viewWillMove(toSuperview newSuperview: NSView?) {
         super.viewWillMove(toSuperview: newSuperview)
         if newSuperview == nil { settle?.cancel() }

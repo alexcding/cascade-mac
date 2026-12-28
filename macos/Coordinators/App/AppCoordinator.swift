@@ -3,7 +3,7 @@ import Observation
 
 /// The window's coordinator. Owns the sidebar selection, the current `root` destination
 /// it maps to, the child coordinators behind each screen, and app-wide presentations.
-/// Follows record-ios: route -> model-bearing destination -> `Destination.view()`.
+/// Follows record-ios: route -> model-bearing destination -> `Destination.controller`.
 @MainActor @Observable final class AppCoordinator: Coordinatable {
     var root: Destination = .none
     /// The sidebar column is collapsed (`MainSplitViewController`): the toolbar shows its toggle alone.

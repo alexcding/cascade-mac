@@ -1,13 +1,12 @@
 import AppKit
-import SwiftUI
 
-// AppKit owns row reuse, keyboard navigation, selection, and menus. SwiftUI only supplies
+// The outline owns row reuse, keyboard navigation, selection, and menus. The column only supplies
 // snapshots and receives semantic selection/actions. The look is the system's: a source list
 // over the sidebar material, with its selection, its section headers and its label colours.
 // What is ours sits inside that: no disclosure triangles (a click on a project folder collapses
 // or expands it, and never selects it; it shows selected while its page, or the New Task its row
 // opened, is on screen), sessions nested under their project, a folder's icon drawn open while open and its hover Settings and New Task, and the session status dot.
-struct CocoaSidebar: NSViewRepresentable {
+@MainActor struct CocoaSidebar {
     let entries: [SidebarEntry]
     let selection: SidebarDestination
     /// How Tasks lists them, what its menu may leave out, and a choice made there.
@@ -60,9 +59,7 @@ struct CocoaSidebar: NSViewRepresentable {
     var onScrolled: (Bool) -> Void = { _ in }
     static let dragType = NSPasteboard.PasteboardType("com.cascade.sidebar-row")
 
-    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
-
-    func makeNSView(context: Context) -> NSScrollView {
+    fileprivate func makeList(_ coordinator: Coordinator) -> NSScrollView {
         let outline = SidebarOutlineView()
         let identifier = fixed ? SidebarOutlineView.fixedID : SidebarOutlineView.listID
         outline.identifier = .init(identifier)
@@ -74,15 +71,15 @@ struct CocoaSidebar: NSViewRepresentable {
         outline.indentationPerLevel = 0
         outline.indentationMarkerFollowsCell = false
         outline.allowsEmptySelection = true
-        outline.dataSource = context.coordinator
-        outline.delegate = context.coordinator
-        outline.registerForDraggedTypes([Self.dragType])
+        outline.dataSource = coordinator
+        outline.delegate = coordinator
+        outline.registerForDraggedTypes([CocoaSidebar.dragType])
         outline.setDraggingSourceOperationMask(.move, forLocal: true)
         outline.draggingDestinationFeedbackStyle = .gap
-        outline.contextMenu = { [weak coordinator = context.coordinator] item in coordinator?.menu(for: item) }
-        outline.onReselect = { [weak coordinator = context.coordinator] item in coordinator?.reselected(item) }
-        outline.onClick = { [weak coordinator = context.coordinator] item in coordinator?.clicked(item) }
-        outline.canDrag = { [weak coordinator = context.coordinator] item in coordinator?.canDrag(item) ?? false }
+        outline.contextMenu = { [weak coordinator] item in coordinator?.menu(for: item) }
+        outline.onReselect = { [weak coordinator] item in coordinator?.reselected(item) }
+        outline.onClick = { [weak coordinator] item in coordinator?.clicked(item) }
+        outline.canDrag = { [weak coordinator] item in coordinator?.canDrag(item) ?? false }
         let scroll = fixed ? SidebarFixedScrollView() : NSScrollView()
         scroll.contentView = fixed ? SidebarFixedClipView() : SidebarListClipView()
         SidebarList.setUp(scroll, table: outline)
@@ -92,20 +89,11 @@ struct CocoaSidebar: NSViewRepresentable {
             scroll.contentInsets = NSEdgeInsets()
             scroll.watchRows()
         } else {
-            context.coordinator.watchScrolling(scroll)
+            coordinator.watchScrolling(scroll)
         }
-        context.coordinator.outline = outline
-        context.coordinator.update(self)
+        coordinator.outline = outline
+        coordinator.update(self)
         return scroll
-    }
-
-
-    func updateNSView(_ nsView: NSScrollView, context: Context) {
-        context.coordinator.update(self)
-    }
-
-    static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
-        coordinator.stopShortcutHints()
     }
 
     @MainActor final class Node: NSObject {
@@ -114,6 +102,7 @@ struct CocoaSidebar: NSViewRepresentable {
         init(_ entry: SidebarEntry) { self.entry = entry }
     }
 
+    /// Works the outline for as long as it stands (`SidebarRows`).
     @MainActor final class Coordinator: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
         var parent: CocoaSidebar
         weak var outline: NSOutlineView?
@@ -938,6 +927,19 @@ struct CocoaSidebar: NSViewRepresentable {
 }
 
 // MARK: - Look
+
+/// One of the sidebar's lists on screen: the outline in its scroll view, kept as it is told.
+@MainActor final class SidebarRows {
+    let scroll: NSScrollView
+    private let coordinator: CocoaSidebar.Coordinator
+
+    init(_ value: CocoaSidebar) {
+        coordinator = CocoaSidebar.Coordinator(parent: value)
+        scroll = value.makeList(coordinator)
+    }
+    func update(_ value: CocoaSidebar) { coordinator.update(value) }
+    isolated deinit { coordinator.stopShortcutHints() }
+}
 
 /// css/tokens.css, as dynamic colours: the dark theme is the same palette swap.
 enum SidebarPalette {

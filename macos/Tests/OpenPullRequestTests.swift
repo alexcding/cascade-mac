@@ -1,6 +1,4 @@
 import AppKit
-import SwiftUI
-import WebKit
 import XCTest
 @testable import Cascade
 
@@ -25,6 +23,8 @@ final class OpenPullRequestTests: XCTestCase {
             lock.withLock { _calls.append((method, params)) }
             if let failure { throw failure }
             switch method {
+            case "githubInbox.list": return ["items": [], "errors": [], "repositoryBatches": []]
+            case "pullRequests.detail": return PullRequestFixture.detail(Int(params["number"]?.number ?? 0))
             case "pullRequests.changes": return Self.changes
             case "pullRequests.conversation": return Self.conversation
             case "pullRequests.write": return params["op"] == "viewed" ? [:] : ["threads": [], "pending": .null]
@@ -51,19 +51,18 @@ final class OpenPullRequestTests: XCTestCase {
     private static let pull = PullRequestPage.Pull(projectID: "p", repository: "o/r", number: 7)
     private static let url = URL(string: "https://github.invalid/o/r/pull/7")!
 
-    @MainActor private func model(_ backend: Backend, preferences: UserDefaults? = nil, sent: @escaping (PageOutput) -> Void = { _ in }) -> PullRequestsViewModel {
-        let model = PullRequestsViewModel(preferences: preferences, output: sent)
-        model.receive(message: ["kind": "event", "name": "ready", "payload": [:]])
+    @MainActor private func model(_ backend: Backend, preferences: UserDefaults? = nil) -> PullRequestsViewModel {
+        let model = PullRequestsViewModel(preferences: preferences)
         model.connect(backend)
-        model.shown = true
+        model.looking = true; model.shown = true
         addTeardownBlock { @MainActor in model.retire() }
         return model
     }
-    @MainActor private func gap(_ model: PullRequestsViewModel, _ number: Int?, tab: String = "changes", covered: Bool = false) {
-        model.receive(message: ["kind": "event", "name": "gap", "payload": number.map {
-            ["tab": .string(tab), "url": .string("https://github.invalid/o/r/pull/\($0)"), "projectId": "p", "repository": "o/r", "number": .number(Double($0)),
-             "x": 0, "y": 60, "width": 900, "height": 540, "covered": .bool(covered)]
-        } ?? [:]])
+    /// The person opens a pull request on a tab, or with nil goes back to the list.
+    @MainActor private func go(_ model: PullRequestsViewModel, _ number: Int?, tab: PullRequestPage.Tab = .changes) {
+        guard let number else { return model.closePullRequest() }
+        model.select(PullRequestFixture.listed(number, repository: "o/r", url: "https://github.invalid/o/r/pull/\(number)"))
+        model.turn(to: tab)
     }
 
     // MARK: What it asks
@@ -137,134 +136,110 @@ final class OpenPullRequestTests: XCTestCase {
     /// Links go to the browser, those in the pull request turn its tab, one of its stack opens in the page, and how it is shown is kept.
     @MainActor func testWhatTheReaderChoosesReachesTheApp() async throws {
         let preferences = TestDefaults.store("cascade-open-pull-request")
-        var opened: [String] = [], pushed: [JSONValue] = []
-        let model = model(Backend(), preferences: preferences, sent: { if case .push("pullRequests", let note) = $0 { pushed.append(note) } })
+        var opened: [String] = []
+        let model = model(Backend(), preferences: preferences)
         model.onAction = { if case .openLink(let url) = $0 { opened.append(url.absoluteString) } }
-        gap(model, 7, tab: "summary")
-        let page = try XCTUnwrap(model.open)
-        pushed = []
+        go(model, 7, tab: .summary)
+        let page = try XCTUnwrap(model.opened?.page)
         for address in ["https://github.invalid/o/r/blob/x/a.swift", "file:///etc/passwd", "javascript:alert(1)"] { page.heard(["type": "open", "url": .string(address)]) }
         XCTAssertEqual(opened, ["https://github.invalid/o/r/blob/x/a.swift"])
         page.heard(["type": "tab", "tab": "changes"]); page.heard(["type": "tab", "tab": "elsewhere"])
-        page.heard(["type": "pull", "number": 6])
-        XCTAssertEqual(pushed, [["kind": "tab", "tab": "changes"], ["kind": "open", "projectId": "p", "repository": "o/r", "number": 6]])
+        XCTAssertEqual(model.opened?.tab, .changes)
         page.heard(["type": "prefs", "prefs": ["split": true]])
         XCTAssertEqual(preferences.string(forKey: PullRequestsViewModel.changesKey), "{\"split\":true}")
+        page.heard(["type": "pull", "number": 6])
+        XCTAssertEqual(model.opened?.pull, .init(projectID: "p", repository: "o/r", number: 6))
+        XCTAssertEqual(model.opened?.page.url.absoluteString, "https://github.com/o/r/pull/6")
         // One not on screen leads nowhere.
-        gap(model, 8, tab: "summary")
-        page.heard(["type": "tab", "tab": "changes"]); page.heard(["type": "open", "url": "https://github.invalid/ann"])
-        XCTAssertEqual((pushed.count, opened.count).0, 2)
+        page.heard(["type": "pull", "number": 9]); page.heard(["type": "open", "url": "https://github.invalid/ann"])
+        XCTAssertEqual(model.opened?.pull.number, 6)
         XCTAssertEqual(opened.count, 1)
     }
 
-    /// What is done in it is told to the page over it, once each.
+    /// What is done in it has the title and the buttons read again, once each.
     @MainActor func testTheTitleAndTheButtonsHearOfWhatIsDone() async throws {
-        var pushed: [JSONValue] = []
-        let model = model(Backend(), sent: { if case .push("pullRequests", let note) = $0 { pushed.append(note) } })
-        gap(model, 7, tab: "summary")
-        let page = try XCTUnwrap(model.open)
-        pushed = []
+        let backend = Backend(), model = model(backend)
+        go(model, 7, tab: .summary)
+        try await ChatTranscriptTests.until { model.opened?.detail != nil }
+        let page = try XCTUnwrap(model.opened?.page), reads = backend.calls("pullRequests.detail").count
         for op in ["say", "merge", "label"] { page.heard(["type": "call", "id": 1, "method": "pullRequests.write", "params": ["op": .string(op)]]) }
-        try await ChatTranscriptTests.until { !pushed.isEmpty }
+        try await ChatTranscriptTests.until { backend.calls("pullRequests.detail").count > reads }
         try await Task.sleep(for: .milliseconds(50))
-        XCTAssertEqual(pushed, [["kind": "changed", "projectId": "p", "repository": "o/r", "number": 7]])
+        XCTAssertEqual(backend.calls("pullRequests.detail").count, reads + 1)
+        XCTAssertEqual(backend.calls("pullRequests.detail").last, ["projectId": "p", "repository": "o/r", "number": 7])
     }
 
-    @MainActor func testComingBackToAPullRequestReadsItsTitleAndButtonsAgain() throws {
-        var pushed: [JSONValue] = []
-        let model = model(Backend(), sent: { if case .push("pullRequests", let note) = $0 { pushed.append(note) } })
-        func told() -> [JSONValue] { defer { pushed = [] }; return pushed.filter { $0["kind"] == "changed" }.compactMap { $0["number"] } }
-        gap(model, 7, tab: "summary"); gap(model, 8, tab: "summary")
-        XCTAssertEqual(told(), [], "the page has just read one opened for the first time")
-        gap(model, 7, tab: "summary")
-        XCTAssertEqual(told(), [7])
-        gap(model, 7, tab: "changes")
-        XCTAssertEqual(told(), [], "its other tab is no other visit")
+    @MainActor func testComingBackToAPullRequestReadsItsTitleAndButtonsAgain() async throws {
+        let backend = Backend(), model = model(backend)
+        var told = 0
+        func reads(_ number: Double) async throws -> Int {
+            try await Task.sleep(for: .milliseconds(60))
+            let all = backend.calls("pullRequests.detail")
+            defer { told = all.count }
+            return all[told...].count { $0["number"] == .number(number) }
+        }
+        go(model, 7, tab: .summary)
+        var read = try await reads(7); XCTAssertEqual(read, 1)
+        go(model, 8, tab: .summary)
+        read = try await reads(8); XCTAssertEqual(read, 1)
+        go(model, 7, tab: .summary)
+        read = try await reads(7); XCTAssertEqual(read, 1)
+        go(model, 7, tab: .changes)
+        read = try await reads(7); XCTAssertEqual(read, 0, "its other tab is no other visit")
         model.shown = false; model.shown = true
-        XCTAssertEqual(told(), [7], "from another screen of the app")
-    }
-
-    /// Nothing of the page asks for a sign-in: a pull request is read through `gh` alone.
-    @MainActor func testThereIsNoWebPageOfGitHubs() throws {
-        let model = model(Backend())
-        guard case .object(let context) = model.context else { return XCTFail("no context") }
-        XCTAssertEqual(Set(context.keys).subtracting(["surface"]), ["appearance", "locale", "active", "projects"])
-        gap(model, 7, tab: "summary")
-        model.receive(message: ["kind": "event", "name": "signIn"])
-        let pages = PullRequestsPagesView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
-        pages.show(page: model.webView, pull: model.open, gap: model.gap)
-        XCTAssertEqual(pages.subviews.count, 1, "the shared view alone")
-        XCTAssertEqual(pages.pull.frame, NSRect(x: 0, y: 60, width: 900, height: 540))
-        XCTAssertFalse(pages.pull.isHidden)
-        gap(model, nil)
-        pages.show(page: model.webView, pull: model.open, gap: model.gap)
-        XCTAssertTrue(pages.pull.isHidden)
-    }
-
-    /// Coming back to the page makes a new view for it, which has no size at first: laid out in none, the web page would put its
-    /// list away and tell of a gap in the wrong place before the right one.
-    @MainActor func testComingBackNeverSqueezesThePage() {
-        let model = model(Backend()), page = WKWebView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
-        gap(model, 7, tab: "summary")
-        let pages = PullRequestsPagesView(frame: .zero)
-        pages.show(page: page, pull: model.open, gap: model.gap)
-        XCTAssertEqual(page.frame.size, NSSize(width: 900, height: 600))
-        pages.setFrameSize(NSSize(width: 1000, height: 700))
-        pages.layoutSubtreeIfNeeded()
-        XCTAssertEqual(page.frame.size, NSSize(width: 1000, height: 700))
-        XCTAssertEqual(pages.pull.frame, NSRect(x: 0, y: 60, width: 900, height: 540))
+        read = try await reads(7); XCTAssertEqual(read, 1, "from another screen of the app")
+        model.attend()
+        read = try await reads(7); XCTAssertEqual(read, 0, "it is not old yet")
     }
 
     // MARK: What is kept
 
     @MainActor func testTheLastTwoAreKeptAndOneBeingWrittenIn() throws {
         let model = model(Backend())
-        gap(model, 7)
-        let first = try XCTUnwrap(model.open)
+        go(model, 7)
+        let first = try XCTUnwrap(model.opened?.page)
         XCTAssertEqual(first.pull, Self.pull)
         first.heard(["type": "writing", "on": true])
-        gap(model, 8)
-        let second = try XCTUnwrap(model.open)
+        go(model, 8)
+        let second = try XCTUnwrap(model.opened?.page)
         XCTAssertFalse(second === first)
-        gap(model, 9); gap(model, 10)
-        gap(model, 7)
-        XCTAssertTrue(model.open === first, "a comment begun in it is there still")
-        gap(model, 8)
-        XCTAssertFalse(model.open === second, "one with nothing in it is made anew")
-        let eighth = model.open
-        gap(model, 8, tab: "summary")
-        XCTAssertTrue(model.open === eighth, "both tabs are one view")
-        gap(model, nil)
+        go(model, 9); go(model, 10)
+        go(model, 7)
+        XCTAssertTrue(model.opened?.page === first, "a comment begun in it is there still")
+        go(model, 8)
+        XCTAssertFalse(model.opened?.page === second, "one with nothing in it is made anew")
+        let eighth = model.opened?.page
+        go(model, 8, tab: .summary)
+        XCTAssertTrue(model.opened?.page === eighth, "both tabs are one view")
+        go(model, nil)
         first.heard(["type": "writing", "on": false])
-        gap(model, 9); gap(model, 10); gap(model, 11); gap(model, 7)
-        XCTAssertFalse(model.open === first, "sent, it goes in its turn")
+        go(model, 9); go(model, 10); go(model, 11); go(model, 7)
+        XCTAssertFalse(model.opened?.page === first, "sent, it goes in its turn")
         model.retire()
-        XCTAssertNil(model.open)
-        gap(model, 7)
-        XCTAssertNil(model.open)
+        XCTAssertNil(model.opened?.page)
+        go(model, 7)
+        XCTAssertNil(model.opened?.page)
     }
 
     // MARK: On screen
 
-    /// The model's pages in a window, with the changes in the gap once they are drawn.
-    @MainActor private func open(_ backend: Backend, tab: String = "changes") async throws -> (model: PullRequestsViewModel, window: NSWindow, pages: PullRequestsPagesView, view: NSView) {
+    /// The page in a window, with the pull request in it once it is drawn.
+    @MainActor private func open(_ backend: Backend, tab: PullRequestPage.Tab = .changes) async throws -> (model: PullRequestsViewModel, window: NSWindow, pages: PullRequestsController, view: NSView) {
         guard ChatTranscript.available else { throw XCTSkip("The chat view was not built.") }
         _ = NSApplication.shared
-        let model = model(backend)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600), styleMask: [.borderless], backing: .buffered, defer: false)
+        let model = model(backend), pages = PullRequestsController(model: model)
+        // Wide enough that the pull request has 900 points.
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1205, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let content = NSHostingView(rootView: PullRequestsView(model: model))
-        content.sizingOptions = []
-        window.contentView = content
+        model.listWidth = 304
+        window.contentViewController = pages
+        window.setContentSize(NSSize(width: 1205, height: 700))
         window.showAside()
         addTeardownBlock { @MainActor in window.close() }
-        gap(model, 7, tab: tab)
-        try await ChatTranscriptTests.until { model.open?.view?.window === window && !backend.calls(tab == "changes" ? "pullRequests.changes" : "pullRequests.conversation").isEmpty }
+        go(model, 7, tab: tab)
+        try await ChatTranscriptTests.until { model.opened?.page.view?.window === window && !backend.calls(tab == .changes ? "pullRequests.changes" : "pullRequests.conversation").isEmpty }
         try await ChatTranscriptTests.events(for: .milliseconds(500))
-        let view = try XCTUnwrap(model.open?.view)
-        var pages: NSView? = view
-        while let at = pages, !(at is PullRequestsPagesView) { pages = at.superview }
-        return (model, window, try XCTUnwrap(pages as? PullRequestsPagesView), view)
+        return (model, window, pages, try XCTUnwrap(model.opened?.page.view))
     }
     @MainActor private func press(_ window: NSWindow, _ key: String, code: UInt16 = 0, _ flags: NSEvent.ModifierFlags = []) async throws {
         let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
@@ -276,13 +251,13 @@ final class OpenPullRequestTests: XCTestCase {
     @MainActor func testTheChangesFillTheirGapAndAReviewIsWrittenThere() async throws {
         let backend = Backend()
         let (model, window, pages, view) = try await open(backend)
-        XCTAssertEqual(view.convert(view.bounds, to: pages), NSRect(x: 0, y: 60, width: 900, height: 540))
+        XCTAssertEqual(view.convert(view.bounds, to: pages.view), NSRect(x: 305, y: 105, width: 900, height: 595), "under the bar and the title")
         XCTAssertEqual(backend.calls("pullRequests.changes").first, ["projectId": "p", "repository": "o/r", "number": 7])
         if let folder = ProcessInfo.processInfo.environment["CASCADE_CHAT_SHOTS"] { try ChatTranscriptTests.picture(of: window, to: folder, "pull-request-changes.png") }
 
         // The pointer there is the changes'.
-        let under = pages.superview?.convert(NSPoint(x: 400, y: 300), from: pages) ?? .zero
-        XCTAssertTrue(pages.hitTest(under)?.isDescendant(of: pages.pull) == true)
+        let under = pages.view.superview?.convert(NSPoint(x: 700, y: 300), from: pages.view) ?? .zero
+        XCTAssertTrue(pages.view.hitTest(under)?.isDescendant(of: pages.detail.surface) == true)
         // A review, written with the keyboard and the Edit menu's Paste, and sent by its key.
         let at = view.convert(NSPoint(x: 600, y: view.isFlipped ? 500 : 40), to: nil)
         try await ChatTranscriptTests.click(window, view, [at])
@@ -292,31 +267,31 @@ final class OpenPullRequestTests: XCTestCase {
         defer { NSPasteboard.general.clearContents(); if let before { NSPasteboard.general.setString(before, forType: .string) } }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(" by me", forType: .string)
-        XCTAssertTrue(pages.pull.responds(to: #selector(ChatSurfaceHost.paste(_:))))
-        pages.pull.paste(nil)
+        XCTAssertTrue(pages.detail.surface.responds(to: #selector(ChatSurfaceHost.paste(_:))))
+        pages.detail.surface.paste(nil)
         try await ChatTranscriptTests.events(for: .milliseconds(100))
-        XCTAssertEqual(model.open?.writing, true)
+        XCTAssertEqual(model.opened?.page.writing, true)
         if let folder = ProcessInfo.processInfo.environment["CASCADE_CHAT_SHOTS"] { try ChatTranscriptTests.picture(of: window, to: folder, "pull-request-review.png") }
         try await press(window, "\r", code: 36, .command)
         try await ChatTranscriptTests.until { !backend.calls("pullRequests.write").isEmpty }
         XCTAssertEqual(backend.calls("pullRequests.write").first, ["op": "submit", "pull": "PR", "review": .null, "head": "bbbbbbb", "event": "COMMENT", "body": "Fine by me",
                                                                    "projectId": "p", "repository": "o/r", "number": 7])
-        try await ChatTranscriptTests.until { model.open?.writing == false }
-        XCTAssertEqual(model.open?.writing, false)
+        try await ChatTranscriptTests.until { model.opened?.page.writing == false }
+        XCTAssertEqual(model.opened?.page.writing, false)
 
         // Left, it is out of the window; come back to, it is as it was, and read again.
-        let reads = backend.calls("pullRequests.changes").count, open = model.open
-        gap(model, nil)
+        let reads = backend.calls("pullRequests.changes").count, open = model.opened?.page
+        go(model, nil)
         try await ChatTranscriptTests.events(for: .milliseconds(100))
         XCTAssertNil(view.window)
-        gap(model, 7)
+        go(model, 7)
         try await ChatTranscriptTests.until { view.window === window }
-        XCTAssertTrue(model.open === open && view.window === window)
+        XCTAssertTrue(model.opened?.page === open && view.window === window)
         try await ChatTranscriptTests.until { backend.calls("pullRequests.changes").count > reads }
         try await ChatTranscriptTests.events(for: .milliseconds(200))
         XCTAssertEqual(backend.calls("pullRequests.changes").count, reads + 1)
         // Refresh, in the list's menu, reads it.
-        model.receive(message: ["kind": "request", "id": "1", "method": "githubInbox.list", "params": ["forceRefresh": true]])
+        model.refresh()
         try await ChatTranscriptTests.until { backend.calls("pullRequests.changes").count > reads + 1 }
         XCTAssertEqual(backend.calls("pullRequests.changes").count, reads + 2)
     }
@@ -324,21 +299,22 @@ final class OpenPullRequestTests: XCTestCase {
     /// Summary comes first and the changes behind it, in one view, and what the page's own buttons did is read.
     @MainActor func testTheSummaryIsReadFirstAndAgainAfterThePagesOwnButtons() async throws {
         let backend = Backend()
-        let (model, window, pages, view) = try await open(backend, tab: "summary")
+        let (model, window, pages, view) = try await open(backend, tab: .summary)
         XCTAssertEqual(backend.calls("pullRequests.conversation"), [["projectId": "p", "repository": "o/r", "number": 7]])
         if let folder = ProcessInfo.processInfo.environment["CASCADE_CHAT_SHOTS"] { try ChatTranscriptTests.picture(of: window, to: folder, "pull-request-summary.png") }
         try await ChatTranscriptTests.until { !backend.calls("pullRequests.changes").isEmpty }
-        XCTAssertTrue(pages.pull.transcript === model.open)
+        XCTAssertTrue(pages.detail.surface.transcript === model.opened?.page)
         let reads = backend.calls("pullRequests.conversation").count
-        model.receive(message: ["kind": "request", "id": "2", "method": "pullRequests.action", "params": ["projectId": "p", "repository": "o/r", "number": 7, "action": "draft"]])
+        VoiceGuard.personActed()
+        model.perform(.draft)
         try await ChatTranscriptTests.until { backend.calls("pullRequests.conversation").count > reads }
         XCTAssertEqual(backend.calls("pullRequests.conversation").count, reads + 1)
-        gap(model, 7)
+        go(model, 7)
         try await ChatTranscriptTests.events(for: .milliseconds(200))
-        XCTAssertTrue(model.open?.view === view, "the other tab is the same view")
+        XCTAssertTrue(model.opened?.page.view === view, "the other tab is the same view")
         // Each time the person comes to it, however lately it was read; a look while they stay asks nothing.
         for visit in 1...2 {
-            gap(model, nil); gap(model, 7, tab: "summary")
+            go(model, nil); go(model, 7, tab: .summary)
             try await ChatTranscriptTests.until { backend.calls("pullRequests.conversation").count > reads + visit }
             model.attend()
             try await ChatTranscriptTests.events(for: .milliseconds(200))
@@ -374,7 +350,8 @@ final class OpenPullRequestTests: XCTestCase {
     /// Straight after a key, with the mouse not moved: a drag from another app's window is all that is told.
     @MainActor func testAFileDroppedOnACommentIsUploadedIntoIt() async throws {
         let backend = Backend()
-        let (model, window, _, view) = try await open(backend)
+        let (model, window, pages, view) = try await open(backend)
+        _ = pages
         XCTAssertFalse(view.registeredDraggedTypes.isEmpty)
         try await ChatTranscriptTests.click(window, view, [view.convert(NSPoint(x: 600, y: view.isFlipped ? 500 : 40), to: nil)])
         try await press(window, "\r", code: 36, .command)
@@ -399,7 +376,7 @@ final class OpenPullRequestTests: XCTestCase {
         try await press(window, "\r", code: 36, .command)
         try await ChatTranscriptTests.until { !backend.calls("pullRequests.write").isEmpty }
         XCTAssertEqual(backend.calls("pullRequests.write").first?["body"], "x![a shot](https://github.com/user-attachments/assets/1)")
-        XCTAssertEqual(model.open?.writing, false)
+        XCTAssertEqual(model.opened?.page.writing, false)
 
         let chat = ChatTranscript()
         defer { chat.close() }
@@ -410,7 +387,8 @@ final class OpenPullRequestTests: XCTestCase {
     /// What GitHub refuses is told in the view, and what was written stays.
     @MainActor func testAReviewNotTakenIsKept() async throws {
         let backend = Backend()
-        let (model, window, _, view) = try await open(backend)
+        let (model, window, pages, view) = try await open(backend)
+        _ = pages
         try await ChatTranscriptTests.click(window, view, [view.convert(NSPoint(x: 600, y: view.isFlipped ? 500 : 40), to: nil)])
         try await press(window, "\r", code: 36, .command)
         try await press(window, "x")
@@ -418,6 +396,6 @@ final class OpenPullRequestTests: XCTestCase {
         try await press(window, "\r", code: 36, .command)
         try await ChatTranscriptTests.until { !backend.calls("pullRequests.write").isEmpty }
         try await ChatTranscriptTests.events(for: .milliseconds(200))
-        XCTAssertEqual(model.open?.writing, true)
+        XCTAssertEqual(model.opened?.page.writing, true)
     }
 }

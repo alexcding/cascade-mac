@@ -1,6 +1,6 @@
 import Foundation
 
-/// The same geometry and sRGB palette for the AppKit and SwiftUI sidebars.
+/// The same geometry and sRGB palette for the Mac's AppKit sidebar and the iPhone's SwiftUI one.
 enum SidebarStatusStyle {
     static let slot: CGFloat = 14
     static let ring: CGFloat = 12

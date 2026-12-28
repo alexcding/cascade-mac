@@ -529,7 +529,7 @@ private func decodeBrowserFrames(_ frames: [RemoteBrowserFrame]) throws {
     }
     let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 100, height: 200), styleMask: .borderless, backing: .buffered, defer: true)
     window.isReleasedWhenClosed = false
-    let view = BrowserVideoSurface.Host(frame: CGRect(x: 0, y: 0, width: 100, height: 200))
+    let view = RemoteBrowserView.Surface(frame: CGRect(x: 0, y: 0, width: 100, height: 200))
     window.contentView = view
     var told = [(CGPoint, CGSize, CGFloat)]()
     view.move = { told.append(($0, $1, $2)) }

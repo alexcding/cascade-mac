@@ -1,27 +1,63 @@
-import SwiftUI
+import AppKit
 
 /// A file tab, or the Files tab with no file yet, as ChatGPT's file viewer is: a row on top with
 /// the file's path as a breadcrumb, Save, and the button that shows the worktree's tree; under it
 /// the file — or, in the Files tab, what to do — with the tree beside it on the trailing side.
-struct WorkspaceFileBrowser: View {
-    let context: WorkspaceContext
-    let model: SessionWorkspaceViewModel
-    /// Nil in the Files tab.
-    let document: EditorDocumentViewModel?
+@MainActor final class FileBrowserController: NSViewController {
+    private let context: WorkspaceContext
+    private let model: SessionWorkspaceViewModel
     /// The Files tab shown, whose tree this is; nil for a file tab.
-    var filesTab: WorkspaceToolTab? = nil
+    private let filesTab: WorkspaceToolTab?
+    private let file: () -> EditorDocumentViewModel?
 
-    /// The crumb whose folder is dropped down, and where its card hangs.
-    private struct CrumbMenu: Equatable { let index: Int; let entry: String; let x: CGFloat }
-    @State private var menu: CrumbMenu?
-    @State private var width: CGFloat = 0
+    private let crumbs = Breadcrumb()
+    private let readOnly = NSTextField.line(String(localized: "Read Only"), font: .preferredFont(forTextStyle: .callout), color: Theme.palette.textSecondary.nsColor)
+    private let spinner = NSProgressIndicator.small()
+    private lazy var save = BarButton(String(localized: "Save"), symbol: "FloppyDisk", identifier: "save-file") { [weak self] in
+        guard let document = self?.file() else { return }
+        Task { await document.save() }
+    }
+    private lazy var toggle = FileTreeToggle { [weak self] in self?.files.treeShown.toggle() }
+    private lazy var actions = BarCluster([save, toggle], inset: 4)
+    private let rule = PaintedView(.separatorColor)
+    private let main = NSView()
+    private var body: NSViewController?
+    private var split: Bool?
+    private var shown: ObjectIdentifier??
+    /// The crumb whose folder is dropped down, its card, and what catches a click outside it.
+    private var hung: (index: Int, x: CGFloat, card: WorktreeFolderCard, shield: NSView)?
+    private var observing: [Observing] = []
+
+    /// `file` is the file shown; none in the Files tab.
+    init(context: WorkspaceContext, model: SessionWorkspaceViewModel, filesTab: WorkspaceToolTab? = nil, file: @escaping () -> EditorDocumentViewModel? = { nil }) {
+        self.context = context
+        self.model = model
+        self.filesTab = filesTab
+        self.file = file
+        super.init(nibName: nil, bundle: nil)
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func loadView() {
+        let root = Root()
+        root.controller = self
+        view = root
+        crumbs.open = { [weak self] index, entry, x in self?.drop(index, entry, at: x) }
+        [crumbs, readOnly, spinner, actions, rule].forEach(root.addSubview)
+        observing = [
+            Observing { [weak self] in self?.showHeader() },
+            Observing { [weak self] in self?.showFile() },
+            Observing { [weak self] in self?.showTree() },
+            Observing(changed: { [weak self] in [self?.root, self?.files.treeShown == true ? "shown" : nil] }) { [weak self] now in if now[1] != nil { self?.files.show(root: now[0]) } },
+        ]
+    }
 
     private var files: WorktreeFilesViewModel { context.worktreeFiles(for: filesTab) }
     private var root: String? { model.session?.worktree }
 
     /// The shown file relative to the worktree, when it is inside it.
     private var relative: String? {
-        guard let path = document?.record.path, let root, !root.isEmpty else { return nil }
+        guard let path = file()?.record.path, let root, !root.isEmpty else { return nil }
         let prefix = root.hasSuffix("/") ? root : root + "/"
         return path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : nil
     }
@@ -30,184 +66,232 @@ struct WorkspaceFileBrowser: View {
     /// tree — "" for the worktree, `Scenes/` for a folder, the file's own path — so it can drop
     /// down its folder. A file outside the worktree shows its last folders, none of them a place
     /// in the tree. The Files tab shows the root alone.
-    private var crumbs: [FileCrumb] {
-        guard let root else {
-            guard let document else { return [FileCrumb(name: "/", entry: nil)] }
-            return document.record.path.split(separator: "/").suffix(4).map { FileCrumb(name: String($0), entry: nil) }
-        }
+    private var path: [Breadcrumb.Crumb] {
+        let document = file()
+        func last(_ path: String) -> [Breadcrumb.Crumb] { path.split(separator: "/").suffix(4).map { .init(name: String($0), entry: nil) } }
+        guard let root else { return document.map { last($0.record.path) } ?? [.init(name: "/", entry: nil)] }
         // The project's folder, not the worktree's: a worktree is named after its branch, which is
         // long and says nothing about where the file is.
         let folder = model.session.map(\.workspace).flatMap { $0.isEmpty ? nil : $0 } ?? root
-        let rootCrumb = FileCrumb(name: (folder as NSString).lastPathComponent, entry: "")
-        guard let document else { return [rootCrumb] }
-        guard let relative else {
-            return document.record.path.split(separator: "/").suffix(4).map { FileCrumb(name: String($0), entry: nil) }
-        }
+        let first = Breadcrumb.Crumb(name: (folder as NSString).lastPathComponent, entry: "")
+        guard let document else { return [first] }
+        guard let relative else { return last(document.record.path) }
         let parts = relative.split(separator: "/").map(String.init)
-        return [rootCrumb] + parts.indices.map { index in
-            FileCrumb(name: parts[index], entry: parts[...index].joined(separator: "/") + (index < parts.count - 1 ? "/" : ""))
+        return [first] + parts.indices.map { index in
+            .init(name: parts[index], entry: parts[...index].joined(separator: "/") + (index < parts.count - 1 ? "/" : ""))
         }
     }
 
-    var body: some View {
-        ZStack(alignment: .topLeading) {
-            content
-            if let menu {
-                // A click anywhere else closes the card, and goes no further.
-                Color.black.opacity(0.001).contentShape(Rectangle()).onTapGesture { self.menu = nil }
-                WorktreeFolderMenu(model: files, root: root, entry: menu.entry, selected: relative) { self.menu = nil }
-                    .offset(x: max(8, min(menu.x, width - WorktreeFolderMenu.width - 8)), y: CompactTabMetrics.barHeight - 4)
-                    .transition(.opacity.combined(with: .offset(y: -4)))
-            }
-        }
-        .coordinateSpace(.named(FileBreadcrumb.space))
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-        .onExitCommand { menu = nil }
-        .animation(.easeOut(duration: 0.12), value: menu)
-        // Another file or tab: the card was for the last one.
-        .onChange(of: document?.id) { _, _ in menu = nil }
-    }
-
-    private var content: some View {
-        VStack(spacing: 0) {
-            header
-            Divider()
-            if files.treeShown, root != nil {
-                // The tree keeps its width as the pane is resized, and its divider can be dragged. The
-                // two minimums fit the narrowest pane.
-                ThinSplitView(leading: .init(min: 140), trailing: .init(min: 120, ideal: 240, max: 400)) {
-                    FileBrowserMain(document: document, hasRoot: true)
-                } trailingContent: {
-                    WorktreeFilesTree(model: files, root: root, selected: relative)
-                }
-            } else {
-                FileBrowserMain(document: document, hasRoot: root != nil)
-            }
-        }
-        // Not into the safe area, as a background goes by default: the pane draws its tab strip
-        // there, above this view, and the background would paint over it.
-        .background(Theme.paneBackground, ignoresSafeAreaEdges: [])
-    }
-
-    /// The browser's address row, drawn the same way (`BrowserCompactTabBar`, part `address`): the
-    /// path in the address's pill, and the file's buttons after it in a capsule of their own, as
-    /// Reload and the bookmark are — one height and one look for both.
-    private var header: some View {
-        HStack(spacing: 8) {
-            FileBreadcrumb(crumbs: crumbs) { index, entry, x in
-                menu = menu?.index == index ? nil : CrumbMenu(index: index, entry: entry, x: x)
-            }
-            if let document {
-                if document.readOnly { Text(String(localized: "Read Only")).font(.callout).foregroundStyle(Theme.textSecondary) }
-                if document.loading || document.saving { ProgressView().controlSize(.small) }
-            }
-            if document != nil || root != nil { actions }
-        }
-        .padding(.horizontal, 12)
-        .frame(height: CompactTabMetrics.barHeight)
-        .environment(\.compactTabStyle, .outlined)
-    }
-
-    /// Save, then the button that shows the tree, filled while it is shown.
-    private var actions: some View {
-        HStack(spacing: 0) {
-            if let document {
-                let canSave = document.loaded && !document.readOnly && !document.saving && !document.closing
-                HoverCircleButton(String(localized: "Save"), asset: "FloppyDisk", enabled: canSave) {
-                    Task { await document.save() }
-                }
-                // Unsaved edits: a dot on Save, the one place the file's state shows.
-                .overlay(alignment: .topTrailing) {
-                    if document.dirty {
-                        Circle().fill(Theme.warn).frame(width: 7, height: 7).offset(x: -6, y: 6)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
-                }
-                .help(document.dirty ? String(localized: "Save this file's changes") : String(localized: "Save this file"))
-                .accessibilityValue(document.dirty ? String(localized: "Unsaved changes") : "")
-                .accessibilityIdentifier("save-file")
-            }
-            if document != nil, root != nil { Divider().frame(height: 16) }
-            if root != nil {
-                FileTreeToggle(shown: Binding(get: { files.treeShown }, set: { files.treeShown = $0 }))
-            }
-        }
-        .padding(.horizontal, document != nil && root != nil ? 2 : 0)
-        .barGlass()
-    }
-
-}
-
-/// The file, or in the Files tab what to do. Its own view, so a split's pane reads it in its body.
-private struct FileBrowserMain: View {
-    let document: EditorDocumentViewModel?
-    let hasRoot: Bool
-
-    var body: some View {
+    private func showHeader() {
+        let document = file()
+        crumbs.show(path)
+        readOnly.isHidden = document?.readOnly != true
+        spinner.turn(document.map { $0.loading || $0.saving } == true)
+        save.isHidden = document == nil
+        toggle.isHidden = root == nil
+        actions.isHidden = document == nil && root == nil
         if let document {
-            EditorDocumentView(model: document).id(document.id)
-        } else {
-            VStack(spacing: 8) {
-                Image(systemName: "folder").font(.system(size: 28)).foregroundStyle(Theme.textSecondary)
-                Text(String(localized: "Open file")).font(Theme.Typography.emptyTitle)
-                Text(hasRoot ? String(localized: "Select a file from the workspace tree")
-                             : String(localized: "This workspace has no worktree to open files from."))
-                    .font(Theme.Typography.emptyHint).foregroundStyle(Theme.textTertiary).multilineTextAlignment(.center)
-            }
-            .padding(24)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            save.show(String(localized: "Save"), symbol: "FloppyDisk", enabled: document.loaded && !document.readOnly && !document.saving && !document.closing,
+                      hint: document.dirty ? String(localized: "Save this file's changes") : String(localized: "Save this file"))
+            // Unsaved edits: a dot on Save, the one place the file's state shows.
+            save.marked = document.dirty
+            save.setAccessibilityHelp(document.dirty ? String(localized: "Unsaved changes") : "")
         }
+        toggle.show(files.treeShown, enabled: true)
+        actions.invalidateIntrinsicContentSize()
+        actions.needsLayout = true
+        view.needsLayout = true
+    }
+
+    /// The file, or in the Files tab what to do.
+    private func showFile() {
+        let document = file(), rooted = root != nil, next = document.map(ObjectIdentifier.init)
+        if document != nil, shown == .some(next) { return }
+        // Another file or tab: the card was for the last one.
+        if shown != nil { closeMenu() }
+        shown = .some(next)
+        main.subviews.forEach { $0.removeFromSuperview() }
+        if let document {
+            EditorPane(model: document).fill(main)
+        } else {
+            PaneNote(symbol: "folder", title: String(localized: "Open file"),
+                     hint: rooted ? String(localized: "Select a file from the workspace tree")
+                                  : String(localized: "This workspace has no worktree to open files from.")).fill(main)
+        }
+    }
+
+    /// The tree keeps its width as the pane is resized, and its divider can be dragged. The two minimums fit the narrowest pane.
+    private func showTree() {
+        let next = files.treeShown && root != nil
+        guard next != split else { return }
+        split = next
+        body?.view.removeFromSuperview()
+        body?.removeFromParent()
+        main.removeFromSuperview()
+        let part: NSViewController = next
+            ? ThinSplitViewController(ViewHolder(main), .init(min: 140), ViewHolder(FileTreePanel(WorktreeFilesSource(files) { [weak self] in self?.relative })),
+                                      .init(min: 120, ideal: 240, max: 400))
+            : ViewHolder(main)
+        body = part
+        addChild(part)
+        view.addSubview(part.view, positioned: .below, relativeTo: crumbs)
+        view.needsLayout = true
+    }
+
+    // MARK: A crumb's folder
+
+    private func drop(_ index: Int, _ entry: String, at x: CGFloat) {
+        let again = hung?.index == index
+        closeMenu()
+        guard !again else { return }
+        let card = WorktreeFolderCard(model: files, root: root, entry: entry, selected: relative) { [weak self] in self?.closeMenu() }
+        let shield = Shield { [weak self] in self?.closeMenu() }
+        hung = (index, x, card, shield)
+        card.resized = { [weak self] in self?.view.needsLayout = true }
+        view.addSubview(shield)
+        view.addSubview(card)
+        card.alphaValue = 0
+        view.layoutSubtreeIfNeeded()
+        NSAnimationContext.runAnimationGroup { $0.duration = 0.12; card.animator().alphaValue = 1 }
+    }
+    fileprivate func closeMenu() {
+        hung?.shield.removeFromSuperview()
+        hung?.card.removeFromSuperview()
+        hung = nil
+    }
+
+    fileprivate func layout() {
+        let bounds = view.bounds, height = CompactTabMetrics.barHeight, pill = CompactTabMetrics.pillHeight
+        var end = bounds.width - 12
+        func place(_ part: NSView, _ size: NSSize) {
+            guard !part.isHidden else { return }
+            part.frame = NSRect(x: end - size.width, y: (height - size.height) / 2, width: size.width, height: size.height)
+            end = part.frame.minX - 8
+        }
+        place(actions, actions.intrinsicContentSize)
+        place(spinner, NSSize(width: 16, height: 16))
+        place(readOnly, readOnly.fittingSize)
+        crumbs.frame = NSRect(x: 12, y: (height - pill) / 2, width: max(0, end - 12), height: pill)
+        rule.frame = NSRect(x: 0, y: height, width: bounds.width, height: Theme.Size.hairline)
+        body?.view.frame = NSRect(x: 0, y: rule.frame.maxY, width: bounds.width, height: max(0, bounds.height - rule.frame.maxY))
+        if let hung {
+            hung.shield.frame = bounds
+            hung.card.frame = NSRect(x: max(8, min(hung.x, bounds.width - WorktreeFolderCard.width - 8)), y: height - 4,
+                                     width: WorktreeFolderCard.width, height: hung.card.height)
+        }
+    }
+
+    isolated deinit { observing.forEach { $0.end() } }
+
+    private final class Root: PaintedView {
+        weak var controller: FileBrowserController?
+        init() { super.init(.windowBackgroundColor) }
+        override func layout() { super.layout(); controller?.layout() }
+        override func cancelOperation(_ sender: Any?) {
+            if controller?.hung == nil { nextResponder?.tryToPerform(#selector(cancelOperation(_:)), with: sender) } else { controller?.closeMenu() }
+        }
+    }
+    /// A click anywhere else closes the card, and goes no further.
+    private final class Shield: NSView {
+        private let press: () -> Void
+        init(press: @escaping () -> Void) { self.press = press; super.init(frame: .zero) }
+        @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+        override func mouseDown(with event: NSEvent) { press() }
+        override func rightMouseDown(with event: NSEvent) { press() }
+        override func scrollWheel(with event: NSEvent) {}
     }
 }
 
-/// The file's path as a row of folders, the file itself a little bolder at the end. Clicking a crumb
-/// drops down the folder it is in, as ChatGPT's does (`WorktreeFolderMenu`), hung under the crumb.
-/// One crumb: its name, and its place in the worktree's tree if it has one.
-private struct FileCrumb {
-    let name: String
-    let entry: String?
-}
+/// The file's path as a row of folders in the address's shape, the file itself a little bolder at the end. Clicking a crumb
+/// drops down the folder it is in, as ChatGPT's does (`WorktreeFolderCard`), hung under the crumb.
+private final class Breadcrumb: NSView {
+    /// Its name, and its place in the worktree's tree if it has one.
+    struct Crumb: Equatable { let name: String; let entry: String? }
+    /// The crumb clicked, its place in the tree, and where its card's leading edge goes, in the browser.
+    var open: (Int, String, CGFloat) -> Void = { _, _, _ in }
+    private let capsule = BarCapsule()
+    private var crumbs: [Crumb] = []
+    private var names: [PathButton] = [], chevrons: [NSImageView] = []
 
-private struct FileBreadcrumb: View {
-    static let space = "file-browser"
-    let crumbs: [FileCrumb]
-    /// The crumb clicked, its place in the tree, and its leading edge in the browser.
-    let open: (Int, String, CGFloat) -> Void
-    @State private var edges: [Int: CGFloat] = [:]
+    init() {
+        super.init(frame: .zero)
+        capsule.fill(self)
+        // Each crumb stays its own button: merged, VoiceOver could not open a folder.
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel(String(localized: "Path"))
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override var isFlipped: Bool { true }
 
-    var body: some View {
-        HStack(spacing: 6) {
-            ForEach(Array(crumbs.enumerated()), id: \.offset) { index, crumb in
-                if index > 0 { Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.textTertiary) }
-                let last = index == crumbs.count - 1
-                let entry = crumb.entry
-                Button { if let entry { open(index, entry, (edges[index] ?? 0) - 8) } } label: {
-                    Text(crumb.name).lineLimit(1)
-                        .foregroundStyle(last ? .primary : Theme.textSecondary)
-                        .fontWeight(last ? .medium : .regular)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(entry == nil)
-                // The file's name gives way last.
-                .layoutPriority(last ? 1 : 0)
-                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.space)).minX } action: { edges[index] = $0 }
+    func show(_ crumbs: [Crumb]) {
+        guard crumbs != self.crumbs else { return }
+        self.crumbs = crumbs
+        (names + chevrons).forEach { $0.removeFromSuperview() }
+        names = crumbs.enumerated().map { index, crumb in
+            PathButton(crumb.name, last: index == crumbs.count - 1, enabled: crumb.entry != nil) { [weak self] button in
+                guard let self, let entry = crumb.entry else { return }
+                open(index, entry, frame.minX + button.frame.minX - 8)
             }
         }
-        .truncationMode(.middle)
-        // The strip's size: the file stands out by its weight, not by being larger.
-        .font(CompactTabMetrics.stripTabFont)
-        // The address's shape: one outlined pill on the pane's colour, filling the row.
-        .padding(.horizontal, 14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(height: CompactTabMetrics.tabHeight)
-        .padding(CompactTabMetrics.pillInset)
-        .frame(height: CompactTabMetrics.pillHeight)
-        .background(Theme.paneBackground, in: Capsule())
-        .pixelOutline(Capsule())
-        // Each crumb stays its own button: merged, VoiceOver could not open a folder.
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(String(localized: "Path"))
+        chevrons = crumbs.dropFirst().map { _ in
+            let image = NSImageView()
+            image.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 10, weight: .semibold))
+            image.contentTintColor = Theme.palette.textTertiary.nsColor
+            image.setAccessibilityElement(false)
+            return image
+        }
+        (names + chevrons).forEach(addSubview)
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        guard !names.isEmpty else { return }
+        let inset: CGFloat = 16, mark: CGFloat = 8, gap: CGFloat = 6
+        let room = max(0, bounds.width - 2 * inset - CGFloat(chevrons.count) * (mark + 2 * gap))
+        var widths = names.map(\.whole)
+        // The folders give way first, together; the file's name last.
+        let last = min(widths[widths.count - 1], room), folders = widths.dropLast().reduce(0, +)
+        if folders + last > room {
+            let part = folders == 0 ? 0 : max(0, room - last) / folders
+            for index in widths.indices.dropLast() { widths[index] *= part }
+            widths[widths.count - 1] = last
+        }
+        var x = inset
+        for (index, button) in names.enumerated() {
+            if index > 0 {
+                chevrons[index - 1].frame = NSRect(x: x + gap, y: bounds.midY - 8, width: mark, height: 16)
+                x += mark + 2 * gap
+            }
+            button.frame = NSRect(x: x, y: 2, width: widths[index], height: bounds.height - 4)
+            x += widths[index]
+        }
+    }
+
+    private final class PathButton: NSButton {
+        private let press: (PathButton) -> Void
+        let whole: CGFloat
+        init(_ name: String, last: Bool, enabled: Bool, press: @escaping (PathButton) -> Void) {
+            self.press = press
+            let style = NSMutableParagraphStyle()
+            style.lineBreakMode = .byTruncatingMiddle
+            let text = NSAttributedString(string: name, attributes: [
+                .font: NSFont.systemFont(ofSize: 13, weight: last ? .medium : .regular),
+                .foregroundColor: last ? NSColor.labelColor : Theme.palette.textSecondary.nsColor, .paragraphStyle: style])
+            whole = ceil(text.size().width) + 2
+            super.init(frame: .zero)
+            isBordered = false
+            attributedTitle = text
+            cell?.lineBreakMode = .byTruncatingMiddle
+            refusesFirstResponder = true
+            // One with no place in the tree is only read.
+            setButtonType(.momentaryChange)
+            describe(name)
+            target = enabled ? self : nil
+            action = enabled ? #selector(pressed) : nil
+        }
+        @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+        @objc private func pressed() { press(self) }
     }
 }

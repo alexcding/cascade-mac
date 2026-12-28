@@ -2,12 +2,12 @@ import Foundation
 
 /// The SF Symbols app's categories, read from the tables macOS keeps beside its symbols
 /// (CoreGlyphs), each with the symbols it holds in the system's own order. Empty when the
-/// tables cannot be read, and the picker then shows every symbol with no categories.
+/// tables cannot be read.
 struct SymbolCategories: Sendable {
     struct Category: Identifiable, Hashable, Sendable {
         let id: String
         let icon: String
-        /// nil for All, which the picker lists itself.
+        /// nil for All, whose are `everything`.
         let symbols: [String]?
 
         var title: String {
@@ -50,6 +50,8 @@ struct SymbolCategories: Sendable {
     }
 
     let categories: [Category]
+    /// Every symbol a category holds, in the system's order: All's.
+    let everything: [String]
 
     static let system = SymbolCategories(
         resources: URL(fileURLWithPath: "/System/Library/CoreServices/CoreGlyphs.bundle/Contents/Resources"))
@@ -63,12 +65,14 @@ struct SymbolCategories: Sendable {
         guard let listed = plist("categories.plist", as: [[String: Any]].self),
               let membership = plist("symbol_categories.plist", as: [String: [String]].self) else {
             categories = []
+            everything = []
             return
         }
         let order = plist("symbol_order.plist", as: [String].self) ?? []
         let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
         var members: [String: [String]] = [:]
         for (symbol, keys) in membership { for key in keys { members[key, default: []].append(symbol) } }
+        everything = membership.keys.sorted { (rank[$0] ?? .max, $0) < (rank[$1] ?? .max, $1) }
         categories = listed.compactMap { entry in
             guard let key = entry["key"] as? String else { return nil }
             let icon = entry["icon"] as? String ?? "square.grid.2x2"

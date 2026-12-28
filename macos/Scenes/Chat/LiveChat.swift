@@ -7,6 +7,7 @@ import Observation
 @MainActor @Observable final class LiveChat: ChatAsking {
     let context: ChatPageContext
     let chat: TerminalChat
+    let promptDraft = AgentPromptDraft()
     /// The thread as last read; nil until it was.
     private(set) var thread: ChatThread?
     /// What did not go through, until it is dismissed or something does.

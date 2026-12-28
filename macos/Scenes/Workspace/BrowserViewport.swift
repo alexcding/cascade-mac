@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 import WebKit
 
 /// The task's right pane has one live rendering size. Its surface is hosted
@@ -14,6 +13,8 @@ import WebKit
     private weak var capturedTerminal: TerminalSession?
     private let window: NSWindow
     let surface: NSView
+    /// A tab that is no web page is drawn by a body of its own, held while it is watched.
+    private var body: WorkspaceBodyController?
     private let encoder = BrowserEncoder()
     private var cursor: String?
     private var document = UUID().uuidString
@@ -49,9 +50,9 @@ import WebKit
             if case .tool(let tool) = selected, tool.tool == .terminal {
                 capturedTerminal = model.shell(for: tool)
             }
-            let host = NSHostingView(rootView: SessionWorkspaceContextBody(context: context, model: model, pinned: selected))
-            host.sizingOptions = []
-            surface = host
+            let body = WorkspaceBodyController(context: context, model: model, pinned: selected)
+            self.body = body
+            surface = body.view
             originalZoom = 1
         }
         original = surface.frame
