@@ -127,6 +127,11 @@ shows a chevron after its name, and a project a gear for its Settings
 and New Task, which its context menu also offers. Nothing in the sidebar is selected
 while a project's Settings page is open.
 
+**Pin** in a project's, session's or chat's menu moves its row to **Pinned**, a section over Tasks that is there
+while anything is pinned. It is in the order you drag it into, whatever Tasks is sorted or filtered by. A pinned project brings
+its sessions along; a session pinned by itself says its project after its name. **Unpin** puts a row back. A paired
+Mac's rows are pinned on this Mac only, at the top of that Mac's section.
+
 A session's or chat's row is its name, with its status dot at the end: an arc going
 round in the agent's colour while it works, yellow while it waits on you, green when it
 finished something you have not looked at. With none of these, how long ago it was last active stands
@@ -146,7 +151,7 @@ same code; its folders have no buttons. Its heading has the same menu, which is 
 projects picked, each Mac's own (`SidebarOrder.remoteOnly`), and New Project, which makes one on that Mac: the
 same sheet, with that Mac's folders to choose from (`RemoteProjectService`, `RemoteFolderPicker`).
 
-**Tasks** and each paired Mac’s section can be collapsed. Selecting a session
+**Pinned**, **Tasks** and each paired Mac’s section can be collapsed. Selecting a session
 expands its section. Use **⌘1**–**⌘9** and **⌘0** for the first ten sessions in
 sidebar order, even when the section is collapsed.
 

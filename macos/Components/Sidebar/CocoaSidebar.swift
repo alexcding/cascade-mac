@@ -37,6 +37,10 @@ struct CocoaSidebar: NSViewRepresentable {
     var onNewRemoteTask: (String, RemoteNewTask) -> Void = { _, _ in }
     var onMoveProject: (String, String?) -> Void = { _, _ in }
     var onMoveSession: (String, String?) -> Void = { _, _ in }
+    /// A pinned row dropped before another, or last, both by `SidebarEntry.pinKey`.
+    var onMovePinned: (String, String?) -> Void = { _, _ in }
+    /// Pins or unpins a row, by its `pinKey`.
+    var onTogglePin: (String) -> Void = { _ in }
     var onRemoveSession: (String) -> Void = { _ in }
     var onRenameSession: (String, String) -> Void = { _, _ in }
     /// The Rename prompt's Generate: a name for the session by its agent's CLI, or nil where none
@@ -124,6 +128,7 @@ struct CocoaSidebar: NSViewRepresentable {
         private var snapshot: [SidebarEntry] = []
         private var updating = false
         private var selectedPlacement: String?
+        private var selectedPinned = false
         private var collapsed: Set<String>
         private let preferences: UserDefaults
         private var flagsMonitor: Any?
@@ -241,7 +246,7 @@ struct CocoaSidebar: NSViewRepresentable {
                     let scrollPosition = outline.enclosingScrollView?.contentView.bounds.origin
                     // Rows that come or go, a choice in Tasks' menu, or an order that follows the agents, move to their places;
                     // a drop is in its own already.
-                    let moving = listed != value.list || value.list.sort != .manual || value.list.projectsByActivity || Set(snapshot.flatMap(\.descendants).map(\.id)) != Set(value.entries.flatMap(\.descendants).map(\.id))
+                    let moving = listed != value.list || value.list.sort != .manual || value.list.projectsByActivity || Self.places(snapshot) != Self.places(value.entries)
                     let before = moving ? rowsOnScreen() : [:]
                     var retained: [String: Node] = [:]
                     func reconcile(_ entry: SidebarEntry) -> Node {
@@ -272,8 +277,10 @@ struct CocoaSidebar: NSViewRepresentable {
             let selected = placed?.entry.destination == value.selection
                 ? placed : roots.flatMap(flatten).first { $0.entry.destination == value.selection }
             guard let selected else { outline.deselectAll(nil); return }
-            let changedPlacement = selectedPlacement != selected.entry.id
+            // Unpinned, it goes back to a folder that may be closed.
+            let changedPlacement = selectedPlacement != selected.entry.id || selectedPinned != selected.entry.pinned
             selectedPlacement = selected.entry.id
+            selectedPinned = selected.entry.pinned
             if changedSelection || changedPlacement {
                 // A new child may not be known to the outline while its
                 // folder is collapsed. Use the snapshot's parent map to reveal it.
@@ -473,6 +480,11 @@ struct CocoaSidebar: NSViewRepresentable {
             entries.map { Shape(id: $0.id, twoLines: $0.twoLines, children: shape($0.children)) }
         }
 
+        /// The rows listed, and which of them are pinned: a drop changes neither.
+        private static func places(_ entries: [SidebarEntry]) -> Set<String> {
+            Set(entries.flatMap(\.descendants).map { $0.pinned ? "pinned " + $0.id : $0.id })
+        }
+
         private func flatten(_ node: Node) -> [Node] { [node] + node.children.flatMap(flatten) }
         private func children(_ item: Any?) -> [Node] { (item as? Node)?.children ?? roots }
         func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int { children(item).count }
@@ -489,11 +501,13 @@ struct CocoaSidebar: NSViewRepresentable {
         /// stood further off the row above it than Projects did from Automation.
         func outlineView(_ outlineView: NSOutlineView, isGroupItem item: Any) -> Bool { false }
 
-        // Drag to reorder, always among siblings: a project within Tasks, a session within its own project;
-        // only where the order is the person's (`SidebarListOptions`). The pasteboard carries the row's placement id.
-        private enum Drag: Equatable { case project, session }
+        // Drag to reorder, always among siblings: a project within Tasks, a session within its own project,
+        // only where the order is the person's (`SidebarListOptions`); a pinned row within Pinned, whose order always is. The pasteboard carries the row's placement id.
+        private enum Drag: Equatable { case project, session, pinned }
         private func drag(for node: Node) -> Drag? {
-            switch node.entry.destination {
+            // A paired Mac's stay as they were pinned.
+            if node.entry.pinned { return node.entry.remote ? nil : .pinned }
+            return switch node.entry.destination {
             case .project: parent.list.projectsByActivity ? nil : .project
             // One listed without its folder stays put.
             case .session: home(of: node) != nil && parent.list.sort == .manual ? .session : nil
@@ -563,7 +577,7 @@ struct CocoaSidebar: NSViewRepresentable {
             }
             // Everything that can refuse the drop is settled before a row moves.
             guard let drop = drop(info, item: item, index: index), let kind = drag(for: drop.dragged),
-                  let moving = id(drop.dragged) else { return false }
+                  let moving = kind == .pinned ? drop.dragged.entry.pinKey : id(drop.dragged) else { return false }
             // Move the row here and now. The gap style hides the dragged row until the table is
             // told where it went, and the model's answer arrives later — as the same shape, so
             // it updates in place instead of reloading under the pointer.
@@ -584,6 +598,7 @@ struct CocoaSidebar: NSViewRepresentable {
             switch kind {
             case .project: parent.onMoveProject(moving, id(drop.before))
             case .session: parent.onMoveSession(moving, id(drop.before))
+            case .pinned: parent.onMovePinned(moving, drop.before?.entry.pinKey)
             }
             return true
         }
@@ -680,6 +695,7 @@ struct CocoaSidebar: NSViewRepresentable {
             guard !updating, let outline, let node = outline.item(atRow: outline.selectedRow) as? Node,
                   let destination = node.entry.destination else { return }
             selectedPlacement = node.entry.id
+            selectedPinned = node.entry.pinned
             parent.onSelect(destination)
         }
 
@@ -721,6 +737,9 @@ struct CocoaSidebar: NSViewRepresentable {
                 item.target = self; item.representedObject = node
                 menu.addItem(item)
             }
+            func pin() {
+                if node.entry.pinKey != nil { add(node.entry.pinned ? "Unpin" : "Pin", action: #selector(togglePin(_:))) }
+            }
             func agentActions(_ cli: String) {
                 menu.addItem(.separator())
                 add("Fork", action: #selector(forkSession(_:)))
@@ -732,14 +751,18 @@ struct CocoaSidebar: NSViewRepresentable {
             // A paired Mac's folder, which opens nothing.
             if node.entry.id.hasPrefix("remote-project:") {
                 add("New Task…", action: #selector(newRemoteTask(_:)))
+                pin()
                 return menu
             }
             guard let destination = node.entry.destination else { return nil }
-            // A paired Mac's session: what its own menu there does, done there.
+            // A paired Mac's chat opens read-only: only its pin is this Mac's.
+            if case .remoteChat = destination { pin(); return menu }
+            // A paired Mac's session: what its own menu there does, done there; its pin is this Mac's.
             if case .remoteSession = destination {
                 if case .session(let status) = node.entry.role, !status.live, !status.busy {
                     add("Reattach", action: #selector(reattachSession(_:)))
                 }
+                pin()
                 add("Rename…", action: #selector(renameSession(_:)))
                 add("Remove…", action: #selector(removeSession(_:)))
                 if let cli = node.entry.remoteAgentCLI { agentActions(cli) }
@@ -749,6 +772,7 @@ struct CocoaSidebar: NSViewRepresentable {
             if case .project = destination {
                 add("Project Settings", action: #selector(projectSettings(_:)))
                 add("New Task", action: #selector(newTask(_:)))
+                pin()
                 menu.addItem(.separator())
             }
             if node.entry.detail.hasPrefix("/") {
@@ -765,12 +789,14 @@ struct CocoaSidebar: NSViewRepresentable {
                 if case .session(let status) = node.entry.role, !status.live, !status.busy {
                     add("Reattach", action: #selector(reattachSession(_:)))
                 }
+                pin()
                 add("Rename…", action: #selector(renameSession(_:)))
                 add("Remove…", action: #selector(removeSession(_:)))
                 if let cli = parent.agentCLIs[id] { agentActions(cli) }
             }
             if case .chat = destination {
                 menu.addItem(.separator())
+                pin()
                 add("Rename…", action: #selector(renameChat(_:)))
                 add("Delete…", action: #selector(deleteChat(_:)))
             }
@@ -922,6 +948,10 @@ struct CocoaSidebar: NSViewRepresentable {
             }
         }
 
+        @objc private func togglePin(_ sender: NSMenuItem) {
+            guard let key = (sender.representedObject as? Node)?.entry.pinKey else { return }
+            parent.onTogglePin(key)
+        }
         @objc private func newTask(_ sender: NSMenuItem) {
             guard let node = sender.representedObject as? Node, let id = node.entry.projectID else { return }
             parent.onNewTask(id)

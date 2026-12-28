@@ -33,6 +33,7 @@ extension AppViewModel: ChatCoordinating {
         case "chat-removed":
             guard let id = event.threadId else { return }
             chats.remove(id)
+            unpin(["chat:\(id)"])
             coordinator.chatRemoved(id)
             for context in viewer.contexts.values { context.workspaceViewModel?.paneChatRemoved(id) }
         default: break
@@ -204,6 +205,7 @@ extension AppViewModel: ChatCoordinating {
                 try await service.deleteThread(id)
                 guard let self else { return }
                 chats.remove(id)
+                unpin(["chat:\(id)"])
                 coordinator.chatRemoved(id)
                 for context in viewer.contexts.values { context.workspaceViewModel?.paneChatRemoved(id) }
             } catch { self?.reportRootError(String(localized: "Could not delete the chat: \(error.localizedDescription)")) }

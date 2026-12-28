@@ -277,6 +277,10 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
 - **A removed session on screen gives way to its neighbour**: the next session of its project as the sidebar lists it,
   else the one before (`SidebarEntry.successor`, by the rows as they stood before its terminal stopped); the Dashboard
   only when the project has none left. The iPhone app does the same (`SessionCoordinator.neighbor`).
+- **Pinned stands over Tasks, in the person's own order** (`SidebarOrder.pinned`, `SidebarEntry.pinnedRows`): projects, sessions
+  and chats, pinned from their right-click menu, the last pinned last, moved by dragging whatever Tasks is sorted by, and never
+  filtered out. A pinned row is listed nowhere else; a pinned project takes its sessions with it, but for those pinned themselves. A pin is
+  the window's, kept with the order: the backend is not told, and a paired Mac's rows are pinned here alone, first in its section.
 - **Tasks have one order by what is going on, Active First** (`SidebarListOptions.Sort.priority`, `SidebarPlaces`): a lit row,
   loading, yellow or green, stands by when it became lit, and going from one of these to another never moves it. Only going idle
   does, a green one looked at included, and only after five minutes (`linger`): right under the last lit row, over those idle before it. Never rank yellow over loading.

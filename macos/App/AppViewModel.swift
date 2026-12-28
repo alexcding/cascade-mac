@@ -1066,6 +1066,17 @@ public final class AppViewModel {
                                          movingSession: id, before: before) else { return }
         sidebarOrder.sessions = moved.map(\.id)
     }
+    /// Pins or unpins a project, a session or a chat, by its row (`SidebarEntry.pinKey`). How this window is
+    /// arranged, like the order: neither the backend nor a paired Mac is told.
+    func togglePin(_ key: String) {
+        var order = sidebarOrder
+        order.togglePin(key)
+        // Pinned opens for what is put in it, or the row would only vanish.
+        if order.pinned.contains(key), !key.hasPrefix("remote-") { order.hiddenSections.remove(SidebarEntry.pinnedID) }
+        sidebarOrder = order
+    }
+    func movePinned(_ key: String, before: String?) { sidebarOrder.movePinned(key, before: before) }
+    func unpin(_ keys: Set<String>) { if !keys.isDisjoint(with: sidebarOrder.pinned) { sidebarOrder.unpin(keys) } }
     /// `shown` — sessions in sidebar order — with `id` moved before `before` among its project's
     /// sessions. Nil when nothing would change or the two belong to different projects.
     static func reordered(_ shown: [WorkspaceSession], movingSession id: String, before: String?) -> [WorkspaceSession]? {
@@ -1226,6 +1237,7 @@ public final class AppViewModel {
                     await viewer.remove(id: key)
                 }
                 sessions.removeAll { record in removed.contains { $0.id == record.id } }
+                unpin(Set(removed.map { "session:\($0.id)" }))
                 let gone = Set(removed.map { SidebarDestination.session($0.id) })
                 if movesOn, gone.contains(selection), let listed = removalRows[operationID],
                    let next = SidebarEntry.successor(of: selection, without: gone, in: listed.entries, project: { listed.projects[$0] }) { select(next) }

@@ -222,6 +222,65 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
     #expect(next("x", folders: false) == .session("b"))
 }
 
+/// Pinned rows stand over Tasks as pinned or dragged, whatever Tasks is sorted or filtered by, and are listed nowhere else.
+@Test func pinnedRowsStandOverTasksInTheirOwnOrder() {
+    let projects = [sidebarProject, Project(id: "p2", name: "Second", repo: "o/s", color: nil, workspace: "/tmp")]
+    let sessions = [("a", "p1"), ("b", "p1"), ("x", "p2"), ("y", "p2")].map { workspaceSession($0.0, created: "2026-01-01", project: $0.1) }
+    let chat = ChatThreadShell(id: "c", projectId: ChatProject.standalone, title: "Chat", workingDirectory: "/tmp")
+    var order = SidebarOrder()
+    func entries() -> [SidebarEntry] { Array(SidebarEntry.make(projects: projects, sessions: sessions, order: order, chats: [chat]).dropFirst(3)) }
+    func ids() -> [String] { entries().flatMap(\.descendants).map(\.id) }
+    let plain = ids()
+    for key in ["session:a", "project:p2", "chat:c", "session:x", "session:gone"] { order.togglePin(key) }
+    #expect(ids() == ["label:pinned", "session:a", "project:p2", "session:y", "chat:c", "session:x", "label:projects", "project:p1", "session:b"])
+    #expect(entries().first { $0.id == "session:a" }?.subtitle == sidebarProject.name)
+
+    order.movePinned("chat:c", before: "session:a")
+    order.movePinned("project:p2", before: nil)
+    let pinned = ["label:pinned", "chat:c", "session:a", "session:x", "project:p2", "session:y"]
+    #expect(Array(ids().prefix(6)) == pinned)
+    order.list.sort = .priority
+    order.list.only = ["p1"]
+    #expect(Array(ids().prefix(6)) == pinned, "neither sorted nor filtered with Tasks")
+    order.list = .init()
+    order.list.groupsProjects = false
+    #expect(ids() == pinned + ["label:projects", "session:b"])
+    order.list = .init()
+
+    // Closed, its rows are hidden and not back in Tasks.
+    order.hiddenSections = ["label:pinned"]
+    #expect(ids() == ["label:pinned", "label:projects", "project:p1", "session:b"])
+    order.hiddenSections = []
+
+    // The one pinned session of a project gives way to the project's others, under Tasks.
+    let owners = Dictionary(uniqueKeysWithValues: sessions.map { (SidebarDestination.session($0.id), $0.projectId) })
+    #expect(SidebarEntry.successor(of: .session("a"), without: [.session("a")], in: entries(), project: { owners[$0] }) == .session("b"))
+    #expect(SidebarEntry.successor(of: .session("b"), without: [.session("b")], in: entries(), project: { owners[$0] }) == .session("a"))
+    let gone = Set(["a", "b"].map(SidebarDestination.session))
+    #expect(SidebarEntry.successor(of: .session("a"), without: gone, in: entries(), project: { owners[$0] }) == nil, "never another project's")
+
+    #expect(!order.removing(project: "p2").pinned.contains("project:p2"))
+    order.togglePin("chat:c"); order.togglePin("chat:c")
+    #expect(order.pinned.last == "chat:c", "pinned again, it is last")
+    for key in order.pinned { order.togglePin(key) }
+    #expect(ids() == plain, "with nothing pinned there is no heading")
+}
+
+/// A paired Mac's rows are pinned at the top of its own section, and go with the Mac.
+@Test func aPairedMacsRowsArePinnedInItsSection() {
+    let section = SidebarRemoteSection(peer: RemotePeer(id: "ab", name: "Studio", reach: .online),
+                                       sessions: [workspaceSession("a", created: "2026-01", project: "r1"), workspaceSession("b", created: "2026-02", project: "r2")],
+                                       projects: [RemoteProject(id: "r1", name: "One"), RemoteProject(id: "r2", name: "Two")])
+    var order = SidebarOrder()
+    order.pinned = ["remote-project:ab:r2", "remote-session:ab:a", "session:here"]
+    let rows = SidebarEntry.make(projects: [], sessions: [], order: order, remote: [section]).drop { $0.remotePeer != "ab" }.dropFirst()
+    let all = rows.flatMap(\.descendants).map(\.id)
+    #expect(rows.prefix(2).map(\.id) == ["remote-project:ab:r2", "remote-session:ab:a"])
+    #expect(Set(all).count == all.count)
+    #expect(order.pruned(paired: ["ab"]) { _ in nil }.pinned == order.pinned)
+    #expect(order.pruned(paired: []) { _ in nil }.pinned == ["session:here"])
+}
+
 /// Last Activity is no order of its own any more: a list kept so is by priority, the rest of its choices as they were.
 @Test func aListKeptByLastActivityIsByPriority() throws {
     let kept = try JSONEncoder().encode(SidebarListOptions(sort: .priority, days: 7, twoLines: true))
@@ -429,7 +488,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
     // It survives a relaunch through the app's own preferences.
     let preferences = TestDefaults.store("cascade-sidebar-order-test")
     #expect(UserDefaultsSidebarOrderStore(preferences: preferences).load() == SidebarOrder())
-    let arranged = SidebarOrder(projects: ["p2"], sessions: dragged, hiddenSections: ["label:sessions"],
+    let arranged = SidebarOrder(projects: ["p2"], sessions: dragged, pinned: ["project:p2", "chat:c"], hiddenSections: ["label:sessions"],
                                 list: .init(groupsChats: false, sort: .priority, only: ["p2"], days: 7, twoLines: true))
     UserDefaultsSidebarOrderStore(preferences: preferences).save(arranged)
     #expect(UserDefaultsSidebarOrderStore(preferences: preferences).load() == arranged)
@@ -570,6 +629,30 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
     value.list.projectsByActivity = true
     coordinator.update(value)
     #expect(try !coordinator.canDrag(node("session:b")) && !coordinator.canDrag(node("project:p1")))
+
+    // Pinned always is, sessions and projects among each other, and nothing crosses between it and Tasks.
+    var pins = SidebarOrder()
+    pins.pinned = ["session:a", "project:p2", "session:b"]
+    var list = SidebarListOptions(sort: .priority)
+    list.projectsByActivity = true
+    value = CocoaSidebar(entries: SidebarEntry.make(projects: projects, sessions: sessions, order: pins),
+                         selection: .overview, list: list, onSelect: { _ in })
+    var toggled: [String] = []
+    value.onMovePinned = { moves.append("pinned \($0) before \($1 ?? "end")") }
+    value.onTogglePin = { toggled.append($0) }
+    coordinator.update(value)
+    moves = []
+    #expect(drop("session:b", on: try node("session:a"), at: -1))
+    #expect(drop("session:a", on: try node("project:p2"), at: -1))
+    #expect(!drop("session:a", on: try node("project:p1"), at: -1))
+    #expect(try !coordinator.canDrag(node("project:p1")))
+    #expect(moves == ["pinned session:b before session:a", "pinned session:a before end"])
+    for (id, title) in [("project:p2", "Unpin"), ("project:p1", "Pin")] {
+        let menu = try #require(coordinator.menu(for: try node(id)))
+        let item = try #require(menu.items.first { $0.title == title })
+        _ = item.target?.perform(item.action, with: item)
+    }
+    #expect(toggled == ["project:p2", "project:p1"])
 }
 
 /// A row that moved out from under a still pointer, or whose exit a menu or a drag swallowed,
@@ -1013,7 +1096,7 @@ private func workspaceSession(_ id: String, created: String?, project: String = 
         try #require((0..<outline.numberOfRows).compactMap { outline.item(atRow: $0) as? CocoaSidebar.Node }.first { $0.entry.id == id })
     }
     let titles = coordinator.menu(for: try node("session:stopped"))?.items.map(\.title) ?? []
-    #expect(Array(titles.suffix(3)) == ["Reattach", "Rename…", "Remove…"], "\(titles)")
+    #expect(Array(titles.suffix(4)) == ["Reattach", "Pin", "Rename…", "Remove…"], "\(titles)")
     #expect(coordinator.menu(for: try node("session:live"))?.items.contains { $0.title == "Reattach" } == false)
     #expect(coordinator.menu(for: try node("session:busy"))?.items.contains { $0.title == "Reattach" } == false)
     let reattach = try #require(coordinator.menu(for: try node("session:stopped"))?.items.first { $0.title == "Reattach" })

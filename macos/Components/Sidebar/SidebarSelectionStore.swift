@@ -30,7 +30,11 @@ import Foundation
 struct SidebarOrder: Equatable {
     var projects: [String] = []
     var sessions: [String] = []
-    /// The headings closed with a click (Tasks, Sessions, a paired Mac's), by heading id:
+    /// What is pinned, by row id (`SidebarEntry.pinKey`), in the Pinned section's own order: projects, sessions and
+    /// chats together. Pinning appends and unpinning forgets, so one pinned again comes last, not where it used to be.
+    /// A paired Mac's rows are pinned on this Mac only, and stand first in that Mac's section.
+    var pinned: [String] = []
+    /// The headings closed with a click (Pinned, Tasks, Sessions, a paired Mac's), by heading id:
     /// each hides its rows until opened again.
     var hiddenSections: Set<String> = []
     /// How Tasks lists them: grouped, sorted, filtered, in one line or two.
@@ -50,10 +54,15 @@ struct SidebarOrder: Equatable {
     }
     /// Whether anything may be missing from the sidebar, which the row shown never is.
     var leavesOut: Bool { list.leavesOut || !remoteOnly.isEmpty }
-    /// Without the picks of Macs no longer paired, and of projects a Mac no longer has; `projects` are those
+    /// Without the pins and picks of Macs no longer paired, and of projects a Mac no longer has; `projects` are those
     /// read of each Mac, nil for one not read yet.
     func pruned(paired: Set<String>, projects: (String) -> Set<String>?) -> Self {
         var next = self
+        next.pinned.removeAll { key in
+            guard key.hasPrefix("remote-") else { return false }
+            let parts = key.split(separator: ":", maxSplits: 2)
+            return parts.count < 2 || !paired.contains(String(parts[1]))
+        }
         for (peer, only) in remoteOnly {
             let known = paired.contains(peer) ? projects(peer).map { only.intersection($0.union([SidebarEntry.chatsID])) } ?? only : []
             next.remoteOnly[peer] = known.isEmpty ? nil : known
@@ -61,11 +70,23 @@ struct SidebarOrder: Equatable {
         return next
     }
 
-    /// Without a deleted project, so its place is not kept for good.
+    mutating func togglePin(_ key: String) {
+        if pinned.contains(key) { unpin([key]) } else { pinned.append(key) }
+    }
+    mutating func unpin(_ keys: Set<String>) { pinned.removeAll(where: keys.contains) }
+    /// Drops the pinned `key` before `before`, or last when nil.
+    mutating func movePinned(_ key: String, before: String?) {
+        guard key != before, let from = pinned.firstIndex(of: key) else { return }
+        pinned.remove(at: from)
+        pinned.insert(key, at: before.flatMap(pinned.firstIndex(of:)) ?? pinned.endIndex)
+    }
+
+    /// Without a deleted project, so its pin and place are not kept for good.
     func removing(project id: String) -> Self {
         var next = self
         if next.list.only?.contains(id) == true { next.list = next.list.toggling(id) }
         next.projects.removeAll { $0 == id }
+        next.unpin(["project:\(id)"])
         return next
     }
 }
@@ -88,6 +109,7 @@ struct SidebarOrder: Equatable {
     func load() -> SidebarOrder {
         .init(projects: preferences.stringArray(forKey: "sidebar.projectOrder") ?? [],
               sessions: preferences.stringArray(forKey: "sidebar.sessionOrder") ?? [],
+              pinned: preferences.stringArray(forKey: "sidebar.pinned") ?? [],
               hiddenSections: Set(preferences.stringArray(forKey: "sidebar.hiddenSections") ?? []),
               list: preferences.data(forKey: "sidebar.list").flatMap { try? JSONDecoder().decode(SidebarListOptions.self, from: $0) } ?? .init(),
               remoteOnly: (preferences.dictionary(forKey: "sidebar.remoteOnly") as? [String: [String]] ?? [:]).mapValues(Set.init))
@@ -95,6 +117,7 @@ struct SidebarOrder: Equatable {
     func save(_ order: SidebarOrder) {
         preferences.set(order.projects, forKey: "sidebar.projectOrder")
         preferences.set(order.sessions, forKey: "sidebar.sessionOrder")
+        preferences.set(order.pinned, forKey: "sidebar.pinned")
         preferences.set(order.hiddenSections.sorted(), forKey: "sidebar.hiddenSections")
         if let list = try? JSONEncoder().encode(order.list) { preferences.set(list, forKey: "sidebar.list") }
         preferences.set(order.remoteOnly.mapValues { $0.sorted() }, forKey: "sidebar.remoteOnly")
