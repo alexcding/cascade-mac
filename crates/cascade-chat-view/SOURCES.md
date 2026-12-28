@@ -134,7 +134,8 @@ chat and for one of our own (`LiveChat`). A turn's changed files open the app's 
 forking from a message, undoing a turn's files, inline visuals (their tool is not offered), what voice control would read of it, and VoiceOver.
 The app owns the menus, clipboard and windows. The display link drives the Metal surface.
 On the Mac, `RuneCanvas` keeps triple buffering during interaction. After two idle seconds
-it lets macOS reclaim unused buffers once Metal confirms the latest frame reached the screen.
+it lets macOS reclaim unused buffers once Metal confirms the latest frame reached the screen. A virtual
+display (Screen Sharing's) confirms none, so there it is enough that Metal is done with the frame (`DisplayTimes`).
 Hidden views detach and call Rune's `trim_memory(true)` to release cached rendering resources.
 `src/native.rs` hosts diff and review states, with `mac/lib.rs` dispatching calls by view ID.
 

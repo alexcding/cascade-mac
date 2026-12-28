@@ -176,6 +176,7 @@ final class TerminalStream: @unchecked Sendable {
         guard task == nil else { return }
         // A new one each time: one that was another terminal's shows that one's picture for a frame, whatever is drawn in it.
         let drawable = RuneLayer()
+        drawable.host = self
         metal = drawable
         // Remote panels live in a clear window. WindowServer can hold all
         // its drawables while the display sleeps. Rune reads the pixels

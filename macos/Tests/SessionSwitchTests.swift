@@ -64,6 +64,45 @@ import XCTest
         }
     }
 
+    /// With nothing to draw a terminal holds the one frame on the screen, and draws again as something is written.
+    func testAQuietTerminalHoldsOneFrame() async throws {
+        let fixture = try DaemonFixture()
+        defer { fixture.remove() }
+        let control = PtydClient(onEvent: { _ in })
+        let daemon = try await PtydHost(configuration: fixture.config).connect(client: control).pid
+        defer { control.close(); _ = kill(daemon, SIGTERM) }
+        let runtime = SwitchRuntime()
+        let terminal = TerminalSession(pairKey: "quiet", cwd: fixture.directory.path, configuration: fixture.config, shellPath: fixture.shell)
+        runtime.state.terminal = terminal
+        runtime.state.session = WorkspaceSession(id: "quiet", projectId: "p", workspace: "/tmp", worktree: "/tmp", title: "quiet", branch: "b", url: "", createdAt: nil)
+        let context = WorkspaceContext(id: "task:quiet", sourceURL: "", title: "quiet")
+        let session = SessionWorkspaceCoordinator(model: SessionWorkspaceViewModel(context: context, service: runtime), context: context)
+        let deck = SessionWorkspaceDeck()
+        // A size no other test draws at, as frames are told apart by it.
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 734, height: 418), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentViewController = deck
+        window.setContentSize(NSSize(width: 734, height: 418))
+        window.showInSight()
+        defer { terminal.disconnect(); window.contentViewController = nil; window.close() }
+        deck.update(workspaces: [session], shown: session)
+        try await wait(20)
+        await terminal.start()
+        try await terminal.waitUntilReady()
+        // A steady cursor: a blinking one draws for a minute more.
+        try await terminal.submit("printf '\\033[2 qFIRST_%s\\n' quiet")
+        try await until("it answers") { await terminal.viewportText()?.contains("FIRST_quiet") == true }
+        let view = try XCTUnwrap(Self.views(WorkspaceTerminalView.self, in: try XCTUnwrap(deck.shownPage)).first)
+        let size = try XCTUnwrap(view.metal).drawableSize
+        try await wait(4000)
+        XCTAssertEqual(ChatTranscriptTests.frames(of: size), 1, "only the frame on the screen")
+        let drawn = view.submittedFrameCount
+        try await terminal.submit("printf 'SECOND_%s\\n' quiet")
+        try await until("it answers again") { await terminal.viewportText()?.contains("SECOND_quiet") == true }
+        try await until("it is drawn again") { view.submittedFrameCount > drawn }
+        XCTAssertEqual(view.metal?.drawableSize, size)
+    }
+
     private static func views<V: NSView>(_ type: V.Type, in view: NSView) -> [V] {
         (view as? V).map { [$0] } ?? view.subviews.flatMap { views(type, in: $0) }
     }

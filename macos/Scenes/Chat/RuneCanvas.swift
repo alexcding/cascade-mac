@@ -3,12 +3,45 @@ import QuartzCore
 import IOSurface
 import os
 
+/// Which displays tell when a frame was shown. A virtual one (Screen Sharing's) never does, and a real one tells no time
+/// for a frame it skipped, as under another window: one that told a time once is never taken for the other kind.
+struct DisplayTimes {
+    private var telling: Set<CGDirectDisplayID> = []
+    private var untimed: [CGDirectDisplayID: Int] = [:]
+    /// As many frames as a layer has, all with no time, before a display is taken to tell none.
+    static let silence = 3
+
+    mutating func told(_ display: CGDirectDisplayID, at time: CFTimeInterval) {
+        if time > 0 { telling.insert(display) } else { untimed[display, default: 0] += 1 }
+    }
+    func neverTells(_ display: CGDirectDisplayID) -> Bool {
+        !telling.contains(display) && untimed[display, default: 0] >= Self.silence
+    }
+}
+
+/// What Metal told of one layer's frames.
+struct FrameReports {
+    private var timed: Int?
+    private var last: Int?
+
+    mutating func told(_ frame: Int, at time: CFTimeInterval) {
+        last = max(last ?? frame, frame)
+        if time > 0 { timed = max(timed ?? frame, frame) }
+    }
+    /// The frame is on the screen, as far as its display can tell. One not told of yet never is.
+    func showed(_ frame: Int, untimed: Bool) -> Bool { timed == frame || (untimed && last == frame) }
+}
+
 /// Core Animation may still display an earlier drawable when Rune acquires
 /// the next one. Track the pool weakly so resizing can free unused surfaces.
 /// The terminal draws on one too.
 final class RuneLayer: CAMetalLayer {
     private let surfaces = NSHashTable<IOSurface>.weakObjects()
-    private let presented = OSAllocatedUnfairLock<Int?>(initialState: nil)
+    private let presented = OSAllocatedUnfairLock(initialState: FrameReports())
+    private static let displays = OSAllocatedUnfairLock(initialState: DisplayTimes())
+    /// The view it is drawn in, whose window says which display a frame goes to.
+    weak var host: NSView?
+    private var display: CGDirectDisplayID?
     private weak var latest: IOSurface?
     private var latestID: Int?
     private var idle: Task<Void, Never>?
@@ -24,8 +57,14 @@ final class RuneLayer: CAMetalLayer {
             surfaces.add(surface)
             latest = surface
             latestID = drawable.drawableID
+            // Rune draws on the main thread alone.
+            let host = host
+            let display = MainActor.assumeIsolated { host?.window?.screen?.displayNumber }
+            self.display = display
             drawable.addPresentedHandler { [presented] frame in
-                if frame.presentedTime > 0 { presented.withLock { $0 = frame.drawableID } }
+                let id = frame.drawableID, time = frame.presentedTime
+                presented.withLock { $0.told(id, at: time) }
+                if let display { Self.displays.withLock { $0.told(display, at: time) } }
             }
         }
         return drawable
@@ -41,7 +80,9 @@ final class RuneLayer: CAMetalLayer {
     }
     private func releaseSpares() {
         // A late or skipped present can leave an earlier buffer on screen.
-        guard !resting, let latest, let latestID, presented.withLock({ $0 }) == latestID else { return }
+        guard !resting, let latest, let latestID else { return }
+        let untimed = display.map { display in Self.displays.withLock { $0.neverTells(display) } } ?? false
+        guard presented.withLock({ $0.showed(latestID, untimed: untimed) }) else { return }
         resting = true
         for surface in surfaces.allObjects where surface !== latest && !surface.isInUse {
             surface.setPurgeable(.purgeableVolatile, oldState: nil)
@@ -59,6 +100,10 @@ final class RuneLayer: CAMetalLayer {
         resting = false
         for surface in surfaces.allObjects { surface.setPurgeable([], oldState: nil) }
     }
+}
+
+private extension NSScreen {
+    var displayNumber: CGDirectDisplayID? { deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID }
 }
 
 /// AppKit owns the layer. Rune attaches only while the view is visible.
@@ -85,6 +130,7 @@ final class RuneLayer: CAMetalLayer {
     required init?(coder: NSCoder) { nil }
     override func makeBackingLayer() -> CALayer {
         let layer = RuneLayer()
+        layer.host = self
         // Keep the previous frame at its native scale if a drawable is late.
         layer.contentsGravity = .topLeft
         return layer

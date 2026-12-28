@@ -227,6 +227,36 @@ final class ChatTranscriptTests: XCTestCase {
         XCTAssertEqual(layer.drawableSize, full)
     }
 
+    /// A display that tells when frames are shown is believed, and one that never does (Screen Sharing's) holds no frame for ever.
+    func testAFrameIsShownAsFarAsItsDisplayTells() {
+        let real: CGDirectDisplayID = 1, virtual: CGDirectDisplayID = 2
+        var displays = DisplayTimes(), frames = FrameReports()
+        func tell(_ frame: Int, _ display: CGDirectDisplayID, _ time: CFTimeInterval) {
+            frames.told(frame, at: time)
+            displays.told(display, at: time)
+        }
+        func showed(_ frame: Int, _ display: CGDirectDisplayID) -> Bool { frames.showed(frame, untimed: displays.neverTells(display)) }
+
+        tell(1, virtual, 0); tell(2, virtual, 0)
+        XCTAssertFalse(showed(2, virtual), "too few to know the display by")
+        tell(3, virtual, 0)
+        XCTAssertTrue(showed(3, virtual))
+        XCTAssertFalse(showed(4, virtual), "given to the screen, and not told of")
+        // The window goes to a real display, which skips the first frame there.
+        tell(4, real, 0)
+        XCTAssertFalse(showed(4, real), "what the other display did says nothing of this one")
+        tell(5, real, 10)
+        XCTAssertTrue(showed(5, real))
+        // Covered by another window: any number of frames skipped, and the one before may be on the screen.
+        for id in 6...20 { tell(id, real, 0) }
+        XCTAssertFalse(showed(20, real))
+        tell(21, real, 11)
+        XCTAssertTrue(showed(21, real))
+        // Back again, where no time is ever told.
+        tell(22, virtual, 0)
+        XCTAssertTrue(showed(22, virtual))
+    }
+
     /// Its page hidden, or taken off screen, a chat lets its frames go; seen again it is drawn at once, and stays.
     @MainActor func testAChatOutOfSightLetsItsFramesGo() async throws {
         let (chat, _, window, transcript, view) = try await open(try Self.fixture())
@@ -646,7 +676,7 @@ final class ChatTranscriptTests: XCTestCase {
     }
 
     /// How many pictures of this size the process pays for, a layer's frames among them: one macOS may take costs nothing.
-    private static func frames(of size: CGSize) -> Int {
+    static func frames(of size: CGSize) -> Int {
         // A row is a little longer than its pixels.
         let bytes = Int(size.width * size.height) * 4, sizes = bytes...(bytes + bytes / 20)
         var address: mach_vm_address_t = 0, found = 0
