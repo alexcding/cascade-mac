@@ -318,12 +318,14 @@ private final class AutomationRow: NSView {
 
     private func items(_ row: Content, _ model: AutomationViewModel) -> [NSMenuItem] {
         let open = MenuCommand(String(localized: "Open")) { model.select(row.key) }
+        // The window's, taken as the menu opens: the row may be made again while it is open.
+        let page = window?.contentView
         if row.isNew { return [open, .separator(), MenuCommand(String(localized: "Discard")) { model.discard(row.key) }] }
         return [open, MenuCommand(row.live ? String(localized: "Turn Off") : String(localized: "Turn On")) { Task { await model.setMode(row.live ? .off : .live, of: row.key) } },
-                .separator(), MenuCommand(String(localized: "Delete…")) { [weak self] in
-                    guard let window = self?.window?.contentView else { return }
+                .separator(), MenuCommand(String(localized: "Delete…")) { [weak page] in
+                    guard let page else { return }
                     NSAlert.ask(String(localized: "Delete this automation?"), String(localized: "Existing Activity entries are kept."),
-                                confirm: String(localized: "Delete"), over: window) { Task { await model.delete(id: row.key) } }
+                                confirm: String(localized: "Delete"), over: page) { Task { await model.delete(id: row.key) } }
                 }]
     }
 }

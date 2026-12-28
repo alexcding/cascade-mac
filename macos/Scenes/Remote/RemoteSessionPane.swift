@@ -7,7 +7,7 @@ final class RemoteSessionPane: NSViewController {
     private let model: RemoteTerminalModel
     private let track = TabTrack()
     private var picture: NSView?
-    private var observing: Observing?
+    private var observing: [Observing] = []
 
     /// What the pane's toggle, alone in the toolbar's section, takes of the strip's end, and a gap before it
     /// (measured as `SessionWorkspacePane.toggleInset` is).
@@ -28,7 +28,11 @@ final class RemoteSessionPane: NSViewController {
         view.setAccessibilityIdentifier("remote-session-pane")
         root.addSubview(track)
         track.select = { [model] in model.browser.select($0) }
-        observing = Observing { [weak self] in self?.update() }
+        observing = [
+            // Before the picture is made: it reads the tab picked.
+            Observing(changed: { [model] in Self.watches(model) }) { [model] in if $0 { model.checkTab() } },
+            Observing { [weak self] in self?.update() },
+        ]
     }
 
     private func update() {
@@ -38,7 +42,7 @@ final class RemoteSessionPane: NSViewController {
         }
         track.show(tabs, active: model.browser.tab, scope: model.sessionID, edits: 0)
         // Only while the pane is open: that Mac's panel is this viewer's for as long as it is watched.
-        let shown = model.showsPane && model.browserRead != nil
+        let shown = Self.watches(model)
         guard shown != (picture != nil) else { return }
         picture?.removeFromSuperview()
         picture = nil
@@ -46,9 +50,10 @@ final class RemoteSessionPane: NSViewController {
         let page = RemoteBrowserView(task: model.sessionID, model: model.browser, read: read)
         view.addSubview(page)
         picture = page
-        model.checkTab()
         view.needsLayout = true
     }
+
+    private static func watches(_ model: RemoteTerminalModel) -> Bool { model.showsPane && model.browserRead != nil }
 
     private func layout() {
         let bounds = view.bounds, top = view.safeAreaInsets.top
@@ -56,7 +61,7 @@ final class RemoteSessionPane: NSViewController {
         picture?.frame = NSRect(x: 0, y: top, width: bounds.width, height: max(0, bounds.height - top))
     }
 
-    isolated deinit { observing?.end() }
+    isolated deinit { observing.forEach { $0.end() } }
 
     private final class Root: PaintedView {
         weak var controller: RemoteSessionPane?

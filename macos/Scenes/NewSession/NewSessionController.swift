@@ -4,7 +4,7 @@ import AppKit
 /// Chat side a chat's composer. A Project | Chat switch stands under the question on either side.
 @MainActor final class NewSessionController: NSViewController {
     private let model: NewSessionViewModel
-    private enum Shown: Equatable { case chat(ObjectIdentifier), noChat, task(ObjectIdentifier, projects: [Project]), noProject, offline }
+    private enum Shown: Equatable { case chat(ObjectIdentifier), noChat, task(ObjectIdentifier, project: String, name: String, workspace: String), noProject, offline }
     private var shown: Shown?
     private var page: NSView?
     /// The one switch of both sides, handed from page to page, so its thumb slides from where it stood.
@@ -26,7 +26,10 @@ import AppKit
 
     private func update() {
         let next: Shown = if model.mode == .chat { model.chat.map { .chat(ObjectIdentifier($0)) } ?? .noChat }
-            else if model.project != nil, let composer = model.composer { .task(ObjectIdentifier(composer), projects: model.projects) }
+            // Of the project only what the page shows: a new page closes what is open on this one and ends its dictation.
+            else if let project = model.project, let composer = model.composer {
+                .task(ObjectIdentifier(composer), project: project.id, name: project.name, workspace: project.workspace)
+            }
             // Nothing to start a task in yet: Start as it is with a project, its chip offering New Project.
             else if model.projects.isEmpty { .noProject } else { .offline }
         if next != shown {

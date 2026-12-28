@@ -55,6 +55,7 @@ final class StartBox: NSView {
         }
         sheet.row.show(leading: [plus], agent: [agent, mic], start: [start])
         observing = [
+            Observing(changed: { model.dictation.active && (!model.canEdit || DictationButton.microphoneInUse) }) { if $0 { model.dictation.drop() } },
             Observing { [weak self] in self?.show() },
             Observing { [weak self] in self?.suggestions.show(model.completion.menu) },
             Observing(reading: { model.focusRequest }) { [weak self] _ in self?.takeKeyboard() },
@@ -78,7 +79,6 @@ final class StartBox: NSView {
         plus.plus(enabled: model.canAttach, label: String(localized: "Attach"),
                   help: String(localized: "Attach files or folders. Images go with the message; other files are named by their path."), identifier: "\(name)-attach")
         mic.show(enabled: model.canEdit && !now.busy)
-        if dictation.active, !model.canEdit || DictationButton.microphoneInUse { dictation.drop() }
         if dictation.active != (strip != nil) {
             strip = dictation.active ? DictationStrip(dictation) : nil
             sheet.row.show(leading: [plus], agent: strip.map { [$0] } ?? [agent, mic], start: [start])

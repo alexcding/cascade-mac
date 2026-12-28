@@ -78,7 +78,7 @@ final class ChatBox: NSView {
         observing = [
             Observing { [weak self] in self?.show() },
             Observing { [weak self] in self?.suggestions.show(composer.menu) },
-            Observing { [weak self] in _ = self?.dictates; self?.endDictation() },
+            Observing(reading: { [weak self] in self?.dictationIsOver == true }) { [weak self] in if $0 { self?.endDictation() } },
             Observing(reading: { [weak self] in self?.drafts }) { [weak self] in self?.share($0) },
         ]
     }
@@ -264,9 +264,8 @@ final class ChatBox: NSView {
 
     /// Not while a paired phone is dictating here, or a list of the agent's stands in the box's place.
     private var dictates: Bool { isEnabled && composer.editable && terminal()?.input?.recording == nil }
-    private func endDictation() {
-        if composer.dictation.active, !dictates || DictationButton.microphoneInUse { composer.dictation.drop() }
-    }
+    private var dictationIsOver: Bool { composer.dictation.active && (!dictates || DictationButton.microphoneInUse) }
+    private func endDictation() { if dictationIsOver { composer.dictation.drop() } }
 
     // MARK: The draft a paired phone shares
 

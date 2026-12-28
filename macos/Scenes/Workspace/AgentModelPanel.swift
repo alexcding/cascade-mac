@@ -28,6 +28,7 @@ final class AgentModelPanel: NSView {
         var canChoose = true
         /// The current model's traits, drawn in the footer.
         var traits: AgentModelTraits?
+        var editable: Bool { agents.contains { $0.agent == currentAgent } }
     }
     struct Actions {
         var isCurrent: (SessionAgent, AgentSelection) -> Bool
@@ -75,7 +76,7 @@ final class AgentModelPanel: NSView {
     private var note: String?
     private var editor: (view: AgentPresetEditor, page: NSStackView)?
     private var pageEdges: [NSLayoutConstraint] = []
-    private var observing: Observing?
+    private var observing: [Observing] = []
 
     init(offersDefault: Bool = false, editsShortcuts: Bool = false, shown: @escaping () -> Shown, actions: Actions, dismiss: @escaping () -> Void,
          store: AgentPresetStore = AgentPresetStore()) {
@@ -91,10 +92,14 @@ final class AgentModelPanel: NSView {
         look.presets = Dictionary(uniqueKeysWithValues: now.agents.map { ($0.agent, store.presets(for: $0.agent)) })
         look.tab = look.presets.values.contains { !$0.isEmpty } ? .starred : .agent(now.currentAgent)
         build()
-        observing = Observing { [weak self] in self?.update() }
+        observing = [
+            // Nothing to edit once the agent is gone.
+            Observing(changed: { [look] in look.editing && !shown().editable }) { [look] in if $0 { look.editing = false } },
+            Observing { [weak self] in self?.update() },
+        ]
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    isolated deinit { observing?.end() }
+    isolated deinit { observing.forEach { $0.end() } }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -285,7 +290,7 @@ final class AgentModelPanel: NSView {
 
     /// The presets' shortcuts. The editor drops a preset naming a model the CLI no longer lists, as it cannot run.
     private func edit(_ now: Shown) {
-        guard let entry = now.agents.first(where: { $0.agent == now.currentAgent }) else { look.editing = false; return }
+        guard let entry = now.agents.first(where: { $0.agent == now.currentAgent }) else { return }
         let catalog = entry.catalog ?? AgentCatalog(), presets = (look.presets[entry.agent] ?? []).filter { catalog.model($0.selection.model) != nil }
         if let editor { return editor.view.show(catalog: catalog, presets: presets) }
         let view = AgentPresetEditor(catalog: catalog, presets: presets) { [weak self] in self?.set($0, for: entry.agent) }
