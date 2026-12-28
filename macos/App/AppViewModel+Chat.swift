@@ -163,13 +163,6 @@ extension AppViewModel: ChatCoordinating {
         Set(sessions.compactMap { $0.worktree.isEmpty ? nil : ChatListStore.standardized($0.worktree) })
     }
 
-    /// The session whose worktree is `folder`, if any.
-    private func sessionWorking(in folder: String) -> WorkspaceSession? {
-        guard !folder.isEmpty else { return nil }
-        let target = URL(fileURLWithPath: folder).standardizedFileURL.path
-        return sessions.first { !$0.worktree.isEmpty && URL(fileURLWithPath: $0.worktree).standardizedFileURL.path == target }
-    }
-
     // MARK: New Task's Chat side
 
     /// New Task's chat: the page places it in a project, working in its folder, or in none, working in

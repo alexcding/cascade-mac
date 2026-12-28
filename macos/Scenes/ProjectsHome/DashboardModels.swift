@@ -76,16 +76,6 @@ struct DashboardProject: Decodable, Equatable, Identifiable, Sendable {
     }
 }
 
-/// How long ago, in one cell's worth of text: 12m, 4h, 3d. Empty when the date is unknown,
-/// so a column of a field the backend did not send reads as blank rather than as "now".
-func compactAge(_ date: Date?) -> String {
-    guard let date else { return "" }
-    let seconds = max(0, Int(Date.now.timeIntervalSince(date)))
-    if seconds < 3_600 { return String(localized: "\(max(1, seconds / 60))m") }
-    if seconds < 86_400 { return String(localized: "\(seconds / 3_600)h") }
-    return String(localized: "\(seconds / 86_400)d")
-}
-
 struct DashboardRow: Identifiable, Equatable, Sendable {
     let projectID: String
     let projectName: String
@@ -138,8 +128,6 @@ struct DashboardRow: Identifiable, Equatable, Sendable {
         }
     }
     var author: String { pr.author?.login ?? "" }
-    /// Compact age at the row's trailing edge: 12m, 4h, 3d. Relative to now, so not stored.
-    var ageLabel: String { compactAge(created) }
     var reviewLabel: String? {
         if pr.isDraft == true { return String(localized: "Draft") }
         switch pr.reviewDecision {

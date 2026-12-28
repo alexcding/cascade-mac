@@ -15,7 +15,6 @@ import Foundation
         // The web only: a web tab searches no files, the Files tab does.
         return web(text)
     }
-    static let fileLimit = 5
 
     private func web(_ text: String) -> [AddressSuggestion] {
         let searching = webAddress(text) == nil

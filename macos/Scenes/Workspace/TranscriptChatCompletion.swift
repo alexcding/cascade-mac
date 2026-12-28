@@ -46,10 +46,4 @@ enum ChatCompletion {
         placed.insert(contentsOf: added, at: markCount(in: string.substring(to: at)))
         return (string.replacingCharacters(in: NSRange(location: at, length: 0), with: marks), placed, at + marks.utf16.count)
     }
-
-    /// The UTF-16 offset of each file's mark, in order.
-    static func markOffsets(in draft: String) -> [Int] {
-        let units = Array(draft.utf16)
-        return units.indices.filter { units[$0] == fileMarkUnit }
-    }
 }

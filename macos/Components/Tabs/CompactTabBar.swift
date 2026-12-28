@@ -17,7 +17,6 @@ enum CompactTabMetrics {
     static let trackCloseHit: CGFloat = 32
     /// Safari's compact bar: a 36pt field inside a 40pt pill, 15pt text.
     static let pillHeight: CGFloat = 40
-    static let tabHeight: CGFloat = 36
     static let barHeight: CGFloat = 56
     /// The least a tab can be and still show its title, and the least the selected tab can be and
     /// still be typed into. An icon-only tab is exactly its icon slot.
