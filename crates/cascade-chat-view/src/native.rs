@@ -1,6 +1,6 @@
 //! AppKit owns the layer. A page accepts responses even before its first mount.
 use rune::{AppSpec, Cx, El, Runtime, Tx, embed::LayerHost};
-use std::{ffi::c_void, sync::Arc};
+use std::{ffi::c_void, sync::Arc, time::{Duration, Instant}};
 pub trait Page: Sized + 'static {
     fn blank() -> Self;
     fn dark(&self) -> bool;
@@ -8,6 +8,8 @@ pub trait Page: Sized + 'static {
     fn changed(&mut self, tx: &mut Tx);
     fn resize(&mut self, _size: (f32, f32)) {}
     fn tick(_rt: &mut Runtime<Self>) {}
+    /// It has something to do in the frame after this one, though nothing in it moves.
+    fn waits(&self) -> bool { false }
     fn after_pointer(_rt: &mut Runtime<Self>, _phase: u8, _x: f32, _y: f32) {}
     fn selection(rt: &Runtime<Self>) -> Option<String> {
         rt.selected_text().filter(|s| !s.is_empty())
@@ -20,13 +22,18 @@ pub struct Mounted<S: Page> {
     size: (f32, f32),
     scale: f32,
     wake: Arc<dyn Fn() + Send + Sync>,
+    nap: Option<f32>,
+    due: Option<Instant>,
 }
 impl<S: Page> Mounted<S> {
     pub fn new(state: S, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
-        Self { pending: Some(state), edited: false, host: None, size: (0., 0.), scale: 0., wake }
+        Self { pending: Some(state), edited: false, host: None, size: (0., 0.), scale: 0., wake, nap: None, due: None }
     }
     pub fn runtime(&mut self) -> Option<&mut Runtime<S>> {
         self.host.as_mut().map(|h| h.runtime_mut())
+    }
+    pub fn state(&self) -> &S {
+        self.pending.as_ref().unwrap_or_else(|| &self.host.as_ref().unwrap().runtime().state)
     }
     pub fn edit(&mut self, f: impl FnOnce(&mut S)) {
         if let Some(s) = &mut self.pending {
@@ -96,7 +103,17 @@ impl<S: Page> Mounted<S> {
         if frame.drew {
             self.edited = false;
         }
-        frame.animating || frame.wake_after_secs.is_some()
+        self.nap = frame.wake_after_secs.map(|s| s as f32).filter(|_| !frame.animating && !h.runtime().state.waits());
+        frame.animating || frame.wake_after_secs.is_some() || h.runtime().state.waits()
+    }
+    /// After a frame of a page at rest that only has something to do later, as a caret that blinks does: in how many seconds, or 0
+    /// where that was already told. The display link need not run until then.
+    pub fn nap(&mut self) -> Option<f32> {
+        let nap = self.nap.take().filter(|s| *s > 0.05)?;
+        let due = Instant::now() + Duration::from_secs_f32(nap);
+        if self.due.is_some_and(|d| d > Instant::now() && d <= due + Duration::from_millis(20)) { return Some(0.) }
+        self.due = Some(due);
+        Some(nap)
     }
     pub fn pointer(&mut self, phase: u8, x: f32, y: f32, dx: f32, dy: f32) {
         // A refresh can reorder files before the next display-link tick.

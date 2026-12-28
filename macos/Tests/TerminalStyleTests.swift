@@ -3,7 +3,7 @@ import Foundation
 import Testing
 
 @Test func terminalStyleClampsSavedThickeningStrength() {
-    #expect(TerminalStyle().renderFamily == "JetBrains Mono")
+    #expect(TerminalStyle().renderFamily.isEmpty, "the Mac's own")
     #expect(TerminalStyle().renderWeight == 400)
     #expect(TerminalStyle(thickenStrength: 255).renderWeight == 700)
     #expect(TerminalStyle.defaultThickenStrength == 10)

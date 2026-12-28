@@ -10,10 +10,24 @@ terminal = { path = "upstream/packages/desktop/crates/terminal" }
 opencode-ui = { path = "upstream/packages/desktop/crates/opencode-ui" }
 opencode-kit = { path = "upstream/packages/desktop/crates/opencode-kit" }
 opencode-kernel = { path = "upstream/packages/desktop/crates/opencode-kernel" }
-rune = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false, features = ["metal-backend", "animated", "cpu-boot", "desktop-shell", "devtools", "hunspell", "json", "layer-effects", "media", "partial-damage", "retained-paint", "text-edit", "text-full", "uber-shaders", "virtual-list"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false, features = ["metal-backend", "animated", "cpu-boot", "desktop-shell", "devtools", "hunspell", "json", "layer-effects", "media", "partial-damage", "png", "retained-paint", "text-edit", "text-full", "uber-shaders", "virtual-list"] }
 # Reading saved font size and weight requires live values. No knob panel is mounted.
 rune-knobs = { features = ["panel"], git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
+# The chats, diffs, pull requests and file editor, in a Release app's one library.
+cascade-chat-view = { path = "../../../crates/cascade-chat-view", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+
+[features]
+chat = ["dep:cascade-chat-view", "dep:serde", "dep:serde_json"]
 
 [lib]
 crate-type = ["cdylib"]
 path = "view.rs"
+
+# What an app is given. package-direct.py takes the names out and keeps them to read a crash report with.
+[profile.ship]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+incremental = false

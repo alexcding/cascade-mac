@@ -43,7 +43,6 @@ struct EditorBuffer: Codable, Sendable {
     var view: NSView? { get }
     var changed: (Bool) -> Void { get set }
     var failed: (String) -> Void { get set }
-    var saveRequested: () -> Void { get set }
     func load(_ value: FileDocumentSnapshot, path: String) async throws
     func snapshot(freeze: Bool) async throws -> EditorBuffer
     func acknowledge(version: Int) async throws -> Bool
@@ -52,7 +51,7 @@ struct EditorBuffer: Codable, Sendable {
     func setFont(_ value: CodeFont)
     func focus(line: Int, column: Int)
     func find()
-    /// The code theme and the preview beside the text; a surface without them ignores it.
+    /// The code theme; a surface without one ignores it.
     func setStyle(_ value: EditorStyle)
     func dispose()
 }
@@ -156,7 +155,6 @@ extension EditorSurface {
     private func wire(_ editor: any EditorSurface) {
         editor.changed = { [weak self] dirty in self?.dirty = dirty; self?.changed() }
         editor.failed = { [weak self] message in self?.error = message }
-        editor.saveRequested = { [weak self] in Task { await self?.save() } }
     }
     /// Off screen, the editor stays, so showing its tab or its session again is immediate. It
     /// can fall behind its file meanwhile, which `revalidate` settles when it comes back.

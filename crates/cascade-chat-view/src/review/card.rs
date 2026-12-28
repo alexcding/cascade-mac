@@ -2,7 +2,7 @@
 //! Rune controls, markdown and virtual lists keep their own typography.
 use super::*;
 use rune::{Align, Cursor, ScrollSpec, Side};
-use rune_kit::{ScrollBar, ScrollBarStyle};
+use rune_kit::ScrollBar;
 #[derive(Default, Clone, Copy, PartialEq)]
 pub struct Point {
     pub x: f32,
@@ -196,7 +196,7 @@ impl Card {
             self.el = self
                 .el
                 .scroll(ScrollSpec::default())
-                .scroll_bar_styled(ScrollBarStyle::native(h.muted.alpha(0.4), h.muted).width(7.).inside())
+                .scroll_bar_styled(crate::sheet::scroller(h.fg))
         }
         if let Some(corner) = self.corner {
             let right = matches!(corner, Anchor::TopRight);

@@ -62,7 +62,8 @@ struct TerminalStyle: Equatable, Sendable {
 
     static let thickenStrengthRange: ClosedRange<Int> = 0...255
     static let defaultThickenStrength = 10
-    var renderFamily: String { font.family.isEmpty ? "JetBrains Mono" : font.family }
+    /// Empty is the Mac's own monospaced font (`oc_style`).
+    var renderFamily: String { font.family }
     var renderWeight: Float {
         let extra = max(0, Self.clampThickenStrength(thickenStrength) - Self.defaultThickenStrength)
         return thicken ? 400 + Float(extra) * 300 / Float(255 - Self.defaultThickenStrength) : 400

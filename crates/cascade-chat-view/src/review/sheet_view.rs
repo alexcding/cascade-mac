@@ -1,6 +1,6 @@
 use super::*;
 use rune::{ScrollSpec, col, row, text};
-use rune_kit::{ScrollBar, ScrollBarStyle};
+use rune_kit::ScrollBar;
 use std::borrow::Cow;
 #[derive(Default)]
 pub(super) struct Sheet {
@@ -100,7 +100,7 @@ impl Review {
                 .h_full()
                 .scroll(ScrollSpec::default())
                 .child(list)
-                .scroll_bar_styled(ScrollBarStyle::native(h.muted.alpha(0.4), h.muted).width(7.).inside()),
+                .scroll_bar_styled(crate::sheet::scroller(h.fg)),
         )
     }
     fn sheet_row(&self, i: usize) -> El {

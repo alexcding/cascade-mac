@@ -144,7 +144,7 @@ import Testing
     try #require(window.makeFirstResponder(view))
     let grid = try #require(view.grid)
     if window.backingScaleFactor == 2 {
-        // 13 pt JetBrains Mono on the previous 520 × 170 pt surface.
+        // 13 pt SF Mono on the previous 520 × 170 pt surface.
         #expect(grid.cellWidthPixels == 16 && grid.cellHeightPixels == 34)
         #expect(grid.cols == 64 && grid.rows == 9)
     }

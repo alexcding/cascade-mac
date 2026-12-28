@@ -10,7 +10,8 @@ python3 "$ROOT/macos/scripts/check-runtime-frameworks.py" "$APP"
 # bootstrap.sh already compiled instead of invalidating it (see cargo-env.sh).
 . "$ROOT/macos/scripts/cargo-env.sh"
 cargo_build build --locked --release --lib --manifest-path "$ROOT/crates/cascade-backend/Cargo.toml"
-"$ROOT/crates/opencode-terminal/build.sh" "$APP/Contents"
+CONFIGURATION="$(/usr/libexec/PlistBuddy -c 'Print CascadeBuildConfiguration' "$APP/Contents/Info.plist" 2>/dev/null || echo Debug)"
+"$ROOT/crates/opencode-terminal/build.sh" "$APP/Contents" "$CONFIGURATION"
 
 mkdir -p "$APP/Contents/Helpers" "$APP/Contents/Resources/Licenses"
 cp "$ROOT/macos/.build/opencode/cascade-ptyd" "$APP/Contents/Helpers/cascade-ptyd"
@@ -27,18 +28,11 @@ cp -R "$ROOT/macos/Resources/ProviderImages/." "$APP/Contents/Resources/CascadeI
 
 cp "$ROOT/macos/licenses/Sparkle-LICENSE" "$APP/Contents/Resources/Licenses/Sparkle-LICENSE"
 cp "$ROOT/macos/licenses/Lucide-LICENSE" "$APP/Contents/Resources/Licenses/Lucide-LICENSE"
-# The file editor, CodeEditSourceEditor and what it links, and voice's WebRTC. Each is copied from the checkout SwiftPM
-# made. CodeEditLanguages and CodeEditSymbols publish no license file at
-# their pinned versions (0.1.20, 0.2.3); they are CodeEditApp's, whose other packages are MIT, but
-# that is unconfirmed — settle it with upstream before a public release.
+# Voice's WebRTC, from where SwiftPM keeps it.
 PACKAGES="${CASCADE_PACKAGES:-$ROOT/macos/.build/xcode/SourcePackages/checkouts}"
-for entry in CodeEditSourceEditor:LICENSE.md CodeEditTextView:LICENSE.md TextFormation:LICENSE TextStory:LICENSE \
-             Rearrange:LICENSE SwiftTreeSitter:LICENSE tree-sitter:LICENSE swift-collections:LICENSE.txt \
-             WebRTC:../../artifacts/webrtc/WebRTC/WebRTC.xcframework/LICENSE; do
-  name="${entry%%:*}"
-  test -f "$PACKAGES/$name/${entry#*:}" || { echo "No license for $name at $PACKAGES/$name" >&2; exit 1; }
-  cp "$PACKAGES/$name/${entry#*:}" "$APP/Contents/Resources/Licenses/$name-LICENSE"
-done
+WEBRTC="$PACKAGES/../artifacts/webrtc/WebRTC/WebRTC.xcframework/LICENSE"
+test -f "$WEBRTC" || { echo "No license for WebRTC at $WEBRTC" >&2; exit 1; }
+cp "$WEBRTC" "$APP/Contents/Resources/Licenses/WebRTC-LICENSE"
 
 codesign --force --sign - "$APP/Contents/Helpers/cascade-ptyd"
 codesign --force --sign - "$APP"

@@ -63,18 +63,18 @@ final class RuneLayer: CAMetalLayer {
 
 /// AppKit owns the layer. Rune attaches only while the view is visible.
 /// The display link runs through a scroll, reveal or clock and sleeps at rest.
-@MainActor final class RuneCanvas: NSView {
-    private let chat: UInt32
-    private let library: ChatViewLibrary
+@MainActor class RuneCanvas: NSView, @MainActor NSTextInputClient {
+    let chat: UInt32
+    let library: ChatViewLibrary
     private var link: CADisplayLink?
     private var visible = false
     private var tracking: NSTrackingArea?
 
     private let review: Bool
-    private var marked = ""
+    var marked = ""
     private var pastedFiles = Set<URL>()
 
-    init(id: UInt32, library: ChatViewLibrary, review: Bool) {
+    required init(id: UInt32, library: ChatViewLibrary, review: Bool) {
         self.review = review
         chat = id
         self.library = library
@@ -128,6 +128,8 @@ final class RuneLayer: CAMetalLayer {
         self.link = link
         link.add(to: .main, forMode: .common)
     }
+    /// The display link runs.
+    var isDrawing: Bool { link != nil }
     private func stop() {
         link?.invalidate()
         link = nil
@@ -156,7 +158,7 @@ final class RuneLayer: CAMetalLayer {
         addTrackingArea(area)
         tracking = area
     }
-    private func send(_ phase: UInt8, _ event: NSEvent, dx: CGFloat = 0, dy: CGFloat = 0) {
+    func send(_ phase: UInt8, _ event: NSEvent, dx: CGFloat = 0, dy: CGFloat = 0) {
         let p = convert(event.locationInWindow, from: nil)
         library.pointer(chat, phase, Float(p.x), Float(p.y), Float(dx), Float(dy))
         refresh()
@@ -244,10 +246,8 @@ final class RuneLayer: CAMetalLayer {
     isolated deinit {
         for url in pastedFiles { try? FileManager.default.removeItem(at: url) }
     }
-}
 
-extension RuneCanvas: @MainActor NSTextInputClient {
-    private func plain(_ value: Any) -> String { (value as? NSAttributedString)?.string ?? (value as? String ?? "") }
+    func plain(_ value: Any) -> String { (value as? NSAttributedString)?.string ?? (value as? String ?? "") }
     func insertText(_ string: Any, replacementRange: NSRange) {
         let text = plain(string)
         if marked.isEmpty && ["t", "j", "k", "n", "p", "c", "i"].contains(text) { key(text) }

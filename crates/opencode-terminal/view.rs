@@ -221,19 +221,6 @@ fn string<'a>(p: *const c_char) -> &'a str {
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn oc_new(w: f32, h: f32, scale: f32, id: *const c_char) -> *mut Host {
-    // Register once, before OpenCode measures its first grid. Rune borrows
-    // the embedded TTFs directly, including for concurrently visible panes.
-    static FONTS: std::sync::Once = std::sync::Once::new();
-    FONTS.call_once(|| {
-        for face in [
-            include_bytes!("fonts/JetBrainsMono-Regular.ttf").as_slice(),
-            include_bytes!("fonts/JetBrainsMono-Italic.ttf"),
-            include_bytes!("fonts/JetBrainsMono-Bold.ttf"),
-            include_bytes!("fonts/JetBrainsMono-BoldItalic.ttf"),
-        ] {
-            rune::text::add_static_font(face);
-        }
-    });
     let size = (w, h);
     let mut s = State {
         scale,
@@ -242,6 +229,8 @@ unsafe extern "C" fn oc_new(w: f32, h: f32, scale: f32, id: *const c_char) -> *m
         ..Default::default()
     };
     s.knobs.set(&surface::TERM_SIZE, 13.);
+    // With no font chosen (`oc_style` is given none) it is the Mac's own, SF Mono.
+    s.knobs.set(&surface::TERM_FONT, 2.);
     let config = terminal::TerminalConfig {
         theme: s.theme.clone(),
         ..Default::default()
@@ -301,12 +290,8 @@ extern "C" fn oc_style(
     thicken: bool,
 ) {
     let family = string(font);
-    // The macOS pipeline dilates light ink more heavily. On the bundled
-    // face, whole-pixel hinted strokes match Cascade's previous dark grid.
     let smoothing = if !thicken {
         rune::FontSmoothing::Off
-    } else if dark && family == "JetBrains Mono" {
-        rune::FontSmoothing::Hinted
     } else {
         rune::FontSmoothing::On
     };
@@ -679,3 +664,8 @@ extern "C" fn oc_text(h: &Host, op: i32, col: u16, row: u16) -> *mut c_char {
 unsafe extern "C" fn oc_free(p: *mut c_char) {
     drop(unsafe { CString::from_raw(p) })
 }
+
+/// A Release app's one library has the chat view's functions too (`build.sh --ship`), so that Rune is in the app once.
+#[cfg(feature = "chat")]
+#[path = "../../../crates/cascade-chat-view/mac/lib.rs"]
+mod chat;

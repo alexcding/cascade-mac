@@ -12,8 +12,9 @@ its Markdown is now ChatGPT's, one style for both apps. How it moves is Alma's.*
 | Chat, patch and review rendering | [Rune and Rune Kit](https://github.com/anomalyco/rune/tree/591bc516d500b169855c176a50eab40f38c11dec) | `591bc516` | MIT |
 
 Licences and notices are kept in `licenses/`. The Mac library in `mac/lib.rs` hosts
-chat, local diffs and pull requests. The iPhone library in `ios/lib.rs` enables just
+chat, local diffs, pull requests and the file editor. The iPhone library in `ios/lib.rs` enables just
 the conversation renderer. Each app packages its library with `scripts/build-chat-view.sh`.
+A Mac Release app has this one inside the terminal's (`crates/opencode-terminal/README.md`).
 Both use the compiler pinned by `rust-toolchain.toml`. The shared build script
 `library.sh` fingerprints the sources and tools. Run `library-test.sh` to check cache invalidation.
 
@@ -144,6 +145,14 @@ list with foldable files, line links, discard controls, binary notices and untra
 A discard carries the snapshot revision and file, hunk and block indices from the same fixture
 as the backend's `local/patch.rs`. `sheet.rs` supplies line numbers and syntax highlighting to
 both diff views. Paired edits highlight the changed middle between the shared prefix and suffix.
+
+## The file editor
+
+`editor.rs`, on the Mac only, is Rune Kit's `CodeEditor` over one `TextEdit`: line numbers, highlighting, wrapping, undo and
+folding of input into undo steps are Rune's. What is ours is the look (the app's font, size and editor theme), comments, the
+marks of the find bar, going to a line, and what tells the app that the text differs from what was saved.
+
+Rune's default features are off (`Cargo.toml`): its Inter faces, video, spelling, PDF, menus and developer tools are in neither app.
 
 ## GitHub's pull request
 

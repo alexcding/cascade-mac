@@ -127,7 +127,7 @@ xcodebuild test -project macos/Cascade.xcodeproj -scheme Cascade \
 Shells survive a self-relaunch or unexpected app exit. Quit and update restart stop them.
 
 **Chat view** (`crates/cascade-chat-view`): every chat's conversation, drawn with Rune by one view for the Mac and the iPhone,
-with Alma's motion and one style for both apps, which need not match Synara's. The Mac's Changes diff ("The Changes diff") and an open pull request ("The Pull Requests page") are in it too. It reads a thread itself and lays its work out as Alma does
+with Alma's motion and one style for both apps, which need not match Synara's. The Mac's Changes diff ("The Changes diff"), an open pull request ("The Pull Requests page") and the file editor ("The file editor") are in it too. It reads a thread itself and lays its work out as Alma does
 (`src/output.rs`); both apps give it one through `Services/Chat/ChatRows.swift`. There is no web page behind a chat, and none to fall back
 to. `SOURCES.md` there says what is from where and how Rune is embedded. Built, it is kept on the
 Mac that built it under a fingerprint of its source (`library.sh`), so a build that finds the same source takes it from there. See "The chat screen".
@@ -414,6 +414,14 @@ worker (`DiffReading`) and gives it over; the view tells `files`, `open` and `di
 Discard names its block by its place in the patch, so `diff.rs` and the backend's `local/patch.rs` must split a patch the same way:
 both are held to `crates/cascade-backend/src/local/discard-blocks.json`. It is drawn, so voice control and `cascade-control` reach
 nothing in it.
+
+## The file editor
+
+A file is edited in Rune's own code editor (`crates/cascade-chat-view/src/editor.rs`), a view of the shared library like the diff. `EditorPage`
+(a `SharedView`) owns it and `EditorCanvas` turns the Mac's keys, input methods, menus and pointer into its calls; `RuneEditorSurface` is what
+`EditorDocument` knows of it. The text is Rust's while it is open: Swift reads it to save and hears only that it changed. The find bar is the system's
+(`NSTextFinder` in `EditorFrame`). The caret's blink is woken by a timer, so an editor at rest draws nothing between blinks. It has no Swift package
+and no grammars of its own: the colours are Rune's highlighter, which the chats and diffs already carry.
 
 ## The chat screen
 
@@ -944,7 +952,7 @@ with `!retired`, including the ones that only set appearance or visibility.
 ## The terminal stack
 
 The [OpenCode integration guide](crates/opencode-terminal/README.md) covers the source pin,
-patches, packaging and lifecycle. `WorkspaceTerminalView` hosts Rune on a Metal layer, a new one each time it is shown, whose
+patches, packaging and lifecycle. A Release app has the terminal and the chat view in one library, so Rune is in it once; a Debug app has two, which link faster. `WorkspaceTerminalView` hosts Rune on a Metal layer, a new one each time it is shown, whose
 pictures go up with the window's other changes (`presentsWithTransaction`): turned off again, that leaves the terminal empty after some switches.
 `PtydHost` starts OpenCode's PTY service through the `cascade-ptyd` socket adapter.
 The service owns terminal replies and checkpoints. A link a program opens through

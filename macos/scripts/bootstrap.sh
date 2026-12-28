@@ -31,26 +31,33 @@ if ! command -v cargo >/dev/null 2>&1; then
   command -v cargo >/dev/null 2>&1 || fail "cargo not found after installing rustup"
 fi
 
-log "Building OpenCode terminal and PTY service"
-"$ROOT/crates/opencode-terminal/build.sh" "${TARGET_BUILD_DIR:+$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH}" || fail "OpenCode build failed"
+# 2. The terminal. A Release app's has the chat view in it and takes minutes to link, so it is built beside the backend (3).
+#    Outside a build, only a release Mac is getting ready for one (CI).
+MODE="${CONFIGURATION:-Debug}"
+if [[ -z "${CONFIGURATION:-}" && -n "${CI:-}" ]]; then MODE=Release; fi
+terminal() { "$ROOT/crates/opencode-terminal/build.sh" "${TARGET_BUILD_DIR:+$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH}" "$MODE"; }
+# The slow library and the backend each spend minutes on one core. Together they take 13 GB at the most, so a Mac with little
+# memory builds them in turn.
+ROOMY=""
+if [[ "$(sysctl -n hw.memsize)" -ge 24000000000 ]]; then ROOMY=1; fi
+if [[ "$MODE" == Debug || -z "$ROOMY" ]]; then
+  log "Building OpenCode terminal and PTY service"
+  terminal || fail "OpenCode build failed"
+fi
 
 # 3. The backend static library the app links (crates/cascade-backend/src/ffi.rs).
 #
 # Cargo goes through the shared normalized environment; see cargo-env.sh for why.
 . "$MACOS/scripts/cargo-env.sh"
 
-# The chat view (4b) shares nothing with the backend and each spends minutes on one core, so the two are built side by side.
-# Together they take 13 GB at the most, so a Mac with little memory builds them in turn. Outside a build, only a release Mac is
-# getting ready for one (CI).
+# Beside the backend: a Debug app's chat view (4b), which is a library of its own, or a Release app's one library.
 CHAT_VIEW=""
-if [[ -n "${CONFIGURATION:-}${CI:-}" && "$(sysctl -n hw.memsize)" -ge 24000000000 ]]; then
-  profile=ship
-  if [[ "${CONFIGURATION:-Release}" == Debug ]]; then profile=release; fi
-  log "Building the shared chat view ($profile) beside the backend"
+if [[ -n "${CONFIGURATION:-}${CI:-}" && -n "$ROOMY" ]]; then
+  log "Building the shared chat view ($MODE) beside the backend"
   # In a process group of its own (set -m), so that a build that fails beside it ends it whole, cargo included: left running it
   # would hold this script's output, and Xcode would wait for it before showing the error.
   set -m
-  "$ROOT/crates/cascade-chat-view/library.sh" mac "$profile" >/dev/null &
+  if [[ "$MODE" == Debug ]]; then "$ROOT/crates/cascade-chat-view/library.sh" mac release >/dev/null & else terminal & fi
   CHAT_VIEW=$!
   set +m
   trap '[[ -z "$CHAT_VIEW" ]] || kill -TERM -- "-$CHAT_VIEW" 2>/dev/null || true' EXIT
@@ -99,21 +106,7 @@ if [[ -n "${TARGET_BUILD_DIR:-}" && -n "${CONTENTS_FOLDER_PATH:-}" ]]; then
     || fail "could not build the shared chat view"
 fi
 
-# 5. The output directory the vendored SwiftLint plugin declares but never creates.
-#    CodeEditTextView and CodeEditSourceEditor each carry a SwiftLint build-tool plugin
-#    (SourcePackages/checkouts/SwiftLintPlugin) whose prebuild command names
-#    <workdir>/Output as its output; swiftlint writes a cache there and nothing else, so
-#    every build ends with two "The folder Output doesn't exist" failures for lint runs
-#    that found nothing and that this project cannot act on. Xcode checks the directory
-#    after the command, so creating it first is all it takes. The plugin also honours
-#    DISABLE_SWIFTLINT, but plugin evaluation does not see the target's build settings.
-if [[ -n "${OBJROOT:-}" ]]; then
-  PLUGINS="$OBJROOT/BuildToolPluginIntermediates"
-  mkdir -p "$PLUGINS/codeedittextview.output/CodeEditTextView/SwiftLint/Output" \
-           "$PLUGINS/codeeditsourceeditor.output/CodeEditSourceEditor/SwiftLint/Output"
-fi
-
-# 6. Who signs a Debug build (Debug.xcconfig includes this file when it is there). With an Apple
+# 5. Who signs a Debug build (Debug.xcconfig includes this file when it is there). With an Apple
 #    Development certificate macOS keeps the permissions it was given across builds; without one the
 #    build stays ad-hoc signed. Xcode reads settings before this runs, so a fresh checkout's first
 #    build may still be ad-hoc.

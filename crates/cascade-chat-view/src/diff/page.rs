@@ -2,7 +2,7 @@
 use super::*;
 use crate::{markup::file_icon, rune_chat::rows::glyph};
 use rune::{Cursor, ScrollSpec};
-use rune_kit::{ScrollBar, ScrollBarStyle};
+use rune_kit::ScrollBar;
 use std::{borrow::Cow, collections::HashSet};
 enum Row {
     Header,
@@ -271,7 +271,7 @@ impl crate::native::Page for DiffPage {
                 .w_full()
                 .scroll(ScrollSpec::default())
                 .child(list)
-                .scroll_bar_styled(ScrollBarStyle::native(fg.alpha(0.32), fg.alpha(0.6)).inside()),
+                .scroll_bar_styled(crate::sheet::scroller(fg)),
         );
         if r.more > 0 {
             page = page.child(

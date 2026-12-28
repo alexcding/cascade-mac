@@ -13,9 +13,6 @@
 		BBCC00000000000000000031 /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = BBCC00000000000000000041 /* WebRTC */; };
 		BBCC00000000000000000032 /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = BBCC00000000000000000042 /* WebRTC */; };
 		BBCC00000000000000000033 /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = BBCC00000000000000000043 /* WebRTC */; };
-		CE5E00000000000000000011 /* CodeEditSourceEditor in Frameworks */ = {isa = PBXBuildFile; productRef = CE5E00000000000000000021 /* CodeEditSourceEditor */; };
-		CE5E00000000000000000012 /* CodeEditSourceEditor in Frameworks */ = {isa = PBXBuildFile; productRef = CE5E00000000000000000022 /* CodeEditSourceEditor */; };
-		CE5E00000000000000000013 /* CodeEditSourceEditor in Frameworks */ = {isa = PBXBuildFile; productRef = CE5E00000000000000000023 /* CodeEditSourceEditor */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -159,7 +156,6 @@
 			buildActionMask = 2147483647;
 			files = (
 				7F05583EB11B7BDAB70F064F /* Sparkle in Frameworks */,
-				CE5E00000000000000000011 /* CodeEditSourceEditor in Frameworks */,
 				BBCC00000000000000000031 /* WebRTC in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -169,7 +165,6 @@
 			buildActionMask = 2147483647;
 			files = (
 				728A6AA42A2A9D55ABD412B4 /* Sparkle in Frameworks */,
-				CE5E00000000000000000012 /* CodeEditSourceEditor in Frameworks */,
 				BBCC00000000000000000032 /* WebRTC in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -186,7 +181,6 @@
 			buildActionMask = 2147483647;
 			files = (
 				62D68FC07EABB6B4C6958926 /* Sparkle in Frameworks */,
-				CE5E00000000000000000013 /* CodeEditSourceEditor in Frameworks */,
 				BBCC00000000000000000033 /* WebRTC in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -261,7 +255,6 @@
 			name = CascadeTerminalStress;
 			packageProductDependencies = (
 				3847F04EE724731C9EFB5B91 /* Sparkle */,
-				CE5E00000000000000000023 /* CodeEditSourceEditor */,
 				BBCC00000000000000000043 /* WebRTC */,
 			);
 			productName = CascadeTerminalStress;
@@ -295,7 +288,6 @@
 			name = Cascade;
 			packageProductDependencies = (
 				0A01EF5361B23C1FC613C721 /* Sparkle */,
-				CE5E00000000000000000022 /* CodeEditSourceEditor */,
 				BBCC00000000000000000042 /* WebRTC */,
 			);
 			productName = Cascade;
@@ -352,7 +344,6 @@
 			name = CascadeTests;
 			packageProductDependencies = (
 				1A5E96BC02299C04C288CFCB /* Sparkle */,
-				CE5E00000000000000000021 /* CodeEditSourceEditor */,
 				BBCC00000000000000000041 /* WebRTC */,
 			);
 			productName = CascadeTests;
@@ -402,7 +393,6 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				EE43D3F9D8985BBC71A54EEC /* XCRemoteSwiftPackageReference "Sparkle" */,
-				CE5E00000000000000000001 /* XCRemoteSwiftPackageReference "CodeEditSourceEditor" */,
 				BBCC00000000000000000002 /* XCRemoteSwiftPackageReference "WebRTC" */,
 			);
 			preferredProjectObjectVersion = 77;
@@ -564,13 +554,13 @@
 					"$(inherited)",
 					"@loader_path/../Frameworks",
 					"@executable_path",
-					"$(PROJECT_DIR)/.build/opencode/lib",
+					"$(PROJECT_DIR)/.build/opencode/ship",
 					"@loader_path/Frameworks",
 				);
 				LIBRARY_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(PROJECT_DIR)/../crates/cascade-backend/target/release",
-					"$(PROJECT_DIR)/.build/opencode/lib",
+					"$(PROJECT_DIR)/.build/opencode/ship",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				OTHER_LDFLAGS = (
@@ -599,13 +589,13 @@
 					"$(inherited)",
 					"@loader_path/../Frameworks",
 					"@executable_path",
-					"$(PROJECT_DIR)/.build/opencode/lib",
+					"$(PROJECT_DIR)/.build/opencode/ship",
 					"@loader_path/Frameworks",
 				);
 				LIBRARY_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(PROJECT_DIR)/../crates/cascade-backend/target/release",
-					"$(PROJECT_DIR)/.build/opencode/lib",
+					"$(PROJECT_DIR)/.build/opencode/ship",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
 				OTHER_LDFLAGS = (
@@ -671,7 +661,7 @@
 				LIBRARY_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(PROJECT_DIR)/../crates/cascade-backend/target/release",
-					"$(PROJECT_DIR)/.build/opencode/lib",
+					"$(PROJECT_DIR)/.build/opencode/ship",
 				);
 				OTHER_LDFLAGS = (
 					"$(inherited)",
@@ -799,14 +789,6 @@
 				version = 159.0.0;
 			};
 		};
-		CE5E00000000000000000001 /* XCRemoteSwiftPackageReference "CodeEditSourceEditor" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/CodeEditApp/CodeEditSourceEditor";
-			requirement = {
-				kind = exactVersion;
-				version = 0.15.2;
-			};
-		};
 		EE43D3F9D8985BBC71A54EEC /* XCRemoteSwiftPackageReference "Sparkle" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/sparkle-project/Sparkle";
@@ -847,21 +829,6 @@
 			isa = XCSwiftPackageProductDependency;
 			package = BBCC00000000000000000002 /* XCRemoteSwiftPackageReference "WebRTC" */;
 			productName = WebRTC;
-		};
-		CE5E00000000000000000021 /* CodeEditSourceEditor */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = CE5E00000000000000000001 /* XCRemoteSwiftPackageReference "CodeEditSourceEditor" */;
-			productName = CodeEditSourceEditor;
-		};
-		CE5E00000000000000000022 /* CodeEditSourceEditor */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = CE5E00000000000000000001 /* XCRemoteSwiftPackageReference "CodeEditSourceEditor" */;
-			productName = CodeEditSourceEditor;
-		};
-		CE5E00000000000000000023 /* CodeEditSourceEditor */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = CE5E00000000000000000001 /* XCRemoteSwiftPackageReference "CodeEditSourceEditor" */;
-			productName = CodeEditSourceEditor;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

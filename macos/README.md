@@ -65,8 +65,8 @@ Unit tests compile the application source folders with the app entry point and
 delegate excluded; they have no application test host. The stress target uses a
 separate scheme.
 
-The app's direct Swift package dependencies are CodeEditSourceEditor,
-Sparkle and WebRTC. Their versions are pinned in the Xcode project and resolved package
+The app's direct Swift package dependencies are Sparkle and WebRTC.
+Their versions are pinned in the Xcode project and resolved package
 file. Bootstrap builds the [OpenCode terminal](../crates/opencode-terminal/README.md).
 
 The [native architecture guide](../AGENTS.md#native-app-architecture) explains
@@ -255,8 +255,9 @@ them. A failed push preserves a successful local commit and can be retried witho
 committing again. **Discard** previews the selected change block; the backend
 rechecks the diff revision before applying it. A stale preview requires a refresh.
 
-The file editor uses CodeEditSourceEditor with tree-sitter highlighting. **⌘O**
-opens a file, **⌘S** saves, and **⌘W** closes with Save/Discard/Cancel when needed.
+The file editor is Rune's code editor, in the same library as the chats and diffs
+(`crates/cascade-chat-view/src/editor.rs`). **⌘F** finds and replaces with the system's find bar, **⌘/** comments
+lines, and **Tab** and **⇧Tab** indent them. **⌘O** opens a file, **⌘S** saves, and **⌘W** closes with Save/Discard/Cancel when needed.
 Files must be UTF-8 text and at most 5 MiB; hard-linked or unwritable files are
 read-only. Saves use the Rust file API's revision checks so a stale buffer does
 not silently replace newer disk contents. Failed saves retain edits, including
@@ -285,7 +286,7 @@ With the terminal focused, ⌘F searches the screen and scrollback. Return or
 ⌘K clears the screen. ⌘↑ and ⌘↓ jump to the top and bottom of the scrollback.
 Use Option with ← or → to move by word and Command to move to a line boundary.
 
-The default font is JetBrains Mono Regular at 13 pt. The default themes are
+The default font is SF Mono, the Mac’s own, at 13 pt. The default themes are
 Alabaster in light mode and Afterglow in dark mode. Settings → Terminal keeps
 your existing font and theme choices. Debug has its own saved preferences.
 
@@ -449,9 +450,7 @@ The script stages the input bundle and produces `Cascade.app`, `Cascade.zip`,
 submits for notarization, and staples the app and disk image. It does not install
 the app or publish an update feed. Use a fresh output directory for each run.
 
-The bundle script notes missing upstream license files for the pinned
-CodeEditLanguages and CodeEditSymbols packages. Resolve those dependency notices
-before public distribution. A local package is not evidence of notarization,
+A local package is not evidence of notarization,
 update installation, or clean-machine acceptance.
 
 ### Native updates and launch at login

@@ -19,7 +19,7 @@ import AppKit
         thicker.describe(String(localized: "Thicker text"), identifier: "settings-terminal-thicken")
         let strength = DefaultSlider(TerminalStyle.thickenStrengthRange, standard: TerminalStyle.defaultThickenStrength, label: String(localized: "Weight adjustment: \(TerminalStyle.defaultThickenStrength)"),
                                      identifier: "settings-terminal-thicken-strength") { [weak shell] in shell?.setTerminalFontThickenStrength($0) }
-        let weight = FormRow("", about: String(localized: "Available weights depend on the font. The default font has regular and bold."), [strength], wide: true)
+        let weight = FormRow("", about: String(localized: "Available weights depend on the font."), [strength], wide: true)
         let section = FormSection(String(localized: "Rendering"), rows: [
             FormRow(String(localized: "Thicker text"), about: String(localized: "Make terminal text thicker. Turn off for thinner strokes."), [thicker]), weight])
         section.follow { [weak section] in
@@ -42,10 +42,8 @@ import AppKit
     ]
     private static func sample(_ theme: TerminalColors, style: TerminalStyle) -> SettingsPreview.Sample {
         func color(_ hex: String) -> NSColor { CodeTheme.color(UInt32(hex.trimmingCharacters(in: CharacterSet(charactersIn: "#")), radix: 16) ?? 0) }
-        // The face choices of the bundled regular/bold pair, and the intermediate weights available in SF Mono.
         let weight = style.renderWeight
-        let drawn: NSFont.Weight = style.renderFamily == "JetBrains Mono" ? (weight > 500 ? .bold : .regular)
-            : weight > 600 ? .bold : weight > 500 ? .semibold : weight > 400 ? .medium : .regular
+        let drawn: NSFont.Weight = weight > 600 ? .bold : weight > 500 ? .semibold : weight > 400 ? .medium : .regular
         return .init(text: SettingsPreview.text(lines, font: style.font.sampleFont(drawn)) { color($0.map { theme.palette[$0] } ?? theme.foreground) },
                      background: color(theme.background), swatches: theme.palette.prefix(16).map(color))
     }

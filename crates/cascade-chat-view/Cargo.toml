@@ -1,6 +1,6 @@
 [package]
 name = "cascade-chat-view"
-description = "Cascade's Rune conversation, diff and pull request views."
+description = "Cascade's Rune conversation, diff, pull request and editor views."
 version = "0.1.0"
 edition = "2024"
 publish = false
@@ -9,7 +9,8 @@ publish = false
 exclude = ["mac", "ios"]
 
 [features]
-default = ["rune", "review"]
+default = ["rune", "review", "editor"]
+editor = ["review", "rune-kit/code-editor"]
 review = ["rune", "dep:sha2"]
 rune = ["dep:rune", "dep:rune-kit", "dep:base64", "dep:markdown"]
 snapshots = ["rune", "rune/tooling"]
@@ -17,7 +18,12 @@ snapshots = ["rune", "rune/tooling"]
 [dependencies]
 markdown = { version = "1.0.0", optional = true }
 base64 = { version = "0.22", optional = true }
-rune = { optional = true, git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
+# Rune's defaults less what neither app uses: its built-in Inter fonts (the system's are drawn), video, spelling, PDF pages, its
+# own menus, developer tools and shader compiler.
+rune = { optional = true, git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false, features = [
+    "a11y-tree", "aat", "accessibility", "animated", "animated-icons", "autohint", "bmp", "cpu-boot", "css-grid", "gif", "icc", "ico", "icons", "jpeg", "layer-effects",
+    "metal-backend", "partial-damage", "png", "retained-paint", "svg", "svg-raster", "text-edit", "text-full", "text-selection", "tt-hinting", "uber-shaders", "virtual-list", "webp",
+] }
 rune-kit = { optional = true, git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false, features = ["markdown", "syntax", "math", "mermaid"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"

@@ -212,8 +212,8 @@ See [data recovery](docs/DATA-RECOVERY.md) for backups and restores.
 
 ## Build from source
 
-Both apps use SwiftUI and share a native chat view built with Rust and Rune. Rune also draws the Mac’s working changes, commit patches and open pull requests.
-The Mac app also uses AppKit and runs the Rust backend in the app process.
+The Mac app uses AppKit and the iPhone app SwiftUI. Both share a native chat view built with Rust and Rune, which also draws the Mac’s working changes, commit patches, open pull requests and file editor.
+The Mac app runs the Rust backend in the app process.
 See the [iOS build guide](ios/README.md) to build the companion app.
 
 On an Apple Silicon Mac with macOS 26+ and Xcode 26+, run the following commands.
@@ -250,7 +250,6 @@ Cascade is [MIT licensed](LICENSE). You can use, modify, and share it, including
 
 Thanks to [Ghostty](https://github.com/ghostty-org/ghostty),
 [OpenCode](https://github.com/anomalyco/opencode), [Rune](https://github.com/anomalyco/rune),
-[CodeEditSourceEditor](https://github.com/CodeEditApp/CodeEditSourceEditor),
 [Sparkle](https://github.com/sparkle-project/Sparkle),
 [WebRTC](https://github.com/stasel/WebRTC), and the
 [projects behind our shared chat view](crates/cascade-chat-view/SOURCES.md).

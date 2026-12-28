@@ -22196,7 +22196,7 @@
         }
       }
     },
-    "Available weights depend on the font. The default font has regular and bold." : {
+    "Available weights depend on the font." : {
 
     },
     "Average: %lld ms · Maximum: %lld ms" : {

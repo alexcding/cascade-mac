@@ -1,6 +1,4 @@
 import AppKit
-import CodeEditSourceEditor
-import CodeEditTextView
 import Foundation
 import Testing
 
@@ -29,7 +27,6 @@ actor FileFixture: FileDocumentService {
     var view: NSView? { nil }
     var changed: (Bool) -> Void = { _ in }
     var failed: (String) -> Void = { _ in }
-    var saveRequested: () -> Void = {}
     var content = "original", version = 1, saved = 1
     var frozen = false, disposed = false
     func edit(_ text: String, notify: Bool = true) {
@@ -171,25 +168,6 @@ actor FileFixture: FileDocumentService {
     #expect(restored.visits.map(\.title) == context.visits.map(\.title))
 }
 
-@MainActor @Test func codeEditEditorSurfaceLoadsEditsAndTracksSavedVersions() async throws {
-    _ = NSApplication.shared
-    let surface = CodeEditEditorSurface()
-    try await surface.load(.init(content: "let title = \"Unicode 🦊\"\n", readOnly: false,
-                                 revision: String(repeating: "a", count: 64)), path: "/tmp/Fixture.swift")
-    let initial = try await surface.snapshot(freeze: false)
-    #expect(initial.content == "let title = \"Unicode 🦊\"\n" && !initial.dirty)
-    let textView = try #require(surface.view?.descendantSourceTextView)
-    textView.replaceCharacters(in: NSRange(location: textView.string.utf16.count, length: 0), with: "// edited\n")
-    let edited = try await surface.snapshot(freeze: true)
-    #expect(edited.dirty && edited.content.hasSuffix("// edited\n"))
-    #expect(!textView.isEditable) // Frozen while the save is in flight.
-    #expect(try await surface.acknowledge(version: edited.version) == false)
-    try await surface.unfreeze()
-    #expect(textView.isEditable)
-    surface.dispose()
-    #expect(surface.view == nil)
-}
-
 @Test func codeThemesFallBackToTheDefaultForUnknownOrMismatchedNames() {
     #expect(CodeTheme.named("Dracula", dark: true).name == "Dracula")
     // A dark theme is not offered for the light appearance, and an unknown name degrades quietly.
@@ -198,42 +176,6 @@ actor FileFixture: FileDocumentService {
     #expect(EditorStyle(darkTheme: "One Dark", lightTheme: "").theme(dark: true).name == "One Dark")
     #expect(Set(CodeTheme.names(dark: true)).isDisjoint(with: CodeTheme.names(dark: false)))
 }
-
-@MainActor @Test func codeEditEditorSurfaceAppliesTheStyleItIsGivenBeforeAndAfterLoading() async throws {
-    _ = NSApplication.shared
-    let surface = CodeEditEditorSurface()
-    surface.setStyle(EditorStyle(darkTheme: "Dracula", lightTheme: "Solarized Light"))
-    try await surface.load(.init(content: "let a = 1\n", readOnly: false, revision: String(repeating: "a", count: 64)),
-                           path: "/tmp/Fixture.swift")
-    let controller = try #require(surface.view?.descendantSourceTextView?.delegate as? TextViewController)
-    #expect(!controller.configuration.peripherals.showMinimap)
-    let background = controller.configuration.appearance.theme.background
-    #expect([CodeTheme.color(0x282A36), CodeTheme.color(0xFDF6E3)].contains(background))
-    surface.setStyle(EditorStyle())
-    #expect(!controller.configuration.peripherals.showMinimap, "the minimap is never shown")
-    surface.dispose()
-}
-
-@MainActor @Test func codeEditEditorSurfaceWrapsUnlessALineIsTooLongToLayOut() async throws {
-    _ = NSApplication.shared
-    let longest = String(repeating: "x", count: CodeEditEditorSurface.longestWrappedLine)
-    for (content, wraps) in [("let a = 1\n", true), ("\(longest)\r\n\(longest)", true), ("let a = 1\n\(longest)x\n", false)] {
-        let surface = CodeEditEditorSurface()
-        try await surface.load(.init(content: content, readOnly: false, revision: String(repeating: "a", count: 64)),
-                               path: "/tmp/Fixture.swift")
-        let controller = try #require(surface.view?.descendantSourceTextView?.delegate as? TextViewController)
-        #expect(controller.configuration.appearance.wrapLines == wraps)
-        surface.dispose()
-    }
-}
-
-private extension NSView {
-    var descendantSourceTextView: TextView? {
-        if let text = self as? TextView { return text }
-        return subviews.lazy.compactMap(\.descendantSourceTextView).first
-    }
-}
-
 
 @MainActor @Test func editorLocationSurvivesLoadingAndReopeningExistingDocument() async {
     let surface = BufferFixture()

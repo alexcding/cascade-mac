@@ -1,8 +1,9 @@
-//! Main-thread C ABI shared by Rune chat, diffs and pull requests. All
+//! Main-thread C ABI shared by Rune chat, diffs, pull requests and the file editor. All
 //! callbacks enqueue work in Swift, including wakes from decoder threads.
 use cascade_chat_view::{
-    thread::Page, Metrics,
+    thread::Page, Cursor, Metrics,
     diff::{self, DiffPage},
+    editor::Editor,
     native::Mounted,
     review::Review,
     rune_chat::Surface,
@@ -17,13 +18,14 @@ use std::{
 /// `what`: 0 opened or closed the row of that key, 1 clicked a link, 2 copied something, 3 left the end ("0") or is back at it ("1"),
 /// 4 the text to copy, 5 what a diff says, as JSON (`diff.rs`), 6 what a review says or asks for, as JSON (`review/mod.rs`),
 /// 7 wake the canvas (can come from an image decoder thread), 8 near the first row,
-/// 9 first settled chat frame, 10 delayed review wake.
+/// 9 first settled chat frame, 10 a wake in so many seconds, 11 an editor's text changed.
 type Told = extern "C" fn(u32, u8, *const u8, usize);
 
 enum Shown {
     Chat(Surface),
     Diff(Mounted<DiffPage>),
     Review(Mounted<Review>),
+    Editor(Mounted<Editor>),
 }
 thread_local! {
     static LAST: Cell<u32> = const { Cell::new(0) };
@@ -66,6 +68,9 @@ fn review(id: u32, f: impl FnOnce(&mut Review)) {
             s.edit(f)
         }
     })
+}
+fn editor<R: Default>(id: u32, f: impl FnOnce(&mut Mounted<Editor>) -> R) -> R {
+    view(id, |v| if let Shown::Editor(s) = v { f(s) } else { R::default() })
 }
 unsafe fn text<'a>(p: *const u8, n: usize) -> &'a str {
     if n == 0 { "" } else { unsafe { std::str::from_utf8(std::slice::from_raw_parts(p, n)).unwrap_or("") } }
@@ -116,6 +121,14 @@ pub unsafe extern "C" fn cascade_chat_frame(id: u32, layer: *mut c_void, w: f32,
             Shown::Chat(s) => s.frame(layer, (w, h), scale, dt),
             Shown::Diff(s) => s.frame(layer, (w, h), scale),
             Shown::Review(s) => s.frame(layer, (w, h), scale),
+            Shown::Editor(s) => {
+                let more = s.frame(layer, (w, h), scale);
+                let Some(nap) = s.nap() else { return more };
+                if nap > 0. && let Some(told) = TOLD.get() {
+                    tell(told, id, 10, &nap.to_string())
+                }
+                false
+            }
         }
     })
 }
@@ -125,6 +138,7 @@ pub extern "C" fn cascade_chat_detach(id: u32) {
         Shown::Chat(s) => s.detach(),
         Shown::Diff(s) => s.detach(),
         Shown::Review(s) => s.detach(),
+        Shown::Editor(s) => s.detach(),
     })
 }
 #[unsafe(no_mangle)]
@@ -133,6 +147,7 @@ pub extern "C" fn cascade_chat_pointer(id: u32, phase: u8, x: f32, y: f32, dx: f
         Shown::Chat(s) => s.pointer(phase, x, y, dx, dy),
         Shown::Diff(s) => s.pointer(phase, x, y, dx, dy),
         Shown::Review(s) => s.pointer(phase, x, y, dx, dy),
+        Shown::Editor(s) => s.pointer(phase, x, y, dx, dy),
     })
 }
 #[unsafe(no_mangle)]
@@ -179,6 +194,7 @@ pub extern "C" fn cascade_chat_copy(id: u32, take: bool) -> bool {
             Shown::Chat(s) => return s.copy(take),
             Shown::Review(s) => s.selected(),
             Shown::Diff(s) => s.selected(),
+            Shown::Editor(s) => s.selected(),
         };
         let Some(value) = value else { return false };
         if take && let Some(told) = TOLD.get() {
@@ -276,14 +292,148 @@ pub unsafe extern "C" fn cascade_chat_review_look(id: u32, dark: bool, p: *const
     let family = unsafe { text(p, n) };
     review(id, |r| r.look(dark, family))
 }
+/// Where the input method's window goes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cascade_chat_caret(id: u32, out: *mut f32) {
-    view(id, |v| {
-        if let Shown::Review(s) = v
-            && let Some(rt) = s.runtime()
-            && let Some(area) = rt.ime_area()
-        {
-            unsafe { std::ptr::copy_nonoverlapping(area.as_ptr(), out, 4) }
+    let area = view(id, |v| match v {
+        Shown::Review(s) => s.runtime()?.ime_area(),
+        Shown::Editor(s) => s.runtime()?.ime_area(),
+        _ => None,
+    });
+    if let Some(area) = area {
+        unsafe { std::ptr::copy_nonoverlapping(area.as_ptr(), out, 4) }
+    }
+}
+/// The pointer's shape where it is: 0 an arrow, 1 a hand, 2 text's.
+#[unsafe(no_mangle)]
+pub extern "C" fn cascade_chat_cursor(id: u32) -> u8 {
+    editor(id, |s| match s.runtime().map(|rt| rt.cursor()) {
+        Some(Cursor::Text) => 2,
+        Some(Cursor::Pointer) => 1,
+        _ => 0,
+    })
+}
+
+// The file editor (`editor.rs`). Ranges are in UTF-16 units, as AppKit counts, two numbers each: where, and how long.
+#[derive(serde::Deserialize)]
+struct Replacement {
+    at: usize,
+    length: usize,
+    text: String,
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cascade_chat_editor_open(p: *const u8, n: usize, path: *const u8, k: usize, read_only: bool, look: *const u8, l: usize) -> u32 {
+    let (words, path, look) = unsafe { (text(p, n), text(path, k), text(look, l)) };
+    open(|id, told, wake| {
+        let look = serde_json::from_str(look).unwrap_or_default();
+        Shown::Editor(Mounted::new(Editor::new(words, path, read_only, look, move || tell(told, id, 11, "")), wake))
+    })
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cascade_chat_editor_look(id: u32, p: *const u8, n: usize) {
+    if let Ok(look) = serde_json::from_str(unsafe { text(p, n) }) {
+        editor(id, |s| s.edit(|e| e.look(look)))
+    }
+}
+/// Its text, given to `take` before this returns: as it is edited, or with `submit` as the file is to have it.
+#[unsafe(no_mangle)]
+pub extern "C" fn cascade_chat_editor_text(id: u32, submit: bool, to: *mut c_void, take: extern "C" fn(*mut c_void, *const u8, usize)) {
+    editor(id, |s| {
+        if submit {
+            let mut text = String::new();
+            s.edit(|e| text = e.submit());
+            take(to, text.as_ptr(), text.len())
+        } else {
+            let text = s.state().text();
+            take(to, text.as_ptr(), text.len())
         }
     })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cascade_chat_editor_version(id: u32) -> u64 {
+    editor(id, |s| s.state().version())
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cascade_chat_editor_dirty(id: u32) -> bool {
+    editor(id, |s| s.state().dirty())
+}
+/// The text handed out at `version` is on disk; whether it has changed since.
+#[unsafe(no_mangle)]
+pub extern "C" fn cascade_chat_editor_saved(id: u32, version: u64) -> bool {
+    editor(id, |s| {
+        let mut dirty = false;
+        s.edit(|e| dirty = e.acknowledge(version));
+        dirty
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cascade_chat_editor_freeze(id: u32, on: bool) {
+    editor(id, |s| s.edit(|e| e.freeze(on)))
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cascade_chat_editor_writable(id: u32) -> bool {
+    editor(id, |s| s.state().writable())
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cascade_chat_editor_go(id: u32, line: u32, column: u32) {
+    editor(id, |s| s.edit(|e| e.go(line as usize, column as usize)))
+}
+/// The keyboard is in it, or has left it; and whether its window is the one in front, without which its caret does not blink.
+#[unsafe(no_mangle)]
+pub extern "C" fn cascade_chat_editor_focus(id: u32, on: bool, front: bool) {
+    editor(id, |s| {
+        s.edit(|e| e.focus(on));
+        if let Some(rt) = s.runtime() {
+            rt.window_focus(front)
+        }
+    })
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cascade_chat_editor_key(id: u32, p: *const u8, n: usize) {
+    let (key, told) = (unsafe { text(p, n) }, TOLD.get());
+    editor(id, |s| {
+        let Some(rt) = s.runtime() else { return };
+        Editor::key(rt, key, |copied| {
+            if let Some(told) = told {
+                tell(told, id, 4, copied)
+            }
+        })
+    })
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cascade_chat_editor_selection(id: u32, out: *mut usize) {
+    let range = editor(id, |s| s.state().selection());
+    unsafe { std::ptr::copy_nonoverlapping([range.start, range.len()].as_ptr(), out, 2) }
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cascade_chat_editor_select(id: u32, at: usize, length: usize) {
+    editor(id, |s| s.edit(|e| e.select(at..at + length)))
+}
+/// Scrolls there, unless it is in sight.
+#[unsafe(no_mangle)]
+pub extern "C" fn cascade_chat_editor_reveal(id: u32, at: usize, length: usize) {
+    editor(id, |s| s.edit(|e| e.show(at..at + length)))
+}
+/// Marks a search's matches, `n` pairs of numbers in the text's order.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cascade_chat_editor_mark(id: u32, p: *const usize, n: usize) {
+    let pairs = if n == 0 { &[] } else { unsafe { std::slice::from_raw_parts(p, n * 2) } };
+    let ranges: Vec<_> = pairs.chunks_exact(2).map(|r| r[0]..r[0] + r[1]).collect();
+    editor(id, |s| s.edit(|e| e.mark(&ranges)))
+}
+/// Replaces ranges in the text's order, as JSON, as one step to undo.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cascade_chat_editor_replace(id: u32, p: *const u8, n: usize) {
+    let Ok(parts) = serde_json::from_str::<Vec<Replacement>>(unsafe { text(p, n) }) else { return };
+    let parts: Vec<_> = parts.into_iter().map(|r| (r.at..r.at + r.length, r.text)).collect();
+    editor(id, |s| s.edit(|e| e.replace(&parts)))
+}
+/// Where text is in the view: left, top, width and height; false when it is not laid out.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cascade_chat_editor_place(id: u32, at: usize, length: usize, out: *mut f32) -> bool {
+    let place = editor(id, |s| s.state().place(at..at + length));
+    if let Some(place) = place {
+        unsafe { std::ptr::copy_nonoverlapping(place.as_ptr(), out, 4) }
+    }
+    place.is_some()
 }

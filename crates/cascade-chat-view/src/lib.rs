@@ -1,4 +1,4 @@
-//! The chat's conversation, drawn by Rune: one view for the Mac and the iPhone; and the Mac's Rune review surfaces.
+//! The chat's conversation, drawn by Rune: one view for the Mac and the iPhone; and the Mac's Rune review surfaces and file editor.
 //! Both hosts feed the same conversation rows, theme and [`Metrics`] to Rune.
 #[cfg(feature = "rune")]
 pub mod rune_chat;
@@ -9,6 +9,8 @@ pub mod diff;
 pub mod sheet;
 #[cfg(feature = "review")]
 pub mod native;
+#[cfg(feature = "editor")]
+pub mod editor;
 mod icons;
 mod item;
 mod markup;
@@ -21,6 +23,9 @@ pub mod review;
 pub mod thread;
 #[doc(hidden)]
 pub use serde_json;
+#[cfg(feature = "editor")]
+#[doc(hidden)]
+pub use rune::Cursor;
 pub use item::{Changed, Item, Kind, Part, State, clock};
 
 /// Match the original Mac view. Rune's Off keeps grayscale anti-aliasing
