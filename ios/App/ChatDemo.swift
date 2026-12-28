@@ -141,7 +141,7 @@ enum ChatDemo {
         func chats(on mac: PairedMac) -> [ChatSummary] { [] }
         func chat(on mac: PairedMac, thread: String, since: String?, part: ChatPart) throws -> Transcript { try read("demo", since: since, part: part) }
         func sendFile(on mac: PairedMac, _ piece: FilePiece) async throws { try await Task.sleep(for: .milliseconds(150)) }
-        func sendChat(on mac: PairedMac, target: InputTarget, text: String, files: [UUID]) async throws {
+        func sendChat(on mac: PairedMac, target: InputTarget, text: String, files: [UUID], id: UUID, was: [String]) async throws {
             try await Task.sleep(for: .milliseconds(700))
             draft = ""
             stopped.remove(target.task)

@@ -19,14 +19,39 @@ import Observation
     }
 
     var resolve: (InputTarget) -> SessionInput? = { _ in nil }
-    var sendChat: (InputTarget, String, [ChatAttachment]) async throws -> Void = { _, _, _ in throw PtyError.closed }
+    var sendChat: (InputTarget, String, [ChatAttachment], [String]?) async throws -> Void = { _, _, _, _ in throw PtyError.closed }
+    /// The messages last sent for a device, by its own names for them: one whose answer was lost is asked for again, and typed once.
+    private var delivered: [(id: UUID, sending: Task<Void, any Error>)] = []
+    /// The words each device took last, for one that did not hear them.
+    private var consumed: [String: (id: UUID, reply: String)] = [:]
     var compose: (ComposerRequest) async throws -> ComposerReply = { _ in throw PtyError.closed }
 
-    private struct ChatSend: Decodable {
+    struct ChatSend: Decodable {
         let target: InputTarget
         let text: String
         /// Sent before it, piece by piece.
         let files: [UUID]?
+        var id: UUID?
+        var was: [String]?
+    }
+
+    func send(_ chat: ChatSend, client: String) async throws {
+        if let id = chat.id, let known = delivered.first(where: { $0.id == id }) { return try await known.sending.value }
+        let files = try RemoteFiles.shared.attachments(chat.files ?? [], client: client)
+        let sending = Task { try await sendChat(chat.target, chat.text, files, chat.was) }
+        if let id = chat.id { delivered = delivered.suffix(31) + [(id, sending)] }
+        try await sending.value
+    }
+
+    /// `input`, and a read held until the draft is another than the device has.
+    func read(_ request: InputRequest, client: String) async throws -> String {
+        if let seen = request.seen, let wait = request.wait, request.recording == nil, request.replacement == nil,
+           request.target.mode == .chat, let input = resolve(request.target) {
+            input.restore(seen)
+            // Within what the device waits for any answer (`client::EXCHANGE`).
+            await input.changed(from: seen, within: .seconds(min(max(wait, 0), 10)))
+        }
+        return try input(request, client: client)
     }
 
     private struct Envelope: Decodable {
@@ -46,6 +71,7 @@ import Observation
     func input(_ request: InputRequest, client: String) throws -> String {
         guard let input = resolve(request.target) else { throw DictationFailure("This session is no longer running.") }
         if let id = request.recording {
+            if request.consume, let last = consumed[client], last.id == id { return last.reply }
             guard let session = sessions[client], session.id == id, session.target == request.target,
                   session.destination === input, !request.consume || session.finished else {
                 throw DictationFailure("The recording ended.")
@@ -59,10 +85,13 @@ import Observation
                                           destination: process, sharedVersion: session.sharedVersion)
                 }
                 remove(session, client: client)
+                var reply = text
                 if request.includeReview == true {
                     let result = DictationResult(text: text, needsReview: session.needsReview, failure: session.failure)
-                    return String(decoding: try JSONEncoder().encode(result), as: UTF8.self)
+                    reply = String(decoding: try JSONEncoder().encode(result), as: UTF8.self)
                 }
+                consumed[client] = (id, reply)
+                return reply
             }
             return text
         }
@@ -86,12 +115,12 @@ import Observation
                     let text: String
                     let envelope = try JSONDecoder().decode(Envelope.self, from: data)
                     if let request = envelope.input {
-                        text = try DictationService.shared.input(request, client: owner)
+                        text = try await DictationService.shared.read(request, client: owner)
                     } else if let request = envelope.compose {
                         let result = try await DictationService.shared.compose(request)
                         text = String(decoding: try JSONEncoder().encode(result), as: UTF8.self)
                     } else if let chat = envelope.chat {
-                        try await DictationService.shared.sendChat(chat.target, chat.text, RemoteFiles.shared.attachments(chat.files ?? [], client: owner))
+                        try await DictationService.shared.send(chat, client: owner)
                         text = ""
                     } else if let piece = envelope.file {
                         try RemoteFiles.shared.take(piece, client: owner)
@@ -116,7 +145,10 @@ import Observation
     func exchange(_ frame: DictationFrame, client: String) async throws -> String {
         if frame.action == .startAAC {
             guard frame.sequence == 0, frame.packets.isEmpty else { throw DictationFailure("Invalid dictation start.") }
+            consumed[client] = nil
             if let current = sessions[client] {
+                // Asked again by a device that did not hear the first was taken.
+                if current.id == frame.id, current.sequence == 0, current.ready { return "" }
                 guard current.id != frame.id else { throw DictationFailure("Dictation already started.") }
                 remove(current, client: client)
             }
@@ -162,6 +194,16 @@ import Observation
                 throw DictationFailure("The terminal changed. Start again.")
             }
         }
+        // A piece whose answer was lost comes again, and is taken once.
+        if frame.sequence == session.sequence {
+            if frame.action == .audio, session.ready { return session.text }
+            if frame.action == .finish, let ending = session.ending {
+                do { return try await ending.value } catch {
+                    if let written = (error as? DictationFailure)?.written, !written.isEmpty { return written }
+                    throw error
+                }
+            }
+        }
         guard session.ready, session.sequence + 1 == frame.sequence else {
             throw DictationFailure("Out-of-order dictation audio. Start again.")
         }
@@ -177,7 +219,9 @@ import Observation
         session.wantsSend = frame.wantsSend == true
         session.expiry?.cancel()
         do {
-            let text = try await session.finish()
+            let ending = Task { try await session.finish() }
+            session.ending = ending
+            let text = try await ending.value
             guard sessions[client] === session else { throw CancellationError() }
             if client == "local" { remove(session, client: client) }
             else {
@@ -239,6 +283,8 @@ import Observation
     var sequence = 0
     var ready = false
     var expiry: Task<Void, Never>?
+    /// The last of it being written.
+    var ending: Task<String, any Error>?
     private let transcribe: Transcribe
     private let decoder: DictationAACDecoder
     @ObservationIgnored private var gate = Recognition.pauses

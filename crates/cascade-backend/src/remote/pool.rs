@@ -5,7 +5,7 @@
 //! Making a connection takes three trips to the Mac and back, and asking over one kept takes one. Never store a
 //! bearer token with a socket.
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
     time::{Duration, SystemTime},
 };
@@ -16,7 +16,7 @@ use hyper::{Method, StatusCode};
 use serde_json::Value;
 use tokio::time::Instant;
 
-use super::{client, delta, identity};
+use super::{client, delta, identity, quic};
 
 struct Idle {
     fingerprint: String,
@@ -36,11 +36,17 @@ const DOUBTFUL: Duration = Duration::from_secs(2);
 /// And one asked for a picture of a page, which the Mac may take six seconds over and makes one of at a time.
 const DOUBTFUL_PICTURE: Duration = Duration::from_secs(7);
 
+/// How long a piece of a recording is waited for where the Mac takes one sent again once. An older Cascade refuses it, and the
+/// recording with it, so there it has as long as anything else.
+const PIECE: Duration = Duration::from_secs(4);
+
 static IDLE: Mutex<Vec<Idle>> = Mutex::new(Vec::new());
 /// The answers last read, by the Mac and what was asked.
 static READ: delta::Kept<(String, String)> = delta::Kept::new(if cfg!(feature = "host") { 32 << 20 } else { 16 << 20 });
 /// Whether each Mac asked so far tells what changed; an older Cascade does not.
 static BRIEF: Mutex<BTreeMap<String, bool>> = Mutex::new(BTreeMap::new());
+/// The Macs that said they take a piece of a recording once.
+static ONCE: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 /// What is asked of a Mac.
 #[derive(Clone, Copy)]
@@ -58,13 +64,18 @@ pub(crate) struct Ask<'a> {
 impl Ask<'_> {
     fn held(&self) -> bool {
         let has = |name| self.path.split(['?', '&']).skip(1).any(|part| part.starts_with(name));
-        has("since=") && has("wait=")
+        has("since=") && has("wait=") || self.path == "/api/session-input" && self.body.is_some_and(|body| body["wait"].is_u64())
+    }
+
+    /// A piece of a recording. Its end waits for the words.
+    fn piece(&self) -> bool {
+        self.path == "/api/dictation" && self.body.is_some_and(|frame| frame["action"] != "finish")
     }
 
     /// A read's answers are told apart by all that is asked but how new they should be.
     fn key(&self) -> Option<(String, String)> {
         // A picture of a page is no change to the last one.
-        if !self.retry || self.path == "/api/session-browser" {
+        if !self.retry || matches!(self.path, "/api/session-browser" | "/api/session-input") {
             return None;
         }
         let (path, query) = self.path.split_once('?').unwrap_or((self.path, ""));
@@ -82,9 +93,18 @@ pub(crate) type Connect<'a> = &'a (dyn Fn() -> BoxFuture<'a, Result<client::Chan
 
 /// One request and its answer.
 pub(crate) async fn exchange(ask: Ask<'_>, connect: Connect<'_>) -> Result<(StatusCode, Value)> {
+    let answered = converse_whole(ask, connect).await;
+    // What is kept beside one that died is as dead, and a command would wait on each.
+    if answered.as_ref().is_err_and(|error| error.is::<client::Unanswered>()) {
+        rest(ask.id);
+    }
+    answered
+}
+
+async fn converse_whole(ask: Ask<'_>, connect: Connect<'_>) -> Result<(StatusCode, Value)> {
     // A read that asks to be held (`wait`) is asked again as soon as it is answered. An older Cascade does not hold
     // it and sends all of it each time, so there it is held off here.
-    if ask.held() && brief(ask.id) == Some(false) {
+    if ask.method == Method::GET && ask.held() && brief(ask.id) == Some(false) {
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
     let key = ask.key();
@@ -111,7 +131,10 @@ pub(crate) async fn exchange(ask: Ask<'_>, connect: Connect<'_>) -> Result<(Stat
             }
         }
     }
-    let value = serde_json::from_slice(&answer.bytes).unwrap_or(Value::Null);
+    let value: Value = serde_json::from_slice(&answer.bytes).unwrap_or(Value::Null);
+    if ask.path == "/api/dictation" && value["once"] == true {
+        ONCE.lock().unwrap().insert(ask.id.to_owned());
+    }
     if let Some(key) = key.filter(|_| answer.status.is_success()) {
         BRIEF.lock().unwrap().insert(ask.id.to_owned(), answer.whole.is_some());
         if answer.whole.is_some() && (delta::MINIMUM..=delta::MAXIMUM).contains(&answer.bytes.len()) {
@@ -157,9 +180,25 @@ fn again(ask: Ask<'_>, error: &anyhow::Error) -> bool {
 
 /// Given up once nothing was heard for `quiet`.
 async fn converse(ask: Ask<'_>, channel: &mut client::Channel, have: Option<&str>, quiet: Duration) -> Result<client::Answer> {
-    let asking = channel.ask(ask.method.clone(), ask.path, Some(ask.token), ask.body, have);
-    let response = tokio::time::timeout(quiet, asking).await.context(client::Unanswered)??;
-    client::read_within(response, client::PAIRED_BODY, quiet).await
+    // One that is told when its connection goes quiet needs no guess: a slow Mac is not asked twice.
+    let doubted = channel.doubted().filter(|_| ask.retry);
+    let quiet = match doubted {
+        Some(_) => Duration::MAX,
+        None if ask.piece() && ONCE.lock().unwrap().contains(ask.id) => PIECE,
+        None => quiet,
+    };
+    let answered = async {
+        let asking = channel.ask(ask.method.clone(), ask.path, Some(ask.token), ask.body, have);
+        let response = tokio::time::timeout(quiet, asking).await.context(client::Unanswered)??;
+        client::read_within(response, client::PAIRED_BODY, quiet).await
+    };
+    match doubted {
+        None => answered.await,
+        Some(doubted) => tokio::select! {
+            answer = answered => answer,
+            () = doubted => Err(client::Unanswered.into()),
+        },
+    }
 }
 
 /// The connection to `id` used last, if within `age`.
@@ -197,13 +236,21 @@ pub(crate) fn clear(id: Option<&str>) {
     IDLE.lock()
         .unwrap()
         .retain(|c| id.is_some_and(|id| c.fingerprint != id));
+    quic::leave(id);
+}
+
+/// Lets go of the idle connections to `id` alone: what they are streams of may still answer.
+pub(crate) fn rest(id: &str) {
+    IDLE.lock().unwrap().retain(|c| c.fingerprint != id);
 }
 
 /// And of what it said: it was forgotten.
 pub(crate) fn forget(id: &str) {
     clear(Some(id));
+    quic::forget(id);
     READ.drop_where(|(mac, _)| mac == id);
     BRIEF.lock().unwrap().remove(id);
+    ONCE.lock().unwrap().remove(id);
 }
 
 /// Whether the Mac tells what changed, once it was asked.
@@ -236,6 +283,48 @@ pub(crate) fn ways(addresses: &[String], best: Option<&String>) -> Vec<(Duration
     let lead = Duration::from_secs(if best.is_some() { 1 } else { 0 });
     let rest = rest.into_iter().enumerate().map(|(at, address)| (lead + Duration::from_millis(150) * at as u32, address.clone()));
     first.into_iter().map(|address| (Duration::ZERO, address.clone())).chain(rest).collect()
+}
+
+/// A connection to the paired Mac `id`, and the address it is at: a stream of the QUIC one there is, or that is made
+/// again where it answered before; else the first of `ways`, which is then asked for QUIC behind this (`quic`).
+pub(crate) async fn reach(id: &str, token: &str, ways: Vec<(Duration, String)>) -> Result<(String, client::Dialled), Vec<(String, anyhow::Error)>> {
+    let known = |address: &String| ways.iter().any(|(_, way)| way == address);
+    let stream = |tunnel| async { client::dial(client::Route::Tunnel(tunnel), identity::pinned_client_config(id)?).await };
+    if let Some((address, tunnel)) = quic::line(id).filter(|(address, _)| known(address)) {
+        if let Ok(dialled) = stream(tunnel).await {
+            return Ok((address, dialled));
+        }
+    }
+    let before = quic::spoke(id).filter(known);
+    let quick = async {
+        let address = before.clone().context("QUIC was not spoken")?;
+        let dialled = stream(quic::again(id, &address).await?).await?;
+        Ok::<_, anyhow::Error>((address, dialled))
+    };
+    let (mut quick, mut quicker) = (Box::pin(quick), before.is_some());
+    if quicker {
+        if let Ok(tried) = tokio::time::timeout(quic::LEAD, &mut quick).await {
+            match tried {
+                Ok(reached) => return Ok(reached),
+                Err(_) => quicker = false,
+            }
+        }
+    }
+    let mut raced = std::pin::pin!(race(id, ways.clone()));
+    let reached = loop {
+        tokio::select! {
+            biased;
+            tried = &mut quick, if quicker => match tried {
+                Ok(reached) => return Ok(reached),
+                Err(_) => quicker = false,
+            },
+            reached = &mut raced => break reached?,
+        }
+    };
+    // It has the turn `climb` takes.
+    drop(quick);
+    quic::climb(id, &reached.0, token);
+    Ok(reached)
 }
 
 /// The first of `ways` to reach the Mac `id`, each an address and when to try it; or why none did. One

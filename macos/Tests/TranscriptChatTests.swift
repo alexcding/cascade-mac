@@ -143,6 +143,78 @@ import Testing
         #expect(input.text.isEmpty && !chat.sending && chat.pendingPrompts == ["from phone"])
     }
 
+    /// A phone that says what the draft was of its own need not bring its last words first, and the Mac's own draft stays.
+    @Test func aPhonesMessageGoesWhateverTheDraftHere() async throws {
+        let input = SessionInput()
+        input.text = "fix the te"
+        var sent = 0
+        try await input.sendChat("fix the test", was: ["fix the", "fix the te"]) { _ in
+            sent += 1
+            // Its last edit, which was still on its way.
+            input.text = "fix the test"
+        }
+        #expect(sent == 1 && input.text.isEmpty)
+        input.text = "written on the Mac"
+        try await input.sendChat("another", was: [""]) { _ in sent += 1 }
+        #expect(sent == 2 && input.text == "written on the Mac")
+        await #expect(throws: DictationFailure.self) { try await input.sendChat(" ", was: [""]) { _ in Issue.record("Nothing was sent") } }
+        // It was here, and has been sent from the Mac since.
+        input.text = ""
+        await #expect(throws: DictationFailure.self) { try await input.sendChat("run it", was: ["run it"]) { _ in Issue.record("It was sent again") } }
+    }
+
+    @Test func aMessageAskedForTwiceIsTypedOnce() async throws {
+        let service = DictationService()
+        var typed = [String]()
+        service.sendChat = { _, text, _, _ in typed.append(text); try await Task.sleep(for: .milliseconds(20)); if text == "bad" { throw PtyError.closed } }
+        let target = InputTarget(task: "task", run: "run", mode: .chat)
+        let first = DictationService.ChatSend(target: target, text: "one", files: nil, id: UUID(), was: [])
+        async let once: Void = service.send(first, client: "phone")
+        async let again: Void = service.send(first, client: "phone")
+        _ = try await (once, again)
+        try await service.send(first, client: "phone")
+        #expect(typed == ["one"])
+        let bad = DictationService.ChatSend(target: target, text: "bad", files: nil, id: UUID(), was: [])
+        for _ in 0..<2 { await #expect(throws: PtyError.self) { try await service.send(bad, client: "phone") } }
+        #expect(typed == ["one", "bad"])
+    }
+
+    /// The app starts again under a session that goes on: what a phone still has is the draft, not one that was sent.
+    @Test func aPhonesDraftOutlivesTheAppHere() async throws {
+        let target = InputTarget(task: "task", run: "run", mode: .chat)
+        let service = DictationService(), idle = SessionInput()
+        service.resolve = { _ in idle }
+        #expect(try await service.read(.init(target: target, seen: "long message", wait: 0), client: "phone") == "long message")
+        let written = SessionInput()
+        #expect(try written.exchange(.init(target: target, previous: "long message", replacement: "long message more")) == "long message more")
+        // The box here comes back with what it had kept of it.
+        #expect(written.reconcile("long message") == "long message more")
+        // Once it held one, an empty draft is one that was sent or thrown away.
+        written.text = ""
+        #expect(try written.exchange(.init(target: target, previous: "long message", replacement: "long message more")) == "")
+        written.restore("long message")
+        #expect(written.text.isEmpty)
+        let sent = SessionInput()
+        try await sent.sendChat("hello", was: [""]) { _ in }
+        sent.restore("hello")
+        #expect(sent.text.isEmpty)
+    }
+
+    /// Held far longer than the test may take, so that only the change ends it: the whole suite is too busy for a stopwatch.
+    @Test(.timeLimit(.minutes(2))) func theDraftIsToldAsItChanges() async throws {
+        let service = DictationService(), input = SessionInput()
+        service.resolve = { _ in input }
+        let held = Task { await input.changed(from: "", within: .seconds(600)) }
+        for _ in 0..<20 { await Task.yield() }
+        input.text = "typed here"
+        await held.value
+        // One that has not seen it is answered at once, and nothing new is waited for only so long.
+        var read = InputRequest(target: InputTarget(task: "task", run: "run", mode: .chat), seen: "", wait: 5)
+        #expect(try await service.read(read, client: "phone") == "typed here")
+        (read.seen, read.wait) = ("typed here", 0)
+        #expect(try await service.read(read, client: "phone") == "typed here")
+    }
+
     @Test(arguments: ["look", "", "/review"]) func filesGoWithAPhonesMessage(text: String) async throws {
         let chat = ChatFixture().model(), file = ChatAttachment(path: "/a.jpg", name: "a.jpg")
         var checked: [Bool] = []

@@ -335,6 +335,10 @@ identity, `Container/` factories, `Services/` non-UI logic, `Components/` reusab
   here or on the phone, is done to the page on its own Mac (`BrowserViewport`, `Input.zoom`), sent only where its pictures say `zooms`.
 - **What a paired phone watches is pushed to it, and held to what it has shown** (`remote/live.rs`, `flow.rs`; `docs/remote/07-browser.md`):
   a tab's pictures or the simulator's own video. Late pictures are never sent: skip before the encoder, never after it.
+- **Paired devices talk over QUIC where it passes, on the same port as TCP** (`remote/quic.rs`; `docs/remote/09-realtime.md`): TCP first, QUIC behind it,
+  and back to TCP when it goes silent. What a person waits on goes before files and video (`quic::urgency`; a new route a person types or speaks through is named there).
+  The phone's draft has no timer: an edit goes as it is made, and the Mac holds a read until its own changes. A message and a piece of a recording may be
+  asked for again, and are taken once (`DictationService.send`, `exchange`): never retry a write that has no such name.
 - **A paired phone reaches this Mac from another network through iCloud's introduction** (`docs/remote/08-anywhere.md`).
   The phone leaves a signed offer in the Mac's zone of the person's private CloudKit database, the app hands it to the
   backend (`RemoteMeeting`, `POST /api/remote/tunnel`), and the two connect directly over QUIC (`remote/punch.rs`,

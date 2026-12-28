@@ -5,8 +5,11 @@ import Observation
 /// separate from raw PTY output, which may contain password prompts or menus.
 @Observable @MainActor final class SessionInput {
     var text = "" {
-        didSet { if oldValue != text { version = UUID() } }
+        didSet { if oldValue != text { version = UUID(); fresh = false } }
     }
+    /// Nothing was ever written here: this app has just started, and the session may be older than it. An empty draft then
+    /// says nothing of one a device still has.
+    @ObservationIgnored private var fresh = true
     private(set) var version = UUID()
     @ObservationIgnored weak var terminal: TerminalSession?
     @ObservationIgnored var pending: PendingSend?
@@ -14,16 +17,37 @@ import Observation
 
     /// Only an explicit Send can consume the shared draft. A second device cannot send
     /// it again while the first is waiting for the agent, or clear a newer edit.
-    func sendChat(_ expected: String, withFiles: Bool = false, submit: (UUID) async throws -> Void) async throws {
-        guard !sendingChat, recording == nil, text == expected,
-              withFiles || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+    ///
+    /// `was`: what the device that sends it knows the draft to have been. It need not have brought its last words here first,
+    /// and a draft that is none of its own is the Mac's, which stays. The first is what it last knew it to be: a message that
+    /// was here and is not has been sent, or thrown away, since. Nil is a device that knows of no such thing.
+    func sendChat(_ expected: String, withFiles: Bool = false, was: [String]? = nil, submit: (UUID) async throws -> Void) async throws {
+        let gone = text.isEmpty && !expected.isEmpty && was?.first == expected
+        guard !sendingChat, recording == nil, text == expected || was != nil && !gone,
+              withFiles || !expected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw DictationFailure("The Mac draft changed or is in use. Review Chat before sending.")
         }
         let submitted = version
         sendingChat = true
         defer { sendingChat = false }
+        let shared = ([expected] + (was ?? [])).contains(text)
         try await submit(submitted)
-        if version == submitted { text = "" }
+        fresh = false
+        if shared && version == submitted || was != nil && ([expected] + (was ?? [])).contains(text) { text = "" }
+    }
+
+    /// The draft as a device has it, where this app has started since and lost it.
+    func restore(_ draft: String) {
+        guard fresh, !draft.isEmpty, draft.utf8.count <= 64 * 1024, !draft.utf8.contains(0) else { return }
+        text = draft
+    }
+
+    /// Waits until the draft is not `seen`, for a device that shows it as it is written.
+    func changed(from seen: String, within wait: Duration) async {
+        let until = ContinuousClock.now + wait
+        while text == seen, .now < until, !Task.isCancelled {
+            await waitForChange(until: until) { _ = text }
+        }
     }
 
     /// The draft over the terminal is on its way, or why it did not go.
@@ -81,7 +105,7 @@ import Observation
             }
             keepSharing()
         }
-        if let replacement = request.replacement, request.previous == text {
+        if let replacement = request.replacement, request.previous == text || fresh && request.target.mode == .chat {
             guard replacement.utf8.count <= 64 * 1024, !replacement.utf8.contains(0) else {
                 throw DictationFailure("Draft is too large or contains invalid text.")
             }
@@ -96,7 +120,8 @@ import Observation
         if restored != commonDraft, restored != text {
             if text == commonDraft || text.isEmpty {
                 text = restored
-            } else if !restored.isEmpty {
+            } else if !restored.isEmpty, !text.hasPrefix(restored) {
+                // One that goes on from it, a device's, has it already.
                 text = restored + "\n" + text
             }
         }
@@ -122,5 +147,6 @@ import Observation
         text = ""
         recording = nil
         connected = false
+        fresh = true
     }
 }

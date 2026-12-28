@@ -88,13 +88,41 @@ actor Remote: RemoteServing {
     func dictate(on mac: PairedMac, frame: DictationFrame) async throws {
         checkedMacs.append(mac)
         dictationFrames.append(frame)
+        if lostPieces > 0 { lostPieces -= 1; throw RemoteError(message: "The network is gone.", unreachable: true) }
     }
+    /// How many pieces of a recording are taken with their answer lost.
+    private(set) var lostPieces = 0
+    func losePieces(_ count: Int) { lostPieces = count }
+    /// A Mac that holds a read of its draft until there is another, and knows a message by its name.
+    private(set) var newer = false
+    func update() { newer = true }
+    /// Edits that are under way until it ends.
+    private var slow: (stream: AsyncStream<Void>, end: AsyncStream<Void>.Continuation)?
+    func slowEdits() -> AsyncStream<Void>.Continuation {
+        let gate = AsyncStream<Void>.makeStream()
+        slow = (gate.stream, gate.continuation)
+        return gate.continuation
+    }
+    private var typed = Set<UUID>()
+    private(set) var lostSends = 0
+    func loseSends(_ count: Int) { lostSends = count }
     private(set) var sharedDraft = ""
+    /// Every edit that was made.
+    private(set) var edits = [String]()
     func setDraft(_ text: String) { sharedDraft = text }
+    /// How many edits are made with their answer lost on the way back.
+    private(set) var lostAnswers = 0
+    func loseAnswers(_ count: Int) { lostAnswers = count }
     func input(on mac: PairedMac, request: InputRequest) async throws -> String {
         checkedMacs.append(mac)
         if request.recording != nil { return request.consume ? "final" : "partial" }
-        if let replacement = request.replacement, request.previous == sharedDraft { sharedDraft = replacement }
+        if request.replacement != nil, let slow { for await _ in slow.stream {} }
+        if newer, let seen = request.seen, let wait = request.wait {
+            let until = ContinuousClock.now + .seconds(wait)
+            while sharedDraft == seen, .now < until { try await Task.sleep(for: .milliseconds(5)) }
+        }
+        if let replacement = request.replacement, request.previous == sharedDraft { sharedDraft = replacement; edits.append(replacement) }
+        if request.replacement != nil, lostAnswers > 0 { lostAnswers -= 1; throw RemoteError(message: "The answer was lost.") }
         return sharedDraft
     }
     nonisolated let events = AsyncThrowingStream<RemoteChanges, Error>.makeStream()
@@ -243,7 +271,15 @@ actor Remote: RemoteServing {
         if let refusesFiles { throw refusesFiles }
         pieces.append(piece)
     }
-    func sendChat(on mac: PairedMac, target: InputTarget, text: String, files: [UUID]) async throws {
+    func sendChat(on mac: PairedMac, target: InputTarget, text: String, files: [UUID], id: UUID, was: [String]) async throws {
+        if newer {
+            if typed.insert(id).inserted {
+                messages.append(text)
+                if (was + [text]).contains(sharedDraft) { sharedDraft = "" }
+            }
+            if lostSends > 0 { lostSends -= 1; throw RemoteError(message: "The network is gone.", unreachable: true) }
+            return
+        }
         sentFiles.append(files)
         composerRequests += 1
         guard target.mode == .chat, target.task == session.id, target.run == "live", sharedDraft == text else {
@@ -1356,7 +1392,8 @@ actor Remote: RemoteServing {
         let gate = await remote.pauseSends()
         let send = Task { await chat.send(run: "live") }
         for _ in 0..<1000 {
-            if await remote.composerRequests > 0 { break }
+            // An older Mac refuses it until its own draft is this one.
+            if await remote.composerRequests > 1 { break }
             await Task.yield()
         }
         #expect(await remote.sharedDraft == "paragraph")

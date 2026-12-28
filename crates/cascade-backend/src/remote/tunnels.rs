@@ -20,7 +20,7 @@ use tokio::{
     task::JoinSet,
 };
 
-use super::{listener, log, log_seldom, mapping, punch, store};
+use super::{listener, log, log_seldom, mapping, punch, quic, store};
 use crate::{error::ApiError, AppState};
 
 /// Tunnels open or being opened at once, one for each device.
@@ -221,7 +221,7 @@ impl Quiet {
 
 /// One connection, each of its streams what a TLS connection is on the listener. Answers whether
 /// it was the device's: the port is open to anyone, and one that shows no token soon is ended.
-async fn connection(state: AppState, invited: bool, incoming: quinn::Incoming, came: mpsc::Sender<SocketAddr>) -> bool {
+pub(super) async fn connection(state: AppState, invited: bool, incoming: quinn::Incoming, came: mpsc::Sender<SocketAddr>) -> bool {
     let from = incoming.remote_address();
     let from = SocketAddr::new(from.ip().to_canonical(), from.port());
     let late = tokio::time::sleep(PROVE);
@@ -249,6 +249,7 @@ async fn connection(state: AppState, invited: bool, incoming: quinn::Incoming, c
             biased;
             Some(()) = proof.recv(), if !proven => {
                 proven = true;
+                punch::proven(&connection);
                 let _ = came.try_send(from);
             }
             _ = &mut late, if !proven => {
@@ -259,7 +260,8 @@ async fn connection(state: AppState, invited: bool, incoming: quinn::Incoming, c
                 let Ok((send, receive)) = stream else { return proven || proof.try_recv().is_ok() };
                 since = tokio::time::Instant::now();
                 quiet.send_replace(false);
-                streams.spawn(listener::serve_connection(tokio::io::join(receive, send), packed, router.clone()));
+                let (send, level) = quic::Lane::new(send, None);
+                streams.spawn(listener::serve_connection(tokio::io::join(receive, send), packed, Some(level), router.clone()));
             }
             Some(_) = streams.join_next(), if !streams.is_empty() => {}
             _ = look.tick() => {

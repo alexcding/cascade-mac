@@ -107,7 +107,7 @@ struct MessageComposer: View {
                 }
                 if model.conflict != nil {
                     VStack {
-                        Text("The Mac draft also changed. Choose which one to keep.")
+                        Text("The Mac has another draft.")
                         HStack {
                             Button("Keep this draft") { model.resolveConflict(keepingThis: true) }
                             Button("Use Mac draft") { model.resolveConflict(keepingThis: false) }

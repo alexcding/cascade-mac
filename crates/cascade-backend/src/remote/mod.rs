@@ -24,11 +24,14 @@ mod store;
 pub(crate) mod commands;
 pub(crate) mod terminal;
 mod punch;
+mod quic;
 mod tunnels;
 #[cfg(test)]
 mod bench;
 #[cfg(test)]
 mod live_tests;
+#[cfg(test)]
+mod quic_tests;
 #[cfg(test)]
 mod tests;
 
@@ -361,7 +364,12 @@ async fn start(state: &AppState, address: IpAddr) -> Result<Status> {
         let tls = host.identity.server_config()?;
         // Stored before it serves, so a listener never runs that the next start would not resume.
         store::set_enabled(&state.db, true, Some(port)).await?;
-        let task = tokio::spawn(listener::serve(state.clone(), listener, tls, listener::router(state.clone(), listener::Pairing::Offered)));
+        // The same port over UDP, for a device that met this Mac over TCP (`quic`).
+        let quick = listener::serve_quic(state.clone(), SocketAddr::new(address, port), tls.clone());
+        let slow = listener::serve(state.clone(), listener, tls, listener::router(state.clone(), listener::Pairing::Offered));
+        let task = tokio::spawn(async move {
+            tokio::join!(slow, quick);
+        });
         *running = Some(Running { port, task });
         log(state, "info", "listener_on", json!({ "port": port }));
         state.publish(Event::RemoteHost);

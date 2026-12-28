@@ -58,7 +58,8 @@ protocol RemoteServing: Sendable {
     func chats(on mac: PairedMac) async throws -> [ChatSummary]
     func chat(on mac: PairedMac, thread: String, since: String?, part: ChatPart) async throws -> Transcript
     /// `files` are those `sendFile` took to the Mac before.
-    func sendChat(on mac: PairedMac, target: InputTarget, text: String, files: [UUID]) async throws
+    /// `id` is this message's: sent again with it, it is typed once. `was`: what the Mac's draft may be of this device's.
+    func sendChat(on mac: PairedMac, target: InputTarget, text: String, files: [UUID], id: UUID, was: [String]) async throws
     func sendFile(on mac: PairedMac, _ piece: FilePiece) async throws
     func transcript(on mac: PairedMac, task: String, since: String?, wait: Int?, part: ChatPart) async throws -> Transcript
 }
@@ -88,6 +89,8 @@ struct RemoteService: RemoteServing {
         let target: InputTarget
         let text: String
         let files: [UUID]
+        let id: UUID
+        let was: [String]
     }
 
     private struct Request: Encodable, Sendable {
@@ -275,8 +278,8 @@ struct RemoteService: RemoteServing {
         let _: Bool = try await perform(Request(op: "sendFile", mac: mac, file: piece))
     }
 
-    func sendChat(on mac: PairedMac, target: InputTarget, text: String, files: [UUID]) async throws {
-        let sent: Bool = try await perform(Request(op: "sendChat", mac: mac, chat: .init(target: target, text: text, files: files)))
+    func sendChat(on mac: PairedMac, target: InputTarget, text: String, files: [UUID], id: UUID, was: [String]) async throws {
+        let sent: Bool = try await perform(Request(op: "sendChat", mac: mac, chat: .init(target: target, text: text, files: files, id: id, was: was)))
         guard sent else { throw RemoteError(message: "The Mac didn’t confirm delivery. Check Chat before retrying.") }
     }
 

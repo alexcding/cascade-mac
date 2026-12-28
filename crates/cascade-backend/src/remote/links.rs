@@ -20,7 +20,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::task::JoinHandle;
 
-use super::{client, identity, pool, store};
+use super::{client, pool, store};
 use crate::{AppState, Event};
 
 /// A reopened stream that lasts less than this is not reopened again (`run`).
@@ -226,8 +226,7 @@ async fn listen(state: &AppState, id: &str, generation: u64, seen: Option<&str>)
         told.as_object_mut().unwrap().extend(why.as_object().cloned().unwrap_or_default());
         super::log(state, "info", "peer_address_failed", told);
     };
-    let Ok(pinned) = identity::pinned_client_config(&peer.id) else { return Ok(false) };
-    let (address, dialled) = match pool::race(&peer.id, pool::ways(&addresses, addresses.first().filter(|_| seen.is_none()))).await {
+    let (address, dialled) = match pool::reach(&peer.id, &token, pool::ways(&addresses, addresses.first().filter(|_| seen.is_none()))).await {
         Ok(reached) => reached,
         Err(tried) => {
             let mut changed = false;
@@ -240,7 +239,8 @@ async fn listen(state: &AppState, id: &str, generation: u64, seen: Option<&str>)
         }
     };
     let opening = async { client::converse(dialled).await?.open(Method::GET, "/api/stream", Some(&token), None).await };
-    let connect = || client::connect(address.as_str(), pinned.clone()).boxed();
+    let near = [address.clone()];
+    let connect = || async { client::converse(dial(&peer.id, &token, &near).await?.1).await }.boxed();
     let open = match opening.await {
         Ok(open) => open,
         Err(error) => {
@@ -265,8 +265,8 @@ async fn listen(state: &AppState, id: &str, generation: u64, seen: Option<&str>)
         remember(state, &peer, &address).await;
     }
     let ended = tokio::select! { ended = relay(state, id, client::Events::new(open)) => ended, never = pool::warm(id, &connect) => never };
-    // The connections kept beside it are as dead.
-    pool::clear(Some(id));
+    // The connections kept beside it are as dead. One over QUIC is known for itself (`quic`).
+    pool::rest(id);
     super::log(state, "info", "peer_stream_ended", json!({ "peer": super::short(id), "name": peer.name, "address": address, "reason": ended }));
     Ok(true)
 }
@@ -302,8 +302,8 @@ async fn peer(state: &AppState, id: &str) -> Result<Option<(store::Peer, String)
 }
 
 /// A connection to the peer at the first of `addresses` to answer.
-pub(super) async fn dial(id: &str, addresses: &[String]) -> Result<(String, client::Dialled)> {
-    pool::race(id, pool::ways(addresses, addresses.first())).await.map_err(|failed| {
+pub(super) async fn dial(id: &str, token: &str, addresses: &[String]) -> Result<(String, client::Dialled)> {
+    pool::reach(id, token, pool::ways(addresses, addresses.first())).await.map_err(|failed| {
         // A changed certificate is the failure told, over an address that did not answer.
         let (mut changed, rest): (Vec<_>, Vec<_>) = failed.into_iter().map(|(_, error)| error).partition(|error| error.is::<client::CertificateChanged>());
         changed.pop().or_else(|| rest.into_iter().next_back()).unwrap_or_else(|| anyhow::anyhow!("no address is known"))
@@ -328,7 +328,7 @@ pub async fn forward(
     let read = method == Method::GET
         || path == "/api/chat/rpc" && matches!(body.and_then(|body| body["method"].as_str()), Some("chat.listThreads" | "orchestration.getThreadDetailSnapshot"));
     let ask = pool::Ask { id: &peer.id, token: &token, method: &method, path, body, retry: read };
-    let connect = || async { client::converse(dial(&peer.id, &peer.addresses).await?.1).await }.boxed();
+    let connect = || async { client::converse(dial(&peer.id, &token, &peer.addresses).await?.1).await }.boxed();
     let failure = match pool::exchange(ask, &connect).await {
         Ok((StatusCode::UNAUTHORIZED, answer)) => {
             set_reach(state, id, None, Reach::Revoked);
@@ -363,7 +363,7 @@ pub async fn forward(
 /// it changed, as for `forward`.
 pub async fn terminal(state: &AppState, id: &str) -> Result<Option<client::Upgraded>> {
     let Some((peer, token)) = peer(state, id).await? else { return Ok(None) };
-    let opened = async { client::upgraded(dial(&peer.id, &peer.addresses).await?.1, "/api/terminal", super::terminal::UPGRADE, &token).await };
+    let opened = async { client::upgraded(dial(&peer.id, &token, &peer.addresses).await?.1, "/api/terminal", super::terminal::UPGRADE, &token).await };
     let failure = match opened.await {
         Ok(Ok(upgraded)) => return Ok(Some(upgraded)),
         Ok(Err(StatusCode::UNAUTHORIZED)) => {

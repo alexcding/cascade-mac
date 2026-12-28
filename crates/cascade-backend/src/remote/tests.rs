@@ -791,8 +791,8 @@ async fn a_command_whose_answer_is_lost_is_not_asked_again_at_another_address() 
         }
     });
     store::set_addresses(&other.db, &id, &[lossy, direct]).await.unwrap();
-    // Asked over a connection of its own, by the first address.
-    pool::clear(Some(&id));
+    // Asked over a connection of its own, by the first address: none is there, nor known to speak QUIC.
+    pool::forget(&id);
 
     let mut events = host.events.subscribe();
     let body = json!({ "op": "folders", "args": {} });
@@ -1464,7 +1464,7 @@ async fn dictation_is_private_to_the_paired_request_and_bounded() {
             || request["delivery"]["id"] == "test" || request["chat"]["text"] == "hello" || request["file"]["name"] == "a.jpg");
         let _ = reply.send(Ok("partial".to_owned()));
     })).is_ok());
-    assert_eq!(call(&status, "POST", path, Some(&token), Some(frame)).await, (200, json!({"ok":true})));
+    assert_eq!(call(&status, "POST", path, Some(&token), Some(frame)).await, (200, json!({"ok":true,"once":true})));
     // The audio path never returns even an accidental transcript. Only
     // the input path reads one, and it too must authenticate each request.
     let input = json!({"target":{"run":"test"}});

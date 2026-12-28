@@ -49,9 +49,10 @@ backend and a Codex CLI signed in with access to that model. If transcription fa
 review the available preview and send it manually.
 
 Chat shares its draft with the Mac. Update both apps to use writing tools,
-suggestions and Send. The Mac prepares the edits and suggestions. Send syncs
-the last edit and asks the Mac’s chat composer to submit it. If the Mac draft changed, review
-both drafts before sending. Dictation always sends audio and its preview to the
+suggestions and Send. The Mac prepares the edits and suggestions. What you type on either shows on the
+other as you type, and edits in different places are both kept. If both changed the same words, choose
+which draft to keep, or send yours and the Mac’s stays there. A message sent as the network drops is
+tried for half a minute and typed once, and a recording goes on through a short loss. Dictation always sends audio and its preview to the
 paired Mac.
 
 Dictation checks the shared draft before Send. A changed draft or ambiguous

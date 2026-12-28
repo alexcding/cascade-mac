@@ -2400,9 +2400,9 @@ public final class AppViewModel {
                 guard let self else { throw PtyError.closed }
                 return try await self.remoteCompose(request)
             }
-            DictationService.shared.sendChat = { [weak self] target, text, files in
+            DictationService.shared.sendChat = { [weak self] target, text, files, was in
                 guard let self else { throw PtyError.closed }
-                try await self.sendRemoteChat(target, text: text, files: files)
+                try await self.sendRemoteChat(target, text: text, files: files, was: was)
             }
             DictationService.shared.resolve = { [weak self] target in
                 guard let terminal = self?.terminals["task:\(target.task)"], terminal.ready, terminal.termID == target.run else { return nil }

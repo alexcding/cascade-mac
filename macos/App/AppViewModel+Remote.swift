@@ -195,7 +195,7 @@ extension AppViewModel {
 
     /// Submit the synchronized draft as the Mac's own chat does, even when its tab isn't mounted: typed at once, mid-turn too,
     /// whatever is at the agent's prompt. Only a question or a list up in the terminal stops it, as its Return would answer that.
-    func sendRemoteChat(_ target: InputTarget, text: String, files: [ChatAttachment] = []) async throws {
+    func sendRemoteChat(_ target: InputTarget, text: String, files: [ChatAttachment] = [], was: [String]? = nil) async throws {
         let key = "task:\(target.task)"
         guard target.mode == .chat, let record = sessions.first(where: { $0.id == target.task }),
               let terminal = terminals[key], terminal.termID == target.run,
@@ -203,7 +203,7 @@ extension AppViewModel {
               let group = terminal.launchedAgentForeground?.pgid, group > 0 else { throw PtyError.closed }
         let turns = terminal.agentTurns
         let chat = viewer.contexts[key].flatMap { coordinator.workspaceCoordinator(for: $0)?.model.chat }
-        try await terminal.chatInput.sendChat(text, withFiles: !files.isEmpty) { @MainActor _ in
+        try await terminal.chatInput.sendChat(text, withFiles: !files.isEmpty, was: was) { @MainActor _ in
             var transcript: AgentTranscript?, promptSeen = false
             @MainActor func atPrompt() -> Bool { turns.idle || RemoteAgentPrompt.returned(transcript, since: turns.turnStarted) }
             /// The terminal's rows, once they show nothing the message would answer.

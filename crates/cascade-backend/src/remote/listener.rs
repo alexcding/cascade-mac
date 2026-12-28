@@ -29,7 +29,7 @@ use tokio_stream::wrappers::BroadcastStream;
 use tower::Service;
 use tower_http::set_header::SetResponseHeaderLayer;
 
-use super::{compression, delta, invitations, pairing, store, terminal};
+use super::{compression, delta, invitations, pairing, punch, quic, store, terminal, tunnels};
 
 #[derive(Clone, Copy)]
 struct Packed(bool);
@@ -416,7 +416,8 @@ async fn send_dictation(State(state): State<AppState>, Extension(Client(id)): Ex
 async fn dictation(State(state): State<AppState>, Extension(Client(id)): Extension<Client>, Json(frame): Json<Value>) -> Result<Json<Value>, ApiError> {
     let bytes = json!({ "frame": frame }).to_string();
     let _ = super::dictation::exchange(&state.remote.dictation, &id, bytes.as_bytes()).await?;
-    Ok(Json(json!({ "ok": true })))
+    // `once`: a piece sent again is taken once (`DictationService`), so it may be, soon (`pool::PIECE`).
+    Ok(Json(json!({ "ok": true, "once": true })))
 }
 
 /// A paired Mac's command for a session or project here (`commands::run`).
@@ -715,15 +716,23 @@ async fn open_terminal(State(state): State<AppState>, Extension(Client(id)): Ext
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
-/// One HTTP/1 connection to `router`, over TLS or a tunnel's stream.
-pub(super) async fn serve_connection(io: impl AsyncRead + AsyncWrite + Send + Unpin + 'static, packed: bool, router: Router) {
+/// One HTTP/1 connection to `router`, over TLS or a tunnel's stream, whose `level` each request sets.
+/// What is held of a request's headers, which are a few hundred bytes; hyper would hold 400 KB for each stream.
+const HEADERS: usize = 64 * 1024;
+
+pub(super) async fn serve_connection(io: impl AsyncRead + AsyncWrite + Send + Unpin + 'static, packed: bool, level: Option<quic::Level>, router: Router) {
     let service = hyper::service::service_fn(move |mut request: hyper::Request<hyper::body::Incoming>| {
+        if let Some(level) = &level {
+            level.store(quic::urgency(request.uri().path()), std::sync::atomic::Ordering::Relaxed);
+        }
         request.extensions_mut().insert(Packed(packed));
         router.clone().call(request)
     });
     let _ = hyper::server::conn::http1::Builder::new()
         .timer(TokioTimer::new())
         .header_read_timeout(HEADER_READ)
+        // Of a request no token was read from yet, too.
+        .max_buf_size(HEADERS)
         .serve_connection(TokioIo::new(io), service)
         // A terminal (`/api/terminal`) leaves HTTP for the daemon's protocol.
         .with_upgrades()
@@ -763,10 +772,61 @@ pub(crate) async fn serve(state: AppState, listener: TcpListener, tls: rustls::S
                     let _slots = (slot, source);
                     let Ok(Ok(tls)) = tokio::time::timeout(HANDSHAKE, acceptor.accept(stream)).await else { return };
                     let packed = tls.get_ref().1.alpn_protocol() == Some(compression::PROTOCOL);
-                    serve_connection(tls, packed, router).await;
+                    serve_connection(tls, packed, None, router).await;
                 });
             }
             Some(_) = connections.join_next() => {}
+        }
+    }
+}
+
+/// How long a port let go of a moment ago is waited for: its last connections close first.
+const FREED: Duration = Duration::from_secs(10);
+
+/// Serves paired devices over QUIC at `address`, each request a stream (`quic`), as a tunnel's are: by the same routes
+/// less pairing, and closed when no token is shown. Where the port is not to be had, TCP does it all.
+pub(crate) async fn serve_quic(state: AppState, address: std::net::SocketAddr, tls: rustls::ServerConfig) {
+    if quic::off() {
+        return;
+    }
+    let until = tokio::time::Instant::now() + FREED;
+    let endpoint = loop {
+        match punch::bind_at(address).map_err(anyhow::Error::from).and_then(|socket| punch::serve(socket, tls.clone())) {
+            Ok(endpoint) => break endpoint,
+            Err(error) if tokio::time::Instant::now() > until => {
+                super::log(&state, "error", "quic_off", json!({ "port": address.port(), "error": format!("{error:#}") }));
+                return;
+            }
+            Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+        }
+    };
+    let slots = Arc::new(Semaphore::new(CONNECTIONS));
+    let sources = Arc::new(Sources::default());
+    let mut connections = JoinSet::new();
+    // Nobody waits to hear that a token was shown.
+    let (proven, _) = tokio::sync::mpsc::channel(1);
+    loop {
+        tokio::select! {
+            incoming = endpoint.accept() => {
+                let Some(incoming) = incoming else { return };
+                // Anyone can write any address on a packet. With the room half gone, one has to show that it is there, which
+                // takes a trip more.
+                if slots.available_permits() < CONNECTIONS.div_ceil(2) && incoming.may_retry() {
+                    let _ = incoming.retry();
+                    continue;
+                }
+                let (Some(source), Ok(slot)) = (sources.take(incoming.remote_address().ip()), slots.clone().try_acquire_owned()) else {
+                    super::log_seldom(&state, "error", "connection_refused", json!({ "from": incoming.remote_address().ip().to_string(), "limit": "quic" }));
+                    incoming.refuse();
+                    continue;
+                };
+                let serving = tunnels::connection(state.clone(), false, incoming, proven.clone());
+                connections.spawn(async move {
+                    let _slots = (slot, source);
+                    serving.await;
+                });
+            }
+            Some(_) = connections.join_next(), if !connections.is_empty() => {}
         }
     }
 }

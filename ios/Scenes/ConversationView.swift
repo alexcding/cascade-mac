@@ -216,8 +216,7 @@ final class ConversationViewModel {
         defer { delivery.sending = false }
         do {
             for file in files { try await file.arrives() }
-            try await delivery.sync.flushChat(text, target: target, using: remote.draft(on: mac))
-            try await remote.sendChat(on: mac, target: target, text: text, files: files.map(\.id))
+            try await deliver(text, files: files.map(\.id), to: target, by: delivery.sync)
             wake?.yield(())
             // The web page, which VoiceOver reads, shows it only once the Mac has it.
             AccessibilityNotification.Announcement("Message sent").post()
@@ -230,6 +229,26 @@ final class ConversationViewModel {
             // Back in the box, before what was typed since.
             delivery.text = text.isEmpty || delivery.text.isEmpty ? text + delivery.text : text + "\n" + delivery.text
             delivery.files = files + delivery.files
+        }
+    }
+
+    /// A network lost for a moment is waited out: the Mac types a message once, however often it is asked with its `id`.
+    private func deliver(_ text: String, files: [UUID], to target: InputTarget, by sync: DraftSync) async throws {
+        await sync.settle()
+        let id = UUID(), until = ContinuousClock.now + .seconds(30)
+        var lost = false, brought = sync.lastSynced == text
+        while true {
+            do {
+                return try await remote.sendChat(on: mac, target: target, text: text, files: files, id: id, was: sync.known(beside: text))
+            } catch let error as RemoteError where error.unreachable && !text.isEmpty && .now < until {
+                // An older Mac knows a repeated message by its draft, which is empty by then: one of files alone it would send twice.
+                lost = true
+                try await Task.sleep(for: .seconds(1))
+            } catch let refused where !brought && !lost && (refused as? RemoteError)?.unreachable != true {
+                // An older Mac, which sends only what its own draft is. One that did not answer may have sent it, and is not given it again.
+                do { try await sync.flushChat(text, target: target, using: remote.draft(on: mac)) } catch is RemoteError { throw refused }
+                brought = true
+            }
         }
     }
 

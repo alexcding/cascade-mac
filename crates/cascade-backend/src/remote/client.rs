@@ -13,7 +13,7 @@ use serde_json::Value;
 use tokio::{net::TcpStream, task::JoinHandle};
 use tokio_rustls::TlsConnector;
 
-use super::{compression, delta, identity, punch};
+use super::{compression, delta, identity, punch, quic};
 
 /// Connecting and the TLS handshake; then the answer's headers, and each piece of its body after
 /// them. A large answer that keeps coming is not cut off; pairing bounds its whole exchange itself.
@@ -90,11 +90,10 @@ pub(crate) trait Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin> Io for T {}
 
 /// How the other Mac is reached: TLS to an address (`host:port`), or a stream of a tunnel already open to it (`punch`), which pinned its certificate when it was made.
-/// A Mac knows another by address alone; the phone takes any (`ios/Transport`, `roads`).
+/// One on the same network is `quic`'s; from another, the phone's alone (`ios/Transport`, `roads`).
 #[derive(Clone)]
 pub(crate) enum Route<'a> {
     Address(&'a str),
-    #[cfg_attr(feature = "host", allow(dead_code))]
     Tunnel(quinn::Connection),
 }
 
@@ -114,6 +113,10 @@ impl<'a> From<&'a String> for Route<'a> {
 pub(crate) struct Dialled {
     pub io: Box<dyn Io>,
     pub packed: bool,
+    /// Of a tunnel's stream: its place among the others.
+    pub level: Option<quic::Level>,
+    /// Told when nothing comes on the connection it is a stream of.
+    pub doubts: Option<tokio::sync::watch::Receiver<bool>>,
 }
 
 pub(crate) async fn dial(route: Route<'_>, tls: rustls::ClientConfig) -> Result<Dialled> {
@@ -127,8 +130,10 @@ pub(crate) async fn dial(route: Route<'_>, tls: rustls::ClientConfig) -> Result<
                 Box::new(tcp)
             }
             Route::Tunnel(tunnel) => {
+                let doubts = quic::doubts(&tunnel);
                 let (send, receive) = tunnel.open_bi().await.context("the direct connection ended")?;
-                return Ok(Dialled { io: Box::new(tokio::io::join(receive, send)), packed: punch::packed(&tunnel) });
+                let (send, level) = quic::Lane::new(send, doubts.clone());
+                return Ok(Dialled { io: Box::new(tokio::io::join(receive, send)), packed: punch::packed(&tunnel), level: Some(level), doubts });
             }
         };
         // The name is never checked: the certificate is taken or pinned by fingerprint.
@@ -136,7 +141,7 @@ pub(crate) async fn dial(route: Route<'_>, tls: rustls::ClientConfig) -> Result<
         match TlsConnector::from(Arc::new(tls)).connect(name, stream).await {
             Ok(stream) => {
                 let packed = stream.get_ref().1.alpn_protocol() == Some(compression::PROTOCOL);
-                Ok(Dialled { io: Box::new(stream), packed })
+                Ok(Dialled { io: Box::new(stream), packed, level: None, doubts: None })
             }
             Err(error) if not_pinned(&error) => Err(anyhow::Error::new(CertificateChanged)),
             Err(error) => Err(anyhow::Error::new(error).context("TLS with the other Mac")),
@@ -163,6 +168,8 @@ pub(crate) struct Channel {
     sender: hyper::client::conn::http1::SendRequest<Full<Bytes>>,
     connection: Connection,
     packed: bool,
+    level: Option<quic::Level>,
+    doubts: Option<tokio::sync::watch::Receiver<bool>>,
 }
 
 pub(crate) async fn connect(route: impl Into<Route<'_>>, tls: rustls::ClientConfig) -> Result<Channel> {
@@ -170,13 +177,13 @@ pub(crate) async fn connect(route: impl Into<Route<'_>>, tls: rustls::ClientConf
 }
 
 /// HTTP on a connection just made.
-pub(crate) async fn converse(Dialled { io, packed }: Dialled) -> Result<Channel> {
+pub(crate) async fn converse(Dialled { io, packed, level, doubts }: Dialled) -> Result<Channel> {
     tokio::time::timeout(EXCHANGE, async {
         let (sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(io)).await?;
         let connection = tokio::spawn(async move {
             let _ = connection.await;
         });
-        Ok::<_, anyhow::Error>(Channel { sender, connection: Connection(connection), packed })
+        Ok::<_, anyhow::Error>(Channel { sender, connection: Connection(connection), packed, level, doubts })
     })
     .await
     .context("the other Mac stopped answering")
@@ -185,6 +192,17 @@ pub(crate) async fn converse(Dialled { io, packed }: Dialled) -> Result<Channel>
 }
 
 impl Channel {
+    /// Resolves once nothing comes on the connection this is a stream of; None for one that is not told of.
+    pub(crate) fn doubted(&self) -> Option<impl std::future::Future<Output = ()> + use<>> {
+        let mut doubts = self.doubts.clone()?;
+        Some(async move {
+            // One that closed says so itself.
+            if doubts.wait_for(|doubtful| *doubtful).await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        })
+    }
+
     /// `send`, for an answer read as it comes: the connection is that answer's from now on.
     pub(crate) async fn open(mut self, method: Method, path: &str, token: Option<&str>, body: Option<&Value>) -> Result<Open> {
         let response = self.send(method, path, token, body).await?;
@@ -197,6 +215,9 @@ impl Channel {
 
     /// `send`; with `have`, what the caller already has of the answer (`delta::HAVE`).
     pub(crate) async fn ask(&mut self, method: Method, path: &str, token: Option<&str>, body: Option<&Value>, have: Option<&str>) -> Result<Response<Incoming>> {
+        if let Some(level) = &self.level {
+            level.store(quic::urgency(path), std::sync::atomic::Ordering::Relaxed);
+        }
         let mut builder = Request::builder()
             .method(method)
             .uri(path)
@@ -321,7 +342,11 @@ pub(crate) struct Upgraded {
 
 /// Opens `path` with `Upgrade: <protocol>` on a connection just made, and answers the upgraded connection; an
 /// answer other than `101` is the status it came with, for the caller to read.
-pub(crate) async fn upgraded(Dialled { io, packed }: Dialled, path: &str, protocol: &str, token: &str) -> Result<std::result::Result<Upgraded, StatusCode>> {
+pub(crate) async fn upgraded(Dialled { io, packed, level, .. }: Dialled, path: &str, protocol: &str, token: &str) -> Result<std::result::Result<Upgraded, StatusCode>> {
+    // This end sends keys and touches on it, whatever comes back.
+    if let Some(level) = level {
+        level.store(2, std::sync::atomic::Ordering::Relaxed);
+    }
     tokio::time::timeout(EXCHANGE, async {
         let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(io)).await?;
         // Runs until the upgrade hands the connection over, then ends by itself.

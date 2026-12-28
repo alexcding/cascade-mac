@@ -18,6 +18,8 @@ mod pool;
 mod pool_tests;
 #[path = "../../../crates/cascade-backend/src/remote/punch.rs"]
 mod punch;
+#[path = "../../../crates/cascade-backend/src/remote/quic.rs"]
+mod quic;
 #[cfg(test)]
 mod request_tests;
 mod roads;
@@ -63,7 +65,9 @@ impl Mac {
             );
         let retry = method == Method::GET
             || read_rpc
-            || (path == "/api/session-browser" && body.is_some_and(|b| b["input"].is_null()));
+            || (path == "/api/session-browser" && body.is_some_and(|b| b["input"].is_null()))
+            // The Mac's draft, waited for until it is another.
+            || (path == "/api/session-input" && body.is_some_and(|b| b["wait"].is_u64()));
         let ask = pool::Ask { id: &self.id, token: &self.token, method: &method, path, body, retry };
         let connect = || roads::channel(self).boxed();
         let moved = roads::until_moved();
@@ -465,6 +469,8 @@ fn runtime() -> Result<&'static tokio::runtime::Runtime> {
 /// No answer came at all, as opposed to one that refuses.
 fn unreachable(error: &anyhow::Error) -> bool {
     error.is::<roads::NoRoad>()
+        || error.is::<client::Unanswered>()
+        || error.is::<client::Unsent>()
         || error.chain().any(|cause| {
             cause.is::<std::io::Error>()
                 || cause.is::<tokio::time::error::Elapsed>()

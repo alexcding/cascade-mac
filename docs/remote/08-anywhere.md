@@ -31,7 +31,7 @@ need none of it.
    sends a byte to 100 of the phone's ports a second, most at random and some near those seen (`probe`), each of which its
    router then lets in for about half a minute. The first pair to meet carries the connection, and the rest are closed. It
    takes up to 25 seconds, and about 600 KB of the phone's data when it finds none.
-6. Every request, stream and terminal to that Mac is then a stream of that connection (`client::Route::Tunnel`),
+6. Every request, stream and terminal to that Mac is then a stream of that connection (`client::Route::Tunnel`), the urgent ones first ([Realtime sync](09-realtime.md)),
    served by the listener's own router and token check, less pairing. Both iCloud records are deleted.
 
 A tunnel outlives a phone that is locked for a few minutes, where iOS leaves it its socket: both ends keep it for five minutes of silence, and the Mac sends to it every

@@ -7,7 +7,7 @@ final class ComposerViewModel {
     let suggestions: ComposerSuggestions
     let voice: DictationCapture
     let agent: AgentControls
-    /// The Mac's draft, when both changed.
+    /// The Mac's draft, when both changed in the same place. Until one is chosen each keeps its own; Send sends this one.
     private(set) var conflict: String?
     private(set) var pendingTool: ComposerTool?
     var selection: TextSelection?
@@ -47,14 +47,13 @@ final class ComposerViewModel {
     /// Picked outside the message box, for it to do.
     var requestedTool: ComposerTool? { conversation.composerTool }
 
-    private var settled: Bool { !sync.reviewing && conflict == nil }
     var files: [DraftFile] { conversation.files }
     /// Whether the draft has words, or a file, to send.
     var written: Bool { !files.isEmpty || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var canSend: Bool { canDictate && !voice.active && written }
     var canDictate: Bool { syncs && pendingTool == nil }
     /// Whether the draft and the Mac's are kept the same now.
-    var syncs: Bool { !sending && settled }
+    var syncs: Bool { !sending && !sync.reviewing }
 
     // MARK: Writing
 
@@ -85,6 +84,8 @@ final class ComposerViewModel {
 
     func send() {
         selection = nil
+        // The other draft stays on the Mac. If this one comes back the two are compared again.
+        conflict = nil
         Task { await conversation.send(run: target.run) }
     }
 
@@ -182,48 +183,90 @@ final class ComposerViewModel {
         draft = heard
     }
 
-    /// Audio uploads and draft synchronization have independent lifetimes.
+    /// Audio uploads and draft synchronization have independent lifetimes. Each edit goes as it is made, those made while
+    /// one is on its way together in the next; the Mac's come as they are made there, on a read it holds.
     /// Never echo an earlier snapshot over keystrokes entered during a read.
     func synchronize() async {
         guard syncs else { return }
         sync.select(target.run)
-        // The Mac's side of the draft is looked at often while either is typing, and seldom after.
-        var typed = ContinuousClock.now
-        var asked = typed.advanced(by: .seconds(-10))
         while !Task.isCancelled {
-            if !voice.active, draft == sync.lastSynced, .now - typed > .seconds(10), .now - asked < .seconds(2) {
-                try? await Task.sleep(for: .milliseconds(250))
+            // Sending empties the box, which is no edit of the draft.
+            guard syncs else {
+                await waitForChange(until: .now + .seconds(1)) { _ = syncs }
                 continue
             }
-            asked = .now
             do {
-                if let recording = voice.previewID {
-                    try await readPreview(of: recording)
-                } else if !voice.active, settled {
-                    if try await exchangeDraft() { typed = .now }
-                    if conflict != nil { return }
+                if voice.active {
+                    if let recording = voice.previewID { try await readPreview(of: recording) }
+                    try? await Task.sleep(for: .milliseconds(180))
+                } else if conflict == nil, draft != sync.lastSynced {
+                    let local = draft
+                    let value = try await sync.exchange(.init(target: target, previous: sync.lastSynced, replacement: local), using: input)
+                    try Task.checkCancellation()
+                    if !voice.active, syncs { reconcile(sent: local, with: value) }
+                } else {
+                    try await listen()
                 }
             } catch {
                 if Task.isCancelled { return }
-                try? await Task.sleep(for: .seconds(2))
+                try? await Task.sleep(for: .seconds(1))
             }
-            try? await Task.sleep(for: .milliseconds(voice.active ? 180 : 550))
         }
     }
 
-    /// Whether either side changed.
-    private func exchangeDraft() async throws -> Bool {
-        let local = draft
-        let changed = local != sync.lastSynced
-        let value = try await sync.exchange(.init(target: target, previous: changed ? sync.lastSynced : nil, replacement: changed ? local : nil), using: input)
-        try Task.checkCancellation()
-        guard !voice.active else { return false }
-        guard sync.merge(sent: local, current: draft, remote: value) else {
-            conflict = value
-            return true
+    /// Waits for an edit, here or on the Mac, and takes the Mac's.
+    private func listen() async throws {
+        let seen = conflict ?? sync.lastSynced, asked = ContinuousClock.now
+        let (news, tell) = AsyncStream<Result<String, any Error>?>.makeStream()
+        // While the two differ an edit is not sent, and ends nothing.
+        let edits = { [self] in
+            _ = (voice.active, syncs)
+            if conflict == nil { _ = draft }
         }
-        if draft == local, draft != value { selection = nil; draft = value }
-        return changed || value != local
+        withObservationTracking(edits) { tell.yield(nil) }
+        let reading = Task { [sync, input, target] in
+            do { tell.yield(.success(try await sync.exchange(.init(target: target, seen: seen, wait: 10), using: input))) } catch { tell.yield(.failure(error)) }
+        }
+        defer { reading.cancel() }
+        for await told in news {
+            guard let value = try told?.get() else { return }
+            try Task.checkCancellation()
+            if value != seen {
+                if !voice.active, syncs { reconcile(sent: conflict == nil ? seen : draft, with: value) }
+            } else if .now - asked < .seconds(8) {
+                // An older Mac holds nothing, however long its answer takes to come: it is asked again after a while.
+                await waitForChange(until: .now + .milliseconds(focused ? 550 : 2000), of: edits)
+            }
+            return
+        }
+    }
+
+    private func reconcile(sent local: String, with value: String) {
+        if sync.isBehind(sent: local, remote: value) { return }
+        if sync.merge(sent: local, current: draft, remote: value) {
+            conflict = nil
+            if draft == local, draft != value { selection = nil; draft = value }
+            return
+        }
+        if value.isEmpty {
+            let rest = sync.rest(of: draft)
+            sync.resolveConflict(with: value)
+            conflict = nil
+            if rest != draft {
+                selection = nil
+                draft = rest
+            }
+            return
+        }
+        var caret: Int?
+        if let selection, case .selection(let range) = selection.indices, range.upperBound <= draft.endIndex { caret = range.upperBound.utf16Offset(in: draft) }
+        guard let both = sync.join(draft, caret: caret, with: value) else { conflict = value; return }
+        sync.joined(with: value)
+        conflict = nil
+        guard both.text != draft else { return }
+        selection = nil
+        draft = both.text
+        if let caret = both.caret { selection = TextSelection(insertionPoint: String.Index(utf16Offset: caret, in: draft)) }
     }
 
     // MARK: Dictation
@@ -304,13 +347,27 @@ final class ComposerViewModel {
 
     /// One piece of a recording; the last is answered by the words.
     func exchange(_ frame: DictationFrame) async throws -> String {
-        var frame = frame
-        frame.target = target
-        try await remote.dictate(on: mac, frame: frame)
+        var piece = frame
+        piece.target = target
+        let frame = piece
+        try await insist(unless: frame.action == .cancel) { [remote, mac] in try await remote.dictate(on: mac, frame: frame) }
         guard frame.action == .finish else { return "" }
-        let reply = try await input(.init(target: target, recording: frame.id, consume: true, includeReview: true))
+        let reply = try await insist { [input, target] in
+            try await input(.init(target: target, recording: frame.id, consume: true, includeReview: true))
+        }
         try Task.checkCancellation()
         return voice.finalTranscript(reply)
+    }
+
+    /// How long the Mac keeps a recording it hears nothing of is 30 seconds. Until then a lost network loses none of it: the
+    /// microphone goes on, and the piece whose answer did not come is sent again, which the Mac takes once.
+    private func insist<Answer>(unless brief: Bool = false, _ ask: () async throws -> Answer) async throws -> Answer {
+        let until = ContinuousClock.now + .seconds(25)
+        while true {
+            do { return try await ask() } catch let error as RemoteError where error.unreachable && !brief && .now < until {
+                try await Task.sleep(for: .milliseconds(400))
+            }
+        }
     }
 
     private func insert(dictated text: String, original: String) async throws {

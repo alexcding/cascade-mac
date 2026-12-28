@@ -36,6 +36,21 @@ struct InputRequest: Codable, Sendable {
     var shareTerminal: Bool?
     var previous: String?
     var replacement: String?
+    /// The draft the reader has, and the seconds it is held until there is another. A Mac that knows of neither answers at once.
+    var seen: String?
+    var wait: Int?
+}
+
+/// Waits until what `read` reads changes, at most until `until`.
+@MainActor func waitForChange(until: ContinuousClock.Instant, of read: () -> Void) async {
+    let (news, tell) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    withObservationTracking(read) { tell.yield(()) }
+    let clock = Task {
+        try? await Task.sleep(until: until)
+        tell.yield(())
+    }
+    defer { clock.cancel() }
+    for await _ in news { return }
 }
 
 /// A one-shot submission, separate from both draft edits and audio uploads.
